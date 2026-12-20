@@ -3,7 +3,7 @@
 //! doodads, and the tiles' flight bounds, in `benilla-movement`'s types. A tile joins once its
 //! ADT and every model it places are read; until then it answers as a tile still loading.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use benilla_assets::{m2_url, wmo_url, AdtTile, LiquidTables, M2Model, WdtIndex, WmoModel};
@@ -102,7 +102,7 @@ pub struct FacetMap {
     tiles: Vec<Option<Box<FacetTile>>>,
     /// Tiles whose models are still settling: their chunks' terrain boxes (`0x7c5220`, before any
     /// listed doodad raises the top at `0x7b4fb5`), by tile `(tile_x, tile_y)`, `row * 16 + col`.
-    pending: HashMap<(u32, u32), PendingTile>,
+    pending: BTreeMap<(u32, u32), PendingTile>,
     /// One doodad per unique id (`0x7becd0`), with the tiles holding it and its MCRF chunks.
     doodads: HashMap<u32, HeldDoodad>,
     /// The MCRF references of tiles still settling, by doodad unique id.
@@ -125,7 +125,7 @@ impl Default for FacetMap {
             building_pending: false,
             exists: vec![true; 64 * 64],
             tiles: (0..64 * 64).map(|_| None).collect(),
-            pending: HashMap::new(),
+            pending: BTreeMap::new(),
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
             defs: Vec::new(),
@@ -214,6 +214,11 @@ impl AreaOrder {
         order
     }
 
+    /// The resident tiles in distance order, nearest first.
+    pub fn tiles(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.tiles[..self.len].iter().copied()
+    }
+
     /// The area's rank in the distance order, `u32::MAX` when its tile is not resident.
     pub fn rank(&self, tile_x: u32, tile_y: u32) -> u32 {
         self.tiles[..self.len]
@@ -282,6 +287,11 @@ impl FacetMap {
             .enumerate()
             .filter(|(_, t)| t.is_some())
             .map(|(i, _)| ((i % 64) as u32, (i / 64) as u32))
+    }
+
+    /// The tiles whose models still settle, as `(tile_x, tile_y)`.
+    pub fn pending_tile_keys(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.pending.keys().copied()
     }
 
     /// Takes in the ADT tile `(tile_x, tile_y)` from its chunks and placements, its models read
@@ -562,7 +572,7 @@ impl FacetMap {
 
     /// The loaded or pending geometry of map chunk grid `(chunk_x, chunk_y)`, as
     /// [`Self::chunk_box`] takes it.
-    fn chunk_geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&Chunk> {
+    pub fn chunk_geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&Chunk> {
         if chunk_x >= 1024 || chunk_y >= 1024 {
             return None;
         }

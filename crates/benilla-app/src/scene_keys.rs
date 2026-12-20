@@ -181,6 +181,7 @@ fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
 pub(crate) fn cull_scene_anim_list(
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
+    occlusion: Res<benilla_world::occlusion::OcclusionQueries>,
     rooms: SceneRooms,
     mut doodads: Query<CullDoodad>,
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
@@ -253,18 +254,19 @@ pub(crate) fn cull_scene_anim_list(
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
-        let linked_now =
-            match scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms) {
-                scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
-                    list.linked.push((step, entity, Model::Object));
-                    true
-                }
-                scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
-                    _ = list.last.remove(&entity);
-                    stopped += 1;
-                    false
-                }
-            };
+        let linked_now = match scene_list::object_step(
+            &view, &cull, &at, link, room, hidden, &rooms, &occlusion,
+        ) {
+            scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
+                list.linked.push((step, entity, Model::Object));
+                true
+            }
+            scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
+                _ = list.last.remove(&entity);
+                stopped += 1;
+                false
+            }
+        };
         write_link(entity, linked_now);
     }
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
@@ -274,18 +276,19 @@ pub(crate) fn cull_scene_anim_list(
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
-        let linked_now = match scene_list::object_step(&view, &cull, &at, link, room, false, &rooms)
-        {
-            scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
-                list.linked.push((step, entity, Model::Unit));
-                true
-            }
-            scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
-                list.units.forget(entity);
-                stopped += 1;
-                false
-            }
-        };
+        let linked_now =
+            match scene_list::object_step(&view, &cull, &at, link, room, false, &rooms, &occlusion)
+            {
+                scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
+                    list.linked.push((step, entity, Model::Unit));
+                    true
+                }
+                scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
+                    list.units.forget(entity);
+                    stopped += 1;
+                    false
+                }
+            };
         write_link(entity, linked_now);
     }
     // The remaining attached visuals: their effects follow the same membership, though no key
@@ -295,7 +298,7 @@ pub(crate) fn cull_scene_anim_list(
         let at = Placed::of(bounds, &world);
         let link = link.copied().unwrap_or_default();
         let linked_now = matches!(
-            scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms),
+            scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms, &occlusion),
             scene_list::ModelStep::Set(_) | scene_list::ModelStep::SetAfterStop(_)
         );
         write_link(entity, linked_now);
@@ -310,8 +313,9 @@ pub(crate) fn cull_scene_anim_list(
         .iter()
         .filter(|&&(_, _, m)| m == Model::Object)
         .count();
+    let cost = occlusion.query_cost();
     trace!(
-        "scene keys: {} models walked, {} objects, {} linked, {} stopped, first {:?}, last {:?}, sort {:.1} us",
+        "scene keys: {} models walked, {} objects, {} linked, {} stopped, first {:?}, last {:?}, sort {:.1} us, occlusion queries {:.1} us ({} calls, {} volume, {} buffer)",
         linked,
         objects,
         linked,
@@ -319,6 +323,10 @@ pub(crate) fn cull_scene_anim_list(
         list.linked.first().map(|m| m.0),
         list.linked.last().map(|m| m.0),
         sort_start.elapsed().as_secs_f64() * 1e6,
+        cost.volume_us + cost.buffer_us,
+        cost.queries,
+        cost.volume_hits,
+        cost.buffer_hits,
     );
 }
 
@@ -554,6 +562,7 @@ fn slot_shown(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
+    app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
     // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at `0x79ab2a`)
     // set or stop the animate list ahead of the time advance (`0x81c9c0` at `0x79ac08`).
     app.add_systems(
@@ -898,6 +907,7 @@ mod tests {
         app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
         app.init_resource::<ViewDistance>();
         app.init_resource::<AnimateList>();
+        app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
         app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
         app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();

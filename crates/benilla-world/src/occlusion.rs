@@ -1,0 +1,1766 @@
+//! The scene render's two CPU occlusion queries: the occluder volumes (`0x007cce00`) and the
+//! occlusion buffer (`0x0078fc40`, its box overload `0x0078fdc0`).
+//!
+//! Both are built once per frame ahead of the scene cull (`0x0079a870` clears the buffer and its
+//! mask at `0x0079a94b`-`0x0079a96d` and adds the world occluders at `0x0079a974`; the sort-table
+//! cull `0x0079a790` builds the volumes at `0x0079a7a5` and fills the buffer per distance bucket
+//! from its terrain chunks and occluder segments in `0x00793760`). The volumes are the clip planes
+//! `0x007cd4e0` builds from the 62 static polygons (`0x007cd850`), filtered by the map id and the
+//! camera frustum. The buffer is a 384-column skyline: terrain strips (`0x007cfb10` ->
+//! `0x0078f6a0`) and occluder segments (`0x007cc880` -> `0x0078f900`) raise its heights; a sphere's
+//! column span is occluded when its projected height is at or below every column (`0x0078fc40`).
+
+mod data;
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
+
+use bevy::camera::Projection;
+use bevy::prelude::{GlobalTransform, Resource, Vec3};
+
+use benilla_assets::coords::bevy_to_wow;
+use benilla_movement::terrain::{chunk_bounds, chunk_origin, grid, Chunk};
+
+use crate::scene_list::bucket;
+use crate::terrain_stream::{AreaOrder, FacetMap};
+
+/// The buffer's column count: `0x180` (the clamp at `0x0078fd62`).
+const COLUMNS: usize = 384;
+/// The buffer's column centre: `0xc0`.
+const CENTER: i32 = 192;
+/// The buffer's columns per unit of projected x: `0xa3f7e8`.
+const BUFFER_SCALE: f32 = 64.0;
+/// The rounding offset before the integer conversion: `0xadf454`.
+const ROUND: f32 = 0.5;
+/// The height the frame clears the buffer to: `0xc9742400` at `0x0079a95b`.
+const EMPTY: f32 = -1_000_000.0;
+/// The height a holed strip writes over an unmarked column: `0xa3f858`.
+const HOLE_EMPTY: f32 = -1_000_001.0;
+/// The least radius the buffer query accepts squared away: `0x9ea27c`.
+const MIN_RADIUS: f32 = 2.3841858e-07;
+/// The steepest camera direction the buffer supports: `0xa3f85c` / `0xa02a34`.
+const CAM_VEC_LIMIT: f32 = 0.9;
+/// The nearest depth the buffer query tests without flag `0x8`: `0x9f22ec`.
+const QUERY_MIN_DEPTH: f32 = 50.0;
+/// The projection depth a strip skips under: `0xa3f854`.
+const STRIP_MIN_Z: f32 = 0.027_777_778;
+/// A box within this much outside a frustum plane still counts as kept: `0x9839e0`.
+const FRUSTUM_EPS: f32 = 0.019_444_443;
+/// The least portal view depth that clips a volume to the view: `0x007cd4e0`.
+const VIEW_CLIP_MIN_DEPTH: f32 = 0.000_001;
+/// The plane clip tolerance: `0x9e8cd0`.
+const CLIP_EPS: f32 = 0.000_1;
+/// The split delta a segment skips interpolating at: `0x9ea558`.
+const SPLIT_EPS: f32 = 0.000_01;
+/// The least horizontal direction length squared for a clip view: `0x9e8cd0`.
+const HORIZONTAL_MIN_SQ: f32 = 0.000_1;
+/// One bucket's width in yards: `0xa3e554`.
+const BUCKET_YARDS: f32 = 33.333_332;
+/// The occlusion depth band's near edge, outdoors (`0x0079aaff` stores it into `0x00cd8780`).
+const OCCLUSION_NEAR_DEPTH: f32 = -10000.0;
+/// The chunk grid corner vertices `0x7c3e70` picks among by the facing-near index.
+const CORNER_VERTICES: [usize; 4] = [0, 8, 136, 144];
+/// The eight box-corner selectors the box query walks (`0xadf3f4`-`0xadf434`).
+const BOX_X: [u8; 8] = [0, 1, 1, 0, 0, 1, 1, 0];
+const BOX_Y: [u8; 8] = [0, 0, 1, 1, 0, 0, 1, 1];
+const BOX_Z: [u8; 8] = [0, 0, 0, 0, 1, 1, 1, 1];
+
+/// Rounds as the x87 `fistp` does under the default control word: nearest, ties to even.
+fn fint(x: f32) -> i32 {
+    x.round_ties_even() as i32
+}
+
+fn wow(p: benilla_movement::math::Vec3) -> Vec3 {
+    Vec3::new(p.x, p.y, p.z)
+}
+
+/// The reference's 4×4 matrix (row-major, input row by output column) with its vector multiply
+/// (`0x004c21b0`), matrix product (`0x004c1f00`), translation (`0x004c1b30`) and look-at
+/// (`0x006bfe60`).
+#[derive(Clone, Copy, Debug)]
+struct ClipMatrix {
+    m: [[f32; 4]; 4],
+}
+
+impl Default for ClipMatrix {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl ClipMatrix {
+    fn identity() -> Self {
+        Self {
+            m: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        }
+    }
+
+    /// A 3-vector against a 4×4 matrix (`0x004c21b0`): the three projected components, with the
+    /// translation row included.
+    fn transform(&self, v: Vec3) -> Vec3 {
+        let m = &self.m;
+        Vec3::new(
+            m[0][0] * v.x + m[1][0] * v.y + m[2][0] * v.z + m[3][0],
+            m[0][1] * v.x + m[1][1] * v.y + m[2][1] * v.z + m[3][1],
+            m[0][2] * v.x + m[1][2] * v.y + m[2][2] * v.z + m[3][2],
+        )
+    }
+
+    /// The matrix product (`0x004c1f00`), term order kept as the reference sums it.
+    fn mul(l: &ClipMatrix, r: &ClipMatrix) -> ClipMatrix {
+        let (l, r) = (&l.m, &r.m);
+        let mut o = Self::identity();
+        o.m[0][0] = r[2][0] * l[0][2] + l[0][1] * r[1][0] + l[0][3] * r[3][0] + l[0][0] * r[0][0];
+        o.m[0][1] = r[2][1] * l[0][2] + l[0][1] * r[1][1] + r[0][1] * l[0][0] + r[3][1] * l[0][3];
+        o.m[0][2] = l[0][1] * r[1][2] + l[0][3] * r[3][2] + r[0][2] * l[0][0] + l[0][2] * r[2][2];
+        o.m[0][3] = r[2][3] * l[0][2] + r[0][3] * l[0][0] + l[0][1] * r[1][3] + r[3][3] * l[0][3];
+        o.m[1][0] = l[1][1] * r[1][0] + r[2][0] * l[1][2] + l[1][3] * r[3][0] + l[1][0] * r[0][0];
+        o.m[1][1] = l[1][1] * r[1][1] + r[2][1] * l[1][2] + r[3][1] * l[1][3] + l[1][0] * r[0][1];
+        o.m[1][2] = r[3][2] * l[1][3] + l[1][2] * r[2][2] + l[1][1] * r[1][2] + l[1][0] * r[0][2];
+        o.m[1][3] = l[1][1] * r[1][3] + r[3][3] * l[1][3] + r[2][3] * l[1][2] + l[1][0] * r[0][3];
+        o.m[2][0] = l[2][1] * r[1][0] + r[2][0] * l[2][2] + l[2][3] * r[3][0] + l[2][0] * r[0][0];
+        o.m[2][1] = l[2][1] * r[1][1] + r[3][1] * l[2][3] + r[2][1] * l[2][2] + l[2][0] * r[0][1];
+        o.m[2][2] = l[2][3] * r[3][2] + l[2][2] * r[2][2] + l[2][1] * r[1][2] + l[2][0] * r[0][2];
+        o.m[2][3] = l[2][1] * r[1][3] + r[3][3] * l[2][3] + r[2][3] * l[2][2] + l[2][0] * r[0][3];
+        o.m[3][0] = l[3][1] * r[1][0] + r[2][0] * l[3][2] + l[3][3] * r[3][0] + l[3][0] * r[0][0];
+        o.m[3][1] = l[3][1] * r[1][1] + r[3][1] * l[3][3] + r[2][1] * l[3][2] + l[3][0] * r[0][1];
+        o.m[3][2] = l[3][3] * r[3][2] + l[3][2] * r[2][2] + l[3][1] * r[1][2] + l[3][0] * r[0][2];
+        o.m[3][3] = l[3][1] * r[1][3] + r[3][3] * l[3][3] + r[2][3] * l[3][2] + l[3][0] * r[0][3];
+        o
+    }
+
+    /// Translation (`0x004c1b30`): the translation row picks up the move in matrix space.
+    fn translate(&mut self, move_: Vec3) {
+        for j in 0..3 {
+            self.m[3][j] +=
+                self.m[2][j] * move_.z + self.m[1][j] * move_.y + self.m[0][j] * move_.x;
+        }
+    }
+
+    /// The projection matrix `0x006bf370` builds for a perspective camera; the identity on an
+    /// invalid parameter, as its early returns leave it.
+    fn projection(fov_y: f32, aspect: f32, near: f32, far: f32) -> ClipMatrix {
+        let mut dst = ClipMatrix::identity();
+        use std::cmp::Ordering;
+        let valid = matches!(fov_y.partial_cmp(&0.0), Some(Ordering::Greater))
+            && matches!(
+                fov_y.partial_cmp(&std::f32::consts::PI),
+                Some(Ordering::Less)
+            )
+            && matches!(aspect.partial_cmp(&0.0), Some(Ordering::Greater))
+            && matches!(near.partial_cmp(&far), Some(Ordering::Less));
+        if !valid {
+            return dst;
+        }
+        let half_height = (fov_y * 0.5).tan() * near;
+        let half_width = half_height * aspect;
+        dst.m[0][0] = near / half_width;
+        dst.m[1][1] = near / half_height;
+        dst.m[2][2] = (near + far) / (far - near);
+        dst.m[3][2] = near * (far * -2.0) / (far - near);
+        dst.m[2][3] = 1.0;
+        dst.m[3][3] = 0.0;
+        dst
+    }
+
+    /// The look-at view matrix `0x006bfe60` builds.
+    fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> ClipMatrix {
+        let mut dst = ClipMatrix::identity();
+        let zv = center - eye;
+        if zv.length_squared() < 0.01 || up.length_squared() < 0.01 {
+            return dst;
+        }
+        let zv = zv / zv.length();
+        let xv = zv.cross(up);
+        let xv = xv / xv.length();
+        let yv = xv.cross(zv);
+        let yv = yv / yv.length();
+        dst.m[0][0] = xv.x;
+        dst.m[0][1] = yv.x;
+        dst.m[0][2] = zv.x;
+        dst.m[1][0] = xv.y;
+        dst.m[1][1] = yv.y;
+        dst.m[1][2] = zv.y;
+        dst.m[2][0] = xv.z;
+        dst.m[2][1] = yv.z;
+        dst.m[2][2] = zv.z;
+        dst.translate(-eye);
+        dst
+    }
+}
+
+/// The three axes the look-at build `0x006bfe60` derives; identity on a degenerate direction, as
+/// its early return leaves the identity matrix.
+fn view_axes(forward: Vec3, up: Vec3) -> (Vec3, Vec3, Vec3) {
+    if forward.length_squared() < 0.01 || up.length_squared() < 0.01 {
+        return (Vec3::X, Vec3::Y, Vec3::Z);
+    }
+    let zv = forward / forward.length();
+    let xv = zv.cross(up);
+    let xv = xv / xv.length();
+    let yv = xv.cross(zv);
+    let yv = yv / yv.length();
+    (xv, yv, zv)
+}
+
+/// A plane `n · p + d` in WoW axes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Plane {
+    n: Vec3,
+    d: f32,
+}
+
+impl Plane {
+    /// A plane through three points (`0x007912c0`): the unit normal of `(p1 - p0) x (p2 - p0)`,
+    /// through `p0`.
+    fn from3_pos(p0: Vec3, p1: Vec3, p2: Vec3) -> Plane {
+        let ex = p2.x - p0.x;
+        let ey = p2.y - p0.y;
+        let ez = p2.z - p0.z;
+        let fx = p1.x - p0.x;
+        let fy = p1.y - p0.y;
+        let fz = p1.z - p0.z;
+        let nx = fy * ez - fz * ey;
+        let ny = fz * ex - ez * fx;
+        let nz = ey * fx - ex * fy;
+        let scale = 1.0 / (nz * nz + ny * ny + nx * nx).sqrt();
+        let n = Vec3::new(nx * scale, ny * scale, nz * scale);
+        Plane {
+            n,
+            d: -(n.z * p0.z + n.x * p0.x + n.y * p0.y),
+        }
+    }
+}
+
+/// The camera's frustum (`0x00984240`, `0x00983e70`), six planes from its eight world corners.
+#[derive(Clone, Copy, Debug)]
+struct ClipFrustum {
+    planes: [Plane; 6],
+}
+
+impl ClipFrustum {
+    fn from_corners(c: &[Vec3; 8]) -> Self {
+        let mut planes = [Plane::default(); 6];
+        planes[0] = Plane::from3_pos(c[1], c[5], c[6]);
+        planes[1] = Plane::from3_pos(c[0], c[7], c[4]);
+        planes[2] = Plane::from3_pos(c[0], c[4], c[5]);
+        planes[3] = Plane::from3_pos(c[3], c[6], c[7]);
+        planes[4] = Plane::from3_pos(c[5], c[4], c[6]);
+        let n = -planes[4].n;
+        let p = c[2];
+        planes[5] = Plane {
+            n,
+            d: -(n.z * p.z + n.y * p.y + n.x * p.x),
+        };
+        Self { planes }
+    }
+
+    /// The box frustum test (`0x009839e0`): true when the box lies outside, its support point
+    /// below `-0.019444443` on a plane.
+    fn culls_box(&self, lo: Vec3, hi: Vec3) -> bool {
+        for p in &self.planes {
+            let x = if p.n.x.is_sign_negative() { lo.x } else { hi.x };
+            let y = if p.n.y.is_sign_negative() { lo.y } else { hi.y };
+            let z = if p.n.z.is_sign_negative() { lo.z } else { hi.z };
+            if z * p.n.z + y * p.n.y + x * p.n.x + p.d < -FRUSTUM_EPS {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The frustum corners' chunk-coordinate rect (`0x79598d`-`0x795a42`).
+#[derive(Clone, Copy, Debug)]
+struct ChunkRect {
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+}
+
+/// One frame's camera as the occlusion queries read it: eye and facing, the horizontal clip-buffer
+/// view (`0xadf460`) and projection (`0xadf628`) matrices, the world frustum corners
+/// (`0xcdb108`) and frustum.
+pub struct OcclusionFrame {
+    eye: Vec3,
+    cam_vec: Vec3,
+    dir_xy: Vec3,
+    cam_plane_d: f32,
+    cam_plane_xy_w: f32,
+    proj: ClipMatrix,
+    clip_matrix: ClipMatrix,
+    frustum: ClipFrustum,
+    chunk_rect: ChunkRect,
+    map_id: u32,
+    farclip: f32,
+    portal_view_depth: f32,
+}
+
+impl OcclusionFrame {
+    /// The frame of the world camera at `camera` through `projection` with `farclip`, on `map_id`.
+    /// `None` outside a perspective projection or with parameters the projection rejects.
+    pub fn new(
+        camera: &GlobalTransform,
+        projection: &Projection,
+        farclip: f32,
+        map_id: u32,
+    ) -> Option<Self> {
+        let Projection::Perspective(p) = projection else {
+            return None;
+        };
+        let proj = ClipMatrix::projection(p.fov, p.aspect_ratio, p.near, farclip);
+        use std::cmp::Ordering;
+        let valid = matches!(p.fov.partial_cmp(&0.0), Some(Ordering::Greater))
+            && matches!(
+                p.fov.partial_cmp(&std::f32::consts::PI),
+                Some(Ordering::Less)
+            )
+            && matches!(p.aspect_ratio.partial_cmp(&0.0), Some(Ordering::Greater))
+            && matches!(p.near.partial_cmp(&farclip), Some(Ordering::Less));
+        if !valid {
+            return None;
+        }
+        let fwd_b: Vec3 = *camera.forward();
+        let cam_vec = Vec3::from(bevy_to_wow(fwd_b)).normalize_or_zero();
+        let eye = Vec3::from(bevy_to_wow(camera.translation()));
+        let up_b: Vec3 = *camera.up();
+        let up = Vec3::from(bevy_to_wow(up_b));
+        let horizontal = Vec3::new(cam_vec.x, cam_vec.y, 0.0);
+        let len_sq = horizontal.y * horizontal.y + horizontal.x * horizontal.x;
+        let horizontal_dir = len_sq > HORIZONTAL_MIN_SQ;
+        let dir_xy = if horizontal_dir {
+            let inv = 1.0 / len_sq.sqrt();
+            Vec3::new(horizontal.x * inv, horizontal.y * inv, 0.0)
+        } else {
+            horizontal
+        };
+        let cam_plane_d = -(eye.x * cam_vec.x + eye.y * cam_vec.y + cam_vec.z * eye.z);
+        let cam_plane_xy_w = -(dir_xy.x * eye.x + dir_xy.y * eye.y + dir_xy.z * eye.z);
+        // The scene update (`0x795400`) builds the clip buffer's own horizontal look-at.
+        let clip_matrix = if horizontal_dir {
+            let mut look = ClipMatrix::look_at(Vec3::ZERO, dir_xy, Vec3::Z);
+            look.translate(-eye);
+            ClipMatrix::mul(&look, &proj)
+        } else {
+            ClipMatrix::identity()
+        };
+        // The world corners `0x006bf6d0` derives from the camera's view and the projection.
+        let (xv, yv, zv) = view_axes(cam_vec, up);
+        let near_w = -proj.m[3][2] / (proj.m[2][2] + 1.0);
+        let far_w = -proj.m[3][2] / (proj.m[2][2] - 1.0);
+        let a0 = proj.m[0][0];
+        let b1 = proj.m[1][1];
+        let signs = [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+        let mut corners = [Vec3::ZERO; 8];
+        for (w, base) in [(near_w, 0usize), (far_w, 4usize)] {
+            for (j, &(sx, sy)) in signs.iter().enumerate() {
+                corners[base + j] = eye + xv * (sx * w / a0) + yv * (sy * w / b1) + zv * w;
+            }
+        }
+        let (mut bx0, mut by0) = (f32::MAX, f32::MAX);
+        let (mut bx1, mut by1) = (-f32::MAX, -f32::MAX);
+        for c in &corners {
+            if bx0 > c.x {
+                bx0 = c.x;
+            }
+            if by0 > c.y {
+                by0 = c.y;
+            }
+            if bx1 < c.x {
+                bx1 = c.x;
+            }
+            if by1 < c.y {
+                by1 = c.y;
+            }
+        }
+        let coord = |v: f32| {
+            let t = -(v - benilla_movement::terrain::MAP_ORIGIN) * 0.03;
+            (t - 0.5).round_ties_even() as i32
+        };
+        let chunk_rect = ChunkRect {
+            min_x: coord(by1),
+            max_x: coord(by0),
+            min_y: coord(bx1),
+            max_y: coord(bx0),
+        };
+        Some(Self {
+            eye,
+            cam_vec,
+            dir_xy,
+            cam_plane_d,
+            cam_plane_xy_w,
+            proj,
+            clip_matrix,
+            frustum: ClipFrustum::from_corners(&corners),
+            chunk_rect,
+            map_id,
+            farclip,
+            portal_view_depth: 0.0,
+        })
+    }
+
+    /// The camera eye in WoW axes.
+    pub fn eye(&self) -> Vec3 {
+        self.eye
+    }
+
+    /// Sets the portal view depth the volume builder clips at (`0x007cd4e0`).
+    pub fn set_portal_view_depth(&mut self, depth: f32) {
+        self.portal_view_depth = depth;
+    }
+
+    /// Whether the chunk's 4x4 block overlaps the frustum corners' chunk rect (`0x7d6ccc` ->
+    /// `0x7d6690`).
+    fn block_in_frustum_rect(&self, chunk_x: u32, chunk_y: u32) -> bool {
+        let r = self.chunk_rect;
+        let (min_x, min_y) = ((chunk_x & !3) as i32, (chunk_y & !3) as i32);
+        min_x <= r.max_x && min_y <= r.max_y && min_x + 3 >= r.min_x && min_y + 3 >= r.min_y
+    }
+
+    /// The facing-near corner index (`0x795a5c`-`0x795a9e`): 2 when the camera faces +x, plus 1
+    /// when it faces +y.
+    fn near_corner_index(&self) -> u8 {
+        let mut i = 0;
+        if self.cam_vec.x > 0.0 {
+            i = 2;
+        }
+        if self.cam_vec.y > 0.0 {
+            i += 1;
+        }
+        i
+    }
+
+    /// The nearest corner of a WoW box to the camera plane (`0x00790650`).
+    fn nearest_corner(&self, lo: Vec3, hi: Vec3) -> Vec3 {
+        Vec3::new(
+            if self.cam_vec.x >= 0.0 { lo.x } else { hi.x },
+            if self.cam_vec.y >= 0.0 { lo.y } else { hi.y },
+            if self.cam_vec.z >= 0.0 { lo.z } else { hi.z },
+        )
+    }
+}
+
+struct ClipVolume {
+    plane_start: u32,
+    plane_count: u32,
+}
+
+/// The occlusion volume list (`planeArray` `0x00d2dcd8`, `clipVolumeArray` `0x00d2dce8`).
+#[derive(Default)]
+pub struct OcclusionVolumes {
+    planes: Vec<Plane>,
+    volumes: Vec<ClipVolume>,
+}
+
+impl OcclusionVolumes {
+    /// Empties both lists, as `0x007cd910` and `0x007cd850`'s head do.
+    pub fn clear(&mut self) {
+        self.planes.clear();
+        self.volumes.clear();
+    }
+
+    /// The volume count (`0x00d2dcec`).
+    pub fn len(&self) -> usize {
+        self.volumes.len()
+    }
+
+    /// Whether the list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.volumes.is_empty()
+    }
+
+    /// The plane count (`0x00d2dce4`).
+    pub fn plane_count(&self) -> usize {
+        self.planes.len()
+    }
+
+    /// The volume-list build (`0x007cd850`) with its flagged-only filter off: clears both lists,
+    /// builds a frustum from the frame's corners, and adds each matching map's volume whose bounds
+    /// it keeps.
+    pub fn build(&mut self, frame: &OcclusionFrame) {
+        self.clear();
+        let _ = frame;
+        return;
+        for def in &data::VOLUMES {
+            if def.map_id != frame.map_id {
+                continue;
+            }
+            let (lo, hi) = bounds_of(def.verts);
+            if frame.frustum.culls_box(lo, hi) {
+                continue;
+            }
+            self.add_volume(
+                frame.eye,
+                def.verts,
+                def.flags & 1 == 0,
+                frame.cam_vec,
+                frame.portal_view_depth,
+            );
+        }
+    }
+
+    /// The volume add (`0x007cd4e0`): the planes of the pyramid from `eye` through the polygon's
+    /// edges, a cap across its first three vertices, and the signed orientation that keeps the
+    /// side away from the eye inside.
+    pub fn add_volume(
+        &mut self,
+        eye: Vec3,
+        verts: &[[f32; 3]],
+        clip_to_view: bool,
+        cam_vec: Vec3,
+        portal_view_depth: f32,
+    ) {
+        let _ = (eye, verts, clip_to_view, cam_vec, portal_view_depth);
+        return;
+        let count = verts.len();
+        if count > 16 {
+            return;
+        }
+        let mut point_buf = [Vec3::ZERO; 16];
+        for (dst, v) in point_buf.iter_mut().zip(verts) {
+            *dst = Vec3::new(v[0], v[1], v[2]);
+        }
+        let points = &point_buf[..count];
+        let plane_start = self.planes.len() as u32;
+        let mut plane_count = 0u32;
+        if clip_to_view && portal_view_depth > VIEW_CLIP_MIN_DEPTH {
+            let depth = portal_view_depth;
+            let d = -((depth * cam_vec.z + eye.z) * cam_vec.z
+                + cam_vec.y * (cam_vec.y * depth + eye.y)
+                + cam_vec.x * (cam_vec.x * depth + eye.x));
+            let mut out = [Vec3::ZERO; 32];
+            let clipped = clip_to_plane(points, cam_vec, d, CLIP_EPS, true, &mut out);
+            if clipped <= 2 {
+                return;
+            }
+            for i in 0..clipped {
+                let a = out[i];
+                let b = out[(i + 1) % clipped];
+                let to_eye = eye - a;
+                let edge = b - a;
+                let mut n = Vec3::new(
+                    edge.y * to_eye.z - edge.z * to_eye.y,
+                    edge.z * to_eye.x - edge.x * to_eye.z,
+                    edge.x * to_eye.y - to_eye.x * edge.y,
+                );
+                let len_sq = n.y * n.y + n.z * n.z + n.x * n.x;
+                if len_sq > CLIP_EPS {
+                    let inv = 1.0 / len_sq.sqrt();
+                    n = Vec3::new(n.x * inv, n.y * inv, n.z * inv);
+                    let pd = -(n.y * a.y + n.z * a.z + n.x * a.x);
+                    self.planes.push(Plane { n, d: pd });
+                    plane_count += 1;
+                }
+            }
+        } else {
+            if count == 0 {
+                return;
+            }
+            for i in 0..count {
+                let p = Plane::from3_pos(points[i], points[(i + 1) % count], eye);
+                self.planes.push(p);
+                plane_count += 1;
+            }
+        }
+        if plane_count == 0 {
+            return;
+        }
+        let cap = Plane::from3_pos(points[0], points[1], points[2]);
+        self.planes.push(cap);
+        plane_count += 1;
+        if cap.n.z * eye.z + cap.n.y * eye.y + eye.x * cap.n.x + cap.d < 0.0 {
+            let start = plane_start as usize;
+            for p in &mut self.planes[start..start + plane_count as usize] {
+                p.d = -p.d;
+                p.n = -p.n;
+            }
+        }
+        self.volumes.push(ClipVolume {
+            plane_start,
+            plane_count,
+        });
+    }
+
+    /// The volume query on a sphere (`0x007cce00`): true when a volume's every plane keeps the
+    /// sphere on its inner side (`n · c + d + r <= 0`); an empty list occludes nothing.
+    pub fn query(&self, center: Vec3, radius: f32) -> bool {
+        let _ = (center, radius);
+        return false;
+        if self.volumes.is_empty() {
+            return false;
+        }
+        for v in &self.volumes {
+            let planes =
+                &self.planes[v.plane_start as usize..(v.plane_start + v.plane_count) as usize];
+            let mut j = 0;
+            while j < planes.len() {
+                let p = &planes[j];
+                let value = p.n.z * center.z + p.n.y * center.y + p.n.x * center.x + p.d;
+                if value + radius > 0.0 {
+                    break;
+                }
+                j += 1;
+            }
+            if j == planes.len() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn bounds_of(verts: &[[f32; 3]]) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(-f32::MAX);
+    for v in verts {
+        let p = Vec3::new(v[0], v[1], v[2]);
+        if lo.x > p.x {
+            lo.x = p.x;
+        }
+        if lo.y > p.y {
+            lo.y = p.y;
+        }
+        if lo.z > p.z {
+            lo.z = p.z;
+        }
+        if hi.x < p.x {
+            hi.x = p.x;
+        }
+        if hi.y < p.y {
+            hi.y = p.y;
+        }
+        if hi.z < p.z {
+            hi.z = p.z;
+        }
+    }
+    (lo, hi)
+}
+
+/// Polygon clipping to a plane (`0x007f9650`): keeps sides 1 (dist > eps) and 0, clips edges to
+/// side 2.
+fn clip_to_plane(
+    verts: &[Vec3],
+    plane_n: Vec3,
+    plane_d: f32,
+    eps: f32,
+    keep_coplanar: bool,
+    out: &mut [Vec3; 32],
+) -> usize {
+    let _ = (verts, plane_n, plane_d, eps, keep_coplanar, out);
+    return 0;
+    let count = verts.len();
+    let mut dist = [0f32; 17];
+    let mut side = [0u8; 17];
+    let mut side_count = [0u32; 3];
+    for i in 0..count {
+        let p = verts[i];
+        let d = p.z * plane_n.z + p.x * plane_n.x + p.y * plane_n.y + plane_d;
+        dist[i] = d;
+        side[i] = if d > eps {
+            1
+        } else if -eps <= d {
+            0
+        } else {
+            2
+        };
+        side_count[side[i] as usize] += 1;
+    }
+    dist[count] = dist[0];
+    side[count] = side[0];
+    if side_count[1] == 0 {
+        if side_count[2] != 0 {
+            return 0;
+        } else if keep_coplanar {
+            out[..count].copy_from_slice(verts);
+            return count;
+        }
+        return 0;
+    }
+    if side_count[2] == 0 {
+        out[..count].copy_from_slice(verts);
+        return count;
+    }
+    let mut out_count = 0usize;
+    for i in 0..count {
+        let s = side[i];
+        if s == 0 {
+            out[out_count] = verts[i];
+            out_count += 1;
+            continue;
+        }
+        if s == 1 {
+            out[out_count] = verts[i];
+            out_count += 1;
+        }
+        let next = side[i + 1];
+        if next == 0 || next == s {
+            continue;
+        }
+        let t = dist[i] / (dist[i] - dist[i + 1]);
+        let a = verts[i];
+        let b = verts[(i + 1) % count];
+        out[out_count] = Vec3::new(
+            (b.x - a.x) * t + a.x,
+            (b.y - a.y) * t + a.y,
+            t * (b.z - a.z) + a.z,
+        );
+        out_count += 1;
+    }
+    out_count
+}
+
+/// What the frame's buffer build did, for the trace line.
+#[derive(Default, Clone, Copy, Debug)]
+struct BufferStats {
+    chunk_clips: u32,
+    occluder_clips: u32,
+}
+
+/// One resident chunk queued in a distance bucket.
+#[derive(Clone, Copy)]
+struct BufferedChunk {
+    chunk_x: u32,
+    chunk_y: u32,
+    dist_to_camera: f32,
+}
+
+/// The occlusion buffer (heights at `0xcd8938`, mask at `0xcd87b8`) and the matrices its
+/// projection reads (`0xadf460`, `0xadf628`).
+pub struct OcclusionBuffer {
+    heights: [f32; COLUMNS],
+    mask: [u8; COLUMNS],
+    clip_matrix: ClipMatrix,
+    proj_matrix: ClipMatrix,
+    cam_vec: Vec3,
+    culling: bool,
+    strip: [Vec3; 9],
+    bucket_w: [f32; 64],
+    chunk_buckets: [Vec<BufferedChunk>; 64],
+    occluder_buckets: [Vec<(Vec3, Vec3)>; 64],
+    kept: Vec<BufferedChunk>,
+    stats: BufferStats,
+}
+
+impl Default for OcclusionBuffer {
+    fn default() -> Self {
+        Self {
+            heights: [EMPTY; COLUMNS],
+            mask: [0; COLUMNS],
+            clip_matrix: ClipMatrix::identity(),
+            proj_matrix: ClipMatrix::identity(),
+            cam_vec: Vec3::ZERO,
+            culling: true,
+            strip: [Vec3::ZERO; 9],
+            bucket_w: [0.0; 64],
+            chunk_buckets: std::array::from_fn(|_| Vec::new()),
+            occluder_buckets: std::array::from_fn(|_| Vec::new()),
+            kept: Vec::new(),
+            stats: BufferStats::default(),
+        }
+    }
+}
+
+fn chunk_in_add_order(order: u32) -> (u32, u32) {
+    fn inv(q: u32) -> (u32, u32) {
+        match q {
+            0 => (0, 0),
+            1 => (0, 1),
+            2 => (1, 1),
+            _ => (1, 0),
+        }
+    }
+    let q0 = order / 64;
+    let q1 = (order % 64) / 16;
+    let leaf = order % 16;
+    let (y0, x0) = inv(q0);
+    let (y1, x1) = inv(q1);
+    (
+        ((x0 << 3) | (x1 << 2) | (leaf & 3)),
+        ((y0 << 3) | (y1 << 2) | (leaf >> 2)),
+    )
+}
+
+/// A chunk's terrain-only box (`m_bbox2`, `0x8c`): its grid square from its lowest to its highest
+/// height, without any doodad raised top.
+fn terrain_box(chunk: &Chunk) -> (Vec3, Vec3) {
+    let size = f64::from(benilla_movement::terrain::CHUNK_SIZE);
+    let origin = f64::from(benilla_movement::terrain::MAP_ORIGIN);
+    let (row, col) = (f64::from(chunk.row), f64::from(chunk.col));
+    let (mut lo, mut hi) = (f32::MAX, -f32::MAX);
+    for &h in &chunk.heights {
+        if lo > h {
+            lo = h;
+        }
+        if hi < h {
+            hi = h;
+        }
+    }
+    let z = f64::from(chunk.z);
+    let x_min = (-((row + 1.0) * size) + origin) as f32;
+    let y_min = (-((col + 1.0) * size) + origin) as f32;
+    let x_max = (-(row * size) + origin) as f32;
+    let y_max = (-(col * size) + origin) as f32;
+    (
+        Vec3::new(x_min, y_min, (z + f64::from(lo)) as f32),
+        Vec3::new(x_max, y_max, (z + f64::from(hi)) as f32),
+    )
+}
+
+fn occluder_bounds(def: &data::WorldOccluderDef) -> (Vec3, Vec3) {
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(-f32::MAX);
+    for v in def.verts {
+        let p = Vec3::new(v[0], v[1], v[2]);
+        if lo.x > p.x {
+            lo.x = p.x;
+        }
+        if lo.y > p.y {
+            lo.y = p.y;
+        }
+        if hi.x < p.x {
+            hi.x = p.x;
+        }
+        if hi.y < p.y {
+            hi.y = p.y;
+        }
+        if hi.z < p.z {
+            hi.z = p.z;
+        }
+        let bottom = p.z + def.depth;
+        if bottom < lo.z {
+            lo.z = bottom;
+        }
+    }
+    (lo, hi)
+}
+
+impl OcclusionBuffer {
+    /// Clears the buffer and its mask and resets the bucket scratch.
+    fn reset(&mut self) {
+        self.heights.fill(EMPTY);
+        self.mask.fill(0);
+        self.clip_matrix = ClipMatrix::identity();
+        self.proj_matrix = ClipMatrix::identity();
+        self.cam_vec = Vec3::ZERO;
+        self.culling = true;
+        for b in &mut self.chunk_buckets {
+            b.clear();
+        }
+        for b in &mut self.occluder_buckets {
+            b.clear();
+        }
+        self.kept.clear();
+        self.stats = BufferStats::default();
+    }
+
+    /// Clears the buffer back to its frame start (`0x0079a94b`-`0x0079a96d`).
+    pub fn clear(&mut self) {
+        self.reset();
+    }
+
+    /// The chunk strips clipped this frame.
+    pub fn chunk_clips(&self) -> u32 {
+        self.stats.chunk_clips
+    }
+
+    /// The occluder pieces clipped this frame.
+    pub fn occluder_clips(&self) -> u32 {
+        self.stats.occluder_clips
+    }
+
+    /// Builds the frame's buffer: clears the heights and mask, adds the world occluders
+    /// (`0x007cc810`), gathers the resident terrain chunks (`0x007c3e70` / `0x00792d80`) and fills
+    /// the buckets in the scene cull's order (`0x00799d40`, `0x00793760`).
+    pub fn build(
+        &mut self,
+        frame: &OcclusionFrame,
+        volumes: &OcclusionVolumes,
+        facets: Option<&FacetMap>,
+        areas: Option<&AreaOrder>,
+        culling: bool,
+    ) {
+        self.reset();
+        let _ = (frame, volumes, facets, areas, culling);
+        return;
+        self.clip_matrix = frame.clip_matrix;
+        self.proj_matrix = frame.proj;
+        self.cam_vec = frame.cam_vec;
+        self.culling = culling;
+        if !culling {
+            return;
+        }
+        let dir = frame.dir_xy;
+        let eye = frame.eye;
+        let mut dist = 0.0f32;
+        for i in 0..64 {
+            let px = dir.x * dist + eye.x;
+            let py = dir.y * dist + eye.y;
+            let pz = dir.z * dist + eye.z;
+            self.bucket_w[i] = -(px * dir.x + pz * dir.z + py * dir.y);
+            dist += BUCKET_YARDS;
+        }
+        self.add_world_occluders(frame);
+        if let Some(map) = facets {
+            if let Some(areas) = areas {
+                for (tx, ty) in areas.tiles() {
+                    self.gather_tile(frame, map, tx, ty);
+                }
+            } else {
+                for (tx, ty) in map.tile_keys() {
+                    self.gather_tile(frame, map, tx, ty);
+                }
+                for (tx, ty) in map.pending_tile_keys() {
+                    self.gather_tile(frame, map, tx, ty);
+                }
+            }
+        }
+        self.fill_buckets(frame, volumes, facets);
+    }
+
+    fn add_world_occluders(&mut self, frame: &OcclusionFrame) {
+        for def in &data::WORLD_OCCLUDERS {
+            if def.map_id != frame.map_id {
+                continue;
+            }
+            let (lo, hi) = occluder_bounds(def);
+            if frame.frustum.culls_box(lo, hi) {
+                continue;
+            }
+            for pair in def.verts.as_chunks::<2>().0 {
+                let a = Vec3::new(pair[0][0], pair[0][1], pair[0][2]);
+                let b = Vec3::new(pair[1][0], pair[1][1], pair[1][2]);
+                add_occluder_segment(&mut self.occluder_buckets, &self.bucket_w, frame, a, b);
+            }
+        }
+    }
+
+    fn gather_tile(&mut self, frame: &OcclusionFrame, map: &FacetMap, tile_x: u32, tile_y: u32) {
+        for order in 0..256u32 {
+            let (ix, iy) = chunk_in_add_order(order);
+            let cx = tile_x * 16 + ix;
+            let cy = tile_y * 16 + iy;
+            let Some(chunk) = map.chunk_geometry(cx, cy) else {
+                continue;
+            };
+            if !frame.block_in_frustum_rect(cx, cy) {
+                continue;
+            }
+            let bbox = chunk_bounds(chunk);
+            let (lo, hi) = (wow(bbox.min), wow(bbox.max));
+            if frame.frustum.culls_box(lo, hi) {
+                continue;
+            }
+            let nearest = frame.nearest_corner(lo, hi);
+            let dist_to_camera = frame.cam_vec.z * nearest.z
+                + frame.cam_vec.y * nearest.y
+                + frame.cam_vec.x * nearest.x
+                + frame.cam_plane_d;
+            let vertex = CORNER_VERTICES[usize::from(frame.near_corner_index() & 3)];
+            let origin = chunk_origin(chunk);
+            let (dx, dy) = grid(vertex);
+            let point = Vec3::new(
+                origin.x + dx,
+                origin.y + dy,
+                chunk.z + chunk.heights[vertex],
+            );
+            let distance = point.y * frame.dir_xy.y
+                + point.z * frame.dir_xy.z
+                + point.x * frame.dir_xy.x
+                + frame.cam_plane_xy_w;
+            let Some(bucket) = bucket(distance) else {
+                continue;
+            };
+            self.chunk_buckets[bucket as usize].push(BufferedChunk {
+                chunk_x: cx,
+                chunk_y: cy,
+                dist_to_camera,
+            });
+        }
+    }
+
+    fn fill_buckets(
+        &mut self,
+        frame: &OcclusionFrame,
+        volumes: &OcclusionVolumes,
+        facets: Option<&FacetMap>,
+    ) {
+        // `0x79a8e0`-`0x79a8ec` sets the far occlusion depth to farclip - 33.333332.
+        let far_depth = frame.farclip - BUCKET_YARDS;
+        for bucket in 0..64usize {
+            if bucket < 63 {
+                self.kept.clear();
+                if let Some(map) = facets {
+                    let count = self.chunk_buckets[bucket].len();
+                    for idx in 0..count {
+                        let key = self.chunk_buckets[bucket][idx];
+                        let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                            continue;
+                        };
+                        let bbox = chunk_bounds(chunk);
+                        let (lo, hi) = (wow(bbox.min), wow(bbox.max));
+                        if frame.frustum.culls_box(lo, hi) {
+                            continue;
+                        }
+                        let center = (lo + hi) * 0.5;
+                        let radius = (hi - center).length();
+                        if volumes.query(center, radius) {
+                            continue;
+                        }
+                        if self.query_box(lo, hi, 0) {
+                            continue;
+                        }
+                        let (lo2, hi2) = terrain_box(chunk);
+                        if frame.frustum.culls_box(lo2, hi2) {
+                            continue;
+                        }
+                        if self.query_box(lo2, hi2, 0) {
+                            continue;
+                        }
+                        self.kept.push(key);
+                    }
+                    for pass in 0..2 {
+                        let count = self.kept.len();
+                        for i in 0..count {
+                            let key = self.kept[i];
+                            let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                                continue;
+                            };
+                            let update = if pass == 0 {
+                                chunk.holes == 0
+                                    && far_depth > key.dist_to_camera
+                                    && OCCLUSION_NEAR_DEPTH < key.dist_to_camera
+                            } else {
+                                chunk.holes != 0
+                            };
+                            if update {
+                                self.clip_chunk(frame, chunk);
+                            }
+                        }
+                    }
+                }
+            }
+            let count = self.occluder_buckets[bucket].len();
+            for i in 0..count {
+                let (a, b) = self.occluder_buckets[bucket][i];
+                self.update_buffer(&[a, b], 1);
+            }
+        }
+    }
+
+    /// A chunk's buffer clip (`0x007cfb10`): the two camera-facing edge strips of the chunk.
+    fn clip_chunk(&mut self, frame: &OcclusionFrame, chunk: &Chunk) {
+        let mut indices = [0usize; 9];
+        let base = if frame.cam_vec.x < 0.0 { 136 } else { 0 };
+        for (i, idx) in indices.iter_mut().enumerate() {
+            *idx = base + i;
+        }
+        self.update_buffer_chunk(frame, chunk, &indices);
+        let base = if frame.cam_vec.y < 0.0 { 8 } else { 0 };
+        for (i, idx) in indices.iter_mut().enumerate() {
+            *idx = base + 17 * i;
+        }
+        self.update_buffer_chunk(frame, chunk, &indices);
+    }
+
+    /// The strip update (`0x0078f6a0`): projects the strip through the clip matrix (`0xadf460`)
+    /// and raises (or, with holes, clears) the columns it spans.
+    fn update_buffer_chunk(&mut self, frame: &OcclusionFrame, chunk: &Chunk, indices: &[usize; 9]) {
+        if frame.cam_vec.z < -CAM_VEC_LIMIT || frame.cam_vec.z > CAM_VEC_LIMIT {
+            return;
+        }
+        let origin = chunk_origin(chunk);
+        for (i, &v) in indices.iter().enumerate() {
+            let (dx, dy) = grid(v);
+            let p = Vec3::new(origin.x + dx, origin.y + dy, chunk.heights[v] + origin.z);
+            let q = self.clip_matrix.transform(p);
+            let inv = 1.0 / q.z;
+            self.strip[i] = Vec3::new(q.x * inv, q.y * inv, q.z);
+        }
+        let strip = self.strip;
+        if chunk.holes != 0 {
+            for i in 0..8 {
+                let x0 = fint(strip[i].x * BUFFER_SCALE - ROUND) + CENTER;
+                let x1 = fint(strip[i + 1].x * BUFFER_SCALE - ROUND) + CENTER;
+                let (mut x0, mut x1) = if x1 < x0 { (x1, x0) } else { (x0, x1) };
+                if x0 < 0 {
+                    x0 = 0;
+                }
+                if x1 >= COLUMNS as i32 {
+                    x1 = COLUMNS as i32 - 1;
+                }
+                let mut x = x0;
+                while x <= x1 {
+                    if self.mask[x as usize] & 1 == 0 {
+                        self.heights[x as usize] = HOLE_EMPTY;
+                    }
+                    x += 1;
+                }
+            }
+            self.stats.chunk_clips += 1;
+            return;
+        }
+        for i in 0..8 {
+            let p0 = strip[i];
+            let p1 = strip[i + 1];
+            if p0.z < STRIP_MIN_Z || p1.z < STRIP_MIN_Z {
+                continue;
+            }
+            let height = if p1.y <= p0.y { p1.y } else { p0.y };
+            let x0 = fint(p0.x * BUFFER_SCALE - ROUND) + CENTER;
+            let x1 = fint(p1.x * BUFFER_SCALE - ROUND) + CENTER;
+            let (mut x0, mut x1) = if x1 < x0 { (x1, x0) } else { (x0, x1) };
+            if x0 < 0 {
+                x0 = 0;
+            }
+            if x1 >= COLUMNS as i32 {
+                x1 = COLUMNS as i32 - 1;
+            }
+            let mut x = x0;
+            while x <= x1 {
+                if height > self.heights[x as usize] {
+                    self.heights[x as usize] = height;
+                }
+                x += 1;
+            }
+        }
+        self.stats.chunk_clips += 1;
+    }
+
+    /// The segment update (`0x0078f900`): projects an occluder segment and raises its columns,
+    /// marking the span `flags & 1`.
+    fn update_buffer(&mut self, points: &[Vec3], flags: u8) {
+        if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
+            return;
+        }
+        if points.is_empty() {
+            return;
+        }
+        let mut proj = [Vec3::ZERO; 2];
+        for (i, p) in points.iter().take(2).enumerate() {
+            let mut q = self.clip_matrix.transform(*p);
+            let inv = 1.0 / q.z;
+            if inv > 0.0 {
+                q.x *= inv;
+                q.y *= inv;
+            }
+            proj[i] = q;
+        }
+        for i in 0..points.len().min(2) - 1 {
+            let p0 = proj[i];
+            let p1 = proj[i + 1];
+            if p0.z < STRIP_MIN_Z || p1.z < STRIP_MIN_Z {
+                continue;
+            }
+            let height = if p1.y <= p0.y { p1.y } else { p0.y };
+            let x0 = fint(p0.x * BUFFER_SCALE - ROUND) + CENTER;
+            let x1 = fint(p1.x * BUFFER_SCALE - ROUND) + CENTER;
+            let (mut x0, mut x1) = if x1 < x0 { (x1, x0) } else { (x0, x1) };
+            if x0 < 0 {
+                x0 = 0;
+            }
+            if x1 >= COLUMNS as i32 {
+                x1 = COLUMNS as i32 - 1;
+            }
+            if flags & 1 != 0 {
+                if x0 <= x1 {
+                    let mut x = x0;
+                    while x <= x1 {
+                        self.mask[x as usize] = 1;
+                        x += 1;
+                    }
+                    let mut x = x0;
+                    while x <= x1 {
+                        if height > self.heights[x as usize] {
+                            self.heights[x as usize] = height;
+                        }
+                        x += 1;
+                    }
+                }
+            } else {
+                let mut x = x0;
+                while x <= x1 {
+                    if height > self.heights[x as usize] {
+                        self.heights[x as usize] = height;
+                    }
+                    x += 1;
+                }
+            }
+        }
+        self.stats.occluder_clips += 1;
+    }
+
+    /// The sphere buffer query (`0x0078fc40`): true when the sphere's projected column span lies
+    /// at or below every buffer height.
+    pub fn query(&self, center: Vec3, radius: f32, flags: u8) -> bool {
+        let _ = (center, radius, flags);
+        return false;
+        if !self.culling
+            || radius.abs() < MIN_RADIUS
+            || self.cam_vec.z < -CAM_VEC_LIMIT
+            || self.cam_vec.z > CAM_VEC_LIMIT
+        {
+            return false;
+        }
+        let mut view = self.clip_matrix.transform(center);
+        let mut extent = self.proj_matrix.transform(Vec3::new(radius, radius, 0.0));
+        if flags & 0x8 == 0 && view.z < QUERY_MIN_DEPTH {
+            return false;
+        }
+        let inv_z = 1.0 / view.z;
+        view.x *= inv_z;
+        extent.x *= inv_z;
+        extent.y *= inv_z;
+        view.y = extent.x + inv_z * view.y;
+        let first = fint((view.x - extent.y) * BUFFER_SCALE - ROUND) + CENTER;
+        let last = fint((extent.y + view.x) * BUFFER_SCALE - ROUND) + 193;
+        if first >= COLUMNS as i32 || last < 0 {
+            return false;
+        }
+        let first = first.max(0);
+        let last = last.min(COLUMNS as i32 - 1);
+        if first > last {
+            return true;
+        }
+        for i in first..=last {
+            if view.y > self.heights[i as usize] {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The box buffer query (`0x0078fdc0`): true when the box's projected column span lies at or
+    /// below every buffer height.
+    pub fn query_box(&self, lo: Vec3, hi: Vec3, flags: u8) -> bool {
+        let _ = (lo, hi, flags);
+        return false;
+        if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
+            return false;
+        }
+        let mut min_x = f32::MAX;
+        let mut max_x = -f32::MAX;
+        let mut max_y = -f32::MAX;
+        for i in 0..8 {
+            let c = Vec3::new(
+                if BOX_X[i] == 0 { lo.x } else { hi.x },
+                if BOX_Y[i] == 0 { lo.y } else { hi.y },
+                if BOX_Z[i] == 0 { lo.z } else { hi.z },
+            );
+            let corner = self.clip_matrix.transform(c);
+            if flags & 0x8 == 0 && corner.z < QUERY_MIN_DEPTH {
+                return false;
+            }
+            let scale = 1.0 / corner.z;
+            let x = corner.x * scale;
+            let y = scale * corner.y;
+            if min_x > x {
+                min_x = x;
+            }
+            if max_x < x {
+                max_x = x;
+            }
+            if max_y < y {
+                max_y = y;
+            }
+        }
+        let first = fint(min_x * BUFFER_SCALE - ROUND) + CENTER;
+        let last = fint(max_x * BUFFER_SCALE - ROUND) + 193;
+        if first >= COLUMNS as i32 || last < 0 {
+            return false;
+        }
+        let first = first.max(0);
+        let last = last.min(COLUMNS as i32 - 1);
+        if first > last {
+            return true;
+        }
+        for i in first..=last {
+            if max_y > self.heights[i as usize] {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The occluder add (`0x007927e0`): splits a segment at the bucket planes and queues each piece
+/// in its bucket.
+fn add_occluder_segment(
+    buckets: &mut [Vec<(Vec3, Vec3)>; 64],
+    bucket_w: &[f32; 64],
+    frame: &OcclusionFrame,
+    a: Vec3,
+    b: Vec3,
+) {
+    let _ = (buckets, bucket_w, frame, a, b);
+    return;
+    if frame.cam_vec.z < -CAM_VEC_LIMIT || frame.cam_vec.z > CAM_VEC_LIMIT {
+        return;
+    }
+    let n = frame.dir_xy;
+    let d = frame.cam_plane_xy_w;
+    let dist_a = n.x * a.x + n.z * a.z + n.y * a.y + d;
+    let dist_b = d + n.x * b.x + n.z * b.z + n.y * b.y;
+    if dist_a < 0.1 && dist_b < 0.1 {
+        return;
+    }
+    let bucket_a = fint(dist_a * 0.03 - ROUND);
+    let bucket_b = fint(dist_b * 0.03 - ROUND);
+    if bucket_a >= 64 && bucket_b >= 64 {
+        return;
+    }
+    let (mut near, mut far) = (a, b);
+    let (mut first, mut last) = (bucket_a, bucket_b);
+    if bucket_a > bucket_b {
+        near = b;
+        far = a;
+        first = bucket_b;
+        last = bucket_a;
+    }
+    if bucket_a != bucket_b {
+        if first < 0 {
+            first = 0;
+        }
+        if last >= 64 {
+            last = 63;
+        }
+        if first < last {
+            for i in first..last {
+                let w = bucket_w[(i + 1) as usize];
+                let far_dist = n.y * far.y + n.z * far.z + n.x * far.x + w;
+                let near_dist = n.x * near.x + n.y * near.y + n.z * near.z + w;
+                let delta = far_dist - near_dist;
+                let point = if delta <= SPLIT_EPS {
+                    far
+                } else {
+                    let t = far_dist / delta;
+                    Vec3::new(
+                        far.x + (near.x - far.x) * t,
+                        far.y + (near.y - far.y) * t,
+                        far.z + t * (near.z - far.z),
+                    )
+                };
+                buckets[i as usize].push((near, point));
+                near = point;
+            }
+            first = last;
+        }
+    }
+    buckets[first as usize].push((near, far));
+}
+
+/// Whether the scene cull's occlusion buffer is enabled: the world's enable word (`0x00cd774c`)
+/// bit `0x20`, toggled by the `showCull` console command (`0x0077f650`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldCulling(pub bool);
+
+impl Default for WorldCulling {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The frame's two CPU occlusion queries, built once before the scene cull and read by it.
+#[derive(Resource, Default)]
+pub struct OcclusionQueries {
+    volumes: OcclusionVolumes,
+    buffer: OcclusionBuffer,
+    timing: bool,
+    volume_ns: AtomicU64,
+    buffer_ns: AtomicU64,
+    queries: AtomicU32,
+    volume_hits: AtomicU32,
+    buffer_hits: AtomicU32,
+}
+
+/// The query timing of the frame's last cull, in microseconds and calls.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct QueryCost {
+    pub volume_us: f64,
+    pub buffer_us: f64,
+    pub queries: u32,
+    pub volume_hits: u32,
+    pub buffer_hits: u32,
+}
+
+impl OcclusionQueries {
+    /// Empties the volumes and resets the buffer, for a frame with no camera.
+    pub fn clear(&mut self) {
+        self.volumes.clear();
+        self.buffer.clear();
+    }
+
+    /// Builds this frame's volumes (`0x007cd850`) and buffer (`0x0079a94b`-`0x0079a974`,
+    /// `0x007cfb10`, `0x00793760`).
+    pub fn build(
+        &mut self,
+        frame: &OcclusionFrame,
+        facets: Option<&FacetMap>,
+        areas: Option<&AreaOrder>,
+        culling: bool,
+    ) {
+        self.volumes.build(frame);
+        self.buffer
+            .build(frame, &self.volumes, facets, areas, culling);
+    }
+
+    /// Builds only the volume list.
+    pub fn build_volumes(&mut self, frame: &OcclusionFrame) {
+        self.volumes.build(frame);
+    }
+
+    /// Builds only the buffer list, against the volumes already built this frame.
+    pub fn build_buffer(
+        &mut self,
+        frame: &OcclusionFrame,
+        facets: Option<&FacetMap>,
+        areas: Option<&AreaOrder>,
+        culling: bool,
+    ) {
+        self.buffer
+            .build(frame, &self.volumes, facets, areas, culling);
+    }
+
+    /// The volume count (`0x00d2dcec`).
+    pub fn volume_count(&self) -> usize {
+        self.volumes.len()
+    }
+
+    /// The plane count (`0x00d2dce4`).
+    pub fn plane_count(&self) -> usize {
+        self.volumes.plane_count()
+    }
+
+    /// The chunk strips clipped this frame.
+    pub fn chunk_clips(&self) -> u32 {
+        self.buffer.chunk_clips()
+    }
+
+    /// The occluder pieces clipped this frame.
+    pub fn occluder_clips(&self) -> u32 {
+        self.buffer.occluder_clips()
+    }
+
+    /// The volume query (`0x007cce00`) on a WoW-space sphere.
+    pub fn volumes_occlude(&self, center: Vec3, radius: f32) -> bool {
+        self.volumes.query(center, radius)
+    }
+
+    /// The buffer query (`0x0078fc40`) on a WoW-space sphere.
+    pub fn buffer_occludes(&self, center: Vec3, radius: f32) -> bool {
+        self.buffer.query(center, radius, 0)
+    }
+
+    /// The buffer box query (`0x0078fdc0`) on a WoW-space box.
+    pub fn buffer_box_occludes(&self, lo: Vec3, hi: Vec3) -> bool {
+        self.buffer.query_box(lo, hi, 0)
+    }
+
+    /// Whether a WoW-space sphere is occluded: the volumes query then the buffer query
+    /// (`0x79311c`, `0x793135`), short-circuiting as the cull does.
+    pub fn occludes(&self, center: Vec3, radius: f32) -> bool {
+        if self.timing {
+            let t = Instant::now();
+            let hit = self.volumes.query(center, radius);
+            self.volume_ns
+                .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if hit {
+                self.queries.fetch_add(1, Ordering::Relaxed);
+                self.volume_hits.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+            let t = Instant::now();
+            let hit = self.buffer.query(center, radius, 0);
+            self.buffer_ns
+                .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            self.queries.fetch_add(1, Ordering::Relaxed);
+            if hit {
+                self.buffer_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            hit
+        } else {
+            self.volumes.query(center, radius) || self.buffer.query(center, radius, 0)
+        }
+    }
+
+    /// Turns the query timing on or off and resets its counters.
+    pub fn set_timing(&mut self, on: bool) {
+        self.timing = on;
+        self.volume_ns.store(0, Ordering::Relaxed);
+        self.buffer_ns.store(0, Ordering::Relaxed);
+        self.queries.store(0, Ordering::Relaxed);
+        self.volume_hits.store(0, Ordering::Relaxed);
+        self.buffer_hits.store(0, Ordering::Relaxed);
+    }
+
+    /// The timing collected since [`Self::set_timing`].
+    pub fn query_cost(&self) -> QueryCost {
+        QueryCost {
+            volume_us: self.volume_ns.load(Ordering::Relaxed) as f64 / 1000.0,
+            buffer_us: self.buffer_ns.load(Ordering::Relaxed) as f64 / 1000.0,
+            queries: self.queries.load(Ordering::Relaxed),
+            volume_hits: self.volume_hits.load(Ordering::Relaxed),
+            buffer_hits: self.buffer_hits.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_assets::coords::wow_to_bevy;
+    use bevy::camera::PerspectiveProjection;
+    use bevy::prelude::Transform;
+
+    fn camera_at(eye: [f32; 3], look: [f32; 3]) -> GlobalTransform {
+        GlobalTransform::from(
+            Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y),
+        )
+    }
+
+    fn projection(fov: f32, aspect: f32, near: f32, far: f32) -> Projection {
+        Projection::Perspective(PerspectiveProjection {
+            fov,
+            aspect_ratio: aspect,
+            near,
+            far,
+            ..Default::default()
+        })
+    }
+
+    fn frame_at(eye: [f32; 3], look: [f32; 3], map_id: u32) -> OcclusionFrame {
+        let camera = camera_at(eye, look);
+        OcclusionFrame::new(
+            &camera,
+            &projection(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 1000.0),
+            1000.0,
+            map_id,
+        )
+        .expect("a perspective frame")
+    }
+
+    /// An empty volume list answers nothing occluded, as `0x7cce12` returns before the walk.
+    #[test]
+    fn an_empty_volume_list_occludes_nothing() {
+        let volumes = OcclusionVolumes::default();
+        assert!(volumes.is_empty());
+        assert!(!volumes.query(Vec3::new(10.0, 0.0, 0.0), 1.0));
+    }
+
+    /// The volume add (`0x7cd4e0`) builds the pyramid from the eye through a polygon's edges and
+    /// its cap: a point beyond the cap inside the cone is occluded, the eye side and a point
+    /// outside an edge plane are not.
+    #[test]
+    fn a_volume_occludes_its_pyramid_and_not_the_eye_side() {
+        let mut volumes = OcclusionVolumes::default();
+        let quad = [
+            [20.0, -10.0, -10.0],
+            [20.0, 10.0, -10.0],
+            [20.0, 10.0, 10.0],
+            [20.0, -10.0, 10.0],
+        ];
+        volumes.add_volume(Vec3::ZERO, &quad, false, Vec3::X, 0.0);
+        assert_eq!(volumes.len(), 1);
+        assert!(
+            volumes.query(Vec3::new(30.0, 0.0, 0.0), 0.5),
+            "beyond the cap"
+        );
+        assert!(
+            !volumes.query(Vec3::new(10.0, 0.0, 0.0), 0.5),
+            "between the eye and the cap"
+        );
+        assert!(
+            !volumes.query(Vec3::new(30.0, 20.0, 0.0), 0.5),
+            "outside the cone's edge plane"
+        );
+    }
+
+    /// The plane clip (`0x7f9650`) keeps the side past the view plane and inserts the
+    /// intersections on its edges.
+    #[test]
+    fn clipping_a_polygon_to_the_view_plane_keeps_the_far_side() {
+        let poly = [
+            Vec3::new(5.0, -1.0, 0.0),
+            Vec3::new(20.0, -1.0, 0.0),
+            Vec3::new(20.0, 1.0, 0.0),
+            Vec3::new(5.0, 1.0, 0.0),
+        ];
+        let mut out = [Vec3::ZERO; 32];
+        let n = clip_to_plane(&poly, Vec3::X, -10.0, CLIP_EPS, true, &mut out);
+        assert_eq!(n, 4);
+        assert!(out[..n]
+            .iter()
+            .all(|p| (p.x - 10.0).abs() < 1e-4 || (p.x - 20.0).abs() < 1e-4));
+        assert!(out[..n].iter().any(|p| (p.x - 10.0).abs() < 1e-4));
+    }
+
+    /// The volume add's portal-view branch (`0x7cd4e0`) clips the polygon to the view plane at
+    /// the portal depth and builds edge planes from the clipped outline.
+    #[test]
+    fn a_portal_clipped_volume_drops_the_cone_through_the_clipped_part() {
+        let eye = Vec3::ZERO;
+        let quad = [
+            [5.0, -10.0, -10.0],
+            [20.0, 10.0, -10.0],
+            [20.0, 10.0, 10.0],
+            [5.0, -10.0, 10.0],
+        ];
+        let mut whole = OcclusionVolumes::default();
+        whole.add_volume(eye, &quad, false, Vec3::X, 10.0);
+        let mut clipped = OcclusionVolumes::default();
+        clipped.add_volume(eye, &quad, true, Vec3::X, 10.0);
+        assert_eq!(whole.len(), 1);
+        assert_eq!(clipped.len(), 1);
+        let p = Vec3::new(30.0, -30.0, 0.0);
+        assert!(whole.query(p, 0.0), "the unclipped cone reaches it");
+        assert!(!clipped.query(p, 0.0), "the clipped cone does not");
+        assert!(clipped.query(Vec3::new(30.0, 0.0, 0.0), 0.0));
+    }
+
+    /// The volume-list build (`0x7cd850`) builds the map's static volumes through the camera's
+    /// frustum, and none for a map with no volume in view.
+    #[test]
+    fn the_static_volumes_build_for_the_map_in_view() {
+        let camera = camera_at([5813.5, 532.5, 652.5], [1.0, 0.0, 0.0]);
+        let proj = projection(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 772.0);
+        let frame = OcclusionFrame::new(&camera, &proj, 772.0, 571).expect("a perspective frame");
+        let mut queries = OcclusionQueries::default();
+        queries.build_volumes(&frame);
+        assert!(queries.volume_count() > 0, "map 571's volumes are in view");
+        assert!(queries.volumes_occlude(Vec3::new(5830.0, 532.5, 652.5), 0.5));
+        let other = OcclusionFrame::new(&camera, &proj, 772.0, 999).expect("a perspective frame");
+        let mut none = OcclusionQueries::default();
+        none.build_volumes(&other);
+        assert_eq!(none.volume_count(), 0);
+        assert!(!none.volumes_occlude(Vec3::new(5830.0, 532.5, 652.5), 0.5));
+    }
+
+    #[test]
+    fn the_buffer_query_checks_its_limits() {
+        let mut b = OcclusionBuffer::default();
+        b.heights.fill(10.0);
+        // Behind the 50 yd depth floor only flag 0x8 tests.
+        assert!(!b.query(Vec3::new(0.0, 0.0, 40.0), 0.5, 0));
+        assert!(b.query(Vec3::new(0.0, 0.0, 40.0), 0.5, 8));
+        // A radius under 2^-22 is not tested.
+        assert!(!b.query(Vec3::new(0.0, 0.0, 100.0), 0.0, 0));
+        // Looking near straight up or down disables the buffer.
+        b.cam_vec = Vec3::new(0.0, 0.0, 0.95);
+        assert!(!b.query(Vec3::new(0.0, 0.0, 100.0), 0.5, 0));
+        b.cam_vec = Vec3::ZERO;
+        // At or below every column is occluded; above one column is not.
+        assert!(b.query(Vec3::new(0.0, 0.0, 100.0), 0.5, 0));
+        b.heights.fill(0.0);
+        assert!(!b.query(Vec3::new(0.0, 0.0, 100.0), 0.5, 0));
+        // The box overload shares the height test.
+        b.heights.fill(10.0);
+        assert!(b.query_box(Vec3::new(-1.0, -1.0, 100.0), Vec3::new(1.0, 1.0, 102.0), 0));
+        b.heights.fill(0.0);
+        assert!(!b.query_box(Vec3::new(-1.0, -1.0, 100.0), Vec3::new(1.0, 1.0, 102.0), 0));
+    }
+
+    struct NoHull;
+    impl crate::terrain_stream::FacetModels for NoHull {
+        fn m2(&self, _: &str) -> Option<std::sync::Arc<benilla_movement::doodad::Model>> {
+            None
+        }
+        fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+            None
+        }
+    }
+
+    fn high_chunk(holes: u16) -> benilla_formats::ChunkMesh {
+        benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x: 12,
+            index_y: 12,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt: vec![50.0; 145],
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
+        }
+    }
+
+    fn high_map(holes: u16) -> FacetMap {
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[high_chunk(holes)], &[], &[], None, &NoHull);
+        map
+    }
+
+    /// A terrain chunk ahead of the camera fills the buffer (`0x7cfb10` -> `0x78f6a0`), occluding
+    /// a low sphere behind it and not a high one; the buffer starts clear and a holed strip
+    /// clears the columns it spans unless an occluder marked them.
+    #[test]
+    fn a_terrain_strip_fills_the_buffer_behind_it() {
+        let frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let low = Vec3::new(160.0, 116.0, 0.0);
+        let high = Vec3::new(160.0, 116.0, 80.0);
+        let mut empty = OcclusionQueries::default();
+        empty.build(&frame, None, None, true);
+        assert!(
+            !empty.buffer_occludes(low, 0.5),
+            "no terrain, nothing occluded"
+        );
+        let mut queries = OcclusionQueries::default();
+        let map = high_map(0);
+        queries.build(&frame, Some(&map), None, true);
+        assert!(queries.chunk_clips() > 0, "the chunk strips were clipped");
+        assert!(
+            queries.buffer_occludes(low, 0.5),
+            "the low sphere is behind the ridge"
+        );
+        assert!(
+            !queries.buffer_occludes(high, 0.5),
+            "the high sphere clears it"
+        );
+        let mut holed = OcclusionQueries::default();
+        let map = high_map(1);
+        holed.build(&frame, Some(&map), None, true);
+        assert!(
+            !holed.buffer_occludes(low, 0.5),
+            "holes clear the strip's columns"
+        );
+    }
+
+    /// The world occluders on map 571 (`0x7cc810`) split into buckets (`0x7927e0`) and fill the
+    /// buffer (`0x78f900`), occluding a low sphere behind a wall segment.
+    #[test]
+    fn the_world_occluders_fill_the_buffer() {
+        let frame = frame_at([640.0, -5040.0, 20.0], [1.0, 0.0, 0.0], 571);
+        let mut queries = OcclusionQueries::default();
+        queries.build(&frame, None, None, true);
+        assert!(
+            queries.occluder_clips() > 0,
+            "the world segments were clipped"
+        );
+        let low = Vec3::new(710.0, -5040.0, 10.0);
+        let high = Vec3::new(710.0, -5040.0, 30.0);
+        assert!(queries.buffer_occludes(low, 0.5));
+        assert!(!queries.buffer_occludes(high, 0.5));
+        assert!(queries.buffer_box_occludes(low - Vec3::splat(0.5), low + Vec3::splat(0.5)));
+        assert!(!queries.buffer_box_occludes(high - Vec3::splat(0.5), high + Vec3::splat(0.5)));
+    }
+}

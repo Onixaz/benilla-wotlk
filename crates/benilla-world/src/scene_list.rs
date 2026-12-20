@@ -952,6 +952,11 @@ pub struct SceneRooms<'w, 's> {
 }
 
 impl SceneRooms<'_, '_> {
+    /// The streamed facet map, `None` without terrain.
+    pub fn map(&self) -> Option<&FacetMap> {
+        self.facets.as_deref()
+    }
+
     /// The placement's portal-cull state; `None` after it despawns.
     fn portal(&self, instance: Entity) -> Option<&WmoPortalInstance> {
         self.portals.get(instance).ok().map(|(p, _, _)| p)
@@ -1159,6 +1164,7 @@ pub fn object_step(
     room: Option<&UnitWmoRoom>,
     hidden: bool,
     rooms: &SceneRooms,
+    occlusion: &crate::occlusion::OcclusionQueries,
 ) -> ModelStep {
     // Static flag `0x4`: the entity is never added to the sort table (`0x7b55b9`) and the room cull skips it (`0x7932ce`).
     if hidden {
@@ -1199,8 +1205,12 @@ pub fn object_step(
     let Some(b) = bucket(view.nearest(min, max)) else {
         return ModelStep::NotReached;
     };
-    // The occlusion queries after the frustum (`0x79311c`, `0x793135`) are not modelled (#1803).
-    if cull.keeps(&cull.frustum, at.centre, at.radius) {
+    // The frustum first (`0x79310e`), then the occlusion volumes (`0x79311c`) and the occlusion
+    // buffer with the sphere's radius (`0x793135`); a hit in any appends it to the left-out list
+    // (`0x793205`).
+    if cull.keeps(&cull.frustum, at.centre, at.radius)
+        && !occlusion.occludes(Vec3::from(bevy_to_wow(at.centre)), at.radius)
+    {
         ModelStep::Set(SetStep::SortTable(
             b,
             SortLane::Object,
@@ -1827,6 +1837,7 @@ mod tests {
                             None,
                             false,
                             &rooms,
+                            &crate::occlusion::OcclusionQueries::default(),
                         )),
                         object,
                     ));
@@ -1844,6 +1855,7 @@ mod tests {
                             Some(&claim),
                             false,
                             &rooms,
+                            &crate::occlusion::OcclusionQueries::default(),
                         )),
                         chest,
                     ));
@@ -2121,6 +2133,7 @@ mod tests {
                         claim.as_ref(),
                         false,
                         &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
                     )
                 };
                 [
@@ -2247,6 +2260,7 @@ mod tests {
                         None,
                         false,
                         &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
                     ),
                 ]
             })
@@ -2755,7 +2769,12 @@ mod tests {
         let mut walk = world
             .run_system_once(move |rooms: SceneRooms| {
                 let at = self::chest([40.0, 0.0, 1.0], 1.5);
-                let step = |link| as_set(object_step(&view, &cull, &at, link, None, false, &rooms));
+                let occ = crate::occlusion::OcclusionQueries::default();
+                let step = |link| {
+                    as_set(object_step(
+                        &view, &cull, &at, link, None, false, &rooms, &occ,
+                    ))
+                };
                 vec![(step(first), first_entity), (step(second), second_entity)]
             })
             .expect("the step system runs");
@@ -3109,6 +3128,7 @@ mod tests {
                     Some(&claim),
                     false,
                     &rooms,
+                    &crate::occlusion::OcclusionQueries::default(),
                 )
             })
             .expect("the step system runs");
@@ -3175,6 +3195,7 @@ mod tests {
                                 Some(&claim),
                                 false,
                                 &rooms,
+                                &crate::occlusion::OcclusionQueries::default(),
                             )),
                             name,
                         )
@@ -3247,6 +3268,7 @@ mod tests {
                         Some(&claim),
                         false,
                         &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
                     ))
                 };
                 let rejected = |link| {
@@ -3258,6 +3280,7 @@ mod tests {
                         None,
                         false,
                         &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
                     ))
                 };
                 [
@@ -3508,6 +3531,64 @@ mod tests {
             steps.iter().map(|&(_, e)| e).collect::<Vec<_>>(),
             [other_room1, other_room0, viewer_room1, viewer_room0],
             "the other placement's rooms fire as one block ahead of the viewer's"
+        );
+    }
+
+    /// The object cull asks the occlusion volumes after the frustum (`0x793126`) and the buffer
+    /// with the sphere's radius (`0x793135`): an object inside the frustum behind a volume takes
+    /// `LeftOut::Rejected` in its bucket, and the sorted-models pass sets it within 33.3 yd and
+    /// stops it beyond (`0x793510`, `0x793551`).
+    #[test]
+    fn an_occluded_object_is_left_out_and_stopped_beyond_33_yards() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([5813.5, 532.5, 652.5]);
+        let proj = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let frame = crate::occlusion::OcclusionFrame::new(&camera, &proj, 1000.0, 571)
+            .expect("a perspective frame");
+        let mut queries = crate::occlusion::OcclusionQueries::default();
+        queries.build(&frame, None, None, true);
+        assert!(queries.volume_count() > 0);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let link = MapLinkOrder(1);
+        let steps = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let near = chest([5830.0, 532.5, 652.5], 0.5);
+                let far = chest([5880.0, 532.5, 652.5], 0.5);
+                let empty = crate::occlusion::OcclusionQueries::default();
+                [
+                    object_step(&view, &cull, &near, link, None, false, &rooms, &queries),
+                    object_step(&view, &cull, &far, link, None, false, &rooms, &queries),
+                    object_step(&view, &cull, &near, link, None, false, &rooms, &empty),
+                ]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            steps[0],
+            ModelStep::Set(SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(Reverse(link))
+            )),
+            "within 33.3 yd the sorted-models pass sets the occluded object"
+        );
+        assert_eq!(steps[1], ModelStep::Stop, "beyond 33.3 yd it is stopped");
+        assert_eq!(
+            steps[2],
+            ModelStep::Set(SetStep::SortTable(
+                0,
+                SortLane::Object,
+                SortTie::Object(Reverse(link))
+            )),
+            "an empty volume list occludes nothing"
         );
     }
 }

@@ -575,6 +575,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // breath's puff and the swing impacts.
     ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
     // (Their `creature_anim` and `entities` systems take those modules' rows.)
+    ("benilla_app::occlusion::", "Post/Scene"),
     ("benilla_app::scene_keys::", "Post/Scene"),
     // A GameObject model's completion callback and its re-arm, called inside the time advance
     // (`0x832415`).

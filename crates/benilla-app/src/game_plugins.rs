@@ -126,6 +126,7 @@ impl PluginGroup for GamePlugins {
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
             .add(crate::go_difficulty::plugin)
+            .add(crate::occlusion::OcclusionPlugin)
             .add(crate::scene_keys::plugin)
             .add(PlayerPlugin)
             .add(crate::screen_fade::ScreenFadePlugin)

@@ -2553,6 +2553,7 @@ mod tests {
                     Some(&claim),
                     false,
                     &rooms,
+                    &crate::occlusion::OcclusionQueries::default(),
                 )
             })
             .expect("the step system runs");

@@ -341,6 +341,7 @@ mod tests {
     fn scene_app() -> App {
         let mut app = bare_app();
         app.init_resource::<crate::scene_keys::AnimateList>();
+        app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
         app.add_systems(
             PostUpdate,
             crate::scene_keys::cull_scene_anim_list
