@@ -227,6 +227,111 @@ fn vis(app: &App, entity: Entity) -> Visibility {
     *app.world().entity(entity).get::<Visibility>().unwrap()
 }
 
+/// A world camera at the origin facing WoW +X, so the particle sim runs.
+fn add_camera(app: &mut App) {
+    use bevy::camera::{Camera, PerspectiveProjection, Projection};
+    let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+        benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+        Vec3::Y,
+    );
+    let projection = Projection::Perspective(PerspectiveProjection {
+        fov: std::f32::consts::FRAC_PI_2,
+        aspect_ratio: 1.0,
+        near: 0.1,
+        far: 1000.0,
+        ..default()
+    });
+    let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+        &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+    );
+    app.world_mut().spawn((
+        benilla_world::view::WorldCamera,
+        looking,
+        GlobalTransform::from(looking),
+        frustum,
+        Camera::default(),
+        projection,
+    ));
+}
+
+/// An emitter belonging to the unit's own base model, spawned through the real spawn path.
+fn spawn_emitter_for(app: &mut App, unit: Entity) -> Entity {
+    use benilla_world::particles::{spawn_emitter, EmitClock, EmitterFrames, OwnerLoss};
+    use bevy::ecs::system::RunSystemOnce;
+    let emitter = benilla_assets::ModelEmitter {
+        def: benilla_world::testing::plain_particle_def(),
+        texture: Some(Handle::default()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = app
+        .world_mut()
+        .run_system_once(move |mut commands: Commands| -> Option<Entity> {
+            spawn_emitter(
+                &mut commands,
+                &emitter,
+                Transform::IDENTITY,
+                EmitterFrames {
+                    owner: Some((unit, [0.0; 3])),
+                    anchor: Some(unit),
+                    alpha: Some(unit),
+                    light_node: Some(unit),
+                    on_owner_loss: OwnerLoss::Free,
+                    link_root: Some(unit),
+                },
+                EmitClock::Pinned,
+            )
+        })
+        .expect("the spawn system runs")
+        .expect("the emitter spawns");
+    app.world_mut()
+        .entity_mut(e)
+        .insert(GlobalTransform::IDENTITY);
+    e
+}
+
+fn emitter_drawn(app: &App, e: Entity) -> bool {
+    app.world()
+        .get::<benilla_world::particles::ParticleEmitter>(e)
+        .expect("the emitter")
+        .drawn()
+}
+
+/// An attached model's root, carrying its own `Visibility`, with one batch under it.
+fn spawn_attached_root(app: &mut App, unit: Entity, visibility: Visibility) -> Entity {
+    let joint = app
+        .world_mut()
+        .spawn((Transform::default(), ChildOf(unit)))
+        .id();
+    let root = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            visibility,
+            ParentModel(unit),
+            ChildOf(joint),
+        ))
+        .id();
+    app.world_mut().spawn((
+        Transform::default(),
+        GlobalTransform::IDENTITY,
+        Visibility::Inherited,
+        ModelPart {
+            kind: ModelKind::Creature,
+            blend: benilla_formats::ModelBlend::Opaque,
+        },
+        bevy::mesh::MeshTag(0),
+        MeshMaterial3d::<benilla_assets::materials::WowModelMaterial>(Handle::default()),
+        ChildOf(root),
+    ));
+    root
+}
+
 /// `UNIT_FIELD_FLAGS_2` bit `0x2` sets the base model's hide (`0x73e3e1`-`0x73e3fe`) and the
 /// scene's draw walk skips its batches (`0x821c7f`-`0x821c86`); an attached model's batch draws.
 #[test]
@@ -294,5 +399,62 @@ fn clearing_the_flags2_bit_shows_the_base_model_on_the_next_update() {
         vis(&app, attached),
         Visibility::Inherited,
         "its attached model still draws"
+    );
+}
+
+/// A unit with `UNIT_FIELD_FLAGS_2` bit `0x2` set and no attached model shown has its base model
+/// out of the particle list (`0x4f8e35`-`0x4f8e8c`, `0x828f05`): its own emitters stop drawing,
+/// and clearing the bit draws them again.
+#[test]
+fn a_flags2_unit_with_no_shown_attachment_stops_drawing_its_own_emitters() {
+    let mut app = scene_app();
+    add_camera(&mut app);
+    let unit = spawn_unit(&mut app, 0x2);
+    let _base = spawn_base_part(&mut app, unit, false);
+    let emitter = spawn_emitter_for(&mut app, unit);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(
+        !emitter_drawn(&app, emitter),
+        "the unit's own emitter is out of the particle list"
+    );
+    app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 =
+        benilla_protocol::ObjectFields::from_pairs(&[(FIELD_UNIT_FLAGS_2, 0)]);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(
+        emitter_drawn(&app, emitter),
+        "clearing bit 0x2 draws its emitter again"
+    );
+}
+
+/// The unit visibility check tests each attached model (`0x730fad`-`0x730fd1`): while one is
+/// shown the unit stays in the particle list, and once none shows the unit's own emitters stop.
+#[test]
+fn a_flags2_unit_keeps_its_own_emitters_while_an_attached_model_shows() {
+    let mut app = scene_app();
+    add_camera(&mut app);
+    let unit = spawn_unit(&mut app, 0x2);
+    let _base = spawn_base_part(&mut app, unit, false);
+    let root = spawn_attached_root(&mut app, unit, Visibility::Hidden);
+    let emitter = spawn_emitter_for(&mut app, unit);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(
+        !emitter_drawn(&app, emitter),
+        "no shown attachment leaves the unit hidden"
+    );
+    *app.world_mut()
+        .get_mut::<Visibility>(root)
+        .expect("the attached root's visibility") = Visibility::Inherited;
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(
+        emitter_drawn(&app, emitter),
+        "a shown attached model keeps the unit's emitter drawn"
     );
 }

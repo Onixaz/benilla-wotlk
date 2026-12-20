@@ -1683,6 +1683,93 @@ mod tests {
         assert_eq!(hover(&mut world, false), None, "and not once it ends");
     }
 
+    /// A unit with `UNIT_FIELD_FLAGS_2` bit `0x2` set and its base model present: the visibility
+    /// check keeps it out of the world frame's model list (`0x4f8da9`-`0x4f8e32`) while no
+    /// attached model shows, so the hit test never sees it; a shown attachment or a cleared bit
+    /// puts it back.
+    #[test]
+    fn a_flags2_unit_with_no_shown_attachment_leaves_the_pick() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        pick_world_in(app.world_mut());
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        crate::game_loop::map_post_sets(&mut app);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0));
+        let unit = app
+            .world_mut()
+            .spawn((
+                Guid(10),
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                at,
+                InheritedVisibility::VISIBLE,
+                store(0x2),
+            ))
+            .id();
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        app.world_mut().spawn((
+            ChildOf(unit),
+            CreaturePickPart,
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            at,
+            InheritedVisibility::VISIBLE,
+        ));
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        app.update();
+        app.update();
+        assert_eq!(pick(&mut app), None, "hidden, the hit test never sees it");
+        let attached = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                benilla_world::model_fade::ParentModel(unit),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "an attached model showing keeps the unit in the model list"
+        );
+        *app.world_mut()
+            .get_mut::<Visibility>(attached)
+            .expect("the attached root's visibility") = Visibility::Hidden;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no shown attachment takes the unit out again"
+        );
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0).0;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "clearing bit 0x2 restores the pick"
+        );
+    }
+
     /// A corpse is a candidate outside targeting (`0x5c` carries flag `0x40`); while targeting,
     /// only under a word in `0x8600` and only one the corpse filter passes, as
     /// [`crate::spell::CorpsePick`] carries the standing word to the picker.
