@@ -98,11 +98,41 @@ fn publish(lua: &Lua, name: Option<&str>, t: &Table) -> mlua::Result<()> {
 pub(crate) fn owner_wrapper(lua: &Lua, owner: Owner) -> mlua::Result<Table> {
     match owner {
         Owner::Frame(h) => {
-            let id = crate::script::model_mut_of(lua).frame_id(h);
+            let cached = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .frame_to_id
+                .get(&h)
+                .copied();
+            let id = match cached {
+                Some(id) => id,
+                None => {
+                    let mut model = crate::script::model_mut_of(lua);
+                    let quiet = model.epoch();
+                    let id = model.frame_id(h);
+                    model.set_epoch(quiet);
+                    id
+                }
+            };
             frame_wrapper(lua, id)
         }
         Owner::Region(r) => {
-            let id = crate::script::model_mut_of(lua).region_id(r);
+            let cached = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .region_to_id
+                .get(&r)
+                .copied();
+            let id = match cached {
+                Some(id) => id,
+                None => {
+                    let mut model = crate::script::model_mut_of(lua);
+                    let quiet = model.epoch();
+                    let id = model.region_id(r);
+                    model.set_epoch(quiet);
+                    id
+                }
+            };
             crate::script::region::region_wrapper(lua, id)
         }
     }
@@ -432,14 +462,18 @@ fn install_object_methods(lua: &Lua, m: &Table, type_name: &'static str) -> mlua
         lua.create_function(move |lua, this: Table| {
             let id = this_id(lua, &this, group)?;
             if group {
-                let owner = crate::script::model_mut_of(lua)
+                let owner = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data")
                     .anims
                     .groups
                     .get(&id)
                     .map(|g| g.owner);
                 return owner.map(|o| owner_wrapper(lua, o)).transpose();
             }
-            let g = crate::script::model_mut_of(lua)
+            let g = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
                 .anims
                 .anims
                 .get(&id)

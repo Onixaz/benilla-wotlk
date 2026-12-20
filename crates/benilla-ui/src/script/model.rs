@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::layout::{LayoutInput, LayoutSolver, Rect};
-use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
+use crate::widget::{FrameHandle, HandleMap, HandleSet, RegionHandle, WidgetArena};
 
 use super::{
     auction, backdrop, calendar, char_stats, chat_window, colorselect, container, cursor, guild,
@@ -139,7 +139,7 @@ pub(crate) struct Model {
     pub(crate) measure_dirty: Option<Vec<crate::widget::RegionHandle>>,
     /// Per message frame, `(lines_gen, env hash)` at its last request-free sweep; a match skips it.
     /// A destroyed frame's entry is inert: generational handles never match again.
-    pub(crate) msg_swept: std::collections::HashMap<crate::widget::FrameHandle, (u64, u64)>,
+    pub(crate) msg_swept: HandleMap<FrameHandle, (u64, u64)>,
     /// Lines the message sweep hashed; a settled second sweep hashes none.
     pub(crate) msg_lines_hashed: u64,
     /// Under `WOW_LAYOUT_VERIFY`, the resolve just taken was incremental and owes a full re-run.
@@ -193,7 +193,7 @@ pub(crate) struct Model {
     pub(crate) region_name_by_id: HashMap<u32, String>,
 
     /// Which handlers each frame has; the closures themselves live in Lua's `REG_SCRIPTS` table.
-    pub(crate) scripts: HashMap<FrameHandle, HashSet<&'static str>>,
+    pub(crate) scripts: HandleMap<FrameHandle, HashSet<&'static str>>,
     /// Frames with an `OnUpdate` script and their ids, kept by `SetScript`.
     pub(crate) on_update_frames: Vec<(FrameHandle, u32)>,
     /// Bumped when a frame gains or loses an `OnUpdate` or an animation group starts: the update
@@ -205,9 +205,9 @@ pub(crate) struct Model {
     pub(crate) on_update_model_frames: Vec<FrameHandle>,
     /// Frames inside their XML load, from its start to their `<Frames>` (`+0x130`, set at
     /// `0x4903b2`, cleared at `0x490421`): their show, hide and enable scripts stay quiet.
-    pub(crate) xml_loading: HashSet<FrameHandle>,
+    pub(crate) xml_loading: HandleSet<FrameHandle>,
     /// Frames whose XML explicitly sets protection; dependencies are derived on demand.
-    pub(crate) protected_frames: HashSet<FrameHandle>,
+    pub(crate) protected_frames: HandleSet<FrameHandle>,
     pub(crate) protection_cache: std::cell::RefCell<super::object::protection::Cache>,
     /// Per model file, a pane clock's sequences and bounds, read by the host off the `MD20`.
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
@@ -222,7 +222,7 @@ pub(crate) struct Model {
     /// profiling on or off (`0x81aa00` bumps the event's count before its listeners run);
     /// `GetEventCPUUsage` answers the sum. A cell, so counting is no model mutation.
     pub(crate) event_signals: std::cell::Cell<u32>,
-    pub(crate) frame_events: HashMap<FrameHandle, HashSet<String>>,
+    pub(crate) frame_events: HandleMap<FrameHandle, HashSet<String>>,
     /// `RegisterAllEvents` frames in registration order, dispatched after an event's own list and
     /// cleared only by `UnregisterAllEvents`. Deviation: a flag, not the reference's append to
     /// every event's list (which orders by registration time and lets `UnregisterEvent` drop one
@@ -255,7 +255,7 @@ pub(crate) struct Model {
     /// Per frame, when its last single `OnClick` fired: the client's button `[+0x334]`, the whole
     /// double-click state. It has no button identity (left then right makes a double), is zeroed
     /// when a double fires, and nothing else clears it, not hide, disable or the cursor leaving.
-    pub(crate) last_click: HashMap<FrameHandle, f64>,
+    pub(crate) last_click: HandleMap<FrameHandle, f64>,
 
     /// Frames the last resolve resized, `(id, width, height)`, owed `OnSizeChanged` outside it.
     pub(crate) pending_size_changed: Vec<(u32, f32, f32)>,
@@ -400,9 +400,9 @@ pub(crate) struct Model {
     /// The taint each tainted handler was set under, by frame id and script kind.
     pub(crate) script_taint: HashMap<u32, Vec<(&'static str, u8)>>,
     /// Frames whose attributes stay open to any code until the next layer update (`0x48ecf0`).
-    pub(crate) attribute_changes_allowed: HashSet<FrameHandle>,
+    pub(crate) attribute_changes_allowed: HandleSet<FrameHandle>,
     /// Frames with `EnableJoystick` on.
-    pub(crate) joystick_enabled: HashSet<FrameHandle>,
+    pub(crate) joystick_enabled: HandleSet<FrameHandle>,
     /// Bytes per tag at the last `UpdateAddOnMemoryUsage`.
     pub(crate) addon_memory: Vec<usize>,
     /// The recorded chat lines and the complaints filed from them.
@@ -572,19 +572,19 @@ pub(crate) struct Model {
 
     /// `RegisterForDrag` buttons per frame, compared case-insensitively. Nothing destroys a frame,
     /// so this, `scripts` and `frame_events` are never pruned; a destroy path must prune all three.
-    pub(crate) drag_registered: HashMap<FrameHandle, HashSet<String>>,
+    pub(crate) drag_registered: HandleMap<FrameHandle, HashSet<String>>,
     /// The indented word wrap (style bit `0x20000`) of a message frame's, edit box's or SimpleHTML's
     /// own font, by frame and font slot (SimpleHTML's `P`, `H1`, `H2`, `H3` are 0 to 3; every other
     /// frame has slot 0). A message frame's rows narrow and step in by it
     /// ([`super::LineMeasureRequest::indented`]); an edit box's and a SimpleHTML's are read by
     /// their getter alone (#1468).
-    pub(crate) frame_indented_wrap: HashSet<(FrameHandle, u8)>,
+    pub(crate) frame_indented_wrap: HandleSet<(FrameHandle, u8)>,
     /// The minimap art every minimap shares, by the setter that replaced it (`SetBlipTexture`,
     /// `SetIconTexture`, ...); an absent key is the stock file.
     pub(crate) minimap_art: HashMap<&'static str, String>,
     /// Each frame's drag record ([`cursor::DragRecord`]), armed by a press of a button it
     /// registered for drag, started past the threshold; a frame with none is not armed.
-    pub(crate) drag: HashMap<FrameHandle, cursor::DragRecord>,
+    pub(crate) drag: HandleMap<FrameHandle, cursor::DragRecord>,
     /// The one `StartMoving()` in flight, the client's `root+0xcfc` slot, apart from `drag` as in
     /// the reference: a move outlives the button, since mouse-up's auto-stop skips a Lua drag.
     pub(crate) moving: Option<super::object::FrameMove>,
@@ -756,7 +756,7 @@ pub(crate) struct Model {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) item_sets: HashMap<u32, super::ItemSetView>,
     /// Quest tooltips by quest id, the quests a tooltip asked for, and the tooltips waiting.
-    pub(crate) quest_tooltip_waits: HashMap<FrameHandle, Vec<super::QuestRecord>>,
+    pub(crate) quest_tooltip_waits: HandleMap<FrameHandle, Vec<super::QuestRecord>>,
     /// A waiting item setter is running again, which `SetHyperlink`'s toggle must not read.
     pub(crate) item_setter_again: bool,
     /// The player's level, class, race and skills, for a tooltip's red requirement lines.
@@ -767,7 +767,7 @@ pub(crate) struct Model {
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) pet_spell_tooltips: HashMap<u32, super::SpellTooltipView>,
     /// The tooltips whose item setter missed a record, re-run when it lands.
-    pub(crate) item_tooltip_waits: HashMap<FrameHandle, super::tooltip_item::ItemWait>,
+    pub(crate) item_tooltip_waits: HandleMap<FrameHandle, super::tooltip_item::ItemWait>,
     /// The item setter call running, collecting what it misses.
     pub(crate) item_render: Option<super::tooltip_item::ItemRender>,
     /// The collapse filter where no `questLogCollapseFilter` CVar is registered; -1, every header
@@ -832,7 +832,7 @@ pub(crate) struct Model {
     pub(crate) weapon_enchants: [Option<weapon_enchant::WeaponEnchant>; 2],
 
     /// Tabard designs per `TabardModel`, the app's preview five, the host facts and queued calls.
-    pub(crate) tabard_designs: HashMap<crate::widget::FrameHandle, [i32; 5]>,
+    pub(crate) tabard_designs: HandleMap<FrameHandle, [i32; 5]>,
     pub(crate) tabard_preview: Option<[i32; 5]>,
     /// The `WorldFrame` type's one-shot record: true once the first is made.
     pub(crate) world_frame_made: bool,
@@ -1346,7 +1346,7 @@ impl Model {
             layout_epoch: 0,
             layout_touched: None,
             measure_dirty: None,
-            msg_swept: std::collections::HashMap::new(),
+            msg_swept: HandleMap::default(),
             msg_lines_hashed: 0,
             layout_verify_recheck: false,
             layout_derives: 0,
@@ -1361,7 +1361,7 @@ impl Model {
             region_data: Default::default(),
             backdrops: Default::default(),
             backdrop_slots: Default::default(),
-            simple_html: simplehtml::SimpleHtmlStates::new(),
+            simple_html: simplehtml::SimpleHtmlStates::default(),
             font_objects_by_lower: HashMap::new(),
             region_resolved: Default::default(),
             next_id: 1,
@@ -1371,20 +1371,20 @@ impl Model {
             region_to_id: Default::default(),
             region_names: HashMap::new(),
             region_name_by_id: HashMap::new(),
-            scripts: HashMap::new(),
+            scripts: HandleMap::default(),
             on_update_frames: Vec::new(),
             walk_roster: 0,
             on_size_changed_frames: Vec::new(),
             on_update_model_frames: Vec::new(),
-            xml_loading: HashSet::new(),
-            protected_frames: HashSet::new(),
+            xml_loading: HandleSet::default(),
+            protected_frames: HandleSet::default(),
             protection_cache: Default::default(),
             model_facts: HashMap::new(),
             model_files_loading: HashSet::new(),
             model_instances: 0,
             event_to_frames: HashMap::new(),
             event_signals: std::cell::Cell::new(0),
-            frame_events: HashMap::new(),
+            frame_events: HandleMap::default(),
             all_event_frames: Vec::new(),
             focused_editbox: None,
             window_focused: true,
@@ -1394,7 +1394,7 @@ impl Model {
             mouse_buttons_down: 0,
             mouse_capture: None,
             stored_press: None,
-            last_click: HashMap::new(),
+            last_click: HandleMap::default(),
             pending_size_changed: Vec::new(),
             errors: Vec::new(),
             pending_error_dispatch: Vec::new(),
@@ -1464,8 +1464,8 @@ impl Model {
             taint_log: Vec::new(),
             taint_log_on: false,
             script_taint: HashMap::new(),
-            attribute_changes_allowed: HashSet::new(),
-            joystick_enabled: HashSet::new(),
+            attribute_changes_allowed: HandleSet::default(),
+            joystick_enabled: HandleSet::default(),
             addon_memory: Vec::new(),
             chat_records: Default::default(),
             logging_chat: false,
@@ -1546,10 +1546,10 @@ impl Model {
             swap_gates: HashMap::new(),
             pending_wrap: None,
             ui_cursor: None,
-            drag_registered: HashMap::new(),
-            frame_indented_wrap: HashSet::new(),
+            drag_registered: HandleMap::default(),
+            frame_indented_wrap: HandleSet::default(),
             minimap_art: HashMap::new(),
-            drag: HashMap::new(),
+            drag: HandleMap::default(),
             moving: None,
             sizing: None,
             slider_drag: None,
@@ -1637,7 +1637,7 @@ impl Model {
             #[cfg(any(test, feature = "fixtures"))]
             item_sets: HashMap::new(),
             hovered_link: None,
-            quest_tooltip_waits: HashMap::new(),
+            quest_tooltip_waits: HandleMap::default(),
             item_setter_again: false,
             #[cfg(any(test, feature = "fixtures"))]
             item_stat_asks: HashSet::new(),
@@ -1647,7 +1647,7 @@ impl Model {
             spell_tooltips: HashMap::new(),
             #[cfg(any(test, feature = "fixtures"))]
             pet_spell_tooltips: HashMap::new(),
-            item_tooltip_waits: HashMap::new(),
+            item_tooltip_waits: HandleMap::default(),
             item_render: None,
             quest_log_collapse_filter: -1,
             quest_watch: Default::default(),
@@ -1705,7 +1705,7 @@ impl Model {
             bank_bag_slots: Default::default(),
             inventory_alerts: [0; 12],
             weapon_enchants: [None; 2],
-            tabard_designs: HashMap::new(),
+            tabard_designs: HandleMap::default(),
             tabard_preview: None,
             world_frame_made: false,
             #[cfg(any(test, feature = "fixtures"))]
@@ -2136,7 +2136,13 @@ impl ModelCell {
     }
 
     /// Put the count back to `epoch`, by a caller that took a mutable borrow since and changed
-    /// nothing the extract reads.
+    /// nothing the extract reads. The count then runs backwards, so equal counts mean an equal
+    /// model only if nothing read the count in between: take `epoch` under the same borrow, run no
+    /// Lua before this (no `raise`, `call` or other release of the borrow), and key no cache on the
+    /// count under it (the protection cache, the extract index). Minting an id under it is safe for
+    /// the protection cache: only engine-made frames (the plates, the minimap's model) mint late,
+    /// a protected frame takes one as parent or anchor only once Lua holds its wrapper, and that
+    /// write moves the count.
     pub(crate) fn set_epoch(&mut self, epoch: u64) {
         self.epoch = epoch;
     }

@@ -173,7 +173,7 @@ pub(crate) struct AnimStore {
     pub(crate) anims: HashMap<u32, Anim>,
     owners: HashMap<Owner, OwnerState>,
     /// The translation each region draws at this tick.
-    pub(crate) offsets: HashMap<RegionHandle, (f32, f32)>,
+    pub(crate) offsets: crate::widget::HandleMap<RegionHandle, (f32, f32)>,
     /// Every Path's control points, by id. Kept, not flown: a Path draws nothing.
     pub(crate) points: HashMap<u32, ControlPoint>,
     /// A Path's curve byte (`+0xb4`), absent for NONE.

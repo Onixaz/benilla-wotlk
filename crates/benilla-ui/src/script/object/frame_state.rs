@@ -217,18 +217,26 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     set_shared(lua, m, Side::Frame, "GetParent", |lua, this: Table| {
         let h = frame_handle_of(lua, &this)?;
-        let parent_id = {
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .arena
-                .frame(h)
-                .and_then(|f| f.parent)
-                .map(|p| model.frame_id(p))
+        let parent = {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            let Some(p) = model.arena.frame(h).and_then(|f| f.parent) else {
+                return Ok(Value::Nil);
+            };
+            match model.frame_to_id.get(&p).copied() {
+                Some(pid) => return Ok(Value::Table(frame_wrapper(lua, pid)?)),
+                None => p,
+            }
         };
-        match parent_id {
-            Some(pid) => Ok(Value::Table(frame_wrapper(lua, pid)?)),
-            None => Ok(Value::Nil),
-        }
+        let pid = {
+            let mut model = crate::script::model_mut_of(lua);
+            let quiet = model.epoch();
+            let pid = model.frame_id(parent);
+            model.set_epoch(quiet);
+            pid
+        };
+        Ok(Value::Table(frame_wrapper(lua, pid)?))
     })?;
     // ── GetChildren / GetNumChildren / GetRegions / GetNumRegions ──
     //
@@ -1040,11 +1048,26 @@ fn set_shown(lua: &Lua, this: &Table, shown: bool) -> mlua::Result<()> {
 /// The frame's child ids in link order, the one walk `GetChildren` and `GetNumChildren` share.
 fn children_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
     let h = frame_handle_of(lua, this)?;
+    {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let Some(f) = model.arena.frame(h) else {
+            return Ok(Vec::new());
+        };
+        if f.children.iter().all(|c| model.frame_to_id.contains_key(c)) {
+            return Ok(f.children.iter().map(|c| model.frame_to_id[c]).collect());
+        }
+    }
     let mut model = crate::script::model_mut_of(lua);
+    let quiet = model.epoch();
     let Some(children) = model.arena.frame(h).map(|f| f.children.clone()) else {
+        model.set_epoch(quiet);
         return Ok(Vec::new());
     };
-    Ok(children.into_iter().map(|c| model.frame_id(c)).collect())
+    let out = children.into_iter().map(|c| model.frame_id(c)).collect();
+    model.set_epoch(quiet);
+    Ok(out)
 }
 
 /// The frame's region ids in link order, the one walk `GetRegions` and `GetNumRegions` share. A
@@ -1052,12 +1075,39 @@ fn children_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
 /// never reaches the linker; a Button's label and state textures are in.
 fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
     let h = frame_handle_of(lua, this)?;
+    {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let Some(f) = model.arena.frame(h) else {
+            return Ok(Vec::new());
+        };
+        let title = f.title_region;
+        let mut out = Vec::with_capacity(f.regions.len());
+        let mut all_minted = true;
+        for &r in &f.regions {
+            if Some(r) == title || !model.arena.region(r).is_some_and(|reg| !reg.detached) {
+                continue;
+            }
+            if let Some(&id) = model.region_to_id.get(&r) {
+                out.push(id);
+            } else {
+                all_minted = false;
+                break;
+            }
+        }
+        if all_minted {
+            return Ok(out);
+        }
+    }
     let mut model = crate::script::model_mut_of(lua);
+    let quiet = model.epoch();
     let Some((regions, title)) = model
         .arena
         .frame(h)
         .map(|f| (f.regions.clone(), f.title_region))
     else {
+        model.set_epoch(quiet);
         return Ok(Vec::new());
     };
     let live: Vec<_> = regions
@@ -1065,7 +1115,9 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
         .filter(|r| Some(*r) != title)
         .filter(|r| model.arena.region(*r).is_some_and(|reg| !reg.detached))
         .collect();
-    Ok(live.into_iter().map(|r| model.region_id(r)).collect())
+    let out = live.into_iter().map(|r| model.region_id(r)).collect();
+    model.set_epoch(quiet);
+    Ok(out)
 }
 
 /// One backdrop colour channel as `SetBackdropColor` and `SetBackdropBorderColor` convert it: r, g,

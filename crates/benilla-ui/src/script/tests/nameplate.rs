@@ -2348,3 +2348,162 @@ fn a_held_plates_bar_colour_holds_between_writes() {
     s.set_nameplate_colours(false);
     assert_eq!(bar_rgb(&s), (0.0, 0.0, 1.0));
 }
+
+/// Syncing a settled nameplate with no state or seat change keeps `visual_epoch` put so the
+/// extract gate can skip the walk; a real move or state change still advances it.
+#[test]
+fn a_settled_nameplate_sync_leaves_visual_epoch_unchanged() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    // Two syncs + a tick let the initial bind, level step and damage timer settle.
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.tick(0.016);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.resolve();
+
+    let epoch = s.visual_epoch();
+    s.tick(0.016);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_eq!(
+        s.visual_epoch(),
+        epoch,
+        "an unchanged nameplate sync must not bump visual_epoch"
+    );
+
+    // Moving the plate's seat must bump visual_epoch.
+    wolf.top_centre = (35.0, 42.0);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_ne!(
+        s.visual_epoch(),
+        epoch,
+        "a moved nameplate seat must bump visual_epoch"
+    );
+
+    // Settled again at the new seat.
+    s.resolve();
+    let epoch2 = s.visual_epoch();
+    s.tick(0.016);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_eq!(
+        s.visual_epoch(),
+        epoch2,
+        "a repeat sync at the new seat must keep visual_epoch put"
+    );
+}
+
+/// The extract gate's contract over the plate walk: a frame that leaves `visual_epoch` put must
+/// extract exactly what the last frame that moved it did, since the gate reuses that list. Each
+/// write the walk makes (threat flash, raid icon, target level, alpha, lit, name, the damage
+/// timer's expiry, the seat, the overlap depth, the colours and levels flags, a bind and a retire)
+/// is driven alone, then held a frame, and every frame is checked against the held list.
+#[test]
+fn a_plate_frame_that_keeps_visual_epoch_extracts_the_held_list() {
+    struct Gate {
+        epoch: u64,
+        held: Vec<crate::script::ExtractedQuad>,
+        frames: u32,
+        held_frames: u32,
+    }
+    impl Gate {
+        fn frame(&mut self, s: &mut UiScript, states: &[PlateState], what: &str) {
+            s.tick(0.016);
+            drive(s, states);
+            self.check(s, what);
+        }
+        fn check(&mut self, s: &UiScript, what: &str) {
+            self.frames += 1;
+            let fresh = s.extract();
+            if s.visual_epoch() == self.epoch {
+                self.held_frames += 1;
+                assert!(
+                    fresh == self.held,
+                    "{what}: visual_epoch stood still but the extract moved"
+                );
+            } else {
+                self.epoch = s.visual_epoch();
+                self.held = fresh;
+            }
+        }
+        /// The change's frame, then two quiet frames the gate would skip.
+        fn step(&mut self, s: &mut UiScript, states: &[PlateState], what: &str) {
+            for _ in 0..3 {
+                self.frame(s, states, what);
+            }
+        }
+    }
+
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    let bear = plate("Bear", 10.0, 90.0);
+    let mut g = Gate {
+        epoch: s.visual_epoch(),
+        held: s.extract(),
+        frames: 0,
+        held_frames: 0,
+    };
+    g.step(&mut s, std::slice::from_ref(&wolf), "bind");
+
+    for threat in [3, 2, 0] {
+        wolf.threat = threat;
+        g.step(&mut s, std::slice::from_ref(&wolf), "threat");
+    }
+    for icon in [Some(7), Some(2), None] {
+        wolf.raid_icon = icon;
+        g.step(&mut s, std::slice::from_ref(&wolf), "raid icon");
+    }
+    for target in [true, false] {
+        wolf.target = target;
+        g.step(&mut s, std::slice::from_ref(&wolf), "target level");
+    }
+    wolf.alpha = 0.5;
+    g.step(&mut s, std::slice::from_ref(&wolf), "alpha");
+    wolf.lit = true;
+    g.step(&mut s, std::slice::from_ref(&wolf), "lit");
+    wolf.lit = false;
+    g.step(&mut s, std::slice::from_ref(&wolf), "unlit");
+    wolf.name = "Worg".to_string();
+    g.step(&mut s, std::slice::from_ref(&wolf), "name");
+    wolf.health = 12.0;
+    g.step(&mut s, std::slice::from_ref(&wolf), "health");
+
+    // A hit reddens the name; the timer runs down over quiet frames and its expiry whitens it.
+    s.nameplate_damage_feedback(wolf.key);
+    g.check(&s, "damage feedback");
+    for _ in 0..8 {
+        s.tick(1.0);
+        drive(&mut s, std::slice::from_ref(&wolf));
+        g.check(&s, "damage timer");
+    }
+
+    wolf.top_centre = (520.0, 410.0);
+    g.step(&mut s, std::slice::from_ref(&wolf), "seat");
+    s.set_nameplate_overlap(true);
+    g.check(&s, "overlap on");
+    wolf.depth = 14.0;
+    g.step(&mut s, std::slice::from_ref(&wolf), "overlap depth");
+    s.set_nameplate_overlap(false);
+    g.step(&mut s, std::slice::from_ref(&wolf), "overlap off");
+
+    s.set_nameplate_colours(true);
+    wolf.bar_colour = [0.0, 1.0, 0.0];
+    g.step(&mut s, std::slice::from_ref(&wolf), "colours flag");
+    s.set_nameplate_colours(false);
+    s.set_nameplate_levels(true);
+    wolf.level = Some(14);
+    g.step(&mut s, std::slice::from_ref(&wolf), "levels flag");
+    s.set_nameplate_levels(false);
+    wolf.skull = true;
+    g.step(&mut s, std::slice::from_ref(&wolf), "skull held");
+
+    let both = [wolf.clone(), bear.clone()];
+    g.step(&mut s, &both, "second bind");
+    g.step(&mut s, std::slice::from_ref(&bear), "retire");
+
+    // Proves the run: most frames were ones the gate skips, each checked against the held list.
+    assert!(
+        g.held_frames * 2 > g.frames,
+        "only {} of {} frames held the epoch",
+        g.held_frames,
+        g.frames
+    );
+}

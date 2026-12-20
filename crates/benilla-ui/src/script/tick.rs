@@ -215,9 +215,8 @@ impl super::UiScript {
             model.hover_repick = false;
             due.then_some(model.cursor_pos)
         };
-        if repick.is_none() {
-            self.restore_epoch(quiet);
-        }
+        // Clearing the repick flag is not an extract input; `mouse_walk` bumps if hover moves.
+        self.restore_epoch(quiet);
         // The layer update's repick walk at the saved event (`0x4953f8`).
         if let Some((x, y)) = repick {
             self.mouse_walk(x, y, true);

@@ -160,6 +160,26 @@ pub(super) fn update_text_state(model: &mut Model, owner: FrameHandle) {
 /// Reads one of the three per-state font slots.
 type FontSlot = fn(&ButtonState) -> Option<String>;
 
+/// Read a frame's Button state under a shared borrow (leaves the mutation count put).
+fn with_button_ref<T>(
+    lua: &Lua,
+    this: &Table,
+    f: impl FnOnce(&ButtonState) -> T,
+) -> mlua::Result<T> {
+    let h = frame_handle_of(lua, this)?;
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
+    let frame = model
+        .arena
+        .frame(h)
+        .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
+    match &frame.kind_state {
+        KindState::Button(bs) => Ok(f(bs)),
+        _ => Err(mlua::Error::runtime("not a Button")),
+    }
+}
+
 /// Run `f` over a frame's Button state under one short write borrow. It moves no state, only an
 /// edge does: re-registering a held button's clicks does not un-press it, as in the reference.
 fn with_button<T>(
@@ -186,6 +206,25 @@ fn with_button<T>(
 /// `LockHighlight` holds (`[frame+0xf8]`).
 fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
+    let bit = 1u8 << DrawLayer::Highlight.index();
+    // Already in the requested state with the highlight bit matching: no-op, epoch stays put.
+    {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let frame = model
+            .arena
+            .frame(h)
+            .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
+        match &frame.kind_state {
+            KindState::Button(bs) => {
+                if bs.enabled() == on && ((frame.disabled_layers & bit == 0) == on) {
+                    return Ok(());
+                }
+            }
+            _ => return Err(mlua::Error::runtime("not a Button")),
+        }
+    }
     let fire = {
         let mut model = crate::script::model_mut_of(lua);
         let frame = model
@@ -196,7 +235,6 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
             KindState::Button(bs) => bs.set_enabled(on),
             _ => return Err(mlua::Error::runtime("not a Button")),
         };
-        let bit = 1u8 << DrawLayer::Highlight.index();
         if on {
             frame.disabled_layers &= !bit;
         } else {
@@ -248,7 +286,30 @@ pub(super) fn hover_notify_runs(model: &Model, h: Option<FrameHandle>) -> bool {
 /// Get-or-create the region behind `slot`; returns its id.
 fn ensure_slot(lua: &Lua, this: &Table, slot: Slot) -> mlua::Result<u32> {
     let h = frame_handle_of(lua, this)?;
+    // Fast path: the slot already holds a region with an id — no mutable borrow, epoch stays put.
+    {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        match &model
+            .arena
+            .frame(h)
+            .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?
+            .kind_state
+        {
+            KindState::Button(bs) => {
+                if let Some(id) = slot
+                    .get(bs)
+                    .and_then(|rh| model.region_to_id.get(&rh).copied())
+                {
+                    return Ok(id);
+                }
+            }
+            _ => return Err(mlua::Error::runtime("not a Button")),
+        }
+    }
     let mut model = crate::script::model_mut_of(lua);
+    let quiet = model.epoch();
     let existing = match &model
         .arena
         .frame(h)
@@ -259,7 +320,12 @@ fn ensure_slot(lua: &Lua, this: &Table, slot: Slot) -> mlua::Result<u32> {
         _ => return Err(mlua::Error::runtime("not a Button")),
     };
     let rh = match existing {
-        Some(rh) => rh,
+        Some(rh) => {
+            let id = model.region_id(rh);
+            // Minting an id for an existing region changes nothing the extract reads.
+            model.set_epoch(quiet);
+            return Ok(id);
+        }
         None => {
             let (kind, layer) = slot.shape();
             let rh = model
@@ -392,26 +458,51 @@ fn set_slot_texture(
         return Err(mlua::Error::runtime(format!("Usage: {who}:{usage}")));
     };
     let id = ensure_slot(lua, this, slot)?;
+    // `""` clears the texture, which `QuestLogFrame.lua:165` relies on.
+    let target = (!path.is_empty()).then_some(path);
+    {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let rh = *model.id_to_region.get(&id).expect("slot region id");
+        if model
+            .region_data
+            .get(&rh)
+            .is_some_and(|d| d.texture == target && d.fill.is_none())
+        {
+            return Ok(());
+        }
+    }
     let mut model = crate::script::model_mut_of(lua);
     let rh = *model.id_to_region.get(&id).expect("slot region id");
     let data = model.region_data.entry(rh).or_default();
-    // `""` clears the texture, which `QuestLogFrame.lua:165` relies on.
-    data.texture = (!path.is_empty()).then_some(path);
+    data.texture = target;
     data.fill = None;
     Ok(())
 }
 
 /// `Get<State>Texture`: the region wrapper, or nil while unset.
 fn get_slot_texture(lua: &Lua, this: &Table, slot: Slot) -> mlua::Result<Value> {
-    let rh = with_button(lua, this, |bs| slot.get(bs))?;
-    let id = {
-        let mut model = crate::script::model_mut_of(lua);
-        rh.map(|rh| model.region_id(rh))
+    let Some(rh) = with_button_ref(lua, this, |bs| slot.get(bs))? else {
+        return Ok(Value::Nil);
     };
-    match id {
-        Some(id) => Ok(Value::Table(region_wrapper(lua, id)?)),
-        None => Ok(Value::Nil),
-    }
+    let cached = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data")
+        .region_to_id
+        .get(&rh)
+        .copied();
+    let id = match cached {
+        Some(id) => id,
+        None => {
+            let mut model = crate::script::model_mut_of(lua);
+            let quiet = model.epoch();
+            let id = model.region_id(rh);
+            model.set_epoch(quiet);
+            id
+        }
+    };
+    Ok(Value::Table(region_wrapper(lua, id)?))
 }
 
 /// Register one `Set<X>Texture`/`Get<X>Texture` pair on `m`.
@@ -472,7 +563,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetFormattedText",
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             let text = super::formatted_text::format(lua, &args)?;
-            if text.is_empty() && with_button(lua, &this, |bs| bs.text)?.is_none() {
+            if text.is_empty() && with_button_ref(lua, &this, |bs| bs.text)?.is_none() {
                 return Ok(());
             }
             set_label(lua, &this, text)
@@ -482,7 +573,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "GetText",
         lua.create_function(|lua, this: Table| {
-            let rh = with_button(lua, &this, |bs| bs.text)?;
+            let rh = with_button_ref(lua, &this, |bs| bs.text)?;
             let text = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -639,7 +730,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         m.set(
             name,
             lua.create_function(move |lua, this: Table| {
-                let font = with_button(lua, &this, |bs| slot(bs))?.filter(|n| {
+                let font = with_button_ref(lua, &this, slot)?.filter(|n| {
                     lua.app_data_ref::<crate::script::ModelCell>()
                         .expect("model app_data")
                         .font_object(n)
@@ -701,7 +792,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "GetPushedTextOffset",
         lua.create_function(|lua, this: Table| {
-            let [x, y] = with_button(lua, &this, |bs| bs.pushed_text_offset)?;
+            let [x, y] = with_button_ref(lua, &this, |bs| bs.pushed_text_offset)?;
             Ok((f64::from(x), f64::from(y)))
         })?,
     )?;
@@ -717,7 +808,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "GetMotionScriptsWhileDisabled",
         lua.create_function(|lua, this: Table| {
-            with_button(lua, &this, |bs| bs.motion_scripts_while_disabled)
+            with_button_ref(lua, &this, |bs| bs.motion_scripts_while_disabled)
         })?,
     )?;
 
@@ -769,7 +860,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "IsEnabled",
         lua.create_function(|lua, this: Table| {
-            with_button(lua, &this, |bs| i64::from(bs.enabled()))
+            with_button_ref(lua, &this, |bs| i64::from(bs.enabled()))
         })?,
     )?;
 
@@ -887,7 +978,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         // `tostring(this:GetChecked())` and `BuffFrame.lua:71` compares it with `"1"`.
         "GetChecked",
         lua.create_function(|lua, this: Table| {
-            let checked = with_button(lua, &this, |bs| bs.checked)?;
+            let checked = with_button_ref(lua, &this, |bs| bs.checked)?;
             Ok(crate::script::binding_abi::flag(checked))
         })?,
     )?;

@@ -259,7 +259,9 @@ pub(super) fn install_point_meta(lua: &Lua) -> mlua::Result<()> {
         "GetParent",
         lua.create_function(|lua, this: Table| {
             let id = point_id(lua, &this)?;
-            let path = crate::script::model_mut_of(lua)
+            let path = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
                 .anims
                 .points
                 .get(&id)

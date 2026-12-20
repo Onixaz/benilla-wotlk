@@ -2148,8 +2148,8 @@ impl UiScript {
         }
     }
 
-    /// Put the mutation count back to `epoch` ([`ModelCell::set_epoch`]): the caller took a
-    /// mutable borrow since and changed nothing the extract reads.
+    /// Put the mutation count back to `epoch` under [`ModelCell::set_epoch`]'s rules: the caller
+    /// took a mutable borrow since and changed nothing the extract reads.
     fn restore_epoch(&self, epoch: u64) {
         self.model_mut().set_epoch(epoch);
     }
