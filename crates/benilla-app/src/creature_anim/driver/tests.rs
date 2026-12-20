@@ -8348,6 +8348,78 @@ fn a_never_sheathe_creature_refuses_sheath_requests() {
     }
 }
 
+/// The sheath reconcile inside every play routes its forced snap through the setter
+/// (`0x738180`, its no-send-0 calls `0x738216`-`0x738420`), whose `0x10000000` refusal
+/// (`0x736dd4`-`0x736deb`) keeps a flagged creature drawn when a clip's `WeaponFlags` `&4` stows.
+#[test]
+fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
+    use crate::names::{type_flags::NEVER_SHEATHE, CreatureRecord};
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    const ENTRY: u32 = 3870;
+    for flagged in [true, false] {
+        let mut app = app();
+        if flagged {
+            app.world_mut()
+                .resource_mut::<crate::names::NameCache>()
+                .insert_creature(
+                    ENTRY,
+                    Some(CreatureRecord {
+                        type_flags: NEVER_SHEATHE,
+                        ..Default::default()
+                    }),
+                );
+        }
+        let unit = app
+            .world_mut()
+            .spawn((
+                caster_model(),
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimDriver::default(),
+                Engaged(0),
+                Wielded {
+                    main: Some((2, 0xa)), // a staff
+                    off: None,
+                    ranged: None,
+                    main_sheath: 2,
+                    off_sheath: 0,
+                    ..Default::default()
+                },
+                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+                    (OBJECT_FIELD_ENTRY, ENTRY),
+                ])),
+            ))
+            .id();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+        app.update();
+        assert_eq!(sheath(&app), Some(1), "drawn while standing");
+        // ReadySpellDirected (51) carries WeaponFlags `&4`: the play's reconcile force-stows.
+        app.world_mut().entity_mut(unit).insert(CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        });
+        app.update();
+        let want = if flagged { 1 } else { 0 };
+        assert_eq!(
+            sheath(&app),
+            Some(want),
+            "flagged {flagged}: the clip's `&4` force-stow"
+        );
+    }
+}
+
 /// `0x71e400` compares the playing base sequence's id with the kit's raw anim
 /// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
 /// (`0x71e4da`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on

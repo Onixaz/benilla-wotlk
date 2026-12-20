@@ -2565,20 +2565,22 @@ pub(super) fn route_cast_visuals(
             continue;
         }
         match w.what {
-            WaitPlay::Kit {
-                kit,
-                play,
-                seq,
-                at: None,
-            } => play_kit(w.entity, w.spell_id, &kit, play, seq, &visuals.0, &mut out),
-            WaitPlay::Kit {
-                kit,
-                play,
-                seq,
-                at: Some(at),
-            } => play_kit_split(
-                w.entity, w.spell_id, &kit, at, play, seq, &visuals.0, &mut out, bursts,
-            ),
+            WaitPlay::Kit { kit, play, seq, at } => {
+                // `0x728140` rebuilds the held play with the caster guid (`0x72820b`-`0x72820e`)
+                // and fade stamp (`0x728211`) zeroed before replaying it through `0x745230`, so
+                // no other-unit source or fade rides the replay.
+                let play = KitPlay {
+                    caster: None,
+                    fade: 0,
+                    ..play
+                };
+                match at {
+                    None => play_kit(w.entity, w.spell_id, &kit, play, seq, &visuals.0, &mut out),
+                    Some(at) => play_kit_split(
+                        w.entity, w.spell_id, &kit, at, play, seq, &visuals.0, &mut out, bursts,
+                    ),
+                }
+            }
             WaitPlay::Area {
                 kit_id,
                 at: (pos, deck),

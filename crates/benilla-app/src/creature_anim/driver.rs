@@ -1445,7 +1445,8 @@ fn drive_unit(
             && !oneshot_finished(&player, anims, id, catalog);
         // `0x71e400` copies the current sequence info first (`0x71e4ce`) and compares its id with
         // the kit's raw anim (`0x71e4d0`-`0x71e4d5`) before any resolve, zeroing its time on a
-        // mismatch (`0x71e4da`), so an override already on the base keeps its clock.
+        // mismatch (`0x71e4da`), so an override already on the base keeps its clock; a model
+        // lacking the kit's anim restarts its fallback on every base play (12340 bug, kept).
         let kept_override = overridden
             && !masked
             && override_raw.is_some_and(|raw| play::base_keeps_time(&tr, &player, anims, raw));
@@ -2107,15 +2108,16 @@ fn drive_unit(
                 forced
             };
             if forced != cur {
-                debug!(
-                    "sheath: unit {entity} {cur} -> {forced} (anim {anim} flags {flags:#x}, \
-                     engaged {engaged})"
-                );
-                drv.commit_sheath(forced);
-                if is_self {
-                    let _ = net.0.send(ClientCommand::SetSheathed {
-                        state: u32::from(forced),
-                    });
+                // The reconcile's setter calls pass no-send 0 (`0x738216`, `0x73827f`,
+                // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
+                // creature refuses the snap (`0x736dd4`-`0x736deb`).
+                if let Some(cur) =
+                    set_sheath(&mut drv, forced, mounted, is_self, never_sheathe, net)
+                {
+                    debug!(
+                        "sheath: unit {entity} {cur} -> {forced} (anim {anim} flags {flags:#x}, \
+                         engaged {engaged})"
+                    );
                 }
             }
         }

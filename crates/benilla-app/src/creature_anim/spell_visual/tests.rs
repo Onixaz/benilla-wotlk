@@ -3858,6 +3858,79 @@ fn only_the_state_kit_play_hands_the_caster_to_its_beam() {
     assert_eq!(beam_plays(&mut app), vec![(target, 5, None)]);
 }
 
+/// A held play's replay rebuilds it with the caster guid (`0x72820b`-`0x72820e`) and fade stamp
+/// (`0x728211`) zeroed before `0x745230`, so a beam-waited impact state kit's chain beam names no
+/// source (`0x726a3b`), not the missile's caster.
+#[test]
+fn a_beam_waited_state_kit_replays_without_its_caster_guid() {
+    const SPELL: u32 = 44776;
+    const VISUAL: u32 = 9118;
+    const STATE_KIT: u32 = 911;
+    let mut app = app();
+    app.init_resource::<super::BeamKitWaits>();
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(
+            VISUAL,
+            VisualStages {
+                state: STATE_KIT,
+                ..Default::default()
+            },
+        )]),
+        HashMap::from([(
+            STATE_KIT,
+            VisualKit {
+                flags: benilla_formats::kit_flag::BEAM_WAIT,
+                ..beam_kit(STATE_KIT, 6)
+            },
+        )]),
+    )));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                ..Default::default()
+            },
+        )])),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    let caster = app.world_mut().spawn_empty().id();
+    // `OBJECT_FIELD_TYPE` mask 0x9: object and unit, so the kit player sees a unit and waits.
+    let target = app
+        .world_mut()
+        .spawn((
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            ])),
+            crate::unit_auras::UnitAuras::of(0, &[(0, SPELL, 1)]),
+        ))
+        .id();
+    app.world_mut().write_message(cast_event(
+        target,
+        SPELL,
+        CastEventKind::Impact {
+            on_caster: false,
+            at: None,
+            caster,
+        },
+    ));
+    app.update();
+    assert!(
+        beam_plays(&mut app).is_empty(),
+        "the state kit waits on the beam"
+    );
+    app.world_mut()
+        .resource_mut::<super::BeamKitWaits>()
+        .reach(target, SPELL, super::NO_BEAM_KEY);
+    app.update();
+    assert_eq!(
+        beam_plays(&mut app),
+        vec![(target, 6, None)],
+        "the replayed state kit's beam has no source (not the caster {caster:?})"
+    );
+}
+
 /// The aura beam fixture: Aura Beam Test (65444) with a state kit whose one slot is chain row 7.
 const AURA_BEAM_SPELL: u32 = 65444;
 

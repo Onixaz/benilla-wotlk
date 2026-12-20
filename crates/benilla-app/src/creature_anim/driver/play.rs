@@ -409,7 +409,9 @@ pub(super) fn override_applies(
 /// Whether the base sequence already plays the kit's own anim and is still running: `0x71e400`
 /// copies the current sequence info first (`0x71e4ce`) and compares its id with the kit's raw anim
 /// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
-/// (`0x71e4da`), so a model lacking the kit's anim restarts its fallback at time 0.
+/// (`0x71e4da`). 12340 bug, kept on purpose: the compare tests the playing clip against the raw
+/// anim (`0x71e473`, `0x71e4d5`, `0x71e54a`), so a model lacking the kit's anim restarts its
+/// fallback on every base play.
 pub(super) fn base_keeps_time(
     tr: &AnimationTransitions,
     player: &AnimationPlayer,
