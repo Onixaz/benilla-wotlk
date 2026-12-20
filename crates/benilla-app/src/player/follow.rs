@@ -47,15 +47,18 @@ pub(crate) struct FollowState {
     moving: bool,
     /// The first turn's latched rate.
     turn_rate: Option<f32>,
+    /// `0xca11f0`: the clock at the arm (`0x7274b4`) or the last walk (`0x731a41`).
+    walked_at: u32,
     /// `WOW_FOLLOW_TRACE` bookkeeping: the last trace line's time and position.
     traced_at: f64,
     traced_pos: Option<Vec3>,
 }
 
 impl FollowState {
-    /// Begin following `guid`, from a clean band.
-    pub(crate) fn start(&mut self, guid: u64) {
+    /// Begin following `guid`, from a clean band, at the clock the arm read (`0x7274b4`).
+    pub(crate) fn start(&mut self, guid: u64, now: u32) {
         self.guid = Some(guid);
+        self.walked_at = now;
         self.moving = false;
         self.turn_rate = None;
         self.traced_at = 0.0;
@@ -121,54 +124,15 @@ pub(super) fn steer(face: f32, bearing: f32, rate: f32, dt: f32) -> f32 {
 /// Everything the cancel set reads.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct FollowInput<'w, 's> {
-    /// The movement commands' press edges, wherever bound; typing in chat does not reach them.
-    binds: Res<'w, crate::bindings::BindingsState>,
-    /// The world's mouse buttons and the turn channel, current
-    /// ([`super::camera::latch_world_mouse`] runs first).
+    /// The world's mouse buttons and the turn channel, current.
     rig: Res<'w, CameraControl>,
     /// The mover's descriptor block, for the cancel terms that are state: health and stun.
     mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
-    /// What the camera orbits, for the far-sight term; possibly a frame behind its publisher.
-    view_subject: Res<'w, super::view_subject::ViewSubject>,
+    /// The active player's mode word, for the far-sight term.
+    mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
 }
 
 impl FollowInput<'_, '_> {
-    /// The press edge of any of the six movement commands, or afloat an ascent or a descent.
-    fn move_start(&self, afloat: bool) -> bool {
-        use crate::bindings::Input;
-        [
-            Input::MoveForward,
-            Input::MoveBackward,
-            Input::TurnLeft,
-            Input::TurnRight,
-            Input::StrafeLeft,
-            Input::StrafeRight,
-        ]
-        .iter()
-        .any(|&c| self.binds.just_pressed(c))
-            || (afloat
-                && (self.binds.just_pressed(Input::Ascend)
-                    || self.binds.just_pressed(Input::Descend)))
-    }
-
-    /// The cancel set, the start emitters' and the input tick's teardown, which end any auto-move:
-    /// read after the binding pass (12340 ends the walk in the binding's call; #1694), before
-    /// `control` toggles `autorun`.
-    pub(super) fn cancels(&self, player: &Player) -> bool {
-        // The world's buttons, not the device's: the both-button run is two bindings held, and a
-        // press a UI frame captured dispatches neither.
-        let both_engaged = self.rig.world_mouse.both() && self.rig.world_mouse.rose();
-        follow_cancelled(
-            self.move_start(player.swimming || player.flying),
-            // Autorun's on edge, wherever bound (`0x5fc190`): the flag is still the pre-toggle
-            // value, as `control` toggles it in the movement idle after this pass.
-            self.binds.fired(crate::bindings::Input::ToggleAutoRun) && !player.autorun,
-            both_engaged,
-            false,
-            false,
-        ) || self.level_cancels(player)
-    }
-
     /// The cancel terms that are levels, which re-enter the guard every frame and so hold when the
     /// walk reads them after `control`.
     pub(super) fn level_cancels(&self, player: &Player) -> bool {
@@ -193,9 +157,12 @@ impl FollowInput<'_, '_> {
         self.mover.single().is_ok_and(|s| {
             super::state::MoverInput {
                 dead: s.0.unit_is_dead(),
+                // The active player's far-sight bit (`0x5fa0ad`).
                 view_is_out: super::state::view_is_out(
                     driving_own_body,
-                    self.view_subject.remote.is_some(),
+                    self.mode
+                        .as_ref()
+                        .is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
                 ),
             }
             .torn_down(rooted, s.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0)
@@ -203,47 +170,12 @@ impl FollowInput<'_, '_> {
     }
 }
 
-/// The player's own movement start ends a follow or a walk in the input pass, after the binding
-/// pass, off the edges it latched, ahead of the movement idle (`0x6f1490`) and the world frame's
-/// (`0x4f8730`) that walks it: the frame's `control` reads no steering. 12340 clears inside the
-/// verb's call: the move start's sync (`0x5fc200` -> `0x5fbbc0` at `0x5fc234`, autorun's on edge
-/// at `0x5fc1ea`) starts the move (`0x5fae70` at `0x5fbd7f`, `0x72e5d0` at `0x5faf70`), which
-/// clears the tracking (`0x7272c0` at `0x72e606`). Interim until #1694 runs the mover sync in the
-/// verb's call: a move key and a later `/follow` in one pass end the new follow, and
-/// `AUTOFOLLOW_END` fires after the pass's other keys.
-pub(super) fn end_auto_move_on_start(
-    mut commands: Commands,
-    mut follow: ResMut<FollowState>,
-    mut approach: ResMut<Approach>,
-    mut player: ResMut<Player>,
-    input: FollowInput,
-) {
-    if follow.guid.is_none() && !approach.active() {
-        return;
-    }
-    if !input.cancels(&player) {
-        return;
-    }
-    if follow.stop() {
-        info!("follow: cancelled by the player's own movement input");
-        crate::ui_follow::announce_end(&mut commands);
-    }
-    if approach.active() {
-        info!("approach: cancelled by the player's own movement input");
-        approach.stop();
-    }
-    player.auto_forward = false;
-    player.auto_turning = false;
-    player.auto_as_move = false;
-    player.auto_take_off = false;
-}
-
 /// Re-resolve the followee, steer, and set [`Player::auto_forward`] for the next frame's
 /// `control`, in the world frame's idle (`0x4f8730` -> `0x6deb30` at `0x4f875a`, which walks at
 /// `0x6deb8c` -> `0x7317a0`).
 pub(super) fn steer_follow(
     mut commands: Commands,
-    time: Res<Time>,
+    clock: crate::async_clock::AsyncClock,
     mut follow: ResMut<FollowState>,
     mut player: ResMut<Player>,
     approach: Res<Approach>,
@@ -257,11 +189,10 @@ pub(super) fn steer_follow(
     player.auto_forward = false;
     player.auto_turning = false;
     player.auto_as_move = false;
-    player.auto_take_off = false;
     if follow.guid.is_none() {
         return;
     }
-    // The start edges ended it after the binding pass ([`end_auto_move_on_start`]).
+    // A key's move start ended it inside its call ([`super::mover_sync::resync_mover`]).
     if input.level_cancels(&player) {
         info!("follow: cancelled by the player's own movement input");
         follow.stop();
@@ -295,7 +226,7 @@ pub(super) fn steer_follow(
         crate::ui_follow::announce_end(&mut commands);
         return;
     }
-    let dt = super::mover::move_step(&time).as_secs_f32();
+    let (now, dt) = approach::walk_step(&clock, &mut follow.walked_at);
     let bearing = approach::bearing_or(player.face_yaw, delta);
     let turning = approach::steer_turn(
         &mut player,
@@ -303,15 +234,23 @@ pub(super) fn steer_follow(
         &mut follow.turn_rate,
         dt,
         rig.as_deref().and_then(|r| r.vehicle_facing),
+        now,
     );
-    let pitch = approach::steer_pitch(&mut player, delta, dt);
+    let pitch = approach::steer_pitch(&mut player, delta, dt, now);
+    if pitch.set {
+        commands.queue(|world: &mut World| {
+            crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now)
+        });
+    }
     player.auto_turning = turning || pitch.pitching;
     player.auto_as_move = !approach.enabled;
     // Past the stop and not pitching, a mover that may fly takes flight for a steep goal.
     if d2.sqrt() > STOP_DISTANCE && !pitch.pitching && approach::takes_flight(&player, delta) {
         super::move_trace::auto_move("take-off", player.pos, target.translation);
         info!("follow: taking flight for a steep followee");
-        player.auto_take_off = true;
+        // The auto-move queues the flight start at the clock it read (`0x86ae20` at `0x731a17`)
+        // and stamps it (`0x6ef230` at `0x731e0f`, `0x731e15`).
+        super::flight::queue_edge(&mut player, true, now);
         player.auto_forward = follow.moving;
         return;
     }
@@ -345,7 +284,7 @@ pub(super) fn steer_follow(
     }
     // `WOW_FOLLOW_TRACE=1`: once a second, the distance left and the ground covered.
     if follow_trace_on() {
-        let now = time.elapsed_secs_f64();
+        let now = clock.frame().elapsed_secs_f64();
         if now - follow.traced_at >= 1.0 {
             // Silent until a first tick seeds the start point.
             if let Some(from) = follow.traced_pos {
@@ -362,6 +301,8 @@ pub(super) fn steer_follow(
             follow.traced_pos = Some(player.pos);
         }
     }
+    // The walk's start (`0x72ecf0` at `0x731edc`) or stop (`0x71aee0` at `0x731f06`) syncs in
+    // [`super::mover_sync::sync_tracking_bits`].
     follow.moving = moving;
     player.auto_forward = moving;
 }
@@ -457,6 +398,45 @@ mod tests {
             wrap_pi(after - (PI - 0.05)) > 0.0,
             "should wrap forward across ±π"
         );
+    }
+
+    /// The teardown leg's far-sight term is the active player's far-sight bit (`0x5fa0ad`, through
+    /// `0x5fa110`), not what the camera orbits: the bit alone ends a follow, a remote subject alone
+    /// does not.
+    #[test]
+    fn the_follow_teardown_reads_the_far_sight_bit_not_the_view_subject() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut seen = Vec::new();
+        for (engaged, remote) in [(false, true), (true, false)] {
+            let mut w = World::new();
+            w.init_resource::<CameraControl>();
+            w.insert_resource(crate::auto_combat::CombatModeFlags(
+                u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
+            ));
+            let subject = w.spawn_empty().id();
+            w.insert_resource(super::super::view_subject::ViewSubject {
+                remote: remote.then_some(super::super::view_subject::RemoteView {
+                    entity: subject,
+                    feet: Vec3::ZERO,
+                    pivot_height: 2.0,
+                    facing: 0.0,
+                }),
+                ..Default::default()
+            });
+            w.spawn((
+                crate::net::Embodied,
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_HEALTH,
+                    100,
+                )])),
+            ));
+            let player = Player::default();
+            seen.push(
+                w.run_system_once(move |input: FollowInput| input.level_cancels(&player))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(seen, [false, true]);
     }
 
     /// Jump and key releases survive: they reach the guard with `realStart = 0` or never reach it.

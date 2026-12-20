@@ -311,11 +311,6 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "takes the follow requests the verbs queued, a field drain",
     ),
     (
-        "ui_merchant/mod.rs",
-        "end_repair_mode_on_right_press",
-        "clears the repair-mode field",
-    ),
-    (
         "combat_log/producers.rs",
         "LogCtx",
         "reads the focus off the model",
@@ -1010,7 +1005,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     app.init_resource::<crate::player::Player>();
     app.world_mut()
         .resource_mut::<crate::player::Player>()
-        .aim_pitch(0.25);
+        .aim_pitch(0.25, 0);
 
     let store = ObjectFields::from_pairs(&[PLAYER_TYPE, (FIELD_PLAYER_FLAGS, 0x10000)])
         .into_created(ObjectType::Player);

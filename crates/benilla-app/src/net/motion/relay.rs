@@ -113,6 +113,19 @@ impl RelayChain {
         fire_ms
     }
 
+    /// The flag word's bit 31 cleared, as the mover setter clears it on the unit it hands over
+    /// (`0x729092`, `0x6ee92c`) and on the unit it activates (`0x6ee8f3`): the next relayed move
+    /// seeds the chain afresh (`0x6eb785`).
+    pub(crate) fn unseed(&mut self) {
+        self.seeded = false;
+    }
+
+    /// Whether the chain is seeded (bit 31 of `[movement+0x44]`).
+    #[cfg(test)]
+    pub(crate) fn is_seeded(&self) -> bool {
+        self.seeded
+    }
+
     /// `MSG_MOVE_TIME_SKIPPED`: `[mover+0xc4] += lag` and nothing else; skipped, the next
     /// packet would fire `lag_ms` late.
     pub(crate) fn skip_time(&mut self, lag_ms: u32) {

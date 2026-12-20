@@ -183,7 +183,7 @@ pub(crate) fn idle_handler(world: &mut World) {
     if action.sit {
         // The setter inside the idle's call (`0x52b31b` -> `0x6dcb40`): it refuses a swimmer, and
         // past its gate one `CMSG_STANDSTATECHANGE` goes out, now.
-        crate::player::change_stand_state(world, 1);
+        crate::player::set_stand(world, 1);
     }
     if action.afk {
         // The AFK mark with no message (`0x52b349`), reached only with the mirror clear

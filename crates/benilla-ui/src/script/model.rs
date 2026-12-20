@@ -249,6 +249,9 @@ pub(crate) struct Model {
     /// capture, else the hovered frame, so a chorded press keeps the capture; cleared once no
     /// button is down. A title-region press captures nothing.
     pub(crate) mouse_capture: Option<FrameHandle>,
+    /// The button of the mouse event the top keeps (`[top+0x1210]`): a press's, stored as its
+    /// handler takes it (`0x4954cc`), `None` once a move to a new place replaces it (`0x49462c`).
+    pub(crate) stored_press: Option<String>,
     /// Per frame, when its last single `OnClick` fired: the client's button `[+0x334]`, the whole
     /// double-click state. It has no button identity (left then right makes a double), is zeroed
     /// when a double fires, and nothing else clears it, not hide, disable or the cursor leaving.
@@ -409,7 +412,7 @@ pub(crate) struct Model {
     pub(crate) logging_combat: bool,
     /// The glue core's slots and request queue; empty in an in-game VM.
     pub(crate) glue: super::glue_core::GlueCore,
-    /// The frame each held key's press went to (`m_keydownCapture`, `0x4943c0`), which its release
+    /// The frame each held key's press went to (`0x4943c0`), which its release
     /// goes to alone (`0x494490`); by key name.
     pub(crate) key_capture: std::collections::HashMap<String, FrameHandle>,
     /// The app's movie player, which the MovieFrame verbs open and close movies through.
@@ -579,8 +582,9 @@ pub(crate) struct Model {
     /// The minimap art every minimap shares, by the setter that replaced it (`SetBlipTexture`,
     /// `SetIconTexture`, ...); an absent key is the stock file.
     pub(crate) minimap_art: HashMap<&'static str, String>,
-    /// The drag gesture, armed by a press on a drag-registered frame, started past the threshold.
-    pub(crate) drag: Option<cursor::DragGesture>,
+    /// Each frame's drag record ([`cursor::DragRecord`]), armed by a press of a button it
+    /// registered for drag, started past the threshold; a frame with none is not armed.
+    pub(crate) drag: HashMap<FrameHandle, cursor::DragRecord>,
     /// The one `StartMoving()` in flight, the client's `root+0xcfc` slot, apart from `drag` as in
     /// the reference: a move outlives the button, since mouse-up's auto-stop skips a Lua drag.
     pub(crate) moving: Option<super::object::FrameMove>,
@@ -1389,6 +1393,7 @@ impl Model {
             mouse_down_on: HashMap::new(),
             mouse_buttons_down: 0,
             mouse_capture: None,
+            stored_press: None,
             last_click: HashMap::new(),
             pending_size_changed: Vec::new(),
             errors: Vec::new(),
@@ -1544,7 +1549,7 @@ impl Model {
             drag_registered: HashMap::new(),
             frame_indented_wrap: HashSet::new(),
             minimap_art: HashMap::new(),
-            drag: None,
+            drag: HashMap::new(),
             moving: None,
             sizing: None,
             slider_drag: None,

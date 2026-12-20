@@ -3,7 +3,7 @@
 //! passenger pose.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL};
+use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL};
 use benilla_protocol::wire::Vector3d;
 use benilla_protocol::{
     CreateSpline, EntityKind, MonsterMoveFacing, MoveSpeeds, MoverState, ObjectFields,
@@ -236,6 +236,61 @@ fn a_create_or_near_objects_revives_a_parked_object() {
     dispatch(w, vec![SessionEvent::ObjectsNear(vec![ME, MOB])]);
     assert!(entity(w, MOB).is_some(), "NEAR_OBJECTS revives it");
     assert_eq!(health(w, MOB), Some(70), "with what it parked with");
+}
+
+/// A control update held for a parked unit (`0x72d11b`) is replayed when a block revives it, at
+/// the update's end after all its blocks (`0x4d7202` -> `0x74039f`); a parked unit's create takes
+/// no post-init replay (`0x4d64ae`), and a fresh unit's create replays at its block (`0x7401e6`).
+#[test]
+fn a_revive_replays_the_control_update_held_for_it_at_the_updates_end() {
+    use crate::player::in_local_control;
+    let mut app = world();
+    let w = app.world_mut();
+    let unit = (FIELD_OBJECT_TYPE, 0x9);
+    dispatch(
+        w,
+        vec![SessionEvent::ObjectValues {
+            guid: MOB,
+            fields: ObjectFields::from_pairs(&[unit]),
+        }],
+    );
+    dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+    crate::player::control_update(w, MOB, true);
+    dispatch(w, vec![SessionEvent::ObjectsNear(vec![MOB])]);
+    assert!(entity(w, MOB).is_some(), "NEAR_OBJECTS revives it");
+    assert!(!in_local_control(w, MOB), "not ahead of the update's end");
+    dispatch(w, vec![SessionEvent::ObjectUpdateEnd]);
+    assert!(in_local_control(w, MOB), "the re-enable replays it");
+
+    dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+    crate::player::control_update(w, MOB, false);
+    crate::player::control_update(w, MOB, true);
+    dispatch(
+        w,
+        vec![create(
+            MOB,
+            EntityKind::Unit,
+            [20.0, 5.0, 0.0],
+            &[unit, (FIELD_UNIT_HEALTH, 70)],
+        )],
+    );
+    assert!(
+        !in_local_control(w, MOB),
+        "a parked create runs no post-init"
+    );
+    dispatch(w, vec![SessionEvent::ObjectUpdateEnd]);
+    assert!(in_local_control(w, MOB), "its re-enable replays it");
+
+    const FRESH: u64 = 0xF130_0000_1234_0002;
+    crate::player::control_update(w, FRESH, true);
+    dispatch(
+        w,
+        vec![create(FRESH, EntityKind::Unit, [5.0, 0.0, 0.0], &[unit])],
+    );
+    assert!(
+        in_local_control(w, FRESH),
+        "a fresh create replays at its block"
+    );
 }
 
 /// A movement block applies the mover's whole state (`0x6f1520`), but never to our own mover

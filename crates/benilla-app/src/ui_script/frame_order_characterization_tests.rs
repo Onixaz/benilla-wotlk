@@ -831,6 +831,47 @@ fn a_cast_behind_a_move_key_survives_the_moves_abort() {
     assert_eq!(casts_and_cancels(&rx), [format!("cast {HEARTHSTONE}")]);
 }
 
+/// A move key pressed during a cast, ahead of a packet whose handler sends: the key's call ends
+/// the cast there (`0x5fc22a`) and only queues its move start on the mover (`0x5faf70` ->
+/// `0x72e5d0` -> `0x6ecb50` -> `0x6ec090`), so nothing else of the key leaves in the call; the
+/// poll's handler sends next, and the movement idle's update sends the start after the poll in
+/// the same frame (`0x6ef860` at `0x6f0b58`).
+#[test]
+fn a_move_key_during_a_cast_sends_its_cancel_in_the_call_and_queues_its_start() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame")
+           f:RegisterEvent("PLAYERBANKBAGSLOTS_CHANGED")
+           f:SetScript("OnEvent", function() SendChatMessage("hi", "SAY") end)"#,
+    );
+    key_code(&mut rig, KeyCode::F7, true);
+    rig.run(1);
+    key_code(&mut rig, KeyCode::F7, false);
+    rig.run(1);
+    rx.try_iter().count();
+    let sent = |rx: &Receiver<ClientCommand>| -> Vec<&'static str> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::CancelCast { .. } => Some("cancel"),
+                ClientCommand::Chat { .. } => Some("say"),
+                ClientCommand::Move { .. } => Some("move"),
+                _ => None,
+            })
+            .collect()
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.execute_binding("MOVEFORWARD", true)
+    })
+    .expect("a VM")
+    .expect("the body runs");
+    let in_call = sent(&rx);
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_BYTES_2, 1 << 16)])], 1);
+    assert_eq!((in_call, sent(&rx)), (vec!["cancel"], vec!["say", "move"]));
+}
+
 /// The AFK mirror each frame's movement idle read, captured just ahead of our control.
 #[derive(Resource, Default)]
 struct ControlAfk(Vec<u32>);
@@ -839,11 +880,10 @@ fn capture_control_afk(afk: Res<crate::ui_chat::away::AfkMirror>, mut seen: ResM
     seen.0.push(afk.0);
 }
 
-/// An AFK player's move key clears the AFK after the binding pass, ahead of the movement idle that
-/// sends the move start, as `MoveForwardStart`'s sync (`0x5fc234` -> `0x5fbbc0` -> `0x5fae70`)
-/// calls the AFK clear (`0x5faf49`) before the move start (`0x5faf70`). The AFK packet is out and
-/// the mirror clear when the press's frame reaches our control. 12340 clears inside the verb's call,
-/// ahead of a later key's cast in the same pass; #1694 moves the clear there.
+/// An AFK player's move key clears the AFK inside its call, ahead of the movement idle that sends
+/// the move start, as `MoveForwardStart`'s sync (`0x5fc234` -> `0x5fbbc0` -> `0x5fae70`) calls the
+/// AFK clear (`0x5faf49`) before the move start (`0x5faf70`). The AFK packet is out and the mirror
+/// clear when the press's frame reaches our control.
 #[test]
 fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
     let Some((mut rig, rx)) = hearth_caster() else {
@@ -962,7 +1002,9 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
 
 /// A hunter in melee whom the server attacks back, then one frame with `SMSG_CANCEL_COMBAT` between
 /// two time syncs, read off the tap: the teardown's stop (`0x6e1690`) goes out in the cancel's turn,
-/// between the two answers.
+/// in the poll, while each time sync is queued on our player's movement in its handler
+/// (`0x6ef370` at `0x6dc059`) and answered at the movement idle in queue order (`0x6e9bb0` at
+/// `0x6f0638`): the stop, then both answers.
 #[test]
 fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
     let Some((mut rig, rx)) = hunter() else {
@@ -995,7 +1037,38 @@ fn a_cancel_combats_stop_goes_out_in_its_packets_turn() {
             _ => None,
         })
         .collect();
-    assert_eq!(sent, ["time sync 7", "stop", "time sync 8"]);
+    assert_eq!(sent, ["stop", "time sync 7", "time sync 8"]);
+}
+
+/// A sit in melee tears the combat mode down inside the setter's call: the setter sends
+/// (`0x6dcc84`), and its local apply's melee test (`0x71af90` at `0x6e2b93`) runs the teardown
+/// (`0x6e1660`), whose stop goes out before the call returns (`0x6e1690`).
+#[test]
+fn a_sit_in_melee_stops_the_attack_inside_its_call() {
+    let Some((mut rig, rx)) = hunter() else {
+        return;
+    };
+    prey_ahead(&mut rig, 1.0);
+    lua(&mut rig, "StartAttack()");
+    rig.run(2);
+    rig.packets(
+        vec![SessionEvent::AttackStart {
+            attacker: ME,
+            victim: PREY,
+        }],
+        1,
+    );
+    rx.try_iter().count();
+    lua(&mut rig, "SitStandOrDescendStart()");
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::AttackStop => Some("stop".to_string()),
+            ClientCommand::StandStateChange { state } => Some(format!("stand {state}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["stand 1", "stop"]);
 }
 
 /// A hunter's `StartAttack` at range with no ranged weapon: auto-combat's cast of Auto Shot fails
@@ -1138,18 +1211,19 @@ fn right_click_on_a_gossiper() -> Option<(String, Vec<&'static str>)> {
     );
     rig.run(1);
     click_sends(&rx);
-    let world = rig.app.world_mut();
-    let npc = world.resource::<crate::net::GuidIndex>().0[&BANKER];
-    world.insert_resource(crate::target::PressPick {
-        hovered: crate::target::Hovered {
-            target: Some(npc),
-            guid: Some(BANKER),
-            distance: 4.0,
+    let npc = rig.app.world().resource::<crate::net::GuidIndex>().0[&BANKER];
+    super::input_characterization_tests::right_click(
+        &mut rig,
+        crate::target::PressPick {
+            hovered: crate::target::Hovered {
+                target: Some(npc),
+                guid: Some(BANKER),
+                distance: 4.0,
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..Default::default()
-    });
-    world.write_message(benilla_world::interact::WorldRightClick);
+    );
     lua(&mut rig, "CHARZ_CLICK = true");
     rig.run(1);
     let saw = super::live::with_live_world(rig.app.world_mut(), |s| {

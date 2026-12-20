@@ -130,16 +130,6 @@ impl Plugin for UiChatPlugin {
                     .in_set(crate::game_loop::GameLoop::Input)
                     .before(crate::ui_script::UiPress),
             )
-            // The move keys' AFK clear after the binding pass, off its latches, ahead of the
-            // movement idle's move start (`0x5faf49` before `0x5faf70`); 12340 clears inside the
-            // verb's mover sync (`0x5fc234` -> `0x5fbbc0`), which #1694 moves into the verb's call.
-            .add_systems(
-                Update,
-                away::movement_clears_afk
-                    .in_set(crate::ui_script::UiPress)
-                    .after(crate::bindings::BindingSet)
-                    .in_set(crate::char_select::InWorldGated),
-            )
             // A dead socket ends the channel session in the poll that services the connection
             // (`0x401fd0`, from `0x47dc20` at `0x47f149`), ahead of the frame's idle and paint;
             // the zone update's walk runs in its callers' steps (`0x520680`, `0x5093c3`,

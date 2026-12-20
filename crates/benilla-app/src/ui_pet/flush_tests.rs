@@ -262,7 +262,7 @@ fn a_teardown_and_a_new_bar_do_not_hide_the_next_flush() {
 fn a_natural_expiry_fires_nothing() {
     let brief = || SpellDisplay {
         name: "Brief".into(),
-        recovery_ms: 30,
+        recovery_ms: 500,
         ..Default::default()
     };
     let mut rig = rig(vec![(GROWL, brief())], &[GROWL], Some(summoned_pet()));
@@ -270,7 +270,7 @@ fn a_natural_expiry_fires_nothing() {
     assert_eq!(rig.frame(), FLUSH);
     assert!(rig.cooldown(1).1 > 0.0, "running");
 
-    std::thread::sleep(Duration::from_millis(80));
+    std::thread::sleep(Duration::from_millis(600));
 
     assert!(
         rig.frame().is_empty(),

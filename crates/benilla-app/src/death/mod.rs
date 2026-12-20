@@ -390,12 +390,17 @@ pub(crate) fn own_fields_changed(
     };
     for &(index, old, new) in edges {
         match index {
-            // Health crossing zero: the death or, from zero, the life (`0x73f330`).
+            // Health crossing zero: the death or, from zero, the life (`0x73f330`), each after the
+            // mover sync on the active mover (`0x73f3f3`, `0x73f42b`).
             FIELD_UNIT_HEALTH => {
                 if (old as i32) > 0 && (new as i32) < 1 {
                     let dead_flag = fields.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0;
+                    cx.ui
+                        .world(|world| crate::player::mover_sync::sync_at_site(world, true));
                     on_death(guid, fields, dead_flag, cx);
                 } else if (old as i32) < 1 && (new as i32) > 0 {
+                    cx.ui
+                        .world(|world| crate::player::mover_sync::sync_at_site(world, true));
                     // `0x73d5bc`, for our own unit alone.
                     cx.ui.fire("PLAYER_ALIVE", Vec::new());
                 }
@@ -1464,8 +1469,15 @@ mod tests {
         let dead = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 0)];
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>", "<world>", "<world>", "PLAYER_DEAD", "<clear cursor>"],
-            "the player half's interact clear (`0x72923a` -> `0x6dc17a`, the bank's leg), then the swing-sent clear (`0x729241`), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
+            [
+                "<world>",
+                "<world>",
+                "<world>",
+                "<world>",
+                "PLAYER_DEAD",
+                "<clear cursor>"
+            ],
+            "the mover sync (`0x73f3f3`), the player half's interact clear (`0x72923a` -> `0x6dc17a`, the bank's leg), then the swing-sent clear (`0x729241`), then the death anim's log (`0x7561ed`) ahead of its signal (`0x756238`)"
         );
         assert_eq!(
             rig.globals.release_left_ms(10.0),
@@ -1488,8 +1500,8 @@ mod tests {
                 &ghost,
                 &[(FIELD_UNIT_HEALTH, 0, 1), (FIELD_PLAYER_FLAGS, 0, 0x10)]
             ),
-            ["PLAYER_ALIVE", "<world>", "<world>"],
-            "the ghost bit's Death tutorial in its watcher's turn (`0x6df72a`), then the corpse ask a step behind the events (`0x524ae1`)"
+            ["<world>", "PLAYER_ALIVE", "<world>", "<world>"],
+            "the mover sync ahead of the life (`0x73f42b`), the ghost bit's Death tutorial in its watcher's turn (`0x6df72a`), then the corpse ask a step behind the events (`0x524ae1`)"
         );
         assert!(rig.sent().is_empty(), "nothing goes out ahead of its step");
         assert!(
@@ -1546,8 +1558,8 @@ mod tests {
         let dead = [(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, 0)];
         assert_eq!(
             rig.changed(&dead, &[(FIELD_UNIT_HEALTH, 100, 0)]),
-            ["<world>", "<world>"],
-            "the player half's interact clear (`0x6dc17a`), then the swing-sent clear (`0x729241`); the anim is skipped (`0x7292a2`)"
+            ["<world>", "<world>", "<world>"],
+            "the mover sync (`0x73f3f3`), the player half's interact clear (`0x6dc17a`), then the swing-sent clear (`0x729241`); the anim is skipped (`0x7292a2`)"
         );
         let flagged = [
             (FIELD_UNIT_MAXHEALTH, 100),
@@ -1560,10 +1572,11 @@ mod tests {
                 "<world>",
                 "<world>",
                 "<world>",
+                "<world>",
                 "PLAYER_DEAD",
                 "<clear cursor>"
             ],
-            "the flag runs the anim: its log (`0x7561ed`), then its signal (`0x756238`)"
+            "the mover sync, then the flag runs the anim: its log (`0x7561ed`), then its signal (`0x756238`)"
         );
         assert!(!runs_death_anim(true, 0x1_0000));
         assert!(runs_death_anim(false, 0));

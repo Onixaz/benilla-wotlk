@@ -4,7 +4,6 @@
 //! client for the controller to carry out after it.
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_movement::apply::Update;
 use benilla_movement::block::MoveBlock;
 use benilla_movement::flags as mf;
 use benilla_movement::gather::Gather;
@@ -13,7 +12,7 @@ use benilla_movement::math::{Bounds, Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::matrix::{affine_inverse, transform};
 use benilla_movement::object::object_matrix;
 use benilla_movement::query::Mover;
-use benilla_movement::resolve::{Resolve, StepEvents, Unit};
+use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
@@ -25,28 +24,19 @@ pub(super) const HEARTBEAT_MS: u32 = 500;
 /// clock of its last update, the heartbeat's deadline and the input it last turned into verbs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Driven {
-    pub(super) block: MoveBlock,
+    pub(crate) block: MoveBlock,
     pub(super) lists: FacetLists,
     /// The client time the last update ran to, ms; `None` before the first.
-    pub(super) last_ms: Option<u32>,
+    pub(crate) last_ms: Option<u32>,
     /// When the next heartbeat is due, ms (`[globals+0x13c]`).
     pub(super) deadline: u32,
     /// The position and facing the block last wrote to `Player`, to tell a write from elsewhere.
     pub(super) wrote: Option<(Vec3, f32)>,
-    /// The input the verbs last saw: the forward and strafe axes, the turn, the run mode.
-    pub(super) input: VerbInput,
     /// The server's path on the body (`+0xbc`), `None` once it ends: the unit we drive drops it
     /// with its end (`0x6eae70` -> `0x98b730`).
     pub(crate) path: Option<benilla_movement::spline::Path>,
-}
-
-/// The input state the verbs last saw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct VerbInput {
-    pub(super) fwd: i8,
-    pub(super) side: i8,
-    pub(super) turn: i8,
-    pub(super) walking: bool,
+    /// The move events the input's calls queued (`[movement+0x13c]`, `0x6ec090`).
+    pub(crate) queue: super::move_queue::MoveQueue,
 }
 
 /// One transport the body may ride: its guid, its matrix in world space, and its collision box in
@@ -64,11 +54,12 @@ pub(super) struct Deck {
     pub(super) hull: Option<crate::transport::TransportHull>,
 }
 
-/// The transports in the world this frame.
+/// The transports in the world this frame: the objects flagged one (`0x712f20`).
 pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
     transports
         .iter()
-        .map(|(t, guid, aabb, hull, entity)| Deck {
+        .filter(|(.., store)| super::is_transport(store))
+        .map(|(t, guid, aabb, hull, entity, _)| Deck {
             guid: guid.0,
             entity,
             yaw: t.rotation.to_euler(EulerRot::YXZ).0,
@@ -100,9 +91,6 @@ pub(crate) fn deck_matrix(t: &Transform) -> Matrix {
 pub(super) struct Asked {
     /// Ms given up: the frame cap's and a failed gather's (`0x6e9b20`).
     pub(super) skipped: u32,
-    /// The block when the heartbeat went: the update cuts its span at the deadline, so at most
-    /// one goes in a frame of at most 250 ms.
-    pub(super) heartbeat: Option<MoveBlock>,
     /// A fall ended on the ground: reset the server's fall (`0x6e9270`).
     pub(super) fall_reset: bool,
     /// The transport changed, to this guid (zero for none).
@@ -116,6 +104,21 @@ pub(super) struct Asked {
     /// The path ran out and was dropped: its id, owed back in `CMSG_MOVE_SPLINE_DONE` with the
     /// block it left (`0x6eae70` -> `0x71f210`).
     pub(super) spline_done: Option<(u32, MoveBlock)>,
+    /// The update's messages in their order: each heartbeat (`0x6f0b4d`) and each the move
+    /// sender sent for a queued event (`0x6ef860` -> `0x7413f0`), with the status it carried.
+    pub(super) ran: Vec<super::movement_net::Outgoing>,
+    /// The executor stopped behind a flight report or an ack that syncs the mover at this time,
+    /// for the mover sync it runs (`0x5fbbc0` at `0x741659`, `0x74167a`, `0x7415ce`) before it
+    /// goes on.
+    pub(super) sync_at: Option<u32>,
+    /// The sync is a teleport ack's, which clears the input's halted bits first (`0x5f95e0` at
+    /// `0x7415bf`).
+    pub(super) sync_halts: bool,
+    /// A knockback launched the body (`0x6e9ff0`), which takes `CAN_FLY` with it.
+    pub(super) launched: bool,
+    /// Messages of [`Self::ran`] already sent ahead of a mover sync, and whether a jump was one.
+    pub(super) sent_early: bool,
+    pub(super) jumped_early: bool,
 }
 
 /// The unit's side of the player's move.
@@ -127,12 +130,489 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) path: &'a mut Option<benilla_movement::spline::Path>,
     /// Where a final facing's target stands.
     pub(super) target: &'a dyn Fn(u64) -> Option<MVec3>,
+    /// Whether liquid stands at a world point, the unit's object's query (`0x77f1e0`).
+    pub(super) liquid: &'a dyn Fn(Vec3) -> bool,
+    /// Whether an object of any kind holds a guid (`0x4d4db0` with mask 1, `0x71c61b`).
+    pub(super) present: &'a dyn Fn(u64) -> bool,
+    /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
+    /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
+    pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
+    /// The unit's passenger record waits on its vehicle's transition anim (`0x200`, set at
+    /// `0x748073`): the executor stops at a due event and runs none (`0x6ef8a0`-`0x6ef8bc`).
+    pub(super) waiting: bool,
+    /// The executor stopped on that wait (`0x6f081c`, its 2).
+    pub(super) waited: bool,
+    /// The packet clock less the movement clock, ms, which puts a message's time on it.
+    pub(super) packet_offset: u32,
+    /// The move sender's memory between its messages.
+    pub(super) send: super::movement_net::SendMemory<'a>,
+    /// The mover's second word, which every status carries (`0x987153`).
+    pub(super) flags2: u16,
+    /// A vehicle seat's transport tail, which every status carries in place of a deck's.
+    pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
 }
 
 impl PlayerUnit<'_> {
     fn deck(&self, guid: u64) -> Option<&Deck> {
         self.decks.iter().find(|d| d.guid == guid)
     }
+
+    /// The status a message sent at `time` carries from block `b` (`0x71f0c0`).
+    fn status(&self, b: &MoveBlock, time: u32) -> super::movement_net::WireStatus {
+        use std::f32::consts::TAU;
+        let deck = self.deck(b.transport);
+        let deck_facing = deck.map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
+        let flags = super::movement_net::outbound_flags(
+            b.flags,
+            b.transport != 0 || self.seat_tail.is_some(),
+        );
+        let facing = b.facing + deck_facing;
+        let transport = self.seat_tail.or_else(|| {
+            deck.map(|d| benilla_protocol::TransportPose {
+                guid: d.guid,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: b.position.x,
+                    y: b.position.y,
+                    z: b.position.z,
+                },
+                orientation: (facing - d.yaw).rem_euclid(TAU),
+                seat: -1,
+            })
+        });
+        super::movement_net::WireStatus {
+            flags,
+            pos: bevy_to_wow(world_of(b, self.decks)),
+            facing: facing.rem_euclid(TAU),
+            pitch: if super::movement_net::pitches(flags, self.flags2) {
+                b.pitch
+            } else {
+                0.0
+            },
+            fall_time: b.fall_time_ms,
+            jump: (b.flags & mf::FALLING != 0).then_some(benilla_protocol::JumpInfo {
+                zspeed: b.fall_velocity,
+                cos_angle: b.move_dir_2d.x,
+                sin_angle: b.move_dir_2d.y,
+                xy_speed: b.current_speed,
+            }),
+            transport,
+            time: Some(time.wrapping_add(self.packet_offset)),
+        }
+    }
+
+    /// The executor over the events due at `time` (`0x6ef860`), in queue order: a movement event
+    /// under the block's hold, a root or a pending root is dropped unsent (`0x6ef927`,
+    /// `0x6ef967`, `0x6ef98f`); any other runs its verb on the block, and one whose verb ran goes
+    /// to the move sender (`0x7413f0`) with the status it left, a message sent setting the
+    /// heartbeat's deadline from its time (`0x6e9b70` at `0x71f1d7`). The ascent's, its stop's,
+    /// the jump's and the flight start's sends wait on their verbs (`0x6efbce`, `0x6efc3f`,
+    /// `0x6efcd6`, `0x6f03e2`). An event that sends nothing but starts the body moving sets the
+    /// deadline itself (`0x6f07b0`). A server's event is applied to the block and acked from the
+    /// status it left ([`Self::run_server`]). A flight report, a root's or unroot's ack and a
+    /// teleport's stop the executor for the mover sync they run (`0x741659`, `0x74167a`,
+    /// `0x7415ce`), which [`Asked::sync_at`] hands the caller.
+    pub(super) fn run_events(&mut self, b: &mut MoveBlock, time: u32) {
+        use super::move_queue::MoveEvent as E;
+        /// The flags of a body moving, falling or climbing (`0x6f079b`).
+        const MOVES: u32 = 0x00c0_100f;
+        loop {
+            // `0x6ef894`-`0x6ef89a`: the head must be due; then a waiting passenger leaves the
+            // whole queue for a later update (`0x6ef8a0`-`0x6ef8bc` -> `0x6f081c`).
+            if self.waiting && self.events.as_deref().is_some_and(|q| q.due(time)) {
+                self.waited = true;
+                return;
+            }
+            // A teleport whose tail names a transport not in view waits the same way, the queue
+            // whole (`0x6ef8c2`-`0x6ef8d3`, `0x71c600`).
+            let head = self.events.as_deref().and_then(|q| q.due_head(time));
+            if let Some(super::move_queue::Queued {
+                event: E::Server(super::movement_net::OwedAck::Teleport(t)),
+                ..
+            }) = head
+            {
+                if t.transport.is_some_and(|(g, ..)| !(self.present)(g)) {
+                    self.waited = true;
+                    return;
+                }
+            }
+            let Some(e) = self.events.as_deref_mut().and_then(|q| q.pop_due(time)) else {
+                return;
+            };
+            let held = b.flags & 0x200 != 0;
+            let rooted = b.flags & (mf::ROOT | mf::PENDING_ROOT) != 0;
+            if e.event.is_movement() && (held || rooted) {
+                continue;
+            }
+            if let E::Server(ack) = e.event {
+                // A knockback is dropped under the hold with the movement events (`0x6ef927`).
+                if matches!(ack, super::movement_net::OwedAck::Knock(_)) && held {
+                    continue;
+                }
+                // A time sync under the hold first lets it go: the bit cleared, a fall tried, the
+                // unroot's unsent ack whose mover sync runs (`0x6f05d2`-`0x6f061c`, `0x74167a`), the
+                // heartbeat re-armed (`0x6f0629`); the answer goes once the sync has run.
+                if matches!(ack, super::movement_net::OwedAck::TimeSync { .. }) && held {
+                    b.flags &= !0x200;
+                    b.start_falling_unless_free();
+                    *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+                    if let Some(q) = self.events.as_deref_mut() {
+                        q.push_front(e);
+                    }
+                    self.asked.sync_at = Some(time);
+                    return;
+                }
+                if self.run_server(b, ack, time) {
+                    return;
+                }
+                continue;
+            }
+            let before = b.flags;
+            let mut sent = false;
+            let decks = self.decks;
+            let liquid = self.liquid;
+            let ran = match run_case(b, e.event, |b| liquid(world_of(b, decks))) {
+                Case::Ran => true,
+                Case::Not => false,
+                Case::Sank => {
+                    self.heartbeat(b, time);
+                    sent = true;
+                    false
+                }
+            };
+            if ran {
+                let st = self.status(b, time);
+                sent = self.send.send_queued_event(
+                    &mut self.asked.ran,
+                    self.flags2,
+                    e.event,
+                    st,
+                    time,
+                );
+                if sent {
+                    *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+                }
+            }
+            if !sent && b.flags & MOVES != 0 && before & MOVES == 0 {
+                *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+            }
+            if ran && matches!(e.event, E::Fly { .. }) {
+                self.asked.sync_at = Some(time);
+                return;
+            }
+        }
+    }
+}
+
+/// What an input event's case did to the block ([`run_case`]).
+pub(super) enum Case {
+    /// Its verb ran: the event goes to the move sender.
+    Ran,
+    /// It changed nothing to send.
+    Not,
+    /// A fall started where the event sends none of its own: a pitch set sank a still water
+    /// walker into liquid, or the activation's fall began; a heartbeat goes in its place.
+    Sank,
+}
+
+/// One input event's case as the executor runs it on its unit's block (`0x6ef860`), the send left
+/// to the caller. `liquid` answers whether the block stands in liquid. `0x6e9380`: a set that
+/// sinks a still water walker (`0x989bc0`'s return) sends no set; with liquid at the body
+/// (`0x77f1e0` at `0x6e93eb`) and a fall started (`0x98b710` at `0x6e93f9`), a heartbeat goes in
+/// its place (`0x71f0c0` at `0x6e9422`).
+pub(super) fn run_case(
+    b: &mut MoveBlock,
+    event: super::move_queue::MoveEvent,
+    liquid: impl FnOnce(&MoveBlock) -> bool,
+) -> Case {
+    use super::move_queue::MoveEvent as E;
+    let ran = match event {
+        E::Start { forward } => {
+            b.start_move(forward, false);
+            true
+        }
+        E::Stop => {
+            b.stop_move();
+            true
+        }
+        E::StartStrafe { left } => {
+            b.start_strafe(left);
+            true
+        }
+        E::StopStrafe => {
+            b.stop_strafe();
+            true
+        }
+        E::StartTurn { left } => {
+            b.start_turn(left);
+            true
+        }
+        E::StopTurn => {
+            b.stop_turn();
+            true
+        }
+        E::StartPitch { up } => {
+            b.start_pitch(up);
+            true
+        }
+        E::StopPitch => {
+            b.stop_pitch();
+            true
+        }
+        E::StartAscend { up } => b.start_vertical(up),
+        E::StopAscend => b.stop_vertical(),
+        E::Jump => b.start_jump(true),
+        E::RunMode { run } => {
+            b.set_run_mode(run);
+            true
+        }
+        E::Facing(f) => {
+            b.set_facing(f, 0.0);
+            true
+        }
+        E::Pitch(p) => {
+            if !b.set_pitch(p) {
+                return Case::Ran;
+            }
+            if liquid(b) && b.start_falling_unless_free() {
+                return Case::Sank;
+            }
+            false
+        }
+        E::Fly { on: true } => b.start_flight(),
+        E::Fly { on: false } => {
+            b.stop_flying();
+            true
+        }
+        // `0x6efc78`: a fall tried, and a heartbeat sent once it starts (`0x6efcbc`).
+        E::FallTry => {
+            if b.start_falling_unless_free() {
+                return Case::Sank;
+            }
+            false
+        }
+        E::Server(_) => false,
+    };
+    if ran {
+        Case::Ran
+    } else {
+        Case::Not
+    }
+}
+
+impl PlayerUnit<'_> {
+    /// One server's event as the executor runs it (`0x6ef860`): its change to the block, then its
+    /// ack through the move sender with the status it left (`0x7413f0`), which re-arms the
+    /// heartbeat (`0x6e9b70` at `0x71f1d7`) and sends the deferred starts behind it (`0x721c20`
+    /// at `0x741557`). Whether the executor stops for the mover sync the ack runs: a root's or
+    /// unroot's (`0x74167a`) and a teleport's (`0x7415ce`).
+    fn run_server(
+        &mut self,
+        b: &mut MoveBlock,
+        ack: super::movement_net::OwedAck,
+        time: u32,
+    ) -> bool {
+        use super::movement_net::OwedAck as A;
+        use benilla_protocol::{MoveMode as M, SpeedKind as K};
+        // The answer goes straight out, not through the move sender (`0x6e9bb0` at `0x6f0638`,
+        // and in the flush, the hold bit dropped first, `0x6ed60f`-`0x6ed62b`).
+        if let A::TimeSync { .. } = ack {
+            b.flags &= !0x200;
+            let st = self.status(b, time);
+            self.asked.ran.push(super::movement_net::Outgoing {
+                kind: super::movement_net::Sent::Ack(ack),
+                status: st,
+                flags2: self.flags2,
+            });
+            return false;
+        }
+        match ack {
+            A::Speed(s) => {
+                let which = match s.kind {
+                    K::Walk => Some(Speed::Walk),
+                    K::Run => Some(Speed::Run),
+                    K::RunBack => Some(Speed::RunBack),
+                    K::Swim => Some(Speed::Swim),
+                    K::SwimBack => Some(Speed::SwimBack),
+                    K::Flight => Some(Speed::Flight),
+                    K::FlightBack => Some(Speed::FlightBack),
+                    K::TurnRate => {
+                        b.turn_rate = s.speed;
+                        None
+                    }
+                    K::PitchRate => {
+                        b.pitch_rate = s.speed;
+                        None
+                    }
+                };
+                if let Some(which) = which {
+                    b.change_speed(which, s.speed);
+                }
+            }
+            // The block's height (`0x6e9600` at `0x6f075f`).
+            A::Height(h) => b.collision_height = h.height,
+            A::Mode { msg, .. } => match (msg.mode, msg.apply) {
+                (M::Root, true) => b.try_root(),
+                // Our active mover's unroot tries a fall (`0x98c550` at `0x6f0574`).
+                (M::Root, false) => b.un_root(true),
+                (M::WaterWalk, true) => b.flags |= mf::WATER_WALKING,
+                // A land walk tries a fall for our active mover (`0x98b710` at `0x6f048f`).
+                (M::WaterWalk, false) => {
+                    b.flags &= !mf::WATER_WALKING;
+                    b.start_falling_unless_free();
+                }
+                (M::Hover, true) => b.flags |= mf::HOVER,
+                // A hover revoke starts the fall, far at once (`0x6e9934`, `0x6e994c`).
+                (M::Hover, false) => {
+                    if b.flags & mf::HOVER != 0 {
+                        b.flags &= !mf::HOVER;
+                        b.start_falling_unless_free();
+                        if b.flags & mf::FALLING != 0 {
+                            b.flags |= mf::FALLING_FAR;
+                        }
+                    }
+                }
+                (M::FeatherFall, on) => b.feather_fall(on),
+                (M::DisableGravity, true) => b.flags |= mf::DISABLE_GRAVITY,
+                (M::DisableGravity, false) => b.flags &= !mf::DISABLE_GRAVITY,
+                (M::CanFly, true) => b.flags |= mf::CAN_FLY,
+                // A revoke ends a flight in progress (`0x98c240` at `0x6f03bc`), with no report.
+                (M::CanFly, false) => {
+                    if b.flags & mf::FLYING != 0 {
+                        b.stop_flying();
+                    }
+                    b.flags &= !mf::CAN_FLY;
+                }
+                (M::SwimFlyTransition, on) => {
+                    let bit = benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
+                    b.flags2 = if on { b.flags2 | bit } else { b.flags2 & !bit };
+                    self.flags2 = b.flags2;
+                }
+            },
+            // The launch (`0x6e9ff0` at `0x6f027e`).
+            A::Knock(k) => {
+                let l = k.launch;
+                b.launch(MVec2::new(l.cos_angle, l.sin_angle), l.xy_speed, l.zspeed);
+                self.asked.launched = true;
+            }
+            // A teleport is applied at its receipt; the executor sends its echo.
+            A::Teleport(_) => {}
+            A::TimeSync { .. } => {}
+        }
+        let st = self.status(b, time);
+        self.send
+            .send_ack(&mut self.asked.ran, self.flags2, ack, st);
+        *self.deadline = time.wrapping_add(HEARTBEAT_MS);
+        let syncs = matches!(ack, A::Mode { msg, .. } if msg.mode == M::Root)
+            || matches!(ack, A::Teleport(_));
+        if syncs {
+            self.asked.sync_at = Some(time);
+            self.asked.sync_halts = matches!(ack, A::Teleport(_));
+        }
+        syncs
+    }
+}
+
+/// The executor over `player`'s queue at `time` (`0x6ef860`), off any deck: the messages it sent,
+/// and whether it stopped behind a flight report's sync.
+#[cfg(test)]
+pub(super) fn run_queue(
+    player: &mut super::Player,
+    time: u32,
+) -> (Vec<super::movement_net::Outgoing>, bool) {
+    run_queue_over(player, time, &|_| false)
+}
+
+/// [`run_queue`] over a world whose liquid `liquid` answers.
+#[cfg(test)]
+pub(super) fn run_queue_over(
+    player: &mut super::Player,
+    time: u32,
+    liquid: &dyn Fn(Vec3) -> bool,
+) -> (Vec<super::movement_net::Outgoing>, bool) {
+    let (ran, stopped, _) = run_queue_among(player, time, liquid, &[], &|_| false);
+    (ran, stopped)
+}
+
+/// [`run_queue_over`] among `decks` and the objects `present` holds, with whether the executor
+/// waited (`0x6f081c`).
+#[cfg(test)]
+pub(super) fn run_queue_among(
+    player: &mut super::Player,
+    time: u32,
+    liquid: &dyn Fn(Vec3) -> bool,
+    decks: &[Deck],
+    present: &dyn Fn(u64) -> bool,
+) -> (Vec<super::movement_net::Outgoing>, bool, bool) {
+    let flags2 = player.modes.flags2;
+    let p = player;
+    let d = &mut p.driven;
+    let mut asked = Asked::default();
+    let mut unit = PlayerUnit {
+        asked: &mut asked,
+        deadline: &mut d.deadline,
+        decks,
+        path: &mut d.path,
+        target: &|_| None,
+        liquid,
+        present,
+        events: Some(&mut d.queue),
+        waiting: false,
+        waited: false,
+        packet_offset: 0,
+        send: super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        },
+        flags2,
+        seat_tail: None,
+    };
+    unit.run_events(&mut d.block, time);
+    let waited = unit.waited;
+    let stopped = asked.sync_at.is_some();
+    (asked.ran, stopped, waited)
+}
+
+/// One server's event as the outgoing mover's flush runs it (`0x6ed0f0` at `0x6ed84e`): applied
+/// to the block and acked through the move sender (`0x6ed703` -> `0x6ed70a`) at the last update's
+/// time (`0x6ed0fd`, stored at `0x6f1502`). What it asked: the ack sent, and the mover sync a root's,
+/// unroot's or teleport's ack runs (`0x74167a`, `0x7415ce`).
+pub(super) fn flush_server(
+    player: &mut super::Player,
+    ack: super::movement_net::OwedAck,
+    time: u32,
+    decks: &[Deck],
+    packet_offset: u32,
+) -> Asked {
+    let flags2 = player.modes.flags2;
+    let seat_tail = player.seat_tail;
+    let p = player;
+    let d = &mut p.driven;
+    let mut asked = Asked::default();
+    let mut unit = PlayerUnit {
+        asked: &mut asked,
+        deadline: &mut d.deadline,
+        decks,
+        path: &mut d.path,
+        target: &|_| None,
+        // The flush runs the server's events alone, never a pitch set.
+        liquid: &|_| false,
+        // Nor the executor's wait.
+        present: &|_| true,
+        events: None,
+        waiting: false,
+        waited: false,
+        packet_offset,
+        send: super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        },
+        flags2,
+        seat_tail,
+    };
+    unit.run_server(&mut d.block, ack, time);
+    asked
 }
 
 impl Unit for PlayerUnit<'_> {
@@ -188,7 +668,13 @@ impl Unit for PlayerUnit<'_> {
     }
 
     fn heartbeat(&mut self, b: &MoveBlock, time: u32) {
-        self.asked.heartbeat = Some(*b);
+        let status = self.status(b, time);
+        self.send.record(&status, self.flags2);
+        self.asked.ran.push(super::movement_net::Outgoing {
+            kind: super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat),
+            status,
+            flags2: self.flags2,
+        });
         *self.deadline = time.wrapping_add(HEARTBEAT_MS);
     }
 
@@ -208,9 +694,20 @@ impl Unit for PlayerUnit<'_> {
     /// `SPLINE_ENABLED` alone) ends here, else it would hold the input for good (`0x5fa060`).
     /// A hoverer stays listed until it stands at its height, which this side cannot measure: it
     /// keeps its path.
-    fn run_commands(&mut self, b: &mut MoveBlock, _: u32) -> bool {
+    fn run_commands(&mut self, b: &mut MoveBlock, time: u32) -> Executed {
+        if self.events.is_some() {
+            self.run_events(b, time);
+            // `0x6f081c`: a passenger waiting on its vehicle stops the update, still listed.
+            if self.waited {
+                return Executed::Stopped;
+            }
+            // `0x6f082a`: events still queued keep the mover listed.
+            if self.events.as_deref().is_some_and(|q| !q.is_empty()) {
+                return Executed::Listed;
+            }
+        }
         if b.flags & (mf::KEEPS_LISTED | mf::HOVER) != 0 {
-            return true;
+            return Executed::Listed;
         }
         if let Some(p) = self.path.as_mut().filter(|p| p.live()) {
             let id = p.id;
@@ -218,11 +715,25 @@ impl Unit for PlayerUnit<'_> {
             *self.path = None;
             self.asked.spline_done = Some((id, drop_path(b)));
         }
-        false
+        Executed::Unlisted
+    }
+
+    fn yields(&mut self) -> bool {
+        self.asked.sync_at.is_some()
     }
 
     fn traces_frames(&self) -> bool {
         super::move_trace::frames_on()
+    }
+
+    /// The head of the queue, which the update cuts its span at (`0x6f0a5e`); our events carry
+    /// no status to blend toward.
+    fn queued(&self) -> Option<benilla_movement::blend::Status> {
+        let time = self.events.as_deref()?.head_time()?;
+        Some(benilla_movement::blend::Status {
+            time,
+            ..Default::default()
+        })
     }
 
     fn spline_point(&mut self, b: &mut MoveBlock, time: u32, _ms: u32) -> Option<MVec3> {
@@ -375,21 +886,41 @@ impl Driven {
         }
     }
 
-    /// Runs the frame's update to `now_ms` over `world`, unless this is the first frame, which
-    /// only starts the clock.
-    pub(super) fn update(
+    /// Runs the frame's update as far as it goes (`0x6f09f0`), from where `run` stands: false
+    /// when the executor stopped behind a flight report for its mover sync
+    /// ([`Asked::sync_at`]), to go on from there on the next call; true once done, the clock then
+    /// at `run`'s time (`0x6f1508`). The first frame only starts the clock, and a frame the settle
+    /// hold keeps still moves nothing: each runs the events due with no span moved.
+    pub(super) fn step(
         &mut self,
-        now_ms: u32,
-        world: &mut dyn FacetSource,
-        mover: Mover,
+        run: &mut Run,
         decks: &[Deck],
-        asked: &mut Asked,
+        world: &mut dyn FacetSource,
         target: &dyn Fn(u64) -> Option<MVec3>,
-    ) -> Update {
-        let Some(last) = self.last_ms.replace(now_ms) else {
-            self.deadline = now_ms.wrapping_add(HEARTBEAT_MS);
-            return Update::default();
-        };
+        liquid: &dyn Fn(Vec3) -> bool,
+        present: &dyn Fn(u64) -> bool,
+        send: super::movement_net::SendMemory<'_>,
+    ) -> bool {
+        let now = run.now_ms;
+        if let Stage::Start = run.stage {
+            // The idle moves nothing while the clock has not passed its last run, which it keeps
+            // (`0x6f14a2`-`0x6f14aa`).
+            let behind = self
+                .last_ms
+                .is_some_and(|last| (now.wrapping_sub(last) as i32) < 0);
+            if behind && !run.held {
+                run.stage = Stage::Done;
+                return true;
+            }
+            run.stage = match self.last_ms {
+                _ if run.held => Stage::Due,
+                None => {
+                    self.deadline = now.wrapping_add(HEARTBEAT_MS);
+                    Stage::Due
+                }
+                Some(last) => Stage::Span(None, last),
+            };
+        }
         let transport = decks
             .iter()
             .find(|d| d.guid == self.block.transport)
@@ -399,50 +930,178 @@ impl Driven {
             lists,
             deadline,
             path,
+            queue,
+            last_ms,
             ..
         } = self;
         let mut unit = PlayerUnit {
-            asked,
+            asked: &mut run.asked,
             deadline,
             decks,
             path,
             target,
+            liquid,
+            present,
+            events: run.events.then_some(queue),
+            waiting: run.waiting,
+            waited: false,
+            packet_offset: run.packet_offset,
+            send,
+            flags2: run.flags2,
+            seat_tail: run.seat_tail,
         };
-        let mut r = Resolve {
-            block,
-            lists,
-            gather: Gather {
-                mover,
-                transport,
-                world,
-            },
-            unit: &mut unit,
+        let done = match &mut run.stage {
+            Stage::Due => {
+                if run.events {
+                    unit.run_events(block, now);
+                }
+                !unit.yields()
+            }
+            Stage::Span(span, last) => {
+                let mut r = Resolve {
+                    block,
+                    lists,
+                    gather: Gather {
+                        mover: run.mover,
+                        transport,
+                        world,
+                    },
+                    unit: &mut unit,
+                };
+                match span {
+                    Some(s) => r.run_span(s),
+                    None => match r.begin(now, *last) {
+                        Some(mut s) => {
+                            let done = r.run_span(&mut s);
+                            *span = Some(s);
+                            done
+                        }
+                        None => true,
+                    },
+                }
+            }
+            Stage::Start | Stage::Done => true,
         };
-        r.update(now_ms, last)
+        if done {
+            run.stage = Stage::Done;
+            *last_ms = Some(now);
+        }
+        done
+    }
+}
+
+/// Where a frame's update stands ([`Driven::step`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum Stage {
+    #[default]
+    Start,
+    /// The events due run with no span moved.
+    Due,
+    /// The span from the last update, its pieces so far once begun.
+    Span(Option<benilla_movement::apply::Span>, u32),
+    Done,
+}
+
+/// One frame's update in progress: its time, its mover, what it asked of the unit so far and
+/// where it stands.
+pub(super) struct Run {
+    pub(super) now_ms: u32,
+    pub(super) held: bool,
+    pub(super) mover: Mover,
+    pub(super) asked: Asked,
+    pub(super) events: bool,
+    /// The mover's passenger record waits on its vehicle's transition anim (`0x200`, set at
+    /// `0x748073`), which stops its executor at a due event (`0x6ef8a0`-`0x6ef8bc`).
+    pub(super) waiting: bool,
+    pub(super) packet_offset: u32,
+    pub(super) flags2: u16,
+    pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
+    pub(super) stage: Stage,
+}
+
+/// The modes, speeds and height the frame's queued server events change: the block keeps each as
+/// it stands until the executor runs its event (`0x6ef860`), not as the receipt left our state.
+#[derive(Default)]
+pub(super) struct Pending {
+    modes: Vec<benilla_protocol::MoveMode>,
+    speeds: Vec<benilla_protocol::SpeedKind>,
+    pub(super) height: bool,
+}
+
+impl Pending {
+    pub(super) fn of(server: &[super::movement_net::OwedAck]) -> Self {
+        use super::movement_net::OwedAck as A;
+        let mut p = Self::default();
+        for a in server {
+            match a {
+                A::Mode { msg, .. } => p.modes.push(msg.mode),
+                A::Speed(s) => p.speeds.push(s.kind),
+                A::Height(_) => p.height = true,
+                A::Knock(_) | A::Teleport(_) | A::TimeSync { .. } => {}
+            }
+        }
+        p
+    }
+
+    /// `granted`, or the block's `bits` while an event of `mode` waits.
+    pub(super) fn keep(
+        &self,
+        mode: benilla_protocol::MoveMode,
+        b: &MoveBlock,
+        bits: u32,
+        granted: bool,
+    ) -> bool {
+        if self.modes.contains(&mode) {
+            b.flags & bits != 0
+        } else {
+            granted
+        }
+    }
+
+    /// The second word `granted`, its swim-to-fly bit the block's while its event waits.
+    pub(super) fn flags2(&self, b: &MoveBlock, granted: u16) -> u16 {
+        let bit = benilla_protocol::messages::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
+        if self
+            .modes
+            .contains(&benilla_protocol::MoveMode::SwimFlyTransition)
+        {
+            granted & !bit | b.flags2 & bit
+        } else {
+            granted
+        }
+    }
+
+    /// The speeds `s`, each whose change waits the block's.
+    pub(super) fn speeds(
+        &self,
+        b: &MoveBlock,
+        mut s: benilla_protocol::MoveSpeeds,
+    ) -> benilla_protocol::MoveSpeeds {
+        use benilla_protocol::SpeedKind as K;
+        for k in &self.speeds {
+            match k {
+                K::Walk => s.walk = b.walk_speed,
+                K::Run => s.run = b.run_speed,
+                K::RunBack => s.run_back = b.run_back_speed,
+                K::Swim => s.swim = b.swim_speed,
+                K::SwimBack => s.swim_back = b.swim_back_speed,
+                K::Flight => s.flight = b.flight_speed,
+                K::FlightBack => s.flight_back = b.flight_back_speed,
+                K::TurnRate => s.turn_rate = b.turn_rate,
+                K::PitchRate => s.pitch_rate = b.pitch_rate,
+            }
+        }
+        s
     }
 }
 
 /// What the frame's input and the server asked of the body, for the verbs.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Intent {
-    /// The net forward axis (+1 forward) and strafe axis (+1 right), zero when refused.
-    pub(super) fwd: i8,
-    pub(super) side: i8,
-    /// The keyboard turn, +1 left.
-    pub(super) turn: i8,
+    /// The run mode a server's status left, written into the block's word.
     pub(super) walking: bool,
-    /// A facing the mouse or a server set this frame, world radians.
-    pub(super) facing: Option<f32>,
-    /// A pitch the mouse or a vehicle set this frame.
-    pub(super) pitch: Option<f32>,
     pub(super) swim: bool,
     pub(super) fly: bool,
-    /// The vertical channel, +1 up.
-    pub(super) vertical: i8,
-    /// A jump press that reached the jump verb (`0x9883f0`).
-    pub(super) jump: bool,
-    /// A knockback's launch: ground direction, xy speed, vertical speed downward positive.
-    pub(super) knock: Option<(MVec2, f32, f32)>,
     pub(super) rooted: bool,
     pub(super) water_walking: bool,
     pub(super) feather_fall: bool,
@@ -451,15 +1110,13 @@ pub(super) struct Intent {
     pub(super) can_fly: bool,
     /// The mover's second flags word, as its create block, server moves and grants set it.
     pub(super) flags2: u16,
-    /// The pitch command the input ran this frame (`0x72e900`, `0x72e9b0`).
-    pub(super) pitch_cmd: Option<super::vertical::PitchCmd>,
 }
 
 impl Driven {
-    /// Turns the frame's intent into the block's verbs, each on its edge as the input layer
-    /// issues it (the starts and stops from `0x988a20` on). Whether a jump started.
-    pub(super) fn verbs(&mut self, i: &Intent, decks: &[Deck]) -> bool {
-        let deck_facing = self.deck_facing(decks);
+    /// Writes the server's grants and the frame's medium into the block ahead of its update; the
+    /// input's own moves and the server's events are queued events the update runs
+    /// ([`PlayerUnit::run_events`]).
+    pub(super) fn verbs(&mut self, i: &Intent) {
         let b = &mut self.block;
         let hover_revoked = b.flags & mf::HOVER != 0 && !i.hover;
         // The second word as the server's applies write it (`0x6eb904`, `0x6ed68d`).
@@ -497,12 +1154,6 @@ impl Driven {
         if i.walking != (b.flags & mf::WALKING != 0) {
             b.set_run_mode(!i.walking);
         }
-        if let Some(f) = i.facing {
-            b.set_facing(f, deck_facing);
-        }
-        if let Some(p) = i.pitch {
-            b.set_pitch(p);
-        }
         // The medium before the moves, as the swim decision runs ahead of the input drain.
         if i.swim && b.flags & mf::SWIMMING == 0 {
             b.start_swim();
@@ -514,60 +1165,6 @@ impl Driven {
         } else if !i.fly && b.flags & mf::FLYING != 0 {
             b.stop_flying();
         }
-        let last = self.input;
-        if i.fwd != last.fwd {
-            if i.fwd == 0 {
-                b.stop_move();
-            } else {
-                b.start_move(i.fwd > 0, false);
-            }
-        }
-        if i.side != last.side {
-            if i.side == 0 {
-                b.stop_strafe();
-            } else {
-                b.start_strafe(i.side < 0);
-            }
-        }
-        if i.turn != last.turn {
-            if i.turn == 0 {
-                b.stop_turn();
-            } else {
-                b.start_turn(i.turn > 0);
-            }
-        }
-        // The pitch keys' start (`0x989220`) or stop (`0x989450`), after the turn as the resync
-        // runs them (`0x5fbd48`, `0x5fbd6a`).
-        match i.pitch_cmd {
-            Some(super::vertical::PitchCmd::Start { up }) => b.start_pitch(up),
-            Some(super::vertical::PitchCmd::Stop) => {
-                b.stop_pitch();
-            }
-            None => {}
-        }
-        let vertical =
-            i8::from(b.flags & mf::ASCENDING != 0) - i8::from(b.flags & mf::DESCENDING != 0);
-        if i.vertical != vertical {
-            if i.vertical == 0 {
-                b.stop_vertical();
-            } else {
-                b.start_vertical(i.vertical > 0);
-            }
-        }
-        let mut jumped = false;
-        if i.jump {
-            jumped = b.start_jump(true);
-        }
-        if let Some((dir, xy, vz)) = i.knock {
-            b.launch(dir, xy, vz);
-        }
-        self.input = VerbInput {
-            fwd: i.fwd.signum(),
-            side: i.side.signum(),
-            turn: i.turn.signum(),
-            walking: i.walking,
-        };
-        jumped
     }
 }
 
@@ -577,24 +1174,347 @@ mod tests {
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
+    /// The deck list the step boards from holds only objects flagged a transport: the step's
+    /// board runs `0x6ec7b0` -> `0x6ec400` (`0x6ec827`), which refuses any other at `0x6ec43d`.
+    #[test]
+    fn the_deck_list_holds_only_flagged_transports() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        for (guid, flags) in [
+            (0x1fc0_0000_0000_0001_u64, 0x28),
+            (0x1fc0_0000_0000_0002, 0x20),
+        ] {
+            world.spawn((
+                crate::net::Guid(guid),
+                Transform::default(),
+                super::super::go_store(flags),
+            ));
+        }
+        let guids = world
+            .run_system_once(|t: super::super::TransportQuery| {
+                super::decks(&t).iter().map(|d| d.guid).collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
+
     /// A hover revoke starts the fall and latches it far at once (`0x6e9934`, `0x6e994c`).
     #[test]
     fn a_hover_revoke_drops_the_body_far_at_once() {
         let mut d = Driven::default();
-        d.verbs(
-            &Intent {
-                hover: true,
-                ..Default::default()
-            },
-            &[],
-        );
+        d.verbs(&Intent {
+            hover: true,
+            ..Default::default()
+        });
         assert_eq!(d.block.flags & (mf::HOVER | mf::FALLING), mf::HOVER);
-        d.verbs(&Intent::default(), &[]);
+        d.verbs(&Intent::default());
         let f = d.block.flags;
         assert_eq!(
             f & (mf::HOVER | mf::FALLING | mf::FALLING_FAR),
             mf::FALLING | mf::FALLING_FAR
         );
+    }
+
+    /// The executor re-arms the heartbeat only behind a message it sent (`0x6e9b70` at `0x71f1d7`)
+    /// or a move it started unsent (`0x6f07b0`): a facing set inside 0.1 rad of the last sent goes
+    /// nowhere and leaves the deadline (`0x741520`).
+    #[test]
+    fn only_a_sent_event_re_arms_the_heartbeat() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let mut player = crate::player::Player::default();
+        player.reported_angles.stamp(0.0, 0.0, false);
+        player.driven.deadline = 7;
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::Facing(0.05),
+        });
+        let (ran, _) = super::run_queue(&mut player, 100);
+        assert!(ran.is_empty());
+        assert_eq!(player.driven.deadline, 7, "nothing sent");
+        player.driven.queue.enqueue(Queued {
+            time: 200,
+            event: MoveEvent::Facing(0.5),
+        });
+        let (ran, _) = super::run_queue(&mut player, 200);
+        assert_eq!(ran.len(), 1);
+        assert_eq!(player.driven.deadline, 200 + super::HEARTBEAT_MS);
+    }
+
+    /// A pitch set that sinks a still water walker sends no set (`0x6e9380` on `0x989bc0`'s
+    /// return): over liquid (`0x77f1e0` at `0x6e93eb`) it starts the fall (`0x98b710` at
+    /// `0x6e93f9`) and a heartbeat goes in its place (`0x71f0c0` at `0x6e9422`); with none at the
+    /// body nothing goes and the walker stays up.
+    #[test]
+    fn a_sinking_pitch_set_sends_a_heartbeat_over_liquid_and_nothing_elsewhere() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let walker = || {
+            let mut player = crate::player::Player::default();
+            player.driven.block.flags = mf::WATER_WALKING;
+            player.driven.queue.enqueue(Queued {
+                time: 100,
+                event: MoveEvent::Pitch(-1.0),
+            });
+            player
+        };
+        let mut over = walker();
+        let (ran, _) = super::run_queue_over(&mut over, 100, &|_| true);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [super::super::movement_net::Sent::Move(
+                crate::net::MoveKind::Heartbeat
+            )]
+        );
+        assert!(
+            over.driven.block.flags & mf::FALLING != 0,
+            "the fall started"
+        );
+        assert_eq!(over.driven.deadline, 100 + super::HEARTBEAT_MS);
+        let mut dry = walker();
+        let (ran, _) = super::run_queue_over(&mut dry, 100, &|_| false);
+        assert!(ran.is_empty(), "nothing goes: {ran:?}");
+        assert_eq!(dry.driven.block.flags & mf::FALLING, 0);
+    }
+
+    /// The activation's fall (`0x6eccf0`, event 9) tries a fall at its time (`0x98b710` at
+    /// `0x6efc7a`) and, once one starts, sends a heartbeat (`0x71f0c0` at `0x6efcbc`); a body
+    /// already falling, swimming or flying starts none and sends nothing; under a root it is
+    /// dropped (`0x6ef967`, its type 9 mapped to the drop by the table read at `0x6ef977`).
+    #[test]
+    fn the_activation_s_fall_starts_a_fall_and_sends_a_heartbeat() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let fall = |flags| {
+            let mut player = crate::player::Player::default();
+            player.driven.block.flags = flags;
+            player.driven.queue.enqueue(Queued {
+                time: 100,
+                event: MoveEvent::FallTry,
+            });
+            let (ran, _) = super::run_queue(&mut player, 100);
+            (
+                ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+                player.driven.block.flags & mf::FALLING,
+            )
+        };
+        let beat = super::super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat);
+        assert_eq!(fall(0), (vec![beat], mf::FALLING));
+        assert_eq!(fall(mf::FLYING), (vec![], 0));
+        assert_eq!(fall(mf::ROOT), (vec![], 0));
+    }
+
+    /// A teleport whose tail names a transport not in view stops the executor at its event with
+    /// the queue whole (`0x71c600` at `0x6ef8cc`, `0x6ef8d3` -> `0x6f081c`), the events behind it
+    /// too; with the transport in view it runs and acks, and stops for its sync (`0x7415ce`).
+    #[test]
+    fn a_teleport_onto_a_transport_not_in_view_waits_for_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        const BOAT: u64 = 0x1FC0_0000_0000_0001;
+        let mut player = crate::player::Player::default();
+        let t = crate::net::TeleportMessage {
+            guid: 7,
+            counter: 2,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: Some((BOAT, [1.0, 0.0, 0.0], 0.0)),
+            arrival: 0,
+        };
+        for event in [
+            MoveEvent::Server(OwedAck::Teleport(t)),
+            MoveEvent::Start { forward: true },
+        ] {
+            player.driven.queue.enqueue(Queued { time: 100, event });
+        }
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[], &|_| false);
+        assert!(ran.is_empty() && !stopped && waited, "it waits: {ran:?}");
+        assert_eq!(player.driven.queue.events().count(), 2, "the queue whole");
+        let boat = super::Deck {
+            guid: BOAT,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: super::deck_matrix(&Transform::IDENTITY),
+            world_box: None,
+            hull: None,
+        };
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 120, &|_| false, &[boat], &|g| g == BOAT);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [Sent::Ack(OwedAck::Teleport(t))]
+        );
+        assert!(stopped && !waited, "the ack's sync stops it");
+        assert_eq!(
+            player.driven.queue.events().count(),
+            1,
+            "the start behind it"
+        );
+    }
+
+    /// The wait asks for any object with the tail's guid (`0x4d4db0` with mask 1, `0x71c61b`): a
+    /// vehicle in view, no deck of ours, lets a seated passenger's teleport run and ack at once.
+    #[test]
+    fn a_teleport_naming_a_vehicle_in_view_runs_at_once() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        const VEHICLE: u64 = 0xF150_0081_2609_08CA;
+        let mut player = crate::player::Player::default();
+        let t = crate::net::TeleportMessage {
+            guid: 7,
+            counter: 3,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: Some((VEHICLE, [0.0, 0.0, 1.0], 0.0)),
+            arrival: 0,
+        };
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::Server(OwedAck::Teleport(t)),
+        });
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[], &|g| g == VEHICLE);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [Sent::Ack(OwedAck::Teleport(t))]
+        );
+        assert!(stopped && !waited);
+    }
+
+    /// A clock read behind the last update's runs nothing and keeps the last update's time, where a
+    /// wrapped span would give up four billion ms (`0x6f14a2`-`0x6f14aa`); the next read past it
+    /// moves from there.
+    #[test]
+    fn an_update_behind_the_last_runs_nothing_and_keeps_its_time() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let mut player = crate::player::Player::default();
+        player.driven.last_ms = Some(1000);
+        player.driven.queue.enqueue(Queued {
+            time: 990,
+            event: MoveEvent::Start { forward: true },
+        });
+        let run = |now_ms| super::Run {
+            now_ms,
+            held: false,
+            mover: benilla_movement::query::Mover {
+                locally_controlled: true,
+                active_mover: true,
+                ghost: false,
+            },
+            asked: Asked::default(),
+            events: true,
+            waiting: false,
+            packet_offset: 0,
+            flags2: 0,
+            seat_tail: None,
+            stage: super::Stage::Start,
+        };
+        let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
+        let p = &mut player;
+        let mut behind = run(997);
+        let send = super::super::movement_net::SendMemory {
+            angles: &mut p.reported_angles,
+            turn: &mut p.deferred_turn,
+            pitch: &mut p.deferred_pitch,
+        };
+        assert!(p.driven.step(
+            &mut behind,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            &|_| true,
+            send
+        ));
+        assert_eq!(behind.asked.skipped, 0, "no time given up");
+        assert_eq!(p.driven.last_ms, Some(1000), "the last update's time kept");
+        assert_eq!(p.driven.queue.events().count(), 1, "the event waits");
+    }
+
+    /// A mover whose passenger record waits on its vehicle's transition anim (`0x200`, set at
+    /// `0x748073`) on a live path with no moving flag. Its update cuts the span at the queue's
+    /// head (`0x6f0a5e`); the executor, the head due, returns 2 with the queue whole (`0x6ef8a0`-
+    /// `0x6ef8bc` -> `0x6f081c`), so the unit stays listed and its path runs on (`0x6eaf50` only
+    /// on 0, `0x6f0b74`), and the span not run pushes the heartbeat's deadline (`0x6f0b9d`-
+    /// `0x6f0ba6`). A head not yet due keeps it listed too (`0x6f082a` -> `0x6f084c`). The update
+    /// after the wait runs the start and sends it.
+    #[test]
+    fn a_mover_waiting_on_its_vehicle_keeps_its_queue() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let waiter = |head: u32| {
+            let mut player = crate::player::Player::default();
+            player.driven.last_ms = Some(1000);
+            player.driven.deadline = 1200;
+            player.driven.path = Some(benilla_movement::spline::Path {
+                duration_ms: 1500,
+                duration_mod: 1.0,
+                id: 7,
+                ..Default::default()
+            });
+            player.driven.queue.enqueue(Queued {
+                time: head,
+                event: MoveEvent::Start { forward: true },
+            });
+            player
+        };
+        let run = |now_ms, waiting| super::Run {
+            now_ms,
+            held: false,
+            mover: benilla_movement::query::Mover {
+                locally_controlled: true,
+                active_mover: true,
+                ghost: false,
+            },
+            asked: Asked::default(),
+            events: true,
+            waiting,
+            packet_offset: 0,
+            flags2: 0,
+            seat_tail: None,
+            stage: super::Stage::Start,
+        };
+        let step = |p: &mut crate::player::Player, run: &mut super::Run| {
+            let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
+            while !p.driven.step(
+                run,
+                &[],
+                &mut none,
+                &|_| None,
+                &|_| false,
+                &|_| true,
+                super::super::movement_net::SendMemory {
+                    angles: &mut p.reported_angles,
+                    turn: &mut p.deferred_turn,
+                    pitch: &mut p.deferred_pitch,
+                },
+            ) {}
+        };
+        let mut player = waiter(1010);
+        let mut waiting = run(1100, true);
+        step(&mut player, &mut waiting);
+        assert!(waiting.asked.ran.is_empty(), "nothing sent");
+        assert_eq!(player.driven.queue.events().count(), 1, "the start waits");
+        assert_eq!(player.driven.block.flags & mf::FORWARD, 0);
+        assert!(player.driven.path.is_some(), "the path runs on");
+        assert!(waiting.asked.spline_done.is_none(), "no done owed");
+        assert_eq!(player.driven.deadline, 1200 + 90, "the 90 ms not run");
+        assert_eq!(player.driven.last_ms, Some(1100));
+        let mut after = run(1150, false);
+        step(&mut player, &mut after);
+        assert_eq!(player.driven.queue.events().count(), 0, "the start ran");
+        assert_eq!(
+            after.asked.ran.len(),
+            1,
+            "and went out: {:?}",
+            after.asked.ran
+        );
+        let mut later = waiter(1300);
+        let mut waiting = run(1100, true);
+        step(&mut later, &mut waiting);
+        assert!(
+            later.driven.path.is_some(),
+            "a head not due keeps it listed"
+        );
+        assert!(waiting.asked.spline_done.is_none());
+        assert_eq!(later.driven.deadline, 1200);
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
@@ -614,12 +1534,22 @@ mod tests {
             ..Default::default()
         };
         let (mut asked, mut deadline, mut path) = (Asked::default(), 0, None);
+        let mut player = crate::player::Player::default();
         let mut unit = PlayerUnit {
             asked: &mut asked,
             deadline: &mut deadline,
             decks: &decks,
             path: &mut path,
             target: &|_| None,
+            liquid: &|_| false,
+            present: &|_| true,
+            events: None,
+            waiting: false,
+            waited: false,
+            packet_offset: 0,
+            send: super::super::movement_net::memory(&mut player),
+            flags2: 0,
+            seat_tail: None,
         };
         !unit.set_transport(&mut b, 0) && b.transport == guid
     }

@@ -47,14 +47,11 @@ fn hit(
         && y < edge(rect.top) + off(top)
 }
 
-/// Whether `h` or an ancestor is the source of a started mouse drag.
+/// Whether `h` or an ancestor has a started mouse drag.
 fn frame_dragging(model: &Model, h: FrameHandle) -> bool {
-    let Some(source) = model.drag.as_ref().filter(|d| d.started).map(|d| d.source) else {
-        return false;
-    };
     let mut at = Some(h);
     while let Some(f) = at {
-        if f == source {
+        if model.drag.get(&f).is_some_and(|r| r.started) {
             return true;
         }
         at = model.arena.frame(f).and_then(|fr| fr.parent);

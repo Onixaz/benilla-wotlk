@@ -221,30 +221,17 @@ fn cross_slot_orders(f: &Frame) -> Vec<String> {
 const CENSUS: &[(&str, &str)] = &[
     // The event timers (`0x481100`).
     ("benilla_app::game_loop::", "Timers"),
-    // The input pass (`0x480410`): every key and click, in arrival order.
+    // The input pass (`0x480410`): every key and click, in arrival order, its UI handlers then its
+    // binding (`bindings::run_input_pass`).
     ("benilla_app::bindings::", "Input"),
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
-    ("benilla_app::player::camera::", "Input"),
-    // A move start ends a follow or a walk after the binding pass; #1694 moves it into the call
-    // (`0x72e606`).
-    (
-        "benilla_app::player::follow::end_auto_move_on_start",
-        "Input",
-    ),
-    ("benilla_app::spell::", "Input"),
-    ("benilla_app::target::click::act_on_right_click", "Input"),
-    ("benilla_app::target::click::select_on_click", "Input"),
-    ("benilla_app::target::latch_press_pick", "Input"),
-    ("benilla_app::ui_action::", "Input"),
     ("benilla_app::ui_chat::", "Input"),
     (
         "benilla_app::ui_chat::channels::end_session_channels_on_disconnect",
         "Net",
     ),
-    ("benilla_app::ui_merchant::", "Input"),
     ("benilla_app::ui_pet::", "Input"),
-    ("benilla_app::ui_script::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).
     ("benilla_app::capture::", "Input"),
@@ -302,8 +289,6 @@ const CENSUS: &[(&str, &str)] = &[
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
     ("benilla_app::game_loop::run_idle", "Idle"),
-    ("benilla_app::bindings::clear_binding_edges", "Idle"),
-    ("benilla_app::player::camera::end_world_mouse_edges", "Idle"),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
@@ -746,9 +731,14 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::go_anim::publish_ghost_door_exclusions",
         IdleHandler::Movement,
     ),
+    ("::player::drunk::wobble_mover", IdleHandler::WorldFrame),
     ("::player::follow::steer_follow", IdleHandler::WorldFrame),
     (
         "::player::approach::steer_approach",
+        IdleHandler::WorldFrame,
+    ),
+    (
+        "::player::mover_sync::sync_tracking_bits",
         IdleHandler::WorldFrame,
     ),
     ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
@@ -1252,6 +1242,33 @@ fn the_poll_has_no_undeclared_order() {
     assert!(left.is_empty(), "undeclared in the poll: {left:#?}");
 }
 
+/// The input pass runs in its order (`0x480410` at `0x47f12d`): every pair in it with a conflict no
+/// class explains is ordered, by the event's order (the layers' hit test, the world frame's
+/// mouse-down `0x4f6c10`, its binding `0x563150` at `0x4f6c76`, a release's action `0x5fa68d` ->
+/// `0x4f7880` whole before the next down) or the last pass's edges ahead of it. The player's
+/// client, as the ratchet counts it: the dev instruments drive the pass from outside.
+#[test]
+fn the_input_pass_has_no_undeclared_order() {
+    use crate::game_plugins::schedule_tests::{census, SyncPoints};
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let c = census(&mut app, Update, SyncPoints::Declared);
+    if !c.systems.values().any(|s| s.name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let in_input = |k: SystemKey| c.systems.get(&k).and_then(|s| s.slot) == Some("Input");
+    let left: Vec<String> = c
+        .conflicts
+        .iter()
+        .filter(|(a, b, what)| {
+            let both_hold_vm = c.holds_vm.contains(a) && c.holds_vm.contains(b);
+            c.classes.class_of(what, both_hold_vm).is_none() && (in_input(*a) || in_input(*b))
+        })
+        .map(|(a, b, _)| format!("{} <-> {}", c.name(*a), c.name(*b)))
+        .collect();
+    assert!(left.is_empty(), "undeclared in the input pass: {left:#?}");
+}
+
 /// The client's init loads every table before the loop's first frame (`0x6337d0`, from `0x634e00`
 /// at `0x634e2f`, from the init `0x404130` at `0x40414b`): the taxi tables load at startup, not in
 /// a frame's poll.
@@ -1390,6 +1407,33 @@ fn the_world_frames_work_runs_in_its_order_in_its_own_schedule() {
         "the world frame's work runs in its order: {:?}",
         WORLD_FRAME_WORK.iter().zip(&order).collect::<Vec<_>>()
     );
+}
+
+/// The world frame's idle's display update runs the drunk wobble ahead of the tracking walk
+/// (`0x6deb30`: the wobble's read at `0x6deb45`, the walk at `0x6deb8c`), by a declared order.
+#[test]
+fn the_drunk_wobble_runs_ahead_of_the_tracking_walk_in_the_world_frames_idle() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    let idle = census(
+        &mut app,
+        IdleWork(IdleHandler::WorldFrame),
+        SyncPoints::Declared,
+    );
+    if !idle
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::wobble_mover"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    for walk in ["::follow::steer_follow", "::approach::steer_approach"] {
+        assert!(
+            declared_before(&idle, "::drunk::wobble_mover", walk),
+            "the wobble runs ahead of {walk}"
+        );
+    }
 }
 
 /// A model pane draws in the frame's UI render (`0x495410` -> `0x960240` -> `0x95fc30`), the
@@ -2051,6 +2095,51 @@ fn the_render_runs_in_its_sub_order() {
         .map(|(a, b, _)| format!("{} <-> {}", update.name(*a), update.name(*b)))
         .collect();
     assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
+}
+
+/// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
+/// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
+/// hierarchies', so no frame picks the order.
+#[test]
+fn avians_collider_constructors_run_in_their_tuples_order() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let (single, hierarchy) = (
+        "::init_collider_constructors",
+        "::init_collider_constructor_hierarchies",
+    );
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    let key = |suffix: &str| {
+        let hits: Vec<SystemKey> = update
+            .systems
+            .iter()
+            .filter(|(_, s)| s.name.ends_with(suffix))
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(hits.len(), 1, "one `…{suffix}` in `Update`");
+        hits[0]
+    };
+    let (a, b) = (key(single), key(hierarchy));
+    let unordered = update
+        .conflicts
+        .iter()
+        .any(|(x, y, _)| (*x, *y) == (a, b) || (*x, *y) == (b, a));
+    assert!(
+        !unordered,
+        "the collider constructors run in no declared order"
+    );
+    let order: Vec<SystemKey> =
+        app.world_mut()
+            .schedule_scope(Update.intern(), |world, schedule| {
+                schedule.initialize(world).expect("the schedule builds");
+                schedule
+                    .systems()
+                    .expect("initialized")
+                    .map(|(k, _)| k)
+                    .collect()
+            });
+    let at = |k: SystemKey| order.iter().position(|&o| o == k).expect("built");
+    assert!(at(a) < at(b), "the hierarchies' constructor runs first");
 }
 
 /// One schedule's systems with their slot and their declared access, read off the graph before it

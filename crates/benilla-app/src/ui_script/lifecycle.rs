@@ -10,7 +10,7 @@ use benilla_assets::LockRecover;
 use benilla_ui::script::UiScript;
 
 use super::manifest::silenced_ui_load;
-use super::{load_ingame_ui, CursorPayloadHeld, PlayerUiHover, UiClock, UiKeyboardCapture};
+use super::{load_ingame_ui, PlayerUiHover, UiClock, UiKeyboardCapture};
 use crate::ui_script::addons;
 
 pub(crate) fn setup_script(world: &mut World) {
@@ -977,7 +977,7 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     world.insert_resource(AddOnIdentity(None));
 
     // Host values taken from the dying frame tree go with it (a `VmMemo` resets on its own): the
-    // hovered frame, the keyboard capture (`feed_ui_input` stops outside `InWorld`), the cursor
+    // hovered frame, the keyboard capture, the cursor
     // payload and the minimap's hole. Not [`UiClock`]: `GetTime` is the reference's OS clock, and
     // [`seed_vm_clock`] re-anchors it for the next VM.
     if let Some(mut hover) = world.get_resource_mut::<PlayerUiHover>() {
@@ -986,10 +986,6 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     if let Some(mut keys) = world.get_resource_mut::<UiKeyboardCapture>() {
         keys.typing = false;
         keys.arrows_fall_through = false;
-        keys.consumed.clear();
-    }
-    if let Some(mut held) = world.get_resource_mut::<CursorPayloadHeld>() {
-        *held = CursorPayloadHeld::default();
     }
     if let Some(mut minimap) = world.get_resource_mut::<crate::minimap::MinimapWidget>() {
         minimap.0 = None;
@@ -1414,8 +1410,9 @@ mod tests {
             world.init_resource::<crate::ui_tradeskill::TradeSkillOpen>();
             world.insert_resource(PossessSpell(42, false));
             world.insert_resource(crate::net::SelfGuid(Some(7)));
+            world.insert_resource(crate::vehicle::MoverGlobal(7));
             let mut follow = crate::player::FollowState::default();
-            follow.start(42);
+            follow.start(42, 0);
             world.insert_resource(follow);
             world.spawn((
                 crate::net::SelfPlayer,
@@ -1634,7 +1631,7 @@ mod tests {
             world.init_resource::<super::super::live::UiEvents>();
             world.insert_resource(crate::net::SelfGuid(guid));
             let mut follow = crate::player::FollowState::default();
-            follow.start(42);
+            follow.start(42, 0);
             world.insert_resource(follow);
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();

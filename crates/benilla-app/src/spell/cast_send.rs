@@ -1281,7 +1281,6 @@ fn send_spell_cast(
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,
                     state: 2,
-                    ceremony: false,
                 });
             }
         }

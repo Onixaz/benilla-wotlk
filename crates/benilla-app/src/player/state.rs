@@ -214,9 +214,8 @@ pub(crate) struct MoverInput {
     /// ghost has health 1 from the server, so it passes and keeps every input.
     pub(crate) dead: bool,
     /// The far-sight term, held true while our view is out on a far-sight object and we drive our
-    /// own body: `[mover+0x1c70] & 1`, read only when the mover is the active player. The latch
-    /// sets only once the subject resolves, so this follows the resolved
-    /// [`super::view_subject::ViewSubject`], not the raw `PLAYER_FARSIGHT` field.
+    /// own body: the active player's far-sight bit (`0x5fa0ad`), read only when the mover is the
+    /// active player.
     pub(crate) view_is_out: bool,
 }
 
@@ -282,16 +281,16 @@ pub(crate) struct Player {
     pub(super) auto_turning: bool,
     /// A `/follow` with `autoInteract` off: the camera reads its bits as Move (`0x602760`).
     pub(super) auto_as_move: bool,
-    /// The auto-move asks the controller's flight edge for this frame (`0x731e0f`).
-    pub(super) auto_take_off: bool,
     /// A teleport landed: the frame's auto-move ends and the loot closes (`0x72aec0(1, 0)`).
     pub(super) teleported: bool,
+    /// A teleport whose tail names a transport not in view: applied once it is, as the executor
+    /// runs its event then (`0x71c600` at `0x6ef8cc`).
+    pub(super) teleport_wait: Option<crate::net::TeleportMessage>,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
-    /// `SMSG_CLIENT_CONTROL_UPDATE` with `allowMove = 0` named the unit we drive: us, while someone
-    /// mind-controls us, or our possessed creature when feared or confused, the possession
-    /// standing. The reference zeroes its mover; vmangos neither roots a charmed player nor refuses
-    /// its movement, so nothing else holds the body. Unlike a root, it stops turning too.
+    /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
+    /// while feared or mind-controlled, or a possessed unit, which we stay attached to. Unlike a
+    /// root, it stops turning too.
     pub(crate) control_lost: bool,
     /// The unit we drive in place of our body (a mind-controlled creature, Eye of Kilrogg), `None`
     /// for our own. Our body must then send nothing: outbound `MSG_MOVE_*` carry no guid, so the
@@ -311,8 +310,37 @@ pub(crate) struct Player {
     pub(super) held_modes: Vec<crate::net::MoveModeMessage>,
     pub(super) held_speeds: Vec<crate::net::SpeedChangeMessage>,
     /// Collision-height grants (`SMSG_MOVE_SET_COLLISION_HGT`), held with the rest: each is set
-    /// and acked from the drain (`0x6f075f`, `0x6ed6e0`).
+    /// and acked as its event runs (`0x6f075f`, `0x6ed6e0`).
     pub(super) held_heights: Vec<super::movement_net::HeightGrant>,
+    /// Same-map teleports their handler applied, each queued with the rest in wire order.
+    pub(super) held_teleports: Vec<crate::net::TeleportMessage>,
+    /// Each server event's time on the movement clock at its handler's step, by its place in the
+    /// wire order (`0x86ae20` at `0x7307ab`), which its queued event carries (`0x6ec090`).
+    pub(super) received_at: Vec<(u64, u32)>,
+    /// Our own body's events while another unit is the mover, acked from its own status at the
+    /// movement idle as its own block runs its queue (`0x6ed5bd`, `0x6ed605`).
+    pub(super) body_owed: Vec<super::movement_net::OwedAck>,
+    /// Our own body's queue while another unit is the mover (`[movement+0x13c]`): each unit keeps
+    /// its own, which the movers walk runs as that unit's (`0x6f09f0` at `0x6f147f`).
+    pub(super) body_queue: super::move_queue::MoveQueue,
+    /// Our own body's path while another unit is the mover (`[movement+0xbc]`), which holds its
+    /// queue until it runs out (`0x6f1421`), with the block it moves, both its own across the
+    /// mover setter and back.
+    pub(super) body_path: Option<(
+        benilla_movement::spline::Path,
+        benilla_movement::block::MoveBlock,
+    )>,
+    /// Our own body's block while another unit is the mover and no path of its own runs
+    /// (`[movement+0x44]`): its own across the mover setter and back, which its queue's events run
+    /// on as its update takes them (`0x6ef860` from `0x6f147f`).
+    pub(super) body_block: Option<benilla_movement::block::MoveBlock>,
+    /// Our own body's path once it ended while another unit is the mover: a unit we do not move
+    /// keeps it marked `0x400` (`0x6eae7c`, the return at `0x6eaecb`), and the incoming mover's
+    /// activation stops it and owes its done (`0x6ee8e8` -> `0x6eaf36`).
+    pub(super) body_ended: Option<benilla_movement::spline::Path>,
+    /// Events with no mover driven to run them (before control is taken, or detached), acked from
+    /// the parked status at the movement idle.
+    pub(super) undriven_owed: Vec<super::movement_net::OwedAck>,
     /// Feet position in Bevy coords, converted to WoW coords only for the wire.
     pub(crate) pos: Vec3,
     /// Vertical velocity (yd/s, Bevy +Y up), zeroed while grounded.
@@ -320,8 +348,7 @@ pub(crate) struct Player {
     /// Horizontal velocity (yd/s): from input while grounded, the frozen take-off momentum while
     /// airborne, bar one the air nudge speed steer after a standstill jump.
     pub(super) horiz_vel: Vec3,
-    /// The movement flags we last streamed; this frame's are diffed against them to emit a
-    /// `MSG_MOVE_*` per axis transition.
+    /// The movement flags we last streamed, against which a root's or a medium's edge is read.
     pub(super) move_flags: MoveFlags,
     /// The facing and pitch of the last movement packet sent, which a facing or pitch report must
     /// leave by 0.1 rad (`0x71ae80`).
@@ -330,8 +357,6 @@ pub(crate) struct Player {
     pub(super) deferred_pitch: super::movement_net::DeferredStart,
     /// A full-speed turner's deferred turn report (`0x7219f0`).
     pub(super) deferred_turn: super::movement_net::DeferredStart,
-    /// The pitch keys' input latch (`0x80000`, `0x5fb1a0`).
-    pub(super) key_pitch: super::vertical::KeyPitch,
     /// The exact position floats we last sent (WoW coords). vmangos interrupts a cast on any change
     /// to its stored position (`Player.cpp:6092`), so the resolver's tiny settle after a reported
     /// rest is sent on its own ([`super::movement_net::stream_self_movement`]) before the next
@@ -376,7 +401,7 @@ pub(crate) struct Player {
     /// carries ([`super::movement_net::heartbeat_now`]).
     pub(super) wire_tail: super::movement_net::WireTail,
     /// The body's movement block and its frame state ([`super::driven`]).
-    pub(super) driven: super::driven::Driven,
+    pub(crate) driven: super::driven::Driven,
     /// Milliseconds of movement the settle hold skipped, sent as `CMSG_MOVE_TIME_SKIPPED` on the
     /// release edge; fractional because it accrues a frame `dt` at a time.
     pub(super) skipped_ms: f32,
@@ -398,17 +423,12 @@ pub(crate) struct Player {
     /// Swimming (`MOVEFLAG_SWIMMING`): the water over the feet crossed the swim-enter depth,
     /// latched with hysteresis ([`super::swim::update_swimming`]).
     pub(crate) swimming: bool,
-    /// 3.3.5a's vertical channel: the ascend and descend flags the held keys drive while swimming.
-    pub(super) vertical: super::vertical::Vertical,
     /// Flying (3.3.5a `MOVEFLAG_FLYING`): taken off under [`MoveModes::can_fly`], ended by the
     /// landing check, a revoke or the water ([`super::flight`]).
     pub(crate) flying: bool,
     /// When flight last started (`Time::elapsed_secs`), the reference's flight-status timestamp:
     /// the landing check waits 2 s past it (`0x73aa59`).
     pub(super) flight_since: f32,
-    /// A flight edge owes `CMSG_MOVE_SET_FLY` (queued at `0x6ef230`), which the move stream sends
-    /// ahead of this frame's vertical command (`0x6ef860` events 45, 46).
-    pub(super) set_fly_owed: bool,
     /// Our body's collision height, of which every swim depth line is a fraction. The component's
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
@@ -451,6 +471,9 @@ pub(crate) struct Player {
     /// Seated in a vehicle: its transport tail as the server gave it, which every move of ours
     /// carries so the server relays us as a rider.
     pub(crate) seat_tail: Option<benilla_protocol::messages::TransportPose>,
+    /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
+    /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
+    pub(crate) synced: super::mover_sync::Synced,
 }
 
 /// The player's attachment to a transport's frame ([`Player::ride`]).
@@ -472,7 +495,7 @@ pub(super) struct PlayerRide {
 /// until the mover flies it (`0x6ecc80`). The ack is owed only if the launch happened and echoes
 /// `launch` as its jump tail: vmangos matches all four floats within 0.01 (`Unit.cpp:7096-7100`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct PendingKnockback {
+pub(crate) struct PendingKnockback {
     /// Our mover guid, echoed in the ack as a full u64 (it arrives packed).
     pub(super) guid: u64,
     /// The server's movement counter, echoed or the server rejects the ack.
@@ -485,6 +508,16 @@ pub(super) struct PendingKnockback {
 }
 
 impl Player {
+    /// Whether our own body holds a root or a pending one, from its own modes while another unit
+    /// is the mover: what refuses a path on it (`0x6eb6a1`).
+    pub(crate) fn body_rooted(&self) -> bool {
+        let own = match self.foreign_mover {
+            Some(_) => self.own_modes.unwrap_or_default(),
+            None => self.modes,
+        };
+        own.rooted || own.pending_root
+    }
+
     /// The body's floor normal (`+0x38`), WoW axes: what tilts the avatar (`0x987490`).
     pub(crate) fn floor_normal(&self) -> benilla_movement::math::Vec3 {
         self.driven.block.floor_normal
@@ -522,8 +555,14 @@ impl Player {
         }
     }
 
-    /// Take the queued knockbacks, oldest first, each launched and acked by the move queue's drain
-    /// (`0x6ed17d`, `0x6f027e`). Deviation: the settle hold, benilla's own wait for the ground with
+    /// The handler's time of the server event at `arrival` in the wire order, taken.
+    pub(super) fn take_received_at(&mut self, arrival: u64) -> Option<u32> {
+        let i = self.received_at.iter().position(|e| e.0 == arrival)?;
+        Some(self.received_at.swap_remove(i).1)
+    }
+
+    /// Take the queued knockbacks, oldest first, each launched and acked by the executor
+    /// (`0x6f027e`). Deviation: the settle hold, benilla's own wait for the ground with
     /// no reference counterpart, keeps them queued until it ends, where the reference would launch
     /// at once.
     pub(super) fn take_knockbacks(&mut self) -> Vec<PendingKnockback> {
@@ -533,20 +572,61 @@ impl Player {
         std::mem::take(&mut self.knockback)
     }
 
-    /// Turn the aim by `radians`, the scripted mouse turn (`capture::probe_look`): the same
-    /// `face_yaw` a real mouse turn writes and the facing stream diffs.
+    /// Turn the facing by `radians` from outside the move, as a server's pose writes it: the block
+    /// takes it as it is at the next control, with no set queued.
+    #[cfg(test)]
     pub(crate) fn turn_aim(&mut self, radians: f32) {
         self.face_yaw = crate::creature_anim::wrap_pi(self.face_yaw + radians);
     }
 
-    /// Set the mover pitch, the scripted dive (`capture::probe_pitch`), under the pitch setter's
-    /// ±89° clamp but without its 2^-20 deadband; returns the value stored.
-    pub(crate) fn aim_pitch(&mut self, radians: f32) -> f32 {
-        self.mover_pitch = radians.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
-        // Mouse-look pushes on a camera-pitch edge; parking the edge here keeps a still camera
+    /// A facing set on our mover (`0x72ea50` -> `0x6ee3a0`), queued at `time` (`0x6ec090`) on the
+    /// block's own frame, the deck's aboard, for the executor to apply at that time; the facing
+    /// reads the set at once, so the control's plot carries the camera by none of it: the camera
+    /// already holds it (the look, the stand) or the walk turns the body alone.
+    pub(crate) fn queue_facing(&mut self, facing: f32, time: u32) {
+        self.face_yaw = crate::creature_anim::wrap_pi(facing);
+        if let Some(w) = self.driven.wrote.as_mut() {
+            w.1 = self.face_yaw;
+        }
+        let local = crate::creature_anim::wrap_pi(self.face_yaw - self.transport_yaw());
+        self.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::Facing(local),
+        });
+    }
+
+    /// A facing set queued as [`Self::queue_facing`] does, which the facing takes only when the
+    /// executor applies it: the control's plot then turns the camera with it, as the camera's
+    /// facing-relative yaw follows the drunk wobble's set (`0x72ea50` at `0x6dec05`).
+    pub(crate) fn queue_facing_turn(&mut self, facing: f32, time: u32) {
+        let local = crate::creature_anim::wrap_pi(facing - self.transport_yaw());
+        self.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::Facing(local),
+        });
+    }
+
+    /// A pitch set on our mover (`0x6ee460`), queued at `time` (`0x6ec090`) for the executor to
+    /// apply at that time; the pitch reads the set at once.
+    pub(crate) fn queue_pitch(&mut self, pitch: f32, time: u32) {
+        self.mover_pitch = pitch;
+        self.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::Pitch(pitch),
+        });
+    }
+
+    /// The scripted dive (`capture::probe_pitch`): a pitch set at `time` under the pitch setter's
+    /// ±89° clamp but without its 2^-20 deadband; returns the value set.
+    pub(crate) fn aim_pitch(&mut self, radians: f32, time: u32) -> f32 {
+        let pitch = radians.clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP);
+        if pitch != self.mover_pitch {
+            self.queue_pitch(pitch, time);
+        }
+        // Mouse-look sets on a camera-pitch edge; parking the edge here keeps a still camera
         // from overwriting the script next frame.
-        self.aim_pitch_seen = self.mover_pitch;
-        self.mover_pitch
+        self.aim_pitch_seen = pitch;
+        pitch
     }
 
     /// The facing (Bevy yaw) sent as orientation, not the rendered `model_yaw`; the 3D-audio
@@ -611,6 +691,12 @@ impl Player {
         self.move_flags = flags;
     }
 
+    /// Set the mover's second word, as a status apply does.
+    #[cfg(test)]
+    pub(crate) fn set_move_flags2(&mut self, flags2: u16) {
+        self.modes.flags2 = flags2;
+    }
+
     /// The states on this resource that stop WASD, comma-joined, or `"none"`: an instrument for the
     /// log after a session boundary, not a gate. A stun lives on the descriptor and does not show.
     pub(crate) fn movement_suppressors(&self) -> String {
@@ -662,6 +748,16 @@ impl Player {
     /// `UnitOnTaxi`, which reads [`crate::player::UNIT_FLAG_TAXI_FLIGHT`].
     pub(crate) fn server_riding(&self) -> bool {
         self.server_riding
+    }
+
+    /// A server path on our mover whose flags lack `0x400`, which refuses the camera's body turn
+    /// (`0x5fa70a`-`0x5fa721`) and the mover setter's flush (`0x7290c7`-`0x7290d8`). A seat's path
+    /// still on the legacy walk keeps no flags to read and holds as one without `0x400` (#1904).
+    pub(super) fn path_holds(&self) -> bool {
+        match self.driven.path.as_ref() {
+            Some(p) => p.flags & super::controller::SPLINE_TIME_SKIP == 0,
+            None => self.server_riding,
+        }
     }
 
     /// Whether input moves the driven body now: ours to move, not rooted and no server spline on

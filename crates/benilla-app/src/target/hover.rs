@@ -939,7 +939,8 @@ enum Pick {
 pub(super) fn update_hover(
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
-    rig: Res<CameraControl>,
+    // The world frame's relative-mode bit the track tests first (`0x4f8196`).
+    relative: Res<super::WorldFrameRelative>,
     pointer_over_ui: Res<PointerOverUi>,
     occlusion: Res<PickOcclusion>,
     // The focused plate's unit, as this pass's focus pick left it.
@@ -1008,8 +1009,8 @@ pub(super) fn update_hover(
     let probe_aim = probing.then(super::hover_probe::now).flatten();
 
     // The focused plate's unit is the hit, ungraded, with no world pick behind it (`0x4fa0ff`).
-    // Mouselook tracks nothing (`0x4f8196`).
-    if !rig.is_looking() {
+    // Relative mode tracks nothing (`0x4f8196`).
+    if !relative.0 {
         if let Some(entity) = plate_hover.0 {
             hovered.target = Some(entity);
             hovered.guid = units.kinds.get(entity).ok().map(|(g, _)| g.0);
@@ -1022,8 +1023,8 @@ pub(super) fn update_hover(
     // behind it, tracked while its object is there (`0x4f824f`) and passes its highlight test
     // (`0x4f8274`, a unit's `0x71a390`; `0x4f8299`), else nothing is (`0x4f8363`, `0x4f836f`).
     // While a spell awaits its click the guid is tracked untested (`0x4f81f0`, `0x4f8211`).
-    // Mouselook tracks nothing (`0x4f8196`).
-    if !rig.is_looking() {
+    // Relative mode tracks nothing (`0x4f8196`).
+    if !relative.0 {
         if let Some(hit) = units.focus.as_deref().and_then(|f| f.0) {
             let targeting = target_state.units.targeting();
             let object = hit.and_then(|guid| {
@@ -1042,7 +1043,7 @@ pub(super) fn update_hover(
         }
     }
     // The held pick drops the moment the pointer is not ours.
-    if rig.is_looking() || pointer_over_ui.0 {
+    if relative.0 || pointer_over_ui.0 {
         *last_pick = None;
         return;
     }
@@ -1657,6 +1658,7 @@ mod tests {
         use bevy::window::WindowResolution;
 
         world.init_resource::<CameraControl>();
+        world.init_resource::<crate::target::WorldFrameRelative>();
         world.init_resource::<PointerOverUi>();
         world.insert_resource(PickOcclusion {
             distance: f32::INFINITY,
@@ -2296,6 +2298,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The track tests the world frame's relative-mode bit first (`0x4f8196`): set, it picks
+    /// nothing; cleared by the normal mode (`0x4f5d20` at `0x512dca`), the same unit is picked.
+    #[test]
+    fn the_world_frames_relative_bit_stops_the_track() {
+        let mut world = unit_pick_world();
+        let unit = unit_at(&mut world, 10, 0.0, friend());
+        world.resource_mut::<crate::target::WorldFrameRelative>().0 = true;
+        assert_eq!(pick_under(&mut world, None).target, None, "relative");
+        world.resource_mut::<crate::target::WorldFrameRelative>().0 = false;
+        assert_eq!(pick_under(&mut world, None).target, Some(unit), "normal");
     }
 
     /// Only a word with unit bits (`0x878e`) puts units and players in the pick. A ground word, a

@@ -1844,21 +1844,21 @@ impl UiScript {
 
     // ── Input: the pointer leaving the window ────────────────────────────────────────────────────
 
-    /// The OS pointer left the window, so no release will be fed: clears [`Model::drag`], which
-    /// would start a drag on re-entry, and [`Model::mouse_down_on`], which would click the frame
-    /// it left. The app calls it where it fires the synthetic `OnLeave`.
+    /// The OS pointer left the window, so no release will be fed: clears every [`Model::drag`]
+    /// record, which would start a drag on re-entry, and [`Model::mouse_down_on`], which would
+    /// click the frame it left. The app calls it where it fires the synthetic `OnLeave`.
     pub fn pointer_left_window(&mut self) {
         // A started drag ends with `OnDragStop`, as the reference's release always ends it; dropped
         // silently, its `StopMovingOrSizing` never runs and the frame stays glued to the cursor.
         let abandoned = {
             let quiet = self.visual_epoch();
-            let abandoned = cursor::abandon_drag(&mut self.model_mut());
-            if abandoned.is_none() {
+            let abandoned = cursor::abandon_drags(&mut self.model_mut());
+            if abandoned.is_empty() {
                 self.restore_epoch(quiet);
             }
             abandoned
         };
-        if let Some(source) = abandoned {
+        for source in abandoned {
             self.fire_drag_stop(source);
         }
         // No release will be fed, so no button reads as held: a chat tab's drag poll then ends.

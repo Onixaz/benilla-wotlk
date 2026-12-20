@@ -484,7 +484,7 @@ fn prompts(world: &mut World) -> i64 {
     s.eval::<i64>("return heard").unwrap()
 }
 
-/// How a press's click settles at the release, by `feed_ui_input`'s claim and the click test.
+/// How a press's click settles at the release, by the input pass's UI claim and the click test.
 #[derive(Clone, Copy)]
 enum Settled {
     /// The press was not claimed: the select's click.

@@ -973,8 +973,12 @@ impl Plugin for PortraitPlugin {
             )
             .add_systems(
                 PostUpdate,
-                // The instrument's bake on screen, in the append lane.
-                glue_booth::show_create_test.in_set(crate::ui_pass::UiQuadAppend),
+                // The instrument's bake on screen, in the append lane after the drawn appenders and
+                // ahead of the warm quads.
+                glue_booth::show_create_test
+                    .after(crate::ui_models::compose_tiles)
+                    .before(crate::pipe_warm::warm_ui_quad_lane)
+                    .in_set(crate::ui_pass::UiQuadAppend),
             )
             // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.
             .add_systems(

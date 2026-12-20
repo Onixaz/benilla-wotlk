@@ -151,6 +151,21 @@ impl UiScript {
             .is_some_and(|h| is_world_handle(&model, *h))
     }
 
+    /// Whether a frame holds the mouse capture, the frame an earlier press went to whose button is
+    /// still down (the capture the mouse-down handler tests at `0x495514`).
+    pub fn mouse_capture_held(&self) -> bool {
+        self.model_ref().mouse_capture.is_some()
+    }
+
+    /// Whether a modifier drag or a title-region move runs (`[top+0xd10]` 1 or 2), which the
+    /// mouse-up handler ends ahead of the game UI's filter (`0x4947ec`-`0x4947fb`).
+    pub fn auto_move_held(&self) -> bool {
+        self.model_ref()
+            .moving
+            .as_ref()
+            .is_some_and(|m| m.auto_stop)
+    }
+
     /// The world frame's layer update, its focus test (`0x4fa091`, `0x4fa094`): whether the world
     /// frame holds the mouse focus now. A nameplate never takes it, its mouse disabled
     /// (`0x98ffb9`): the world frame picks the plate under the pointer itself.
@@ -197,7 +212,7 @@ impl UiScript {
         let stop = model.mouseover;
         let sorted = order::traversal(&model.arena);
         let mut walked = Vec::new();
-        for fh in order::walk_order(&sorted) {
+        for fh in order::walk_order(&sorted, &model.arena) {
             let landed = stop == Some(fh);
             let minimap = model
                 .arena
@@ -281,18 +296,8 @@ impl UiScript {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
-        order::hit_test(&sorted, |fh| {
-            // Mouse-enabled, or over one of the frame's hyperlink spans. The chat frame takes no
-            // mouse (`[+0xcc] = 0`); the reference gives each span a mouse-enabled hyperlink-button
-            // child that routes its scripts to the parent, so a chat window hits only over a link
-            // and drags by its tab, not its body.
-            (model.arena.is_mouse_enabled(fh) || link_span_hit(&model, fh, x, y))
-                && model
-                    .resolved
-                    .get(&fh)
-                    .is_some_and(|r| point_in_rect(hit_rect(&model, fh, *r), x, y))
-                && effective_clip(&model, &scroll_sources, fh)
-                    .is_none_or(|c| point_in_rect(c, x, y))
+        order::hit_test(&sorted, &model.arena, order::EventList::Mouse, |fh| {
+            frame_hits(&model, &scroll_sources, fh, x, y)
         })
     }
 
@@ -302,16 +307,10 @@ impl UiScript {
         let model = self.model_ref();
         let sorted = order::traversal(&model.arena);
         let scroll_sources = scroll_clip_sources(&model);
-        let fh = order::hit_test(&sorted, |fh| {
+        let fh = order::hit_test(&sorted, &model.arena, order::EventList::Wheel, |fh| {
             // The wheel flag alone: the wheel index is separate from the mouse's, so the wheel
             // passes a frame that only takes the mouse, as a scroll pane's chrome does.
-            model.arena.is_mouse_wheel_enabled(fh)
-                && model
-                    .resolved
-                    .get(&fh)
-                    .is_some_and(|r| point_in_rect(hit_rect(&model, fh, *r), x, y))
-                && effective_clip(&model, &scroll_sources, fh)
-                    .is_none_or(|c| point_in_rect(c, x, y))
+            model.arena.is_mouse_wheel_enabled(fh) && rect_hits(&model, &scroll_sources, fh, x, y)
         })?;
         model.frame_to_id.get(&fh).copied()
     }
@@ -388,6 +387,12 @@ impl UiScript {
         self.mouse_walk(x, y, false)
     }
 
+    /// Whether the layer update's repick walk is armed (`0x512dd8`, read at `0x4953db`).
+    /// A read for the cross-crate tests of the mouse-mode switch; the engine never calls it.
+    pub fn hover_repick_armed(&self) -> bool {
+        self.model_ref().hover_repick
+    }
+
     /// Arm the layer update's repick walk at the saved pointer position (`0x512dd8`),
     /// without bumping the visual epoch unless the repick itself changes hover state.
     pub fn request_hover_repick(&mut self) {
@@ -399,27 +404,128 @@ impl UiScript {
         self.restore_epoch(quiet);
     }
 
+    /// The move's track walk (`0x494690`, `0x4946a0`-`0x4946db`): the capture's drag track first,
+    /// then each frame from the top down, whose track tests its own drag record, fires its
+    /// `OnDragStart` (`0x48f9aa`, `0x48f9b4`) and then hit-tests that frame alone (`0x48f9d0`); the
+    /// first hit is the stop frame. Each strata list's cursor is past the firing frame before its
+    /// track runs (`0x4946c2`) and moves with every frame a handler links or unlinks ahead of it
+    /// (`0x4956eb`-`0x4956f5`, `0x49573f`-`0x495749`), so the walk goes on with the first frame
+    /// placed after the firing frame's place before its handler. Returns the stop frame and whether
+    /// a drag started.
+    fn track_drags(&mut self, x: f32, y: f32) -> (Option<u32>, bool) {
+        let mut started = false;
+        // The capture's track (`0x494690`), its hit ignored.
+        let capture = {
+            let mut model = self.model_mut();
+            let capture = model.mouse_capture.filter(|c| model.drag.contains_key(c));
+            capture.and_then(|c| cursor::start_next_drag(&mut model, &[c], (x, y)))
+        };
+        if let Some((id, button)) = capture {
+            started = true;
+            self.fire_drag_start(id, &button);
+        }
+        // The firing frame and its place in the walk before its handler ran.
+        let mut fired: Option<(FrameHandle, order::WalkPlace)> = None;
+        loop {
+            let step = {
+                let mut model = self.model_mut();
+                let sources = scroll_clip_sources(&model);
+                // The firing frame's own hit test after its handler (`0x48f9d0`), shown or not
+                // and whatever its mouse flag.
+                if let Some((fh, _)) = fired {
+                    if rect_hits(&model, &sources, fh, x, y) {
+                        return (model.frame_to_id.get(&fh).copied(), true);
+                    }
+                }
+                let sorted = order::traversal(&model.arena);
+                let walk: Vec<FrameHandle> = order::walk_order(&sorted, &model.arena).collect();
+                let mut step = WalkStep::Stop(None);
+                for fh in walk {
+                    let Some(place) = order::WalkPlace::of(&model.arena, fh) else {
+                        continue;
+                    };
+                    if fired.is_some_and(|(_, at)| !place.after(at)) {
+                        continue;
+                    }
+                    if model.drag.contains_key(&fh) && model.arena.is_mouse_enabled(fh) {
+                        if let Some((id, button)) =
+                            cursor::start_next_drag(&mut model, &[fh], (x, y))
+                        {
+                            step = WalkStep::Fire {
+                                fh,
+                                place,
+                                id,
+                                button,
+                            };
+                            break;
+                        }
+                    }
+                    if frame_hits(&model, &sources, fh, x, y) {
+                        step = WalkStep::Stop(model.frame_to_id.get(&fh).copied());
+                        break;
+                    }
+                }
+                step
+            };
+            match step {
+                WalkStep::Stop(hit) => return (hit, started),
+                WalkStep::Fire {
+                    fh,
+                    place,
+                    id,
+                    button,
+                } => {
+                    started = true;
+                    self.fire_drag_start(id, &button);
+                    fired = Some((fh, place));
+                }
+            }
+        }
+    }
+
+    /// A drag record's `OnDragStart(button)` through the frame's script (`0x48f9b4`).
+    fn fire_drag_start(&mut self, id: u32, button: &str) {
+        match self.lua.create_string(button) {
+            Ok(btn) => {
+                if let Err(e) = event::fire_widget_handler(
+                    &self.lua,
+                    id,
+                    "OnDragStart",
+                    vec![Value::String(btn)],
+                ) {
+                    self.push_error(e);
+                }
+            }
+            Err(e) => self.push_error(e),
+        }
+    }
+
     /// [`Self::mouse_move`], or with `repick` the layer update's walk at the saved event
     /// (`0x4953f8`). Returns at once on an unmoved cursor (`0x4945fb`–`0x494619` -> `0x494663`),
     /// and while a frame moves or sizes only advances it with no hit test (`0x494633` ->
     /// `0x49465e` -> `0x494663`).
     pub(crate) fn mouse_walk(&mut self, x: f32, y: f32, repick: bool) -> Option<u32> {
-        let (still, moving_or_sizing, current_hover) = {
+        // The focus as the move starts (`0x4945d7`), which the walk's stop frame is compared with.
+        let (still, moving_or_sizing, current_hover, start_focus) = {
             let model = self.model_ref();
-            let current = model.mouseover.and_then(|h| {
-                model
-                    .arena
-                    .frame(h)
-                    .is_some()
-                    .then(|| model.frame_to_id.get(&h).copied())
-                    .flatten()
-            });
+            let start = model.mouseover.filter(|&h| model.arena.frame(h).is_some());
+            let current = start.and_then(|h| model.frame_to_id.get(&h).copied());
             (
                 model.cursor_walked && model.cursor_pos == (x, y) && model.color_drag.is_none(),
                 model.moving.is_some() || model.sizing.is_some(),
                 current,
+                start,
             )
         };
+        // A move to a new place replaces the kept event, its button none (`0x47fec2`, `0x49462c`).
+        if !repick
+            && self.model_ref().cursor_pos != (x, y)
+            && self.model_ref().stored_press.is_some()
+        {
+            let quiet = self.visual_epoch();
+            self.model_mut().stored_press = None;
+            self.restore_epoch(quiet);
+        }
         if !repick && still {
             return current_hover;
         }
@@ -433,59 +539,53 @@ impl UiScript {
         }
         // A drag-active EditBox extends its selection on every move.
         editbox::drag_update(&self.lua, x, y);
-        let new_id = self.hit_test(x, y);
         let quiet = self.visual_epoch();
+        // Drags advance on every move, before the hover test: a drag within one frame crosses no
+        // hover boundary.
+        let (slider_change, color_change) = {
+            let mut model = self.model_mut();
+            model.cursor_pos = (x, y);
+            model.cursor_walked = true;
+            // The colour picker fires on every move, not only on a change: it has no change gate.
+            (
+                super::slider::drag_move(&mut model, x, y),
+                super::colorselect::drag_move(&mut model, x, y),
+            )
+        };
+        // A thumb drag fires `OnValueChanged`.
+        if let Some((id, value)) = slider_change {
+            if let Err(e) = event::fire_widget_handler(
+                &self.lua,
+                id,
+                "OnValueChanged",
+                vec![Value::Number(f64::from(value))],
+            ) {
+                self.push_error(e);
+            }
+        }
+        if let Some((id, r, g, b)) = color_change {
+            if let Err(e) = super::colorselect::fire_by_id(&self.lua, id, r, g, b) {
+                self.push_error(e);
+            }
+        }
+        let (new_id, drag_started) = self.track_drags(x, y);
         #[allow(clippy::type_complexity)]
-        let (
-            leave_id,
-            drag_start,
-            enter_id,
-            slider_change,
-            color_change,
-            minimap_exit,
-            world_exit,
-            hover_changed,
-        ): (
+        let (leave_id, enter_id, minimap_exit, world_exit, hover_changed): (
             Option<u32>,
-            Option<(u32, String)>,
             Option<u32>,
-            Option<(u32, f32)>,
-            Option<(u32, f64, f64, f64)>,
             Option<FrameHandle>,
             bool,
             bool,
         ) = {
             let mut model = self.model_mut();
-            model.cursor_pos = (x, y);
-            model.cursor_walked = true;
-            // Drags advance on every move, before the hover test: a drag within one frame crosses
-            // no hover boundary.
-            let slider_change = super::slider::drag_move(&mut model, x, y);
-            // The colour picker fires on every move, not only on a change: it has no change gate.
-            let color_change = super::colorselect::drag_move(&mut model, x, y);
-            let drag_start = cursor::maybe_start_drag(&mut model, (x, y));
             let new_handle = new_id.and_then(|id| model.id_to_frame.get(&id).copied());
-            if new_handle == model.mouseover {
-                (
-                    None,
-                    drag_start,
-                    None,
-                    slider_change,
-                    color_change,
-                    None,
-                    false,
-                    false,
-                )
+            // Against the focus the move started with, whatever a drag start's handler did to it
+            // since (`0x4946e5`-`0x4946ea`); a changed one runs that focus's exit (`0x494704`).
+            if new_handle == start_focus {
+                (None, None, None, false, false)
             } else {
-                let old_id = model.mouseover.and_then(|h| {
-                    model
-                        .arena
-                        .frame(h)
-                        .is_some()
-                        .then(|| model.frame_to_id.get(&h).copied())
-                        .flatten()
-                });
-                let old_handle = model.mouseover;
+                let old_handle = start_focus.filter(|&h| model.arena.frame(h).is_some());
+                let old_id = old_handle.and_then(|h| model.frame_to_id.get(&h).copied());
                 // A Minimap losing the focus hides `GameTooltip` in its cursor exit (`0x494704` ->
                 // `0x57d580`, the hide at `0x57d58c`), whoever owns it; its blip masks stay.
                 let minimap_exit = old_handle
@@ -515,52 +615,11 @@ impl UiScript {
                 // `[root+0x78]` before either notify (`0x4946f1`).
                 let old_id = old_id.filter(|_| button::hover_notify_runs(&model, old_handle));
                 let enter_id = new_id.filter(|_| button::hover_notify_runs(&model, new_handle));
-                (
-                    old_id,
-                    drag_start,
-                    enter_id,
-                    slider_change,
-                    color_change,
-                    minimap_exit,
-                    world_exit,
-                    true,
-                )
+                (old_id, enter_id, minimap_exit, world_exit, true)
             }
         };
-        if !hover_changed
-            && slider_change.is_none()
-            && color_change.is_none()
-            && drag_start.is_none()
-        {
+        if !hover_changed && slider_change.is_none() && color_change.is_none() && !drag_started {
             self.restore_epoch(quiet);
-        }
-        // A thumb drag fires `OnValueChanged`, outside the borrow.
-        if let Some((id, value)) = slider_change {
-            if let Err(e) = event::fire_widget_handler(
-                &self.lua,
-                id,
-                "OnValueChanged",
-                vec![Value::Number(f64::from(value))],
-            ) {
-                self.push_error(e);
-            }
-        }
-        if let Some((id, r, g, b)) = color_change {
-            if let Err(e) = super::colorselect::fire_by_id(&self.lua, id, r, g, b) {
-                self.push_error(e);
-            }
-        }
-        if let Some((id, button)) = drag_start {
-            let btn = match self.lua.create_string(&button) {
-                Ok(s) => Value::String(s),
-                Err(e) => {
-                    self.push_error(e);
-                    return new_id;
-                }
-            };
-            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnDragStart", vec![btn]) {
-                self.push_error(e);
-            }
         }
         // The walk's track updates, ahead of the old focus's exit (`0x4946d5` before `0x494704`).
         self.minimap_track();
@@ -603,6 +662,176 @@ impl UiScript {
             .is_some_and(|r| point_in_rect(*r, x, y))
     }
 
+    /// The event layer's button word, as `IsMouseButtonDown` reads it: left `0x1`, middle `0x2`,
+    /// right `0x4`, then `Button4` and `Button5`.
+    pub fn mouse_buttons_held(&self) -> u32 {
+        self.model_ref().mouse_buttons_down
+    }
+
+    /// The event layer's button word (`0xb41834`), which `IsMouseButtonDown` reads (`0x47d1d0` at
+    /// `0x5148d9`): a press sets its bit as its message is dispatched (`0x47fe54`), a release
+    /// clears it (`0x47ff38`), whatever the handlers then do with the message.
+    pub fn set_mouse_button_held(&mut self, button: &str, down: bool) {
+        let bit = string_to_mouse_button(button);
+        let mut model = self.model_mut();
+        if down {
+            model.mouse_buttons_down |= bit;
+        } else {
+            model.mouse_buttons_down &= !bit;
+        }
+    }
+
+    /// A press as the mouse-down handler takes it, its event kept on the top (`0x4954cc`) ahead of
+    /// the game UI's filter.
+    pub fn store_mouse_press(&mut self, button: &str) {
+        let quiet = self.visual_epoch();
+        self.model_mut().stored_press = Some(button.to_string());
+        self.restore_epoch(quiet);
+    }
+
+    /// The mouse entering relative mode moves the mouse focus to the world frame (`0x493fb0` at
+    /// `0x512d7d`): the old focus's exit runs its `OnLeave` with no motion and the world frame's
+    /// enter its `OnEnter` (no event, `0x493fd7`, `0x493fe9`), then a capture another frame holds
+    /// gets the kept event as a mouse-up through its own handler (`0x49402c`, `0x494041`), with its
+    /// button, `UNKNOWN` after a move (`0x96f6ba`), at the screen origin (`0x494021`-`0x494029`),
+    /// where a Button's hit test runs (`0x96fb9f`), and is cleared (`0x494043`). The pointer stays.
+    pub fn mouse_focus_to_world(&mut self) {
+        let world = {
+            let model = self.model_ref();
+            model
+                .frame_to_id
+                .iter()
+                .find(|(h, _)| is_world_handle(&model, **h))
+                .map(|(h, id)| (*h, *id))
+        };
+        let world_handle = world.map(|(h, _)| h);
+        let (leave_id, enter_id, minimap_exit) = {
+            let mut model = self.model_mut();
+            let old = model.mouseover;
+            if old == world_handle {
+                (None, None, None)
+            } else {
+                let old_id = old.and_then(|h| {
+                    model
+                        .arena
+                        .frame(h)
+                        .is_some()
+                        .then(|| model.frame_to_id.get(&h).copied())
+                        .flatten()
+                });
+                // A Minimap's exit hides `GameTooltip` (`0x57d58c`) ahead of its `OnLeave`.
+                let minimap_exit = old
+                    .filter(|&h| {
+                        model
+                            .arena
+                            .frame(h)
+                            .is_some_and(|f| f.kind == crate::widget::FrameKind::Minimap)
+                    })
+                    .and_then(|_| model.arena.lookup("GameTooltip"));
+                model.mouseover = world_handle;
+                if let Some(h) = old {
+                    button::update_text_state(&mut model, h);
+                }
+                if let Some(h) = world_handle {
+                    button::update_text_state(&mut model, h);
+                }
+                let leave = old_id.filter(|_| button::hover_notify_runs(&model, old));
+                let enter = world
+                    .map(|(_, id)| id)
+                    .filter(|_| button::hover_notify_runs(&model, world_handle));
+                (leave, enter, minimap_exit)
+            }
+        };
+        if let Some(tip) = minimap_exit {
+            super::tooltip::hide_tooltip(&self.lua, tip);
+        }
+        for (id, script) in [(leave_id, "OnLeave"), (enter_id, "OnEnter")] {
+            if let Some(id) = id {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, id, script, vec![Value::Boolean(false)])
+                {
+                    self.push_error(e);
+                }
+            }
+        }
+        let (capture, button) = {
+            let model = self.model_ref();
+            (
+                model.mouse_capture,
+                model
+                    .stored_press
+                    .clone()
+                    .unwrap_or_else(|| "UNKNOWN".to_string()),
+            )
+        };
+        let Some(capture) = capture.filter(|&h| Some(h) != world_handle) else {
+            return;
+        };
+        // The frame half alone: no button word, raise or move test runs for it, and no hyperlink
+        // leg, which the capture's handler never runs. Its drop goes to the mouse focus, the world
+        // frame now (`0x48fd2c`).
+        self.frame_mouse_button(0.0, 0.0, &button, false, world.map(|(_, id)| id), false);
+        let mut model = self.model_mut();
+        model.mouse_capture = None;
+        model.mouse_down_on.retain(|_, h| *h != capture);
+    }
+
+    /// A press or release the game UI's filter sends straight to the world frame while the mouse
+    /// is in relative mode (`0x51fac0`-`0x51faf9`): no hit test, raise or capture, only the world
+    /// frame's own handler's frame half. A press arms its drag and runs its `OnMouseDown`
+    /// (`0x48fc30`); a release ends a drag it started (`0x48fd14`), else runs its `OnMouseUp`
+    /// (`0x48fd84`).
+    pub fn world_frame_mouse_button(&mut self, button: &str, down: bool) {
+        let target = {
+            let model = self.model_ref();
+            model
+                .frame_to_id
+                .iter()
+                .find(|(h, _)| is_world_handle(&model, **h))
+                .map(|(h, id)| (*h, *id))
+        };
+        let Some((h, id)) = target else {
+            return;
+        };
+        let at = self.model_ref().cursor_pos;
+        let ended = {
+            let mut model = self.model_mut();
+            if down {
+                cursor::arm_drag(&mut model, h, button, at);
+                false
+            } else {
+                cursor::end_drag(&mut model, h, button)
+            }
+        };
+        if ended {
+            self.fire_drag_stop(h);
+            // The drop goes to the mouse focus as the release reads it (`[root+0x78]` at
+            // `0x48fd16`-`0x48fd2c`), none with none.
+            let focus = {
+                let model = self.model_ref();
+                model
+                    .mouseover
+                    .and_then(|f| model.frame_to_id.get(&f).copied())
+            };
+            if let Some(focus) = focus {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, focus, "OnReceiveDrag", Vec::new())
+                {
+                    self.push_error(e);
+                }
+            }
+            return;
+        }
+        let script = if down { "OnMouseDown" } else { "OnMouseUp" };
+        let btn = match self.lua.create_string(button) {
+            Ok(s) => Value::String(s),
+            Err(e) => return self.push_error(e),
+        };
+        if let Err(e) = event::fire_widget_handler(&self.lua, id, script, vec![btn]) {
+            self.push_error(e);
+        }
+    }
+
     /// A mouse button press or release at `(x, y)`; `button` is the WoW name (`"LeftButton"`, …).
     /// `OnClick` follows the `RegisterForClicks` mask ([`button::wants_click`], default
     /// `LeftButtonUp`): a press fires it on the button's Down bit, a release on the pressed frame
@@ -610,14 +839,9 @@ impl UiScript {
     /// Returns whether the UI consumed the event.
     pub fn mouse_button(&mut self, x: f32, y: f32, button: &str, down: bool) -> bool {
         let hit_id = self.hit_test(x, y);
-        {
-            let bit = string_to_mouse_button(button);
-            let mut model = self.model_mut();
-            if down {
-                model.mouse_buttons_down |= bit;
-            } else {
-                model.mouse_buttons_down &= !bit;
-            }
+        self.set_mouse_button_held(button, down);
+        if down {
+            self.store_mouse_press(button);
         }
         // ── The raise, first ────────────────────────────────────────────────────────────────────
         //
@@ -662,6 +886,23 @@ impl UiScript {
         {
             crate::script::object::movable::stop_auto_move(&mut self.model_mut());
         }
+        set_field!(self, cursor_pos, (x, y));
+        self.frame_mouse_button(x, y, button, down, hit_id, true)
+    }
+
+    /// The frame half of a button message whose event carries `(x, y)`, past the top's raise,
+    /// title and move tests: the capture, else on a press the frame `hit_id` names, runs its own
+    /// handler, and whether a frame other than the world frame took it; `links` runs a release's
+    /// hyperlink leg. The pointer is not moved.
+    fn frame_mouse_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        button: &str,
+        down: bool,
+        hit_id: Option<u32>,
+        links: bool,
+    ) -> bool {
         // The frame this event goes to: a held capture takes every press and release, chorded ones
         // too (`0x495470`, `0x4947a0`), and only a press with none falls to the hit frame.
         let target_id: Option<u32> = {
@@ -674,7 +915,6 @@ impl UiScript {
         };
         // The `GetTime()` clock for the double-click detector, read before the borrow.
         let now = self.now();
-        set_field!(self, cursor_pos, (x, y));
         let btn = match self.lua.create_string(button) {
             Ok(s) => Value::String(s),
             Err(e) => {
@@ -683,12 +923,11 @@ impl UiScript {
             }
         };
         #[allow(clippy::type_complexity)]
-        let (click_id, drag_release, slider_jump, double_id, abandoned, color_jump): (
+        let (click_id, drag_ended, slider_jump, double_id, color_jump): (
             Option<u32>,
-            Option<cursor::DragRelease>,
+            Option<FrameHandle>,
             Option<(u32, f32)>,
             Option<u32>,
-            Option<crate::widget::FrameHandle>,
             Option<(u32, f64, f64, f64)>,
         ) = {
             let mut model = self.model_mut();
@@ -720,10 +959,10 @@ impl UiScript {
                 }
                 // The press stores the frame it went to as the capture `root+0x80`.
                 model.mouse_capture = hit_handle;
-                // A press replaces any in-flight gesture; a started one gets its `OnDragStop`
-                // below, outside this borrow.
-                let abandoned = cursor::abandon_drag(&mut model);
-                cursor::arm_drag(&mut model, hit_handle, button, (x, y));
+                // That frame's own drag record, every other frame's kept (`0x48fc4d`).
+                if let Some(h) = hit_handle {
+                    cursor::arm_drag(&mut model, h, button, (x, y));
+                }
                 // A left press on a Slider grabs the thumb, or on the track seats the thumb under
                 // the cursor first (the returned value jump).
                 let jump = if button == "LeftButton" {
@@ -741,7 +980,7 @@ impl UiScript {
                 let click = hit_handle
                     .filter(|&h| button::wants_click(&model, h, button, false) && inside(&model, h))
                     .and(target_id);
-                (click, None, jump, None, abandoned, color_jump)
+                (click, None, jump, None, color_jump)
             } else {
                 model.mouse_down_on.remove(button);
                 // The release handler clears the capture only when no button is still held, so a
@@ -753,8 +992,9 @@ impl UiScript {
                     super::slider::end_drag(&mut model);
                     super::colorselect::end_drag(&mut model);
                 }
-                let release = cursor::take_drag(&mut model, button);
-                let started = release.as_ref().is_some_and(|r| r.started);
+                // The frame's own record ends (`0x48fd03`); a started drag's frame is answered.
+                let ended = hit_handle.filter(|&h| cursor::end_drag(&mut model, h, button));
+                let started = ended.is_some();
                 // A click needs the Button still PUSHED (`0x96fb60`) and the cursor inside it,
                 // read before the release edge below un-pushes it.
                 let click = if started {
@@ -798,7 +1038,7 @@ impl UiScript {
                 }
                 let double_id = double.and_then(|h| model.frame_to_id.get(&h).copied());
                 let click = if double_id.is_some() { None } else { click };
-                (click, release, None, double_id, None, None)
+                (click, ended, None, double_id, None)
             }
         };
         // A track press's value jump fires `OnValueChanged` first, outside the borrow.
@@ -823,15 +1063,27 @@ impl UiScript {
         // press on A released over B fires `OnMouseUp` on A, and a press that captured nothing
         // fires nothing. A resize grip dragged out from under the cursor still gets its
         // `OnMouseUp`, so its resize ends.
+        //
+        // A started drag ends there instead: `OnDragStop` on the frame, `OnReceiveDrag` on the
+        // mouse focus, and no `OnMouseUp` (`0x48fd14`, `0x48fd2c`, `0x48fd41`).
         let script = if down { "OnMouseDown" } else { "OnMouseUp" };
-        if let Some(id) = target_id {
+        if let Some(source) = drag_ended {
+            self.fire_drag_stop(source);
+            if let Some(id) = hit_id {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new())
+                {
+                    self.push_error(e);
+                }
+            }
+        } else if let Some(id) = target_id {
             if let Err(e) = event::fire_widget_handler(&self.lua, id, script, vec![btn.clone()]) {
                 self.push_error(e);
             }
         }
         // A release in a hyperlink span fires `OnHyperlinkClick(link, markup, button)` on the
         // owning frame, except after a started drag.
-        if !down && !drag_release.as_ref().is_some_and(|r| r.started) {
+        if !down && links && drag_ended.is_none() {
             if let Some(id) = hit_id {
                 if let Some((link, markup)) = self.link_span_at(id, x, y) {
                     let args = match (
@@ -862,21 +1114,6 @@ impl UiScript {
         } else {
             editbox::drag_end(&self.lua);
         }
-        // A gesture this press replaced gets its `OnDragStop` first: its handler's
-        // `StopMovingOrSizing` frees the engine's one move slot.
-        if let Some(source) = abandoned {
-            self.fire_drag_stop(source);
-        }
-        if let Some(release) = drag_release.filter(|r| r.started) {
-            self.fire_drag_stop(release.source);
-            if let Some(id) = hit_id {
-                if let Err(e) =
-                    event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new())
-                {
-                    self.push_error(e);
-                }
-            }
-        }
         if let Some(id) = click_id {
             // Shared with `Click()`: gated on the Button being enabled; a CheckButton toggles
             // before `OnClick` fires.
@@ -894,8 +1131,8 @@ impl UiScript {
         target_id.is_some_and(|id| !self.is_world_frame(id))
     }
 
-    /// Fire `OnDragStop` on a gesture's source, the one place a started drag ends; a source that
-    /// died since the press fires nothing.
+    /// Fire `OnDragStop` on a frame whose started drag ended; a frame that died since the press
+    /// fires nothing.
     pub(super) fn fire_drag_stop(&mut self, source: crate::widget::FrameHandle) {
         let id = {
             let model = self.model_ref();
@@ -973,4 +1210,48 @@ fn inset_rect(r: Rect, [left, right, top, bottom]: [f32; 4]) -> Rect {
         top: r.top - top,
         bottom: (r.bottom + bottom).min(r.top - top),
     }
+}
+
+/// One step of the move's track walk: a drag record started on `fh`, at `place` in the walk, whose
+/// handler runs before the walk goes on, or the walk's stop frame.
+enum WalkStep {
+    Fire {
+        fh: FrameHandle,
+        place: order::WalkPlace,
+        id: u32,
+        button: String,
+    },
+    Stop(Option<u32>),
+}
+
+/// A frame the walk reaches and its own hit test (`0x48f730`): in the mouse list, or over one of its
+/// hyperlink spans, with the cursor in its hit rect and clip. The chat frame takes no mouse
+/// (`[+0xcc] = 0`); the reference gives each span a mouse-enabled hyperlink-button child that routes
+/// its scripts to the parent, so a chat window hits only over a link and drags by its tab, not its
+/// body.
+fn frame_hits(
+    model: &Model,
+    sources: &crate::widget::HandleMap<FrameHandle, Rect>,
+    fh: FrameHandle,
+    x: f32,
+    y: f32,
+) -> bool {
+    (model.arena.is_mouse_enabled(fh) || link_span_hit(model, fh, x, y))
+        && rect_hits(model, sources, fh, x, y)
+}
+
+/// The hit test alone (`0x48f730`): the laid-out rect (`0x48f736`) and the clip, never the mouse
+/// flag.
+fn rect_hits(
+    model: &Model,
+    sources: &crate::widget::HandleMap<FrameHandle, Rect>,
+    fh: FrameHandle,
+    x: f32,
+    y: f32,
+) -> bool {
+    model
+        .resolved
+        .get(&fh)
+        .is_some_and(|r| point_in_rect(hit_rect(model, fh, *r), x, y))
+        && effective_clip(model, sources, fh).is_none_or(|c| point_in_rect(c, x, y))
 }

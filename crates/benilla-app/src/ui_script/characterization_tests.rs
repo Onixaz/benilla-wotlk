@@ -741,7 +741,9 @@ pub(super) const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
 
 /// Our own create block, with `extra` fields over a live level-80 body.
 pub(super) fn self_create(extra: &[(u16, u32)]) -> SessionEvent {
+    // Every create carries its type mask, which the unit lookups test (`0x4d4db0`).
     let mut pairs = vec![
+        OBJECT_TYPE_PLAYER,
         (FIELD_UNIT_HEALTH, 1000),
         (FIELD_UNIT_MAXHEALTH, 1000),
         (FIELD_UNIT_LEVEL, 80),
@@ -2493,18 +2495,21 @@ fn a_handler_event_sees_the_packets_before_it_and_none_after() {
     assert_eq!(take_live(&rig), vec!["gained live=nil verb=nil"]);
     // The observer sees it too, inside the drain ahead of every feed, after the stock control
     // handler registered before it and the flags packet's `UNIT_FLAGS` (`0x60c240`) ahead of both;
-    // the stock handler ends in the usable update (`0x52102a`).
+    // the stock handler's flag half ends in the usable update (`0x52102a`), then its mover setter
+    // stores none and runs its tail, the sliders bare (`0x72cd0f` -> `0x729010` -> `0x747f40`).
     assert_eq!(
         pin(&ahead, &["CHARZ_HANDLER"], &["taxi"]),
         vec!["CHARZ_HANDLER lost | taxi=1"]
     );
-    let first: Vec<&str> = ahead.iter().take(4).map(|s| s.event.as_str()).collect();
+    let first: Vec<&str> = ahead.iter().take(6).map(|s| s.event.as_str()).collect();
     assert_eq!(
         first,
         [
             "UNIT_FLAGS",
             "PLAYER_CONTROL_LOST",
             "SPELL_UPDATE_USABLE",
+            "VEHICLE_ANGLE_SHOW",
+            "VEHICLE_POWER_SHOW",
             "CHARZ_HANDLER"
         ]
     );
@@ -4636,7 +4641,7 @@ fn creature_answer(entry: u32, name: &str) -> SessionEvent {
     }
 }
 
-fn own_aura(slot: u8, spell_id: u32) -> SessionEvent {
+pub(super) fn own_aura(slot: u8, spell_id: u32) -> SessionEvent {
     own_auras(false, &[(slot, spell_id)])
 }
 
@@ -13755,10 +13760,11 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     .expect("a VM")
     .unwrap();
     // An armed follow, which the player's destroy idles silently (`0x734c06`).
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(42);
+        .start(42, now);
     rig.packets(vec![SessionEvent::LoggedOut], 3);
     let order = rig
         .app
@@ -15038,7 +15044,7 @@ const KOBOLD: u64 = 0xF130_0006_0100_0002;
 const KOBOLD_ENTRY: u32 = 0x601;
 
 /// A landed melee swing of ours on `victim`.
-fn swing(victim: u64, damage: u32) -> SessionEvent {
+pub(super) fn swing(victim: u64, damage: u32) -> SessionEvent {
     SessionEvent::AttackerState(benilla_protocol::messages::AttackerState {
         attacker: ME,
         victim,
@@ -15472,10 +15478,11 @@ fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
     lua(&mut rig, "CombatTextSetActiveUnit('target')");
     let events = &["UNIT_COMBAT", "COMBAT_TEXT_UPDATE", "AUTOFOLLOW_END"];
     rig.packets(vec![swing_by(ME, MOB, 5)], 2);
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(MOB);
+        .start(MOB, now);
     let seen = rig.packets(vec![swing_by(ME, MOB, 6)], 2);
     assert_eq!(
         pin(&seen, events, &[]),
@@ -15506,10 +15513,11 @@ fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_en
         &mut rig,
         "CombatTextSetActiveUnit('player')          local f = CreateFrame('Frame')          for _, e in ipairs({ 'PLAYER_TARGET_CHANGED', 'COMBAT_TEXT_UPDATE', 'AUTOFOLLOW_END' }) do            f:RegisterEvent(e) end          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(UnitExists('target')) end)",
     );
+    let now = crate::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
-        .start(MOB);
+        .start(MOB, now);
     // The handlers alone, no frame run.
     crate::net::handlers::dispatch(
         rig.app.world_mut(),

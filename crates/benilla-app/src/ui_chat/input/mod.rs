@@ -719,11 +719,9 @@ fn chat_arm(
             // The stow, unconditional here: every emote past the gates sheathes instantly,
             // mid-fight too.
             if let Ok((entity, _, _)) = self_player.single() {
-                chat_out.sheath.write(crate::creature_anim::SheathRequest {
-                    entity,
-                    state: 0,
-                    ceremony: false,
-                });
+                chat_out
+                    .sheath
+                    .write(crate::creature_anim::SheathRequest { entity, state: 0 });
             }
             // The posture branch (`EmoteSpecProc == 1` → a stand-state change) is the whole
             // visible effect: the server plays nothing for SIT, SLEEP and KNEEL

@@ -1,81 +1,70 @@
-//! `MouselookStart`/`MouselookStop` against the look session: the latch and the session run as the
-//! frame runs them, with the VM's calls in between.
+//! `MouselookStart`/`MouselookStop` against the look session: each button message, the pass's
+//! head and the session run as the frame runs them, with the VM's calls in between.
 
 use benilla_ui::script::UiScript;
 use bevy::ecs::system::RunSystemOnce;
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec2;
 
 use super::super::camera_dynamics::{CameraOptions, SubjectState};
 use super::*;
 
-/// What the session's caller keeps between frames, with the clock and the UI's claim on the press.
+/// What the session's caller keeps between frames.
 #[derive(Resource, Default)]
 struct Hand {
     face_yaw: f32,
-    left: Option<PressGesture>,
-    right: Option<PressGesture>,
-    now: f32,
-    click_consumed: bool,
 }
 
-/// The input pass's settle, then `control`'s call of [`run_look_session`], with the both-button run
-/// read off the latch.
+/// The frame's motion as one relative move the input pass takes (`0x5fba60`) with the look as
+/// the bit sets left it, charging the armed press first, then `control`'s call of
+/// [`run_look_session`], the both-button run read off the buttons the messages left.
 fn look_frame(
     motion: Res<AccumulatedMouseMotion>,
     mut rig: ResMut<CameraControl>,
     cam: Single<&mut FlyCam>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
-    mut clicks: (
-        MessageWriter<WorldClick>,
-        MessageWriter<WorldDropClick>,
-        MessageWriter<WorldRightClick>,
-    ),
     mut hand: ResMut<Hand>,
+    binds: Res<crate::bindings::BindingsState>,
+    mut tests: ResMut<WorldClickTests>,
 ) {
     let (mut window, mut opts) = window.into_inner();
     let focused = window.focused;
     let mut cam = cam.into_inner();
-    let hand = &mut *hand;
-    let mut tests = WorldClickTests {
-        left: hand.left.take(),
-        right: hand.right.take(),
-    };
-    settle_click_tests(
-        &rig,
-        &mut tests,
-        motion.delta,
-        LookConfig::default(),
-        focused,
-        hand.now,
-        &mut clicks,
-    );
-    (hand.left, hand.right) = (tests.left, tests.right);
     let both = rig.world_mouse.both();
-    let dynamics = DynamicsInput {
-        options: CameraOptions::default(),
-        smooth_style: FollowStyle::default(),
-        tracking_style: FollowStyle::default(),
-        subject: SubjectState::default(),
-        nearclip: 0.2,
-        surface_y: None,
-    };
-    run_look_session(
-        &motion,
-        both,
-        &mut rig,
-        &mut cam,
-        &mut hand.face_yaw,
-        &mut window,
-        &mut opts,
-        false,
-        hand.click_consumed,
-        &mut hand.left,
-        &mut hand.right,
-        LookConfig::default(),
-        &dynamics,
-        hand.now,
-        focused,
-    );
+    let any = binds.control_word() != 0 || rig.world_mouse.scripted();
+    if any && rig.look.is_some() && look_holds_cursor(&rig, focused) {
+        charge_click_tests(&mut tests, motion.delta, LookConfig::default());
+    }
+    // The mouse bits as the bindings leave them, as the handler reads them (`0x5fba69`).
+    let word = binds.control_word() & 0x3 | u32::from(rig.world_mouse.scripted());
+    let held = word != 0 && look_holds_cursor(&rig, focused);
+    if rig.look.is_some() && held {
+        let channel = if word & 0x1 != 0 {
+            LookButton::Right
+        } else {
+            LookButton::Left
+        };
+        let m = crate::async_clock::LookMove {
+            delta: motion.delta,
+            at: 0,
+        };
+        let subject = SubjectState::default();
+        let options = CameraOptions::default();
+        let pivot = (&subject, &options);
+        let turned = turn_by_move(
+            &m,
+            (channel, false),
+            &mut rig,
+            &mut cam,
+            LookConfig::default(),
+            pivot,
+        );
+        if let Some(sync) = turned {
+            hand.face_yaw = sync.facing;
+        }
+    }
+    let word = binds.control_word();
+    run_look_session(both, word, &mut rig, &mut window, &mut opts, focused);
 }
 
 /// A world with the camera, the window, a VM and nothing held; `over_ui` says where the cursor is.
@@ -86,9 +75,12 @@ fn world(over_ui: bool) -> World {
     world.insert_resource(crate::ui_script::PointerOverUi(over_ui));
     world.init_resource::<CameraControl>();
     world.init_resource::<Hand>();
+    world.init_resource::<crate::ui_script::PlayerUiClickConsumed>();
     world.init_resource::<LookConfig>();
     world.init_resource::<WorldClickTests>();
-    world.init_resource::<Time>();
+    world.init_resource::<crate::target::WorldFrameRelative>();
+    world.init_resource::<crate::bindings::BindingsState>();
+    world.init_resource::<crate::async_clock::InputEventTime>();
     world.init_resource::<Messages<WorldClick>>();
     world.init_resource::<Messages<WorldDropClick>>();
     world.init_resource::<Messages<WorldRightClick>>();
@@ -107,13 +99,20 @@ fn world(over_ui: bool) -> World {
     world
 }
 
-/// One frame with the mouse moved by `dx` pixels: the latch, then the session, then the input
-/// planes age as bevy's do.
+/// The input pass's head for the world's buttons, the loading cover as it stands.
+fn head(world: &mut World) {
+    let covered = world
+        .get_resource::<crate::loading_screen::LoadingScreen>()
+        .is_some_and(|c| c.covering());
+    world_mouse_head(world, covered);
+}
+
+/// One frame with the mouse moved by `dx` pixels: the pass's head, then the session, then the
+/// input planes age as bevy's do.
 fn frame(world: &mut World, dx: f32) {
     world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(dx, 0.0);
-    world.run_system_once(latch_world_mouse).unwrap();
+    head(world);
     world.run_system_once(look_frame).unwrap();
-    world.run_system_once(end_world_mouse_edges).unwrap();
     world.resource_mut::<ButtonInput<MouseButton>>().clear();
 }
 
@@ -162,24 +161,53 @@ fn cursor(world: &mut World) -> CursorOptions {
         .clone()
 }
 
+/// One button message as the input pass takes it: the world frame's handler, then, when the world
+/// owns the press, the binding's verb half; a release's Stop runs the default action in its call.
+fn binding(world: &mut World, b: MouseButton, down: bool) {
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let route = PressRoute {
+        other_frame: false,
+        relative: crate::player::mover_sync::mouse_bits(world),
+    };
+    let owned = world_button(world, b, down, None, route);
+    let held = match b {
+        MouseButton::Right => HeldInput::TurnOrAction,
+        _ => HeldInput::CameraOrSelectOrMove,
+    };
+    if down && owned {
+        crate::player::mover_sync::start(world, held);
+    } else if !down {
+        crate::player::mover_sync::stop(world, BindingInput::Stop(held, false));
+    }
+}
+
 fn press(world: &mut World, b: MouseButton) {
     world.resource_mut::<ButtonInput<MouseButton>>().press(b);
+    binding(world, b, true);
 }
 
 fn release(world: &mut World, b: MouseButton) {
     world.resource_mut::<ButtonInput<MouseButton>>().release(b);
+    binding(world, b, false);
+}
+
+/// The UI claims the next left press for a cursor-payload drop, or not.
+fn claimed(world: &mut World, consumed: bool) {
+    world
+        .resource_mut::<crate::ui_script::PlayerUiClickConsumed>()
+        .0 = consumed;
 }
 
 /// One left press held `held` seconds with `dx` of travel: the clicks and drops it settled as.
 fn left_click(consumed: bool, held: f32, dx: f32) -> (usize, usize) {
     let mut w = world(false);
     frame(&mut w, 0.0);
-    w.resource_mut::<Hand>().click_consumed = consumed;
+    claimed(&mut w, consumed);
     press(&mut w, MouseButton::Left);
     frame(&mut w, 0.0);
-    w.resource_mut::<Hand>().click_consumed = false;
+    claimed(&mut w, false);
     frame(&mut w, dx);
-    w.resource_mut::<Hand>().now = held;
+    w.resource_mut::<crate::async_clock::InputEventTime>().0 = (held * 1000.0).round() as u32;
     release(&mut w, MouseButton::Left);
     frame(&mut w, 0.0);
     (
@@ -220,7 +248,7 @@ fn a_payload_press_settles_on_the_click_test_as_a_drop() {
 fn a_payload_press_still_turns_the_camera() {
     let mut w = world(false);
     frame(&mut w, 0.0);
-    w.resource_mut::<Hand>().click_consumed = true;
+    claimed(&mut w, true);
     press(&mut w, MouseButton::Left);
     frame(&mut w, 40.0);
     assert_eq!(w.resource::<CameraControl>().look, Some(LookButton::Left));
@@ -272,6 +300,36 @@ fn mouselook_start_turns_the_camera_and_the_character_with_no_button_held() {
     frame(&mut w, 40.0);
     assert!(yaw(&mut w) < turned);
     assert!(w.resource::<CameraControl>().is_looking());
+}
+
+/// A relative move under the look turns our body only past the free look's gate (`0x5fa110` at
+/// `0x5fbb03`), which reads the far-sight bit (`0x5fa0ad`), not the view's subject: with the bit
+/// set the camera turns and the body keeps its facing.
+#[test]
+fn a_relative_move_turns_the_body_only_off_the_far_sight_bit() {
+    let mut seen = Vec::new();
+    for engaged in [false, true] {
+        let mut w = world(false);
+        lua(&mut w, "MouselookStart()");
+        frame(&mut w, 0.0);
+        w.init_resource::<crate::player::Player>();
+        w.init_resource::<CameraOptions>();
+        w.insert_resource(crate::player::ViewSubject::default());
+        w.insert_resource(crate::auto_combat::CombatModeFlags(
+            u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
+        ));
+        crate::player::take_relative_move(
+            &mut w,
+            crate::async_clock::LookMove {
+                delta: Vec2::new(40.0, 0.0),
+                at: 0,
+            },
+        );
+        let turned = yaw(&mut w);
+        let face = w.resource::<crate::player::Player>().face_yaw;
+        seen.push((turned < 0.0, face == turned));
+    }
+    assert_eq!(seen, [(true, true), (true, false)]);
 }
 
 /// A long right drag keeps the camera's yaw, and the facing it syncs, inside one turn: the mouse
@@ -343,6 +401,151 @@ fn the_right_release_ends_a_mouselook_its_press_started_on_the_ui() {
         w.resource::<Messages<WorldRightClick>>().is_empty(),
         "no click was armed"
     );
+}
+
+/// The right release that clears `MouselookStart`'s bit is that bit's last clear, which returns
+/// the mouse to normal mode and arms the hover repick (`0x512dc0` at `0x5fa569`, `0x512dd8`).
+#[test]
+fn the_right_release_that_ends_a_mouselook_repicks_the_hover() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.non_send_resource_mut::<UiScript>().tick(0.0);
+    assert!(!w.non_send_resource::<UiScript>().hover_repick_armed());
+    release(&mut w, MouseButton::Right);
+    assert!(!crate::player::mover_sync::mouse_bits(&w));
+    assert!(
+        w.non_send_resource::<UiScript>().hover_repick_armed(),
+        "the release's clear arms the repick"
+    );
+}
+
+/// The clear of the word's last mouse bit runs the free-look disable and the normal mode whole
+/// inside its call (`0x604850` at `0x5fa538`, `0x512dc0` at `0x5fa569`): the session ends, the
+/// world frame's relative bit clears (`0x4f5d20` at `0x512dca`), the cursor shows (`0x512dfd`) and
+/// is freed where the look took it (`0x47d690` at `0x512e03`), all before the frame's movement idle.
+#[test]
+fn mouselook_stop_returns_the_cursor_inside_its_call() {
+    let mut w = world(false);
+    let start = pointer(&mut w).expect("a pointer");
+    lua(&mut w, "MouselookStart()");
+    assert!(
+        w.resource::<crate::target::WorldFrameRelative>().0,
+        "the start sets the bit"
+    );
+    frame(&mut w, 40.0);
+    w.query::<&mut Window>()
+        .single_mut(&mut w)
+        .unwrap()
+        .set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+
+    lua(&mut w, "MouselookStop()");
+    assert_eq!(
+        w.resource::<CameraControl>().look,
+        None,
+        "the session ended in the call"
+    );
+    assert!(!w.resource::<crate::target::WorldFrameRelative>().0);
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible);
+    assert_eq!(pointer(&mut w), Some(start), "back where the look took it");
+}
+
+/// The normal mode shows the cursor only while the input control's cursor bit holds
+/// (`0x512de7`), which a cinematic clears (`0x528be5`): the look's end frees it and leaves it hidden.
+#[test]
+fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::playing_for_test());
+    lua(&mut w, "MouselookStop()");
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(!c.visible, "the cinematic keeps the cursor hidden");
+}
+
+/// A look engages only in the bit set (`0x6047e0` at `0x5fa264`): a right press whose bit a
+/// `MouselookStop` cleared in the same pass leaves the movement idle no look to engage, so the
+/// cursor stays free and the world frame out of relative mode.
+#[test]
+fn a_press_whose_bit_a_stop_cleared_leaves_the_idle_no_look() {
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    head(&mut w);
+    press(&mut w, MouseButton::Right);
+    assert_eq!(w.resource::<CameraControl>().look, Some(LookButton::Right));
+    lua(&mut w, "MouselookStop()");
+    w.run_system_once(look_frame).unwrap();
+    assert_eq!(w.resource::<CameraControl>().look, None);
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible);
+    assert!(!w.resource::<crate::target::WorldFrameRelative>().0);
+}
+
+/// The cinematic's end gives the cursor bit back and shows the cursor (`0x51d91f`, `0x5fa890` at
+/// `0x51d926`): a look that ended under it left the cursor hidden, and the end shows it again.
+#[test]
+fn the_cinematic_end_shows_the_cursor_a_look_left_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::playing_for_test());
+    lua(&mut w, "MouselookStop()");
+    assert!(!cursor(&mut w).visible);
+    w.insert_resource(crate::cinematic::Cinematic::default());
+    cursor_bit_returned_in_call(&mut w);
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible, "the end shows the cursor");
+}
+
+/// A look still on at a movie's or cinematic's stop ends there: the stop's world enter clears the
+/// whole word (`0x5fac60` at `0x51d932`, `0x5188e5`), whose last mouse bit's normal mode frees and
+/// shows the cursor (`0x5fa569`, `0x512de2`).
+#[test]
+fn the_stops_world_enter_ends_a_look_still_on() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    assert!(is_mouselooking(&w));
+    cursor_bit_returned_in_call(&mut w);
+    assert_eq!(w.resource::<CameraControl>().look, None);
+    assert!(!crate::player::mover_sync::mouse_bits(&w));
+    assert!(!is_mouselooking(&w));
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(c.visible);
+}
+
+/// A left press held at a movie's or cinematic's stop, `ms` after it: the clicks the stop's world
+/// enter and the later release settled as.
+fn press_held_through_a_stop(ms: u64) -> usize {
+    let mut w = world(false);
+    let mut time = Time::<()>::default();
+    w.insert_resource(time);
+    frame(&mut w, 0.0);
+    press(&mut w, MouseButton::Left);
+    frame(&mut w, 0.0);
+    time.advance_by(std::time::Duration::from_millis(ms));
+    w.insert_resource(time);
+    cursor_bit_returned_in_call(&mut w);
+    assert!(!crate::player::mover_sync::mouse_bits(&w));
+    release(&mut w, MouseButton::Left);
+    frame(&mut w, 0.0);
+    w.resource::<Messages<WorldClick>>().len()
+}
+
+/// The world enter's clear settles a held press as the release's would: with the last mouse bit
+/// gone, the press no drag at the clear's own clock is the world frame's default action
+/// (`0x86ae20` at `0x5fac64`, `0x5f9600` at `0x5fa668`, `0x4f7880` at `0x5fa68d`), and the arm
+/// clears (`0x5fa695`), so the release clicks nothing more.
+#[test]
+fn the_stops_world_enter_clicks_a_press_still_held() {
+    assert_eq!(press_held_through_a_stop(100), 1, "a short press selects");
+    assert_eq!(press_held_through_a_stop(900), 0, "800 ms is a drag");
 }
 
 /// The loading cover's world enter clears the whole word.
@@ -448,7 +651,7 @@ fn mouselook_stop_ends_a_right_drag_and_its_release_clicks_nothing() {
     press(&mut w, MouseButton::Right);
     frame(&mut w, 0.0);
     assert!(
-        w.resource::<Hand>().right.is_some(),
+        w.resource::<WorldClickTests>().right.is_some(),
         "the press armed a click"
     );
 
@@ -478,20 +681,19 @@ fn mouselook_start_under_a_left_drag_is_the_both_button_run() {
     press(&mut w, MouseButton::Left);
     frame(&mut w, 0.0);
     assert_eq!(w.resource::<CameraControl>().look, Some(LookButton::Left));
-    assert!(w.resource::<Hand>().left.is_some());
+    assert!(w.resource::<WorldClickTests>().left.is_some());
 
     lua(&mut w, "MouselookStart()");
     w.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(40.0, 0.0);
-    w.run_system_once(latch_world_mouse).unwrap();
+    head(&mut w);
     {
         let wm = &w.resource::<CameraControl>().world_mouse;
         assert!(wm.both(), "both channels held");
-        assert!(wm.rose(), "the transition into the run");
     }
     w.run_system_once(look_frame).unwrap();
     w.resource_mut::<ButtonInput<MouseButton>>().clear();
     assert!(
-        w.resource::<Hand>().left.is_none(),
+        w.resource::<WorldClickTests>().left.is_none(),
         "the left click disarmed"
     );
     let cam_yaw = yaw(&mut w);
@@ -554,14 +756,13 @@ fn vehicle_facing_sync_clamps_camera_only_once_latched_inside_range() {
 fn mouselook_start_and_stop_against_the_latch() {
     let mut w = world(false);
     frame(&mut w, 0.0);
-    w.resource_mut::<WorldClickTests>().right = Some(PressGesture::new(0.0));
+    w.resource_mut::<WorldClickTests>().right = Some(PressGesture::new(0));
     lua(&mut w, "MouselookStart()");
     let in_call = {
         let wm = &w.resource::<CameraControl>().world_mouse;
-        assert!(wm.rose() && wm.disarmed(), "the rise and the disarm");
         (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
     };
-    w.run_system_once(latch_world_mouse).unwrap();
+    head(&mut w);
     let at_latch = {
         let wm = &w.resource::<CameraControl>().world_mouse;
         (wm.turn(), w.resource::<WorldClickTests>().right.is_some())
@@ -569,7 +770,7 @@ fn mouselook_start_and_stop_against_the_latch() {
     assert_eq!((in_call, at_latch), ((true, false), (true, false)));
     lua(&mut w, "MouselookStop()");
     let in_call = w.resource::<CameraControl>().world_mouse.turn();
-    w.run_system_once(latch_world_mouse).unwrap();
+    head(&mut w);
     let at_latch = w.resource::<CameraControl>().world_mouse.turn();
     assert_eq!((in_call, at_latch), (false, false));
 }
@@ -600,13 +801,161 @@ fn a_charmed_players_left_click_settles_on_the_sky() {
         ));
         press(&mut w, MouseButton::Left);
         frame(&mut w, 0.0);
-        w.resource_mut::<WorldClickTests>().left = Some(PressGesture::new(0.0));
+        w.resource_mut::<WorldClickTests>().left = Some(PressGesture::new(0));
         release(&mut w, MouseButton::Left);
-        w.run_system_once(latch_world_mouse).unwrap();
         assert_eq!(w.resource::<Messages<WorldClick>>().len(), 1, "{charm}");
         let press = w.resource::<crate::target::PressPick>();
         let expect = (charm == 0).then_some(unit);
         assert_eq!(press.hovered.target, expect, "{charm}");
         assert!(press.occlusion.distance.is_infinite(), "{charm}");
     }
+}
+
+/// A right press whose binding runs in the same input pass as a mouselook call arms no click,
+/// either way round: a `MouselookStop` after the press disarms it inside its call (`0x5fc890`),
+/// and a `MouselookStart` ahead of it holds the word's turn bit, so the press's
+/// `TurnOrActionStart` arms nothing (`0x5fc625`); the short release clicks nothing.
+#[test]
+fn a_press_beside_a_mouselook_call_in_one_pass_arms_no_click() {
+    let mut w = world(false);
+    press(&mut w, MouseButton::Right);
+    lua(&mut w, "MouselookStop()");
+    frame(&mut w, 0.0);
+    release(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    let stopped = w.resource::<Messages<WorldRightClick>>().len();
+
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    press(&mut w, MouseButton::Right);
+    let armed = w.resource::<WorldClickTests>().right.is_some();
+    frame(&mut w, 0.0);
+    release(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    let started = w.resource::<Messages<WorldRightClick>>().len();
+    assert_eq!((stopped, armed, started), (0, false, 0));
+}
+
+/// The set of one mouse bit while the other is held kills the pending click (`0x5fa3f7`-
+/// `0x5fa406`): a right press arms its click, a key bound to `CameraOrSelectOrMoveStart` then sets
+/// the left bit with no left button down, and the right's short release clicks nothing.
+#[test]
+fn the_other_mouse_bits_set_kills_the_pending_click() {
+    let mut w = world(false);
+    press(&mut w, MouseButton::Right);
+    let armed = w.resource::<WorldClickTests>().right.is_some();
+    crate::player::mover_sync::start(&mut w, benilla_ui::script::HeldInput::CameraOrSelectOrMove);
+    let killed = w.resource::<WorldClickTests>().right.is_none();
+    frame(&mut w, 0.0);
+    release(&mut w, MouseButton::Right);
+    frame(&mut w, 0.0);
+    let clicks = w.resource::<Messages<WorldRightClick>>().len();
+    assert_eq!((armed, killed, clicks), (true, true, 0));
+}
+
+/// A key bound to `TurnOrActionStart` sets the turn bit with no button down, and the free look
+/// lasts while the word holds it (`0x6047e0` at `0x5fa264`, disabled when the last mouse bit goes
+/// at `0x5fa450`): the look holds through frames, the motion turns it, and its click waits for the
+/// key's release.
+#[test]
+fn a_keys_turn_bit_holds_the_look_until_its_stop() {
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let mut w = world(false);
+    frame(&mut w, 0.0);
+    crate::player::mover_sync::start(&mut w, HeldInput::TurnOrAction);
+    frame(&mut w, 0.0);
+    frame(&mut w, 0.0);
+    let held = w.resource::<CameraControl>().look;
+    let clicks = w.resource::<Messages<WorldRightClick>>().len();
+    frame(&mut w, 40.0);
+    let turned = yaw(&mut w) < 0.0;
+    w.resource_mut::<crate::bindings::BindingsState>()
+        .apply_script_input(BindingInput::Stop(HeldInput::TurnOrAction, false));
+    frame(&mut w, 0.0);
+    let ended = w.resource::<CameraControl>().look.is_none();
+    assert_eq!(
+        (held, clicks, turned, ended),
+        (Some(LookButton::Right), 0, true, true)
+    );
+}
+
+/// The pick readings the press latch copies, with `guid` under the cursor.
+fn picks(world: &mut World, guid: u64) {
+    world.init_resource::<crate::target::HoveredObject>();
+    world.init_resource::<crate::target::PickOcclusion>();
+    world.init_resource::<crate::target::cursor_mode::WorldCursor>();
+    world.init_resource::<crate::target::cursor_mode::AttackFork>();
+    world.init_resource::<crate::target::PressPick>();
+    hover(world, guid);
+}
+
+fn hover(world: &mut World, guid: u64) {
+    world.insert_resource(crate::target::Hovered {
+        guid: Some(guid),
+        ..Default::default()
+    });
+}
+
+fn latched(world: &World) -> Option<u64> {
+    world.resource::<crate::target::PressPick>().hovered.guid
+}
+
+/// The press's Start takes the pick under the cursor (`0x4fa570` at `0x5fc6ef`) and nothing
+/// retakes it while the drag blanks the live hover, so the release still knows what the press
+/// was over.
+#[test]
+fn the_press_latch_outlives_the_hover_a_drag_clears() {
+    const BOAR: u64 = 0xB0A2;
+    let mut w = world(false);
+    picks(&mut w, BOAR);
+    w.resource_mut::<crate::target::cursor_mode::WorldCursor>()
+        .kind = crate::target::cursor_mode::CursorKind::Attack;
+    press(&mut w, MouseButton::Left);
+    assert_eq!(latched(&w), Some(BOAR));
+    assert!(
+        w.resource::<crate::target::PressPick>().attack(),
+        "Attack rode along"
+    );
+    w.insert_resource(crate::target::Hovered::default());
+    frame(&mut w, 40.0);
+    frame(&mut w, 40.0);
+    assert_eq!(latched(&w), Some(BOAR));
+}
+
+/// A second button's Start with the first held arms nothing and kills the pending click
+/// (`0x5fc625`, `0x5fa3f7`-`0x5fa406`), so the chord's press neither retakes the pick nor leaves
+/// either release a click to settle.
+#[test]
+fn a_chord_does_not_relatch_the_pick() {
+    const FIRST: u64 = 0x1111;
+    const SECOND: u64 = 0x2222;
+    let mut w = world(false);
+    picks(&mut w, FIRST);
+    press(&mut w, MouseButton::Left);
+    assert_eq!(latched(&w), Some(FIRST));
+    hover(&mut w, SECOND);
+    press(&mut w, MouseButton::Right);
+    assert_eq!(
+        latched(&w),
+        Some(FIRST),
+        "the chord's second press must not steal the latch"
+    );
+    let tests = w.resource::<WorldClickTests>();
+    assert!(tests.left.is_none() && tests.right.is_none());
+}
+
+/// A Stop whose bit is not set returns at once (`0x5fa45d`-`0x5fa463`): with a right press armed
+/// and its bit let go without its clear, a stray `TurnOrActionStop` from Lua runs no default
+/// action, where the bit's own clear would (`0x5fa656`-`0x5fa68d`).
+#[test]
+fn a_stop_of_a_bit_not_set_runs_no_default_action() {
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let mut w = world(false);
+    press(&mut w, MouseButton::Right);
+    let armed = w.resource::<WorldClickTests>().right.is_some();
+    w.resource_mut::<crate::bindings::BindingsState>()
+        .apply_script_input(BindingInput::Stop(HeldInput::TurnOrAction, false));
+    crate::player::mover_sync::stop(&mut w, BindingInput::Stop(HeldInput::TurnOrAction, false));
+    let clicks = w.resource::<Messages<WorldRightClick>>().len();
+    assert_eq!((armed, clicks), (true, 0));
 }

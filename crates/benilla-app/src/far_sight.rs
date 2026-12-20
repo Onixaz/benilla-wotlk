@@ -3,8 +3,8 @@
 //! legs stop a targeting cursor, and every caller reaches the toggle at its own step: the
 //! `PLAYER_FARSIGHT` watch (`0x6e502f`, `0x6e503b`), `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e38e3`),
 //! the world update (`0x4fa76c`), the active player's init (`0x6e8181`) and the aura cancel
-//! (`0x803274`). The toggle's camera and mover halves are the camera's and the mover's
-//! ([`crate::player`]); here the camera target is kept only as the world update's test reads it.
+//! (`0x803274`). The toggle stores the mover itself (`0x729010`), and the camera target it sets is
+//! what the control update (`0x72ccb5`) and the world update's test read.
 //!
 //! The lookup of the unit we view and possess (`0x6dd060`) reads the bit: [`charm_in_view`].
 
@@ -14,8 +14,9 @@ use crate::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// The object the toggle's engage made the camera's target (`0x6e2a01`, `0x6e2a4b`), until a
-/// release or the unheld leg resets the camera (`0x6e2913`, `0x6e2ab4`): what the world update's
-/// test looks up (`0x4fa701`, `0x4fa732`).
+/// release or the unheld leg resets the camera onto our player (`0x6e2913`, `0x6e2ab4`): what the
+/// world update's test looks up (`0x4fa701`, `0x4fa732`) and the control update compares
+/// (`0x72ccc9`).
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FarSightCamera(pub(crate) Option<u64>);
 
@@ -59,6 +60,14 @@ fn set_camera(world: &mut World, target: Option<u64>) {
     world.get_resource_or_init::<FarSightCamera>().0 = target;
 }
 
+/// The toggle's own-mover store: our player when its control bit is set, else none (`0x6e291d`,
+/// `0x6e2a0d`, `0x6e2abe` -> `0x729010`).
+fn own_mover(world: &mut World) {
+    let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+    let guid = me.filter(|&g| crate::player::in_local_control(world, g));
+    crate::vehicle::set_active_mover(world, guid.unwrap_or(0));
+}
+
 /// The far-sight toggle (`0x6e2880`) on our player, `object` its argument being nonzero: true from
 /// the engage and the release, false from the unheld leg (`0x6e2954`, `0x6e2af6`).
 ///
@@ -75,6 +84,10 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
         debug!("far-sight: {field:?} not held; the cursor stops, the bit stays");
         crate::spell::targeting::stop_targeting_in_world(world);
         set_camera(world, None);
+        // Our player the mover when in control, else none (`0x6e2936`).
+        own_mover(world);
+        // The mover sync past the reset (`0x6e294d`).
+        crate::player::mover_sync::sync_at_site(world, true);
         return false;
     }
     let bit = engaged(world);
@@ -87,7 +100,18 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
             }
             // The combat-mode teardown, past the bit (`0x6e29c9`).
             crate::auto_combat::teardown_ours(world);
+            if crate::player::in_local_control(world, guid) {
+                // A unit in our control is the mover (`0x6e29d9`, `0x6e29f0`).
+                crate::vehicle::set_active_mover(world, guid);
+            } else {
+                // Else our player when in control, else none (`0x6e2a26`), then the sync ahead
+                // of the camera's target (`0x6e2a3d`).
+                own_mover(world);
+                crate::player::mover_sync::sync_at_site(world, true);
+            }
             set_camera(world, Some(guid));
+            // The sync past the camera's target (`0x6e2aef`).
+            crate::player::mover_sync::sync_at_site(world, true);
         }
         _ => {
             debug!("far-sight: release (bit was {bit})");
@@ -97,6 +121,10 @@ pub(crate) fn switch_view(world: &mut World, object: bool) -> bool {
             }
             crate::spell::targeting::stop_targeting_in_world(world);
             set_camera(world, None);
+            // Our player the mover when in control, else none (`0x6e2ad7`).
+            own_mover(world);
+            // The mover sync past the reset (`0x6e2aef`).
+            crate::player::mover_sync::sync_at_site(world, true);
         }
     }
     true

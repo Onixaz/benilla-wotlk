@@ -317,10 +317,12 @@ impl Plugin for UiTradeSkillPlugin {
             )
             .add_systems(
                 Update,
-                // In the press pass after the clicks, so a recast's GCD reaches the frame's tick (`0x480410` before `0x495320`).
+                // The last pass's cast edges, whose handlers ran in its poll (`0x47f149`), ahead of
+                // this pass's input (`0x47f12d`): first in the press pass, so a recast's GCD reaches
+                // the frame's keys and tick.
                 drain_trade_skill
                     .in_set(crate::ui_script::UiPress)
-                    .after(crate::bindings::BindingSet),
+                    .before(crate::bindings::BindingSet),
             );
     }
 }

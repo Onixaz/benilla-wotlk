@@ -810,6 +810,7 @@ mod macos {
         screen: Res<crate::loading_screen::LoadingScreen>,
         rig: Res<CameraControl>,
         cinematic: Option<Res<crate::cinematic::Cinematic>>,
+        movie: Option<Res<crate::ui_movie::MoviePlaying>>,
         mut focus: MessageReader<bevy::window::WindowFocused>,
         // The `Local`s below remember OS state, which outlives the VM, so none is a
         // [`crate::ui_script::VmMemo`].
@@ -849,9 +850,12 @@ mod macos {
                 }
             }
         }
-        // A cinematic hides the pointer too; `CursorOptions.visible` is inert here, so it joins the
-        // look's hide/unhide pair, keeping AppKit's hide counter balanced.
-        let looking = rig.holds_cursor() || cinematic.is_some_and(|c| c.is_playing());
+        // A cinematic or a movie hides the pointer too, through the one cursor bit (`0x528be5`,
+        // `0x523604`); `CursorOptions.visible` is inert here, so they join the look's hide/unhide
+        // pair, keeping AppKit's hide counter balanced.
+        let looking = rig.holds_cursor()
+            || cinematic.is_some_and(|c| c.is_playing())
+            || movie.is_some_and(|m| m.is_playing());
         let stem = mode.0.stem();
         if super::named_stem(&mode) && !cursors.0.contains_key(&stem) {
             let decoded = world_assets.as_mut().and_then(|wa| {
