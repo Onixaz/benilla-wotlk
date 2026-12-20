@@ -173,6 +173,9 @@ pub struct WorldMapContinentView {
     pub zone_grid: Vec<u16>,
     /// The rows drawn on this map, sorted by name: the Lua zone index.
     pub zones: Vec<WorldMapZoneView>,
+    /// The overlays whose `WorldMapArea` row is this continent's own, in `WorldMapOverlay.dbc`
+    /// order.
+    pub overlays: Vec<WorldMapOverlayView>,
 }
 
 impl WorldMapContinentView {
@@ -276,6 +279,21 @@ enum Landmark {
     Marker((f32, f32)),
 }
 
+/// The catalog row an overlay belongs to: a continent's own row, a zone row, or an orphan row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayRow {
+    Continent(usize),
+    Zone(usize, usize),
+    Orphan(usize),
+}
+
+/// A revealed overlay slot: its row and its index in that row's `WorldMapOverlay` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OverlaySlot {
+    row: OverlayRow,
+    index: usize,
+}
+
 /// The engine-side world map.
 #[derive(Default)]
 pub struct WorldMapState {
@@ -283,6 +301,9 @@ pub struct WorldMapState {
     selection: WorldMapSelection,
     world_states: HashMap<u32, i32>,
     landmarks: Vec<Landmark>,
+    /// The setter's revealed overlays (`[0xbe8f2c]`, count `[0xbe8ee4]`), in `WorldMapOverlay.dbc`
+    /// order.
+    overlays: Vec<OverlaySlot>,
     /// The floor lookup's last map and its first chunk row (`[0xbe8ef8]`, `[0xbe8efc]`).
     chunk_cache: Cell<(u32, usize)>,
     /// The arrow frames' wrapper ids, built once per session.
@@ -573,27 +594,74 @@ impl WorldMapState {
         }
     }
 
-    /// The revealed overlays of the displayed zone (`0x546310`'s second half): only at zone
-    /// level and with a player, any area slot revealing (`0x546813`'s explored bit).
-    fn overlays(&self) -> Vec<&WorldMapOverlayView> {
-        let s = self.selection;
-        if s.continent < 0 || s.zone < 0 {
-            return Vec::new();
+    /// A stored overlay slot's view in the catalog.
+    fn overlay_view(&self, slot: OverlaySlot) -> Option<&WorldMapOverlayView> {
+        let list = match slot.row {
+            OverlayRow::Continent(ci) => &self.catalog.continents.get(ci)?.overlays,
+            OverlayRow::Zone(ci, zi) => &self.catalog.continents.get(ci)?.zones.get(zi)?.overlays,
+            OverlayRow::Orphan(oi) => &self.catalog.orphans.get(oi)?.overlays,
+        };
+        list.get(slot.index)
+    }
+
+    /// The `WorldMapArea` row `id` and its `WorldMapOverlay` rows in file order.
+    fn overlay_row(&self, id: u32) -> Option<(OverlayRow, &[WorldMapOverlayView])> {
+        for (ci, c) in self.catalog.continents.iter().enumerate() {
+            if c.id == id {
+                return Some((OverlayRow::Continent(ci), &c.overlays));
+            }
+            if let Some(zi) = c.zones.iter().position(|z| z.id == id) {
+                return Some((OverlayRow::Zone(ci, zi), &c.zones[zi].overlays));
+            }
         }
-        let Some(words) = super::read_live(|l| l.world_map_explored_words()).flatten() else {
-            return Vec::new();
-        };
-        let Some(zone) = self
-            .continent(s.continent)
-            .and_then(|c| c.zones.get(s.zone as usize))
-        else {
-            return Vec::new();
-        };
-        zone.overlays
+        self.catalog
+            .orphans
             .iter()
-            .filter(|o| {
-                o.always_revealed || o.explore_bits.iter().any(|&b| explored_bit(&words, b))
+            .enumerate()
+            .find_map(|(oi, o)| (o.id == id).then_some((OverlayRow::Orphan(oi), &o.overlays[..])))
+    }
+
+    /// The setter's overlay list (`0x546707`-`0x5468c6`): with a player object, the displayed
+    /// row's overlays in `WorldMapOverlay.dbc` order, each revealed by an area slot whose
+    /// exploration bit is set or whose `ExplorationLevel` is negative (`0x546813`).
+    fn overlay_list(&self, words: Option<&[u32]>) -> Vec<OverlaySlot> {
+        let Some(words) = words else {
+            return Vec::new(); // 0x546707: no active player object
+        };
+        let s = self.selection;
+        if s.continent == -2 {
+            return Vec::new(); // 0x546716: a direct row builds no overlays
+        }
+        if s.zone < 0 && s.direct < 1 {
+            return Vec::new(); // 0x546720-0x546732
+        }
+        let area_id = if s.continent < 0 {
+            s.direct // 0x54676f
+        } else {
+            let Some(c) = self.continent(s.continent) else {
+                return Vec::new();
+            };
+            if s.zone < 0 {
+                c.id as i32 // 0x546766
+            } else {
+                let Some(z) = c.zones.get(s.zone as usize) else {
+                    return Vec::new();
+                };
+                z.id as i32 // 0x54675a
+            }
+        };
+        let Ok(area_id) = u32::try_from(area_id) else {
+            return Vec::new();
+        };
+        let Some((row, list)) = self.overlay_row(area_id) else {
+            return Vec::new();
+        };
+        list.iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                o.always_revealed || o.explore_bits.iter().any(|&b| explored_bit(words, b))
             })
+            .map(|(index, _)| OverlaySlot { row, index })
             .collect()
     }
 
@@ -622,24 +690,29 @@ impl WorldMapState {
         true
     }
 
-    /// The landmark list (`0x546310`'s first half): each `AreaPOI` row past its level, map,
-    /// exploration and world-state gates, then the guard marker, ungated. The player's presence,
-    /// explored words, gossip point and WMO group are read once through the lent view.
-    fn rebuild_landmarks(&mut self) {
+    /// The setter's two lists: the landmark list (`0x546310`'s first half): each `AreaPOI` row
+    /// past its level, map, exploration and world-state gates, then the guard marker, ungated;
+    /// and the revealed overlay list (`0x546707`-`0x5468c6`). The player's presence, explored
+    /// words, gossip point and WMO group are read once through the lent view.
+    fn rebuild_lists(&mut self) {
         // One lent view serves every row's read: no value moves while the builder runs.
-        let landmarks = super::read_live(|l| {
+        let (landmarks, overlays) = super::read_live(|l| {
             let words = l.world_map_explored_words();
             let marker = l.world_map_gossip_poi();
             let wmo_group = l.world_map_wmo_group();
-            self.landmark_list(words.as_deref(), marker.as_ref(), wmo_group, &|id| {
-                l.world_state(id)
-            })
+            let landmarks =
+                self.landmark_list(words.as_deref(), marker.as_ref(), wmo_group, &|id| {
+                    l.world_state(id)
+                });
+            let overlays = self.overlay_list(words.as_deref());
+            (landmarks, overlays)
         })
-        .unwrap_or_else(|| self.landmark_list(None, None, 0, &|_| None));
+        .unwrap_or_else(|| (self.landmark_list(None, None, 0, &|_| None), Vec::new()));
         self.landmarks = landmarks;
+        self.overlays = overlays;
     }
 
-    /// [`Self::rebuild_landmarks`]' list over the explored `words` (their presence is the player
+    /// [`Self::rebuild_lists`]' landmark list over the explored `words` (their presence is the player
     /// object's), the gossip `marker`, the WMO `wmo_group`, and `live` for a world state's value
     /// where a view lends the table (`None`: the set values stand in).
     fn landmark_list(
@@ -692,8 +765,8 @@ impl WorldMapState {
         landmarks
     }
 
-    /// The setter `0x546310`: a zone with a default floor opens as its row; then the landmarks.
-    /// The caller fires `WORLD_MAP_UPDATE`.
+    /// The setter `0x546310`: a zone with a default floor opens as its row; then the landmarks
+    /// and overlays. The caller fires `WORLD_MAP_UPDATE`.
     fn set_map(&mut self, mut c: i32, mut z: i32, mut d: i32) {
         let s = &mut self.selection;
         if let Some(cont) = usize::try_from(c)
@@ -707,7 +780,7 @@ impl WorldMapState {
             match zone.filter(|r| r.default_dungeon_floor >= 1) {
                 None => {
                     s.continent = c;
-                    self.rebuild_landmarks();
+                    self.rebuild_lists();
                     return;
                 }
                 Some(row) => {
@@ -721,7 +794,7 @@ impl WorldMapState {
         s.dungeon_map = d;
         s.direct = if c == -2 { z } else { -1 };
         s.continent = c;
-        self.rebuild_landmarks();
+        self.rebuild_lists();
     }
 
     /// `0x50f490`, the refresh the data edges run: the setter over the current cells.
@@ -828,20 +901,23 @@ impl WorldMapState {
     /// The overlay pre-search (`0x545110`): a revealed overlay whose hit rect holds the cursor,
     /// edges inclusive, names its first area; a nameless one is walked past.
     fn overlay_hover(&self, x: f32, y: f32) -> Option<String> {
-        self.overlays().into_iter().find_map(|o| {
-            let (top, left, bottom, right) = o.hit_rect;
-            let (xlo, xhi) = (left as f32 * 0.000_998_004, right as f32 * 0.000_998_004);
-            let (ylo, yhi) = (top as f32 * 0.001_497_006, bottom as f32 * 0.001_497_006);
-            let inside = xhi - xlo != 0.0
-                && yhi - ylo != 0.0
-                && (xlo..=xhi).contains(&x)
-                && (ylo..=yhi).contains(&y);
-            if inside {
-                o.area_name.clone()
-            } else {
-                None
-            }
-        })
+        self.overlays
+            .iter()
+            .filter_map(|&slot| self.overlay_view(slot))
+            .find_map(|o| {
+                let (top, left, bottom, right) = o.hit_rect;
+                let (xlo, xhi) = (left as f32 * 0.000_998_004, right as f32 * 0.000_998_004);
+                let (ylo, yhi) = (top as f32 * 0.001_497_006, bottom as f32 * 0.001_497_006);
+                let inside = xhi - xlo != 0.0
+                    && yhi - ylo != 0.0
+                    && (xlo..=xhi).contains(&x)
+                    && (ylo..=yhi).contains(&y);
+                if inside {
+                    o.area_name.clone()
+                } else {
+                    None
+                }
+            })
     }
 
     /// `0x544420`: the row under the cursor; a continent's on the Azeroth sheet, a zone's through
@@ -1683,9 +1759,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetPlayerMapPosition(unit) (`0x545880`): the token resolved at the call (`0x5458c1`), kept
-    // for the active player, a party member (`0x5458e2`) or a raid member (`0x5458f2`), then that
-    // unit's position projected now (`0x54590e` -> `0x5444f0`), the Outland map hidden.
+    // GetPlayerMapPosition(unit) (`0x545880`): the token resolved at the call (`0x5458c1` ->
+    // `0x60c1c0`, `0x60abf0`, 0 on failure), kept for the active player, a party member
+    // (`0x5458e2`) or a raid member (`0x5458f2`), then that unit's position projected now
+    // (`0x54590e` -> `0x5444f0`), the Outland map hidden.
     g.set(
         "GetPlayerMapPosition",
         lua.create_function(|lua, unit: Value| {
@@ -1885,11 +1962,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetNumMapOverlays",
-        lua.create_function(|lua, ()| Ok(with_map(lua, |wm| wm.overlays().len() as i64)))?,
+        lua.create_function(|lua, ()| Ok(with_map(lua, |wm| wm.overlays.len() as i64)))?,
     )?;
 
     // GetMapOverlayInfo(i) → textureName, textureWidth, textureHeight, offsetX, offsetY,
-    // mapPointX, mapPointY (`0x545c80`).
+    // mapPointX, mapPointY (`0x545c80`): the setter's stored list, slot `i`.
     g.set(
         "GetMapOverlayInfo",
         lua.create_function(|lua, i: Value| {
@@ -1897,7 +1974,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let overlay = with_map(lua, |wm| {
                 usize::try_from(i - 1)
                     .ok()
-                    .and_then(|i| wm.overlays().get(i).map(|o| (*o).clone()))
+                    .and_then(|i| wm.overlays.get(i).copied())
+                    .and_then(|slot| wm.overlay_view(slot))
+                    .cloned()
             });
             let n = |v: u32| Value::Number(f64::from(v));
             let Some(o) = overlay else {

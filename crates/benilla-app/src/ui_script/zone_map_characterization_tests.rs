@@ -244,19 +244,22 @@ fn party_with(member: u64) -> SessionEvent {
     }
 }
 
-/// A raid list with `member` in our subgroup, wire order.
-fn raid_with(member: u64) -> SessionEvent {
+/// A raid list with `members` in subgroup `subgroup` (wire 0-based), wire order.
+fn raid_with_members(subgroup: u8, members: &[u64]) -> SessionEvent {
     SessionEvent::GroupList {
         group_type: 1,
         own_flags: 0,
         own_roles: 0,
-        members: vec![benilla_protocol::messages::GroupMemberEntry {
-            name: "Raider".into(),
-            guid: member,
-            status: 1,
-            flags: 0,
-            roles: 0,
-        }],
+        members: members
+            .iter()
+            .map(|&guid| benilla_protocol::messages::GroupMemberEntry {
+                name: "Raider".into(),
+                guid,
+                status: 1,
+                flags: subgroup,
+                roles: 0,
+            })
+            .collect(),
         leader: super::characterization_tests::ME,
         loot: Some(benilla_protocol::messages::GroupLootInfo {
             method: 3,
@@ -271,6 +274,11 @@ fn raid_with(member: u64) -> SessionEvent {
         group_guid: 0,
         counter: 0,
     }
+}
+
+/// A raid list with `member` in our subgroup, wire order.
+fn raid_with(member: u64) -> SessionEvent {
+    raid_with_members(0, &[member])
 }
 
 /// The remote stats of member `guid`: its zone and world x/y.
@@ -368,15 +376,20 @@ fn the_map_positions_against_the_frames_on_update() {
         ],
         "hidden: party"
     );
+    // Two raiders outside our subgroup: `raid2` is the second of them, neither ourselves nor a
+    // party slot, so the raid gate (`0x5458f2`) is what keeps its position.
     let hidden_raid = rig.packets(
-        vec![raid_with(0x30), member_stats(0x30, -8949, -132, 12)],
+        vec![
+            raid_with_members(1, &[0x30, 0x31]),
+            member_stats(0x31, -8949, -132, 12),
+        ],
         2,
     );
     assert_eq!(
         group(&hidden_raid),
         [
-            "TICK | mappos=0.4245,0.6586 mapparty=0.4804,0.4361 mapraid=0.4245,0.6586",
-            "TICK | mappos=0.4245,0.6586 mapparty=0.4804,0.4361 mapraid=0.4245,0.6586",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.0000,0.0000 mapraid=0.4804,0.4361",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.0000,0.0000 mapraid=0.4804,0.4361",
         ],
         "hidden: raid"
     );
@@ -441,21 +454,30 @@ fn the_map_positions_against_the_frames_on_update() {
         ],
         "shown: corpse"
     );
-    let shown_party = rig.packets(vec![member_stats(0x20, -8949, -132, 12)], 2);
+    let shown_party = rig.packets(
+        vec![party_with(0x20), member_stats(0x20, -8949, -132, 12)],
+        2,
+    );
     assert_eq!(
         group(&shown_party),
         [
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4806,0.4365",
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4806,0.4365",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.0000,0.0000",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.0000,0.0000",
         ],
         "shown: party"
     );
-    let shown_raid = rig.packets(vec![member_stats(0x30, -9464, 62, 12)], 2);
+    let shown_raid = rig.packets(
+        vec![
+            raid_with_members(1, &[0x30, 0x31]),
+            member_stats(0x31, -9464, 62, 12),
+        ],
+        2,
+    );
     assert_eq!(
         group(&shown_raid),
         [
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4245,0.6586 mapraid=0.4806,0.4365",
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4245,0.6586 mapraid=0.4806,0.4365",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.0000,0.0000 mapraid=0.4245,0.6586",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.0000,0.0000 mapraid=0.4245,0.6586",
         ],
         "shown: raid"
     );
@@ -646,6 +668,55 @@ fn a_held_party_member_projects_its_object_not_its_stats_record() {
         "0.4804,0.4361",
         "the object at Stormwind's gate, not the record at Goldshire"
     );
+}
+
+/// A held party member's own position is read at the call (`0x544525` -> `0x54453c`): a pose
+/// written in the turn shows on the next call, not a frame later.
+#[test]
+fn a_held_party_members_object_position_reads_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    rig.packets(
+        vec![
+            party_with(0x21),
+            super::characterization_tests::player_create(0x21),
+        ],
+        2,
+    );
+    assert_eq!(map_pos(&mut rig, "party1"), "0.4804,0.4361");
+    let entity = {
+        let world = rig.app.world();
+        *world
+            .resource::<crate::net::GuidIndex>()
+            .0
+            .get(&0x21)
+            .expect("the held player")
+    };
+    rig.app
+        .world_mut()
+        .entity_mut(entity)
+        .get_mut::<bevy::prelude::Transform>()
+        .expect("the object's pose")
+        .translation = benilla_assets::coords::wow_to_bevy(GOLDSHIRE);
+    assert_eq!(
+        map_pos(&mut rig, "party1"),
+        "0.4245,0.6586",
+        "the pose written in the turn"
+    );
+    // With the body's mirrored pose present, that pose is the object's position at the call.
+    let mut body = crate::net::RemoteMotion::for_test(0.0, 0.0);
+    body.wow_pos = GOLDSHIRE;
+    rig.app.world_mut().entity_mut(entity).insert(body);
+    rig.app
+        .world_mut()
+        .entity_mut(entity)
+        .get_mut::<bevy::prelude::Transform>()
+        .expect("the object's pose")
+        .translation = benilla_assets::coords::wow_to_bevy([-8949.0, -132.0, 83.5]);
+    assert_eq!(map_pos(&mut rig, "party1"), "0.4245,0.6586");
 }
 
 /// A held player outside the group projects nothing: the token passes only the active player, a

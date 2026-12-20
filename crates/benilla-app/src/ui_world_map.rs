@@ -34,6 +34,56 @@ fn loc_rect(a: &WorldMapArea) -> (f32, f32, f32, f32) {
     (a.loc_left, a.loc_right, a.loc_top, a.loc_bottom)
 }
 
+/// One `WorldMapArea` row's overlays in `WorldMapOverlay.dbc` order, each revealed by its area
+/// slots' `AreaTable` exploration gates (`0x546310`).
+fn overlay_views(
+    id: u32,
+    areas: &AreaTableCatalog,
+    wma: &benilla_formats::WorldMapAreaCatalog,
+    wmo: &benilla_formats::WorldMapOverlayCatalog,
+) -> Vec<WorldMapOverlayView> {
+    wmo.for_area(id)
+        .iter()
+        .map(|o| {
+            let slots: Vec<_> = o
+                .area_id
+                .iter()
+                .filter(|&&aid| aid != 0)
+                .filter_map(|&aid| areas.get(aid))
+                .collect();
+            // `0x545c80`: the art under its own row's folder, else `World`'s; none when empty.
+            let texture = match (o.texture_name.is_empty(), wma.get(o.world_map_area_id)) {
+                (true, _) => String::new(),
+                (false, Some(row)) => {
+                    format!("Interface\\WorldMap\\{}\\{}", row.name, o.texture_name)
+                }
+                (false, None) => format!("Interface\\WorldMap\\World\\{}", o.texture_name),
+            };
+            WorldMapOverlayView {
+                texture,
+                width: o.texture_width,
+                height: o.texture_height,
+                offset_x: o.offset_x,
+                offset_y: o.offset_y,
+                map_point: (o.map_point_x, o.map_point_y),
+                explore_bits: slots
+                    .iter()
+                    .filter(|r| r.exploration_level >= 0)
+                    .map(|r| r.explore_flag)
+                    .collect(),
+                always_revealed: slots.iter().any(|r| r.exploration_level < 0),
+                hit_rect: (
+                    o.hit_rect_top,
+                    o.hit_rect_left,
+                    o.hit_rect_bottom,
+                    o.hit_rect_right,
+                ),
+                area_name: areas.name(o.area_id[0]).map(str::to_string),
+            }
+        })
+        .collect()
+}
+
 /// One `WorldMapArea` row as the engine sees it, its overlays revealed by their areas'
 /// `AreaTable` exploration gates (`0x546310`).
 fn zone_view(
@@ -53,47 +103,7 @@ fn zone_view(
         map_file: a.name.clone(),
         loc_rect: loc_rect(a),
         default_dungeon_floor: a.default_dungeon_floor,
-        overlays: wmo
-            .for_area(id)
-            .iter()
-            .map(|o| {
-                let slots: Vec<_> = o
-                    .area_id
-                    .iter()
-                    .filter(|&&aid| aid != 0)
-                    .filter_map(|&aid| areas.get(aid))
-                    .collect();
-                // `0x545c80`: the art under its own row's folder, else `World`'s; none when empty.
-                let texture = match (o.texture_name.is_empty(), wma.get(o.world_map_area_id)) {
-                    (true, _) => String::new(),
-                    (false, Some(row)) => {
-                        format!("Interface\\WorldMap\\{}\\{}", row.name, o.texture_name)
-                    }
-                    (false, None) => format!("Interface\\WorldMap\\World\\{}", o.texture_name),
-                };
-                WorldMapOverlayView {
-                    texture,
-                    width: o.texture_width,
-                    height: o.texture_height,
-                    offset_x: o.offset_x,
-                    offset_y: o.offset_y,
-                    map_point: (o.map_point_x, o.map_point_y),
-                    explore_bits: slots
-                        .iter()
-                        .filter(|r| r.exploration_level >= 0)
-                        .map(|r| r.explore_flag)
-                        .collect(),
-                    always_revealed: slots.iter().any(|r| r.exploration_level < 0),
-                    hit_rect: (
-                        o.hit_rect_top,
-                        o.hit_rect_left,
-                        o.hit_rect_bottom,
-                        o.hit_rect_right,
-                    ),
-                    area_name: areas.name(o.area_id[0]).map(str::to_string),
-                }
-            })
-            .collect(),
+        overlays: overlay_views(id, areas, wma, wmo),
     }
 }
 
@@ -210,6 +220,7 @@ pub(crate) fn build_catalog(
             sheet,
             zone_grid,
             zones,
+            overlays: overlay_views(cont_id, areas, &wma, &wmo),
         });
     }
 

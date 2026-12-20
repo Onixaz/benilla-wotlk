@@ -257,7 +257,7 @@ pub(crate) struct LiveView<'w, 's> {
     zone_ids: Option<Res<'w, crate::area::ZoneIds>>,
     wmo_group: Option<Res<'w, benilla_world::wmo_portal::CurrentWmoGroup>>,
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
-    unit_pos: Query<'w, 's, &'static GlobalTransform, With<crate::net::NetEntity>>,
+    unit_pose: Query<'w, 's, &'static Transform, With<crate::net::NetEntity>>,
     death_net: Option<Res<'w, crate::death::DeathNet>>,
     poi_marker: Option<Res<'w, crate::poi_marker::PoiMarker>>,
 }
@@ -699,10 +699,14 @@ impl LiveState for LiveView<'_, '_> {
         use benilla_ui::script::WorldMapPoint;
         if let Some(entity) = self.player_entity(guid) {
             let map = self.current_map.as_deref()?.0;
+            // The held object's own position at the call (`0x544525` -> `0x54453c`): our mover's
+            // live pose, else the body's mirrored pose, else the object's local transform.
             let wow = if self.active_player() == Some(guid) {
                 bevy_to_wow(self.player.as_deref()?.pos)
+            } else if let Ok(rm) = self.remote_motion.get(entity) {
+                rm.wow_pos
             } else {
-                bevy_to_wow(self.unit_pos.get(entity).ok()?.translation())
+                bevy_to_wow(self.unit_pose.get(entity).ok()?.translation)
             };
             return Some(WorldMapPoint {
                 map,

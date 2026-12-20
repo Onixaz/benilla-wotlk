@@ -116,6 +116,7 @@ fn catalog() -> WorldMapCatalog {
                         (-8200.0, -8900.0, -400.0, -1100.0),
                     ),
                 ],
+                ..Default::default()
             },
             WorldMapContinentView {
                 id: 466,
@@ -824,6 +825,32 @@ fn overlays_reveal_at_zone_level_only() {
     assert_eq!(s.arity("GetMapOverlayInfo(3)").unwrap(), 7);
     s.run("SetMapZoom(2)").unwrap();
     assert_eq!(s.eval::<i64>("return GetNumMapOverlays()").unwrap(), 0);
+}
+
+/// The setter builds the overlay list once (`0x546836`-`0x5468a8`, count `[0xbe8ee4]`); the
+/// overlay verbs answer from that list, and the next set rebuilds it over the live words.
+#[test]
+fn the_overlay_list_is_built_at_the_set() {
+    let s = vm();
+    s.run("SetMapZoom(2, 1)").unwrap();
+    assert_eq!(
+        s.eval::<i64>("return GetNumMapOverlays()").unwrap(),
+        1,
+        "the free one"
+    );
+    let mut explored = vec![0u32; 64];
+    explored[3] = 1 << 29;
+    s.update(|w| w.words = Some(explored.clone()));
+    assert_eq!(
+        s.eval::<i64>("return GetNumMapOverlays()").unwrap(),
+        1,
+        "a word moved without a set leaves the stored list standing"
+    );
+    s.run("SetMapZoom(2, 1)").unwrap();
+    assert_eq!(s.eval::<i64>("return GetNumMapOverlays()").unwrap(), 2);
+    s.update(|w| w.words = Some(vec![0u32; 64]));
+    s.run("SetMapZoom(2, 1)").unwrap();
+    assert_eq!(s.eval::<i64>("return GetNumMapOverlays()").unwrap(), 1);
 }
 
 /// Clicks: a continent box on the Azeroth sheet (Outland's never), a zone through the grid, and
