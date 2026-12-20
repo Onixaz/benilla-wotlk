@@ -430,6 +430,75 @@ fn a_flags2_unit_with_no_shown_attachment_stops_drawing_its_own_emitters() {
     );
 }
 
+/// The mount handoff (`0x73100b`-`0x731085`): with a mount model the world model's bits are written
+/// from the hidden verdict (`0x731027`-`0x731082`), so the rider's own body and emitters stay
+/// hidden while the mount model draws; clearing bit `0x2` shows the body and draws the emitters.
+#[test]
+fn a_mounted_flags2_unit_keeps_its_body_and_emitters_hidden_while_the_mount_draws() {
+    let mut app = scene_app();
+    add_camera(&mut app);
+    let unit = spawn_unit(&mut app, 0x2);
+    let base = spawn_base_part(&mut app, unit, false);
+    let mount = app
+        .world_mut()
+        .spawn((Transform::default(), Visibility::default(), ChildOf(unit)))
+        .id();
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::entities::mount::MountChild(mount));
+    let mount_part = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::IDENTITY,
+            Visibility::Inherited,
+            ModelPart {
+                kind: ModelKind::Creature,
+                blend: benilla_formats::ModelBlend::Opaque,
+            },
+            bevy::mesh::MeshTag(0),
+            MeshMaterial3d::<benilla_assets::materials::WowModelMaterial>(Handle::default()),
+            ChildOf(mount),
+            benilla_world::model_render::BaseModelPart {
+                unit: mount,
+                hidden: false,
+            },
+        ))
+        .id();
+    let emitter = spawn_emitter_for(&mut app, unit);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        vis(&app, base),
+        Visibility::Hidden,
+        "the rider's own body stays hidden"
+    );
+    assert_eq!(
+        vis(&app, mount_part),
+        Visibility::Inherited,
+        "the mount model draws"
+    );
+    assert!(
+        !emitter_drawn(&app, emitter),
+        "the rider's own emitter stays out of the particle list"
+    );
+    app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 =
+        benilla_protocol::ObjectFields::from_pairs(&[(FIELD_UNIT_FLAGS_2, 0)]);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(
+        vis(&app, base),
+        Visibility::Inherited,
+        "clearing bit 0x2 draws the body"
+    );
+    assert!(
+        emitter_drawn(&app, emitter),
+        "clearing bit 0x2 draws its emitter again"
+    );
+}
+
 /// The unit visibility check tests each attached model (`0x730fad`-`0x730fd1`): while one is
 /// shown the unit stays in the particle list, and once none shows the unit's own emitters stop.
 #[test]

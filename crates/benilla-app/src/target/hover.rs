@@ -1859,6 +1859,132 @@ mod tests {
         );
     }
 
+    /// A mounted unit with `UNIT_FIELD_FLAGS_2` bit `0x2` set and no attached model shown: the
+    /// mount handoff clears the hidden verdict (`0x73106a`, `0x731085`), so the unit stays in the
+    /// world frame's model list and the box fallback picks it; losing the mount hides it again.
+    #[test]
+    fn a_mounted_flags2_unit_with_no_shown_attachment_stays_in_the_pick() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        pick_world_in(app.world_mut());
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        crate::game_loop::map_post_sets(&mut app);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0));
+        let unit = app
+            .world_mut()
+            .spawn((
+                Guid(10),
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                at,
+                InheritedVisibility::VISIBLE,
+                store(0x2),
+            ))
+            .id();
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        app.world_mut().spawn((
+            ChildOf(unit),
+            CreaturePickPart,
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            at,
+            InheritedVisibility::VISIBLE,
+        ));
+        let mount = app.world_mut().spawn(ChildOf(unit)).id();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::entities::mount::MountChild(mount));
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        app.update();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "mounted, the unit stays in the model list"
+        );
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::entities::mount::MountChild>();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no mount, the hidden verdict takes it out again"
+        );
+    }
+
+    /// A skinned unit with a mount child and `UNIT_FIELD_FLAGS_2` bit `0x2` set, no attached model
+    /// shown: the mount handoff clears the hidden verdict (`0x73106a`, `0x731085`), so the posed
+    /// pick still sees it; removing the mount hides it again.
+    #[test]
+    fn a_mounted_flags2_skinned_unit_with_no_shown_attachment_stays_in_the_posed_pick() {
+        let mut app = skinned_app();
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        let unit = skinned_unit(&mut app, on_ray, on_ray);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0x2).0;
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        let mount = app.world_mut().spawn(ChildOf(unit)).id();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::entities::mount::MountChild(mount));
+        app.update();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "mounted, the posed pick sees the unit"
+        );
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::entities::mount::MountChild>();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no mount, the hidden verdict drops it again"
+        );
+    }
+
     /// A corpse is a candidate outside targeting (`0x5c` carries flag `0x40`); while targeting,
     /// only under a word in `0x8600` and only one the corpse filter passes, as
     /// [`crate::spell::CorpsePick`] carries the standing word to the picker.
