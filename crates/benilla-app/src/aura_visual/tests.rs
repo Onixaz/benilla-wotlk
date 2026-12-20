@@ -240,6 +240,7 @@ fn app_with_chains() -> App {
         .add_message::<crate::creature_anim::UnitEffectClear>();
     app.init_resource::<crate::net::GuidIndex>();
     app.add_message::<crate::creature_anim::BaseAnimRecompute>();
+    app.add_message::<crate::creature_anim::AnimKitEffectAdd>();
     app.add_message::<crate::creature_anim::SheathRequest>();
     app.add_message::<BodyProcPlay>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();

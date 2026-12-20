@@ -305,8 +305,8 @@ type UnitData = (
         ),
         // Created by update type 3: the stand-state seed its first pass reads.
         Has<crate::net::FreshSpawn>,
-        // The unit's effect list: its state kits' anims and its live kit models' (`0x71f560`).
-        Option<&'static super::StateKitAnims>,
+        // The unit's anim-kit effects: its effect list's kit anims (`0x71f560`, `0x71e400`).
+        Option<&'static super::AnimKitEffects>,
         Option<&'static crate::entities::spell_fx::FxAttached>,
         // A display swap's carry-over to this rebuilt driver (`0x73e410`), and the tier a
         // monster move set (`0x73af00`).
@@ -685,7 +685,7 @@ fn drive_unit(
             mut unit_rng,
             (seat_pose, seat_loop, vehicle),
             fresh_spawn,
-            state_kits,
+            anim_effects,
             kit_fx,
             (swap_replay, spline_tier, spline_drowns, body),
         ),
@@ -773,9 +773,9 @@ fn drive_unit(
     let store_dead = store.is_some_and(|s| s.0.unit_reads_dead());
     // A live kit effect whose anim is dead or dying reads the unit dead too (`0x71f591`), as does
     // the state kit arming one this frame.
-    let dying_kits: Vec<super::KitAnim> = state_kits
+    let dying_kits: Vec<super::KitAnim> = anim_effects
         .into_iter()
-        .flat_map(|s| s.0.iter().map(|&(_, k)| k))
+        .flat_map(|s| s.0.iter().map(|e| e.anim))
         .chain(kit_fx.into_iter().flat_map(|f| f.kit_anims()))
         .filter(|k| select::is_dead_or_dying(k.anim_id, catalog))
         .collect();
@@ -784,9 +784,8 @@ fn drive_unit(
         .copied()
         .filter(|&(id, _)| select::is_dead_or_dying(id, catalog));
     let dead = store_dead || !dying_kits.is_empty() || dying_recompute.is_some();
-    // The newest state kit's anim overrides the base pick (`0x71e400`); the effect list is
-    // newest-first and the store appends.
-    let kit_override = state_kits.and_then(|s| s.0.last()).map(|&(_, k)| k);
+    // The first qualifying anim-kit effect overrides the base pick (`0x71e400`): newest first.
+    let kit_override = anim_effects.and_then(|e| e.override_anim());
     if drv.dead != dead {
         drv.dead = dead;
     }
@@ -978,9 +977,11 @@ fn drive_unit(
 
     wound_upkeep(entity, &mut drv, &mut player);
 
-    // The stand-state seed lasts one pass (`0x73acf1`), this one.
+    // The stand-state seed lasts one pass (`0x73acf1`), this one: `0x740068` seeds the previous
+    // stand state past the last so the first pick enters the pose.
     if fresh_spawn {
         commands.entity(entity).remove::<crate::net::FreshSpawn>();
+        drv.anim_stand_state = 10;
     }
 
     // Death overrides every state: the dead pose, armed on an edge and held.
@@ -1775,6 +1776,8 @@ fn drive_unit(
             &format!("anim mode unit={entity} {mode_before:?} -> {:?}", drv.mode),
         );
     }
+    // The previous stand state the next pick compares against (`0x73acf1`).
+    drv.anim_stand_state = mv.stand_state;
 
     // ── The base slot's playback rate, written over whatever the mode machine settled on: the rate
     // write sits outside the selector. JumpLandRun 187 resolves to Run 5 on creature models, so a

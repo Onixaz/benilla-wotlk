@@ -10,7 +10,10 @@ use crate::net::ObjectStore;
 use crate::sound::EmoteSounds;
 
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, DEATH, STAND};
-use super::super::{move_flags, resolved, AnimDriver, CastHold, KitAnim, MovementState, Wielded};
+use super::super::{
+    anim_kit_flag, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold, MovementState,
+    Wielded,
+};
 use super::play::{
     apply_direction, enter_special, leave_special, oneshot_finished, play, play_clip, roll_loop,
 };
@@ -27,8 +30,8 @@ pub(super) struct Frame<'a> {
     pub(super) moving: bool,
     pub(super) relaxed: bool,
     pub(super) mounted: bool,
-    /// The newest live state kit's anim, which replaces the base pick (`0x71e400`).
-    pub(super) kit_override: Option<KitAnim>,
+    /// The first qualifying anim-kit effect, which replaces the base pick (`0x71e400`).
+    pub(super) kit_override: Option<AnimKitEffect>,
     /// A passenger's seat anim (`0x747b20`), pinned as the mounted rider's Mount is.
     pub(super) seat_pose: Option<u16>,
     /// That anim is a start or an exit's end, played once.
@@ -300,7 +303,16 @@ pub(super) fn run(
             }
         }
         Mode::Gait => {
-            if let Some(sp) = special {
+            // `0x71dff0`: the submerge stage runs after death, the special idle and the vehicle
+            // and ahead of the rest of the chain. A claim with no id holds what plays.
+            let torso = drv.torso_anim(tr, anims);
+            let submerge =
+                select::submerge_pick(anims, drv.anim_stand_state, mv.stand_state, torso, mounted);
+            if let Some(None) = submerge {
+                return;
+            }
+            let submerge_anim = submerge.flatten();
+            if let Some(sp) = special.filter(|_| submerge_anim.is_none()) {
                 drv.mode = enter_special(
                     &mut drv.base_lock,
                     sp,
@@ -313,7 +325,10 @@ pub(super) fn run(
                     &mut drv.loop_window,
                 );
                 drv.gait = None;
-            } else if airborne_frozen && drv.gait.is_some_and(|g| g != DEATH) {
+            } else if submerge_anim.is_none()
+                && airborne_frozen
+                && drv.gait.is_some_and(|g| g != DEATH)
+            {
                 // The step-off arc's airborne freeze, right after the death legs:
                 // `FALLING && (FALLING_FAR || vz ≠ 0)` holds the takeoff gait against every pin
                 // until touchdown. Death is excluded: a mid-air revive must re-select.
@@ -397,16 +412,26 @@ pub(super) fn run(
                 } else {
                     cands
                 };
-                // A live state kit's anim replaces the pick, flight's Hover included
-                // (`0x7385c0` through `0x71e400`): the newest kit whose play carried the state
-                // stage's `0x1000`, a mount aura's aside. Deviation: a mounted rider keeps Mount,
-                // where the reference also plays the id on the mount model.
+                // The first anim-kit effect that qualifies replaces the pick, flight's Hover
+                // included (`0x7385c0` through `0x71e400`): without `0x800000`, anim above 0 and
+                // the state stage's `0x1000`. Deviation: a mounted rider keeps Mount, where the
+                // reference also plays the id on the mount model.
                 let kit_cands;
-                let kit = kit_override.filter(|k| k.anim_id > 0 && !mounted);
+                let kit = kit_override.filter(|k| k.anim.anim_id > 0 && !mounted);
                 let cands: &[u16] = match kit {
                     Some(k) => {
-                        kit_cands = [k.anim_id, STAND];
+                        kit_cands = [k.anim.anim_id, STAND];
                         &kit_cands
+                    }
+                    None => cands,
+                };
+                // The submerge stage (`0x71dff0`) outranks this chain; the vehicle seat stays
+                // above it with the passenger's high-priority pick (`0x72454c`).
+                let submerge_cands;
+                let cands: &[u16] = match submerge_anim {
+                    Some(id) => {
+                        submerge_cands = [id, STAND];
+                        &submerge_cands
                     }
                     None => cands,
                 };
@@ -427,9 +452,11 @@ pub(super) fn run(
                         && cands.first()
                             == Some(&cast_start.unwrap_or(h.play.special(h.anim_id, wielded)))
                 });
-                // So does a state kit flagged `0x4` or `0x8` (`0x71e400`).
-                let kit_raw = kit
-                    .is_some_and(|k| !k.play.tier_resolve() && cands.first() == Some(&k.anim_id));
+                // So does a state kit flagged `0x4` or `0x8`: its effect carries `0x1000000`
+                // (`0x71e47f`).
+                let kit_raw = kit.is_some_and(|k| {
+                    k.flags & anim_kit_flag::RAW_ANIM != 0 && cands.first() == Some(&k.anim.anim_id)
+                });
                 let tier = if held_raw || kit_raw { 0 } else { anim_tier };
                 let mut tier_cands = [0u16; 8];
                 let cands: &[u16] = match catalog.filter(|_| tier != 0) {

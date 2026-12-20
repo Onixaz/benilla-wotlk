@@ -746,7 +746,7 @@ pub(super) struct ArrivalOut<'w, 's> {
     defenses: MessageWriter<'w, DefenseAnim>,
     words: MessageWriter<'w, MissileMiss>,
     /// The targeting kit's play, armed at launch and cleared at the flight's end.
-    kit: crate::creature_anim::UnitKitLanes<'w>,
+    kit: crate::creature_anim::UnitKitLanes<'w, 's>,
     bursts: MessageWriter<'w, super::dest_fx::GroundBurst>,
     visuals: Option<Res<'w, SpellVisuals>>,
     clips: Query<'w, 's, &'static benilla_assets::ModelAnimations>,

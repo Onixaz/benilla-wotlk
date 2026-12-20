@@ -1,7 +1,7 @@
 //! The pure animation selection: the reference selector's gait picks, the one-shot tables, the rate
 //! math.
 
-use benilla_assets::AnimClip;
+use benilla_assets::{AnimClip, ModelAnimations};
 use bevy::prelude::*;
 
 use crate::net::{RemoteMotion, Spline};
@@ -54,6 +54,50 @@ pub(super) const UNIT_FLAG_LOOT_SUPPRESS: u32 = 0x1000_0000;
 
 /// Birth (127), a CREATE_OBJECT2 creature's first animation when its model has it.
 pub(super) const BIRTH: u16 = 127;
+
+/// The stand state byte for `UNIT_SUBMERGED` (9).
+const UNIT_SUBMERGED: u8 = 9;
+/// Submerge (201): entering stand state 9.
+pub(super) const SUBMERGE: u16 = 201;
+/// Submerged (202): holding stand state 9.
+pub(super) const SUBMERGED: u16 = 202;
+/// Emerge (224): leaving stand state 9 when the model owns it.
+pub(super) const EMERGE: u16 = 224;
+
+/// `0x71dff0`'s submerge stage for a base pick with mask bit `0x2`: standing submerged enters
+/// Submerge (201) and holding it picks Submerged (202); leaving it picks Emerge (224) when the
+/// model owns the sequence (`0x825ee0`), else Birth (127). `Some(None)` claims the pick and holds
+/// what is playing (`0x71e08f`); `None` declines it.
+pub(super) fn submerge_pick(
+    anims: &ModelAnimations,
+    prev_stand: u8,
+    stand: u8,
+    torso: Option<u16>,
+    mounted: bool,
+) -> Option<Option<u16>> {
+    if mounted {
+        return None;
+    }
+    let submerge = if stand == UNIT_SUBMERGED {
+        if prev_stand == UNIT_SUBMERGED {
+            SUBMERGED
+        } else {
+            SUBMERGE
+        }
+    } else if prev_stand == UNIT_SUBMERGED {
+        if anims.owns(EMERGE) {
+            EMERGE
+        } else {
+            BIRTH
+        }
+    } else {
+        return None;
+    };
+    if !anims.owns(submerge) {
+        return None;
+    }
+    Some((torso != Some(submerge)).then_some(submerge))
+}
 
 /// MountSpecial (94), the mount rearing: a one-shot on the mount model.
 pub(crate) const MOUNT_SPECIAL: u16 = 94;
