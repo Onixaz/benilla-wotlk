@@ -39,9 +39,9 @@ trace-*.json
 # Python bytecode from the `scripts/` tooling.
 __pycache__/
 
-# The vanilla addon corpus the UI engine's real-addon tests read (third-party content): a symlink
+# The 3.3.5a addon corpus the UI engine's real-addon tests read (third-party content): a symlink
 # beside `WoW`, or `BENILLA_ADDON_CORPUS`.
-/wow-addons-vanilla
+/wow-addons-wotlk
 .mcp.json
 
 # Release archives `scripts/release/package.sh` stages.

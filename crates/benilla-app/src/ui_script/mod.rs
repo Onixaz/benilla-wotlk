@@ -1052,8 +1052,17 @@ mod video_panel_tests;
 #[cfg(test)]
 mod bottom_hud_tests;
 
+/// A session's VM with corpus addons loaded through the client's own walk.
+#[cfg(test)]
+mod corpus_seat;
+
 #[cfg(test)]
 mod bagnon_render_tests;
+
+/// TellMeWhen, DragonUI, Bartender4 and QuestHelper from the 3.3.5a corpus, driven as a player
+/// drives them.
+#[cfg(test)]
+mod corpus_addon_tests;
 
 /// A hunter's Quiver addon publishes its global functions, end to end.
 #[cfg(test)]

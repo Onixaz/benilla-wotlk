@@ -59,8 +59,8 @@ fn render_frames(frames: &[String]) -> String {
     format!("{},+{} more", frames[..cap].join(","), frames.len() - cap)
 }
 
-/// Our `_G` against the captured 1.12 `_G` (`reference/3.3.5a-globals.tsv`). Both directions
-/// matter: 1.12 addons feature-test with `if SomeName then`, so a name we publish that the
+/// Our `_G` against the captured 3.3.5a `_G` (`reference/3.3.5a-globals.tsv`). Both directions
+/// matter: addons feature-test with `if SomeName then`, so a name we publish that the
 /// reference lacks can send an addon down a path the real client never takes. `lod` rows are the
 /// twelve LoadOnDemand `Blizzard_*` addons' names, counted apart as a live capture misses them.
 fn surface_report(deep: bool, dump_path: Option<String>) {
@@ -99,7 +99,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         }
     }
 
-    println!("\n  SURFACE DIFF — our _G vs the captured 1.12 _G");
+    println!("\n  SURFACE DIFF — our _G vs the captured 3.3.5a _G");
     println!("  FrameXML digest : {}", addon_harness::framexml_digest());
     println!("  reference names : {}", reference.len());
     println!("  ours            : {}", ours.len());
@@ -119,7 +119,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         println!("    {:<10} {}", kind, names.len());
     }
 
-    // Published by us and absent from 1.12, split by our type: most are `table`, our FrameXML's
+    // Published by us and absent from 3.3.5a, split by our type: most are `table`, our FrameXML's
     // own frame names; a `function` is the hazard, since addons feature-test on it.
     let extra: Vec<(&str, &str)> = ours
         .iter()
@@ -131,7 +131,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         extra_by_kind.entry(kind).or_default().push(name);
     }
     println!(
-        "\n  PUBLISHED BY US, ABSENT FROM 1.12 ({}) — a superset is not free:",
+        "\n  PUBLISHED BY US, ABSENT FROM 3.3.5a ({}) — a superset is not free:",
         extra.len()
     );
     for (kind, names) in &extra_by_kind {
@@ -142,7 +142,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         };
         println!("    {:<10} {}{}", kind, names.len(), note);
     }
-    // Functions in full even without --deep, split on the `Benilla` prefix: no 1.12 addon
+    // Functions in full even without --deep, split on the `Benilla` prefix: no addon
     // feature-tests our own namespace.
     if let Some(fns) = extra_by_kind.get("function") {
         let (ours_ns, unprefixed): (Vec<&&str>, Vec<&&str>) = fns
@@ -158,9 +158,9 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
             println!("      {}", row.join("  "));
         }
         println!(
-            "    ^ read these: an unprefixed verb 1.12 lacks is what `if SomeName then` finds.\n      \
+            "    ^ read these: an unprefixed verb 3.3.5a lacks is what `if SomeName then` finds.\n      \
              Most are our own UI's helpers (KeyBindings_*, Options*), which are only\n      \
-             a naming question — but a POST-1.12 API name here is the hazard, because an\n      \
+             a naming question — but a post-3.3.5a API name here is the hazard, because an\n      \
              addon that feature-tests it takes a branch written for a client we are not."
         );
     }
@@ -191,7 +191,7 @@ fn main() {
     let Some(root) = args.next() else {
         eprintln!(
             "usage: addon_harness <folder of addons> [--verbose] [--why <blocker substring>]\n   \
-             or: addon_harness --surface   (our _G vs the captured 1.12 surface; takes no corpus)"
+             or: addon_harness --surface   (our _G vs the captured 3.3.5a surface; takes no corpus)"
         );
         std::process::exit(2);
     };
@@ -390,7 +390,7 @@ fn main() {
     println!("\n{} addon(s) under {}", reports.len(), root.display());
     // Without an install there is no GlobalStrings.lua and about 5,000 globals are missing.
     println!(
-        "  VM: the stock 1.12 FrameXML off the player's chain + a seated session{}\n",
+        "  VM: the stock 3.3.5a FrameXML off the player's chain + a seated session{}\n",
         if addon_harness::seated_with_global_strings() {
             " + the real GlobalStrings.lua"
         } else {
