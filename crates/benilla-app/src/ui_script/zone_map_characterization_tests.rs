@@ -139,6 +139,131 @@ fn a_zone_event_against_the_frames_on_update() {
     );
 }
 
+/// The Goldshire inn's building (WMO 53, name set 2) floored under the player: its whole-WMO
+/// `WMOAreaTable` row is "Lion's Pride Inn".
+fn spawn_inn_under_us(rig: &mut Rig) {
+    use benilla_assets::{WmoGroupNav, WmoModel};
+    let pos = rig.app.world().resource::<crate::player::Player>().pos;
+    let mut model = WmoModel {
+        wmo_id: 53,
+        group_collision_tris: vec![vec![
+            [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+            [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+        ]],
+        group_nav: vec![WmoGroupNav {
+            flags: 0,
+            bbox_min: [-10.0, -10.0, 0.0],
+            bbox_max: [10.0, 10.0, 10.0],
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 0,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        }],
+        ..Default::default()
+    };
+    let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+    model.group_collision_bounds = bounds;
+    model.collision_bounds = all;
+    let handle = rig
+        .app
+        .world_mut()
+        .resource_mut::<bevy::prelude::Assets<WmoModel>>()
+        .add(model);
+    rig.app
+        .world_mut()
+        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::from_translation(pos),
+            name_set: 2,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            views: Vec::new(),
+            flooded: vec![None],
+        });
+}
+
+/// Characterization of today (#1683): all three zone events come after the frame's `OnUpdate`,
+/// which runs in the paint (`0x47f163` -> `0x495320`) while the resolver still sits in the
+/// render's head.
+#[test]
+fn the_zone_events_follow_the_frames_on_update() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let events = &[
+        "TICK",
+        "WORLD_MAP_UPDATE",
+        "ZONE_CHANGED_NEW_AREA",
+        "ZONE_CHANGED",
+        "ZONE_CHANGED_INDOORS",
+    ];
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"local f = CreateFrame("Frame")
+               f:SetScript("OnUpdate", function() CHARZ_LOG[#CHARZ_LOG + 1] = "TICK\t\t" end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    rig.run(1);
+    rig.take();
+
+    // A zone hop: ZONE_CHANGED_NEW_AREA.
+    stand_in(&mut rig, 1519);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        vec!["TICK", "WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA"]
+    );
+    // Back to Elwynn, then a subzone in it: ZONE_CHANGED.
+    stand_in(&mut rig, 12);
+    rig.run(1);
+    rig.take();
+    stand_in(&mut rig, 9);
+    rig.run(1);
+    assert_eq!(pin(&rig.take(), events, &[]), vec!["TICK", "ZONE_CHANGED"]);
+    // Entering the Goldshire inn's WMO row indoors: ZONE_CHANGED_INDOORS.
+    spawn_inn_under_us(&mut rig);
+    stand_in(&mut rig, 12);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        vec!["TICK", "ZONE_CHANGED_INDOORS"]
+    );
+}
+
+/// Characterization of today (#1683): the zone update sits in the render's head and runs on
+/// every frame, not on 12340's every-10th client idle call (`0x6d7bb8`), so a change is announced
+/// the very next frame.
+#[test]
+fn the_zone_update_announces_a_change_on_the_next_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let events = &["ZONE_CHANGED_NEW_AREA"];
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    rig.take();
+    stand_in(&mut rig, 1519);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        ["ZONE_CHANGED_NEW_AREA"],
+        "the next frame announces the change"
+    );
+    stand_in(&mut rig, 12);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        ["ZONE_CHANGED_NEW_AREA"],
+        "and the following frame the next change"
+    );
+}
+
 /// A moved explored word refreshes the map in its packet's turn, the words' watch (`0x5470d0` ->
 /// `0x546310`), ahead of the next packet's event.
 #[test]
