@@ -2,11 +2,16 @@
 //! height, and the area authority (the `AreaTable.dbc` leaf under the player's feet).
 
 use benilla_assets::coords::bevy_to_wow;
-use benilla_assets::AdtTile;
-use benilla_formats::{mcsh_shadowed_at, world_to_tile};
+use benilla_assets::{AdtTile, MapCatalogRes, WmoModel};
+use benilla_formats::{mcsh_shadowed_at, world_to_tile, ChunkMesh};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::TerrainStreamer;
+use super::{TerrainStreamer, TileState};
+use crate::wmo_portal::{
+    column_in_collision_bounds, down_ray_claim, terrain_z_local, WmoAreas, WmoInteriorKeys,
+    WmoPortalInstance, POSITION_PROBE_LIFT,
+};
 
 /// The `AreaTable.dbc` id under the player's feet, written by [`update_current_area`]. `None` until
 /// the ground tile is resident, and again whenever there is no avatar: it lives with the character
@@ -105,6 +110,145 @@ pub fn terrain_height_under_cached<'a>(
         }
     };
     benilla_formats::terrain_height_at(&adt.chunks, wow)
+}
+
+/// The area at a position by the reference's query (`0x77fa00`), read live from the streamed
+/// terrain and WMO placements: the zone update's source at its step (`0x78f020` at `0x78f03f`).
+#[derive(SystemParam)]
+pub struct AreaAtPosition<'w, 's> {
+    streamer: Res<'w, TerrainStreamer>,
+    adt_tiles: Res<'w, Assets<AdtTile>>,
+    wmos: Res<'w, Assets<WmoModel>>,
+    instances: Query<'w, 's, &'static WmoPortalInstance>,
+    wmo_areas: Option<Res<'w, WmoAreas>>,
+    current_map: Option<Res<'w, crate::world_map::CurrentMap>>,
+    maps: Option<Res<'w, MapCatalogRes>>,
+}
+
+impl AreaAtPosition<'_, '_> {
+    /// One call is a tile lookup and chunk scan, one column test per placed WMO plus a group
+    /// down-ray for each owning the column, and no allocation; the map dungeon leg adds one row lookup.
+    pub fn area_at(&self, pos: Vec3) -> Option<u32> {
+        // `0x77fa06`: a single-WMO map reports its Map.dbc area table id (`0x77fa35`).
+        if self.streamer.is_wmo_only_map() {
+            if let (Some(map), Some(maps)) = (self.current_map.as_ref(), self.maps.as_ref()) {
+                let id = maps.0.area_table_id(map.0);
+                if id != 0 {
+                    return Some(id);
+                }
+            }
+        }
+        let probe = pos + Vec3::Y * POSITION_PROBE_LIFT;
+        let terrain = terrain_height_under(&self.streamer, &self.adt_tiles, probe);
+        let mut nearest: Option<(f32, WmoInteriorKeys)> = None;
+        for inst in &self.instances {
+            let Some(model) = self.wmos.get(&inst.handle) else {
+                continue;
+            };
+            if model.wmo_id == 0 {
+                continue;
+            }
+            let local_from_world = inst.world_from_local.inverse();
+            let eye_local = bevy_to_wow(local_from_world.transform_point3(probe));
+            if !column_in_collision_bounds(model.collision_bounds, eye_local, false) {
+                continue;
+            }
+            let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, probe, z));
+            let Some(claim) = down_ray_claim(
+                &model.group_collision_tris,
+                &model.group_collision_bounds,
+                &model.group_collision_grids,
+                &model.group_nav,
+                eye_local,
+                terrain_local,
+                0,
+            ) else {
+                continue;
+            };
+            if nearest.is_none_or(|(depth, _)| claim.depth < depth) {
+                let group_area_id = model
+                    .group_nav
+                    .get(claim.group)
+                    .map_or(0, |g| g.area_table_id);
+                nearest = Some((
+                    claim.depth,
+                    WmoInteriorKeys {
+                        wmo_id: model.wmo_id,
+                        name_set: u32::from(inst.name_set),
+                        group_area_id,
+                    },
+                ));
+            }
+        }
+        // `0x77fb56`: the nearest group's exact WMOAreaTable row; a missing row or zero area
+        // falls to the terrain.
+        if let Some((_, keys)) = nearest {
+            let row = self.wmo_areas.as_ref().and_then(|a| {
+                a.0.group_row(keys.wmo_id, keys.name_set, keys.group_area_id)
+            });
+            if let Some(row) = row.filter(|r| r.area_table_id != 0) {
+                return Some(row.area_table_id);
+            }
+        }
+        // `0x77fb71`: the terrain fallback (`0x7a0490`).
+        area_id_under(&self.streamer, &self.adt_tiles, pos).filter(|&id| id != 0)
+    }
+}
+
+/// Seed a resident terrain tile whose one chunk answers `area` at raw WoW `wow`: a headless rig's
+/// stand-in for a streamed MCNK, for dependent-crate tests.
+pub fn seed_test_area(
+    streamer: &mut TerrainStreamer,
+    adt_tiles: &mut Assets<AdtTile>,
+    wow: [f32; 3],
+    area: u32,
+) {
+    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    let half = benilla_formats::CHUNK_SIZE * 0.5;
+    let chunk = ChunkMesh {
+        positions: vec![[wow[0] + half, wow[1] + half, wow[2]]],
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        vertex_colors: Vec::new(),
+        indices: Vec::new(),
+        holes: 0,
+        base_texture: None,
+        layer_textures: Vec::new(),
+        layer_effect_ids: Vec::new(),
+        env_base: false,
+        alpha_map: None,
+        shadow: None,
+        pred_tex: [0; 64],
+        no_effect_doodad: [false; 64],
+        index_x: 0,
+        index_y: 0,
+        area_id: area,
+        impassable: false,
+        liquids: Vec::new(),
+        liquid_grids: Vec::new(),
+        mcvt: Vec::new(),
+        base_z: 0.0,
+        flags: 0,
+        doodad_refs: Vec::new(),
+        wmo_refs: Vec::new(),
+    };
+    let handle = adt_tiles.add(AdtTile::from_chunks(vec![chunk]));
+    streamer.tiles.insert(
+        (tx as i32, ty as i32),
+        TileState {
+            handle,
+            entity: None,
+            material: None,
+            next_cell: 0,
+            furnished: true,
+            placements: Vec::new(),
+            liquid: Vec::new(),
+            wall: None,
+            clutter: Vec::new(),
+            welds: Vec::new(),
+            merged: Vec::new(),
+        },
+    );
 }
 
 /// Tracks the `AreaTable` id under the player's feet as the reference's area lookup
@@ -223,5 +367,153 @@ mod tests {
         ));
         w.run_system_once(update_current_area).unwrap();
         assert_eq!(w.resource::<CurrentArea>().0, Some(12));
+    }
+
+    fn area_world() -> World {
+        let mut w = World::new();
+        w.init_resource::<TerrainStreamer>();
+        w.init_resource::<Assets<AdtTile>>();
+        w.init_resource::<Assets<WmoModel>>();
+        w
+    }
+
+    fn seed_area(w: &mut World, wow: [f32; 3], area: u32) {
+        let mut streamer = w.remove_resource::<TerrainStreamer>().expect("streamer");
+        let mut tiles = w.remove_resource::<Assets<AdtTile>>().expect("tiles");
+        seed_test_area(&mut streamer, &mut tiles, wow, area);
+        w.insert_resource(streamer);
+        w.insert_resource(tiles);
+    }
+
+    fn area_at(w: &mut World, wow: [f32; 3]) -> Option<u32> {
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        w.run_system_once(move |q: AreaAtPosition| q.area_at(pos))
+            .unwrap()
+    }
+
+    /// One interior floor group at `z` over `centre`, for the WMO leg of the area query.
+    fn wmo_floor(wmo_id: u32, wmo_group_id: u32, centre: [f32; 2], z: f32) -> WmoModel {
+        let [cx, cy] = centre;
+        let mut model = WmoModel {
+            wmo_id,
+            group_collision_tris: vec![vec![
+                [
+                    [cx - 10.0, cy - 10.0, z],
+                    [cx + 10.0, cy - 10.0, z],
+                    [cx + 10.0, cy + 10.0, z],
+                ],
+                [
+                    [cx - 10.0, cy - 10.0, z],
+                    [cx + 10.0, cy + 10.0, z],
+                    [cx - 10.0, cy + 10.0, z],
+                ],
+            ]],
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0,
+                bbox_min: [cx - 10.0, cy - 10.0, z],
+                bbox_max: [cx + 10.0, cy + 10.0, z + 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: wmo_group_id,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+        model.group_collision_bounds = bounds;
+        model.collision_bounds = all;
+        model
+    }
+
+    /// `0x77fa00`: the terrain chunk's MCNK area answers under the feet, and the nearest WMO
+    /// group's exact `WMOAreaTable` row replaces it; a missing row, a zero area or no building
+    /// falls back to the terrain.
+    #[test]
+    fn the_area_query_reads_terrain_and_the_nearest_wmo_group() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        assert_eq!(
+            cat.group_row(59, 1, 1934).map(|r| r.area_table_id),
+            Some(24),
+            "the abbey hall's row names Northshire Abbey"
+        );
+        assert_eq!(
+            cat.group_row(61, 0, 25473).map(|r| r.area_table_id),
+            Some(0),
+            "Stormwind's street row names no area"
+        );
+
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        assert_eq!(area_at(&mut w, wow), Some(12), "the terrain chunk's area");
+        assert_eq!(
+            area_at(&mut w, [3000.0, 3000.0, 10.0]),
+            None,
+            "off the resident tile"
+        );
+
+        let spawn = |w: &mut World, model: WmoModel, name_set: u16| {
+            let handle = w.resource_mut::<Assets<WmoModel>>().add(model);
+            w.spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            });
+        };
+        // The building's floor at z 10 sits 0.1 below the lifted probe.
+        spawn(&mut w, wmo_floor(59, 1934, [100.0, 50.0], 10.0), 1);
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "without the WMOAreaTable catalog the row is missing and the terrain answers"
+        );
+        w.insert_resource(WmoAreas(cat));
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(24),
+            "the nearest interior group's row names its area"
+        );
+        assert_eq!(
+            area_at(&mut w, [115.0, 50.0, 10.0]),
+            Some(12),
+            "off the building column the terrain answers"
+        );
+        // A nearer exterior group whose row names area 0 falls to the terrain, never the farther
+        // group's row.
+        spawn(&mut w, wmo_floor(61, 25473, [100.0, 50.0], 10.05), 0);
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "the nearest group's zero area falls to the terrain"
+        );
+    }
+
+    /// `0x77fa06`-`0x77fa41`: on a single-WMO map the `Map.dbc` area table id answers first.
+    #[test]
+    fn a_single_wmo_maps_area_comes_from_the_map_table() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let mut w = area_world();
+        {
+            let mut streamer = w.remove_resource::<TerrainStreamer>().expect("streamer");
+            streamer.global_wmo = true;
+            w.insert_resource(streamer);
+        }
+        w.insert_resource(MapCatalogRes(maps));
+        w.insert_resource(crate::world_map::CurrentMap(13));
+        assert_eq!(
+            area_at(&mut w, [0.0, 0.0, 0.0]),
+            Some(3817),
+            "Dire Maul's Map.dbc area table id"
+        );
     }
 }

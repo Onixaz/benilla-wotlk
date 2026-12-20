@@ -58,8 +58,8 @@ pub use facets::{
 };
 use queries::update_current_area;
 pub use queries::{
-    area_id_under, doodad_ground_shade, ground_effect_under, terrain_height_under,
-    terrain_height_under_cached, AreaAuthoritySet, CurrentArea, ShadeResolve,
+    area_id_under, doodad_ground_shade, ground_effect_under, seed_test_area, terrain_height_under,
+    terrain_height_under_cached, AreaAtPosition, AreaAuthoritySet, CurrentArea, ShadeResolve,
 };
 
 /// Wall-clock per frame for spawning streamed tiles and placements before the rest waits a frame;
@@ -130,6 +130,11 @@ impl TerrainStreamer {
     pub fn residency(&self) -> (usize, usize) {
         let spawned = self.tiles.values().filter(|t| t.furnished).count();
         (spawned, self.tiles.len())
+    }
+
+    /// The map is one global WMO with no terrain (`0xcf08f4`): its WDT's header flags bit 0.
+    pub fn is_wmo_only_map(&self) -> bool {
+        self.global_wmo
     }
 }
 

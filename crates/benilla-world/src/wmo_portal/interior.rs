@@ -999,7 +999,7 @@ fn footprint_scan(
 
 /// Whether a probe column (model-local) can hit any of a building's collision faces: inside the
 /// face AABB in XY with faces on the cast's side. Exact, and one test per building in open country.
-fn column_in_collision_bounds(
+pub(crate) fn column_in_collision_bounds(
     bounds: Option<([f32; 3], [f32; 3])>,
     probe: [f32; 3],
     up: bool,

@@ -27,12 +27,14 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
+pub(crate) use interior::{
+    column_in_collision_bounds, surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT,
+};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
     INTERIOR_PROBE_HEIGHT,
 };
-pub(crate) use interior::{surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT};
 use interior::{track_area_interior, track_current_interior, track_unit_interiors};
 pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
@@ -42,6 +44,7 @@ use probe::TraceLog;
 pub use probe::WmoCullProbe;
 pub use room_vis::room_pvs_visible;
 use seed::dominant_axes;
+pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
 
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
