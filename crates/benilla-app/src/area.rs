@@ -161,7 +161,8 @@ pub(crate) struct PlayerPlace {
 }
 
 /// The client's zone and area ids (`0xbd080c`, `0xbd0810`), 0 for none: written as the zone update
-/// resolves (`0x5204e4`, `0x5204ea`) and zeroed for each session (`0x52928a`).
+/// resolves (`0x5204e4`, `0x5204ea`) and zeroed at the game shutdown (`0x52928a`); a `/reload`
+/// keeps them.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ZoneIds {
     pub(crate) zone: u32,
@@ -169,9 +170,9 @@ pub(crate) struct ZoneIds {
 }
 
 /// The client's zone-text cache: the compare targets, the minimap line's cache and the indoor dedup
-/// pair. It lives per VM, so every login starts zeroed and its first resolve is a NEW_AREA.
-#[derive(Default)]
-struct ZoneCache {
+/// pair. It survives a `/reload` and clears at the game shutdown (`0x529160`).
+#[derive(Resource, Default)]
+pub(crate) struct ZoneCache {
     /// `None` until the first resolve.
     zone_id: Option<u32>,
     zone_text: String,
@@ -240,7 +241,7 @@ struct ZoneFeedback {
 /// the map's first selection (`0x5204f9`), the texts, the chat's zone update (`0x520680`), the zone
 /// event (`0x5206a6`), then the usable update (`0x5206d9`). 12340 runs it from the client idle
 /// (`0x403352`), after the game time's tick (`0x40334a`).
-fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<()>>) {
+fn feed_zone_events(world: &mut World) {
     // `0x6d7bb5`-`0x6d7bb8`: every tenth call counts the counter down by ten; the rest return.
     {
         let mut counter = world.resource_mut::<ZoneUpdateCounter>();
@@ -269,14 +270,7 @@ fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<
     let Some(pos) = world.get_resource::<crate::player::Player>().map(|p| p.pos) else {
         return;
     };
-    // A new VM is a new session: the ids and the text cache start zeroed (`0x52928a`).
-    let Some(fresh_vm) = world
-        .get_non_send_resource::<benilla_ui::script::UiScript>()
-        .map(|script| seen.get_reset(script).1)
-    else {
-        return;
-    };
-    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, (fresh_vm, pos)) else {
+    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, pos) else {
         return;
     };
     if step.select_map.is_some() {
@@ -301,22 +295,18 @@ fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<
 /// Resolves the ids, the place, the texts and the PvP info, and elects the zone event; `None`
 /// where the zone update does not run.
 fn resolve_zone(
-    In((fresh_vm, pos)): In<(bool, Vec3)>,
+    In(pos): In<Vec3>,
     world: benilla_world::world_point::WorldPoint,
     area: benilla_world::terrain_stream::AreaAtPosition,
     areas: Option<Res<AreaTableRes>>,
     factions: Option<Res<Factions>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     roster: Option<Res<crate::char_select::Roster>>,
-    mut cache: Local<ZoneCache>,
+    mut cache: ResMut<ZoneCache>,
     mut place: ResMut<PlayerPlace>,
     mut ids: ResMut<ZoneIds>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) -> Option<ZoneStep> {
-    if fresh_vm {
-        *cache = ZoneCache::default();
-        *ids = ZoneIds::default();
-    }
     let areas = areas?;
     // The area under the player's feet at this step, from the live terrain and WMO placements.
     let leaf = area.area_at(pos)?;
@@ -520,6 +510,17 @@ fn resolve_zone(
     })
 }
 
+/// The game shutdown (`0x529160` at `0x52928a`): the zone and area ids and the text cache clear; a
+/// `/reload` keeps them.
+pub(crate) fn shutdown_zone_state(world: &mut World) {
+    if let Some(mut ids) = world.get_resource_mut::<ZoneIds>() {
+        *ids = ZoneIds::default();
+    }
+    if let Some(mut cache) = world.get_resource_mut::<ZoneCache>() {
+        *cache = ZoneCache::default();
+    }
+}
+
 /// The shared area catalog and the zone-event feed.
 pub(crate) struct AreaPlugin;
 
@@ -527,6 +528,7 @@ impl Plugin for AreaPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerPlace>()
             .init_resource::<ZoneIds>()
+            .init_resource::<ZoneCache>()
             .init_resource::<ZoneUpdateCounter>()
             .add_systems(
                 Startup,
@@ -743,6 +745,23 @@ mod tests {
             elect_event(&c, &sig(12, "Elwynn Forest", "Goldshire", false)),
             None
         );
+    }
+
+    /// The game shutdown zeroes the zone ids and the zone-text cache (`0x529160` at `0x52928a`).
+    #[test]
+    fn the_game_shutdown_zeroes_the_zone_ids_and_text_cache() {
+        let mut world = World::new();
+        world.insert_resource(ZoneIds { zone: 12, area: 9 });
+        world.insert_resource(ZoneCache {
+            zone_id: Some(12),
+            zone_text: "Elwynn Forest".into(),
+            ..Default::default()
+        });
+        shutdown_zone_state(&mut world);
+        assert_eq!(*world.resource::<ZoneIds>(), ZoneIds::default());
+        let cache = world.resource::<ZoneCache>();
+        assert_eq!(cache.zone_id, None);
+        assert!(cache.zone_text.is_empty());
     }
 
     /// The override skip (abbey) and fire (inn) branches on the install's data.

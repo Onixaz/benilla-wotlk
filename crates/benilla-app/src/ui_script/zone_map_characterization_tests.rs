@@ -755,6 +755,61 @@ fn a_reload_reads_the_map_at_its_world_entry() {
     );
 }
 
+/// A `/reload` keeps the zone ids and the zone-text cache (`0x52928a` is inside the game shutdown
+/// `0x529160`, never the reload): it fires no `ZONE_CHANGED_NEW_AREA`, and the zone update does
+/// not re-select the world map (`0x5204cd`, `0x5204f9`).
+#[test]
+fn a_reload_keeps_zone_state_and_fires_no_reselection() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(1);
+    rig.take();
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().zone,
+        12,
+        "Elwynn resolved"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(1);
+    let reload = rig.take();
+    assert!(
+        pin(&reload, &["ZONE_CHANGED_NEW_AREA"], &[]).is_empty(),
+        "the reload fires no ZONE_CHANGED_NEW_AREA"
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().zone,
+        12,
+        "the reload keeps the zone id"
+    );
+    // Make the next client idle call run the zone update: a zeroed cache would select the map
+    // and announce a new area here.
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        pin(
+            &rig.take(),
+            &["WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA"],
+            &[]
+        ),
+        Vec::<String>::new(),
+        "the reloaded client selects no map and announces no new area"
+    );
+    rig.run(10);
+    assert_eq!(
+        pin(
+            &rig.take(),
+            &["WORLD_MAP_UPDATE", "ZONE_CHANGED_NEW_AREA"],
+            &[]
+        ),
+        Vec::<String>::new(),
+        "later client idle calls stay quiet too"
+    );
+}
+
 /// The unit-position projection skips a group record whose status bit `0x20` is set
 /// (`0x544575`), and reads its position once the bit clears.
 #[test]

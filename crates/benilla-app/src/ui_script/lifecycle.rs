@@ -969,6 +969,11 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
             shutdown_ui_state(script, identity.as_ref());
         });
     }
+    // The game shutdown clears the zone and area ids and the zone text cache (`0x52928a`); a
+    // `/reload` keeps them (`0x52b03e`).
+    if root == ShutdownRoot::GameDestroy {
+        crate::area::shutdown_zone_state(world);
+    }
     // The UI shutdown unregisters the UI idle (`0x529112`), and the world frame's goes with the
     // frame (`0x4fa3b3`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Ui);
@@ -1109,6 +1114,7 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     super::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
     });
+    crate::area::shutdown_zone_state(world);
 }
 
 /// [`shutdown_on_exit`]'s gate: the identity, on a quit with an in-game UI to shut down.
