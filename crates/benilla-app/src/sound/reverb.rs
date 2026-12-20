@@ -1,7 +1,7 @@
 //! Zone reverb: the area's EAX preset on the mixer's reverb send.
 //!
-//! The zone update's resolved area (`ZoneIds.area`, `0x78f020`) → `AreaTable` cols 5/6 (dry and
-//! underwater provider) →
+//! The sound state the zone step resolved (`0x78e9a0` at `0x78f15b`: the effective
+//! `SoundProviderPreferences` dry and underwater ids of the group, whole-WMO or area rows) →
 //! `SoundProviderPreferences.dbc`, whose EAX listener properties are used raw →
 //! `Mixer::set_reverb`, applied instantly on change. Submerged, the underwater column wins.
 //!
@@ -16,7 +16,6 @@ use benilla_formats::SoundProviderCatalog;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
-use super::zone::AreaSounds;
 use super::{SoundConfig, SoundOutput};
 
 /// The reverb-preset catalog.
@@ -43,36 +42,28 @@ fn load_providers(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 #[derive(Resource, Default)]
 struct AppliedPreset(Option<u32>);
 
-/// Resolve the preset for the area, interior and submersion, and hand the row to the mixer. A
-/// nonzero WMO interior preset overrides the terrain area's.
+/// The provider id for the submersion column: the zone step's effective `sound_provider`
+/// (`0x78e9a0` writes the dry id at `0x4c86b0` and the underwater id at `0x4c86d0`), 0 for none.
+fn step_provider(state: Option<&crate::area::ZoneSoundState>, submerged: bool) -> u32 {
+    state.map_or(0, |s| s.sound_provider[usize::from(submerged)])
+}
+
+/// Resolve the preset for the zone step's provider and submersion, and hand the row to the mixer.
 fn zone_reverb(
     mut applied: ResMut<AppliedPreset>,
     mut out: NonSendMut<SoundOutput>,
     world: benilla_world::world_point::WorldPoint,
-    areas: Option<Res<AreaSounds>>,
     providers: Option<Res<SoundProviders>>,
     config: Res<SoundConfig>,
-    interior: Res<super::interior::CurrentInterior>,
-    ids: Option<Res<crate::area::ZoneIds>>,
+    state: Option<Res<crate::area::ZoneSoundState>>,
 ) {
-    let (Some(areas), Some(providers)) = (areas, providers) else {
+    let Some(providers) = providers else {
         return;
     };
-    let column = usize::from(world.submersion().is_water());
     // With `SoundReverb` off no preset reaches the backend. Flipping the CVar re-applies here, like
     // the callback.
     let pref = if config.enabled && config.reverb {
-        interior
-            .0
-            .map(|i| i.sound_provider[column])
-            .filter(|p| *p != 0)
-            .or_else(|| {
-                ids.as_deref()
-                    .and_then(crate::area::ZoneIds::sound_area)
-                    .and_then(|id| areas.0.resolve(id))
-                    .map(|a| a.sound_provider[column])
-            })
-            .unwrap_or(0)
+        step_provider(state.as_deref(), world.submersion().is_water())
     } else {
         0
     };
@@ -111,9 +102,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_providers.after(AssetSet::Open))
         .add_systems(
             PostUpdate,
-            // Reads the interior the last render resolved, as the zone sounds do.
             zone_reverb
-                .before(super::interior::resolve_interior)
                 .run_if(super::world_audio_live)
                 .in_set(WorldStage::Present),
         )
@@ -121,4 +110,24 @@ pub(super) fn plugin(app: &mut App) {
             OnExit(crate::char_select::ClientState::InWorld),
             leave_world,
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_provider;
+    use crate::area::ZoneSoundState;
+
+    /// `0x78e9a0` writes the dry provider id at `0x4c86b0` and the underwater id at `0x4c86d0`:
+    /// the reverb picks the submersion column of that zone-step state and nothing per frame.
+    #[test]
+    fn the_reverb_preset_is_the_zone_steps_provider_for_the_submersion_column() {
+        let state = ZoneSoundState {
+            sound_provider: [75, 11],
+            ..ZoneSoundState::default()
+        };
+        assert_eq!(step_provider(Some(&state), false), 75, "dry");
+        assert_eq!(step_provider(Some(&state), true), 11, "submerged");
+        assert_eq!(step_provider(None, false), 0);
+        assert_eq!(step_provider(None, true), 0);
+    }
 }

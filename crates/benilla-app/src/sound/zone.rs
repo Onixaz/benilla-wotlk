@@ -1,9 +1,9 @@
 //! Zone music and ambience: the area-driven schedulers over the kit player.
 //!
-//! The zone update's resolved area (`ZoneIds.area`, fed at its step `0x78f020`, with its
-//! single-WMO `Map.dbc` leg `0x77fa06`) → `AreaTable` → `ZoneMusic`/`SoundAmbience`/
-//! `ZoneIntroMusicTable` (parent-inherited, `AreaSoundCatalog::resolve`) → SoundEntries kits →
-//! streamed MP3/WAV.
+//! The zone update's sound state (`0x78e9a0` at `0x78f15b`: each effective id from the step
+//! sample's inside verdict and exact group and whole-WMO `WMOAreaTable` rows, outdoors the leaf
+//! `AreaTable` row then its zone) → `ZoneMusic`/`SoundAmbience`/`ZoneIntroMusicTable` →
+//! SoundEntries kits → streamed MP3/WAV.
 //!
 //! Music: same-zone tracks are spaced by a random per-phase silence interval. A zone-music change
 //! or world entry arms the next start to −1, so the incoming track opens that tick at full volume:
@@ -290,8 +290,8 @@ pub(super) struct ZoneAudio {
     /// Intro row id to last-played time (secs), against `MinDelayMinutes`.
     intro_last: std::collections::HashMap<u32, f64>,
     area: Option<u32>,
-    /// The last WMO interior acted on, the override layer.
-    interior: Option<super::interior::InteriorAudio>,
+    /// The last sound state the zone step resolved (`0x78e9a0` at `0x78f15b`).
+    step: crate::area::ZoneSoundState,
     /// Last submersion state; a flip makes the ambience swap instant.
     was_underwater: bool,
     rng: u32,
@@ -321,7 +321,7 @@ impl Default for ZoneAudio {
             ambience_watch: mixer::StreamWatch::new("ambience"),
             intro_last: std::collections::HashMap::new(),
             area: None,
-            interior: None,
+            step: crate::area::ZoneSoundState::default(),
             was_underwater: false,
             rng: 0x1234_5677,
         }
@@ -409,11 +409,11 @@ pub(super) fn zone_audio(
     // The stream watch compares against wall time, not the paced virtual clock.
     real: Res<Time<bevy::time::Real>>,
     world: benilla_world::world_point::WorldPoint,
-    interior: Res<super::interior::CurrentInterior>,
     weather: Res<super::weather::WeatherAmbience>,
     screen_effect: ScreenEffectInput,
     movie: Option<Res<crate::ui_movie::MoviePlaying>>,
     ids: Option<Res<crate::area::ZoneIds>>,
+    sound: Option<Res<crate::area::ZoneSoundState>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -444,31 +444,21 @@ pub(super) fn zone_audio(
     );
 
     // ---- area, interior, or ScreenEffect music change (slot 10 > WMO > terrain chain) ----
-    // The area is the one the zone update resolved at its step (`ZoneIds.area`, `0x78f020`),
-    // never the per-frame `CurrentArea` the world update writes.
-    let inside = interior.0;
+    // The area is the one the zone update resolved at its step (`ZoneIds.area`, `0x78f020`), and
+    // the sound state is what `0x78e9a0` wrote there (`0x78f15b`), never the per-frame world state.
     let area = ids.as_deref().and_then(crate::area::ZoneIds::sound_area);
-    if area != zone.area || inside != zone.interior || override_music != zone.override_music {
+    let step = sound.as_deref().copied().unwrap_or_default();
+    if area != zone.area || step != zone.step || override_music != zone.override_music {
         zone.area = area;
-        zone.interior = inside;
+        zone.step = step;
         zone.override_music = override_music;
         let (music_row, intro, is_override) = if override_music != 0 {
             (override_music, None, true)
         } else {
-            let resolved = area.and_then(|id| areas.0.resolve(id));
-            let (mut music_row, mut intro) = match &resolved {
-                Some(r) => (r.music.map(|m| m.id).unwrap_or(0), r.intro),
-                None => (0, None),
-            };
-            if let Some(i) = inside {
-                if i.zone_music != 0 {
-                    music_row = i.zone_music;
-                }
-                if i.intro_sound != 0 {
-                    intro = areas.0.intro(i.intro_sound);
-                }
-            }
-            (music_row, intro, false)
+            // `0x78e9a0` passes the effective `ZoneMusic` and `ZoneIntroMusicTable` ids to
+            // `0x4c8d80` and `0x4c8cf0`; the intro row resolves by that id.
+            let intro = areas.0.intro(step.intro_sound);
+            (step.zone_music, intro, false)
         };
 
         zone.music_is_override = is_override;
@@ -498,22 +488,16 @@ pub(super) fn zone_audio(
         0
     } else if let Some(bed) = forced_bed(override_ambience, world.submersion().is_water()) {
         bed
-    } else if weather.0 != 0 && world.area_interior().is_none() {
-        // With the zonetext indoor bit clear, the weather's SoundEntries is the bed; indoors the
-        // selector ignores it, and the swap crossfades.
+    } else if weather.0 != 0 && !step.inside {
+        // Slot 8 is skipped while the zone step's inside flag is set (`0x4c87a4` reads
+        // `0xb4aa94`, written by `0x78e9a0` at `0x4c8600`), and the swap crossfades.
         weather.0
-    } else if let Some(kit) = zone
-        .interior
-        .filter(|i| i.ambience != 0)
-        .and_then(|i| areas.0.ambience_row(i.ambience))
-        .map(|a| a.kits[phase])
-        .filter(|k| *k != 0)
-    {
-        kit
     } else {
-        zone.area
-            .and_then(|id| areas.0.resolve(id))
-            .and_then(|r| r.ambience.map(|a| a.kits[phase]))
+        // `0x78e9a0` passes the effective `SoundAmbience` id to `0x4c8c90`.
+        areas
+            .0
+            .ambience_row(step.ambience)
+            .map(|a| a.kits[phase])
             .unwrap_or(0)
     };
     if desired != zone.ambience_kit {
@@ -1298,7 +1282,7 @@ fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
     zone.ambience_kit_vol = 1.0;
     zone.ambience_fade_in = None;
     zone.area = None;
-    zone.interior = None;
+    zone.step = crate::area::ZoneSoundState::default();
     zone.was_underwater = false;
     if had {
         info!("sound: world soundscape stopped ({reason})");
@@ -1376,6 +1360,15 @@ pub(crate) fn zone_sound_area(world: &World) -> Option<Option<u32>> {
     world
         .get_non_send_resource::<ZoneAudio>()
         .map(|zone| zone.area)
+}
+
+/// The zone music row and ambience kit the zone audio scheduler last keyed on, for the
+/// zone-update tests.
+#[cfg(test)]
+pub(crate) fn zone_sound_mix(world: &World) -> Option<(u32, u32)> {
+    world
+        .get_non_send_resource::<ZoneAudio>()
+        .map(|zone| (zone.zone_music, zone.ambience_kit))
 }
 
 #[cfg(test)]

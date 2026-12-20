@@ -21,7 +21,6 @@ mod gameobject;
 mod glue;
 mod greeting;
 mod hrtf;
-pub(crate) mod interior;
 mod kit;
 mod limiter;
 mod liquid_loop;
@@ -541,7 +540,6 @@ impl Plugin for SoundPlugin {
         glue::plugin(app);
         money::plugin(app);
         reverb::plugin(app);
-        interior::plugin(app);
         sheathe::plugin(app);
     }
 }

@@ -180,6 +180,56 @@ impl ZoneIds {
     }
 }
 
+/// The sound state the zone step resolves (`0x78e9a0`, from `0x78ec70` at `0x78f15b` with the
+/// inside verdict of `0x77f090` at `0x78ed43` and the exact group and whole-WMO `WMOAreaTable`
+/// rows of `0x7a1640` at `0x78ed58`): each effective id is the group row's nonzero value, else
+/// the whole-WMO (`-1`) row's, outdoors falling to the leaf `AreaTable` row's nonzero value then
+/// the zone's (`0x78e9b7`-`0x78ebe2`). Written at the zone step from the same position sample as
+/// `ZoneIds`; the zone sounds and reverb read it, never a per-frame lookup.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ZoneSoundState {
+    /// `0x77f090`'s inside verdict at the step (`0x78ed43`).
+    pub(crate) inside: bool,
+    /// `SoundProviderPreferences` ids `[dry, underwater]` (WMO row `+0x10`, `+0x14`).
+    pub(crate) sound_provider: [u32; 2],
+    /// `SoundAmbience.dbc` id (WMO row `+0x18`).
+    pub(crate) ambience: u32,
+    /// `ZoneMusic.dbc` id (WMO row `+0x1c`).
+    pub(crate) zone_music: u32,
+    /// `ZoneIntroMusicTable.dbc` id (WMO row `+0x20`).
+    pub(crate) intro_sound: u32,
+}
+
+/// `0x78e9a0`'s choice of one sound field: the group row's nonzero value, else the whole-WMO
+/// row's, then when outdoors the leaf `AreaTable` row's nonzero value, else the zone's
+/// (`0x78e9b7`-`0x78ebe2`); zero when inside with both WMO rows zero.
+fn zone_sound_field(
+    inside: bool,
+    group: Option<&benilla_formats::WmoArea>,
+    default: Option<&benilla_formats::WmoArea>,
+    pick_wmo: fn(&benilla_formats::WmoArea) -> u32,
+    pick_area: fn(&benilla_formats::AreaEntry) -> u32,
+    area: Option<&benilla_formats::AreaEntry>,
+    zone: Option<&benilla_formats::AreaEntry>,
+) -> u32 {
+    let group_value = group.map_or(0, pick_wmo);
+    if group_value != 0 {
+        return group_value;
+    }
+    let default_value = default.map_or(0, pick_wmo);
+    if default_value != 0 {
+        return default_value;
+    }
+    if inside {
+        return 0;
+    }
+    let area_value = area.map_or(0, pick_area);
+    if area_value != 0 {
+        return area_value;
+    }
+    zone.map_or(0, pick_area)
+}
+
 /// The client's zone-text cache: the compare targets, the minimap line's cache and the indoor dedup
 /// pair. It survives a `/reload` and clears at the game shutdown (`0x529160`).
 #[derive(Resource, Default)]
@@ -312,6 +362,8 @@ fn resolve_zone(
     mut cache: ResMut<ZoneCache>,
     mut place: ResMut<PlayerPlace>,
     mut ids: ResMut<ZoneIds>,
+    mut sound: ResMut<ZoneSoundState>,
+    sounds: Option<Res<crate::sound::zone::AreaSounds>>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) -> Option<ZoneStep> {
     let areas = areas?;
@@ -335,6 +387,41 @@ fn resolve_zone(
     let select_map = (ids.zone == 0).then_some(zone);
     if *ids != now {
         *ids = now;
+    }
+    // `0x78f15b` -> `0x78ec70` -> `0x78e9a0`: the sound state from this sample's inside verdict
+    // (`0x77f090` at `0x78ed43`) and exact group and whole-WMO rows (`0x7a1640` at `0x78ed58`),
+    // with the leaf and zone `AreaTable` records for the outdoor fallback.
+    let inside = sample.inside;
+    let (group, default) = match &sample.interior_rows {
+        Some((_, group, default)) => (group.as_ref(), default.as_ref()),
+        None => (None, None),
+    };
+    let catalog = sounds.as_deref().map(|s| &s.0);
+    // `0x78f08a`-`0x78f0ad`: the leaf is a subzone record only when it has a parent; otherwise
+    // the zone record is the leaf.
+    let leaf_entry = (leaf_row.zone_id != 0)
+        .then(|| catalog.and_then(|c| c.area(leaf)))
+        .flatten();
+    let zone_entry = catalog.and_then(|c| c.area(zone));
+    let field = |pick_wmo: fn(&benilla_formats::WmoArea) -> u32,
+                 pick_area: fn(&benilla_formats::AreaEntry) -> u32|
+     -> u32 {
+        zone_sound_field(
+            inside, group, default, pick_wmo, pick_area, leaf_entry, zone_entry,
+        )
+    };
+    let next_sound = ZoneSoundState {
+        inside,
+        sound_provider: [
+            field(|r| r.sound_provider[0], |r| r.sound_provider),
+            field(|r| r.sound_provider[1], |r| r.sound_provider_underwater),
+        ],
+        ambience: field(|r| r.ambience, |r| r.ambience),
+        zone_music: field(|r| r.zone_music, |r| r.zone_music),
+        intro_sound: field(|r| r.intro_sound, |r| r.intro_sound),
+    };
+    if *sound != next_sound {
+        *sound = next_sound;
     }
     let quiet = Some(ZoneStep {
         select_map,
@@ -524,13 +611,16 @@ fn resolve_zone(
 }
 
 /// The game shutdown (`0x529160` at `0x52928a`, `0x529290`, `0x529296`): the zone, area and WMO
-/// group ids and the text cache clear; a `/reload` keeps them.
+/// group ids, the text cache and the step's sound state clear; a `/reload` keeps them.
 pub(crate) fn shutdown_zone_state(world: &mut World) {
     if let Some(mut ids) = world.get_resource_mut::<ZoneIds>() {
         *ids = ZoneIds::default();
     }
     if let Some(mut cache) = world.get_resource_mut::<ZoneCache>() {
         *cache = ZoneCache::default();
+    }
+    if let Some(mut sound) = world.get_resource_mut::<ZoneSoundState>() {
+        *sound = ZoneSoundState::default();
     }
 }
 
@@ -541,6 +631,7 @@ impl Plugin for AreaPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerPlace>()
             .init_resource::<ZoneIds>()
+            .init_resource::<ZoneSoundState>()
             .init_resource::<ZoneCache>()
             .init_resource::<ZoneUpdateCounter>()
             .add_systems(

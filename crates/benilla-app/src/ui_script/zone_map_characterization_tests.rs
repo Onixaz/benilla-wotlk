@@ -1663,6 +1663,135 @@ fn the_zone_sounds_key_on_the_map_table_area_on_a_single_wmo_map() {
     );
 }
 
+/// The zone sounds and reverb key on the sound state `0x78e9a0` computes at the zone step
+/// (`0x78ec70` at `0x78f15b`) from the step sample's inside verdict (`0x77f090` at `0x78ed43`)
+/// and its exact group and whole-WMO `WMOAreaTable` rows (`0x7a1640` at `0x78ed58`), never a
+/// per-frame lookup and never a name-set-0 fallback. Inside, zero in both WMO rows is silence,
+/// not the terrain area's sound.
+#[test]
+fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
+    use crate::area::ZoneSoundState;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let wmo = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    // The chapel (WMO 656, name set 0, group 478): cave reverb and ambience over the whole-WMO
+    // underwater preset, no zone music in either row (`0x78e9b7`-`0x78ea4b`). The catalog's
+    // overlay of the group row over the `-1` row is the inside rule.
+    let chapel = wmo.resolve(656, 0, 478).expect("chapel rows");
+    assert_eq!(chapel.sound_provider, [75, 11]);
+    assert_eq!(chapel.ambience, 50);
+    assert_eq!(chapel.zone_music, 0);
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().area, 12);
+    let elwynn = sounds.area(12).expect("Elwynn audio row");
+    assert_ne!(elwynn.zone_music, 0, "Elwynn has zone music");
+    let outdoor = ZoneSoundState {
+        inside: false,
+        sound_provider: [elwynn.sound_provider, elwynn.sound_provider_underwater],
+        ambience: elwynn.ambience,
+        zone_music: elwynn.zone_music,
+        intro_sound: elwynn.intro_sound,
+    };
+    assert_eq!(
+        *rig.app.world().resource::<ZoneSoundState>(),
+        outdoor,
+        "outdoors the step keys on the leaf AreaTable row"
+    );
+    let mix_outdoor = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(
+        mix_outdoor.0, elwynn.zone_music,
+        "the scheduler plays the step's zone music row"
+    );
+    // The chapel's building over the player: up to the tenth client idle call, both the sound
+    // state and what the scheduler keyed on stay on the step's outdoor state, though the per-frame
+    // world trackers now hold the interior.
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
+    spawn_building(&mut rig, here_bevy, 656, 0, 478);
+    rig.run(9);
+    assert_eq!(
+        *rig.app.world().resource::<ZoneSoundState>(),
+        outdoor,
+        "no per-frame interior read before the zone update's call"
+    );
+    assert_eq!(
+        crate::sound::zone::zone_sound_mix(rig.app.world()),
+        Some(mix_outdoor),
+        "the scheduler stays on the step's state until the tenth call"
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    assert_eq!(
+        *rig.app.world().resource::<ZoneSoundState>(),
+        ZoneSoundState {
+            inside: true,
+            sound_provider: chapel.sound_provider,
+            ambience: chapel.ambience,
+            zone_music: chapel.zone_music,
+            intro_sound: chapel.intro_sound,
+        },
+        "inside: the step's inside verdict and exact group and -1 rows"
+    );
+    let mix_chapel = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(
+        mix_chapel.0, 0,
+        "a zero WMO music field inside is silence, not the terrain track"
+    );
+    assert!(
+        sounds
+            .ambience_row(chapel.ambience)
+            .is_some_and(|row| row.kits.contains(&mix_chapel.1)),
+        "the chapel's own ambience kit"
+    );
+    // A name set with no exact rows: 12340 looks up only that name set's group and -1 rows
+    // (`0x7a1640`), while the per-frame name-set-0 fallback would have found the set-0 rows.
+    let no_rows = u32::from(u16::MAX);
+    assert!(
+        wmo.resolve(656, no_rows, 478).is_some(),
+        "name set 0 holds rows the fallback found"
+    );
+    {
+        let world = rig.app.world_mut();
+        let mut placements = world.query::<&mut benilla_world::wmo_portal::WmoPortalInstance>();
+        for mut placement in placements.iter_mut(world) {
+            placement.name_set = u16::MAX;
+        }
+    }
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    assert_eq!(
+        *rig.app.world().resource::<ZoneSoundState>(),
+        ZoneSoundState {
+            inside: true,
+            ..ZoneSoundState::default()
+        },
+        "no name-set-0 fallback and no area fallback inside"
+    );
+    assert_eq!(
+        crate::sound::zone::zone_sound_mix(rig.app.world()),
+        Some((0, 0)),
+        "silence: neither the music nor an ambience kit"
+    );
+}
+
 /// The zone update runs in the client idle (`0x403352`), ahead of the paint's `OnUpdate`. After a
 /// fresh login the client idle (registered at `0x40566e`) runs ahead of the UI idle (registered at
 /// the UI init, `0x4055f6`), so the zone event leads the UI idle's unique signals (`0x52b247`); a

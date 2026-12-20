@@ -2057,10 +2057,6 @@ fn the_render_runs_in_its_sub_order() {
             "::sound::emitter_pool::pump_emitters",
         ),
         (
-            "::sound::reverb::zone_reverb",
-            "::sound::interior::resolve_interior",
-        ),
-        (
             "::combat_text::float_combat_text",
             "::chat_bubble::draw_bubbles",
         ),
