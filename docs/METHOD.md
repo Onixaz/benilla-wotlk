@@ -111,12 +111,12 @@ crate of its own or a fork, and benilla opens a piece of itself to such a crate 
   tags filtered), never a capture: capture mode has no network.
 - **Platform seams**: a `cfg(target_os)`, a `[target.'cfg(…)']` dependency, a `#[link]` or an
   `extern "system"` is invisible to the gates of the platform you are on. Say in the commit
-  which platforms you built; CI's `platform-clippy` builds macOS and Windows on every pull
-  request. Platform code stands alone: its own `cfg` module with its own `use` lines, or full
-  paths, never an import shared with code for every platform. An import your compiler calls
-  unused may serve another platform: grep the file for `cfg(target_os` before deleting it.
-  Every platform's frame must also agree on the schedule: an order that holds only through a
-  platform's own system is lost on the others, so order a pair by name, never through one.
+  which platforms you built. Platform code stands alone: its own `cfg` module with its own
+  `use` lines, or full paths, never an import shared with code for every platform. An import
+  your compiler calls unused may serve another platform: grep the file for `cfg(target_os`
+  before deleting it. Every platform's frame must also agree on the schedule: an order that
+  holds only through a platform's own system is lost on the others, so order a pair by name,
+  never through one.
 
 ## The local server
 
