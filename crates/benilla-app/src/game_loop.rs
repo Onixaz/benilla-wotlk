@@ -1023,7 +1023,7 @@ pub(crate) fn fixture_paint_tail(app: &mut App, scene: &[bevy::ecs::schedule::In
 /// the world render's keys, sounds, foam and draws, with what reads the frame's drawn set; the
 /// plates seated ahead of the UI's batches; the append lane and the glue pane's scene where the
 /// batches render; the loading cover and the fade; the instruments last.
-fn map_post_sets(app: &mut App) {
+pub(crate) fn map_post_sets(app: &mut App) {
     use benilla_world::water_fx;
     app.configure_sets(
         PostUpdate,

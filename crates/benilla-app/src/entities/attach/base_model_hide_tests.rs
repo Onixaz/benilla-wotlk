@@ -19,7 +19,12 @@ use crate::net::{NetEntity, ObjectStore};
 fn scene_app() -> App {
     use bevy::animation::transition::{advance_transitions, expire_completed_transitions};
     let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        bevy::transform::TransformPlugin,
+        bevy::camera::visibility::VisibilityPlugin,
+    ));
     app.init_asset::<bevy::animation::AnimationClip>()
         .init_asset::<bevy::animation::graph::AnimationGraph>()
         .init_asset::<benilla_assets::materials::WowModelMaterial>()
@@ -36,6 +41,7 @@ fn scene_app() -> App {
         .init_resource::<benilla_world::art_scope::ArtScopeState>()
         .init_resource::<benilla_world::art_scope::ArtCensus>()
         .init_resource::<benilla_world::straddle::WaterClips>()
+        .init_resource::<benilla_world::instance_tint::InstanceTints>()
         .init_resource::<crate::entities::PendingMissiles>()
         .add_message::<benilla_world::world_map::MapChange>()
         .add_message::<crate::creature_anim::AnimSoundEvent>();
@@ -54,12 +60,8 @@ fn scene_app() -> App {
             .chain()
             .in_set(bevy::app::AnimationSystems),
     );
-    app.add_systems(
-        PostUpdate,
-        crate::entities::apply_unit_base_model_hide
-            .in_set(crate::creature_anim::UnitPreAnimate)
-            .before(benilla_world::model_render::ModelVisSet),
-    );
+    app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+    crate::game_loop::map_post_sets(&mut app);
     app
 }
 
@@ -68,6 +70,7 @@ fn spawn_unit(app: &mut App, flags2: u32) -> Entity {
     app.world_mut()
         .spawn((
             Transform::default(),
+            Visibility::default(),
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 FIELD_UNIT_FLAGS_2,
                 flags2,
@@ -251,18 +254,28 @@ fn a_unit_flags2_bit_hides_its_base_model_and_keeps_attachments_drawing() {
     );
 }
 
-/// Clearing `UNIT_FIELD_FLAGS_2` bit `0x2` clears the base model's hide on the next update.
+/// Clearing `UNIT_FIELD_FLAGS_2` bit `0x2` clears the base model's hide on the next update, even
+/// after the hidden body put its mesh down under a still camera (`0x821c7f` tests the flag each
+/// frame).
 #[test]
 fn clearing_the_flags2_bit_shows_the_base_model_on_the_next_update() {
     let mut app = scene_app();
     let unit = spawn_unit(&mut app, 0x2);
     let base = spawn_base_part(&mut app, unit, false);
     let attached = spawn_attached_part(&mut app, unit);
-    app.update();
+    for _ in 0..40 {
+        app.update();
+    }
     assert_eq!(
         vis(&app, base),
         Visibility::Hidden,
         "bit 0x2 hides the base model"
+    );
+    assert!(
+        app.world()
+            .entity(base)
+            .contains::<benilla_world::model_render::park::ParkedMesh>(),
+        "the hidden base model parked"
     );
     assert_eq!(
         vis(&app, attached),

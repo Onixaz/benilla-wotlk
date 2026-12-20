@@ -771,6 +771,24 @@ fn publish_world_units(
     }
 }
 
+/// The unit pre-animate's systems (`0x73dab0`): the tint (`0x720db0` at `0x73dc1a`) and the
+/// base-model hide (`0x73e3e1`-`0x73e3fe`) in the sorted models' update.
+pub(crate) struct UnitPreAnimatePlugin;
+
+impl Plugin for UnitPreAnimatePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PostUpdate,
+            (
+                crate::aura_visual::apply_aura_tint.in_set(crate::creature_anim::UnitPreAnimate),
+                // The unit pre-animate's base-model hide (`0x73dab0` tail), ahead of the scene's
+                // draw walk (`0x821a20`).
+                apply_unit_base_model_hide.in_set(crate::creature_anim::UnitPreAnimate),
+            ),
+        );
+    }
+}
+
 /// Loads the display catalogs at startup and each frame gives every net entity its visual.
 pub(crate) struct EntitiesPlugin;
 
@@ -779,6 +797,7 @@ impl Plugin for EntitiesPlugin {
         app.init_resource::<MapLinkQueue>()
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
+        app.add_plugins(UnitPreAnimatePlugin);
         mount::register(app);
         mirror_image::register(app);
         live_display::register(app);
@@ -1032,18 +1051,6 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::game_loop::WorldStep::World)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
                 .after(EntityVisualsSet),
-        )
-        // The unit's pre-animate tint (`0x720db0` at `0x73dc1a`, inside `0x73dab0`), from the
-        // sorted models' update (`0x793450` at `0x79ab2f`) ahead of the time advance (`0x81c9c0`
-        // at `0x79ac08`).
-        .add_systems(
-            PostUpdate,
-            (
-                crate::aura_visual::apply_aura_tint.in_set(crate::creature_anim::UnitPreAnimate),
-                // The unit pre-animate's base-model hide (`0x73dab0` tail), ahead of the scene's
-                // draw walk (`0x821a20`).
-                apply_unit_base_model_hide.in_set(crate::creature_anim::UnitPreAnimate),
-            ),
         )
         // The scene render's animate: the aura layer's fade (`0x744030` at `0x73dc4e`) composed
         // with the batch's sampled colour alpha, after the unit lane's tag write and before the
