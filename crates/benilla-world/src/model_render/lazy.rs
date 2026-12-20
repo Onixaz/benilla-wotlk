@@ -133,6 +133,15 @@ pub fn defer(
     with_pending(|p| p.defer(materials, material))
 }
 
+/// Parks `material` under `handle`, for a dependent crate's test app whose index ids would collide
+/// in the process-wide table with another app's.
+#[cfg(any(test, feature = "test-support"))]
+pub fn defer_handle(handle: Handle<WowModelMaterial>, material: WowModelMaterial) {
+    with_pending(|p| {
+        p.0.insert(handle.id(), material);
+    });
+}
+
 /// Makes the asset behind `id` exist now ([`Parked::realize`]).
 pub fn realize(materials: &mut Assets<WowModelMaterial>, id: AssetId<WowModelMaterial>) -> bool {
     with_pending(|p| p.realize(materials, id))

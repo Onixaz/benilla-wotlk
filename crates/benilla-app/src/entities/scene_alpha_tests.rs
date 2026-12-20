@@ -366,3 +366,135 @@ fn a_fading_unit_batch_composes_the_ramp_with_this_frames_sampled_alpha() {
         );
     }
 }
+
+/// The extraction stand-in's record of the material store's published `Added` events.
+#[derive(Resource, Default)]
+struct SeenAdded(Vec<bevy::asset::AssetId<benilla_assets::materials::WowModelMaterial>>);
+
+fn note_added_materials(
+    mut events: MessageReader<bevy::asset::AssetEvent<benilla_assets::materials::WowModelMaterial>>,
+    mut seen: ResMut<SeenAdded>,
+) {
+    for event in events.read() {
+        if let bevy::asset::AssetEvent::Added { id } = event {
+            seen.0.push(*id);
+        }
+    }
+}
+
+/// A blend twin first bound by the scene animate's fade writer is realized in that animate,
+/// before the store publishes its `Added`: a part whose ramp starts just under 1 draws on the
+/// frame it moves onto the twin.
+#[test]
+fn a_twin_bound_in_the_scene_animate_is_realized_before_the_asset_publish() {
+    use benilla_assets::materials::{WowModelExt, WowModelMaterial};
+    use benilla_world::model_fade::{FadeCurve, FadeMaterials, RenderFade};
+    use benilla_world::model_render::lazy;
+    use bevy::camera::visibility::SetViewVisibility;
+
+    // A noop device backs the parked values, which this test only realizes, never draws.
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let material = || WowModelMaterial {
+        base: StandardMaterial::default(),
+        extension: WowModelExt {
+            clutter_fade: Vec4::ZERO,
+            model_flags: Vec4::ZERO,
+            sun_scale: Vec4::ZERO,
+            tint: Vec4::ZERO,
+            sidn: Vec4::ZERO,
+            anim_slots: Vec4::ZERO,
+            wmo_unified: Vec4::ZERO,
+            combiner: Vec4::ZERO,
+            stage1: Vec4::ZERO,
+            texture2: None,
+            light_buf: bevy::render::render_resource::Buffer::from(device.create_buffer(
+                &wgpu::BufferDescriptor {
+                    label: None,
+                    size: 64,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                },
+            )),
+        },
+    };
+
+    let mut app = scene_app(100);
+    // The game's post-update order: the world update, the scene, then the asset publish.
+    benilla_world::schedule::order_stages(&mut app);
+    app.configure_sets(
+        PostUpdate,
+        benilla_world::schedule::WorldWork::Scene.before(bevy::asset::AssetEventSystems),
+    );
+    app.init_resource::<SeenAdded>();
+    app.add_systems(Last, note_added_materials);
+
+    let cutout: Handle<WowModelMaterial> =
+        bevy::asset::uuid_handle!("c0000000-0000-4000-8000-00000000c1a9");
+    let blend: Handle<WowModelMaterial> =
+        bevy::asset::uuid_handle!("b1000000-0000-4000-8000-00000000c1a9");
+    lazy::defer_handle(cutout.clone(), material());
+    lazy::defer_handle(blend.clone(), material());
+    assert!(
+        !app.world()
+            .resource::<Assets<WowModelMaterial>>()
+            .contains(blend.id()),
+        "the blend twin is parked until a binding draws"
+    );
+    let part = app
+        .world_mut()
+        .spawn((
+            ModelPart {
+                kind: ModelKind::Creature,
+                blend: ModelBlend::Opaque,
+            },
+            GlobalTransform::IDENTITY,
+            Visibility::Inherited,
+            MeshTag(0),
+            MeshMaterial3d(cutout.clone()),
+            FadeMaterials {
+                cutout: cutout.clone(),
+                blend: blend.clone(),
+                bake_blend: None,
+                zfill: None,
+                always_transparent: false,
+                instance_alpha: 1.0,
+            },
+            RenderFade {
+                started: -1.0,
+                duration: 10.0,
+                from: 1.0,
+                to: 0.0,
+                curve: FadeCurve::Cubic,
+            },
+        ))
+        .id();
+    // Visible last frame, as on screen; the minimal app runs no visibility pass this frame.
+    app.world_mut()
+        .get_mut::<bevy::camera::visibility::ViewVisibility>(part)
+        .expect("Visibility requires ViewVisibility")
+        .set_visible();
+
+    app.update();
+    assert_eq!(
+        app.world()
+            .entity(part)
+            .get::<MeshMaterial3d<WowModelMaterial>>()
+            .unwrap()
+            .0,
+        blend,
+        "the fade writer swaps the part onto its blend twin in the scene animate"
+    );
+    assert!(
+        app.world()
+            .resource::<Assets<WowModelMaterial>>()
+            .contains(blend.id()),
+        "the twin is realized in the frame the animate binds it"
+    );
+    assert!(
+        app.world().resource::<SeenAdded>().0.contains(&blend.id()),
+        "the store's `Added` is published the same frame, before the draw"
+    );
+    // Leave no parked value behind in the process-wide table.
+    let mut assets = app.world_mut().resource_mut::<Assets<WowModelMaterial>>();
+    lazy::realize(&mut assets, cutout.id());
+}

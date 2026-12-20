@@ -1435,6 +1435,67 @@ fn the_procedural_fade_truncates_its_target() {
     assert_eq!(n.to, 1.0);
 }
 
+/// A proc-15 return with a zero return ramp lands at base on its due frame: the pre-animate fires
+/// the due return and arms it (`0x73dc1f`-`0x73dc4e`) before it applies the alpha (`0x743ec0` at
+/// `0x73dc63`).
+#[test]
+fn a_zero_ramp_fade_return_lands_on_its_due_frame() {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .add_message::<BodyProcPlay>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ))
+        .add_systems(Update, (play_body_procs, tick_body_procs).chain());
+    let unit = app
+        .world_mut()
+        .spawn(crate::net::NetEntity {
+            kind: EntityKind::Unit,
+            display_id: None,
+            scale: 1.0,
+        })
+        .id();
+    // Fade out over 500 ms to 0, hold nothing, and return over 0 ms to base.
+    app.world_mut().write_message(BodyProcPlay {
+        entity: unit,
+        spell_id: 0,
+        proc: CharProc {
+            ty: 15,
+            params: [0.5, 0.0, 0.0, 0.0],
+        },
+    });
+    let mut landed = false;
+    for _ in 0..12 {
+        app.update();
+        let n = app
+            .world()
+            .entity(unit)
+            .get::<AuraNodes>()
+            .expect("a node set");
+        if n.fade_back.is_some() {
+            continue;
+        }
+        let fade = app
+            .world()
+            .entity(unit)
+            .get::<benilla_world::model_fade::ModelFade>()
+            .map(|f| f.0);
+        assert!(
+            (n.current - 1.0).abs() < 1e-5,
+            "the return landed at base on its due frame: {}",
+            n.current
+        );
+        assert_eq!(
+            fade,
+            Some(1.0),
+            "the declared alpha is the returned one on its due frame"
+        );
+        landed = true;
+        break;
+    }
+    assert!(landed, "the return fired within 12 frames");
+}
+
 /// A kit clear drops the anim-rate effects of its kit alone, as they sit in the unit's effect list;
 /// another kit's rate and the tint stay (`0x744bd0`, `0x7265c0`).
 #[test]
