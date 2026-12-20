@@ -354,6 +354,14 @@ pub(super) fn holds_own_clip(
         .any(|head| head.anim_id == cur.anim_id)
 }
 
+/// The live qualifying anim-kit effect's raw kit anim id (`[kit+0x8]`, `0x71e46e`-`0x71e473`),
+/// which `0x71e400` compares with the playing base sequence before any resolve.
+pub(super) fn kit_override_raw(kit_override: Option<AnimKitEffect>, mounted: bool) -> Option<u16> {
+    kit_override
+        .filter(|k| k.anim.anim_id > 0 && !mounted)
+        .map(|k| k.anim.anim_id)
+}
+
 /// The anim a live qualifying anim-kit effect plays over a base request (`0x71e400`,
 /// `0x71e43e`): a mount aura's skipped (`0x71e423`), `0x1000000` keeps the kit's own id
 /// (`0x71e47f`), else it resolves through the unit's tier (`0x71e492`, `0x7176f0`). Deviation: a
@@ -398,17 +406,16 @@ pub(super) fn override_applies(
     override_id.is_some() && !select::is_dead_or_dying(requested, catalog)
 }
 
-/// Whether the base sequence already plays `id` and is still running: `0x71e400` copies the
-/// current sequence info first (`0x71e46c`) and zeroes its time only when the id differs
-/// (`0x71e473`-`0x71e478`), so an unchanged id keeps its time.
+/// Whether the base sequence already plays the kit's own anim and is still running: `0x71e400`
+/// copies the current sequence info first (`0x71e46c`) and compares its id with the kit's raw anim
+/// (`0x71e46e`-`0x71e473`) before `0x1000000` and the resolve, zeroing its time on a mismatch
+/// (`0x71e478`), so a model lacking the kit's anim restarts its fallback at time 0.
 pub(super) fn base_keeps_time(
     tr: &AnimationTransitions,
     player: &AnimationPlayer,
     anims: &ModelAnimations,
-    id: u16,
-    catalog: Option<&AnimDataCatalog>,
+    raw_anim: u16,
 ) -> bool {
-    let dir = resolved(anims, id, catalog);
     let Some(node) = tr.get_main_animation() else {
         return false;
     };
@@ -416,7 +423,7 @@ pub(super) fn base_keeps_time(
         .clips
         .iter()
         .find(|c| c.node == node)
-        .is_some_and(|c| c.anim_id == dir.id);
+        .is_some_and(|c| c.anim_id == raw_anim);
     current && player.animation(node).is_some_and(|a| !a.is_finished())
 }
 
@@ -450,10 +457,11 @@ pub(super) fn play_requested(
     rng: &mut benilla_assets::AnimRng,
     window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
     override_id: Option<u16>,
+    override_raw: Option<u16>,
 ) {
     let id = base_play_id(requested, override_id, catalog);
     if override_applies(requested, override_id, catalog) {
-        if base_keeps_time(tr, player, anims, id, catalog) {
+        if override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw)) {
             return;
         }
         let looping = override_loops(anims, id, catalog, looping);
@@ -480,6 +488,7 @@ pub(super) fn enter_special(
     rng: &mut benilla_assets::AnimRng,
     window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
     override_id: Option<u16>,
+    override_raw: Option<u16>,
 ) -> Mode {
     if sp == Special::Fall {
         play_requested(
@@ -495,6 +504,7 @@ pub(super) fn enter_special(
             rng,
             window,
             override_id,
+            override_raw,
         );
         Mode::Looping(sp)
     } else {
@@ -511,6 +521,7 @@ pub(super) fn enter_special(
             rng,
             window,
             override_id,
+            override_raw,
         );
         Mode::Entering(sp)
     }
@@ -533,6 +544,7 @@ pub(super) fn leave_special(
     window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
     frozen: &mut Option<bevy::animation::graph::AnimationNodeIndex>,
     override_id: Option<u16>,
+    override_raw: Option<u16>,
 ) -> Mode {
     // Stills the cut airborne clip, so the gait fades in over a held kick as the reference shows.
     // How the reference holds it is untraced, and it is no pose snapshot (its blend source keeps
@@ -574,6 +586,7 @@ pub(super) fn leave_special(
             rng,
             window,
             override_id,
+            override_raw,
         )
     } else if matches!(sp, Special::Jump | Special::Fall) {
         // The land pick from the flags at touchdown, freely overwritten: any flag change re-picks.
@@ -593,6 +606,7 @@ pub(super) fn leave_special(
                     rng,
                     window,
                     override_id,
+                    override_raw,
                 );
                 Mode::Land { id, flags }
             }
@@ -615,6 +629,7 @@ pub(super) fn leave_special(
             rng,
             window,
             override_id,
+            override_raw,
         );
         Mode::Exiting(sp, exit)
     }

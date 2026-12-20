@@ -17,7 +17,7 @@ use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
 
-use crate::names::type_flags::DO_NOT_PLAY_WOUND_ANIM;
+use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
 use crate::net::{
     ClientCommand, FacingStep, NetCommands, ObjectStore, RemoteMotion, SelfPlayer, Spline,
     UnitSpeeds,
@@ -801,6 +801,7 @@ fn drive_unit(
     // The live anim-kit override's anim as every base play requests it (`0x7385c0` through
     // `0x71e400`, `0x71e47f`).
     let override_id = play::kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
+    let override_raw = play::kit_override_raw(kit_override, mounted);
     // Latched before the death override so an early return still consumes the edge: a unit
     // that mounts and dies in one frame must not arm Mount over Death later.
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
@@ -987,11 +988,20 @@ fn drive_unit(
         drv.anim_stand_state = 10;
     }
 
+    // The creature template's `type_flags`, keyed by `OBJECT_FIELD_ENTRY`; 0 when not received.
+    let type_flags = store
+        .and_then(|s| s.0.object_entry())
+        .zip(names)
+        .and_then(|(entry, n)| n.creature_record(entry))
+        .map_or(0, |r| r.type_flags);
+    let never_sheathe = type_flags & NEVER_SHEATHE != 0;
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
-        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2; the local
-        // player's posture path already covers its own.
+        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
+        // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
+        // local player's posture path already covers its own.
         if !is_self
+            && !never_sheathe
             && drv.anim_stand_state != mv.stand_state
             && mv.stand_state != 0
             && mv.stand_state != 2
@@ -1269,13 +1279,9 @@ fn drive_unit(
     let mut base_played = false;
     let mut masked_played = false;
     let mut played_oneshot: Option<u16> = None;
-    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8) on the template keyed by `OBJECT_FIELD_ENTRY`;
-    // false when not received. Read by the parry and the flinch.
-    let no_wound_anim = store
-        .and_then(|s| s.0.object_entry())
-        .zip(names)
-        .and_then(|(entry, n)| n.creature_record(entry))
-        .is_some_and(|r| r.type_flags & DO_NOT_PLAY_WOUND_ANIM != 0);
+    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8); false when the template was not received. Read
+    // by the parry and the flinch.
+    let no_wound_anim = type_flags & DO_NOT_PLAY_WOUND_ANIM != 0;
     // Defense plays after a same-frame own swing or emote: the `$CPP` arm is the later call. Gated
     // alive.
     let defense = pending_defense.get(&entity).and_then(|&vs| {
@@ -1438,11 +1444,12 @@ fn drive_unit(
         });
         let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
             && !oneshot_finished(&player, anims, id, catalog);
-        // `0x71e400` copies the current sequence info first (`0x71e46c`) and zeroes its time only
-        // when the id differs (`0x71e473`-`0x71e478`), so an override already on the base keeps
-        // its clock.
-        let kept_override =
-            overridden && !masked && play::base_keeps_time(&tr, &player, anims, id, catalog);
+        // `0x71e400` copies the current sequence info first (`0x71e46c`) and compares its id with
+        // the kit's raw anim (`0x71e46e`-`0x71e473`) before any resolve, zeroing its time on a
+        // mismatch (`0x71e478`), so an override already on the base keeps its clock.
+        let kept_override = overridden
+            && !masked
+            && override_raw.is_some_and(|raw| play::base_keeps_time(&tr, &player, anims, raw));
         if !std::mem::take(&mut rearmed) && (overlay_live || base_live || kept_override) {
             if kept_override
                 && !base_live
@@ -1451,7 +1458,6 @@ fn drive_unit(
                 // The request takes the base slot without restarting the playing override.
                 drv.mode = Mode::Swing { id, under: special };
                 drv.gait = None;
-                drv.swing_override = true;
                 base_played = true;
                 played_oneshot = Some(id);
                 oneshot_keeps = keeps;
@@ -1552,7 +1558,6 @@ fn drive_unit(
             }
             drv.mode = Mode::Swing { id, under: special };
             drv.gait = None;
-            drv.swing_override = overridden;
             base_played = true;
             played_oneshot = Some(id);
             oneshot_keeps = keeps;
@@ -1760,7 +1765,6 @@ fn drive_unit(
             drv.mode = Mode::Swing { id, under: None };
             drv.gait = None;
             drv.gait_flags = mv.flags;
-            drv.swing_override = false;
             trace_spawn_seed(entity, "birth");
         } else if let Some(sp @ select::Special::Pose(_)) = special {
             play::play(
@@ -1818,6 +1822,7 @@ fn drive_unit(
             walk,
             model_scale,
             is_self,
+            never_sheathe,
             traced,
             subject: &subject,
         },

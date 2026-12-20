@@ -31,6 +31,7 @@ use crate::query_cache::QueryCache;
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x10000000` | [`NEVER_SHEATHE`] |
 ///
 /// The names of `0x1`-`0x40` follow vmangos `CreatureDefines.h:146-152`.
 pub(crate) mod type_flags {
@@ -52,6 +53,10 @@ pub(crate) mod type_flags {
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;
+
+    /// `0x10000000`: the sheath setter `0x736d30` refuses a state change when no-send is 0
+    /// (`0x736dde`-`0x736deb`), so a stand-state stow leaves its weapon drawn.
+    pub(crate) const NEVER_SHEATHE: u32 = 0x10000000;
 }
 
 /// The name cache: players by guid, creatures by template entry, pets by pet number.

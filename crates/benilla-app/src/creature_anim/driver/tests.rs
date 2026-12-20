@@ -8219,6 +8219,113 @@ fn an_observed_unit_stows_a_drawn_weapon_for_a_posed_stand_state() {
     );
 }
 
+/// `0x73f0ba` stows through the setter `0x736d30`: a creature whose template type flags carry
+/// `0x10000000` refuses the state change with no-send 0 (`0x736dd4`-`0x736deb`) and keeps its
+/// weapon drawn when it sits.
+#[test]
+fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
+    use crate::names::{type_flags::NEVER_SHEATHE, CreatureRecord};
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    const ENTRY: u32 = 3870;
+    let store = |stand: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+            (OBJECT_FIELD_ENTRY, ENTRY),
+        ]))
+    };
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    let mut app = app();
+    app.world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            ENTRY,
+            Some(CreatureRecord {
+                type_flags: NEVER_SHEATHE,
+                ..Default::default()
+            }),
+        );
+    let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (121, row(121))]));
+    let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (121, false)]);
+    app.world_mut().entity_mut(unit).insert(store(0));
+    app.update();
+    let sheath = |app: &App| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .sheath_state()
+    };
+    assert_eq!(sheath(&app), Some(1), "drawn while standing");
+    // The knockdown holds the base lock so no play's remote reconcile re-applies the byte.
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 121,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(store(1));
+    app.update();
+    assert_eq!(
+        sheath(&app),
+        Some(1),
+        "the flagged creature keeps its weapon when it sits"
+    );
+}
+
+/// `0x71e400` compares the playing base sequence's id with the kit's raw anim
+/// (`0x71e46e`-`0x71e473`) before `0x1000000` and the resolve, zeroing its time on a mismatch
+/// (`0x71e478`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on
+/// every base play.
+#[test]
+fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
+    for event in ["swing", "special", "stand_state"] {
+        let mut app = app();
+        let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+        // Kit anim 126 is non-raw; the model lacks it, so it plays its Stand fallback.
+        app.world_mut().entity_mut(unit).insert(state_kit(126, 0));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(126));
+        advance(&mut app, 500);
+        let seek = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .animation(nodes[&0])
+                .unwrap()
+                .seek_time()
+        };
+        let before = seek(&app);
+        assert!(before > 0.2, "{event}: the fallback played ({before})");
+        match event {
+            "swing" => probe_swing(&mut app, unit, 1),
+            "special" => {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FALLING | move_flags::FALLING_FAR,
+                    ..Default::default()
+                });
+            }
+            _ => set_stand_state(&mut app, unit, 9),
+        }
+        app.update();
+        let after = seek(&app);
+        assert!(
+            after < before,
+            "{event}: the base play restarts the fallback at 0 ({before} -> {after})"
+        );
+    }
+}
+
 /// A creature for the override and stand-state edges: Stand, Stun (14, SpineLow node 20),
 /// AttackUnarmed (16), Fall (40), EmoteEat (61, SpineLow node 21), Submerge (201), Submerged
 /// (202), Birth (127) and Emerge (224), with the authored-id table `owns` reads.
@@ -8487,11 +8594,20 @@ fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
     );
 }
 
-/// An override that rescinds while it pins the base keeps the loop playing until the override
-/// ends, then the base re-picks (`0x7385c0` through `0x71e400`).
+/// A cleared effect leaves the overridden sequence playing: 12340's clears (`0x743b40`,
+/// `0x744bd0`) only unlink the effect, and the base sequence stays until the next base play
+/// (`0x7385c0` runs `0x71e400` then).
 #[test]
-fn a_swing_override_returns_to_the_base_once_the_effect_leaves() {
+fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_play() {
     let mut app = app();
+    app.add_message::<super::super::AnimKitEffectAdd>()
+        .add_message::<super::super::SpellEffectClear>()
+        .add_message::<super::super::KitEffectClear>()
+        .add_message::<super::super::UnitEffectClear>()
+        .add_systems(
+            Update,
+            super::super::spell_visual::apply_anim_kit_effects.before(drive_animations),
+        );
     let (unit, nodes) = spawn_anim_probe(&mut app, 0);
     app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
     app.update();
@@ -8501,14 +8617,51 @@ fn a_swing_override_returns_to_the_base_once_the_effect_leaves() {
         app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
         super::super::select::Mode::Swing { id: 14, .. }
     ));
+    // The aura's spell-keyed clear (`0x743b40`) drops the effect; the sequence stays.
     app.world_mut()
-        .entity_mut(unit)
-        .remove::<super::super::AnimKitEffects>();
+        .write_message(super::super::SpellEffectClear {
+            entity: unit,
+            spell_id: 1,
+        });
     app.update();
+    assert!(
+        app.world()
+            .entity(unit)
+            .get::<super::super::AnimKitEffects>()
+            .unwrap()
+            .0
+            .is_empty(),
+        "the production clear drops the effect"
+    );
+    assert!(matches!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing { id: 14, .. }
+    ));
+    let playing = |app: &App, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(node)
+    };
+    assert!(
+        playing(&app, nodes[&14]),
+        "the overridden sequence keeps playing"
+    );
     app.update();
-    assert_eq!(gait_of(&app, unit), Some(0), "the override's end re-picks");
-    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-    assert!(player.is_playing_animation(nodes[&0]));
+    assert!(
+        playing(&app, nodes[&14]),
+        "still playing until the next base play"
+    );
+
+    // The next base play takes the request: a new swing replaces the cleared override.
+    probe_swing(&mut app, unit, 2);
+    app.update();
+    assert!(
+        playing(&app, nodes[&16]),
+        "the next base play takes the swing"
+    );
+    assert!(!playing(&app, nodes[&14]));
 }
 
 /// A base play that first arms a looping override anim loops it instead of playing one pass as a

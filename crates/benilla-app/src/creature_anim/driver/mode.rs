@@ -15,8 +15,9 @@ use super::super::{
     Wielded,
 };
 use super::play::{
-    apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id, leave_special,
-    oneshot_finished, override_applies, override_loops, play, play_clip, roll_loop,
+    apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id,
+    kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
+    play_clip, roll_loop,
 };
 use super::transplant_up;
 
@@ -59,6 +60,9 @@ pub(super) struct Frame<'a> {
     pub(super) model_scale: f32,
     /// Whether this unit is the local player, whose posture path owns the stand-state stow.
     pub(super) is_self: bool,
+    /// Whether the creature template's type flags carry `0x10000000`, which the sheath setter
+    /// `0x736d30` refuses a state change for (`0x736dde`-`0x736deb`).
+    pub(super) never_sheathe: bool,
     /// Whether this body's plays go to the anim trace; `subject` labels them (rider or mount).
     pub(super) traced: bool,
     pub(super) subject: &'a str,
@@ -100,12 +104,14 @@ pub(super) fn run(
         walk,
         model_scale,
         is_self,
+        never_sheathe,
         traced,
         subject,
     } = f;
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
     // (`0x71e47f`), as any base play takes it (`0x7385c0` through `0x71e400`).
     let override_id = kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
+    let override_raw = kit_override_raw(kit_override, mounted);
     let base = |id: u16| base_play_id(id, override_id, catalog);
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
     // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
@@ -122,9 +128,10 @@ pub(super) fn run(
     if !first_stand && mv.stand_state != drv.anim_stand_state {
         let old = drv.anim_stand_state;
         let new = mv.stand_state;
-        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2; the local
-        // player's posture path already covers its own.
-        if !is_self && new != 0 && new != 2 && drv.sheath_cur.unwrap_or(0) != 0 {
+        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
+        // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
+        // local player's posture path already covers its own.
+        if !is_self && !never_sheathe && new != 0 && new != 2 && drv.sheath_cur.unwrap_or(0) != 0 {
             drv.commit_sheath(0);
         }
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
@@ -142,6 +149,7 @@ pub(super) fn run(
                         rng,
                         select::SUBMERGE,
                         override_id,
+                        override_raw,
                         anim_tier,
                         mv.flags,
                     );
@@ -166,6 +174,7 @@ pub(super) fn run(
                         rng,
                         id,
                         override_id,
+                        override_raw,
                         anim_tier,
                         mv.flags,
                     );
@@ -218,6 +227,7 @@ pub(super) fn run(
                     &mut drv.loop_window,
                     &mut drv.frozen,
                     override_id,
+                    override_raw,
                 );
             } else if oneshot_finished(player, anims, base(sp.enter()), catalog) {
                 play(
@@ -253,6 +263,7 @@ pub(super) fn run(
                     &mut drv.loop_window,
                     &mut drv.frozen,
                     override_id,
+                    override_raw,
                 );
             }
         }
@@ -270,6 +281,7 @@ pub(super) fn run(
                     rng,
                     &mut drv.loop_window,
                     override_id,
+                    override_raw,
                 );
             } else if landing_repicks(mv.flags, flags) {
                 // A movement-flag change re-picks from live state at once.
@@ -294,6 +306,7 @@ pub(super) fn run(
                     rng,
                     &mut drv.loop_window,
                     override_id,
+                    override_raw,
                 );
             } else if sp.interruptible_by_move() && moving {
                 drv.mode = Mode::Gait;
@@ -303,6 +316,8 @@ pub(super) fn run(
                 drv.gait = None; // recompute a fresh gait next frame
             }
         }
+        // A cleared anim-kit effect leaves an overridden looping one-shot playing (`0x743b40`,
+        // `0x744bd0` only unlink the effect) until the next base play (`0x7385c0`, `0x71e400`).
         Mode::Swing { id, under } => {
             if special != under {
                 // The replaced state changed: the next event play (a Special entry, the latch's
@@ -334,6 +349,7 @@ pub(super) fn run(
                         &mut drv.loop_window,
                         &mut drv.frozen,
                         override_id,
+                        override_raw,
                     )
                 } else if let Some(sp) = special {
                     enter_special(
@@ -347,6 +363,7 @@ pub(super) fn run(
                         rng,
                         &mut drv.loop_window,
                         override_id,
+                        override_raw,
                     )
                 } else {
                     Mode::Gait // unreachable: special != under with under None ⇒ special Some
@@ -357,11 +374,7 @@ pub(super) fn run(
                 // holds until landing.
             } else if let Some(sp) = under {
                 // A pose under the one-shot: on finish, straight back to its loop, never the enter.
-                if oneshot_finished(player, anims, id, catalog)
-                    || (drv.swing_override
-                        && override_id != Some(id)
-                        && override_loops(anims, id, catalog, false))
-                {
+                if oneshot_finished(player, anims, id, catalog) {
                     play(
                         &mut drv.base_lock,
                         tr,
@@ -377,12 +390,7 @@ pub(super) fn run(
                     );
                     drv.mode = Mode::Looping(sp);
                 }
-            } else if oneshot_finished(player, anims, id, catalog)
-                || mv.flags != drv.gait_flags
-                || (drv.swing_override
-                    && override_id != Some(id)
-                    && override_loops(anims, id, catalog, false))
-            {
+            } else if oneshot_finished(player, anims, id, catalog) || mv.flags != drv.gait_flags {
                 // A finished one-shot recomputes the base, fire clips too: bow ids reach the
                 // dispatcher through its deferred site, and 46/49/107 land on slot 22, a base
                 // recompute with no id, so a shooter re-pulls. A movement-flag edge re-arms the
@@ -442,6 +450,7 @@ pub(super) fn run(
                     rng,
                     &mut drv.loop_window,
                     override_id,
+                    override_raw,
                 );
                 drv.gait = None;
             } else if !claimed && airborne_frozen && drv.gait.is_some_and(|g| g != DEATH) {
@@ -608,8 +617,10 @@ pub(super) fn run(
                 // Whether the base took a clip; only the lock refuses, skipping the bookkeeping.
                 let mut armed = true;
                 // An override anim already on the base sequence keeps its time (`0x71e46c`-
-                // `0x71e478`), so re-entering Gait over it does not re-arm it.
-                let kit_kept = kit_pick && base_keeps_time(tr, player, anims, target, catalog);
+                // `0x71e478`), compared on the kit's raw anim (`0x71e46e`-`0x71e473`), so
+                // re-entering Gait over it does not re-arm it.
+                let kit_kept = kit_pick
+                    && override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw));
                 if drv.gait == Some(target) || kit_kept {
                     // Already armed; the per-frame rate write keeps its rate.
                     if kit_kept {
@@ -695,6 +706,7 @@ fn play_direct_base(
     rng: &mut benilla_assets::AnimRng,
     requested: u16,
     override_id: Option<u16>,
+    override_raw: Option<u16>,
     anim_tier: u8,
     flags: move_flags::MoveFlags,
 ) {
@@ -710,10 +722,11 @@ fn play_direct_base(
     if drv.base_lock.refuses() {
         return;
     }
-    // A live override already on the base sequence keeps its time (`0x71e46c`-`0x71e478`); a
-    // fresh one plays with its sequence's own loop flag.
+    // A live override already on the base sequence keeps its time (`0x71e46c`-`0x71e478`),
+    // compared on the kit's raw anim (`0x71e46e`-`0x71e473`); a fresh one plays with its
+    // sequence's own loop flag.
     let overridden = override_applies(requested, override_id, catalog);
-    if !(overridden && base_keeps_time(tr, player, anims, target, catalog)) {
+    if !(overridden && override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw))) {
         let looping = overridden && override_loops(anims, target, catalog, false);
         play(
             &mut drv.base_lock,
