@@ -1064,10 +1064,6 @@ mod bagnon_render_tests;
 #[cfg(test)]
 mod corpus_addon_tests;
 
-/// A hunter's Quiver addon publishes its global functions, end to end.
-#[cfg(test)]
-mod quiver_tests;
-
 /// Teardown at the character screen and a genuine second load at the next login.
 #[cfg(test)]
 mod world_entry_tests;

@@ -613,7 +613,11 @@ fn bagnon_furniture(s: &mut UiScript) -> Vec<(f32, f32)> {
                return out"#,
         )
         .expect("the furniture scan");
-    flat.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+    flat.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[x, y]| (x, y))
+        .collect()
 }
 
 /// Every gesture a player makes in Bagnon's window, in one VM, with no error at the end: a scan
@@ -864,9 +868,9 @@ impl benilla_ui::script::TextMeasure for BlockFont {
 
 /// Bagnon's player selector opens Bagnon_Forever's character list (`Bagnon_Forever/ui.lua:96`), a
 /// stock dropdown: `UIDropDownMenu_AddButton` sizes each row as its text width + 40, + 10 with an
-/// arrow (`UIDropDownMenu.lua:273-277`), and the list's `OnShow` sets its width to the widest row
-/// + 25 (`UIDropDownMenuTemplates.xml:248`). A measure that answers a tick late leaves the list 65px
-/// wide.
+/// arrow (`UIDropDownMenu.lua:273-277`), and the list's `OnShow` sets its width to the widest
+/// row's plus 25 (`UIDropDownMenuTemplates.xml:248`). A measure that answers a tick late leaves the
+/// list 65px wide.
 #[test]
 fn the_character_dropdown_is_as_wide_as_the_names_in_it() {
     benilla_formats::wow_data_or_skip!();
