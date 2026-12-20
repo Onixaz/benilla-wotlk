@@ -3,12 +3,15 @@
 //! addon reads globals from many of its files.
 
 use benilla_ui::script::{
-    BattlefieldFlagLive, BattlefieldPositionLive, LiveState, QuadContent, UiScript, UnitState,
-    WorldMapCatalog, WorldMapContinentView, WorldMapFeed, WorldMapOverlayView, WorldMapPlayer,
-    WorldMapPoiView, WorldMapPoint, WorldMapZoneView, WorldStateUiView, ARROW_MODEL,
+    BattlefieldFlagLive, BattlefieldPositionLive, Hops, LiveState, QuadContent, UiScript, UnitBase,
+    UnitGuids, UnitState, WorldMapCatalog, WorldMapContinentView, WorldMapOverlayView,
+    WorldMapPlayer, WorldMapPoiView, WorldMapPoint, WorldMapZoneView, WorldStateUiView,
+    ARROW_MODEL,
 };
 
-fn quiet(s: &UiScript) {
+use super::test_live::Lent;
+
+fn quiet(s: &mut Lent) {
     assert!(s.errors().is_empty(), "script errors: {:#?}", s.errors());
     assert!(
         s.warnings().is_empty(),
@@ -19,7 +22,7 @@ fn quiet(s: &UiScript) {
 
 /// The full interface with the addon registered but not loaded. A player exists because stock
 /// OnLoads format `UnitName("player")` into their labels.
-fn session() -> UiScript {
+fn session() -> Lent {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.set_unit(
@@ -35,13 +38,14 @@ fn session() -> UiScript {
     assert!(failures.is_empty(), "manifest load errors: {failures:#?}");
     super::test_ui::seat_chain_addon(&mut s, "Blizzard_BattlefieldMinimap");
     s.resolve();
-    quiet(&s);
+    let mut s = Lent::new(s);
+    quiet(&mut s);
     s
 }
 
 /// `MinimapArrow.m2`'s facts (one looping 3.333 s Stand, the header box), seated after the
 /// manifest load that creates the world map's arrow, so only the mini arrow gets them.
-fn arrow_facts(s: &mut UiScript) {
+fn arrow_facts(s: &mut Lent) {
     use benilla_ui::widget::{ModelFileFacts, SequenceFacts};
     s.set_model_facts(
         ARROW_MODEL,
@@ -119,6 +123,42 @@ impl LiveState for Positions {
     fn battlefield_icon_scale(&self) -> f32 {
         self.icon_scale
     }
+    fn active_player_held(&self) -> bool {
+        super::test_live::map_active_player_held()
+    }
+    fn unit_base(&self, base: UnitBase) -> Option<u64> {
+        super::test_live::map_unit_base(base)
+    }
+    fn unit_token(&self, base: UnitBase, hops: Hops<'_>, focus: u64) -> Option<Option<u64>> {
+        super::test_live::map_unit_token(base, hops, focus)
+    }
+    fn unit_tables(&self) -> Option<UnitGuids> {
+        super::test_live::map_unit_tables()
+    }
+    fn world_map_unit_position(&self, guid: u64) -> Option<WorldMapPoint> {
+        super::test_live::map_unit_position(guid)
+    }
+    fn world_map_player(&self) -> Option<WorldMapPlayer> {
+        super::test_live::map_player()
+    }
+    fn world_map_wmo_group(&self) -> u32 {
+        super::test_live::map_wmo_group()
+    }
+    fn world_map_explored_words(&self) -> Option<Vec<u32>> {
+        super::test_live::map_explored_words()
+    }
+    fn world_map_corpse(&self) -> Option<WorldMapPoint> {
+        super::test_live::map_corpse()
+    }
+    fn world_map_release(&self) -> Option<WorldMapPoint> {
+        super::test_live::map_release()
+    }
+    fn world_map_gossip_poi(&self) -> Option<WorldMapPoiView> {
+        super::test_live::map_gossip_poi()
+    }
+    fn world_map_arrow_facing(&self) -> Option<f32> {
+        super::test_live::map_arrow_facing()
+    }
 }
 
 /// `view`, to lend around the test's calls into Lua.
@@ -127,16 +167,25 @@ fn lend(view: Positions) -> Positions {
 }
 
 /// The player in Warsong Gulch at `uv`, off the map at `None`, with party members at theirs.
-fn feed(s: &mut UiScript, uv: Option<(f32, f32)>, facing: f32, party: Vec<Option<(f32, f32)>>) {
-    s.set_world_map_feed(WorldMapFeed {
-        player: Some(WorldMapPlayer {
+fn feed(s: &mut Lent, uv: Option<(f32, f32)>, facing: f32, party: Vec<Option<(f32, f32)>>) {
+    s.set_map_world(|w| {
+        w.player = Some(WorldMapPlayer {
             pos: at(uv.unwrap_or((2.0, 2.0))),
-            facing,
             zone: 3277,
             wmo_group: 0,
-        }),
-        party: party.into_iter().map(|p| p.map(at)).collect(),
-        ..Default::default()
+        });
+        w.arrow_facing = Some(facing);
+        let mut party_guids = Vec::new();
+        let mut units = std::collections::HashMap::new();
+        for (i, p) in party.into_iter().enumerate() {
+            let guid = 0x20 + i as u64 + 1;
+            party_guids.push(guid);
+            if let Some(uv) = p {
+                units.insert(guid, at(uv));
+            }
+        }
+        w.party = party_guids;
+        w.units = units;
     });
 }
 
@@ -191,7 +240,7 @@ fn catalog() -> WorldMapCatalog {
 /// Put the session in a battleground and press SHIFT-M. The world-state push is the gate:
 /// `BattlefieldMinimap_Toggle` shows nothing unless `MiniMapBattlefieldFrame.status == "active"`
 /// or `GetNumWorldStateUI() > 0` (`Blizzard_BattlefieldMinimap.lua:21`).
-fn open(s: &mut UiScript) {
+fn open(s: &mut Lent) {
     s.set_world_map_catalog(catalog());
     s.set_world_map_explored(vec![0b110; 64]);
     feed(s, Some((0.5, 0.5)), 0.0, Vec::new());
@@ -210,14 +259,14 @@ fn open(s: &mut UiScript) {
     );
 }
 
-fn update(s: &mut UiScript, elapsed: f64) {
+fn update(s: &mut Lent, elapsed: f64) {
     s.run(&format!(
         "this = BattlefieldMinimap BattlefieldMinimap_OnUpdate({elapsed}) this = nil"
     ))
     .unwrap();
 }
 
-fn screen_centre(s: &mut UiScript, frame: &str) -> (f32, f32) {
+fn screen_centre(s: &mut Lent, frame: &str) -> (f32, f32) {
     s.resolve();
     let (x, y, eff) = s
         .eval::<(f64, f64, f64)>(&format!(
@@ -227,7 +276,7 @@ fn screen_centre(s: &mut UiScript, frame: &str) -> (f32, f32) {
     ((x * eff) as f32, (y * eff) as f32)
 }
 
-fn arrow_centre(s: &mut UiScript) -> (f32, f32) {
+fn arrow_centre(s: &mut Lent) -> (f32, f32) {
     s.resolve();
     let (x, y, eff) = s
         .eval::<(f64, f64, f64)>(
@@ -242,12 +291,12 @@ fn arrow_centre(s: &mut UiScript) -> (f32, f32) {
     ((x * eff) as f32, (y * eff) as f32)
 }
 
-fn shown(s: &UiScript, frame: &str) -> bool {
+fn shown(s: &mut Lent, frame: &str) -> bool {
     s.eval::<bool>(&format!("return {frame}:IsShown()"))
         .unwrap_or_else(|e| panic!("{frame}:IsShown() — {e}"))
 }
 
-fn num(s: &UiScript, expr: &str) -> f64 {
+fn num(s: &mut Lent, expr: &str) -> f64 {
     s.eval::<f64>(&format!("return {expr}"))
         .unwrap_or_else(|e| panic!("{expr} — {e}"))
 }
@@ -272,7 +321,7 @@ fn the_addon_loads_on_demand_through_uiparents_own_road() {
         "the demand load ran"
     );
     assert!(
-        !shown(&s, "BattlefieldMinimap"),
+        !shown(&mut s, "BattlefieldMinimap"),
         "…and a battle map does not open outside a battle: no active queue, no world-state rows"
     );
     assert_eq!(
@@ -338,14 +387,14 @@ fn the_addon_loads_on_demand_through_uiparents_own_road() {
     assert_eq!(
         (x, y),
         (
-            -225.0 - num(&s, "CONTAINER_OFFSET_X"),
-            num(&s, "BATTLEFIELD_TAB_OFFSET_Y")
+            -225.0 - num(&mut s, "CONTAINER_OFFSET_X"),
+            num(&mut s, "BATTLEFIELD_TAB_OFFSET_Y")
         )
     );
     // and runs `BattlefieldMinimap_SetOpacity()` off the seeded slider, so the default 0.7 opacity
     // (alpha `1 - value`) is on before the window first shows.
     assert!(
-        (num(&s, "BattlefieldMinimapBackground:GetAlpha()") - 0.3).abs() < 1e-6,
+        (num(&mut s, "BattlefieldMinimapBackground:GetAlpha()") - 0.3).abs() < 1e-6,
         "the load-time opacity pass reached the border texture"
     );
 
@@ -355,10 +404,10 @@ fn the_addon_loads_on_demand_through_uiparents_own_road() {
         "1"
     );
     assert!(
-        shown(&s, "BattlefieldMinimapTab"),
+        shown(&mut s, "BattlefieldMinimapTab"),
         "the tab comes up with it"
     );
-    quiet(&s);
+    quiet(&mut s);
 }
 
 /// Overlays are cut into 256-px tiles scaled by `BattlefieldMinimap1:GetWidth()/256` (56/256);
@@ -393,7 +442,7 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
 
     // The reference's `GetTexCoord` returns `(ULx, ULy, LLx, LLy, URx, URy, LRx, LRy)`; the
     // `(left, right, top, bottom)` rect is positions 1, 5, 2, 4.
-    let tex_rect = |s: &UiScript, n: u32| -> (f64, f64, f64, f64) {
+    let tex_rect = |s: &mut Lent, n: u32| -> (f64, f64, f64, f64) {
         let (l, t, _, b, r, ..): (f64, f64, f64, f64, f64, f64, f64, f64) = s
             .eval(&format!(
                 "return BattlefieldMinimapOverlay{n}:GetTexCoord()"
@@ -401,7 +450,7 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
             .unwrap();
         (l, r, t, b)
     };
-    let seat = |s: &UiScript, n: u32| -> (String, String, f64, f64) {
+    let seat = |s: &mut Lent, n: u32| -> (String, String, f64, f64) {
         s.eval(&format!(
             "local p, r, rp, x, y = BattlefieldMinimapOverlay{n}:GetPoint(1) return p, rp, x, y"
         ))
@@ -417,14 +466,14 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
     );
     assert_eq!(
         (
-            num(&s, "BattlefieldMinimapOverlay1:GetWidth()"),
-            num(&s, "BattlefieldMinimapOverlay1:GetHeight()")
+            num(&mut s, "BattlefieldMinimapOverlay1:GetWidth()"),
+            num(&mut s, "BattlefieldMinimapOverlay1:GetHeight()")
         ),
         (256.0 * SCALE, 200.0 * SCALE)
     );
-    assert_eq!(tex_rect(&s, 1), (0.0, 1.0, 0.0, 200.0 / 256.0));
+    assert_eq!(tex_rect(&mut s, 1), (0.0, 1.0, 0.0, 200.0 / 256.0));
     assert_eq!(
-        seat(&s, 1),
+        seat(&mut s, 1),
         (
             "TOPLEFT".into(),
             "TOPLEFT".into(),
@@ -440,12 +489,12 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
         "Interface\\WorldMap\\WarsongGulch\\SilverwingHold2"
     );
     assert_eq!(
-        num(&s, "BattlefieldMinimapOverlay2:GetWidth()"),
+        num(&mut s, "BattlefieldMinimapOverlay2:GetWidth()"),
         44.0 * SCALE
     );
-    assert_eq!(tex_rect(&s, 2), (0.0, 44.0 / 64.0, 0.0, 200.0 / 256.0));
+    assert_eq!(tex_rect(&mut s, 2), (0.0, 44.0 / 64.0, 0.0, 200.0 / 256.0));
     assert_eq!(
-        seat(&s, 2),
+        seat(&mut s, 2),
         (
             "TOPLEFT".into(),
             "TOPLEFT".into(),
@@ -462,15 +511,15 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
     );
     assert_eq!(
         (
-            num(&s, "BattlefieldMinimapOverlay3:GetWidth()"),
-            num(&s, "BattlefieldMinimapOverlay3:GetHeight()")
+            num(&mut s, "BattlefieldMinimapOverlay3:GetWidth()"),
+            num(&mut s, "BattlefieldMinimapOverlay3:GetHeight()")
         ),
         (56.0, 56.0)
     );
-    assert_eq!(tex_rect(&s, 3), (0.0, 1.0, 0.0, 1.0));
+    assert_eq!(tex_rect(&mut s, 3), (0.0, 1.0, 0.0, 1.0));
     for n in 1..=3 {
         assert!(
-            shown(&s, &format!("BattlefieldMinimapOverlay{n}")),
+            shown(&mut s, &format!("BattlefieldMinimapOverlay{n}")),
             "overlay tile {n} is lit"
         );
     }
@@ -479,9 +528,11 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
     s.set_world_map_explored(vec![0b010; 64]);
     s.tick(0.0); // the push queues WORLD_MAP_UPDATE, the addon's own repaint event
     assert_eq!(s.eval::<i64>("return GetNumMapOverlays()").unwrap(), 1);
-    assert!(shown(&s, "BattlefieldMinimapOverlay1") && shown(&s, "BattlefieldMinimapOverlay2"));
     assert!(
-        !shown(&s, "BattlefieldMinimapOverlay3"),
+        shown(&mut s, "BattlefieldMinimapOverlay1") && shown(&mut s, "BattlefieldMinimapOverlay2")
+    );
+    assert!(
+        !shown(&mut s, "BattlefieldMinimapOverlay3"),
         "the tail parks hidden rather than being destroyed"
     );
     assert_eq!(
@@ -489,7 +540,7 @@ fn the_overlay_textures_are_cut_from_the_revealed_overlays() {
         3,
         "…and the pool keeps its high-water mark"
     );
-    quiet(&s);
+    quiet(&mut s);
 }
 
 /// Each repaint sizes an icon `DEFAULT_POI_ICON_SIZE × GetBattlefieldMapIconScale()`
@@ -507,9 +558,9 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
     s.tick(0.0);
 
     assert_eq!(s.eval::<i64>("return NUM_BATTLEFIELDMAP_POIS").unwrap(), 2);
-    assert!(shown(&s, "BattlefieldMinimapPOI1") && shown(&s, "BattlefieldMinimapPOI2"));
+    assert!(shown(&mut s, "BattlefieldMinimapPOI1") && shown(&mut s, "BattlefieldMinimapPOI2"));
     // Cell 6 is column 6, row 0; cell 9 is column 1, row 1; `coordIncrement` is 16/128 = 0.125.
-    let cell = |s: &UiScript, n: u32| -> (f64, f64) {
+    let cell = |s: &mut Lent, n: u32| -> (f64, f64) {
         let (l, t, ..): (f64, f64, f64, f64, f64, f64, f64, f64) = s
             .eval(&format!(
                 "return BattlefieldMinimapPOI{n}Texture:GetTexCoord()"
@@ -517,8 +568,8 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
             .unwrap();
         (l, t)
     };
-    assert_eq!(cell(&s, 1), (0.75, 0.0));
-    assert_eq!(cell(&s, 2), (0.125, 0.125));
+    assert_eq!(cell(&mut s, 1), (0.75, 0.0));
+    assert_eq!(cell(&mut s, 2), (0.125, 0.125));
     // CENTER on the window's TOPLEFT at (x × width, -y × height): v runs down, frame y runs up.
     assert_eq!(
         s.eval::<(String, String, String, f64, f64)>(
@@ -534,7 +585,7 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
         )
     );
     // The default scale leaves the icon at `DEFAULT_POI_ICON_SIZE`.
-    assert_eq!(num(&s, "BattlefieldMinimapPOI1:GetWidth()"), 12.0);
+    assert_eq!(num(&mut s, "BattlefieldMinimapPOI1:GetWidth()"), 12.0);
 
     // A battleground whose map row carries a bigger `MinimapIconScale` grows every icon by it.
     let mut loan_v = lend(Positions {
@@ -547,8 +598,8 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
 
     assert_eq!(
         (
-            num(&s, "BattlefieldMinimapPOI1:GetWidth()"),
-            num(&s, "BattlefieldMinimapPOI1:GetHeight()")
+            num(&mut s, "BattlefieldMinimapPOI1:GetWidth()"),
+            num(&mut s, "BattlefieldMinimapPOI1:GetHeight()")
         ),
         (18.0, 18.0),
         "DEFAULT_POI_ICON_SIZE × GetBattlefieldMapIconScale()"
@@ -561,14 +612,17 @@ fn the_poi_pool_grows_from_the_landmarks_and_parks_its_tail() {
         2,
         "the pool never shrinks"
     );
-    assert!(shown(&s, "BattlefieldMinimapPOI1"));
+    assert!(shown(&mut s, "BattlefieldMinimapPOI1"));
     assert_eq!(
-        cell(&s, 1),
+        cell(&mut s, 1),
         (0.125, 0.125),
         "slot 1 was re-seated on the surviving landmark, not left on the stale one"
     );
-    assert!(!shown(&s, "BattlefieldMinimapPOI2"), "slot 2 parked hidden");
-    quiet(&s);
+    assert!(
+        !shown(&mut s, "BattlefieldMinimapPOI2"),
+        "slot 2 parked hidden"
+    );
+    quiet(&mut s);
 }
 
 /// With no raid up `playerCount` stays 0, so `BattlefieldMinimapRaid<i>` takes
@@ -604,7 +658,7 @@ fn the_battleground_blips_and_the_flag_follow_the_position_family() {
         update(&mut s, 0.1);
 
         assert!(
-            shown(&s, "BattlefieldMinimapRaid1"),
+            shown(&mut s, "BattlefieldMinimapRaid1"),
             "the placed teammate shows"
         );
         assert_eq!(
@@ -626,16 +680,16 @@ fn the_battleground_blips_and_the_flag_follow_the_position_family() {
             )
         );
         assert!(
-            !shown(&s, "BattlefieldMinimapRaid2"),
+            !shown(&mut s, "BattlefieldMinimapRaid2"),
             "the (0,0) teammate hides"
         );
         assert!(
-            !shown(&s, "BattlefieldMinimapRaid40"),
+            !shown(&mut s, "BattlefieldMinimapRaid40"),
             "…and so does every slot past the roster"
         );
 
         // The party arm reads `GetPlayerMapPosition("party"..i)`, the world map's own feed.
-        assert!(shown(&s, "BattlefieldMinimapParty1"));
+        assert!(shown(&mut s, "BattlefieldMinimapParty1"));
         assert_eq!(
             s.eval::<(f64, f64)>(
                 "local _, _, _, x, y = BattlefieldMinimapParty1:GetPoint(1) return x, y"
@@ -644,17 +698,17 @@ fn the_battleground_blips_and_the_flag_follow_the_position_family() {
             (0.1 * 225.0, -0.2 * 150.0)
         );
         assert!(
-            !shown(&s, "BattlefieldMinimapParty2"),
+            !shown(&mut s, "BattlefieldMinimapParty2"),
             "a slot with no position hides"
         );
 
-        assert!(shown(&s, "BattlefieldMinimapFlag1"));
+        assert!(shown(&mut s, "BattlefieldMinimapFlag1"));
         assert_eq!(
             s.eval::<String>("return BattlefieldMinimapFlag1Texture:GetTexture()")
                 .unwrap(),
             "Interface\\WorldStateFrame\\HordeFlag"
         );
-        assert!(!shown(&s, "BattlefieldMinimapFlag2"));
+        assert!(!shown(&mut s, "BattlefieldMinimapFlag2"));
 
         // The tooltip prefers the row's `name` over `UnitName` (`Blizzard_BattlefieldMinimap.lua:485`).
         let (bx, by) = screen_centre(&mut s, "BattlefieldMinimapRaid1");
@@ -679,17 +733,20 @@ fn the_battleground_blips_and_the_flag_follow_the_position_family() {
             .unwrap();
         update(&mut s, 0.1);
         for f in ["BattlefieldMinimapRaid1", "BattlefieldMinimapParty1"] {
-            assert!(!shown(&s, f), "{f} hides while teammates are switched off");
+            assert!(
+                !shown(&mut s, f),
+                "{f} hides while teammates are switched off"
+            );
         }
         assert!(
-            shown(&s, "BattlefieldMinimapFlag1"),
+            shown(&mut s, "BattlefieldMinimapFlag1"),
             "…but the carrier's flag is not in that arm's two loops, so it stays up"
         );
 
         s.run("BattlefieldMinimapOptions.showPlayers = true")
             .unwrap();
         update(&mut s, 0.1);
-        assert!(shown(&s, "BattlefieldMinimapRaid1"));
+        assert!(shown(&mut s, "BattlefieldMinimapRaid1"));
     });
 
     let mut loan_v = lend(Positions {
@@ -699,10 +756,10 @@ fn the_battleground_blips_and_the_flag_follow_the_position_family() {
     crate::ui_script::test_live::lending(&mut loan_v, || {
         update(&mut s, 0.1);
         assert!(
-            !shown(&s, "BattlefieldMinimapRaid1") && !shown(&s, "BattlefieldMinimapFlag1"),
+            !shown(&mut s, "BattlefieldMinimapRaid1") && !shown(&mut s, "BattlefieldMinimapFlag1"),
             "leaving the battleground takes the blips with it"
         );
-        quiet(&s);
+        quiet(&mut s);
     });
 }
 
@@ -795,7 +852,7 @@ fn the_player_arrow_is_the_minis_own_singleton_seated_by_the_update() {
         ) && q.rect.is_some()),
         "off-map hides the arrow"
     );
-    quiet(&s);
+    quiet(&mut s);
 }
 
 /// The hover ramp is the reference's own slip (`Blizzard_BattlefieldMinimap.lua:330-356`): frame 1
@@ -815,7 +872,7 @@ fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock()
         "the tab wears BATTLEFIELD_MINIMAP, resized by PanelTemplates_TabResize in the OnShow"
     );
     assert_eq!(
-        num(&s, "BattlefieldMinimapTab:GetAlpha()"),
+        num(&mut s, "BattlefieldMinimapTab:GetAlpha()"),
         0.0,
         "…and starts invisible: the OnLoad's own SetAlpha(0)"
     );
@@ -833,7 +890,7 @@ fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock()
     );
     update(&mut s, 0.3);
     assert_eq!(
-        num(&s, "BattlefieldMinimap.hoverTime"),
+        num(&mut s, "BattlefieldMinimap.hoverTime"),
         0.0,
         "frame 2 misses the nil oldX and RESTARTS the clock"
     );
@@ -849,13 +906,13 @@ fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock()
     // `UIFrameFadeIn` runs on the fade manager's update, from 0 to `DEFAULT_BATTLEFIELD_TAB_ALPHA`
     // (0.75) over `BATTLEFIELD_TAB_FADE_TIME` (0.15 s).
     s.tick(0.05);
-    let part_way = num(&s, "BattlefieldMinimapTab:GetAlpha()");
+    let part_way = num(&mut s, "BattlefieldMinimapTab:GetAlpha()");
     assert!(
         part_way > 0.0 && part_way < 0.75,
         "part way through the 0.15 s fade, got {part_way}"
     );
     s.tick(0.2);
-    assert_eq!(num(&s, "BattlefieldMinimapTab:GetAlpha()"), 0.75);
+    assert_eq!(num(&mut s, "BattlefieldMinimapTab:GetAlpha()"), 0.75);
 
     s.mouse_move(5.0, 5.0);
     update(&mut s, 0.1);
@@ -866,7 +923,7 @@ fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock()
         "the hover state is cleared on the way out"
     );
     s.tick(0.2);
-    assert_eq!(num(&s, "BattlefieldMinimapTab:GetAlpha()"), 0.0);
+    assert_eq!(num(&mut s, "BattlefieldMinimapTab:GetAlpha()"), 0.0);
 
     // A left click on a locked tab returns before `StartMoving`, which sets the user-placed bit.
     assert!(!s
@@ -916,22 +973,22 @@ fn the_tab_follows_the_window_fades_in_on_hover_and_gates_its_drag_on_the_lock()
     );
 
     s.run("ToggleBattlefieldMinimap()").unwrap();
-    assert!(!shown(&s, "BattlefieldMinimap") && !shown(&s, "BattlefieldMinimapTab"));
+    assert!(!shown(&mut s, "BattlefieldMinimap") && !shown(&mut s, "BattlefieldMinimapTab"));
     assert_eq!(
         s.eval::<String>("return SHOW_BATTLEFIELD_MINIMAP").unwrap(),
         "0"
     );
 
     s.run("ToggleBattlefieldMinimap()").unwrap();
-    assert!(shown(&s, "BattlefieldMinimap"));
+    assert!(shown(&mut s, "BattlefieldMinimap"));
     s.set_world_state_ui(Vec::new());
     s.tick(0.0);
     s.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     assert!(
-        !shown(&s, "BattlefieldMinimap"),
+        !shown(&mut s, "BattlefieldMinimap"),
         "no world-state rows and no active queue: the window hides itself"
     );
-    quiet(&s);
+    quiet(&mut s);
 }
 
 /// `BattlefieldMinimap_SetOpacity` reads no CVar: its input is the shared `OpacityFrameSlider`, and
@@ -948,8 +1005,8 @@ fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
     // A real right-click: the tab registers `RightButtonUp` (`Blizzard_BattlefieldMinimap.xml:96`).
     s.run("BattlefieldMinimapTab:Click(\"RightButton\")")
         .unwrap();
-    assert!(shown(&s, "DropDownList1"), "the menu opened");
-    let row = |s: &UiScript, n: u32| -> (String, bool) {
+    assert!(shown(&mut s, "DropDownList1"), "the menu opened");
+    let row = |s: &mut Lent, n: u32| -> (String, bool) {
         (
             s.eval(&format!("return DropDownList1Button{n}:GetText()"))
                 .unwrap(),
@@ -958,9 +1015,9 @@ fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
         )
     };
     // Both toggles are checked off `BattlefieldMinimapDefaults`; the opacity row is an action.
-    assert_eq!(row(&s, 1), ("Show Teammates".into(), true));
-    assert_eq!(row(&s, 2), ("Lock Battle Map".into(), true));
-    assert_eq!(row(&s, 3), ("Change Opacity".into(), false));
+    assert_eq!(row(&mut s, 1), ("Show Teammates".into(), true));
+    assert_eq!(row(&mut s, 2), ("Lock Battle Map".into(), true));
+    assert_eq!(row(&mut s, 3), ("Change Opacity".into(), false));
 
     s.run("DropDownList1Button1:Click()").unwrap();
     assert!(
@@ -971,7 +1028,7 @@ fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
     s.run("BattlefieldMinimapTab:Click(\"RightButton\")")
         .unwrap();
     assert_eq!(
-        row(&s, 1),
+        row(&mut s, 1),
         ("Show Teammates".into(), false),
         "…and the menu re-initializes off the new value"
     );
@@ -986,7 +1043,7 @@ fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
     s.run("BattlefieldMinimapTab:Click(\"RightButton\")")
         .unwrap();
     s.run("DropDownList1Button3:Click()").unwrap();
-    assert!(shown(&s, "OpacityFrame"));
+    assert!(shown(&mut s, "OpacityFrame"));
     assert_eq!(
         s.eval::<(String, String, String, f64, f64)>(
             "local p, r, rp, x, y = OpacityFrame:GetPoint(1) return p, r:GetName(), rp, x, y"
@@ -1003,14 +1060,14 @@ fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
 
     // The slider's `<OnValueChanged>` repaints through `OpacityFrame.opacityFunc`.
     s.run("OpacityFrameSlider:SetValue(0.25)").unwrap();
-    let alpha = |s: &UiScript, f: &str| num(s, &format!("{f}:GetAlpha()"));
+    let alpha = |s: &mut Lent, f: &str| num(s, &format!("{f}:GetAlpha()"));
     for f in [
         "BattlefieldMinimapBackground",
         "BattlefieldMinimap1",
         "BattlefieldMinimap12",
     ] {
         assert!(
-            (alpha(&s, f) - 0.75).abs() < 1e-6,
+            (alpha(&mut s, f) - 0.75).abs() < 1e-6,
             "{f} takes the plain 1 - value"
         );
     }
@@ -1020,25 +1077,25 @@ fn the_dropdown_and_the_opacity_slider_drive_the_saved_options() {
         "BattlefieldMinimapCorner",
     ] {
         assert!(
-            (alpha(&s, f) - 0.6).abs() < 1e-6,
+            (alpha(&mut s, f) - 0.6).abs() < 1e-6,
             "{f} takes a further 0.15 off, got {}",
-            alpha(&s, f)
+            alpha(&mut s, f)
         );
     }
     // At the bottom of the second tier the subtraction stops rather than going negative.
     s.run("OpacityFrameSlider:SetValue(0.9)").unwrap();
-    assert!((alpha(&s, "BattlefieldMinimapBackground") - 0.1).abs() < 1e-6);
+    assert!((alpha(&mut s, "BattlefieldMinimapBackground") - 0.1).abs() < 1e-6);
     assert!(
-        (alpha(&s, "BattlefieldMinimapOverlay1") - 0.1).abs() < 1e-6,
+        (alpha(&mut s, "BattlefieldMinimapOverlay1") - 0.1).abs() < 1e-6,
         "under 0.15 the overlays keep the plain alpha"
     );
 
     // Dismissing the frame runs `saveOpacityFunc`, which writes the saved table.
     s.run("OpacityFrameCloseButton:Click()").unwrap();
-    assert!(!shown(&s, "OpacityFrame"));
+    assert!(!shown(&mut s, "OpacityFrame"));
     assert!(
-        (num(&s, "BattlefieldMinimapOptions.opacity") - 0.9).abs() < 1e-6,
+        (num(&mut s, "BattlefieldMinimapOptions.opacity") - 0.9).abs() < 1e-6,
         "the close saved the slider's value for next login"
     );
-    quiet(&s);
+    quiet(&mut s);
 }

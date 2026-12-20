@@ -13,8 +13,6 @@
 //!   the other way (`0x57d5b0`).
 
 pub(crate) mod blips;
-/// Where a party member is, shared with the world map so the two surfaces never disagree.
-pub(crate) use blips::party_member_pos;
 mod composite;
 mod interior;
 /// The minimap ping, engine-owned and pinned to a world point.
@@ -1158,7 +1156,7 @@ fn draw_minimap(world: &mut World) {
 
 /// The world map's refresh over its current map (`0x50f490`), which drops the cleared gossip point.
 fn refresh_world_map_marker(world: &mut World) {
-    crate::ui_script::safe_world::lend(world, |s| s.set_world_map_gossip_poi(None));
+    crate::ui_script::safe_world::lend(world, |s| s.refresh_world_map());
 }
 
 /// The draw's indoor flag (`0x7f5ba0`): on its edge the flag is written, then
@@ -1281,6 +1279,21 @@ impl MinimapLive<'_> {
             .map(|p| p.facing())
             .or_else(cam_facing)?;
         Some(facing.rem_euclid(std::f32::consts::TAU))
+    }
+
+    /// The facing of the held object the active camera follows (`0x5449f0`), `None` with no
+    /// target or an unheld one; `player_held` is whether the active player object is held, the
+    /// camera's target when it follows no remote subject.
+    pub(crate) fn camera_target_object_facing(&self, player_held: bool) -> Option<f32> {
+        if let Some(subject) = self.subject.as_deref() {
+            if subject.unheld_subject {
+                return None;
+            }
+            if let Some(remote) = subject.remote {
+                return Some(remote.facing);
+            }
+        }
+        player_held.then(|| self.player.as_ref().map(|p| p.facing()))?
     }
 
     /// The indoor flag the minimap's draw last wrote (`0x7f5ba0`).

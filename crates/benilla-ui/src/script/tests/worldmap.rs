@@ -1,7 +1,9 @@
 //! The world-map engine over a catalog shaped like 12340's: the four selection cells and their
 //! one setter, which fires `WORLD_MAP_UPDATE` inside the verb that moved it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::common::script;
 use crate::script::*;
@@ -244,27 +246,203 @@ fn catalog() -> WorldMapCatalog {
     }
 }
 
-fn player_at(map: u32, x: f32, y: f32, zone: u32) -> WorldMapFeed {
-    WorldMapFeed {
-        player: Some(WorldMapPlayer {
-            pos: WorldMapPoint::flat(map, x, y),
-            facing: 0.0,
-            zone,
-            wmo_group: 0,
-        }),
-        ..Default::default()
+/// Our guid, `"player"`'s token in the map tests' resolved world.
+const ME: u64 = 0x10;
+
+/// The world the map's verbs read at their call, the tests' own answers for the lent view.
+#[derive(Clone, Debug, Default)]
+struct MapWorld {
+    player: Option<WorldMapPlayer>,
+    words: Option<Vec<u32>>,
+    corpse: Option<WorldMapPoint>,
+    release: Option<WorldMapPoint>,
+    gossip: Option<WorldMapPoiView>,
+    /// The positions `GetPlayerMapPosition` answers, by guid (besides the player's own).
+    units: HashMap<u64, WorldMapPoint>,
+    /// The `party1..4` and `raid1..` roster guids, 0-based.
+    party: Vec<u64>,
+    raid: Vec<u64>,
+}
+
+/// The live view over a [`MapWorld`], reading it at each call.
+struct MapView(Rc<RefCell<MapWorld>>);
+
+impl LiveState for MapView {
+    fn unit_flags(&self, _: u64) -> Option<u32> {
+        None
+    }
+    fn unit_health(&self, _: u64) -> Option<u32> {
+        None
+    }
+    fn active_player(&self) -> Option<u64> {
+        self.0.borrow().player.map(|_| ME)
+    }
+    fn active_player_held(&self) -> bool {
+        self.0.borrow().player.is_some()
+    }
+    fn has_control(&self) -> bool {
+        true
+    }
+    fn far_sight(&self) -> bool {
+        false
+    }
+    fn unit_base(&self, base: UnitBase) -> Option<u64> {
+        let w = self.0.borrow();
+        Some(match base {
+            UnitBase::Player => {
+                if w.player.is_some() {
+                    ME
+                } else {
+                    0
+                }
+            }
+            UnitBase::Party(row) => w.party.get(row as usize).copied().unwrap_or(0),
+            UnitBase::Raid(row) => w.raid.get(row as usize).copied().unwrap_or(0),
+            _ => 0,
+        })
+    }
+    fn unit_token(&self, base: UnitBase, hops: Hops<'_>, _focus: u64) -> Option<Option<u64>> {
+        if hops.is_empty() {
+            Some(Some(self.unit_base(base)?))
+        } else {
+            Some(None)
+        }
+    }
+    fn unit_tables(&self) -> Option<UnitGuids> {
+        let w = self.0.borrow();
+        let mut party = [0u64; 4];
+        for (slot, &guid) in party.iter_mut().zip(&w.party) {
+            *slot = guid;
+        }
+        Some(UnitGuids {
+            player: if w.player.is_some() { ME } else { 0 },
+            party,
+            raid: w.raid.clone(),
+            ..Default::default()
+        })
+    }
+    fn world_map_unit_position(&self, guid: u64) -> Option<WorldMapPoint> {
+        let w = self.0.borrow();
+        if guid == ME {
+            return w.player.map(|p| p.pos);
+        }
+        w.units.get(&guid).copied()
+    }
+    fn world_map_player(&self) -> Option<WorldMapPlayer> {
+        self.0.borrow().player
+    }
+    fn world_map_wmo_group(&self) -> u32 {
+        self.0.borrow().player.map_or(0, |p| p.wmo_group)
+    }
+    fn world_map_explored_words(&self) -> Option<Vec<u32>> {
+        let w = self.0.borrow();
+        w.player?;
+        Some(w.words.clone().unwrap_or_default())
+    }
+    fn world_map_corpse(&self) -> Option<WorldMapPoint> {
+        self.0.borrow().corpse
+    }
+    fn world_map_release(&self) -> Option<WorldMapPoint> {
+        self.0.borrow().release
+    }
+    fn world_map_gossip_poi(&self) -> Option<WorldMapPoiView> {
+        self.0.borrow().gossip.clone()
+    }
+    fn world_map_arrow_facing(&self) -> Option<f32> {
+        None
     }
 }
 
-fn map(s: &mut UiScript) -> (Option<String>, i64, i64) {
+/// A VM with its map world: every call into Lua lends the world's live view.
+struct MapSession {
+    s: RefCell<UiScript>,
+    world: Rc<RefCell<MapWorld>>,
+}
+
+impl MapSession {
+    fn new(s: UiScript, world: MapWorld) -> Self {
+        Self {
+            s: RefCell::new(s),
+            world: Rc::new(RefCell::new(world)),
+        }
+    }
+    fn lend<R>(&self, f: impl FnOnce(&mut UiScript) -> R) -> R {
+        let mut s = self.s.borrow_mut();
+        let mut view = MapView(self.world.clone());
+        s.with_live(&mut view, f)
+    }
+    fn run(&self, src: &str) -> mlua::Result<()> {
+        self.lend(|s| s.run(src))
+    }
+    fn eval<T: mlua::FromLuaMulti>(&self, src: &str) -> mlua::Result<T> {
+        self.lend(|s| s.eval::<T>(src))
+    }
+    fn arity(&self, expr: &str) -> mlua::Result<usize> {
+        self.lend(|s| s.arity(expr))
+    }
+    fn tick(&self, elapsed: f32) {
+        self.lend(|s| s.tick(elapsed));
+    }
+    fn visual_epoch(&self) -> u64 {
+        self.s.borrow().visual_epoch()
+    }
+    fn world_map_selection(&self) -> WorldMapSelection {
+        self.s.borrow().world_map_selection()
+    }
+    fn set_world_map_catalog(&self, catalog: WorldMapCatalog) {
+        self.lend(|s| s.set_world_map_catalog(catalog));
+    }
+    fn set_world_map_world_states(&self, states: HashMap<u32, i32>) {
+        self.lend(|s| s.set_world_map_world_states(states));
+    }
+    fn set_world_map_explored(&self, words: Vec<u32>) {
+        self.world.borrow_mut().words = Some(words);
+        self.lend(|s| s.world_map_explored_moved());
+    }
+    fn set_world_map_gossip_poi(&self, marker: Option<WorldMapPoiView>) {
+        self.world.borrow_mut().gossip = marker;
+        self.lend(|s| s.world_map_gossip_poi_set());
+    }
+    fn sync_world_map_to_player_zone(&self) {
+        self.lend(|s| s.sync_world_map_to_player_zone());
+    }
+    fn set_player_world(&self, player: Option<WorldMapPlayer>) {
+        self.world.borrow_mut().player = player;
+    }
+    fn update(&self, f: impl FnOnce(&mut MapWorld)) {
+        f(&mut self.world.borrow_mut());
+    }
+    fn register_cvars<'a>(&self, vars: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.s.borrow().register_cvars(vars);
+    }
+    fn seed_quest_log(&self, state: QuestLogState) {
+        self.s.borrow_mut().seed_quest_log(state);
+    }
+    fn apply_quest_pois(&self, pois: Vec<QuestPoiView>) {
+        self.s.borrow_mut().apply_quest_pois(pois);
+    }
+}
+
+fn player_at(map: u32, x: f32, y: f32, zone: u32) -> WorldMapPlayer {
+    WorldMapPlayer {
+        pos: WorldMapPoint::flat(map, x, y),
+        zone,
+        wmo_group: 0,
+    }
+}
+
+fn map(s: &MapSession) -> (Option<String>, i64, i64) {
     s.eval("return GetMapInfo(), GetCurrentMapContinent(), GetCurrentMapZone()")
         .unwrap()
 }
 
-fn vm() -> UiScript {
-    let mut s = script();
+fn vm() -> MapSession {
+    let world = MapWorld {
+        player: Some(player_at(0, -1500.0, -9500.0, 12)),
+        ..Default::default()
+    };
+    let s = MapSession::new(script(), world);
     s.set_world_map_catalog(catalog());
-    s.set_world_map_feed(player_at(0, -1500.0, -9500.0, 12));
     s
 }
 
@@ -272,7 +450,7 @@ fn vm() -> UiScript {
 /// -1 the cosmic one, and past the catalog it raises.
 #[test]
 fn set_map_zoom_walks_the_levels_and_raises_past_the_catalog() {
-    let mut s = vm();
+    let s = vm();
     assert_eq!(
         s.eval::<Vec<String>>("return { GetMapContinents() }")
             .unwrap(),
@@ -290,20 +468,20 @@ fn set_map_zoom_walks_the_levels_and_raises_past_the_catalog() {
         .unwrap());
 
     s.run("SetMapZoom(2)").unwrap();
-    assert_eq!(map(&mut s), (Some("Azeroth".into()), 2, 0));
+    assert_eq!(map(&s), (Some("Azeroth".into()), 2, 0));
     s.run("SetMapZoom(2, 1)").unwrap();
-    assert_eq!(map(&mut s), (Some("Elwynn".into()), 2, 1));
+    assert_eq!(map(&s), (Some("Elwynn".into()), 2, 1));
     s.run("SetMapZoom(2, 9)").unwrap();
     assert_eq!(
-        map(&mut s),
+        map(&s),
         (Some("Azeroth".into()), 2, 0),
         "a zone past the list is none"
     );
     s.run("SetMapZoom(0)").unwrap();
-    assert_eq!(map(&mut s), (None, 0, 0), "the Azeroth sheet");
+    assert_eq!(map(&s), (None, 0, 0), "the Azeroth sheet");
     assert!(s.eval::<bool>("return IsZoomOutAvailable()").unwrap());
     s.run("SetMapZoom(-1)").unwrap();
-    assert_eq!(map(&mut s), (None, -1, 0), "the cosmic sheet");
+    assert_eq!(map(&s), (None, -1, 0), "the cosmic sheet");
     assert!(!s.eval::<bool>("return IsZoomOutAvailable()").unwrap());
     assert_eq!(s.eval::<i64>("return GetCurrentMapAreaID()").unwrap(), 0);
 
@@ -323,20 +501,20 @@ fn set_map_zoom_walks_the_levels_and_raises_past_the_catalog() {
 /// instance row its own map.
 #[test]
 fn set_map_by_id_takes_the_area_id_less_one() {
-    let mut s = vm();
+    let s = vm();
     s.run("SetMapZoom(2, 3)").unwrap();
     assert_eq!(s.eval::<i64>("return GetCurrentMapAreaID()").unwrap(), 302);
     s.run("SetMapZoom(1) SetMapByID(GetCurrentMapAreaID() - 1)")
         .unwrap();
-    assert_eq!(map(&mut s), (Some("Kalimdor".into()), 1, 0));
+    assert_eq!(map(&s), (Some("Kalimdor".into()), 1, 0));
     s.run("SetMapByID(301)").unwrap();
-    assert_eq!(map(&mut s), (Some("StormwindCity".into()), 2, 3));
+    assert_eq!(map(&s), (Some("StormwindCity".into()), 2, 3));
     s.run("SetMapByID(14)").unwrap();
-    assert_eq!(map(&mut s), (Some("Azeroth".into()), 2, 0));
+    assert_eq!(map(&s), (Some("Azeroth".into()), 2, 0));
 
     // Ulduar: no continent draws map 603, and floor 0 is its terrain.
     assert!(s.eval::<bool>("return SetMapByID(529)").unwrap());
-    assert_eq!(map(&mut s), (Some("Ulduar".into()), -1, 0));
+    assert_eq!(map(&s), (Some("Ulduar".into()), -1, 0));
     assert_eq!(
         s.eval::<(Option<i64>, i64, i64)>(
             "return DungeonUsesTerrainMap(), GetCurrentMapDungeonLevel(), GetNumDungeonMapLevels()"
@@ -361,9 +539,9 @@ fn set_map_by_id_takes_the_area_id_less_one() {
 /// `DungeonMap` rows.
 #[test]
 fn a_zone_with_a_default_floor_opens_on_it() {
-    let mut s = vm();
+    let s = vm();
     s.run("SetMapZoom(4, 2)").unwrap();
-    assert_eq!(map(&mut s), (Some("Dalaran".into()), 4, 2));
+    assert_eq!(map(&s), (Some("Dalaran".into()), 4, 2));
     assert_eq!(
         s.eval::<(i64, i64, Option<i64>)>(
             "return GetCurrentMapDungeonLevel(), GetNumDungeonMapLevels(), DungeonUsesTerrainMap()"
@@ -390,7 +568,7 @@ fn a_zone_with_a_default_floor_opens_on_it() {
     );
     assert!(s.eval::<bool>("return IsZoomOutAvailable()").unwrap());
     s.run("ZoomOut()").unwrap();
-    assert_eq!(map(&mut s), (Some("CrystalsongForest".into()), 4, 1));
+    assert_eq!(map(&s), (Some("CrystalsongForest".into()), 4, 1));
 }
 
 /// #82: each selection verb runs the setter and fires `WORLD_MAP_UPDATE` before it returns, so
@@ -410,7 +588,7 @@ fn world_map_update_fires_inside_each_selection_verb() {
         "#,
     )
     .unwrap();
-    let after = |s: &mut UiScript, call: &str| -> Vec<String> {
+    let after = |s: &mut MapSession, call: &str| -> Vec<String> {
         s.run(&format!("seen = {{}} {call} heard = seen")).unwrap();
         s.eval("return heard").unwrap()
     };
@@ -446,35 +624,31 @@ fn world_map_update_fires_inside_each_selection_verb() {
 /// an instance row, an instance's entrance, else the cosmic sheet; with no player the Azeroth one.
 #[test]
 fn set_map_to_current_zone_resolves_the_players_map() {
-    let mut s = vm();
+    let s = vm();
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(map(&mut s), (Some("Elwynn".into()), 2, 1));
+    assert_eq!(map(&s), (Some("Elwynn".into()), 2, 1));
 
     // Silvermoon's neighbourhood on map 530 draws on the Eastern Kingdoms.
-    s.set_world_map_feed(player_at(530, 9400.0, -6800.0, 3430));
+    s.set_player_world(Some(player_at(530, 9400.0, -6800.0, 3430)));
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(map(&mut s), (Some("EversongWoods".into()), 2, 2));
+    assert_eq!(map(&s), (Some("EversongWoods".into()), 2, 2));
 
-    s.set_world_map_feed(player_at(603, 0.0, 0.0, 4273));
+    s.set_player_world(Some(player_at(603, 0.0, 0.0, 4273)));
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(map(&mut s), (Some("Ulduar".into()), -1, 0));
+    assert_eq!(map(&s), (Some("Ulduar".into()), -1, 0));
 
     // An instance with no row, its entrance in the Eastern Kingdoms off any zone's cell.
-    s.set_world_map_feed(player_at(36, 0.0, 0.0, 1581));
+    s.set_player_world(Some(player_at(36, 0.0, 0.0, 1581)));
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(map(&mut s), (Some("Azeroth".into()), 2, 0));
+    assert_eq!(map(&s), (Some("Azeroth".into()), 2, 0));
 
-    s.set_world_map_feed(player_at(999, 0.0, 0.0, 1));
+    s.set_player_world(Some(player_at(999, 0.0, 0.0, 1)));
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(
-        map(&mut s),
-        (None, -1, 0),
-        "a true orphan: the cosmic sheet"
-    );
+    assert_eq!(map(&s), (None, -1, 0), "a true orphan: the cosmic sheet");
 
-    s.set_world_map_feed(WorldMapFeed::default());
+    s.set_player_world(None);
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(map(&mut s), (None, 0, 0));
+    assert_eq!(map(&s), (None, 0, 0));
 }
 
 /// A position verb projects at call time, through the displayed map: the zone's own rect, the
@@ -482,7 +656,7 @@ fn set_map_to_current_zone_resolves_the_players_map() {
 #[test]
 fn positions_project_onto_the_map_of_the_moment() {
     let mut s = vm();
-    let pos = |s: &mut UiScript| -> (f64, f64) {
+    let pos = |s: &mut MapSession| -> (f64, f64) {
         s.eval(r#"return GetPlayerMapPosition("player")"#).unwrap()
     };
     s.run("SetMapZoom(2, 1)").unwrap();
@@ -497,13 +671,13 @@ fn positions_project_onto_the_map_of_the_moment() {
     let (u, v) = pos(&mut s);
     assert!(u > 0.5 && v > 0.0, "on the sheet's eastern half: {u} {v}");
 
-    s.set_world_map_feed(player_at(530, 0.0, 0.0, 3483));
+    s.set_player_world(Some(player_at(530, 0.0, 0.0, 3483)));
     assert_eq!(
         pos(&mut s),
         (0.0, 0.0),
         "Outland is hidden on the Azeroth sheet"
     );
-    s.set_world_map_feed(player_at(530, 9400.0, -6800.0, 3430));
+    s.set_player_world(Some(player_at(530, 9400.0, -6800.0, 3430)));
     s.run("SetMapZoom(2)").unwrap();
     let (u, v) = pos(&mut s);
     assert!(
@@ -525,7 +699,7 @@ fn the_release_graveyard_projects_like_the_corpse() {
     let mut s = vm();
     s.run("SetMapZoom(2, 1)").unwrap();
     let release =
-        |s: &mut UiScript| -> (f64, f64) { s.eval("return GetDeathReleasePosition()").unwrap() };
+        |s: &mut MapSession| -> (f64, f64) { s.eval("return GetDeathReleasePosition()").unwrap() };
     assert_eq!(release(&mut s), (0.0, 0.0));
     let at = WorldMapPoint {
         map: 0,
@@ -533,10 +707,10 @@ fn the_release_graveyard_projects_like_the_corpse() {
         y: -9500.0,
         z: 0.0,
     };
-    s.set_world_map_feed(WorldMapFeed {
-        release: Some(at),
-        corpse: Some(at),
-        ..player_at(0, -1500.0, -9500.0, 12)
+    s.update(|w| {
+        w.player = Some(player_at(0, -1500.0, -9500.0, 12));
+        w.release = Some(at);
+        w.corpse = Some(at);
     });
     let (u, v) = release(&mut s);
     assert!(
@@ -553,7 +727,7 @@ fn the_release_graveyard_projects_like_the_corpse() {
 #[test]
 fn landmarks_pass_their_gates_and_answer_seven_values() {
     let mut s = vm();
-    let names = |s: &mut UiScript| -> Vec<String> {
+    let names = |s: &mut MapSession| -> Vec<String> {
         s.eval("local t = {} for i = 1, GetNumMapLandmarks() do t[i] = GetMapLandmarkInfo(i) end return t")
             .unwrap()
     };
@@ -623,7 +797,7 @@ fn landmarks_pass_their_gates_and_answer_seven_values() {
 /// its map point.
 #[test]
 fn overlays_reveal_at_zone_level_only() {
-    let mut s = vm();
+    let s = vm();
     s.run("SetMapZoom(2, 1)").unwrap();
     assert_eq!(
         s.eval::<i64>("return GetNumMapOverlays()").unwrap(),
@@ -656,21 +830,21 @@ fn overlays_reveal_at_zone_level_only() {
 /// nothing on a direct row or the cosmic sheet.
 #[test]
 fn process_map_click_drills_down() {
-    let mut s = vm();
+    let s = vm();
     s.run("SetMapZoom(0) ProcessMapClick(0.80, 0.50)").unwrap();
-    assert_eq!(map(&mut s), (Some("Azeroth".into()), 2, 0));
+    assert_eq!(map(&s), (Some("Azeroth".into()), 2, 0));
     s.run("ProcessMapClick(0.5, 0.5)").unwrap();
-    assert_eq!(map(&mut s), (Some("Azeroth".into()), 2, 0), "open sea");
+    assert_eq!(map(&s), (Some("Azeroth".into()), 2, 0), "open sea");
     s.run("ProcessMapClick(0.452843, 0.720880)").unwrap();
-    assert_eq!(map(&mut s), (Some("Elwynn".into()), 2, 1));
+    assert_eq!(map(&s), (Some("Elwynn".into()), 2, 1));
     s.run("ProcessMapClick(0.5, 0.5)").unwrap();
     assert_eq!(
-        map(&mut s),
+        map(&s),
         (Some("StormwindCity".into()), 2, 3),
         "a city inside the zone"
     );
     s.run("SetMapZoom(-1) ProcessMapClick(0.80, 0.50)").unwrap();
-    assert_eq!(map(&mut s), (None, -1, 0));
+    assert_eq!(map(&s), (None, -1, 0));
     let err = s.run("ProcessMapClick(1)").unwrap_err().to_string();
     assert!(err.contains("Usage: ProcessMapClick(x, y)"));
 }
@@ -681,7 +855,7 @@ fn process_map_click_drills_down() {
 fn the_highlight_follows_the_level() {
     let mut s = vm();
     type Answer = (Option<String>, Option<String>, f64, f64, f64, f64, f64, f64);
-    let hover = |s: &mut UiScript, x: f32, y: f32| -> Answer {
+    let hover = |s: &mut MapSession, x: f32, y: f32| -> Answer {
         s.eval(&format!("return UpdateMapHighlight({x}, {y})"))
             .unwrap()
     };
@@ -741,7 +915,7 @@ fn get_map_info_answers_the_art_height() {
 /// event for the next tick.
 #[test]
 fn a_data_push_refreshes_in_place_and_signals_the_event() {
-    let mut s = vm();
+    let s = vm();
     s.run("SetMapByID(529)").unwrap();
     s.tick(0.01);
     s.run(
@@ -755,25 +929,29 @@ fn a_data_push_refreshes_in_place_and_signals_the_event() {
     assert_eq!(s.eval::<i64>("return heard").unwrap(), 1, "at the push");
     s.tick(0.01);
     assert_eq!(s.eval::<i64>("return heard").unwrap(), 1);
-    assert_eq!(map(&mut s), (Some("Ulduar".into()), -1, 0));
+    assert_eq!(map(&s), (Some("Ulduar".into()), -1, 0));
 }
 
 /// The engine's first-entry selection, with no Lua in the loop.
 #[test]
 fn the_engine_selects_the_players_zone_on_first_entry() {
-    let mut s = vm();
-    assert_eq!(map(&mut s), (None, 0, 0));
-    // The feed's copy holds no zone yet: the lookup keys on the one the feedback wrote
-    // (`0x5204e4`, read at `0x547850`).
-    s.set_world_map_feed(player_at(0, -1500.0, -9500.0, 0));
-    s.sync_world_map_to_player_zone(12);
-    assert_eq!(map(&mut s), (Some("Elwynn".into()), 2, 1));
+    let s = vm();
+    assert_eq!(map(&s), (None, 0, 0));
+    // The player's zone is zero until the feedback writes it (`0x5204e4`, read at `0x547850`).
+    s.set_player_world(Some(player_at(0, -1500.0, -9500.0, 0)));
+    s.update(|w| {
+        if let Some(player) = w.player.as_mut() {
+            player.zone = 12;
+        }
+    });
+    s.sync_world_map_to_player_zone();
+    assert_eq!(map(&s), (Some("Elwynn".into()), 2, 1));
 }
 
 /// The debug verbs are the reference's: no objects, nothing returned.
 #[test]
 fn the_debug_map_verbs_answer_nothing() {
-    let mut s = vm();
+    let s = vm();
     assert_eq!(s.eval::<i64>("return GetNumMapDebugObjects()").unwrap(), 0);
     for call in [
         "HasDebugZoneMap()",
@@ -805,19 +983,19 @@ fn the_debug_map_verbs_answer_nothing() {
     );
 }
 
-/// A moving player's feed is no extract input: the map's Lua reads it through its verbs, so a new
-/// position leaves the mutation count standing, while the verbs still answer the new place.
+/// A moving player is no extract input: the map's Lua reads the position through its verbs, so a
+/// new position leaves the mutation count standing, while the verbs still answer the new place.
 #[test]
 fn a_moving_player_leaves_the_mutation_count_standing() {
     let mut s = vm();
     s.run("SetMapZoom(2, 1)").unwrap();
-    let pos = |s: &mut UiScript| -> (f64, f64) {
+    let pos = |s: &mut MapSession| -> (f64, f64) {
         s.eval(r#"return GetPlayerMapPosition("player")"#).unwrap()
     };
     let at = pos(&mut s);
     let before = s.visual_epoch();
-    s.set_world_map_feed(player_at(0, -1510.0, -9490.0, 12));
-    assert_eq!(s.visual_epoch(), before, "a feed write moved the count");
+    s.set_player_world(Some(player_at(0, -1510.0, -9490.0, 12)));
+    assert_eq!(s.visual_epoch(), before, "a position write moved the count");
     assert_ne!(pos(&mut s), at, "the verb answers the new place");
 }
 
@@ -849,15 +1027,11 @@ fn floors() -> WorldMapCatalog {
 }
 
 /// The player at a height, standing in a WMO group.
-fn standing(map: u32, [x, y, z]: [f32; 3], zone: u32, wmo_group: u32) -> WorldMapFeed {
-    WorldMapFeed {
-        player: Some(WorldMapPlayer {
-            pos: WorldMapPoint { map, x, y, z },
-            facing: 0.0,
-            zone,
-            wmo_group,
-        }),
-        ..Default::default()
+fn standing(map: u32, [x, y, z]: [f32; 3], zone: u32, wmo_group: u32) -> WorldMapPlayer {
+    WorldMapPlayer {
+        pos: WorldMapPoint { map, x, y, z },
+        zone,
+        wmo_group,
     }
 }
 
@@ -866,10 +1040,10 @@ fn standing(map: u32, [x, y, z]: [f32; 3], zone: u32, wmo_group: u32) -> WorldMa
 /// when the lookup finds none.
 #[test]
 fn an_instance_opens_on_the_floor_under_the_player() {
-    let mut s = script();
+    let mut s = MapSession::new(script(), MapWorld::default());
     s.set_world_map_catalog(floors());
-    let open = |s: &mut UiScript, feed| {
-        s.set_world_map_feed(feed);
+    let open = |s: &mut MapSession, player| {
+        s.set_player_world(Some(player));
         s.run("SetMapToCurrentZone()").unwrap();
         (
             s.world_map_selection(),
@@ -928,7 +1102,7 @@ fn an_instance_opens_on_the_floor_under_the_player() {
 /// only without one on its parent.
 #[test]
 fn a_rectless_zone_opens_on_the_floor_under_the_player() {
-    let mut s = script();
+    let s = MapSession::new(script(), MapWorld::default());
     s.set_world_map_catalog(floors());
     let dalaran = |dungeon_map| WorldMapSelection {
         continent: -2,
@@ -936,22 +1110,22 @@ fn a_rectless_zone_opens_on_the_floor_under_the_player() {
         dungeon_map,
         direct: 504,
     };
-    s.set_world_map_feed(standing(571, [5800.0, 600.0, 640.0], 4395, 9002));
+    s.set_player_world(Some(standing(571, [5800.0, 600.0, 640.0], 4395, 9002)));
     s.run("SetMapToCurrentZone()").unwrap();
     assert_eq!(s.world_map_selection(), dalaran(26));
     assert_eq!(
         s.eval::<i64>("return GetCurrentMapDungeonLevel()").unwrap(),
         2
     );
-    s.set_world_map_feed(standing(571, [5800.0, 600.0, 650.0], 4395, 9001));
+    s.set_player_world(Some(standing(571, [5800.0, 600.0, 650.0], 4395, 9001)));
     s.run("SetMapToCurrentZone()").unwrap();
     assert_eq!(s.world_map_selection(), dalaran(27));
-    s.set_world_map_feed(standing(571, [5800.0, 600.0, 650.0], 4395, 0));
+    s.set_player_world(Some(standing(571, [5800.0, 600.0, 650.0], 4395, 0)));
     s.run("SetMapToCurrentZone()").unwrap();
-    assert_eq!(map(&mut s), (Some("CrystalsongForest".into()), 4, 1));
+    assert_eq!(map(&s), (Some("CrystalsongForest".into()), 4, 1));
     // The first-entry sync takes the same walk.
-    s.set_world_map_feed(standing(571, [5800.0, 600.0, 640.0], 4395, 9002));
-    s.sync_world_map_to_player_zone(4395);
+    s.set_player_world(Some(standing(571, [5800.0, 600.0, 640.0], 4395, 9002)));
+    s.sync_world_map_to_player_zone();
     assert_eq!(s.world_map_selection(), dalaran(26));
 }
 
@@ -960,22 +1134,25 @@ fn a_rectless_zone_opens_on_the_floor_under_the_player() {
 /// WMO group and the position's own height.
 #[test]
 fn a_position_draws_on_the_floor_it_stands_on() {
-    let mut s = script();
+    let mut s = MapSession::new(script(), MapWorld::default());
     s.set_world_map_catalog(floors());
-    let mut feed = standing(603, [100.0, -200.0, 500.0], 4273, 9101);
+    s.set_player_world(Some(standing(603, [100.0, -200.0, 500.0], 4273, 9101)));
     // A streamed party member below height 400, and one known by its stats alone, at height 0.
-    feed.party = vec![
-        Some(WorldMapPoint {
-            map: 603,
-            x: 100.0,
-            y: -200.0,
-            z: 390.0,
-        }),
-        Some(WorldMapPoint::flat(603, 250.0, 250.0)),
-    ];
-    s.set_world_map_feed(feed);
+    s.update(|w| {
+        w.party = vec![0x21, 0x22];
+        w.units.insert(
+            0x21,
+            WorldMapPoint {
+                map: 603,
+                x: 100.0,
+                y: -200.0,
+                z: 390.0,
+            },
+        );
+        w.units.insert(0x22, WorldMapPoint::flat(603, 250.0, 250.0));
+    });
     s.run("SetMapToCurrentZone()").unwrap();
-    let pos = |s: &mut UiScript, unit: &str| -> (f64, f64) {
+    let pos = |s: &mut MapSession, unit: &str| -> (f64, f64) {
         s.eval(&format!("return GetPlayerMapPosition('{unit}')"))
             .unwrap()
     };
@@ -1011,7 +1188,7 @@ fn a_position_draws_on_the_floor_it_stands_on() {
 /// floor is under the player.
 #[test]
 fn a_quest_icon_projects_onto_the_displayed_floor() {
-    let mut s = script();
+    let s = MapSession::new(script(), MapWorld::default());
     s.register_cvars([("questPOI", "1")]);
     s.set_world_map_catalog(floors());
     s.seed_quest_log(QuestLogState {
@@ -1035,7 +1212,7 @@ fn a_quest_icon_projects_onto_the_displayed_floor() {
             priority: 0,
         }],
     }]);
-    s.set_world_map_feed(standing(603, [0.0, 0.0, 0.0], 4273, 0));
+    s.set_player_world(Some(standing(603, [0.0, 0.0, 0.0], 4273, 0)));
     s.run("SetMapByID(529) SetDungeonMapLevel(3) QuestPOIUpdateIcons()")
         .unwrap();
     assert_eq!(s.world_map_selection().dungeon_map, 71);
@@ -1054,4 +1231,50 @@ fn a_quest_icon_projects_onto_the_displayed_floor() {
         0,
         "the region is on floor 2 alone"
     );
+}
+
+/// The landmark build skips a gossip point whose world position is `(0, 0)` before projecting it
+/// (`0x5465fb`), so a zone rect holding the origin does not show it.
+#[test]
+fn a_zero_world_gossip_point_is_not_a_landmark() {
+    let s = MapSession::new(script(), MapWorld::default());
+    s.set_world_map_catalog(WorldMapCatalog {
+        continents: vec![WorldMapContinentView {
+            id: 14,
+            map_id: 0,
+            name: "Eastern Kingdoms".into(),
+            map_file: "Azeroth".into(),
+            zones: vec![WorldMapZoneView {
+                id: 30,
+                name: "Elwynn Forest".into(),
+                area_id: 12,
+                map_id: 0,
+                display_map_id: -1,
+                map_file: "Elwynn".into(),
+                loc_rect: (1000.0, -1000.0, 1000.0, -1000.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    s.set_player_world(Some(player_at(0, 0.0, 0.0, 12)));
+    s.run("SetMapToCurrentZone()").unwrap();
+    assert_eq!(s.eval::<i64>("return GetNumMapLandmarks()").unwrap(), 0);
+    s.set_world_map_gossip_poi(Some(WorldMapPoiView {
+        name: "Origin".into(),
+        pos: WorldMapPoint::flat(0, 0.0, 0.0),
+        ..Default::default()
+    }));
+    assert_eq!(
+        s.eval::<i64>("return GetNumMapLandmarks()").unwrap(),
+        0,
+        "a zero world point is skipped before the projection"
+    );
+    s.set_world_map_gossip_poi(Some(WorldMapPoiView {
+        name: "Here".into(),
+        pos: WorldMapPoint::flat(0, 100.0, 100.0),
+        ..Default::default()
+    }));
+    assert_eq!(s.eval::<i64>("return GetNumMapLandmarks()").unwrap(), 1);
 }

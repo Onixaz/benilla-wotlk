@@ -3588,15 +3588,13 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         // The explored words' watch, one handler over the 128, once per update (`0x5470d0`): the map set again over its cells against the bits as they stand (`0x546310`).
         if is_explored_watch(index) {
             if !std::mem::replace(&mut explored_done, true) {
-                let words = sc
+                let watched = sc
                     .index
                     .0
                     .get(&guid)
-                    .and_then(|&e| sc.stores.get(e).ok())
-                    .map(crate::ui_world_map::explored_words);
-                if let Some(words) = words {
-                    sc.ui
-                        .write(move |script| script.world_map_explored_moved(words));
+                    .is_some_and(|&e| sc.stores.get(e).is_ok());
+                if watched {
+                    sc.ui.write(|script| script.world_map_explored_moved());
                 }
             }
             continue;

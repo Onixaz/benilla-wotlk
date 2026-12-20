@@ -184,19 +184,14 @@ fn arrow_wrappers(lua: &Lua, which: Arrow) -> mlua::Result<Option<[Table; 2]>> {
 }
 
 /// `UpdateWorldMapArrowFrames()` (`0x545fe0`, `0x5449f0`): re-centre all four frames and copy
-/// the camera-tracked object's facing, the player's; with no player the facing stays.
+/// the held camera target's facing; with no held target the facing stays.
 fn update(lua: &Lua) -> mlua::Result<()> {
+    let facing = super::live::read_live(|l| l.world_map_arrow_facing()).flatten();
     for which in [Arrow::World, Arrow::Mini] {
         let Some(wrappers) = arrow_wrappers(lua, which)? else {
             continue;
         };
-        let (facing, facts) = {
-            let mut model = crate::script::model_mut_of(lua);
-            (
-                model.worldmap.player_facing(),
-                model.model_facts_for(ARROW_MODEL),
-            )
-        };
+        let facts = crate::script::model_mut_of(lua).model_facts_for(ARROW_MODEL);
         for wrapper in &wrappers {
             super::modelframe::with_model(lua, wrapper, |m| {
                 m.position = centre_of(facts.as_deref());
@@ -608,26 +603,43 @@ mod tests {
         s.run("ShowWorldMapArrowFrame(1)").unwrap();
         assert!(s.eval::<bool>("return arrow:IsShown()").unwrap());
 
-        s.set_world_map_feed(crate::script::WorldMapFeed {
-            player: Some(crate::script::WorldMapPlayer {
-                facing: 1.25,
-                ..Default::default()
-            }),
-            ..Default::default()
+        struct Facing(Option<f32>);
+        impl crate::script::LiveState for Facing {
+            fn unit_flags(&self, _: u64) -> Option<u32> {
+                None
+            }
+            fn unit_health(&self, _: u64) -> Option<u32> {
+                None
+            }
+            fn active_player(&self) -> Option<u64> {
+                None
+            }
+            fn has_control(&self) -> bool {
+                true
+            }
+            fn far_sight(&self) -> bool {
+                false
+            }
+            fn world_map_arrow_facing(&self) -> Option<f32> {
+                self.0
+            }
+        }
+        s.with_live(&mut Facing(Some(1.25)), |s| {
+            s.run("UpdateWorldMapArrowFrames()").unwrap();
+            let (facing, effect) = s
+                .eval::<(f32, f32)>("return arrow:GetFacing(), PlayerArrowEffectFrame:GetFacing()")
+                .unwrap();
+            assert!(
+                (facing - 1.25).abs() < 1e-6 && facing == effect,
+                "the tracked object's facing, on both: {facing} {effect}"
+            );
         });
-        s.run("UpdateWorldMapArrowFrames()").unwrap();
-        let (facing, effect) = s
-            .eval::<(f32, f32)>("return arrow:GetFacing(), PlayerArrowEffectFrame:GetFacing()")
-            .unwrap();
-        assert!(
-            (facing - 1.25).abs() < 1e-6 && facing == effect,
-            "the tracked object's facing, on both: {facing} {effect}"
-        );
-        s.set_world_map_feed(crate::script::WorldMapFeed::default());
-        s.run("UpdateWorldMapArrowFrames()").unwrap();
-        assert!(
-            (s.eval::<f32>("return arrow:GetFacing()").unwrap() - 1.25).abs() < 1e-6,
-            "no tracked object: the facing does not move"
-        );
+        s.with_live(&mut Facing(None), |s| {
+            s.run("UpdateWorldMapArrowFrames()").unwrap();
+            assert!(
+                (s.eval::<f32>("return arrow:GetFacing()").unwrap() - 1.25).abs() < 1e-6,
+                "no tracked object: the facing does not move"
+            );
+        });
     }
 }

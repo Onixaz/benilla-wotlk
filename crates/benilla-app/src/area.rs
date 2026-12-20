@@ -250,8 +250,8 @@ fn feed_zone_events(world: &mut World, mut seen: Local<crate::ui_script::VmMemo<
     let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, fresh_vm) else {
         return;
     };
-    if let Some(zone) = step.select_map {
-        crate::ui_script::safe_world::lend(world, |s| s.sync_world_map_to_player_zone(zone));
+    if step.select_map.is_some() {
+        crate::ui_script::safe_world::lend(world, |s| s.sync_world_map_to_player_zone());
     }
     let Some(feedback) = step.feedback else {
         return;

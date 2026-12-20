@@ -123,9 +123,6 @@ pub(crate) enum LayerDrain {
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
     /// #1707).
     Cvars,
-    /// The world map's feed and the dev jump off its click, a `UIParent` panel whose verbs 12340
-    /// reads live (#1808).
-    Map,
     /// The barber close's owed stand request, which 12340 runs inside the close (`0x52e9f0` ->
     /// `0x52ea5f`, #1712); the posture queue reads it.
     Barber,
@@ -1156,7 +1153,6 @@ fn map_sets(app: &mut App) {
                     LayerDrain::Idle,
                     LayerDrain::Cursor,
                     LayerDrain::Cvars,
-                    LayerDrain::Map,
                     LayerDrain::Barber,
                     LayerDrain::Present,
                 )

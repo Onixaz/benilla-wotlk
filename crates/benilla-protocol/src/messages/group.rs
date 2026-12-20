@@ -276,8 +276,8 @@ pub(super) fn read_party_command_result(r: &mut impl Read) -> io::Result<(u32, S
 }
 
 /// 12340's `SMSG_PARTY_MEMBER_STATS` mask (`0x6cf9b0`): the member fields that follow, in bit
-/// order. Bit 31 is no field: it sets the record's status `0x20` (`0x6cfad2`), which only the
-/// minimap and world map read, and is not kept.
+/// order. Bit 31 is no field: it sets the record's status `0x20` (`0x6cfad2`), which the minimap
+/// and the world map's unit position read (`0x544575`).
 pub mod party_member_mask {
     pub const STATUS: u32 = 0x0000_0001;
     pub const CUR_HP: u32 = 0x0000_0002;
@@ -320,6 +320,9 @@ pub struct PartyMemberStatsInfo {
     pub arena_opponent: bool,
     /// [`member_status`] bits; the record holds a `u16` (`0x6cfa96`).
     pub status: Option<u16>,
+    /// The mask's high bit `0x80000000`: `Some(true)` sets the record's status bit `0x20`,
+    /// `Some(false)` clears it (`0x6cfad2`); `None` leaves the status as it was.
+    pub status_bit_20: Option<bool>,
     pub cur_hp: Option<u32>,
     pub max_hp: Option<u32>,
     pub power_type: Option<u8>,
@@ -534,6 +537,7 @@ pub(super) fn read_party_member_stats(
     let mask = read_u32_le(r)?;
     let mut info = PartyMemberStatsInfo {
         arena_opponent,
+        status_bit_20: Some(mask & 0x8000_0000 != 0),
         ..Default::default()
     };
 

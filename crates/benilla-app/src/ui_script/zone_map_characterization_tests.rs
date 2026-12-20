@@ -333,7 +333,7 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         pos(&hidden_release),
         [
-            "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.0000,0.0000",
+            "TICK | mappos=0.4245,0.6586 corpsepos=0.0000,0.0000 releasepos=0.4136,0.5878",
             "TICK | mappos=0.4245,0.6586 corpsepos=0.0000,0.0000 releasepos=0.4136,0.5878",
         ],
         "hidden: release"
@@ -354,7 +354,7 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         pos(&hidden_corpse),
         [
-            "TICK | mappos=0.4245,0.6586 corpsepos=0.0000,0.0000 releasepos=0.4136,0.5878",
+            "TICK | mappos=0.4245,0.6586 corpsepos=0.4424,0.6310 releasepos=0.4136,0.5878",
             "TICK | mappos=0.4245,0.6586 corpsepos=0.4424,0.6310 releasepos=0.4136,0.5878",
         ],
         "hidden: corpse"
@@ -363,7 +363,7 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         group(&hidden_party),
         [
-            "TICK | mappos=0.4245,0.6586 mapparty=0.0000,0.0000 mapraid=0.0000,0.0000",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.4245,0.6586 mapraid=0.0000,0.0000",
             "TICK | mappos=0.4245,0.6586 mapparty=0.4245,0.6586 mapraid=0.0000,0.0000",
         ],
         "hidden: party"
@@ -375,8 +375,8 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         group(&hidden_raid),
         [
-            "TICK | mappos=0.4245,0.6586 mapparty=0.4245,0.6586 mapraid=0.0000,0.0000",
-            "TICK | mappos=0.4245,0.6586 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.4804,0.4361 mapraid=0.4245,0.6586",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.4804,0.4361 mapraid=0.4245,0.6586",
         ],
         "hidden: raid"
     );
@@ -418,7 +418,7 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         pos(&shown_release),
         [
-            "TICK | mappos=0.4245,0.6586 corpsepos=0.4424,0.6310 releasepos=0.4136,0.5878",
+            "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.4164,0.4322",
             "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.4164,0.4322",
         ],
         "shown: release"
@@ -445,8 +445,8 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         group(&shown_party),
         [
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4806,0.4365",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4806,0.4365",
         ],
         "shown: party"
     );
@@ -454,8 +454,8 @@ fn the_map_positions_against_the_frames_on_update() {
     assert_eq!(
         group(&shown_raid),
         [
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
-            "TICK | mappos=0.4806,0.4365 mapparty=0.4245,0.6586 mapraid=0.4245,0.6586",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4245,0.6586 mapraid=0.4806,0.4365",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4245,0.6586 mapraid=0.4806,0.4365",
         ],
         "shown: raid"
     );
@@ -486,7 +486,7 @@ fn a_position_written_in_the_turn_reads_at_the_call() {
         [before, after],
         [
             "NOW | mappos=0.4806,0.4365 mapovl=0 mapland=0",
-            "NOW | mappos=0.4806,0.4365 mapovl=0 mapland=0"
+            "NOW | mappos=0.4245,0.6586 mapovl=0 mapland=0"
         ]
     );
     let before_rows = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
@@ -545,8 +545,8 @@ fn a_reload_reads_the_map_at_its_world_entry() {
         [
             vec!["TICK | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string()],
             vec![
-                "WORLD_MAP_UPDATE | mapcont=0 mapzone=0 mappos=0.0000,0.0000 mapovl=0 mapland=0".to_string(),
-                "PLAYER_ENTERING_WORLD | mapcont=0 mapzone=0 mappos=0.0000,0.0000 mapovl=0 mapland=0".to_string(),
+                "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
+                "PLAYER_ENTERING_WORLD | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
                 "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
                 "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
                 "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=7".to_string(),
@@ -561,5 +561,48 @@ fn a_reload_reads_the_map_at_its_world_entry() {
             format!("NOW | mapovlinfo={overlays} maplandinfo={landmarks} || Directions|nil|6|0.4804,0.4361|nil|false"),
             format!("NOW | mapovlinfo={overlays} maplandinfo={landmarks}"),
         ]
+    );
+}
+
+/// The unit-position projection skips a group record whose status bit `0x20` is set
+/// (`0x544575`), and reads its position once the bit clears.
+#[test]
+fn a_party_member_status_bit_20_reads_no_position() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    tick_reader(&mut rig);
+    rig.run(2);
+    rig.take();
+    let status = |bit: Option<bool>| SessionEvent::PartyMemberStats {
+        guid: 0x20,
+        full: true,
+        info: Box::new(benilla_protocol::messages::PartyMemberStatsInfo {
+            status: Some(1),
+            status_bit_20: bit,
+            zone: Some(12),
+            position: Some((-9464, 62)),
+            ..Default::default()
+        }),
+    };
+    let skipped = rig.packets(vec![party_with(0x20), status(Some(true))], 2);
+    assert_eq!(
+        pin(&skipped, &["TICK"], &["mapparty"]),
+        [
+            "TICK | mapparty=0.0000,0.0000",
+            "TICK | mapparty=0.0000,0.0000",
+        ],
+        "status bit 0x20 skips the record"
+    );
+    let read = rig.packets(vec![status(Some(false))], 2);
+    assert_eq!(
+        pin(&read, &["TICK"], &["mapparty"]),
+        [
+            "TICK | mapparty=0.4245,0.6586",
+            "TICK | mapparty=0.4245,0.6586",
+        ],
+        "the bit cleared"
     );
 }
