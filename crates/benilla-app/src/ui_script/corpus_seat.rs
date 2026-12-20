@@ -6,15 +6,6 @@
 use std::path::Path;
 
 use benilla_ui::script::UiScript;
-use benilla_ui::toc::Toc;
-
-/// One addon's manifest, read off the corpus.
-pub(super) fn read_toc(root: &Path, name: &str) -> Toc {
-    let path = root.join(name).join(format!("{name}.toc"));
-    Toc::parse(&benilla_ui::source::decode(
-        &std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
-    ))
-}
 
 /// A 3.3.5a item link as the client writes one (`ui_loot/push.rs`): the id, then enchant, four
 /// gems, suffix, unique id and link level. Bagnon_Forever's short-link parse wants all eight
@@ -89,11 +80,6 @@ pub(super) fn seat(
     // `GetTime()` reads the OS clock live, as the app's VM does (`lifecycle`).
     s.set_live_clock(true);
 
-    let registry = installed
-        .iter()
-        .map(|n| super::addons::info_from_toc(n, &read_toc(root, n)))
-        .collect();
-    s.register_addons(registry, Some(root.to_path_buf()), None, None);
     s.set_realm_name("Harness");
     // `GetSpellInfo(id)` answers off the spell DBC from the UI load on, as the live client seeds it.
     if let Some(spells) = crate::addon_harness::installed_spells() {
@@ -118,6 +104,9 @@ pub(super) fn seat(
         height: 768,
     };
     s.set_screen_resolutions(vec![mode], Some(mode));
+    // The `PLAYER_LOGIN` one-shot, armed before the interface and addons load, as the app arms it
+    // (`lifecycle`): `IsLoggedIn()` answers nil at file scope until the world entry fires it.
+    s.arm_player_login();
     let failures = super::load_default_ui(&s);
     assert!(
         failures.is_empty(),
@@ -126,11 +115,22 @@ pub(super) fn seat(
     prepare(&mut s);
 
     let load_errors = super::addons::load_folder(&mut s, root, installed);
-    for event in ["VARIABLES_LOADED", "PLAYER_LOGIN"] {
-        s.fire_event(event, Vec::new());
-    }
-    // The self descriptor lands in both arms: the unit exists, with its level and health.
-    s.set_unit("player", Some(descriptor_snapshot(&player)));
+    s.fire_event("VARIABLES_LOADED", Vec::new());
+    // The self descriptor lands between the two, as in the app's login burst: `PLAYER_LOGIN` sees
+    // the unit, its GUID, level and health (LibHealComm reads `UnitGUID("player")` there,
+    // `LibHealComm-4.0.lua:2765`).
+    let me = descriptor_snapshot(&player);
+    // The resolver's `"player"` names our guid from the object's arrival.
+    crate::dev::set_fixture_units(
+        &mut s,
+        benilla_ui::script::UnitGuids {
+            player: me.guid,
+            ..Default::default()
+        },
+    );
+    s.set_unit("player", Some(me));
+    assert!(s.take_player_login_armed(), "the one-shot is armed");
+    s.fire_event("PLAYER_LOGIN", Vec::new());
     s.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
     for _ in 0..10 {
         s.tick(0.1);
@@ -138,17 +138,20 @@ pub(super) fn seat(
     (s, load_errors)
 }
 
-/// A named frame's centre, in the y-up UI space the mouse calls take.
+/// A named frame's centre, in the y-up UI space the mouse calls take, whatever the frame's scale.
 pub(super) fn centre_of(s: &mut UiScript, name: &str) -> (f32, f32) {
     s.resolve();
     let r: Vec<f32> = s
         .eval(&format!(
             "local f = getglobal(\"{name}\") \
-             return {{ f:GetLeft(), f:GetBottom(), f:GetWidth(), f:GetHeight() }}"
+             return {{ f:GetLeft(), f:GetBottom(), f:GetWidth(), f:GetHeight(), \
+                       f:GetEffectiveScale() }}"
         ))
         .unwrap_or_else(|e| panic!("{name}: no resolved rect: {e}"));
-    assert_eq!(r.len(), 4, "{name}: unresolved rect {r:?}");
-    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    assert_eq!(r.len(), 5, "{name}: unresolved rect {r:?}");
+    // The rect is in the frame's own scaled units; UI space is 1:1 (`GetCursorPosition`).
+    let k = r[4];
+    ((r[0] + r[2] / 2.0) * k, (r[1] + r[3] / 2.0) * k)
 }
 
 /// Press and release `button` over `name` through the engine's whole mouse path, as a player does.

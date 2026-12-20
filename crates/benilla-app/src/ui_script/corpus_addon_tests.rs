@@ -1,8 +1,10 @@
 //! TellMeWhen, DragonUI, Bartender4 and QuestHelper from the 3.3.5a addon corpus, each driven as a
-//! player drives it. The three that embed every library they use run in the addon harness's VM,
-//! one addon and its dependencies ([`crate::addon_harness::probe`], [`crate::addon_harness::survey`]);
-//! TellMeWhen ships no `CallbackHandler-1.0` of its own, so it runs beside Bagnon in one Lua state
-//! ([`super::corpus_seat`]), as on a client with any other Ace3 addon installed.
+//! player drives it. Bartender4 and QuestHelper embed every library they use and run in the addon
+//! harness's VM, one addon and its dependencies ([`crate::addon_harness::probe`],
+//! [`crate::addon_harness::survey`]). DragonUI and TellMeWhen run through the client's own walk
+//! ([`super::corpus_seat`]): DragonUI's minimap module needs the stock `Blizzard_TimeManager`
+//! loaded off the chain, and TellMeWhen ships no `CallbackHandler-1.0` of its own, so it runs beside
+//! Bagnon in one Lua state, as on a client with any other Ace3 addon installed.
 
 use std::path::{Path, PathBuf};
 
@@ -156,25 +158,24 @@ fn questhelper_finishes_its_startup() {
 
 // ── DragonUI 3.0 ──
 
-/// DragonUI loads and starts clean in a VM of its own: every file it lists reads its addon's
-/// private table off `...` (`DragonUI/core.lua:3`).
+/// DragonUI loads and starts clean through the client's walk: every file it lists reads its addon's
+/// private table off `...` (`DragonUI/core.lua:3`), and its minimap module re-anchors the stock
+/// clock (`DragonUI/modules/minimap.lua:1122-1126`), which `Blizzard_TimeManager` builds when the
+/// Display panel's clock option loads it at login (`InterfaceOptionsPanels.lua:578-582`).
 #[test]
-#[ignore = "addon chunks get no (name, private table) varargs (#1852)"]
 fn dragonui_loads_and_starts_clean() {
     benilla_formats::wow_data_or_skip!();
-    let corpus = corpus_or_skip!();
-    let (out, answers) = probed(
-        &corpus,
-        "DragonUI",
-        &[
-            Step::Tick(0.5),
-            eval("return type(DragonUI)"),
-            eval("return type(DragonUI.core)"),
-        ],
+    let root = corpus_or_skip!();
+    let (s, load_errors) = seat(&root, &["DragonUI"], |_| {});
+    assert!(load_errors.is_empty(), "{load_errors:#?}");
+    assert!(s.errors().is_empty(), "{:#?}", s.errors());
+    assert_eq!(
+        s.eval::<(String, String, bool)>(
+            "return type(DragonUI), type(DragonUI.core), IsAddOnLoaded('Blizzard_TimeManager') == 1"
+        )
+        .unwrap(),
+        ("table".into(), "table".into(), true)
     );
-    assert!(out.load_errors.is_empty(), "{:#?}", out.load_errors);
-    assert!(out.session_errors.is_empty(), "{:#?}", out.session_errors);
-    assert_eq!(answers, ["= no errors", "= table", "= table"]);
 }
 
 // ── TellMeWhen ──
@@ -200,11 +201,11 @@ fn shown(s: &UiScript, name: &str) -> bool {
     .unwrap()
 }
 
-/// Unlocked, group 1 shows its default one row of four icons (`TellMeWhen.lua:57-68`), each
-/// painting the question-mark placeholder (`TellMeWhen.lua:162-166`); the seven disabled groups stay
-/// hidden.
+/// Unlocked, group 1 shows its default one row of four icons (`TellMeWhen.lua:57-68`); the seven
+/// disabled groups stay hidden. A default icon is a spell cooldown with no spell named, so its
+/// texture is cleared (`TellMeWhen.lua:1186-1190`) and only its dialog-box backdrop paints
+/// (`TellMeWhen.lua:157-161`).
 #[test]
-#[ignore = "addon chunks get no (name, private table) varargs (#1852)"]
 fn tellmewhen_shows_its_first_group_unlocked_at_first_login() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
@@ -225,23 +226,33 @@ fn tellmewhen_shows_its_first_group_unlocked_at_first_login() {
         );
     }
     s.resolve();
-    let placeholders = s
-        .extract()
-        .iter()
-        .filter(|q| {
-            matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
-                     if p.contains("INV_Misc_QuestionMark"))
-                && s.target_owner_name(q.target)
-                    .is_some_and(|n| n.starts_with("TellMeWhen_Group1_Icon"))
-        })
-        .count();
-    assert_eq!(placeholders, 4, "each icon paints its placeholder");
+    let painted = |needle: &str| {
+        s.extract()
+            .iter()
+            .filter(|q| {
+                matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
+                         if p.contains(needle))
+                    && s.target_owner_name(q.target)
+                        .is_some_and(|n| n.starts_with("TellMeWhen_Group1_Icon"))
+            })
+            .count()
+    };
+    assert_eq!(
+        painted("UI-DialogBox-Background"),
+        4,
+        "each icon paints its backdrop"
+    );
+    assert_eq!(painted("INV_Misc"), 0, "an unset icon's texture is cleared");
+    assert_eq!(
+        s.eval::<Option<String>>("return TellMeWhen_Group1_Icon1Texture:GetTexture()")
+            .unwrap(),
+        None
+    );
 }
 
 /// An icon's hover explains the addon (`TellMeWhen.lua:766-771`) and its right button opens the
 /// icon's settings menu (`TellMeWhen.lua:773-780`).
 #[test]
-#[ignore = "addon chunks get no (name, private table) varargs (#1852)"]
 fn a_tellmewhen_icon_hovers_and_opens_its_menu() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
@@ -254,7 +265,11 @@ fn a_tellmewhen_icon_hovers_and_opens_its_menu() {
             "return GameTooltip:IsOwned(TellMeWhen_Group1_Icon1) and GameTooltip:IsShown()"
         )
         .unwrap(),
-        "the tooltip belongs to the hovered icon and is up"
+        "the tooltip belongs to the hovered icon and is up: over {:?}, owner {:?}",
+        s.hit_test_name(x, y),
+        s.eval::<Option<String>>(
+            "local o = GameTooltip:GetOwner() return o and (o:GetName() or tostring(o))"
+        )
     );
     assert_eq!(
         s.eval::<String>("return GameTooltipTextLeft1:GetText()")
@@ -274,7 +289,6 @@ fn a_tellmewhen_icon_hovers_and_opens_its_menu() {
 /// `/tmw` toggles the lock (`TellMeWhen.lua:1258-1266`): locked, an icon with no settings hides and
 /// the group's resize grip with it; unlocked again, they return.
 #[test]
-#[ignore = "addon chunks get no (name, private table) varargs (#1852)"]
 fn the_tmw_command_locks_the_icons_away_and_back() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
