@@ -40,6 +40,8 @@ pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_previ
 mod arrival_tests;
 #[cfg(test)]
 mod base_model_hide_tests;
+#[cfg(test)]
+mod flags2_body_hide_pins;
 mod redress;
 
 /// One body's drawn parts as `WOW_DRESS_CENSUS` prints them: index, merge group, blend, material.
