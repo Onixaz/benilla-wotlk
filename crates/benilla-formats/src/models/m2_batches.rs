@@ -328,6 +328,7 @@ pub fn parse_m2_render_submeshes(
         let base_material = if batch.material_layer == 0 {
             material
         } else {
+            // 12340 subtracts unchecked (`0x821f3e`); a layer count above the index reads its own.
             batch
                 .material_index
                 .checked_sub(batch.material_layer)

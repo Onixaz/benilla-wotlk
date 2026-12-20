@@ -556,3 +556,12 @@ means and records the difference here.
   re-bind).
 - **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
   so targeting a unit mid-cast shows its cast bar at once.
+
+### Model batch transparency: a layer count above the material index
+
+- **12340:** The scene animate's transparent pick reads a layered batch's base material at the
+  batch's material index minus its layer count (`0x821f32`-`0x821f40`) with no check that the layer
+  count is at most the index. A model whose layer count is larger gets a negative index and reads
+  a blend mode from before the material array (`0x821f4c`). Shipped models keep the layer count at
+  or below the index.
+- **benilla:** a layer count above the index picks the batch's own material.
