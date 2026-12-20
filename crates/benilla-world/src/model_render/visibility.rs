@@ -7,7 +7,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
-use super::{blend_index, kind_index, ModelKind, ModelPart};
+use super::{blend_index, kind_index, BaseModelPart, ModelKind, ModelPart};
 use crate::dev_state::DebugState;
 use crate::model_fade::{
     doodad_fade_alpha, DoodadFade, FadeMaterials, PendingAppearFade, RenderFade,
@@ -31,6 +31,7 @@ type PartRow = (
     Option<&'static Aabb>,
     Option<&'static WmoGroupVis>,
     Option<&'static crate::doodad_anim::MatAnim>,
+    Option<&'static BaseModelPart>,
     Has<crate::exterior_cull::ExteriorScene>,
     Has<super::FarSideOfWater>,
     Option<&'static crate::billboard::BillboardCard>,
@@ -120,6 +121,18 @@ pub(super) fn apply_model_visibility(
             Changed<FadeMaterials>,
         ),
     >,
+    // A parked base-model part whose hide flag moved this frame (the unit pre-animate writes it)
+    // is re-judged under a still camera, as the draw walk reads the model flag every frame.
+    changed_base_model: Query<
+        Entity,
+        (
+            With<super::park::ParkedMesh>,
+            Without<crate::doodad_anim::MatAnim>,
+            Without<crate::billboard::BillboardCard>,
+            Without<RenderFade>,
+            Changed<BaseModelPart>,
+        ),
+    >,
     // A ramp or pending appear fade dropped from a parked part leaves its alpha inputs changed
     // without a component write to read.
     mut removed_render_fade: RemovedComponents<RenderFade>,
@@ -160,6 +173,7 @@ pub(super) fn apply_model_visibility(
         aabb,
         group_vis,
         mat_anim,
+        base_model,
         exterior,
         far_side,
         card,
@@ -174,6 +188,12 @@ pub(super) fn apply_model_visibility(
         };
 
         if !m.kind_visible[kind_index(part.kind)] || !m.blend_visible[blend_index(part.blend)] {
+            hide(&mut vis);
+            return;
+        }
+        // The unit's base model flag `0x4000` (`0x73e3e1`-`0x73e3fe`): the scene's draw walk skips
+        // the model's batches (`0x821c7f`-`0x821c86`); attached models carry no flag.
+        if base_model.is_some_and(|b| b.hidden) {
             hide(&mut vis);
             return;
         }
@@ -348,6 +368,11 @@ pub(super) fn apply_model_visibility(
             }
         }
         for e in &changed_fade_parts {
+            if let Ok(row) = parked_static.get_mut(e) {
+                judge(row);
+            }
+        }
+        for e in &changed_base_model {
             if let Ok(row) = parked_static.get_mut(e) {
                 judge(row);
             }

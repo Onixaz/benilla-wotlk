@@ -1038,7 +1038,12 @@ impl Plugin for EntitiesPlugin {
         // at `0x79ac08`).
         .add_systems(
             PostUpdate,
-            crate::aura_visual::apply_aura_tint.in_set(crate::creature_anim::UnitPreAnimate),
+            (
+                crate::aura_visual::apply_aura_tint.in_set(crate::creature_anim::UnitPreAnimate),
+                // The unit pre-animate's base-model hide (`0x73dab0` tail), ahead of the scene's
+                // draw walk (`0x821a20`).
+                apply_unit_base_model_hide.in_set(crate::creature_anim::UnitPreAnimate),
+            ),
         )
         // The scene render's animate: the aura layer's fade (`0x744030` at `0x73dc4e`) composed
         // with the batch's sampled colour alpha, after the unit lane's tag write and before the
@@ -1555,6 +1560,24 @@ fn update_display_models(
                     );
                 }
             }
+        }
+    }
+}
+
+/// Copy each unit's `UNIT_FIELD_FLAGS_2` bit `0x2` into its base model's flag `0x4000`
+/// (`0x73e3e1`-`0x73e3fe`), which the scene's draw walk tests to skip the model's batches
+/// (`0x821c7f`-`0x821c86`); attached models draw on their own.
+fn apply_unit_base_model_hide(
+    units: Query<(&crate::net::ObjectStore, &NetEntity)>,
+    mut parts: Query<&mut benilla_world::model_render::BaseModelPart>,
+) {
+    for mut part in &mut parts {
+        let hidden = units.get(part.unit).is_ok_and(|(store, net)| {
+            matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+                && store.0.unit_flags2() & 0x2 != 0
+        });
+        if part.hidden != hidden {
+            part.hidden = hidden;
         }
     }
 }

@@ -7,12 +7,12 @@ use bevy::time::TimeUpdateStrategy;
 
 use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
 use benilla_protocol::EntityKind;
+use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::{JoinedFade, ParentModel};
 use benilla_world::model_render::{ModelKind, ModelPart};
-use benilla_world::interact::WorldObject;
 
 use super::char_skin::CharSkinMaterials;
-use super::dress::{OwnMats, PartDress, spawn_part};
+use super::dress::{spawn_part, OwnMats, PartDress};
 use crate::net::{NetEntity, ObjectStore};
 
 /// The visibility authority and the batch-alpha lane around them, over a fixed clock.
@@ -53,6 +53,12 @@ fn scene_app() -> App {
         )
             .chain()
             .in_set(bevy::app::AnimationSystems),
+    );
+    app.add_systems(
+        PostUpdate,
+        crate::entities::apply_unit_base_model_hide
+            .in_set(crate::creature_anim::UnitPreAnimate)
+            .before(benilla_world::model_render::ModelVisSet),
     );
     app
 }
@@ -152,7 +158,7 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
     }
     queue.apply(app.world_mut());
     let world = app.world_mut();
-    // `RenderPlugin`'s required component on `Mesh3d` is absent in this renderer-less app.
+    // The render plugins' required `Visibility` on `Mesh3d` is absent in this renderer-less app.
     let spawned = if billboard {
         let card = world
             .query_filtered::<Entity, With<benilla_world::billboard::BillboardCard>>()
@@ -168,7 +174,10 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
         card
     } else {
         let parts: Vec<Entity> = world
-            .query_filtered::<Entity, (With<ModelPart>, Without<benilla_world::billboard::BillboardCard>)>()
+            .query_filtered::<Entity, (
+                With<ModelPart>,
+                Without<benilla_world::billboard::BillboardCard>,
+            )>()
             .iter(world)
             .collect();
         assert_eq!(parts.len(), 1, "one mesh batch");

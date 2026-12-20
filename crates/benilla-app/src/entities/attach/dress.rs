@@ -338,6 +338,14 @@ pub(super) fn spawn_part(
         child.insert(group);
     }
     insert_pick_marker(&mut child, dress.kind, part.geometry.hit_skip);
+    // The unit's base model batches carry its flag `0x4000` hide (`0x73e3e1`-`0x73e3fe`); an
+    // attached model's do not.
+    if matches!(dress.kind, ModelKind::Creature) {
+        child.insert(benilla_world::model_render::BaseModelPart {
+            unit: dress.unit,
+            hidden: false,
+        });
+    }
     // Every part gets a tag, the instance slot and the live alpha: the slot is the instance's
     // identity (the tint reads it), not a skinning detail.
     child.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
@@ -461,6 +469,12 @@ fn spawn_billboard_part(
         card.insert(sort);
     }
     insert_pick_marker(&mut card, dress.kind, part.geometry.hit_skip);
+    if matches!(dress.kind, ModelKind::Creature) {
+        card.insert(benilla_world::model_render::BaseModelPart {
+            unit: dress.unit,
+            hidden: false,
+        });
+    }
     // The unit's instance slot, though the card is never skinned: a tinted unit tints its cards.
     card.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
         dress.inst_slot,

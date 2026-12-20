@@ -1165,6 +1165,17 @@ pub struct ModelPart {
     pub blend: ModelBlend,
 }
 
+/// A base model's batch, not an attached model's: its unit root and the model flag `0x4000` the
+/// unit pre-animate copies `UNIT_FIELD_FLAGS_2` bit `0x2` into (`0x73e3e1`-`0x73e3fe`), which the
+/// scene's draw walk tests to skip the model's batches (`0x821c7f`-`0x821c86`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseModelPart {
+    /// The unit root whose `UNIT_FIELD_FLAGS_2` drives the flag.
+    pub unit: Entity,
+    /// The model flag `0x4000`: the visibility authority skips the batch.
+    pub hidden: bool,
+}
+
 /// Why the streamer left this submesh on the entity path, one static label per batch for the
 /// census (`VIS_CENSUS … why …`); absent on units, GameObjects and everything the app spawns.
 #[derive(Component, Clone, Copy)]
