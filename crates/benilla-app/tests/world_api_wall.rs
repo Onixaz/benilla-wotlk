@@ -139,6 +139,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("model_fade::set_fade_scale", "record"),
     ("model_forms::ModelForms", "record"),
     ("model_render::BaseModelPart", "record"),
+    ("model_render::UnitModelHidden", "record"),
     ("model_render::BatchVariants", "record"),
     ("model_render::EntityUvLane", "record"),
     ("model_render::ForcedProjection", "record"),

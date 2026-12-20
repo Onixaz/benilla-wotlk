@@ -309,6 +309,7 @@ type UnitRoots<'w, 's> = Query<
         Option<&'static crate::entities::mount::MountChild>,
         Option<&'static InheritedVisibility>,
         Option<&'static HeldAttached>,
+        Option<&'static benilla_world::model_render::UnitModelHidden>,
     ),
     With<Guid>,
 >;
@@ -453,8 +454,20 @@ impl HitUnits<'_, '_> {
     ) -> (Vec<UnitCandidate>, HashSet<Entity>) {
         let mut candidates = Vec::new();
         let mut faithful = HashSet::new();
-        for (entity, is_self, gt, net, anims, drv, store, children, mount_child, drawn, held) in
-            &self.roots
+        for (
+            entity,
+            is_self,
+            gt,
+            net,
+            anims,
+            drv,
+            store,
+            children,
+            mount_child,
+            drawn,
+            held,
+            hidden,
+        ) in &self.roots
         {
             if !state.is_candidate(entity, net.kind, is_self, store) {
                 continue;
@@ -462,6 +475,10 @@ impl HitUnits<'_, '_> {
             // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out
             // by this rule, not by its exclusion from the box fallback.
             if !drawn.is_none_or(|v| v.get()) {
+                continue;
+            }
+            // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): the hit test never sees it.
+            if hidden.is_some_and(|h| h.0) {
                 continue;
             }
             let Some(children) = children else { continue };
@@ -545,6 +562,13 @@ impl HitUnits<'_, '_> {
                 continue;
             };
             let root = self.roots.get(parent).ok();
+            // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): no box pick either.
+            if root
+                .as_ref()
+                .is_some_and(|root| root.11.is_some_and(|h| h.0))
+            {
+                continue;
+            }
             let is_self = root.as_ref().is_some_and(|root| root.1);
             let store = root.and_then(|root| root.6);
             if !state.is_candidate(parent, parent_net.kind, is_self, store) {

@@ -267,6 +267,9 @@ pub(crate) struct Owners<'w, 's> {
     rides: crate::ride_frame::RideFrames<'w, 's>,
     /// The model roots' scene animate list membership written by the frame's culls.
     links: crate::scene_list::ModelLinks<'w, 's>,
+    /// The unit visibility check's hidden verdict on the model an emitter belongs to
+    /// (`0x730fd3`, which clears the base model's particle-list bit at `0x4f8e63`-`0x4f8e74`).
+    model_hidden: Query<'w, 's, &'static crate::model_render::UnitModelHidden>,
     /// Models that have animated at full alpha (`0x828f7b` sets `model+0x90`).
     full_alpha: Query<'w, 's, &'static crate::model_fade::ModelAnimatedFullAlpha>,
     /// Every live entity, so a host that despawned is never armed.
@@ -282,6 +285,11 @@ impl Owners<'_, '_> {
     /// Is the owner's model undrawn (last propagate's verdict)? An unreadable owner is not hidden.
     fn hidden(&self, owner: Entity) -> bool {
         matches!(self.visibility.get(owner), Ok(v) if !v.get())
+    }
+
+    /// Does the model carry the unit visibility check's hidden result (`0x730fd3`)?
+    fn model_hidden(&self, model: Entity) -> bool {
+        self.model_hidden.get(model).is_ok_and(|h| h.0)
     }
 
     /// Has this model already animated at full alpha (`model+0x90`)? A despawned model reads false.
@@ -742,8 +750,12 @@ pub(super) fn simulate_particles(
                     // And the owner's own draw verdict: an emitter is a world root, so a hide on its
                     // model's hierarchy never reaches it.
                     let owner_hidden = owner.is_some_and(|o| owners.hidden(o));
+                    // The unit visibility check's hidden result clears the base model's
+                    // particle-list bit (`0x4f8e63`-`0x4f8e74`), so its own emitters draw nothing.
+                    let model_hidden = alpha_src.is_some_and(|a| owners.model_hidden(a));
                     subject.is_none_or(|at| {
                         !owner_hidden
+                            && !model_hidden
                             && crate::view::within_farclip(farclip, cam_pos, cam_fwd, at, 0.0)
                     })
                 } else {

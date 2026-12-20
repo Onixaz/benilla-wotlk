@@ -1176,6 +1176,14 @@ pub struct BaseModelPart {
     pub hidden: bool,
 }
 
+/// The unit visibility check's hidden result (`0x730f30`): the base model's flag `0x4000` is set
+/// and no attached model shows (`0x730fa4`-`0x730fd9`), keeping the unit out of the model list
+/// (`0x4f8d57`-`0x4f8e32`, the hit test) and its base model out of the particle list
+/// (`0x4f8e35`-`0x4f8e8c`, `0x828f05`).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
+pub struct UnitModelHidden(pub bool);
+
 /// Why the streamer left this submesh on the entity path, one static label per batch for the
 /// census (`VIS_CENSUS … why …`); absent on units, GameObjects and everything the app spawns.
 #[derive(Component, Clone, Copy)]
