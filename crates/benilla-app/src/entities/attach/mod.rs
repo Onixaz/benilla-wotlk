@@ -38,6 +38,8 @@ pub(crate) use preview::equip_slot;
 pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_preview};
 #[cfg(test)]
 mod arrival_tests;
+#[cfg(test)]
+mod base_model_hide_tests;
 mod redress;
 
 /// One body's drawn parts as `WOW_DRESS_CENSUS` prints them: index, merge group, blend, material.
