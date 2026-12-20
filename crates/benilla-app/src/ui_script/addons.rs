@@ -955,6 +955,38 @@ impl Walk {
     }
 }
 
+/// [`load_third_party`] over the addons `names` in the AddOns folder `root`, every one enabled: the
+/// chain's `Blizzard_*` rows registered ahead of the folder's, as [`discover`] orders them, the
+/// folder's in directory order, then the startup walk, `LoadOnDemand` ones left for `LoadAddOn`
+/// (the stock `UIParentLoadAddOn` among them). The corpus tests' load, through the client's own.
+/// Returns the load errors.
+#[cfg(test)]
+pub(super) fn load_folder(script: &mut UiScript, root: &Path, names: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
+    sort_by_directory_order(&mut names);
+    let mut addons = chain_addons();
+    addons.extend(names.iter().filter_map(|n| {
+        let toc = Toc::parse(&manifest_in(&root.join(n), n)?);
+        Some(Addon::new(n.clone(), toc, Source::Dir(root.to_path_buf())))
+    }));
+    script.set_addon_chain_reader(Box::new(super::reference_ui::read));
+    script.register_addons(
+        addons.iter().map(info_for).collect(),
+        Some(root.to_path_buf()),
+        None,
+        None,
+    );
+    let mut state = Walk::default();
+    for addon in &addons {
+        if addon.toc.load_on_demand() {
+            continue;
+        }
+        script.set_instruction_budget(LOAD_INSTRUCTION_BUDGET);
+        let _ = state.load(script, &addons, &addon.name);
+    }
+    state.failures
+}
+
 #[cfg(test)]
 mod tests {
     /// NTFS `$I30` order, not byte order: case folds away and `_` (0x5F) sorts after `Z` (0x5A).

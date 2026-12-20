@@ -6,8 +6,6 @@
 use bevy::prelude::*;
 
 #[cfg(test)]
-mod ace_gate_tests;
-#[cfg(test)]
 mod add_tests;
 /// `/afk` and `/dnd`: the optimistic AFK mirror and the implicit clear that every other chat send
 /// and every movement press carries.
