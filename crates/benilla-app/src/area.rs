@@ -180,12 +180,16 @@ impl ZoneIds {
     }
 }
 
-/// The sound state the zone step resolves (`0x78e9a0`, from `0x78ec70` at `0x78f15b` with the
-/// inside verdict of `0x77f090` at `0x78ed43` and the exact group and whole-WMO `WMOAreaTable`
-/// rows of `0x7a1640` at `0x78ed58`): each effective id is the group row's nonzero value, else
-/// the whole-WMO (`-1`) row's, outdoors falling to the leaf `AreaTable` row's nonzero value then
-/// the zone's (`0x78e9b7`-`0x78ebe2`). Written at the zone step from the same position sample as
-/// `ZoneIds`; the zone sounds and reverb read it, never a per-frame lookup.
+/// The sound state the zone step resolves: with a WMO at the position (`0x78f0ec` nonzero, or
+/// changed from `0xcd85ec`, `0x78f107`/`0x78f10d`) `0x78ec70` at `0x78f15b` -> `0x78e9a0`, with
+/// the inside verdict of `0x77f090` at `0x78ed43` and the exact group and whole-WMO `WMOAreaTable`
+/// rows of `0x7a1640` at `0x78ed58`; without one `0x78eeb0` at `0x78f11b`/`0x78f12d` forces
+/// inside 0. Each effective id is the group row's nonzero value, else the whole-WMO (`-1`) row's,
+/// outdoors falling to the leaf `AreaTable` row's nonzero value then the zone's
+/// (`0x78e9b7`-`0x78ebe2`, `0x78ef31`-`0x78efb3`). Written at the zone step from the same position
+/// sample as `ZoneIds`; the zone sounds and reverb read it, never a per-frame lookup. The
+/// world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`) and the chunk-location override
+/// `0x4c68e0` (`0x78f168`) are not ported (#244).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ZoneSoundState {
     /// `0x77f090`'s inside verdict at the step (`0x78ed43`).
@@ -200,9 +204,9 @@ pub(crate) struct ZoneSoundState {
     pub(crate) intro_sound: u32,
 }
 
-/// `0x78e9a0`'s choice of one sound field: the group row's nonzero value, else the whole-WMO
-/// row's, then when outdoors the leaf `AreaTable` row's nonzero value, else the zone's
-/// (`0x78e9b7`-`0x78ebe2`); zero when inside with both WMO rows zero.
+/// `0x78e9a0`'s and `0x78eeb0`'s choice of one sound field: the group row's nonzero value, else
+/// the whole-WMO row's, then when outdoors the leaf `AreaTable` row's nonzero value, else the
+/// zone's (`0x78e9b7`-`0x78ebe2`); zero when inside with both WMO rows zero.
 fn zone_sound_field(
     inside: bool,
     group: Option<&benilla_formats::WmoArea>,
@@ -388,9 +392,11 @@ fn resolve_zone(
     if *ids != now {
         *ids = now;
     }
-    // `0x78f15b` -> `0x78ec70` -> `0x78e9a0`: the sound state from this sample's inside verdict
-    // (`0x77f090` at `0x78ed43`) and exact group and whole-WMO rows (`0x7a1640` at `0x78ed58`),
-    // with the leaf and zone `AreaTable` records for the outdoor fallback.
+    // `0x78f020`'s sound state: with a WMO (`0x78f0ec` nonzero or changed, `0x78f107`/`0x78f10d`)
+    // `0x78ec70` at `0x78f15b` -> `0x78e9a0` reads this sample's inside verdict (`0x77f090` at
+    // `0x78ed43`) and exact group and whole-WMO rows (`0x7a1640` at `0x78ed58`); without one
+    // (`0x78f10f`) `0x78eeb0` (`0x78f11b`/`0x78f12d`) forces inside 0 and takes the leaf then zone
+    // rows.
     let inside = sample.inside;
     let (group, default) = match &sample.interior_rows {
         Some((_, group, default)) => (group.as_ref(), default.as_ref()),
@@ -420,6 +426,8 @@ fn resolve_zone(
         zone_music: field(|r| r.zone_music, |r| r.zone_music),
         intro_sound: field(|r| r.intro_sound, |r| r.intro_sound),
     };
+    // The step's sound-state write; the world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`)
+    // and the chunk-location override `0x4c68e0` (`0x78f168`) are not ported (#244).
     if *sound != next_sound {
         *sound = next_sound;
     }

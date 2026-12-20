@@ -1943,3 +1943,103 @@ fn a_reload_keeps_the_zone_state_and_a_logout_clears_it_with_the_sound_idles() {
         "the game destroy unregisters both sound idles"
     );
 }
+
+/// The water sounds' idle (`0x4d2390`) tests a `LiquidType` flagged `0x80` with `0x77f090` at the
+/// active player's position at its own step (`0x4d24a2`), only for such a liquid (`0x4d2494`): a
+/// move made earlier in the frame is read there, never the per-frame claim tracker.
+#[test]
+fn the_water_sounds_read_inside_at_their_own_step() {
+    use benilla_assets::coords::bevy_to_wow;
+    use benilla_assets::LiquidTables;
+    use benilla_formats::{LiquidTypeRow, LiquidTypes, TerrainLiquid};
+    use std::sync::Arc;
+    use std::time::Duration;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    // One muted liquid type: flag 0x80 and a sound kit.
+    let (liquid_type, kit) = (1, 20);
+    let row = LiquidTypeRow {
+        flags: 0x80,
+        class: 0,
+        sound_id: kit,
+        vertex_format: None,
+        depth_ramp: None,
+        sheet: None,
+        depth_texture: None,
+        sheet_scale: 1.0,
+        sheet_rotation: 0.0,
+        depth_v_scale: 1.0,
+    };
+    rig.app
+        .world_mut()
+        .insert_resource(LiquidTables(Arc::new(TerrainLiquid::from_types(
+            LiquidTypes::from_rows([(liquid_type, row)]),
+        ))));
+    // Away from the login spot, so the query runs: a building whose floor column spans Bevy +x
+    // 5..25 yd from the new spot, the player starting 5 yd short of it.
+    let from = rig.app.world().resource::<crate::player::Player>().pos;
+    let a = from + bevy::prelude::Vec3::X * 30.0;
+    let a_wow = bevy_to_wow(a);
+    ground_at(&mut rig, a_wow, 12);
+    spawn_building(&mut rig, a + bevy::prelude::Vec3::X * 15.0, 656, 0, 478);
+    benilla_world::liquid::spawn_test_liquid_sound(
+        rig.app.world_mut(),
+        [a_wow[0], a_wow[1], a_wow[2] - 2.0],
+        liquid_type,
+    );
+    // A frame of 1 s: the 500 ms query cadence runs every other frame.
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs(1),
+        ));
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos = a;
+    let mut frames = 0;
+    while crate::sound::liquid_loop_kit(rig.app.world()) != Some(Some(kit)) && frames < 8 {
+        rig.run(1);
+        frames += 1;
+    }
+    assert_eq!(
+        crate::sound::liquid_loop_kit(rig.app.world()),
+        Some(Some(kit)),
+        "outdoors the flagged type's loop plays"
+    );
+    // One frame later the next query is due. The player stood outside the building through that
+    // frame's paint, so the per-frame tracker is still None.
+    rig.run(1);
+    assert!(
+        rig.app
+            .world()
+            .resource::<benilla_world::wmo_portal::CurrentAreaInterior>()
+            .0
+            .is_none(),
+        "the tracker holds the previous frame's outdoor verdict"
+    );
+    // Move into the building's floor column before the next frame: the idle reads the moved
+    // position at its own step, before this frame's paint moves the tracker.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos
+        .x += 10.0;
+    rig.run(1);
+    assert_eq!(
+        crate::sound::liquid_loop_kit(rig.app.world()),
+        Some(None),
+        "inside: the flagged liquid is skipped at the idle's step"
+    );
+    assert!(
+        rig.app
+            .world()
+            .resource::<benilla_world::wmo_portal::CurrentAreaInterior>()
+            .0
+            .is_some(),
+        "the frame's paint then sees the building under the moved player"
+    );
+}

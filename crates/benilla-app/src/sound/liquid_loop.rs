@@ -62,6 +62,7 @@ fn drive_liquid_loop(
     mut state: ResMut<LiquidLoopState>,
     tables: Option<Res<LiquidTables>>,
     world: benilla_world::world_point::WorldPoint,
+    area: benilla_world::terrain_stream::AreaAtPosition,
     player: Query<&Transform, With<Embodied>>,
     mut emitters: Query<
         (&mut Transform, &mut GlobalTransform),
@@ -133,10 +134,15 @@ fn drive_liquid_loop(
     state.last_query_at = Some(here);
 
     let types = &tables.0.types;
-    let inside = world.area_interior().is_some();
+    // `0x4d2494`-`0x4d24af`: only for a liquid type whose flag `0x80` is set does this idle test
+    // `0x77f090` at the active player's position at its own step (`0x4d24a2`), skipping it inside.
+    let inside = std::cell::OnceCell::new();
     let want = world
         .nearest_liquid(here, QUERY_RADIUS, |id| {
-            types.sound(id).is_some_and(|(_, muted)| !(muted && inside))
+            let Some((_, muted)) = types.sound(id) else {
+                return false;
+            };
+            !muted || !*inside.get_or_init(|| area.sample_at(player_tf.translation).inside)
         })
         .and_then(|n| Some((types.sound(n.liquid_type)?.0, n.point, n.liquid_type)));
 
@@ -216,6 +222,14 @@ fn start_loop(
         return;
     }
     set_source_kit_gain(out, emitter, kit_id, gain);
+}
+
+/// The water sounds' live loop kit, for the sound-idle tests.
+#[cfg(test)]
+pub(crate) fn liquid_loop_kit(world: &World) -> Option<Option<u32>> {
+    world
+        .get_resource::<LiquidLoopState>()
+        .map(|s| s.live.as_ref().map(|l| l.kit))
 }
 
 pub(super) fn plugin(app: &mut App) {
