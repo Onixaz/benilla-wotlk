@@ -516,4 +516,122 @@ mod tests {
             "Dire Maul's Map.dbc area table id"
         );
     }
+
+    /// Give every seeded chunk a flat ground at z 0: a full MCVT grid of 145 vertices over the
+    /// chunk's footprint, so the terrain leg of the down-ray hits.
+    fn flatten_seeded_ground(w: &mut World) {
+        let cell = benilla_formats::CHUNK_SIZE / 8.0;
+        let mut tiles = w.resource_mut::<Assets<AdtTile>>();
+        let ids: Vec<_> = tiles.ids().collect();
+        for id in ids {
+            let tile = tiles.get_mut(id).expect("tile");
+            for chunk in &mut tile.chunks {
+                let nw = chunk.positions[0];
+                chunk.positions = (0..145)
+                    .map(|i| {
+                        let (row, k) = (i / 17, i % 17);
+                        let (r, c) = if k < 9 {
+                            (row as f32, k as f32)
+                        } else {
+                            (row as f32 + 0.5, (k - 9) as f32 + 0.5)
+                        };
+                        [nw[0] - r * cell, nw[1] - c * cell, 0.0]
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    /// Place `model` at the identity transform with `name_set`.
+    fn place_wmo(w: &mut World, model: WmoModel, name_set: u16) {
+        let handle = w.resource_mut::<Assets<WmoModel>>().add(model);
+        w.spawn(WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::IDENTITY,
+            name_set,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            views: Vec::new(),
+            flooded: vec![None],
+        });
+    }
+
+    /// `0x77fb05`-`0x77fb10`: a building floor under the ground loses to the strictly nearer
+    /// terrain, and one level with it wins the tie (object distance <= terrain distance).
+    #[test]
+    fn the_terrain_race_drops_a_farther_floor_and_keeps_a_level_one() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let wow = [200.0, -40.0, 0.0];
+        let rig = |chain: &mut benilla_formats::Chain, floor_z: f32| {
+            let mut w = area_world();
+            seed_area(&mut w, wow, 12);
+            flatten_seeded_ground(&mut w);
+            let cat = benilla_formats::load_wmo_area_catalog(chain).expect("WMOAreaTable");
+            w.insert_resource(WmoAreas(cat));
+            // The abbey hall's group, whose row names area 24.
+            place_wmo(&mut w, wmo_floor(59, 1934, [wow[0], wow[1]], floor_z), 1);
+            w
+        };
+        let mut w = rig(&mut chain, 5.0);
+        assert_eq!(
+            area_at(&mut w, [wow[0], wow[1], 5.0]),
+            Some(24),
+            "a floor over the ground"
+        );
+        let mut w = rig(&mut chain, -5.0);
+        assert_eq!(
+            area_at(&mut w, [wow[0], wow[1], 0.0]),
+            Some(12),
+            "the ground is nearer than the buried floor"
+        );
+        let mut w = rig(&mut chain, 0.0);
+        assert_eq!(
+            area_at(&mut w, [wow[0], wow[1], 0.0]),
+            Some(24),
+            "a floor level with the ground wins the tie"
+        );
+    }
+
+    /// `0x77fa06`/`0x77fa38`: the `Map.dbc` area answers only on a single-WMO map, and only when
+    /// non-zero; elsewhere the down-ray and the terrain answer.
+    #[test]
+    fn the_map_tables_area_answers_only_a_single_wmo_map_that_names_one() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        assert_ne!(maps.area_table_id(489), 0, "Warsong Gulch names a Map area");
+        assert_eq!(maps.area_table_id(571), 0, "Northrend names none");
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        w.insert_resource(MapCatalogRes(maps));
+        // A terrain map that names a Map area: the terrain answers.
+        w.insert_resource(crate::world_map::CurrentMap(489));
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "a terrain map reads its chunk"
+        );
+        // A single-WMO map whose row names no area: the down-ray and terrain answer.
+        w.resource_mut::<TerrainStreamer>().global_wmo = true;
+        w.insert_resource(crate::world_map::CurrentMap(571));
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "a zero Map area falls through to the position query"
+        );
+    }
+
+    /// `0x77fb71` -> `0x7a0526`, then `0x78f05a`: a chunk naming area 0 resolves no area, and a
+    /// position off every resident tile resolves none (`0x7a0502`).
+    #[test]
+    fn a_zero_chunk_area_or_a_missing_tile_resolves_no_area() {
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 0);
+        assert_eq!(area_at(&mut w, wow), None, "area 0 is no area");
+        assert_eq!(area_at(&mut w, [-3000.0, 3000.0, 10.0]), None, "no tile");
+    }
 }

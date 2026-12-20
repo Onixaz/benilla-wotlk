@@ -1190,3 +1190,255 @@ fn a_gossip_point_at_the_world_origin_is_no_landmark() {
     rig.packets(vec![poi([-8949.0, -132.0], "Directions")], 1);
     assert_eq!(count(&mut rig), ("Directions".to_string(), before.1 + 1));
 }
+
+/// Seed the terrain chunk under raw WoW `wow` with `area`, leaving the per-frame area resource and
+/// the zone update's counter alone.
+fn ground_at(rig: &mut Rig, wow: [f32; 3], area: u32) {
+    let world = rig.app.world_mut();
+    let mut streamer = world
+        .remove_resource::<benilla_world::terrain_stream::TerrainStreamer>()
+        .expect("streamer");
+    let mut tiles = world
+        .remove_resource::<bevy::prelude::Assets<benilla_assets::AdtTile>>()
+        .expect("tiles");
+    benilla_world::terrain_stream::seed_test_area(&mut streamer, &mut tiles, wow, area);
+    world.insert_resource(streamer);
+    world.insert_resource(tiles);
+}
+
+/// Our player's feet in raw WoW coordinates.
+fn feet(rig: &Rig) -> [f32; 3] {
+    benilla_assets::coords::bevy_to_wow(rig.app.world().resource::<crate::player::Player>().pos)
+}
+
+/// Run single frames until one raises an event in `events`; the number of frames run.
+fn frames_until(rig: &mut Rig, events: &[&str], limit: usize) -> Option<usize> {
+    (1..=limit).find(|_| {
+        rig.run(1);
+        !pin(&rig.take(), events, &[]).is_empty()
+    })
+}
+
+/// The zone update counts every client idle call and runs on the tenth, counting down by ten
+/// (`0x6d7bb5`-`0x6d7bcd`): a change after one update waits exactly ten calls.
+#[test]
+fn a_zone_change_waits_ten_client_idle_calls_after_the_last_update() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let new_area = &["ZONE_CHANGED_NEW_AREA"];
+    rig.take();
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    assert!(
+        frames_until(&mut rig, new_area, 10).is_some(),
+        "a zone update within ten calls"
+    );
+    ground_at(&mut rig, here, 1519);
+    assert_eq!(frames_until(&mut rig, new_area, 30), Some(10), "Stormwind");
+    ground_at(&mut rig, here, 12);
+    assert_eq!(
+        frames_until(&mut rig, new_area, 30),
+        Some(10),
+        "Elwynn again"
+    );
+}
+
+/// Where the movement idle leaves the player, for
+/// [`the_zone_update_reads_the_area_where_the_movement_idle_left_the_player`].
+#[derive(bevy::prelude::Resource, Default)]
+struct MoveInIdle(Option<bevy::prelude::Vec3>);
+
+/// The zone update reads the area at the active unit's position when it runs (`0x6d7c0d`-
+/// `0x6d7c1a` -> `0x78f020` -> `0x77fa00`): a move the movement idle (2.0) made earlier in the same
+/// frame is what it reads, not the area the last frame's world update kept.
+#[test]
+fn the_zone_update_reads_the_area_where_the_movement_idle_left_the_player() {
+    use crate::game_loop::{IdleHandler, IdleWork};
+    use bevy::prelude::*;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app.init_resource::<MoveInIdle>().add_systems(
+        IdleWork(IdleHandler::Movement),
+        |mut to: ResMut<MoveInIdle>, mut player: ResMut<crate::player::Player>| {
+            if let Some(pos) = to.0.take() {
+                player.pos = pos;
+            }
+        },
+    );
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(12)));
+    rig.run(10);
+    rig.take();
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().zone, 12);
+    // Stormwind's ground 200 yards north, where the movement idle puts us in the update's frame.
+    let there = [here[0] + 200.0, here[1], here[2]];
+    ground_at(&mut rig, there, 1519);
+    rig.app.world_mut().resource_mut::<MoveInIdle>().0 =
+        Some(benilla_assets::coords::wow_to_bevy(there));
+    rig.app
+        .world_mut()
+        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(12)));
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), &["ZONE_CHANGED_NEW_AREA"], &[]).len(),
+        1,
+        "the moved player's new zone is announced in the move's frame"
+    );
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().zone,
+        1519
+    );
+}
+
+/// The zone update runs in the client idle (`0x403352`), ahead of the paint's `OnUpdate`. After a
+/// fresh login the client idle (registered at `0x40566e`) runs ahead of the UI idle (registered at
+/// the UI init, `0x4055f6`), so the zone event leads the UI idle's unique signals (`0x52b247`); a
+/// `/reload` re-registers the UI idle in front (`0x52b043`, `0x4804f0`), and the zone event follows
+/// them.
+#[test]
+fn a_zone_event_leads_on_update_and_trails_the_ui_idle_only_after_a_reload() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let events = &[
+        "ZONE_CHANGED_NEW_AREA",
+        "ZONE_CHANGED",
+        "QUEST_LOG_UPDATE",
+        "TICK",
+    ];
+    let stamp = |rig: &mut Rig| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(
+                r#"local f = CreateFrame("Frame")
+                   f:SetScript("OnUpdate", function() CHARZ_LOG[#CHARZ_LOG + 1] = "TICK\t\t" end)"#,
+            )
+        })
+        .expect("a VM")
+        .expect("the chunk runs");
+    };
+    let update_into = |rig: &mut Rig, area: u32| {
+        let here = feet(rig);
+        ground_at(rig, here, area);
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<crate::ui_script::live::UniqueSignals>()
+            .unique_signal("QUEST_LOG_UPDATE");
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::area::ZoneUpdateCounter>()
+            .0 = 9;
+        rig.run(1);
+        pin(&rig.take(), events, &[])
+    };
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.run(10);
+    stamp(&mut rig);
+    rig.run(1);
+    rig.take();
+    assert_eq!(
+        update_into(&mut rig, 1519),
+        ["ZONE_CHANGED_NEW_AREA", "QUEST_LOG_UPDATE", "TICK"],
+        "a fresh login"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(2);
+    stamp(&mut rig);
+    rig.run(1);
+    rig.take();
+    assert_eq!(
+        update_into(&mut rig, 12),
+        ["QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "TICK"],
+        "after a /reload"
+    );
+    assert_eq!(
+        update_into(&mut rig, 9),
+        ["QUEST_LOG_UPDATE", "ZONE_CHANGED", "TICK"],
+        "a subzone after the /reload"
+    );
+}
+
+/// The zone and area ids and the zone-text cache are zeroed only by the game shutdown (`0x529160`
+/// at `0x52928a`): a `/reload` keeps them, so a subzone step after it is a `ZONE_CHANGED`, and the
+/// logout's game destroy clears them, unregistering the sound idles (`0x4c9bf6`, `0x4d276f`) that
+/// the world entry registered zone then water (`0x4c9bd7`, `0x4d2747`), water running first.
+#[test]
+fn a_reload_keeps_the_zone_state_and_a_logout_clears_it_with_the_sound_idles() {
+    use crate::game_loop::{IdleHandler, IdleList};
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
+    let at = |rig: &Rig, h: IdleHandler| order(rig).iter().position(|&o| o == h);
+    let (water, zone) = (
+        at(&rig, IdleHandler::WaterSounds).expect("the water sounds' idle"),
+        at(&rig, IdleHandler::ZoneSounds).expect("the zone sounds' idle"),
+    );
+    assert_eq!(
+        water + 1,
+        zone,
+        "water sounds then zone sounds: {:?}",
+        order(&rig)
+    );
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.run(10);
+    rig.take();
+    assert_eq!(
+        *rig.app.world().resource::<crate::area::ZoneIds>(),
+        crate::area::ZoneIds { zone: 12, area: 12 }
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(2);
+    rig.take();
+    assert_eq!(
+        *rig.app.world().resource::<crate::area::ZoneIds>(),
+        crate::area::ZoneIds { zone: 12, area: 12 },
+        "the reload keeps the ids"
+    );
+    // Northshire Valley, in Elwynn: the kept cache makes it a subzone step, and the kept zone id
+    // selects no map (`0x5204cd`).
+    ground_at(&mut rig, here, 9);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    assert_eq!(
+        pin(
+            &rig.take(),
+            &["ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "WORLD_MAP_UPDATE"],
+            &[]
+        ),
+        ["ZONE_CHANGED"],
+        "a subzone step after the reload, never a new area or a map selection"
+    );
+    assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().area, 9);
+    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    assert_eq!(
+        *rig.app.world().resource::<crate::area::ZoneIds>(),
+        crate::area::ZoneIds::default(),
+        "the game shutdown zeroes the ids"
+    );
+    assert_eq!(
+        (
+            at(&rig, IdleHandler::WaterSounds),
+            at(&rig, IdleHandler::ZoneSounds)
+        ),
+        (None, None),
+        "the game destroy unregisters both sound idles"
+    );
+}
