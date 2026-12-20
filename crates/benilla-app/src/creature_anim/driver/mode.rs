@@ -15,7 +15,8 @@ use super::super::{
     Wielded,
 };
 use super::play::{
-    apply_direction, enter_special, leave_special, oneshot_finished, play, play_clip, roll_loop,
+    apply_direction, base_play_id, enter_special, kit_override_id, leave_special, oneshot_finished,
+    play, play_clip, roll_loop,
 };
 use super::transplant_up;
 
@@ -99,11 +100,82 @@ pub(super) fn run(
         traced,
         subject,
     } = f;
+    // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
+    // (`0x71e47f`), as any base play takes it (`0x7385c0` through `0x71e400`).
+    let override_id = kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
+    let base = |id: u16| base_play_id(id, override_id, catalog);
+    // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
+    // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
+    // when the model has it, else Emerge (224) (`0x73f17a`-`0x73f199`); any other change runs the
+    // chooser (`0x73f1a0`); then the new state is stored (`0x73f1be`). A vehicle with a
+    // high-priority anim declines the play (`0x73f0f6`, `0x73f140`), here the cast latch.
+    //
+    // `0x73ac9b`'s animation-state `0x40` gate on the previous-state store is not modelled: the
+    // word is seeded `0x70` (`0x73f882`) and set again at `0x73bee2`-`0x73bef1` and `0x73f1a0`,
+    // and its only clear, `0x73c06a` inside `0x73bff0`'s synchronous call to `0x73b510` (the mount
+    // anim end handler), has no benilla counterpart because the mount transition arms directly.
+    let first_stand = !drv.anim_stand_seen;
+    drv.anim_stand_seen = true;
+    if !first_stand && mv.stand_state != drv.anim_stand_state {
+        let old = drv.anim_stand_state;
+        let new = mv.stand_state;
+        drv.anim_stand_state = new;
+        let plays = !latched && !mounted && seat_pose.is_none() && seat_once.is_none();
+        match new {
+            9 => {
+                if plays {
+                    play_direct_base(
+                        drv,
+                        tr,
+                        player,
+                        anims,
+                        catalog,
+                        rng,
+                        select::SUBMERGE,
+                        override_id,
+                        anim_tier,
+                        mv.flags,
+                    );
+                    return;
+                }
+            }
+            0 if old == 9 => {
+                if plays {
+                    let id = if anims.owns(select::BIRTH) {
+                        select::BIRTH
+                    } else {
+                        select::EMERGE
+                    };
+                    play_direct_base(
+                        drv,
+                        tr,
+                        player,
+                        anims,
+                        catalog,
+                        rng,
+                        id,
+                        override_id,
+                        anim_tier,
+                        mv.flags,
+                    );
+                    return;
+                }
+            }
+            _ => {
+                if plays {
+                    drv.mode = Mode::Gait;
+                    drv.gait = None;
+                    drv.deferred = None;
+                }
+            }
+        }
+    }
     // The base re-pick of a latched vehicle picks nothing (`0x724500`), so a playing anim, or the
     // gait under a cast that had no bone to take, stays until the latch goes.
     if latched
         && !matches!(drv.mode, Mode::Swing { id, .. } if oneshot_finished(player, anims, id, catalog))
     {
+        drv.anim_stand_state = mv.stand_state;
         return;
     }
     match drv.mode {
@@ -114,7 +186,7 @@ pub(super) fn run(
             let swim_relatch_hold = sp == select::Special::Jump
                 && special.is_none()
                 && mv.flags.intersects(move_flags::SWIMMING)
-                && !oneshot_finished(player, anims, sp.enter(), catalog);
+                && !oneshot_finished(player, anims, base(sp.enter()), catalog);
             if swim_relatch_hold {
                 // Hold: the kick keeps playing; the gait recompute waits at its end.
             } else if special != Some(sp) {
@@ -132,14 +204,15 @@ pub(super) fn run(
                     rng,
                     &mut drv.loop_window,
                     &mut drv.frozen,
+                    override_id,
                 );
-            } else if oneshot_finished(player, anims, sp.enter(), catalog) {
+            } else if oneshot_finished(player, anims, base(sp.enter()), catalog) {
                 play(
                     &mut drv.base_lock,
                     tr,
                     player,
                     anims,
-                    sp.loop_id(),
+                    base(sp.loop_id()),
                     true,
                     relaxed,
                     1.0,
@@ -166,6 +239,7 @@ pub(super) fn run(
                     rng,
                     &mut drv.loop_window,
                     &mut drv.frozen,
+                    override_id,
                 );
             }
         }
@@ -182,12 +256,13 @@ pub(super) fn run(
                     catalog,
                     rng,
                     &mut drv.loop_window,
+                    override_id,
                 );
             } else if landing_repicks(mv.flags, flags) {
                 // A movement-flag change re-picks from live state at once.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
-            } else if oneshot_finished(player, anims, id, catalog) {
+            } else if oneshot_finished(player, anims, base(id), catalog) {
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             }
@@ -205,11 +280,12 @@ pub(super) fn run(
                     catalog,
                     rng,
                     &mut drv.loop_window,
+                    override_id,
                 );
             } else if sp.interruptible_by_move() && moving {
                 drv.mode = Mode::Gait;
                 drv.gait = None;
-            } else if oneshot_finished(player, anims, exit, catalog) {
+            } else if oneshot_finished(player, anims, base(exit), catalog) {
                 drv.mode = Mode::Gait;
                 drv.gait = None; // recompute a fresh gait next frame
             }
@@ -244,6 +320,7 @@ pub(super) fn run(
                         rng,
                         &mut drv.loop_window,
                         &mut drv.frozen,
+                        override_id,
                     )
                 } else if let Some(sp) = special {
                     enter_special(
@@ -256,6 +333,7 @@ pub(super) fn run(
                         catalog,
                         rng,
                         &mut drv.loop_window,
+                        override_id,
                     )
                 } else {
                     Mode::Gait // unreachable: special != under with under None ⇒ special Some
@@ -272,7 +350,7 @@ pub(super) fn run(
                         tr,
                         player,
                         anims,
-                        sp.loop_id(),
+                        base(sp.loop_id()),
                         true,
                         relaxed,
                         1.0,
@@ -303,23 +381,31 @@ pub(super) fn run(
             }
         }
         Mode::Gait => {
+            let torso = drv.torso_anim(tr, anims);
             // `0x71dff0` picks Submerge (201), Emerge (224) or Birth (127), base one-shots: 12340's
-            // chooser runs on base re-picks, so a one-shot plays to its end (`0x73b510`).
+            // chooser runs on base re-picks, so a one-shot plays to its end (`0x73b510`), unless a
+            // live anim-kit override replaces the base play (`0x7385c0` through `0x71e400`).
             if let Some(id) = drv.gait.filter(|&id| select::is_submerge_oneshot(id)) {
-                if !oneshot_finished(player, anims, id, catalog) {
+                if !oneshot_finished(player, anims, id, catalog)
+                    && (override_id.is_none()
+                        || select::is_dead_or_dying(id, catalog)
+                        || torso == override_id)
+                {
                     return;
                 }
             }
             // `0x71dff0`: the submerge stage runs after death, the special idle and the vehicle
             // and ahead of the rest of the chain. A claim with no id holds what plays.
-            let torso = drv.torso_anim(tr, anims);
             let submerge =
                 select::submerge_pick(anims, drv.anim_stand_state, mv.stand_state, torso, mounted);
+            let claimed = submerge.is_some();
             if let Some(None) = submerge {
-                return;
+                if override_id.is_none() {
+                    return;
+                }
             }
             let submerge_anim = submerge.flatten();
-            if let Some(sp) = special.filter(|_| submerge_anim.is_none()) {
+            if let Some(sp) = special.filter(|_| !claimed) {
                 drv.mode = enter_special(
                     &mut drv.base_lock,
                     sp,
@@ -330,12 +416,10 @@ pub(super) fn run(
                     catalog,
                     rng,
                     &mut drv.loop_window,
+                    override_id,
                 );
                 drv.gait = None;
-            } else if submerge_anim.is_none()
-                && airborne_frozen
-                && drv.gait.is_some_and(|g| g != DEATH)
-            {
+            } else if !claimed && airborne_frozen && drv.gait.is_some_and(|g| g != DEATH) {
                 // The step-off arc's airborne freeze, right after the death legs:
                 // `FALLING && (FALLING_FAR || vz ≠ 0)` holds the takeoff gait against every pin
                 // until touchdown. Death is excluded: a mid-air revive must re-select.
@@ -419,19 +503,6 @@ pub(super) fn run(
                 } else {
                     cands
                 };
-                // The first anim-kit effect that qualifies replaces the pick, flight's Hover
-                // included (`0x7385c0` through `0x71e400`): without `0x800000`, anim above 0 and
-                // the state stage's `0x1000`. Deviation: a mounted rider keeps Mount, where the
-                // reference also plays the id on the mount model.
-                let kit_cands;
-                let kit = kit_override.filter(|k| k.anim.anim_id > 0 && !mounted);
-                let cands: &[u16] = match kit {
-                    Some(k) => {
-                        kit_cands = [k.anim.anim_id, STAND];
-                        &kit_cands
-                    }
-                    None => cands,
-                };
                 // The submerge stage (`0x71dff0`) outranks this chain; the vehicle seat stays
                 // above it with the passenger's high-priority pick (`0x72454c`).
                 let submerge_cands;
@@ -439,6 +510,19 @@ pub(super) fn run(
                     Some(id) => {
                         submerge_cands = [id, STAND];
                         &submerge_cands
+                    }
+                    None => cands,
+                };
+                // The first anim-kit effect that qualifies replaces the pick, the submerge stage's
+                // included, as 12340's `0x7385c0` runs `0x71e400` on every base play: without
+                // `0x800000`, anim above 0 and the state stage's `0x1000`. Deviation: a mounted
+                // rider keeps Mount, where the reference also plays the id on the mount model.
+                let kit_cands;
+                let kit = kit_override.filter(|k| k.anim.anim_id > 0 && !mounted);
+                let cands: &[u16] = match kit {
+                    Some(k) => {
+                        kit_cands = [k.anim.anim_id, STAND];
+                        &kit_cands
                     }
                     None => cands,
                 };
@@ -560,6 +644,57 @@ pub(super) fn run(
             }
         }
     }
+    // `0x73acf1`: the stand state stored after the pick, so the first observation is the create
+    // baseline and a pickless frame never leaves it stale.
+    drv.anim_stand_state = mv.stand_state;
+}
+
+/// A direct base play from the stand-state edge (`0x73f112`, `0x73f18d`, `0x73f199`): the request
+/// through the live override (`0x7385c0`, `0x71e400`) and the unit's tier (`0x73876f`), armed as
+/// the Gait target so a one-shot holds to its end. The base-animation lock's early return
+/// (`0x7385c3`) leaves the mode untouched.
+#[allow(clippy::too_many_arguments)]
+fn play_direct_base(
+    drv: &mut AnimDriver,
+    tr: &mut AnimationTransitions,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+    requested: u16,
+    override_id: Option<u16>,
+    anim_tier: u8,
+    flags: move_flags::MoveFlags,
+) {
+    let id = base_play_id(requested, override_id, catalog);
+    let target = if Some(id) == override_id {
+        id
+    } else {
+        match catalog.filter(|_| anim_tier != 0) {
+            Some(cat) => anims.resolve_tier(id, anim_tier, cat),
+            None => id,
+        }
+    };
+    if drv.base_lock.refuses() {
+        return;
+    }
+    play(
+        &mut drv.base_lock,
+        tr,
+        player,
+        anims,
+        target,
+        false,
+        false,
+        1.0,
+        catalog,
+        rng,
+        &mut drv.loop_window,
+    );
+    drv.mode = Mode::Gait;
+    drv.gait = Some(target);
+    drv.gait_flags = flags;
+    drv.deferred = None;
 }
 
 /// Whether the base's looping clip has run its replay window, `windowHi = windowLo + span·R`;

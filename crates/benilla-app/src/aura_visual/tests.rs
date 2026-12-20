@@ -1418,6 +1418,8 @@ fn a_kit_clear_drops_only_the_anim_rate_of_its_kit() {
             .write_message(crate::creature_anim::KitEffectClear {
                 entity: unit,
                 kit_id,
+                spell_id: None,
+                fade: None,
             });
         app.update();
     };

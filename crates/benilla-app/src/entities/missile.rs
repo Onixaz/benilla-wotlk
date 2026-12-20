@@ -331,6 +331,8 @@ pub(super) struct StuckMissile {
 struct Targeting {
     unit: Entity,
     fade: u32,
+    /// The kit cleared at the flight's end (`0x744bd0`, type 7).
+    kit: u32,
 }
 
 /// A flight's fade stamp: the fire time in ms its targeting kit is played and cleared by.
@@ -339,12 +341,24 @@ fn fade_stamp(now: f32) -> u32 {
 }
 
 /// Clear a targeting kit off its unit by spell and fade stamp: its models alone carry the stamp,
-/// so its beams and anim rate stay (`0x6ff410`, `0x744cc8`).
-fn reap_targeting(t: Targeting, spell_id: u32, kit_fx: &mut MessageWriter<SpellKitFx>) {
+/// so its beams and anim rate stay (`0x6ff410`, `0x744cc8`), as does an anim-kit effect whose own
+/// fade stamp differs.
+fn reap_targeting(
+    t: Targeting,
+    spell_id: u32,
+    kit_fx: &mut MessageWriter<SpellKitFx>,
+    kit_clears: &mut MessageWriter<crate::creature_anim::KitEffectClear>,
+) {
     kit_fx.write(SpellKitFx::Reap {
         entity: t.unit,
         spell_id,
         class: FxClass::Targeting(t.fade),
+    });
+    kit_clears.write(crate::creature_anim::KitEffectClear {
+        entity: t.unit,
+        kit_id: t.kit,
+        spell_id: Some(spell_id),
+        fade: Some(t.fade),
     });
 }
 
@@ -999,7 +1013,7 @@ fn hop(
         return Hop::Stranded;
     };
     if let Some(t) = m.targeting.take() {
-        reap_targeting(t, m.spell_id, &mut out.kit.fx);
+        reap_targeting(t, m.spell_id, &mut out.kit.fx, &mut out.kit.kit_clears);
     }
     let from = m.impact;
     m.aim = aim;
@@ -1215,7 +1229,7 @@ fn reflect_back(
     let distance = from.distance(at);
     let speed = disposition::relaunch_speed(m.speed, distance, now - m.cast_at);
     if let Some(t) = m.targeting.take() {
-        reap_targeting(t, m.spell_id, &mut out.kit.fx);
+        reap_targeting(t, m.spell_id, &mut out.kit.fx, &mut out.kit.kit_clears);
     }
     m.aim = aim;
     m.kind = kind;
@@ -1256,6 +1270,7 @@ fn carry_stuck_missiles(
     joints: &Query<&GlobalTransform>,
     commands: &mut Commands,
     kit_fx: &mut MessageWriter<SpellKitFx>,
+    kit_clears: &mut MessageWriter<crate::creature_anim::KitEffectClear>,
 ) {
     for (entity, s, mut transform) in stuck {
         let anchor = attach_world_pos_offset(s.target, [s.tag], Vec3::ZERO, units, joints);
@@ -1264,7 +1279,7 @@ fn carry_stuck_missiles(
             .zip(units.get(s.target).ok());
         let Some((anchor, (base, ..))) = held else {
             if let Some(t) = s.targeting {
-                reap_targeting(t, s.spell_id, kit_fx);
+                reap_targeting(t, s.spell_id, kit_fx, kit_clears);
             }
             commands.entity(entity).despawn();
             continue;
@@ -1281,13 +1296,14 @@ fn end_flight(
     commands: &mut Commands,
     sounds: &mut MessageWriter<MissileSound>,
     kit_fx: &mut MessageWriter<SpellKitFx>,
+    kit_clears: &mut MessageWriter<crate::creature_anim::KitEffectClear>,
 ) {
     sounds.write(MissileSound::Stop { entity });
     for &point in &missile.targeting_points {
         commands.entity(point).despawn();
     }
     if let Some(t) = missile.targeting {
-        reap_targeting(t, missile.spell_id, kit_fx);
+        reap_targeting(t, missile.spell_id, kit_fx, kit_clears);
     }
     commands.entity(entity).despawn();
 }
@@ -1323,14 +1339,18 @@ fn arm_targeting_kit(
             let now = out.time.elapsed_secs();
             waits
                 .bypass_change_detection()
-                .hold_targeting(target, spell_id, kit_id, None, now);
+                .hold_targeting(target, spell_id, kit_id, None, caster, now);
             // The replay carries no fade time, so the flight's end has nothing to reap (`0x6ff410`).
             return None;
         }
     }
     out.kit
         .play_targeting_kit(target, caster, spell_id, kit, fade, &visuals.0);
-    Some(Targeting { unit: target, fade })
+    Some(Targeting {
+        unit: target,
+        fade,
+        kit: kit_id,
+    })
 }
 
 /// Hold column 22's kit at a flight's ground aim, on copy 0 alone (`0x702941`): its point models and
@@ -1364,6 +1384,7 @@ fn arm_point_targeting_kit(
                 spell_id,
                 kit_id,
                 Some((at, deck)),
+                caster,
                 now,
             );
             return Vec::new();
@@ -1860,7 +1881,7 @@ pub(super) fn spawn_missiles(
         pending.0.remove(&c.entity);
         for (entity, s) in stuck.iter().filter(|(_, s)| s.target == c.entity) {
             if let Some(t) = s.targeting {
-                reap_targeting(t, s.spell_id, &mut out.kit.fx);
+                reap_targeting(t, s.spell_id, &mut out.kit.fx, &mut out.kit.kit_clears);
             }
             commands.entity(entity).despawn();
         }
@@ -2506,6 +2527,7 @@ pub(super) fn move_missiles(
         &joints,
         &mut commands,
         &mut out.kit.fx,
+        &mut out.kit.kit_clears,
     );
     for (entity, mut missile, mut transform) in &mut missiles {
         // Re-place a transport's point each step; once the transport goes, the aim stays (`0x6ff320`).
@@ -2634,6 +2656,7 @@ pub(super) fn move_missiles(
                     &mut commands,
                     &mut sounds,
                     &mut out.kit.fx,
+                    &mut out.kit.kit_clears,
                 );
             }
             continue;
@@ -2717,6 +2740,7 @@ pub(super) fn move_missiles(
                 &mut commands,
                 &mut sounds,
                 &mut out.kit.fx,
+                &mut out.kit.kit_clears,
             );
         }
     }
@@ -2794,6 +2818,7 @@ fn on_pre_resurrect(
     mut commands: Commands,
     mut sounds: MessageWriter<MissileSound>,
     mut kit_fx: MessageWriter<SpellKitFx>,
+    mut kit_clears: MessageWriter<crate::creature_anim::KitEffectClear>,
 ) {
     let benilla_protocol::SessionEvent::PreResurrect { guid } = ev else {
         return;
@@ -2803,7 +2828,14 @@ fn on_pre_resurrect(
     };
     for (entity, missile) in &missiles {
         if matches!(missile.aim, Aim::Unit { target, .. } if target == unit) {
-            end_flight(entity, missile, &mut commands, &mut sounds, &mut kit_fx);
+            end_flight(
+                entity,
+                missile,
+                &mut commands,
+                &mut sounds,
+                &mut kit_fx,
+                &mut kit_clears,
+            );
         }
     }
 }
@@ -2931,6 +2963,7 @@ mod tests {
             .add_message::<crate::weapon_trail::TrailArm>()
             .add_message::<crate::creature_anim::BaseAnimRecompute>()
             .add_message::<crate::creature_anim::AnimKitEffectAdd>()
+            .add_message::<crate::creature_anim::KitEffectClear>()
             .add_message::<crate::creature_anim::SheathRequest>()
             .add_message::<crate::aura_visual::BodyProcPlay>()
             .add_message::<crate::aura_visual::AuraProc>()
@@ -4375,6 +4408,7 @@ mod tests {
         };
         assert_eq!(entity, target);
         let mut reaps = Vec::new();
+        let mut clears = Vec::new();
         for _ in 0..40 {
             step(&mut app, 0.05);
             reaps.extend(
@@ -4390,11 +4424,26 @@ mod tests {
                         SpellKitFx::Begin { .. } | SpellKitFx::Hold { .. } => None,
                     }),
             );
+            clears.extend(
+                app.world_mut()
+                    .resource_mut::<Messages<crate::creature_anim::KitEffectClear>>()
+                    .drain(),
+            );
         }
         assert_eq!(
             reaps,
             vec![(target, spell_id, FxClass::Targeting(stamp))],
             "the stamped models alone; no beam clear exists for the flight"
+        );
+        assert_eq!(
+            clears,
+            vec![crate::creature_anim::KitEffectClear {
+                entity: target,
+                kit_id: KIT,
+                spell_id: Some(spell_id),
+                fade: Some(stamp),
+            }],
+            "the flight's end clears the targeting kit's anim effect by spell and fade stamp"
         );
     }
 

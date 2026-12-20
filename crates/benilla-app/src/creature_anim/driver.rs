@@ -798,6 +798,9 @@ fn drive_unit(
     // never reads as mounted.
     let mount_display = store.map_or(0, |s| s.0.unit_mount_display_id());
     let mounted = mount_display != 0;
+    // The live anim-kit override's anim as every base play requests it (`0x7385c0` through
+    // `0x71e400`, `0x71e47f`).
+    let override_id = play::kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
     // Latched before the death override so an early return still consumes the edge: a unit
     // that mounts and dies in one frame must not arm Mount over Death later.
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
@@ -1082,6 +1085,8 @@ fn drive_unit(
             drv.gait = Some(id);
             drv.deferred = None; // a normal arm clears the cache
         }
+        // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
+        drv.anim_stand_state = mv.stand_state;
         return;
     }
     // A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which the
@@ -1415,6 +1420,9 @@ fn drive_unit(
         }
         // A mounted rider plays only its upper-set ids off the full set, on the key bone, and
         // nothing else; a mount child plays the clip on its own bone 0.
+        // `0x7385c0` runs the attachment override (`0x71e400`) on every base play whose request is
+        // not dead or dying (`0x738d6e`); the effective id is what plays.
+        let id = play::base_play_id(id, override_id, catalog);
         // The model's own fallback walk runs on every arm, a raw kit id's too (`0x832bb7`).
         let dir = resolved(anims, id, catalog);
         let behavior = select::behavior_of(dir.id, catalog);
@@ -1687,12 +1695,13 @@ fn drive_unit(
     if fresh_spawn && !mounted && matches!(drv.mode, Mode::Gait) {
         let drv = &mut *drv;
         if anims.owns(select::BIRTH) {
+            let id = play::base_play_id(select::BIRTH, override_id, catalog);
             play::play(
                 &mut drv.base_lock,
                 &mut tr,
                 &mut player,
                 anims,
-                select::BIRTH,
+                id,
                 false,
                 false,
                 1.0,
@@ -1700,10 +1709,7 @@ fn drive_unit(
                 rng,
                 &mut drv.loop_window,
             );
-            drv.mode = Mode::Swing {
-                id: select::BIRTH,
-                under: None,
-            };
+            drv.mode = Mode::Swing { id, under: None };
             drv.gait = None;
             drv.gait_flags = mv.flags;
             trace_spawn_seed(entity, "birth");
@@ -1713,7 +1719,7 @@ fn drive_unit(
                 &mut tr,
                 &mut player,
                 anims,
-                sp.loop_id(),
+                play::base_play_id(sp.loop_id(), override_id, catalog),
                 true,
                 relaxed,
                 1.0,
@@ -1776,11 +1782,7 @@ fn drive_unit(
             &format!("anim mode unit={entity} {mode_before:?} -> {:?}", drv.mode),
         );
     }
-    // The previous stand state the next pick compares against (`0x73acf1`); its `0x73ac9b`
-    // animation-state `0x40` gate always holds (`0x73f882` seeds the word with `0x70`).
-    drv.anim_stand_state = mv.stand_state;
-
-    // ── The base slot's playback rate, written over whatever the mode machine settled on: the rate
+    // The base slot's playback rate, written over whatever the mode machine settled on: the rate
     // write sits outside the selector. JumpLandRun 187 resolves to Run 5 on creature models, so a
     // mount's landing is rate-scaled like any locomotion.
     play::sync_base_rate(
@@ -1852,7 +1854,8 @@ fn drive_unit(
     let masked_hold = kit_hold
         .filter(|_| mv.flags.intersects(move_flags::SPLIT_CAST_MOVE) && !casting_over_movement)
         .and_then(|h| {
-            let id = h.play.special(h.anim_id, wielded);
+            // The masked torso play takes the attachment override like any base play (`0x71e400`).
+            let id = play::base_play_id(h.play.special(h.anim_id, wielded), override_id, catalog);
             let dir = resolved(anims, id, catalog);
             anims
                 .find(dir.id)

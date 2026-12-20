@@ -4659,7 +4659,7 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
     let at = Vec3::new(24.0, 0.0, 3.0);
     app.world_mut()
         .resource_mut::<super::BeamKitWaits>()
-        .hold_targeting(caster, SPELL, KIT, Some((at, None)), 0.0);
+        .hold_targeting(caster, SPELL, KIT, Some((at, None)), caster, 0.0);
     let planted = |app: &mut App| -> Vec<(String, Vec3, Option<Entity>)> {
         app.world_mut()
             .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
@@ -4691,6 +4691,77 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
     );
     assert_eq!(rang_at(&mut app), vec![at]);
     assert!(app.world().resource::<super::BeamKitWaits>().is_empty());
+}
+
+/// A missile's unit-targeting kit replayed after its beam wait runs the whole type-2 play
+/// (`0x702906` -> `0x745230` -> `0x73b140`): its sound, the state stage's anim-kit effect
+/// (`0x73b30d`) and its base recompute (`0x73b34b`), the saved play's fade stamp zeroed
+/// (`0x72820b`-`0x728211`).
+#[test]
+fn a_held_targeting_kit_replays_the_whole_type_2_play_on_its_reach() {
+    const SPELL: u32 = 9;
+    const KIT: u32 = 8730;
+    const ANIM: u16 = 14;
+    let mut app = app();
+    app.init_resource::<super::BeamKitWaits>();
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::new(),
+        HashMap::from([(
+            KIT,
+            VisualKit {
+                id: KIT,
+                anim_id: Some(ANIM),
+                sound: Some(77),
+                ..Default::default()
+            },
+        )]),
+    )));
+    let caster = app.world_mut().spawn_empty().id();
+    let target = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .resource_mut::<super::BeamKitWaits>()
+        .hold_targeting(target, SPELL, KIT, None, caster, 0.0);
+    let adds = |app: &mut App| -> Vec<(u32, u32, u16, u32)> {
+        app.world_mut()
+            .resource_mut::<Messages<super::super::AnimKitEffectAdd>>()
+            .drain()
+            .map(|a| {
+                (
+                    a.effect.spell_id,
+                    a.effect.kit_id,
+                    a.effect.anim.anim_id,
+                    a.effect.fade,
+                )
+            })
+            .collect()
+    };
+    let recomputes = |app: &mut App| -> Vec<(Entity, u16)> {
+        app.world_mut()
+            .resource_mut::<Messages<super::BaseAnimRecompute>>()
+            .drain()
+            .map(|r| (r.entity, r.anim_id))
+            .collect()
+    };
+    let rang = |app: &mut App| -> usize {
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain()
+            .filter(|s| matches!(s, SpellKitSound::Play { entity, kit_sound: 77, .. } if *entity == target))
+            .count()
+    };
+    app.update();
+    assert!(adds(&mut app).is_empty(), "held on the beam");
+    app.world_mut()
+        .resource_mut::<super::BeamKitWaits>()
+        .reach(target, SPELL, super::NO_BEAM_KEY);
+    app.update();
+    assert_eq!(
+        adds(&mut app),
+        vec![(SPELL, KIT, ANIM, 0)],
+        "the replay adds the state effect with the saved zero fade stamp"
+    );
+    assert_eq!(recomputes(&mut app), vec![(target, ANIM)]);
+    assert_eq!(rang(&mut app), 1, "and rings the kit sound on the target");
 }
 
 /// An aura's flag-0x1 state kit on a beam spell waits for the beam to reach its unit before it
@@ -5316,6 +5387,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
                 anim_id: DROWNED,
                 play: AnimPlayFlags(raw),
             },
+            fade: 0,
             flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::RAW_ANIM | anim_kit_flag::ADDED,
         }],
         "the kit's own flags, without the spell's keep-weapons"
@@ -5849,6 +5921,7 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
                 anim_id: 14,
                 play: AnimPlayFlags(0),
             },
+            fade: 0,
             flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
         }
     }
@@ -5868,6 +5941,8 @@ fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
     app.world_mut().write_message(KitEffectClear {
         entity: unit,
         kit_id: 10,
+        spell_id: None,
+        fade: None,
     });
     app.update();
     assert_eq!(
@@ -5945,6 +6020,7 @@ fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
             anim_id: 14,
             play: AnimPlayFlags(0),
         },
+        fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
     };
     let mut app = app();

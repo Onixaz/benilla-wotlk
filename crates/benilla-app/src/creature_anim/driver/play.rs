@@ -8,7 +8,7 @@ use bevy::animation::transition::AnimationTransitions;
 use bevy::animation::RepeatAnimation;
 use bevy::prelude::*;
 
-use super::super::{find_resolved, resolved, AnimDriver};
+use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect};
 use super::select::{self, jump_land_pick, Mode, Special};
 
 /// The base-animation lock, the reference's `[unit+0xd58] & (0xc0000 | 0x2000000)` (`0x7385c0`):
@@ -354,6 +354,40 @@ pub(super) fn holds_own_clip(
         .any(|head| head.anim_id == cur.anim_id)
 }
 
+/// The anim a live qualifying anim-kit effect plays over a base request (`0x71e400`,
+/// `0x71e43e`): a mount aura's skipped (`0x71e423`), `0x1000000` keeps the kit's own id
+/// (`0x71e47f`), else it resolves through the unit's tier (`0x71e492`, `0x7176f0`). Deviation: a
+/// mounted rider keeps Mount, where the reference also plays the id on the mount model.
+pub(super) fn kit_override_id(
+    kit_override: Option<AnimKitEffect>,
+    mounted: bool,
+    anim_tier: u8,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+) -> Option<u16> {
+    let k = kit_override.filter(|k| k.anim.anim_id > 0 && !mounted)?;
+    if k.flags & anim_kit_flag::RAW_ANIM != 0 {
+        return Some(k.anim.anim_id);
+    }
+    Some(match catalog.filter(|_| anim_tier != 0) {
+        Some(cat) => anims.resolve_tier(k.anim.anim_id, anim_tier, cat),
+        None => k.anim.anim_id,
+    })
+}
+
+/// The id a base play requests through the override (`0x7385c0` runs `0x71e400` at `0x738db0`):
+/// a dead or dying request keeps its id (`0x738d6e` skips the override).
+pub(super) fn base_play_id(
+    id: u16,
+    override_id: Option<u16>,
+    catalog: Option<&AnimDataCatalog>,
+) -> u16 {
+    match override_id {
+        Some(o) if !select::is_dead_or_dying(id, catalog) => o,
+        _ => id,
+    }
+}
+
 /// Enters Special `sp`, returning the mode to adopt. Fall has no enter: the client loops Fall(40)
 /// from the tick FALLING_FAR latches.
 pub(super) fn enter_special(
@@ -366,6 +400,7 @@ pub(super) fn enter_special(
     catalog: Option<&AnimDataCatalog>,
     rng: &mut benilla_assets::AnimRng,
     window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
+    override_id: Option<u16>,
 ) -> Mode {
     if sp == Special::Fall {
         play(
@@ -373,7 +408,7 @@ pub(super) fn enter_special(
             tr,
             player,
             anims,
-            sp.loop_id(),
+            base_play_id(sp.loop_id(), override_id, catalog),
             true,
             relaxed,
             1.0,
@@ -388,7 +423,7 @@ pub(super) fn enter_special(
             tr,
             player,
             anims,
-            sp.enter(),
+            base_play_id(sp.enter(), override_id, catalog),
             false,
             false,
             1.0,
@@ -416,6 +451,7 @@ pub(super) fn leave_special(
     rng: &mut benilla_assets::AnimRng,
     window: &mut Option<(bevy::animation::graph::AnimationNodeIndex, u32)>,
     frozen: &mut Option<bevy::animation::graph::AnimationNodeIndex>,
+    override_id: Option<u16>,
 ) -> Mode {
     // Stills the cut airborne clip, so the gait fades in over a held kick as the reference shows.
     // How the reference holds it is untraced, and it is no pose snapshot (its blend source keeps
@@ -446,14 +482,35 @@ pub(super) fn leave_special(
         }
     }
     if let Some(next) = special {
-        enter_special(lock, next, relaxed, tr, player, anims, catalog, rng, window)
+        enter_special(
+            lock,
+            next,
+            relaxed,
+            tr,
+            player,
+            anims,
+            catalog,
+            rng,
+            window,
+            override_id,
+        )
     } else if matches!(sp, Special::Jump | Special::Fall) {
         // The land pick from the flags at touchdown, freely overwritten: any flag change re-picks.
         // A backpedal or walk landing picks none and the gait starts at once.
         match jump_land_pick(flags) {
             Some(id) => {
                 play(
-                    lock, tr, player, anims, id, false, false, 1.0, catalog, rng, window,
+                    lock,
+                    tr,
+                    player,
+                    anims,
+                    base_play_id(id, override_id, catalog),
+                    false,
+                    false,
+                    1.0,
+                    catalog,
+                    rng,
+                    window,
                 );
                 Mode::Land { id, flags }
             }
@@ -464,7 +521,17 @@ pub(super) fn leave_special(
     } else {
         let exit = sp.exit();
         play(
-            lock, tr, player, anims, exit, false, false, 1.0, catalog, rng, window,
+            lock,
+            tr,
+            player,
+            anims,
+            base_play_id(exit, override_id, catalog),
+            false,
+            false,
+            1.0,
+            catalog,
+            rng,
+            window,
         );
         Mode::Exiting(sp, exit)
     }

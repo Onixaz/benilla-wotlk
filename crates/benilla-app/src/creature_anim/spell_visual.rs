@@ -350,13 +350,18 @@ mod list_clear_tests {
     }
 }
 
-/// The clear of one kit's effects on a unit by kit alone (`0x744bd0`), the precast kit's at a
-/// cast's end (`0x7fec2f`); consumed by `crate::entities::chain_beam` for persistent beams and
-/// `crate::aura_visual` for anim-rate effects.
+/// The clear of one kit's effects on a unit (`0x744bd0`), the precast kit's at a cast's end
+/// (`0x7fec2f`) and a missile's targeting kit at its flight's end (`0x6ff410`); consumed by
+/// `crate::entities::chain_beam` for persistent beams and `crate::aura_visual` for anim-rate
+/// effects.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KitEffectClear {
     pub(crate) entity: Entity,
     pub(crate) kit_id: u32,
+    /// `0x744cb3`-`0x744cbf`: when `Some`, only an effect of this spell is cleared.
+    pub(crate) spell_id: Option<u32>,
+    /// `0x744cc1`-`0x744cce`: when `Some`, only an effect carrying this fade stamp is cleared.
+    pub(crate) fade: Option<u32>,
 }
 
 /// A missile's item model (`0x733820`).
@@ -665,35 +670,6 @@ pub(crate) fn held_strike_sound(
     resolve_stages(spells, visuals, spell_id, || None)?.strike_sound
 }
 
-/// Hold a missile's targeting kit on its target, its models and sound (`0x702906`).
-pub(crate) fn arm_targeting_kit(
-    target: Entity,
-    spell_id: u32,
-    kit: &VisualKit,
-    visuals: &SpellVisualCatalog,
-    fx: &mut MessageWriter<SpellKitFx>,
-    sounds: &mut MessageWriter<SpellKitSound>,
-) {
-    let effects = resolve_kit_effects(visuals, kit);
-    if !effects.is_empty() {
-        fx.write(SpellKitFx::Begin {
-            entity: target,
-            spell_id,
-            persistent: true,
-            class: FxClass::Hold,
-            stage: FxStage::State,
-            effects,
-        });
-    }
-    if let Some(kit_sound) = kit.sound {
-        sounds.write(SpellKitSound::Play {
-            entity: target,
-            kit_sound,
-            spell_id,
-        });
-    }
-}
-
 /// A reached ground-aim targeting kit at its point: its area-subset models loop there while the
 /// caster holds them (`0x744ac0`), and its sound rings there (`0x74547b`).
 fn play_point_targeting_kit(
@@ -835,7 +811,12 @@ enum WaitPlay {
     Channel { kit: Box<VisualKit> },
     /// A missile's targeting kit, on its target or at a ground aim on its caster (`0x702941`); the
     /// replay carries no fade time, so the flight's end never reaps it (`0x6ff410`).
-    Targeting { kit_id: u32, at: Option<PointAt> },
+    Targeting {
+        kit_id: u32,
+        at: Option<PointAt>,
+        /// The play's caster guid, the beam source of the replayed type-2 play (`0x702906`).
+        caster: Entity,
+    },
 }
 
 /// One play held until a beam reaches its unit, the unit's delayed kit (`0x728050`).
@@ -912,9 +893,10 @@ impl BeamKitWaits {
         spell_id: u32,
         kit_id: u32,
         at: Option<PointAt>,
+        caster: Entity,
         now: f32,
     ) {
-        let what = WaitPlay::Targeting { kit_id, at };
+        let what = WaitPlay::Targeting { kit_id, at, caster };
         self.hold(unit, spell_id, NO_BEAM_KEY, what, now);
     }
 
@@ -925,6 +907,7 @@ impl BeamKitWaits {
             WaitPlay::Targeting {
                 kit_id,
                 at: Some((at, _)),
+                ..
             } if w.reached => Some((w.entity, kit_id, at)),
             _ => None,
         };
@@ -1195,6 +1178,7 @@ fn play_state_kit_anim(
     spell_id: u32,
     kit: &VisualKit,
     torso: Option<u16>,
+    fade: u32,
     spells: &crate::ui_action::Spells,
     visuals: &SpellVisualCatalog,
     recomputes: &mut MessageWriter<BaseAnimRecompute>,
@@ -1212,6 +1196,7 @@ fn play_state_kit_anim(
         spell_id,
         kit_id: kit.id,
         anim,
+        fade,
         flags,
     };
     if !hold_channel {
@@ -1252,6 +1237,9 @@ struct KitPlay {
     latches: bool,
     /// The cast time the hold-cast compare reads (`0x73b267`), 0 when the play has none.
     cast_time_ms: u32,
+    /// The play's fade stamp (`[play+0x30]`, the effect's `[+0xa0]` at `0x6f8033`): a targeting kit's
+    /// flight stamp (`0x70292c`), 0 for every other play.
+    fade: u32,
 }
 
 impl KitPlay {
@@ -1266,6 +1254,7 @@ impl KitPlay {
         class: FxClass::Hold,
         latches: false,
         cast_time_ms: 0,
+        fade: 0,
     };
 }
 
@@ -1322,6 +1311,7 @@ fn play_kit(
                     spell_id,
                     kit,
                     torso,
+                    play.fade,
                     out.spells,
                     visuals,
                     out.recomputes,
@@ -1374,6 +1364,7 @@ fn play_kit(
                                 spell_id,
                                 kit_id: kit.id,
                                 anim,
+                                fade: play.fade,
                                 flags,
                             },
                         });
@@ -1436,6 +1427,7 @@ pub(crate) struct UnitKitLanes<'w, 's> {
     wounds: MessageWriter<'w, WoundAnim>,
     pub(crate) sounds: MessageWriter<'w, SpellKitSound>,
     pub(crate) fx: MessageWriter<'w, SpellKitFx>,
+    pub(crate) kit_clears: MessageWriter<'w, KitEffectClear>,
     chain: MessageWriter<'w, ChainProcPlay>,
     shakes: MessageWriter<'w, SpellKitShake>,
     trails: MessageWriter<'w, crate::weapon_trail::TrailArm>,
@@ -1490,6 +1482,7 @@ impl UnitKitLanes<'_, '_> {
             kind: KitKind::State,
             caster: Some(caster),
             class: FxClass::Targeting(fade),
+            fade,
             ..KitPlay::DISCRETE
         };
         // Stage 2 never plays the anim, so no one-shot takes the sequence stamp.
@@ -2254,6 +2247,8 @@ fn clear_precast_kit(
         clears.write(KitEffectClear {
             entity,
             kit_id: kit.id,
+            spell_id: None,
+            fade: None,
         });
     }
 }
@@ -2616,13 +2611,26 @@ pub(super) fn route_cast_visuals(
                 &visuals.0,
                 &mut out,
             ),
-            WaitPlay::Targeting { kit_id, at } => {
+            WaitPlay::Targeting { kit_id, at, caster } => {
                 let Some(kit) = visuals.0.kit(kit_id) else {
                     continue;
                 };
                 match at {
                     None => {
-                        arm_targeting_kit(w.entity, w.spell_id, kit, &visuals.0, out.fx, out.sounds)
+                        // `0x702906` -> `0x745230` (type 2) -> `0x73b140`: the replayed type-2 play
+                        // is the whole kit player, models, sound, the state stage's anim-kit effect
+                        // (`0x73b30d`) and its base recompute (`0x73b34b`). The replay's saved play
+                        // zeroes the fade stamp (`0x72820b`-`0x728211`), so the effect carries fade
+                        // 0 and is not the flight's (`0x6ff410`).
+                        let play = KitPlay {
+                            persistent: true,
+                            stage: state_stage(kit),
+                            kind: KitKind::State,
+                            caster: Some(caster),
+                            class: FxClass::Hold,
+                            ..KitPlay::DISCRETE
+                        };
+                        play_kit(w.entity, w.spell_id, kit, play, 0, &visuals.0, &mut out);
                     }
                     Some(at) => play_point_targeting_kit(
                         (w.entity, w.spell_id),
@@ -3405,7 +3413,7 @@ pub(crate) fn apply_anim_kit_effects(
     }
     for clear in kit_clears {
         if let Ok(mut effects) = effects.get_mut(clear.entity) {
-            effects.clear_kit(clear.kit_id);
+            effects.clear_kit(clear.kit_id, clear.spell_id, clear.fade);
         }
     }
     for clear in list_clears {
@@ -3769,6 +3777,7 @@ pub(crate) fn arm_aura_state_fx(
             spell_id,
             &kit,
             torsos.torso(entity),
+            0,
             spells,
             &visuals.0,
             &mut recomputes,

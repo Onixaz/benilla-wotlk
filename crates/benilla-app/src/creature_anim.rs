@@ -979,12 +979,13 @@ pub(crate) mod anim_kit_flag {
     pub(crate) const STATE_STAGE: u32 = 0x2_0000 | STATE_OVERRIDE;
     /// A spell with a mount aura in any of its three effect slots (`0x74542a`-`0x74544c`).
     pub(crate) const MOUNT_AURA: u32 = 0x80_0000;
-    /// A kit flagged `0x4` or `0x8`: its anim is used raw (`0x7453bf`).
+    /// A kit flagged `0x4` or `0x8` (`0x7453b5`-`0x7453c1`, OR at `0x7453c1`): its anim is used raw.
     pub(crate) const RAW_ANIM: u32 = 0x100_0000;
     /// `0x6f802d` ORs this into every anim-kit effect.
     pub(crate) const ADDED: u32 = 0x800;
-    /// The one-shot kit bits (type 0/1: `0x7453f2` clears `0x21` and sets `0x20`): the spell clear
-    /// spares these (`0x743b4e`).
+    /// The one-shot kit bits: `0x745402` sets `0x20` (the cast case `0x7453f2` also sets `0x80`,
+    /// the impact path clears `0x1` at `0x7453f8` before it); the spell clear spares these
+    /// (`0x743b7a`).
     pub(crate) const ONCE: u32 = 0x20;
 }
 
@@ -992,12 +993,16 @@ pub(crate) mod anim_kit_flag {
 /// (`0x6f7fd0`), carrying the kit, its anim and the effect's flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnimKitEffect {
-    /// The spell that added it, which the spell-keyed clear matches (`0x743b4e`).
+    /// The spell that added it, which the spell-keyed clear compares (`0x743b60`).
     pub(crate) spell_id: u32,
     /// The kit that added it, which the kit clear matches (`0x744ca0`).
     pub(crate) kit_id: u32,
     /// The kit's anim and its own flags as play flags (`0x73b198`).
     pub(crate) anim: KitAnim,
+    /// The effect's fade stamp (`[effect+0xa0]`, stored at `0x6f8033`): the targeting kit's flight
+    /// stamp (`0x70292c`), 0 for the plays that carry none; the fade-filtered kit clear reads it
+    /// (`0x744cc8`).
+    pub(crate) fade: u32,
     /// The effect flags (`0x6f7fd0`), which the override (`0x71e400`) and the clears read.
     pub(crate) flags: u32,
 }
@@ -1014,16 +1019,22 @@ impl AnimKitEffects {
         self.0.insert(0, effect);
     }
 
-    /// The spell-keyed clear (`0x743b40`, force 1): drops each effect of `spell_id` whose flags do
-    /// not carry `0x20` (`0x743b4e`).
+    /// The spell-keyed clear (`0x743b40`, force 1): `0x743b60` compares the spell id and
+    /// `0x743b7a` spares each effect whose flags carry `0x20`.
     pub(crate) fn clear_spell(&mut self, spell_id: u32) {
         self.0
             .retain(|e| e.spell_id != spell_id || e.flags & anim_kit_flag::ONCE != 0);
     }
 
-    /// The kit-keyed clear (`0x744bd0`): drops each effect of `kit_id` (`0x744ca0`).
-    pub(crate) fn clear_kit(&mut self, kit_id: u32) {
-        self.0.retain(|e| e.kit_id != kit_id);
+    /// The kit-keyed clear (`0x744bd0`): drops each effect of `kit_id` (`0x744ca0`), optionally
+    /// only those of `spell_id` (`0x744cb3`-`0x744cbf`, when `Some`) and of the fade stamp `fade`
+    /// (`0x744cc1`-`0x744cce`, when `Some`).
+    pub(crate) fn clear_kit(&mut self, kit_id: u32, spell_id: Option<u32>, fade: Option<u32>) {
+        self.0.retain(|e| {
+            e.kit_id != kit_id
+                || spell_id.is_some_and(|s| e.spell_id != s)
+                || fade.is_some_and(|f| e.fade != f)
+        });
     }
 
     /// The effect-list clear (`0x744ac0`): drops each effect unless `keep` spares its spell.
@@ -1383,6 +1394,9 @@ pub(crate) struct AnimDriver {
     /// The stand state the last pick ran from (`[unit+0x9f8]`, stored at `0x73acf1`): the submerge
     /// stage's previous state (`0x71dff0`).
     anim_stand_state: u8,
+    /// The first observation is the create baseline, not a field-update edge (`0x73f460` fires
+    /// nothing on a create block).
+    anim_stand_seen: bool,
     /// The seat's base start has played out (the passenger's flag `0x2`, `0x7484e0`).
     seat_lower_spent: bool,
     /// The seat's torso start has played out (flag `0x4`).
@@ -1557,6 +1571,7 @@ impl Default for AnimDriver {
             start_spent: None,
             seat: None,
             anim_stand_state: 0,
+            anim_stand_seen: false,
             seat_lower_spent: false,
             seat_upper_spent: false,
             seat_end: None,

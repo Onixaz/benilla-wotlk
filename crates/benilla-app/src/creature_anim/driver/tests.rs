@@ -5926,6 +5926,7 @@ fn state_kit(anim_id: u16, play: u8) -> super::super::AnimKitEffects {
             anim_id,
             play: AnimPlayFlags(play),
         },
+        fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED | raw,
     }])
 }
@@ -6009,6 +6010,7 @@ fn the_newest_state_kit_overrides_the_base() {
             anim_id: 14,
             play: super::super::AnimPlayFlags(0),
         },
+        fade: 0,
         flags: super::super::anim_kit_flag::ADDED | 0x2_0000,
     };
     qualifier.spell_id = 1;
@@ -7136,6 +7138,7 @@ fn anim_kit_effect(anim_id: u16, flags: u32) -> super::super::AnimKitEffect {
             anim_id,
             play: AnimPlayFlags(0),
         },
+        fade: 0,
         flags,
     }
 }
@@ -7262,23 +7265,56 @@ fn anim_kit_effects_clear_by_spell_kit_and_list() {
             anim_id: 14,
             play: super::super::AnimPlayFlags(0),
         },
+        fade: 0,
         flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
     };
     let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
     effects.clear_spell(1);
     assert_eq!(effects.0, vec![entry(2, 20)]);
     let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
-    effects.clear_kit(30);
+    effects.clear_kit(30, None, None);
     assert_eq!(effects.0, vec![entry(1, 10), entry(2, 20)]);
     let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20)]);
     effects.clear_list(|spell| spell == 2);
     assert_eq!(effects.0, vec![entry(2, 20)]);
 }
 
-/// A creature model with Stand, Submerge (201), Submerged (202), Birth (127) and optionally
-/// Emerge (224), with the authored-id table `owns` reads (`0x825ee0`).
+/// `0x744cb3`-`0x744cce`: the kit clear's spell and fade filters spare an effect of another
+/// spell, or of another flight's fade stamp, under the same kit (`0x6ff410`).
+#[test]
+fn the_kit_clear_filters_by_spell_and_fade() {
+    use super::super::{anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim};
+    let entry = |spell_id, kit_id, fade| AnimKitEffect {
+        spell_id,
+        kit_id,
+        anim: KitAnim {
+            anim_id: 14,
+            play: AnimPlayFlags(0),
+        },
+        fade,
+        flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
+    };
+    let mut effects = AnimKitEffects(vec![
+        entry(1, 10, 100),
+        entry(2, 10, 100),
+        entry(1, 10, 200),
+        entry(1, 20, 100),
+    ]);
+    effects.clear_kit(10, Some(1), Some(100));
+    assert_eq!(
+        effects.0,
+        vec![entry(2, 10, 100), entry(1, 10, 200), entry(1, 20, 100)],
+        "only spell 1 at fade 100 under kit 10 goes"
+    );
+    effects.clear_kit(10, None, None);
+    assert_eq!(effects.0, vec![entry(1, 20, 100)]);
+}
+
+/// A creature model with Stand, Submerge (201), Submerged (202), optionally Birth (127) and Emerge
+/// (224), with the authored-id table `owns` reads (`0x825ee0`).
 fn spawn_submerge_unit(
     app: &mut App,
+    has_birth: bool,
     has_emerge: bool,
     stand_state: u32,
 ) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
@@ -7286,7 +7322,10 @@ fn spawn_submerge_unit(
     use bevy::animation::AnimationClip;
 
     app.insert_resource(death_catalog());
-    let mut rows: Vec<(u16, f32)> = vec![(0, 4.0), (201, 2.0), (202, 2.0), (127, 1.0)];
+    let mut rows: Vec<(u16, f32)> = vec![(0, 4.0), (201, 2.0), (202, 2.0)];
+    if has_birth {
+        rows.push((127, 1.0));
+    }
     if has_emerge {
         rows.push((224, 2.0));
     }
@@ -7356,14 +7395,16 @@ fn set_stand_state(app: &mut App, unit: Entity, state: u32) {
         ])));
 }
 
-/// `0x71dff0`'s submerge stage: entering stand state 9 picks Submerge (201), holding picks
-/// Submerged (202) and holds it; leaving picks Emerge (224) when the model owns it, else Birth
-/// (127); the previous stand state is stored after every pick (`0x73acf1`).
+/// Entering stand state 9 picks Submerge (201), holding picks Submerged (202) and holds it;
+/// leaving for 0 plays Birth (127) when the model owns it, else Emerge (224) (`0x73f17a`-
+/// `0x73f199`), and the new stand state is stored (`0x73f1be`).
 #[test]
 fn the_submerge_stage_enters_holds_and_leaves_stand_state_9() {
-    for (has_emerge, leave) in [(true, 224u16), (false, 127u16)] {
+    for (has_birth, has_emerge, leave) in
+        [(true, true, 127u16), (false, true, 224), (true, false, 127)]
+    {
         let mut app = app();
-        let (unit, nodes) = spawn_submerge_unit(&mut app, has_emerge, 9);
+        let (unit, nodes) = spawn_submerge_unit(&mut app, has_birth, has_emerge, 9);
         let playing = |app: &App, id: u16| {
             app.world()
                 .entity(unit)
@@ -7397,7 +7438,8 @@ fn the_submerge_stage_enters_holds_and_leaves_stand_state_9() {
 #[test]
 fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
     let mut app = app();
-    let (unit, nodes) = spawn_submerger(&mut app, true);
+    // No Birth row: leaving 9 plays Emerge (224) directly (`0x73f17a`-`0x73f199`).
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
     let playing = |app: &App, id: u16| {
         app.world()
             .entity(unit)
@@ -7945,21 +7987,21 @@ fn a_state_play_re_picks_the_base_only_when_the_torso_differs() {
 }
 
 /// CryptLord's submerge rows on real clip assets: Stand and Submerged (202) loop, Submerge (201),
-/// Birth (127) and, when `has_emerge`, Emerge (224) play once; standing (stand state 0).
+/// optionally Birth (127) and Emerge (224) play once; standing (stand state 0).
 fn spawn_submerger(
     app: &mut App,
+    has_birth: bool,
     has_emerge: bool,
 ) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
     use bevy::animation::AnimationClip;
 
     app.insert_resource(death_catalog());
-    let mut rows: Vec<(u16, f32, bool)> = vec![
-        (0, 4.0, true),
-        (201, 2.367, false),
-        (202, 2.0, true),
-        (127, 1.0, false),
-    ];
+    let mut rows: Vec<(u16, f32, bool)> =
+        vec![(0, 4.0, true), (201, 2.367, false), (202, 2.0, true)];
+    if has_birth {
+        rows.push((127, 1.0, false));
+    }
     if has_emerge {
         rows.push((224, 2.433, false));
     }
@@ -8021,14 +8063,16 @@ fn spawn_submerger(
     (unit, by_id)
 }
 
-/// `0x71dff0`'s transitions from a standing unit: entering stand state 9 picks Submerge (201),
-/// the pick after it Submerged (202) from the stored previous state (`0x73acf1`), and leaving
-/// picks Emerge (224) when the model owns it (`0x825ee0`), else Birth (127), then Stand.
+/// `0x73f060`'s transitions from a standing unit: entering stand state 9 plays Submerge (201),
+/// holding picks Submerged (202) from the stored state (`0x73acf1`), and leaving for 0 plays
+/// Birth (127) when the model owns it, else Emerge (224) (`0x73f17a`-`0x73f199`), then Stand.
 #[test]
 fn the_submerge_stage_follows_stand_state_9_in_and_out() {
-    for (has_emerge, out) in [(true, 224u16), (false, 127u16)] {
+    for (has_birth, has_emerge, out) in
+        [(true, true, 127u16), (false, true, 224), (true, false, 127)]
+    {
         let mut app = app();
-        let (unit, nodes) = spawn_submerger(&mut app, has_emerge);
+        let (unit, nodes) = spawn_submerger(&mut app, has_birth, has_emerge);
         let playing = |app: &App, id: u16| {
             app.world()
                 .entity(unit)
@@ -8061,4 +8105,261 @@ fn the_submerge_stage_follows_stand_state_9_in_and_out() {
         app.update();
         assert_eq!(gait_of(&app, unit), Some(0), "standing again");
     }
+}
+
+/// A creature for the override and stand-state edges: Stand, Stun (14, SpineLow node 20),
+/// AttackUnarmed (16), Fall (40), EmoteEat (61, SpineLow node 21), Submerge (201), Submerged
+/// (202), Birth (127) and Emerge (224), with the authored-id table `owns` reads.
+fn spawn_anim_probe(
+    app: &mut App,
+    stand_state: u32,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let rows: Vec<(u16, f32, bool)> = vec![
+        (0, 4.0, true),
+        (14, 4.0, true),
+        (16, 1.0, false),
+        (40, 4.0, true),
+        (61, 4.0, true),
+        (127, 1.0, false),
+        (201, 2.0, false),
+        (202, 2.0, true),
+        (224, 2.0, false),
+    ];
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d, _)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    let clips = rows
+        .iter()
+        .zip(&nodes)
+        .enumerate()
+        .map(|(i, (&(id, duration, looping), &node))| {
+            animation_lookup[id as usize] = i as u16;
+            let mut c = AnimClip {
+                node,
+                duration,
+                blend_time: 0.0,
+                ..clip(id, 0, looping)
+            };
+            match id {
+                14 => c.upper_node = Some(AnimationNodeIndex::new(20)),
+                61 => c.upper_node = Some(AnimationNodeIndex::new(21)),
+                _ => {}
+            }
+            c
+        })
+        .collect();
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips,
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    (unit, by_id)
+}
+
+fn probe_swing(app: &mut App, unit: Entity, seq: u64) {
+    app.world_mut().write_message(SwingMessage {
+        attacker: unit,
+        victim: None,
+        hit_info: 0x2,
+        victim_state: 1,
+        damage: 1,
+        displayed: true,
+        school: 1,
+        seq,
+    });
+}
+
+/// A live state-kit override replaces a submerge-stage pick: entering 9 plays the kit's anim
+/// over Submerge (201), holding 9 keeps it over Submerged (202), and the chooser picks Submerged
+/// again once the effect leaves (`0x7385c0` through `0x71e400` after `0x71dff0`).
+#[test]
+fn a_live_state_kit_replaces_the_submerge_pick() {
+    let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(node)
+    };
+    // Entering 9 with the effect present from the first frame: the picked 201 becomes 14.
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+        app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(14), "the kit's Stun over 201");
+        assert!(playing(&app, unit, nodes[&14]));
+        assert!(!playing(&app, unit, nodes[&201]));
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(14),
+            "held while 9 holds and the effect lives"
+        );
+        assert!(!playing(&app, unit, nodes[&202]));
+        // The effect leaves: the chooser picks Submerged (202) from `0x73acf1`'s stored state.
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<super::super::AnimKitEffects>();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202));
+        assert!(playing(&app, unit, nodes[&202]));
+    }
+
+    // A unit already holding 202 takes the live effect with no re-pick to ask for it.
+    let mut held = app();
+    let (unit, nodes) = spawn_anim_probe(&mut held, 9);
+    held.update();
+    assert_eq!(gait_of(&held, unit), Some(201));
+    advance(&mut held, 2100);
+    held.update();
+    assert_eq!(gait_of(&held, unit), Some(202), "holding 9");
+    assert!(playing(&held, unit, nodes[&202]));
+    held.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    held.update();
+    assert_eq!(
+        gait_of(&held, unit),
+        Some(14),
+        "the live override replaces the held 202"
+    );
+    assert!(playing(&held, unit, nodes[&14]));
+}
+
+/// A stand state arriving mid-swing acts at once (`0x73f060`, `0x73f112`): the swing is replaced
+/// by Submerge (201) and the state is stored, so the next pick holds Submerged (202) instead of
+/// skipping 201.
+#[test]
+fn stand_state_9_mid_swing_plays_submerge_201() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.update();
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert!(
+        matches!(
+            app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+            super::super::select::Mode::Swing { .. }
+        ),
+        "the swing is playing"
+    );
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9 mid-swing");
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&201]));
+    assert!(!player.is_playing_animation(nodes[&16]));
+    advance(&mut app, 2100);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "then holds Submerged");
+}
+
+/// `0x7385c0` runs the attachment override on every base play, not only the Gait pick: a swing
+/// under a live effect keeps the kit's anim (`0x71e400`), and so does a Special's entry.
+#[test]
+fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
+    let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(node)
+    };
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing {
+            id: 14,
+            under: None,
+        },
+        "the override replaces the swing's id"
+    );
+    assert!(playing(&app, unit, nodes[&14]), "the base plays Stun");
+    assert!(!playing(&app, unit, nodes[&16]), "not the swing");
+
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FALLING_FAR,
+        ..Default::default()
+    });
+    app.update();
+    assert!(playing(&app, unit, nodes[&14]), "the Special entry is Stun");
+    assert!(!playing(&app, unit, nodes[&40]), "not Fall");
+}
+
+/// A masked key-bone one-shot takes the override's anim too (`0x737bd0`): EmoteEat's request
+/// plays Stun (14) on the torso, its SpineLow node, over the base.
+#[test]
+fn a_live_override_takes_a_masked_torso_overlay() {
+    let mut app = app();
+    let (unit, _) = spawn_anim_probe(&mut app, 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert((state_kit(14, 0), crate::net::FacingStep(0.3)));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 61,
+        seq: 2,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    let overlay = app
+        .world()
+        .entity(unit)
+        .get::<AnimDriver>()
+        .unwrap()
+        .overlay
+        .expect("a masked key-bone play");
+    assert_eq!(overlay.id, 14, "the override replaces EmoteEat (61)");
+    assert_eq!(
+        overlay.node,
+        AnimationNodeIndex::new(20),
+        "Stun's SpineLow node, not EmoteEat's"
+    );
 }
