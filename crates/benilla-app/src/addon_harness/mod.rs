@@ -1364,6 +1364,7 @@ struct FileLoad {
 fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
     let provider = |req: &str| -> Option<Vec<u8>> { read_under(root, req) };
     let base = addon_base(name);
+    let addon_table = script.lua().create_table().expect("addon private table");
     let mut errors = Vec::new();
     let mut absent = AbsentFiles::default();
     let mut raised = false;
@@ -1385,11 +1386,15 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
             continue;
         };
         if is_lua(file) {
-            // Named as the 1.12 client names it (`@Interface\AddOns\<Folder>\<File>`, from the
+            // Named as the reference names it (`@Interface\AddOns\<Folder>\<File>`, from the
             // resolved path, as the loader names `<Script file=>`): the FuBar family parses
             // tracebacks for its own folder.
-            if let Err(e) = script.run_chunk_named(&bytes, &format!("@{}", path.replace('/', "\\")))
-            {
+            if let Err(e) = script.run_chunk_named_with_addon(
+                &bytes,
+                &format!("@{}", path.replace('/', "\\")),
+                name,
+                &addon_table,
+            ) {
                 errors.push(format!("{file}: {e}"));
                 raised = true;
             }
@@ -1397,7 +1402,14 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
         }
         match benilla_ui::framexml::parse(&benilla_ui::source::decode(&bytes)) {
             Ok(doc) => {
-                let report = benilla_ui::loader::load_in(script, &doc, &path, &provider);
+                let report = benilla_ui::loader::load_in_addon(
+                    script,
+                    &doc,
+                    &path,
+                    &provider,
+                    name,
+                    &addon_table,
+                );
                 // Retained with the file prefix, so the `warnings` column sees them.
                 for w in report.warnings {
                     script.report_warning(&format!("{file}: {w}"));

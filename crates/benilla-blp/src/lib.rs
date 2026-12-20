@@ -196,10 +196,15 @@ fn parse_header(bytes: &[u8]) -> Result<Header<'_>> {
         return Err(Error::DimensionsTooLarge { width, height });
     }
 
-    // A 256-entry BGRA palette always follows the header; only Raw1 reads it.
-    let palette = bytes
-        .get(HEADER_SIZE..HEADER_SIZE + PALETTE_SIZE)
-        .ok_or(Error::BadColorMap)?;
+    // A 256-entry BGRA palette follows the header for Raw1; DXTC / Raw3 files may omit it and
+    // place mip 0 directly at `HEADER_SIZE` (`0x6ae900`).
+    let palette = if compression == 1 {
+        bytes
+            .get(HEADER_SIZE..HEADER_SIZE + PALETTE_SIZE)
+            .ok_or(Error::BadColorMap)?
+    } else {
+        &[]
+    };
 
     let chain = mip_chain_count(width, height, has_mipmaps);
     Ok(Header {
@@ -723,5 +728,27 @@ mod tests {
                 150, 140, 130, 160,
             ]
         );
+    }
+
+    #[test]
+    fn raw3_without_palette_decodes_at_header_size() {
+        // Non-Raw1 BLP2 files may omit the unused 1024-byte palette and place mip 0 at 148.
+        let pixel_offset = HEADER_SIZE as u32;
+        let pixel_size = 2 * 2 * 4;
+        let mut offsets = [0u32; 16];
+        let mut sizes = [0u32; 16];
+        offsets[0] = pixel_offset;
+        sizes[0] = pixel_size;
+        let mut b = header(3, 8, 0, 0, 2, 2, offsets, sizes);
+        b.extend_from_slice(&[
+            10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
+        ]);
+        assert!(b.len() < HEADER_SIZE + PALETTE_SIZE);
+        let decoded = decode(&b).expect("palette-less Raw3 BLP2 decodes");
+        assert_eq!(decoded.mips[0].rgba[0..4], [30, 20, 10, 40]);
+
+        // Raw1 still requires the 1024-byte color map.
+        let raw1 = header(1, 0, 0, 0, 2, 2, offsets, sizes);
+        assert!(matches!(decode(&raw1), Err(Error::BadColorMap)));
     }
 }

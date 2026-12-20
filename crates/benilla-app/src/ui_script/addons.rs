@@ -85,6 +85,20 @@ impl Addon {
         }
     }
 
+    /// Whether this is a real addon (folder addon or `Blizzard_*` chain addon) that receives
+    /// `(addon_name, addon_table)` varargs (`0x5f8200`), as opposed to core `FrameXML` (`0x52a980`),
+    /// `GlueXML` (`0x4da5f0`), or benilla's shipped layer.
+    fn is_real_addon(&self) -> bool {
+        match &self.source {
+            Source::Dir(_) => true,
+            Source::Chain => {
+                self.name != super::reference_ui::NAME
+                    && self.name != super::reference_ui::GLUE_NAME
+            }
+            Source::Builtin => false,
+        }
+    }
+
     /// The base this addon's manifest entries resolve against: `Interface/AddOns/<Folder>` for a
     /// `Dir` and a chain `Blizzard_*` addon, empty for the shipped flat tree and the full chain
     /// paths of the in-game core and the glue.
@@ -144,6 +158,10 @@ impl Addon {
         let mut failures = Vec::new();
         // The `<Include>` / `<Script file=>` provider; `read` is the sandbox.
         let provider = |req: &str| -> Option<Vec<u8>> { self.read(req) };
+        // One fresh private table shared by every `.lua` file in a real addon's load (`0x5f8200`).
+        let addon_table = self
+            .is_real_addon()
+            .then(|| script.lua().create_table().expect("addon private table"));
         for file in files {
             // Resolved once into the source's path space, for `read` and the loader alike.
             let path = benilla_ui::loader::join_ref(&self.prefix(), file);
@@ -166,7 +184,14 @@ impl Addon {
             if is_lua(file) {
                 // What `<Script file=>` gets: one chunk in the one global state, in manifest order,
                 // as the addon load hands every listed file.
-                match script.run_chunk_named(&bytes, &self.chunk_name(file, &path)) {
+                let chunk_name = self.chunk_name(file, &path);
+                let res = match addon_table.as_ref() {
+                    Some(table) => {
+                        script.run_chunk_named_with_addon(&bytes, &chunk_name, &self.name, table)
+                    }
+                    None => script.run_chunk_named(&bytes, &chunk_name),
+                };
+                match res {
                     Ok(()) => info!("ui_script: {}/{file} ran", self.name),
                     Err(e) => {
                         let host = format!("{}/{file}: {e}", self.name);
@@ -192,7 +217,12 @@ impl Addon {
             };
             // The loader resolves relative references against the document's own directory, and
             // names the file a raise came from.
-            let mut report = benilla_ui::loader::load_in(script, &doc, &path, &provider);
+            let mut report = match addon_table.as_ref() {
+                Some(table) => benilla_ui::loader::load_in_addon(
+                    script, &doc, &path, &provider, &self.name, table,
+                ),
+                None => benilla_ui::loader::load_in(script, &doc, &path, &provider),
+            };
             std::mem::take(&mut report.status).close_into(
                 toc,
                 script.framexml_debug(),
@@ -2965,6 +2995,194 @@ mod tests {
             Some(1),
             "inside a cycle an addon is flagged loaded before its own files run"
         );
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// 12340 creates one empty private table per addon load (`0x5f8200`) and passes
+    /// `(addonName, addonTable)` to every `.lua` file listed in the `.toc` or included from XML
+    /// (`0x813ee0`, `0x818ed8`), on both the startup walk and `LoadAddOn`. Separate addons get
+    /// distinct tables; inline `<Script>` bodies, `SavedVariables`, and non-addon manifests get
+    /// zero varargs.
+    #[test]
+    fn addon_lua_files_receive_name_and_shared_private_table_on_startup_and_demand() {
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _c = crate::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let (home, _h) = hermetic_root("addon-varargs");
+
+        write_addon(
+            &home,
+            "Alpha",
+            "## Interface: 30300\n## SavedVariables: AlphaSaved\nfirst.lua\nwrap.xml\nsecond.lua\n",
+            &[
+                (
+                    "first.lua",
+                    "local name, ns = ... \
+                     AlphaFirstName = name \
+                     AlphaFirstCount = select('#', ...) \
+                     ns.step = 1 \
+                     AlphaTable = ns",
+                ),
+                (
+                    "wrap.xml",
+                    "<Ui>\
+                       <Script file=\"via_script.lua\"/>\
+                       <Include file=\"via_include.lua\"/>\
+                       <Script>AlphaInlineCount = select('#', ...)</Script>\
+                     </Ui>",
+                ),
+                (
+                    "via_script.lua",
+                    "local name, ns = ... \
+                     AlphaScriptName = name \
+                     AlphaScriptSawStep = ns.step \
+                     ns.step = 2",
+                ),
+                (
+                    "via_include.lua",
+                    "local name, ns = ... \
+                     AlphaIncludeName = name \
+                     AlphaIncludeSawStep = ns.step \
+                     ns.step = 3",
+                ),
+                (
+                    "second.lua",
+                    "local name, ns = ... \
+                     AlphaSecondName = name \
+                     AlphaSecondSawStep = ns.step \
+                     AlphaSameTable = (ns == AlphaTable)",
+                ),
+            ],
+        );
+        write_addon(
+            &home,
+            "Beta",
+            "## Interface: 30300\nbeta.lua\n",
+            &[(
+                "beta.lua",
+                "local name, ns = ... \
+                 BetaName = name \
+                 BetaDistinctTable = (type(ns) == 'table' and ns ~= AlphaTable and ns.step == nil)",
+            )],
+        );
+        write_addon(
+            &home,
+            "OnDemand",
+            "## Interface: 30300\n## LoadOnDemand: 1\n## SavedVariables: DemandSaved\na.lua\nwrap.xml\n",
+            &[
+                (
+                    "a.lua",
+                    "local name, ns = ... \
+                     DemandNameA = name \
+                     ns.tag = 'from_a'",
+                ),
+                (
+                    "wrap.xml",
+                    "<Ui>\
+                       <Script file=\"b.lua\"/>\
+                       <Script>DemandInlineCount = select('#', ...)</Script>\
+                     </Ui>",
+                ),
+                (
+                    "b.lua",
+                    "local name, ns = ... \
+                     DemandNameB = name \
+                     DemandTagB = ns.tag",
+                ),
+            ],
+        );
+
+        // SavedVariables files for both Alpha (startup) and OnDemand (LoadAddOn) must run with 0
+        // varargs (`0x5f8220` pops the private table before `SavedVariables` load).
+        let saved_dir = home.join("WTF/Account/TESTACCT/SavedVariables");
+        std::fs::create_dir_all(&saved_dir).unwrap();
+        std::fs::write(
+            saved_dir.join("Alpha.lua"),
+            "AlphaSaved = select('#', ...)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            saved_dir.join("OnDemand.lua"),
+            "DemandSaved = select('#', ...)\n",
+        )
+        .unwrap();
+
+        let mut script = UiScript::new().unwrap();
+        script.set_screen_size(1024.0, 768.0);
+        let failures = load_bare(&mut script, None, &[], true);
+        assert!(failures.is_empty(), "{failures:?}");
+
+        // Startup walk: Alpha's `.lua`, `<Script file=>`, `<Include>` `.lua` share `(name, table)`.
+        assert_eq!(
+            script.eval::<String>("return AlphaFirstName").unwrap(),
+            "Alpha"
+        );
+        assert_eq!(script.eval::<i64>("return AlphaFirstCount").unwrap(), 2);
+        assert_eq!(
+            script.eval::<String>("return AlphaScriptName").unwrap(),
+            "Alpha"
+        );
+        assert_eq!(script.eval::<i64>("return AlphaScriptSawStep").unwrap(), 1);
+        assert_eq!(
+            script.eval::<String>("return AlphaIncludeName").unwrap(),
+            "Alpha"
+        );
+        assert_eq!(script.eval::<i64>("return AlphaIncludeSawStep").unwrap(), 2);
+        assert_eq!(
+            script.eval::<String>("return AlphaSecondName").unwrap(),
+            "Alpha"
+        );
+        assert_eq!(script.eval::<i64>("return AlphaSecondSawStep").unwrap(), 3);
+        assert!(script.eval::<bool>("return AlphaSameTable").unwrap());
+        assert_eq!(script.eval::<i64>("return AlphaInlineCount").unwrap(), 0);
+        assert_eq!(script.eval::<i64>("return AlphaSaved").unwrap(), 0);
+
+        // Separate addon gets its own fresh private table.
+        assert_eq!(script.eval::<String>("return BetaName").unwrap(), "Beta");
+        assert!(script.eval::<bool>("return BetaDistinctTable").unwrap());
+
+        // Demand load via `LoadAddOn`: same contract.
+        let (loaded, reason) = script
+            .eval::<(Option<i64>, Option<String>)>("return LoadAddOn('OnDemand')")
+            .unwrap();
+        assert_eq!((loaded, reason), (Some(1), None));
+        assert_eq!(
+            script.eval::<String>("return DemandNameA").unwrap(),
+            "OnDemand"
+        );
+        assert_eq!(
+            script.eval::<String>("return DemandNameB").unwrap(),
+            "OnDemand"
+        );
+        assert_eq!(
+            script.eval::<String>("return DemandTagB").unwrap(),
+            "from_a"
+        );
+        assert_eq!(script.eval::<i64>("return DemandInlineCount").unwrap(), 0);
+        assert_eq!(script.eval::<i64>("return DemandSaved").unwrap(), 0);
+
+        // Non-addon manifests (`Source::Builtin`, `FrameXML`, `GlueXML`) are not real addons.
+        assert!(!Addon::layer().is_real_addon());
+        assert!(!Addon::new(
+            crate::ui_script::reference_ui::NAME.to_string(),
+            Toc::default(),
+            Source::Chain,
+        )
+        .is_real_addon());
+        assert!(!Addon::new(
+            crate::ui_script::reference_ui::GLUE_NAME.to_string(),
+            Toc::default(),
+            Source::Chain,
+        )
+        .is_real_addon());
+        assert!(Addon::new(
+            "Blizzard_AuctionUI".to_string(),
+            Toc::default(),
+            Source::Chain,
+        )
+        .is_real_addon());
+
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 }
