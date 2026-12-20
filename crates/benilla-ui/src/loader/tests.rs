@@ -3579,3 +3579,162 @@ mod script_args_tests {
         .unwrap();
     }
 }
+
+/// Addon file varargs (`0x5f8200`, `0x813ee0`, `0x818ed8`): XML `<Script file=>` and `<Include>`
+/// `.lua` chunks get `(addon_name, addon_table)`; inline `<Script>` and core FrameXML get none.
+mod addon_varargs_tests {
+    use crate::framexml;
+    use crate::loader::{load_in, load_in_addon};
+    use crate::script::UiScript;
+
+    #[test]
+    fn addon_xml_file_chunks_share_varargs_while_inline_script_gets_none() {
+        let s = UiScript::new().unwrap();
+        let table = s.lua().create_table().unwrap();
+        let files = |req: &str| -> Option<Vec<u8>> {
+            match req {
+                "Interface/AddOns/Demo/a.lua" => Some(
+                    b"local n, t = ...; A_Name = n; A_Count = select('#', ...); t.from_a = 11"
+                        .to_vec(),
+                ),
+                "Interface/AddOns/Demo/b.lua" => Some(
+                    b"local n, t = ...; B_Name = n; B_SeenA = t.from_a; t.from_b = 22".to_vec(),
+                ),
+                "Interface/AddOns/Demo/sub.xml" => {
+                    Some(b"<Ui><Script file=\"c.lua\"/></Ui>".to_vec())
+                }
+                "Interface/AddOns/Demo/c.lua" => Some(
+                    b"local n, t = ...; C_Name = n; C_SeenB = t.from_b; t.from_c = 33".to_vec(),
+                ),
+                _ => None,
+            }
+        };
+        let doc = framexml::parse(
+            "<Ui>\
+                <Script file=\"a.lua\"/>\
+                <Include file=\"b.lua\"/>\
+                <Include file=\"sub.xml\"/>\
+                <Script>InlineCount = select('#', ...)</Script>\
+             </Ui>",
+        )
+        .unwrap();
+        let report = load_in_addon(
+            &s,
+            &doc,
+            "Interface/AddOns/Demo/Demo.xml",
+            &files,
+            "Demo",
+            &table,
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(s.eval::<String>("return A_Name").unwrap(), "Demo");
+        assert_eq!(s.eval::<i64>("return A_Count").unwrap(), 2);
+        assert_eq!(s.eval::<String>("return B_Name").unwrap(), "Demo");
+        assert_eq!(s.eval::<i64>("return B_SeenA").unwrap(), 11);
+        assert_eq!(s.eval::<String>("return C_Name").unwrap(), "Demo");
+        assert_eq!(s.eval::<i64>("return C_SeenB").unwrap(), 22);
+        assert_eq!(s.eval::<i64>("return InlineCount").unwrap(), 0);
+        assert_eq!(table.get::<i64>("from_c").unwrap(), 33);
+    }
+
+    #[test]
+    fn core_xml_file_chunks_get_no_varargs() {
+        let s = UiScript::new().unwrap();
+        let files = |req: &str| -> Option<Vec<u8>> {
+            (req == "Interface/FrameXML/Core.lua").then(|| b"CoreCount = select('#', ...)".to_vec())
+        };
+        let doc = framexml::parse("<Ui><Script file=\"Core.lua\"/></Ui>").unwrap();
+        let report = load_in(&s, &doc, "Interface/FrameXML/Core.xml", &files);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(s.eval::<i64>("return CoreCount").unwrap(), 0);
+    }
+
+    #[test]
+    fn script_file_and_lua_include_errors_populate_bare_errors() {
+        let s = UiScript::new().unwrap();
+        let files = |req: &str| -> Option<Vec<u8>> {
+            match req {
+                "Addon/a.lua" => Some(b"error('boom a')".to_vec()),
+                "Addon/b.lua" => Some(b"error('boom b')".to_vec()),
+                _ => None,
+            }
+        };
+        let doc =
+            framexml::parse("<Ui><Script file=\"a.lua\"/><Include file=\"b.lua\"/></Ui>").unwrap();
+        let report = load_in(&s, &doc, "Addon/host.xml", &files);
+        assert_eq!(report.errors.len(), 2);
+        assert_eq!(report.bare_errors.len(), report.errors.len());
+        assert!(report.bare_errors[0]
+            .as_deref()
+            .is_some_and(|m| m.contains("boom a")));
+        assert!(report.bare_errors[1]
+            .as_deref()
+            .is_some_and(|m| m.contains("boom b")));
+    }
+
+    #[test]
+    fn inherited_secure_template_scripts_keep_secure_taint_across_addon_templates() {
+        let s = UiScript::new().unwrap();
+        let no_files = |_: &str| -> Option<Vec<u8>> { None };
+
+        // Register a secure base template (taint 0), as FrameXML registers `SecureHandlers.xml`.
+        let secure_doc = framexml::parse(
+            "<Ui>\
+                <Frame name=\"SecureBaseTpl\" virtual=\"true\">\
+                    <Scripts>\
+                        <OnLoad>SecureOnLoadWasSecure = issecure()</OnLoad>\
+                        <OnAttributeChanged>SecureAttrWasSecure = issecure()</OnAttributeChanged>\
+                    </Scripts>\
+                </Frame>\
+             </Ui>",
+        )
+        .unwrap();
+        let r = load_in(&s, &secure_doc, "Interface/FrameXML/Secure.xml", &no_files);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+
+        // An insecure addon defines a wrapper template inheriting `SecureBaseTpl` and instantiates
+        // it via `CreateFrame`, plus sets an attribute from insecure code.
+        s.with_addon_owner("DragonUI", || {
+            let addon_doc = framexml::parse(
+                "<Ui>\
+                    <Frame name=\"AddonWrapTpl\" inherits=\"SecureBaseTpl\" virtual=\"true\">\
+                        <Scripts>\
+                            <OnClick>AddonClickWasSecure = issecure()</OnClick>\
+                        </Scripts>\
+                    </Frame>\
+                 </Ui>",
+            )
+            .unwrap();
+            let r = load_in(
+                &s,
+                &addon_doc,
+                "Interface/AddOns/DragonUI/ui.xml",
+                &no_files,
+            );
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            s.run(
+                "local f = CreateFrame('Button', 'TestWrapBtn', UIParent, 'AddonWrapTpl') \
+                 f:SetAttribute('state-vis', 'show') \
+                 f:Click()",
+            )
+            .unwrap();
+        });
+
+        assert_eq!(
+            s.eval::<Option<i64>>("return SecureOnLoadWasSecure")
+                .unwrap(),
+            Some(1),
+            "inherited secure template OnLoad must run secure"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return SecureAttrWasSecure").unwrap(),
+            Some(1),
+            "inherited secure template OnAttributeChanged must run secure"
+        );
+        assert_eq!(
+            s.eval::<Option<i64>>("return AddonClickWasSecure").unwrap(),
+            None,
+            "addon's own template handler must stay tainted"
+        );
+    }
+}

@@ -72,6 +72,27 @@ pub fn load_in(
     load_into(script.lua(), doc, path, files)
 }
 
+/// [`load_in`] for a real addon, passing `(addon_name, addon_table)` to every `<Script file=>`
+/// and `<Include>` `.lua` chunk (`0x5f8200`, `0x813ee0`, `0x818ed8`). Inline `<Script>` bodies
+/// keep no varargs.
+pub fn load_in_addon(
+    script: &UiScript,
+    doc: &ParsedDocument,
+    path: &str,
+    files: &dyn Fn(&str) -> Option<Vec<u8>>,
+    addon_name: &str,
+    addon_table: &Table,
+) -> LoadReport {
+    load_into_under_inner(
+        script.lua(),
+        doc,
+        path,
+        files,
+        "",
+        Some((addon_name, addon_table)),
+    )
+}
+
 /// [`load_in`] on the VM directly, for a Lua binding (`LoadAddOn`), which holds only `&Lua`.
 pub fn load_into(
     lua: &mlua::Lua,
@@ -91,11 +112,44 @@ pub fn load_into_under(
     files: &dyn Fn(&str) -> Option<Vec<u8>>,
     status_root: &str,
 ) -> LoadReport {
+    load_into_under_inner(lua, doc, path, files, status_root, None)
+}
+
+/// [`load_into_under`] for a real addon, passing `(addon_name, addon_table)` to every file chunk
+/// (`0x5f8200`, `0x818ed8`).
+pub fn load_into_under_addon(
+    lua: &mlua::Lua,
+    doc: &ParsedDocument,
+    path: &str,
+    files: &dyn Fn(&str) -> Option<Vec<u8>>,
+    status_root: &str,
+    addon_name: &str,
+    addon_table: &Table,
+) -> LoadReport {
+    load_into_under_inner(
+        lua,
+        doc,
+        path,
+        files,
+        status_root,
+        Some((addon_name, addon_table)),
+    )
+}
+
+fn load_into_under_inner(
+    lua: &mlua::Lua,
+    doc: &ParsedDocument,
+    path: &str,
+    files: &dyn Fn(&str) -> Option<Vec<u8>>,
+    status_root: &str,
+    addon: Option<(&str, &Table)>,
+) -> LoadReport {
     let mut loader = Loader {
         lua,
         files,
         path: path.to_string(),
         status_root,
+        addon,
         report: LoadReport::default(),
         warned: HashSet::new(),
         deferred_anchors: Vec::new(),
@@ -164,6 +218,7 @@ pub fn apply_template(
         files: &no_files,
         path: String::new(),
         status_root: "",
+        addon: None,
         report: LoadReport::default(),
         warned: HashSet::new(),
         deferred_anchors: Vec::new(),
@@ -245,6 +300,7 @@ pub fn apply_region_template(
         files: &no_files,
         path: String::new(),
         status_root: "",
+        addon: None,
         report: LoadReport::default(),
         warned: HashSet::new(),
         deferred_anchors: Vec::new(),
@@ -321,6 +377,8 @@ struct Loader<'a> {
     pub(super) path: String,
     /// What the provider's path space sits under in the install's, for the status lines.
     pub(super) status_root: &'a str,
+    /// `(addon_name, addon_table)` passed to file chunks (`0x818ed8`); `None` for FrameXML/GlueXML.
+    pub(super) addon: Option<(&'a str, &'a Table)>,
     // The template and font registries live on the `Model` and persist across loads: the
     // reference's template table is global, so `MerchantFrame.xml` inherits a template
     // `CharacterFrameTemplates.xml` registered. Fonts are their own namespace, stored flattened.
@@ -367,12 +425,22 @@ impl Loader<'_> {
         dir_of(&self.path)
     }
 
-    /// Run a file chunk (bytes, as on disk) in the one global state, named after its path. The
-    /// name matters: unnamed, mlua's `#[track_caller]` `load` names it after this Rust line.
+    /// Run a file chunk (bytes, as on disk) in the one global state, named after its path, with the
+    /// addon's `(name, table)` varargs when loading an addon (`0x818ed8`). The name matters:
+    /// unnamed, mlua's `#[track_caller]` `load` names it after this Rust line.
     fn run(&self, chunk: &[u8], path: &str) -> mlua::Result<()> {
         // The reference's file chunk name, `"@%s"` (a file name to `luaO_chunkid`), with `\`
         // separators as in `crate::script::addon_chunk_name`.
-        self.run_named(chunk, &format!("@{}", path.replace('/', "\\")))
+        let name = format!("@{}", path.replace('/', "\\"));
+        let loaded = self
+            .lua
+            .load(chunk)
+            .set_name(&name)
+            .set_mode(mlua::ChunkMode::Text);
+        match self.addon {
+            Some((addon_name, addon_table)) => loaded.call::<()>((addon_name, addon_table.clone())),
+            None => loaded.exec(),
+        }
     }
 
     /// Run a chunk under a complete chunk name, for a producer whose name is not a path.
@@ -436,9 +504,7 @@ impl Loader<'_> {
                     match (self.files)(&joined) {
                         Some(bytes) => {
                             if let Err(e) = self.run(crate::source::chunk(&bytes), &joined) {
-                                self.report
-                                    .errors
-                                    .push(format!("<Script file=\"{path}\">: {e}"));
+                                self.report_error(format!("<Script file=\"{path}\">: {e}"), &e);
                             }
                         }
                         None => {
@@ -467,20 +533,34 @@ impl Loader<'_> {
                 }
                 TopLevel::Font(el) => self.do_font(el),
                 TopLevel::Template(el) => {
-                    // Registered raw; `expand` resolves its own `inherits` at instantiation. An
-                    // unnamed one was warned at parse time.
+                    // Registered raw with the current file's taint (`0x813be0` stores `0xd4139c`);
+                    // `expand` resolves its own `inherits` at instantiation while each inherited
+                    // `<Scripts>` handler retains its authoring template's taint (`0x48f400`).
                     if let Some(name) = el.name() {
+                        let taint = crate::script::taint::running();
+                        let mut stamped = el.clone();
+                        if taint != 0 {
+                            stamped.stamp_taint(taint);
+                        }
                         let model = self.model();
                         model
                             .framexml_templates
                             .borrow_mut()
-                            .insert(name.to_string(), el.clone());
+                            .insert(name.to_string(), stamped);
                         model.framexml_expanded_cache.borrow_mut().clear();
                     }
                 }
                 TopLevel::Instance(el) => {
-                    let expanded = self.expand(el);
-                    self.materialize(&expanded, None, framexml::DEFAULT_PARENT_NAME);
+                    let taint = crate::script::taint::running();
+                    if taint != 0 {
+                        let mut stamped = el.clone();
+                        stamped.stamp_taint(taint);
+                        let expanded = self.expand(&stamped);
+                        self.materialize(&expanded, None, framexml::DEFAULT_PARENT_NAME);
+                    } else {
+                        let expanded = self.expand(el);
+                        self.materialize(&expanded, None, framexml::DEFAULT_PARENT_NAME);
+                    }
                 }
             }
         }
@@ -503,9 +583,7 @@ impl Loader<'_> {
         // anything else parses as XML. A `.toc` line goes through the same routine.
         if status::runs_as_lua(&joined) {
             if let Err(e) = self.run(crate::source::chunk(&bytes), &joined) {
-                self.report
-                    .errors
-                    .push(format!("<Include file=\"{path}\">: {e}"));
+                self.report_error(format!("<Include file=\"{path}\">: {e}"), &e);
             }
             return;
         }
@@ -527,9 +605,7 @@ impl Loader<'_> {
             Err(e) => {
                 let line = status::unparsed(&self.status_path(&joined));
                 self.report.status.report(status::FAILURE, line);
-                self.report
-                    .errors
-                    .push(format!("<Include file=\"{path}\">: {e}"))
+                self.report_dispatched_error(format!("<Include file=\"{path}\">: {e}"));
             }
         }
     }
@@ -860,8 +936,8 @@ impl Loader<'_> {
         // 7c · deferred anchors: every child exists now, as at the reference's layout pass.
         self.drain_deferred_anchors(deferred_mark);
         // 8 · this frame's OnLoad, now that its subtree is complete (bottom-up).
-        if let Some(func) = onload {
-            self.fire_onload(wrapper, &func, dbg_name);
+        if let Some((func, onload_taint)) = onload {
+            self.fire_onload(wrapper, &func, onload_taint, dbg_name);
         }
         // 9 · its `OnShow`, if it ends its load visible.
         if let Some(h) = loading {
