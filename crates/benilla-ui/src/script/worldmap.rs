@@ -470,7 +470,7 @@ impl WorldMapState {
     /// `0x544140`: a world position on the displayed map, `(0, 0)` off it. The second value is
     /// the Outland flag the Azeroth sheet raises for map 530 (`0x212`), which every caller but
     /// the corpse's honours by hiding. A `floor` below 1 is looked up instead: the WMO group
-    /// under the player read at the call (`0x5442a3`, `0x5442b1`).
+    /// under the player read at the call (`0x5442a6`, `0x5442b1`).
     fn project_on(&self, p: WorldMapPoint, floor: i32) -> ((f32, f32), bool) {
         self.project_inner(p, floor, || {
             super::read_live(|l| l.world_map_wmo_group()).unwrap_or(0)

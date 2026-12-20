@@ -1282,8 +1282,9 @@ impl MinimapLive<'_> {
     }
 
     /// The facing of the held object the active camera follows (`0x5449f0`), `None` with no
-    /// target or an unheld one; `player_held` is whether the active player object is held, the
-    /// camera's target when it follows no remote subject.
+    /// target or an unheld one, which leaves the arrows' facing alone (`0x544ac7`); the camera's
+    /// target guid is looked up with mask 1 (`0x544a9d`-`0x544abc`) and `player_held` is whether
+    /// the active player object is held, the camera's target when it follows no remote subject.
     pub(crate) fn camera_target_object_facing(&self, player_held: bool) -> Option<f32> {
         if let Some(subject) = self.subject.as_deref() {
             if subject.unheld_subject {
@@ -2169,5 +2170,71 @@ mod mask_tests {
         );
         assert_eq!(draw_pt, Vec3::new(50.0, 60.0, 70.0));
         assert_eq!(indoor_pt, Vec3::new(50.0, 60.0, 70.0));
+    }
+
+    /// The world map arrows' facing (`0x5449f0`): the active camera's target guid is held
+    /// (`0x544a9d`-`0x544abc`, mask 1) and its facing is copied; an unheld target leaves the
+    /// facing alone (`0x544ac7`). A held remote subject answers its own facing, an unheld one
+    /// nothing, and the player's only while the player object is held.
+    #[test]
+    fn camera_target_object_facing_reads_the_held_camera_target() {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let mut live = SystemState::<super::MinimapLive>::new(&mut world);
+        let mut player = crate::player::Player::default();
+        player.turn_aim(1.0);
+        world.insert_resource(player);
+        let subject = |remote, unheld_subject| crate::player::ViewSubject {
+            remote,
+            unheld_subject,
+            camera_pose: Some(crate::player::CameraPose {
+                position: Vec3::new(10.0, 20.0, 30.0),
+                facing: 2.5,
+            }),
+        };
+
+        // The player is the camera's target: its facing only while the player object is held.
+        world.insert_resource(subject(None, false));
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_object_facing(true),
+            Some(1.0)
+        );
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_object_facing(false),
+            None,
+            "an unheld target leaves the facing alone"
+        );
+
+        // A held remote subject answers its own facing, whatever the player object.
+        let remote_entity = world.spawn_empty().id();
+        world.insert_resource(subject(
+            Some(crate::player::RemoteView {
+                entity: remote_entity,
+                feet: Vec3::ZERO,
+                pivot_height: 1.5,
+                facing: 4.0,
+            }),
+            false,
+        ));
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_object_facing(false),
+            Some(4.0)
+        );
+
+        // An unheld subject answers nothing, even with the player object held.
+        world.insert_resource(subject(None, true));
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_object_facing(true),
+            None
+        );
+
+        // No player object: the held target still does not resolve.
+        world.remove_resource::<crate::player::Player>();
+        world.insert_resource(subject(None, false));
+        assert_eq!(
+            live.get_mut(&mut world).camera_target_object_facing(true),
+            None
+        );
     }
 }

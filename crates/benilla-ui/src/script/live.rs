@@ -253,7 +253,7 @@ pub trait LiveState {
     }
 
     /// The WMO group under the active player at the call (`0xbd0814`), 0 in none: the floor
-    /// lookup's key (`0x5442a3`).
+    /// lookup's key (`0x5442a6`).
     fn world_map_wmo_group(&self) -> u32 {
         0
     }
