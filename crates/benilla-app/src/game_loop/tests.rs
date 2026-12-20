@@ -455,11 +455,11 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
     // advance (`0x823f10` at `0x799aab`, `0x81c9c0` at `0x79ac08`).
     ("benilla_world::doodad_anim::", "Post/Scene"),
-    // The world at the camera (`0x7831a0` at `0x4faadf`): the model render's bound material
-    // realization, before the visibility authority.
+    // The scene render's animate: the bound material realization, after the batch-alpha writers
+    // swap a part onto its blend twin and before the store publishes its `Added`.
     (
         "benilla_world::model_render::lazy::realize_bound",
-        "Post/WorldUpdate",
+        "Post/Scene",
     ),
     // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
     // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate

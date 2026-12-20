@@ -1022,8 +1022,9 @@ impl Plugin for EntitiesPlugin {
                 // base.
                 crate::aura_visual::refresh_base_alpha,
                 crate::aura_visual::drain_aura_procs,
-                // The kit plays' flash and fade, then this frame's flash colour, fade returns and
-                // the alpha ramp's declared fade (`0x744030` at `0x73dc4e`), off the one node list.
+                // The kit plays' flash and fade, then this frame's flash colour, each due fade
+                // return (`0x73dc1f`-`0x73dc46`, armed by `0x744030` at `0x73dc4e`) and the alpha
+                // application that follows it (`0x743ec0` at `0x73dc63`), off the one node list.
                 crate::aura_visual::play_body_procs,
                 crate::aura_visual::tick_body_procs,
             )

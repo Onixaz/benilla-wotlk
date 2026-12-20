@@ -1009,9 +1009,11 @@ pub(crate) fn play_body_procs(
     }
 }
 
-/// Advance every unit's aura-alpha ramp and declare its fade on its model root, then the running
-/// flashes and fade returns: the pre-animate fade (`0x744030` at `0x73dc4e`) in the world update,
-/// so the sorted models' pre-animate publishes this frame's alpha and a rate freeze holds clocks.
+/// Fire each due proc-15 fade return (`0x73dc1f`-`0x73dc46`, the fade armed through `0x744030`
+/// at `0x73dc4e`), then advance every unit's aura-alpha ramp (the pre-animate's alpha
+/// application, `0x743ec0` at `0x73dc63`) and declare it on its model root, then the running
+/// flashes, in the world update: the sorted models' pre-animate publishes this frame's alpha and
+/// a rate freeze holds clocks.
 pub(crate) fn tick_body_procs(
     time: Res<Time>,
     mut commands: Commands,
@@ -1028,6 +1030,13 @@ pub(crate) fn tick_body_procs(
     let hosted: bevy::ecs::entity::EntityHashSet =
         nodes.iter().filter_map(|(.., m)| m.map(|m| m.0)).collect();
     for (root, mut n, declared, mount) in &mut nodes {
+        // The pre-animate fires a due fade return and arms it before it applies the alpha
+        // (`0x73dc1f`-`0x73dc4e`), so a zero-ramp return lands at base on its due frame.
+        if let Some((_, back)) = n.fade_back.filter(|&(due, _)| now >= due) {
+            n.fade_back = None;
+            let base = n.base;
+            n.fade_to(base, back, now);
+        }
         let alpha = n.tick(now);
         // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
         // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
@@ -1054,11 +1063,6 @@ pub(crate) fn tick_body_procs(
         }
         if rgb.is_none() && n.flash.is_some() {
             n.flash = None;
-        }
-        if let Some((_, back)) = n.fade_back.filter(|&(due, _)| now >= due) {
-            n.fade_back = None;
-            let base = n.base;
-            n.fade_to(base, back, now);
         }
     }
 }

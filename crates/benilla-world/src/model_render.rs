@@ -1073,14 +1073,17 @@ pub fn plugin(app: &mut App) {
             .chain()
             .in_set(crate::schedule::WorldWork::Update),
     );
-    // A material becomes an asset the frame something visible binds it: before the store
-    // publishes its queued `Added` event and before `VisibilityPropagate` clears what it reads.
+    // A material becomes an asset the frame something visible binds it, after the scene animate's
+    // batch-alpha writers that can move a part onto its blend twin (`ModelAlphaSet`): before the
+    // store publishes its queued `Added` event and before `VisibilityPropagate` clears what it
+    // reads, so a twin first bound in the animate draws on that frame.
     app.add_systems(
         PostUpdate,
         lazy::realize_bound
-            // Model streaming, no 12340 counterpart: where the objects' display (`0x4d4b30`) and
-            // the world's update (`0x7831a0`) read their models.
-            .in_set(crate::schedule::WorldWork::Update)
+            // Model streaming, no 12340 counterpart: the realized material is the one the
+            // scene's draws bind.
+            .in_set(crate::schedule::WorldWork::Scene)
+            .after(crate::schedule::ModelAlphaSet)
             .before(bevy::asset::AssetEventSystems)
             .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
