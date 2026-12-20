@@ -186,3 +186,380 @@ fn a_gossip_point_refreshes_the_map() {
         vec!["WORLD_MAP_UPDATE | money=0", "PLAYER_MONEY | money=77"]
     );
 }
+
+/// An `OnUpdate` that logs the probe verbs' answers each frame as `TICK`.
+fn tick_reader(rig: &mut Rig) {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"local f = CreateFrame("Frame")
+               f:SetScript("OnUpdate", function()
+                   CHARZ_LOG[#CHARZ_LOG + 1] = "TICK\t\t" .. CHARZ_ANSWERS()
+               end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+}
+
+/// A same-map teleport of ours to `position`.
+fn teleport(position: [f32; 3]) -> SessionEvent {
+    SessionEvent::Teleport {
+        guid: super::characterization_tests::ME,
+        counter: 1,
+        position,
+        orientation: 0.0,
+        transport: None,
+    }
+}
+
+/// Goldshire, in Elwynn Forest away from the login's Northshire spot.
+const GOLDSHIRE: [f32; 3] = [-9464.0, 62.0, 56.0];
+
+/// A party list with `member` in our subgroup.
+fn party_with(member: u64) -> SessionEvent {
+    SessionEvent::GroupList {
+        group_type: 0,
+        own_flags: 0,
+        own_roles: 0,
+        members: vec![benilla_protocol::messages::GroupMemberEntry {
+            name: "Mate".into(),
+            guid: member,
+            status: 1,
+            flags: 0,
+            roles: 0,
+        }],
+        leader: super::characterization_tests::ME,
+        loot: Some(benilla_protocol::messages::GroupLootInfo {
+            method: 3,
+            master: 0,
+            threshold: 2,
+        }),
+        difficulties: None,
+        lfg_restricted: false,
+        lfg_status: 0,
+        lfg_slot: 0,
+        battleground: false,
+        group_guid: 0,
+        counter: 0,
+    }
+}
+
+/// A raid list with `member` in our subgroup, wire order.
+fn raid_with(member: u64) -> SessionEvent {
+    SessionEvent::GroupList {
+        group_type: 1,
+        own_flags: 0,
+        own_roles: 0,
+        members: vec![benilla_protocol::messages::GroupMemberEntry {
+            name: "Raider".into(),
+            guid: member,
+            status: 1,
+            flags: 0,
+            roles: 0,
+        }],
+        leader: super::characterization_tests::ME,
+        loot: Some(benilla_protocol::messages::GroupLootInfo {
+            method: 3,
+            master: 0,
+            threshold: 2,
+        }),
+        difficulties: None,
+        lfg_restricted: false,
+        lfg_status: 0,
+        lfg_slot: 0,
+        battleground: false,
+        group_guid: 0,
+        counter: 0,
+    }
+}
+
+/// The remote stats of member `guid`: its zone and world x/y.
+fn member_stats(guid: u64, x: i16, y: i16, zone: u16) -> SessionEvent {
+    SessionEvent::PartyMemberStats {
+        guid,
+        full: true,
+        info: Box::new(benilla_protocol::messages::PartyMemberStatsInfo {
+            status: Some(1),
+            zone: Some(zone),
+            position: Some((x, y)),
+            ..Default::default()
+        }),
+    }
+}
+
+/// Elwynn's eight words all set, the bits the map's gates read.
+fn all_explored() -> SessionEvent {
+    let words: Vec<(u16, u32)> = (0..8)
+        .map(|i| (FIELD_PLAYER_EXPLORED_ZONES_1 + i, u32::MAX))
+        .collect();
+    self_values(&words)
+}
+
+/// The map's verbs' answers on every `OnUpdate`, the map hidden and then shown: the positions,
+/// the corpse and release points, the party's and the raid's, the overlays and the landmarks.
+#[test]
+fn the_map_positions_against_the_frames_on_update() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    tick_reader(&mut rig);
+    rig.run(2);
+    rig.take();
+    let pos = |seen: &[super::characterization_tests::Seen]| {
+        pin(seen, &["TICK"], &["mappos", "corpsepos", "releasepos"])
+    };
+    let group = |seen: &[super::characterization_tests::Seen]| {
+        pin(seen, &["TICK"], &["mappos", "mapparty", "mapraid"])
+    };
+    let rows = |seen: &[super::characterization_tests::Seen]| {
+        pin(
+            seen,
+            &["TICK"],
+            &["mapovl", "mapovlinfo", "mapland", "maplandinfo"],
+        )
+    };
+    let hidden_release = rig.packets(
+        vec![
+            teleport(GOLDSHIRE),
+            SessionEvent::DeathReleaseLoc {
+                map: 0,
+                position: [-9300.0, 100.0, 58.0],
+            },
+        ],
+        2,
+    );
+    assert_eq!(
+        pos(&hidden_release),
+        [
+            "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.0000,0.0000",
+            "TICK | mappos=0.4245,0.6586 corpsepos=0.0000,0.0000 releasepos=0.4136,0.5878",
+        ],
+        "hidden: release"
+    );
+    let hidden_corpse = rig.packets(
+        vec![
+            self_values(&[(benilla_protocol::field::FIELD_PLAYER_FLAGS, 0x10)]),
+            SessionEvent::CorpseQuery {
+                found: true,
+                display_map: 0,
+                position: [-9400.0, 0.0, 57.0],
+                corpse_map: 0,
+                transport: 0,
+            },
+        ],
+        2,
+    );
+    assert_eq!(
+        pos(&hidden_corpse),
+        [
+            "TICK | mappos=0.4245,0.6586 corpsepos=0.0000,0.0000 releasepos=0.4136,0.5878",
+            "TICK | mappos=0.4245,0.6586 corpsepos=0.4424,0.6310 releasepos=0.4136,0.5878",
+        ],
+        "hidden: corpse"
+    );
+    let hidden_party = rig.packets(vec![party_with(0x20), member_stats(0x20, -9464, 62, 12)], 2);
+    assert_eq!(
+        group(&hidden_party),
+        [
+            "TICK | mappos=0.4245,0.6586 mapparty=0.0000,0.0000 mapraid=0.0000,0.0000",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.4245,0.6586 mapraid=0.0000,0.0000",
+        ],
+        "hidden: party"
+    );
+    let hidden_raid = rig.packets(
+        vec![raid_with(0x30), member_stats(0x30, -8949, -132, 12)],
+        2,
+    );
+    assert_eq!(
+        group(&hidden_raid),
+        [
+            "TICK | mappos=0.4245,0.6586 mapparty=0.4245,0.6586 mapraid=0.0000,0.0000",
+            "TICK | mappos=0.4245,0.6586 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
+        ],
+        "hidden: raid"
+    );
+    let hidden_rows = rig.packets(
+        vec![
+            all_explored(),
+            SessionEvent::GossipPoi(benilla_protocol::messages::GossipPoi {
+                flags: 99,
+                pos: [-8949.0, -132.0],
+                icon: 6,
+                data: 0,
+                name: "Directions".into(),
+            }),
+        ],
+        2,
+    );
+    let explorer_rows = r"TICK | mapovl=7 mapovlinfo=Interface\WorldMap\Elwynn\FARGODEEPMINE|256|240|238|428|0|0 || Interface\WorldMap\Elwynn\NORTHSHIREVALLEY|256|256|381|147|0|0 || Interface\WorldMap\Elwynn\TOWEROFAZORA|255|250|551|292|0|0 || Interface\WorldMap\Elwynn\BRACKWELLPUMPKINPATCH|256|249|577|419|0|0 || Interface\WorldMap\Elwynn\EASTVALELOGGINGCAMP|256|210|704|330|0|0 || Interface\WorldMap\Elwynn\CRYSTALLAKE|225|220|422|332|0|0 || Interface\WorldMap\Elwynn\STONECAIRNLAKE|310|256|587|190|0|0 mapland=8 maplandinfo=Echo Ridge Mine|nil|0|0.4768,0.3184|nil|true || Jasperlode Mine|nil|0|0.6169,0.5379|nil|true || Maclure Vineyards|nil|0|0.4225,0.8679|nil|true || Northshire Abbey|nil|0|0.4940,0.4133|nil|true || Northshire Vineyards|nil|0|0.5386,0.4872|nil|true || Stonefield Farm|nil|0|0.3334,0.8475|nil|true || Stormwind City|nil|0|0.3375,0.5246|nil|true || Directions|nil|6|0.4804,0.4361|nil|false";
+    assert_eq!(
+        rows(&hidden_rows),
+        [explorer_rows, explorer_rows],
+        "hidden: rows"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ToggleFrame(WorldMapFrame)"))
+        .expect("a VM")
+        .expect("the map opens");
+    rig.run(2);
+    rig.take();
+    let shown_release = rig.packets(
+        vec![
+            self_values(&[(benilla_protocol::field::FIELD_PLAYER_FLAGS, 0)]),
+            teleport([-8949.95, -132.493, 83.5312]),
+            SessionEvent::DeathReleaseLoc {
+                map: 0,
+                position: [-8940.0, 90.0, 59.0],
+            },
+        ],
+        2,
+    );
+    assert_eq!(
+        pos(&shown_release),
+        [
+            "TICK | mappos=0.4245,0.6586 corpsepos=0.4424,0.6310 releasepos=0.4136,0.5878",
+            "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.4164,0.4322",
+        ],
+        "shown: release"
+    );
+    let shown_corpse = rig.packets(
+        vec![SessionEvent::CorpseQuery {
+            found: true,
+            display_map: 0,
+            position: [-8930.0, -100.0, 60.0],
+            corpse_map: 0,
+            transport: 0,
+        }],
+        2,
+    );
+    assert_eq!(
+        pos(&shown_corpse),
+        [
+            "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.4164,0.4322",
+            "TICK | mappos=0.4806,0.4365 corpsepos=0.0000,0.0000 releasepos=0.4164,0.4322",
+        ],
+        "shown: corpse"
+    );
+    let shown_party = rig.packets(vec![member_stats(0x20, -8949, -132, 12)], 2);
+    assert_eq!(
+        group(&shown_party),
+        [
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
+        ],
+        "shown: party"
+    );
+    let shown_raid = rig.packets(vec![member_stats(0x30, -9464, 62, 12)], 2);
+    assert_eq!(
+        group(&shown_raid),
+        [
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4804,0.4361 mapraid=0.4804,0.4361",
+            "TICK | mappos=0.4806,0.4365 mapparty=0.4245,0.6586 mapraid=0.4245,0.6586",
+        ],
+        "shown: raid"
+    );
+    let shown_rows = rig.packets(vec![self_values(&[(FIELD_PLAYER_EXPLORED_ZONES_1, 0)])], 2);
+    assert_eq!(
+        rows(&shown_rows),
+        [explorer_rows, explorer_rows],
+        "shown: rows"
+    );
+}
+
+/// `GetPlayerMapPosition("player")` called right after our position is written, in the same
+/// turn, and the overlays and landmarks the map's verbs count there.
+#[test]
+fn a_position_written_in_the_turn_reads_at_the_call() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let before = rig.live_now().line(&["mappos", "mapovl", "mapland"]);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .pos = benilla_assets::coords::wow_to_bevy(GOLDSHIRE);
+    let after = rig.live_now().line(&["mappos", "mapovl", "mapland"]);
+    assert_eq!(
+        [before, after],
+        [
+            "NOW | mappos=0.4806,0.4365 mapovl=0 mapland=0",
+            "NOW | mappos=0.4806,0.4365 mapovl=0 mapland=0"
+        ]
+    );
+    let before_rows = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
+    rig.packets(vec![all_explored()], 1);
+    let after_rows = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
+    let explored_rows = r"NOW | mapovlinfo=Interface\WorldMap\Elwynn\FARGODEEPMINE|256|240|238|428|0|0 || Interface\WorldMap\Elwynn\NORTHSHIREVALLEY|256|256|381|147|0|0 || Interface\WorldMap\Elwynn\TOWEROFAZORA|255|250|551|292|0|0 || Interface\WorldMap\Elwynn\BRACKWELLPUMPKINPATCH|256|249|577|419|0|0 || Interface\WorldMap\Elwynn\EASTVALELOGGINGCAMP|256|210|704|330|0|0 || Interface\WorldMap\Elwynn\CRYSTALLAKE|225|220|422|332|0|0 || Interface\WorldMap\Elwynn\STONECAIRNLAKE|310|256|587|190|0|0 maplandinfo=Echo Ridge Mine|nil|0|0.4768,0.3184|nil|true || Jasperlode Mine|nil|0|0.6169,0.5379|nil|true || Maclure Vineyards|nil|0|0.4225,0.8679|nil|true || Northshire Abbey|nil|0|0.4940,0.4133|nil|true || Northshire Vineyards|nil|0|0.5386,0.4872|nil|true || Stonefield Farm|nil|0|0.3334,0.8475|nil|true || Stormwind City|nil|0|0.3375,0.5246|nil|true";
+    assert_eq!(
+        [before_rows, after_rows],
+        [
+            "NOW | mapovlinfo= maplandinfo=".to_string(),
+            explored_rows.to_string()
+        ]
+    );
+}
+
+/// A reload with Elwynn's words explored and a gossip point standing: what the fresh VM's map
+/// answers at its world entry and in the frames after.
+#[test]
+fn a_reload_reads_the_map_at_its_world_entry() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    let poi = SessionEvent::GossipPoi(benilla_protocol::messages::GossipPoi {
+        flags: 99,
+        pos: [-8949.0, -132.0],
+        icon: 6,
+        data: 0,
+        name: "Directions".into(),
+    });
+    let words: Vec<(u16, u32)> = (0..8)
+        .map(|i| (FIELD_PLAYER_EXPLORED_ZONES_1 + i, u32::MAX))
+        .collect();
+    rig.packets(vec![self_values(&words), poi], 2);
+    tick_reader(&mut rig);
+    rig.run(1);
+    let standing = pin(
+        &rig.take(),
+        &["TICK"],
+        &["mapcont", "mapzone", "mappos", "mapovl", "mapland"],
+    );
+    let standing_info = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(1);
+    let first = pin(
+        &rig.take(),
+        &["PLAYER_ENTERING_WORLD", "WORLD_MAP_UPDATE"],
+        &["mapcont", "mapzone", "mappos", "mapovl", "mapland"],
+    );
+    let first_info = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
+    assert_eq!(
+        [standing, first],
+        [
+            vec!["TICK | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string()],
+            vec![
+                "WORLD_MAP_UPDATE | mapcont=0 mapzone=0 mappos=0.0000,0.0000 mapovl=0 mapland=0".to_string(),
+                "PLAYER_ENTERING_WORLD | mapcont=0 mapzone=0 mappos=0.0000,0.0000 mapovl=0 mapland=0".to_string(),
+                "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
+                "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=8".to_string(),
+                "WORLD_MAP_UPDATE | mapcont=2 mapzone=10 mappos=0.4806,0.4365 mapovl=7 mapland=7".to_string(),
+            ]
+        ]
+    );
+    let overlays = r"Interface\WorldMap\Elwynn\FARGODEEPMINE|256|240|238|428|0|0 || Interface\WorldMap\Elwynn\NORTHSHIREVALLEY|256|256|381|147|0|0 || Interface\WorldMap\Elwynn\TOWEROFAZORA|255|250|551|292|0|0 || Interface\WorldMap\Elwynn\BRACKWELLPUMPKINPATCH|256|249|577|419|0|0 || Interface\WorldMap\Elwynn\EASTVALELOGGINGCAMP|256|210|704|330|0|0 || Interface\WorldMap\Elwynn\CRYSTALLAKE|225|220|422|332|0|0 || Interface\WorldMap\Elwynn\STONECAIRNLAKE|310|256|587|190|0|0";
+    let landmarks = r"Echo Ridge Mine|nil|0|0.4768,0.3184|nil|true || Jasperlode Mine|nil|0|0.6169,0.5379|nil|true || Maclure Vineyards|nil|0|0.4225,0.8679|nil|true || Northshire Abbey|nil|0|0.4940,0.4133|nil|true || Northshire Vineyards|nil|0|0.5386,0.4872|nil|true || Stonefield Farm|nil|0|0.3334,0.8475|nil|true || Stormwind City|nil|0|0.3375,0.5246|nil|true";
+    assert_eq!(
+        [standing_info, first_info],
+        [
+            format!("NOW | mapovlinfo={overlays} maplandinfo={landmarks} || Directions|nil|6|0.4804,0.4361|nil|false"),
+            format!("NOW | mapovlinfo={overlays} maplandinfo={landmarks}"),
+        ]
+    );
+}

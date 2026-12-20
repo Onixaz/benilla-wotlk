@@ -373,6 +373,29 @@ local VERBS = {
     { "sets", function() return GetNumEquipmentSets() end },
     { "mapcont", function() return GetCurrentMapContinent() end },
     { "mapzone", function() return GetCurrentMapZone() end },
+    { "mappos", function() return string.format("%.4f,%.4f", GetPlayerMapPosition("player")) end },
+    { "mapparty", function() return string.format("%.4f,%.4f", GetPlayerMapPosition("party1")) end },
+    { "mapraid", function() return string.format("%.4f,%.4f", GetPlayerMapPosition("raid2")) end },
+    { "corpsepos", function() return string.format("%.4f,%.4f", GetCorpseMapPosition()) end },
+    { "releasepos", function() return string.format("%.4f,%.4f", GetDeathReleasePosition()) end },
+    { "mapovl", function() return GetNumMapOverlays() end },
+    { "mapovlinfo", function()
+        local t = {}
+        for i = 1, GetNumMapOverlays() do
+            t[i] = string.format("%s|%d|%d|%d|%d|%d|%d", GetMapOverlayInfo(i))
+        end
+        return table.concat(t, " || ")
+    end },
+    { "mapland", function() return GetNumMapLandmarks() end },
+    { "maplandinfo", function()
+        local t = {}
+        for i = 1, GetNumMapLandmarks() do
+            local name, desc, icon, x, y, link, battle = GetMapLandmarkInfo(i)
+            t[i] = tostring(name) .. "|" .. tostring(desc) .. "|" .. tostring(icon) .. "|"
+                .. string.format("%.4f,%.4f", x, y) .. "|" .. tostring(link) .. "|" .. tostring(battle)
+        end
+        return table.concat(t, " || ")
+    end },
     { "incin", function() return InCinematic() end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
