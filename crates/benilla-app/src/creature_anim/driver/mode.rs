@@ -6,7 +6,7 @@ use benilla_formats::AnimDataCatalog;
 use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
 
-use crate::net::ObjectStore;
+use crate::net::{NetCommands, ObjectStore};
 use crate::sound::EmoteSounds;
 
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, DEATH, STAND};
@@ -19,7 +19,7 @@ use super::play::{
     kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
     play_clip, roll_loop,
 };
-use super::transplant_up;
+use super::{set_sheath, transplant_up};
 
 /// The per-frame facts the mode machine reads, computed by [`super::drive_animations`] first.
 #[derive(Clone, Copy)]
@@ -63,6 +63,8 @@ pub(super) struct Frame<'a> {
     /// Whether the creature template's type flags carry `0x10000000`, which the sheath setter
     /// `0x736d30` refuses a state change for (`0x736dde`-`0x736deb`).
     pub(super) never_sheathe: bool,
+    /// The setter's `CMSG_SETSHEATHED` path for the local player.
+    pub(super) net: &'a NetCommands,
     /// Whether this body's plays go to the anim trace; `subject` labels them (rider or mount).
     pub(super) traced: bool,
     pub(super) subject: &'a str,
@@ -105,11 +107,12 @@ pub(super) fn run(
         model_scale,
         is_self,
         never_sheathe,
+        net,
         traced,
         subject,
     } = f;
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
-    // (`0x71e47f`), as any base play takes it (`0x7385c0` through `0x71e400`).
+    // (`0x71e4e1`), as any base play takes it (`0x7385c0` through `0x71e400`).
     let override_id = kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
     let override_raw = kit_override_raw(kit_override, mounted);
     let base = |id: u16| base_play_id(id, override_id, catalog);
@@ -131,8 +134,8 @@ pub(super) fn run(
         // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
         // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
         // local player's posture path already covers its own.
-        if !is_self && !never_sheathe && new != 0 && new != 2 && drv.sheath_cur.unwrap_or(0) != 0 {
-            drv.commit_sheath(0);
+        if !is_self && new != 0 && new != 2 && drv.sheath_cur.unwrap_or(0) != 0 {
+            let _ = set_sheath(drv, 0, mounted, is_self, never_sheathe, net);
         }
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
         // the old state as its previous stand state (`0x71dff0`'s `[unit+0x9f8]`).
@@ -578,7 +581,7 @@ pub(super) fn run(
                             == Some(&cast_start.unwrap_or(h.play.special(h.anim_id, wielded)))
                 });
                 // So does a state kit flagged `0x4` or `0x8`: its effect carries `0x1000000`
-                // (`0x71e47f`).
+                // (`0x71e4e1`).
                 let kit_pick = kit.is_some_and(|k| cands.first() == Some(&k.anim.anim_id));
                 let kit_raw = kit.is_some_and(|k| {
                     k.flags & anim_kit_flag::RAW_ANIM != 0 && cands.first() == Some(&k.anim.anim_id)
@@ -616,8 +619,8 @@ pub(super) fn run(
                 });
                 // Whether the base took a clip; only the lock refuses, skipping the bookkeeping.
                 let mut armed = true;
-                // An override anim already on the base sequence keeps its time (`0x71e46c`-
-                // `0x71e478`), compared on the kit's raw anim (`0x71e46e`-`0x71e473`), so
+                // An override anim already on the base sequence keeps its time (`0x71e4ce`-
+                // `0x71e4da`), compared on the kit's raw anim (`0x71e4d0`-`0x71e4d5`), so
                 // re-entering Gait over it does not re-arm it.
                 let kit_kept = kit_pick
                     && override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw));
@@ -722,8 +725,8 @@ fn play_direct_base(
     if drv.base_lock.refuses() {
         return;
     }
-    // A live override already on the base sequence keeps its time (`0x71e46c`-`0x71e478`),
-    // compared on the kit's raw anim (`0x71e46e`-`0x71e473`); a fresh one plays with its
+    // A live override already on the base sequence keeps its time (`0x71e4ce`-`0x71e4da`),
+    // compared on the kit's raw anim (`0x71e4d0`-`0x71e4d5`); a fresh one plays with its
     // sequence's own loop flag.
     let overridden = override_applies(requested, override_id, catalog);
     if !(overridden && override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw))) {

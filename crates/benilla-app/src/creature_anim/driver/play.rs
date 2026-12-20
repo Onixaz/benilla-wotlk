@@ -354,7 +354,7 @@ pub(super) fn holds_own_clip(
         .any(|head| head.anim_id == cur.anim_id)
 }
 
-/// The live qualifying anim-kit effect's raw kit anim id (`[kit+0x8]`, `0x71e46e`-`0x71e473`),
+/// The live qualifying anim-kit effect's raw kit anim id (`[kit+0x8]`, `0x71e4d0`-`0x71e4d5`),
 /// which `0x71e400` compares with the playing base sequence before any resolve.
 pub(super) fn kit_override_raw(kit_override: Option<AnimKitEffect>, mounted: bool) -> Option<u16> {
     kit_override
@@ -364,7 +364,7 @@ pub(super) fn kit_override_raw(kit_override: Option<AnimKitEffect>, mounted: boo
 
 /// The anim a live qualifying anim-kit effect plays over a base request (`0x71e400`,
 /// `0x71e43e`): a mount aura's skipped (`0x71e423`), `0x1000000` keeps the kit's own id
-/// (`0x71e47f`), else it resolves through the unit's tier (`0x71e492`, `0x7176f0`). Deviation: a
+/// (`0x71e4e1`), else it resolves through the unit's tier (`0x71e504`, `0x7176f0`). Deviation: a
 /// mounted rider keeps Mount, where the reference also plays the id on the mount model.
 pub(super) fn kit_override_id(
     kit_override: Option<AnimKitEffect>,
@@ -407,9 +407,9 @@ pub(super) fn override_applies(
 }
 
 /// Whether the base sequence already plays the kit's own anim and is still running: `0x71e400`
-/// copies the current sequence info first (`0x71e46c`) and compares its id with the kit's raw anim
-/// (`0x71e46e`-`0x71e473`) before `0x1000000` and the resolve, zeroing its time on a mismatch
-/// (`0x71e478`), so a model lacking the kit's anim restarts its fallback at time 0.
+/// copies the current sequence info first (`0x71e4ce`) and compares its id with the kit's raw anim
+/// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
+/// (`0x71e4da`), so a model lacking the kit's anim restarts its fallback at time 0.
 pub(super) fn base_keeps_time(
     tr: &AnimationTransitions,
     player: &AnimationPlayer,

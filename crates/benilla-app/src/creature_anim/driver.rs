@@ -799,7 +799,7 @@ fn drive_unit(
     let mount_display = store.map_or(0, |s| s.0.unit_mount_display_id());
     let mounted = mount_display != 0;
     // The live anim-kit override's anim as every base play requests it (`0x7385c0` through
-    // `0x71e400`, `0x71e47f`).
+    // `0x71e400`, `0x71e4e1`).
     let override_id = play::kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
     let override_raw = play::kit_override_raw(kit_override, mounted);
     // Latched before the death override so an early return still consumes the edge: a unit
@@ -1001,13 +1001,12 @@ fn drive_unit(
         // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
         // local player's posture path already covers its own.
         if !is_self
-            && !never_sheathe
             && drv.anim_stand_state != mv.stand_state
             && mv.stand_state != 0
             && mv.stand_state != 2
             && drv.sheath_cur.unwrap_or(0) != 0
         {
-            drv.commit_sheath(0);
+            let _ = set_sheath(&mut drv, 0, mounted, is_self, never_sheathe, net);
         }
         let tier = anim_tier;
         let torso = drv.gait;
@@ -1199,7 +1198,7 @@ fn drive_unit(
     // The setter: a no-op when unchanged (`newState == CUR`), else commit and volunteer
     // `CMSG_SETSHEATHED` for the local player, a snap.
     if let Some(req) = pending_sheath.get(&entity) {
-        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, net) {
+        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, never_sheathe, net) {
             debug!("sheath: unit {entity} {cur} -> {} (request)", req.state);
         }
     }
@@ -1444,9 +1443,9 @@ fn drive_unit(
         });
         let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
             && !oneshot_finished(&player, anims, id, catalog);
-        // `0x71e400` copies the current sequence info first (`0x71e46c`) and compares its id with
-        // the kit's raw anim (`0x71e46e`-`0x71e473`) before any resolve, zeroing its time on a
-        // mismatch (`0x71e478`), so an override already on the base keeps its clock.
+        // `0x71e400` copies the current sequence info first (`0x71e4ce`) and compares its id with
+        // the kit's raw anim (`0x71e4d0`-`0x71e4d5`) before any resolve, zeroing its time on a
+        // mismatch (`0x71e4da`), so an override already on the base keeps its clock.
         let kept_override = overridden
             && !masked
             && override_raw.is_some_and(|raw| play::base_keeps_time(&tr, &player, anims, raw));
@@ -1635,7 +1634,7 @@ fn drive_unit(
     if drv.sheath_restore && body_clip_ended(&drv, &player, &tr, anims, catalog) {
         drv.sheath_restore = false;
         let prev = drv.sheath_prev;
-        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, net) {
+        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, never_sheathe, net) {
             if benilla_assets::trace::enabled() {
                 benilla_assets::trace::line(
                     "fct",
@@ -1823,6 +1822,7 @@ fn drive_unit(
             model_scale,
             is_self,
             never_sheathe,
+            net,
             traced,
             subject: &subject,
         },
@@ -2141,16 +2141,23 @@ fn drive_unit(
 }
 
 /// The sheath setter's commit and `CMSG_SETSHEATHED`, returning the state left; no change, `None`.
+/// Every benilla call passes no-send 0, so a creature template flagged `0x10000000` refuses
+/// (`0x736dd4`-`0x736deb`).
 fn set_sheath(
     drv: &mut AnimDriver,
     state: u8,
     mounted: bool,
     is_self: bool,
+    never_sheathe: bool,
     net: &NetCommands,
 ) -> Option<u8> {
     let cur = drv.sheath_cur.unwrap_or(0);
     // Deviation: a mounted draw is refused, as our rider track never replays the force-stow.
     if state == cur || (mounted && state != 0) {
+        return None;
+    }
+    // `0x736dd4`-`0x736deb`: the template's `0x10000000` bit with no-send 0 refuses the change.
+    if !is_self && never_sheathe {
         return None;
     }
     drv.commit_sheath(state);

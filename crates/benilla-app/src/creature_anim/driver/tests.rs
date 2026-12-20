@@ -7189,7 +7189,7 @@ fn an_effect_with_only_0x20000_does_not_override_the_body() {
     assert_eq!(gait_of(&app, unit), Some(0));
 }
 
-/// The override's raw bit (`0x71e47f`): an effect flagged `0x1000000` (kit flags `0x4`/`0x8`)
+/// The override's raw bit (`0x71e4e1`): an effect flagged `0x1000000` (kit flags `0x4`/`0x8`)
 /// keeps the kit's own id without the tier resolve (`0x7176f0`); without it a tiered unit resolves
 /// through the tier's row.
 #[test]
@@ -7869,7 +7869,7 @@ fn a_mount_auras_state_kit_anim_is_passed_over_by_the_body_override() {
 }
 
 /// Kit flags `0x4` or `0x8` give the effect `0x1000000` (`0x7453b5`), so the override plays the
-/// kit's own id (`0x71e47f`); any other kit's anim resolves through the unit's tier (`0x7176f0`).
+/// kit's own id (`0x71e4e1`); any other kit's anim resolves through the unit's tier (`0x7176f0`).
 #[test]
 fn a_raw_flagged_state_kit_keeps_its_id_and_another_resolves_through_the_tier() {
     use benilla_formats::kit_flag;
@@ -8282,9 +8282,75 @@ fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
     );
 }
 
+/// The setter `0x736d30`'s `0x10000000` refusal (`0x736dd4`-`0x736deb`) is the setter's own, so
+/// every no-send-0 request is refused for a creature whose template carries the flag, not only the
+/// stand-state stow `0x73f0ba`: a weapon-effect stow (`0x73a728`, `0x73a7aa`), a ranged redraw
+/// (`0x73b181`) and a swing's draw (`0x7568f6`).
+#[test]
+fn a_never_sheathe_creature_refuses_sheath_requests() {
+    use crate::names::{type_flags::NEVER_SHEATHE, CreatureRecord};
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    const ENTRY: u32 = 3870;
+    let store = |sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+            (OBJECT_FIELD_ENTRY, ENTRY),
+        ]))
+    };
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    for (flagged, start, requested) in
+        [(true, 1u8, 0u8), (true, 0, 1), (false, 1, 0), (false, 0, 1)]
+    {
+        let mut app = app();
+        if flagged {
+            app.world_mut()
+                .resource_mut::<crate::names::NameCache>()
+                .insert_creature(
+                    ENTRY,
+                    Some(CreatureRecord {
+                        type_flags: NEVER_SHEATHE,
+                        ..Default::default()
+                    }),
+                );
+        }
+        let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (121, row(121))]));
+        let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (121, false)]);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(store(u32::from(start)));
+        app.update();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+        assert_eq!(sheath(&app), Some(start), "the server byte sets the state");
+        app.world_mut().write_message(SheathRequest {
+            entity: unit,
+            state: requested,
+        });
+        app.update();
+        let want = if flagged { start } else { requested };
+        assert_eq!(
+            sheath(&app),
+            Some(want),
+            "flagged {flagged}: request {start} -> {requested}"
+        );
+    }
+}
+
 /// `0x71e400` compares the playing base sequence's id with the kit's raw anim
-/// (`0x71e46e`-`0x71e473`) before `0x1000000` and the resolve, zeroing its time on a mismatch
-/// (`0x71e478`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on
+/// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
+/// (`0x71e4da`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on
 /// every base play.
 #[test]
 fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
@@ -8512,7 +8578,7 @@ fn stand_state_9_mid_swing_plays_submerge_201() {
 
 /// `0x7385c0` runs the attachment override on every base play, not only the Gait pick: a swing
 /// under a live effect keeps the kit's anim (`0x71e400`), and so does a Special's entry; the
-/// override copies the playing sequence and keeps its time (`0x71e46c`-`0x71e478`), looping with
+/// override copies the playing sequence and keeps its time (`0x71e4ce`-`0x71e4da`), looping with
 /// its own sequence flag.
 #[test]
 fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
