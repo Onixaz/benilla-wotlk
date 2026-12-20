@@ -810,6 +810,49 @@ fn a_reload_keeps_zone_state_and_fires_no_reselection() {
     );
 }
 
+/// After a `/reload` the UI idle re-registers ahead of the client idle (`0x52b03e`, `0x52b043`,
+/// `0x4804f0`), so the UI idle's unique signals fire ahead of the client idle's zone event; a
+/// fresh login runs the client idle first, so the zone event leads the UI idle's signals.
+#[test]
+fn a_zone_event_fires_behind_the_ui_idles_signals_after_a_reload() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let events = &["QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA"];
+    stand_in(&mut rig, 12);
+    rig.run(1);
+    rig.take();
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_script::live::UniqueSignals>()
+        .unique_signal("QUEST_LOG_UPDATE");
+    stand_in(&mut rig, 1519);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        ["ZONE_CHANGED_NEW_AREA", "QUEST_LOG_UPDATE"],
+        "a fresh login runs the client idle ahead of the UI idle"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(1);
+    rig.take();
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_script::live::UniqueSignals>()
+        .unique_signal("QUEST_LOG_UPDATE");
+    stand_in(&mut rig, 12);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        ["QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA"],
+        "a /reload re-registers the UI idle ahead of the client idle"
+    );
+}
+
 /// The unit-position projection skips a group record whose status bit `0x20` is set
 /// (`0x544575`), and reads its position once the bit clears.
 #[test]

@@ -494,7 +494,7 @@ fn repeat_signals(seen: &[super::characterization_tests::Seen]) -> Vec<String> {
 #[test]
 fn a_hunters_attack_in_melee_reach() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, rx)) = hunter() else {
         return;
@@ -505,7 +505,17 @@ fn a_hunters_attack_in_melee_reach() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
@@ -516,7 +526,9 @@ fn a_hunters_attack_in_melee_reach() {
 /// and auto-combat never registers; the swing goes out.
 #[test]
 fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
-    use crate::game_loop::IdleHandler::{Client, Console, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{
+        Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
+    };
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -529,7 +541,16 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
@@ -544,7 +565,7 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
 #[test]
 fn a_hunters_attack_at_range() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, rx)) = hunter() else {
         return;
@@ -556,7 +577,17 @@ fn a_hunters_attack_at_range() {
     let seen = rig.packets(Vec::new(), 2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(
@@ -570,7 +601,16 @@ fn a_hunters_attack_at_range() {
     let seen = rig.packets(Vec::new(), 1);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(repeat_signals(&seen), ["STOP_AUTOREPEAT_SPELL"]);
@@ -584,7 +624,7 @@ fn a_hunters_attack_at_range() {
 #[test]
 fn a_hunters_auto_shot_press_at_range() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, rx)) = hunter() else {
         return;
@@ -596,7 +636,17 @@ fn a_hunters_auto_shot_press_at_range() {
     let seen = rig.packets(Vec::new(), 2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(
         (
@@ -621,7 +671,17 @@ fn a_hunters_auto_shot_press_at_range() {
     );
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
 }
 
@@ -1062,7 +1122,7 @@ fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
 #[test]
 fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, _rx)) = hunter() else {
         return;
@@ -1072,7 +1132,17 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     rig.take();
     let seen = rig.packets(
@@ -1093,7 +1163,16 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     );
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
 }
 
