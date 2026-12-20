@@ -2348,3 +2348,45 @@ fn a_held_plates_bar_colour_holds_between_writes() {
     s.set_nameplate_colours(false);
     assert_eq!(bar_rgb(&s), (0.0, 0.0, 1.0));
 }
+
+/// Syncing a settled nameplate with no state or seat change keeps `visual_epoch` put so the
+/// extract gate can skip the walk; a real move or state change still advances it.
+#[test]
+fn a_settled_nameplate_sync_leaves_visual_epoch_unchanged() {
+    let mut s = vm();
+    let mut wolf = plate("Wolf", 30.0, 40.0);
+    // Two syncs + a tick let the initial bind, level step and damage timer settle.
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.tick(0.016);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    s.resolve();
+
+    let epoch = s.visual_epoch();
+    s.tick(0.016);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_eq!(
+        s.visual_epoch(),
+        epoch,
+        "an unchanged nameplate sync must not bump visual_epoch"
+    );
+
+    // Moving the plate's seat must bump visual_epoch.
+    wolf.top_centre = (35.0, 42.0);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_ne!(
+        s.visual_epoch(),
+        epoch,
+        "a moved nameplate seat must bump visual_epoch"
+    );
+
+    // Settled again at the new seat.
+    s.resolve();
+    let epoch2 = s.visual_epoch();
+    s.tick(0.016);
+    drive(&mut s, std::slice::from_ref(&wolf));
+    assert_eq!(
+        s.visual_epoch(),
+        epoch2,
+        "a repeat sync at the new seat must keep visual_epoch put"
+    );
+}

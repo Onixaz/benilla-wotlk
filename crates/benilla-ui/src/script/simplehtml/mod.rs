@@ -18,8 +18,6 @@
 //! The method table has 19 entries, all installed; the first sixteen take an optional leading
 //! element name. Build 5875 has no `GetText`.
 
-use std::collections::HashMap;
-
 use mlua::{FromLua, Lua, MultiValue, Table, Value};
 
 use super::object::frame_handle_of;
@@ -812,4 +810,4 @@ fn rgba(lua: &Lua, rest: &MultiValue) -> mlua::Result<[f32; 4]> {
 }
 
 /// The per-frame [`SimpleHtmlState`] store `Model` holds.
-pub(crate) type SimpleHtmlStates = HashMap<FrameHandle, SimpleHtmlState>;
+pub(crate) type SimpleHtmlStates = crate::widget::HandleMap<FrameHandle, SimpleHtmlState>;

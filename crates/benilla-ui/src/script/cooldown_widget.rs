@@ -114,8 +114,9 @@ pub(super) fn update(lua: &Lua, h: FrameHandle) {
             }
             _ => None,
         };
-        if !step.is_some_and(|(_, swept)| swept) {
-            model.set_epoch(quiet);
+        model.set_epoch(quiet);
+        if step.is_some_and(|(_, swept)| swept) {
+            model.paint_mut(&[crate::order::ZTarget::Frame(h)]);
         }
         step.is_some_and(|(step, _)| step == CooldownStep::Hide)
     };

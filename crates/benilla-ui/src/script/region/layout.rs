@@ -250,9 +250,24 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // GetParent: the owner frame, which a region always has, so never nil.
     set_shared(lua, m, Side::Region, "GetParent", |lua, this: Table| {
         let rh = region_handle_of(lua, &this)?;
-        let owner = {
-            let mut model = crate::script::model_mut_of(lua);
-            region_owner_id(&mut model, rh)
+        let cached = {
+            let model = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data");
+            model
+                .arena
+                .region(rh)
+                .and_then(|r| model.frame_to_id.get(&r.owner).copied())
+        };
+        let owner = match cached {
+            Some(id) => id,
+            None => {
+                let mut model = crate::script::model_mut_of(lua);
+                let quiet = model.epoch();
+                let id = region_owner_id(&mut model, rh);
+                model.set_epoch(quiet);
+                id
+            }
         };
         frame_wrapper(lua, owner)
     })?;
