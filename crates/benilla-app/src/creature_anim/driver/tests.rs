@@ -9263,6 +9263,27 @@ mod mount_anim_pins {
         assert!(plays(&app, unit, 1), "Stand's clip");
     }
 
+    /// `0x72f7a1`-`0x72f7cc`: an unarmed active slot whose same spell turns inactive still calls
+    /// the removal core (`0x71e930`), resetting our own player's mount animation to 91.
+    #[test]
+    fn an_unarmed_active_mount_slot_turning_inactive_resets_our_own_mount_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let ours = spawn(&mut app, rider(&[CARPET_ANIM]), true);
+        app.update();
+        auras(&mut app, ours, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, ours), CARPET_ANIM);
+        app.world_mut()
+            .write_message(crate::creature_anim::ChannelSpellLeft {
+                entity: ours,
+                spell_id: CARPET,
+            });
+        app.update();
+        auras(&mut app, ours, &[(0, CARPET, 0)]);
+        assert_eq!(stored(&app, ours), MOUNT, "the unarmed slot still resets");
+        assert_eq!(gait_of(&app, ours), Some(MOUNT));
+        assert!(plays(&app, ours, 2));
+    }
+
     /// `0x724ac5`-`0x724aca`: a mount aura whose state kit's AnimID is -1 stores nothing.
     #[test]
     fn a_mount_kit_with_no_anim_keeps_the_rider_on_mount() {

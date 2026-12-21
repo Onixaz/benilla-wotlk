@@ -3678,7 +3678,12 @@ pub(crate) fn arm_aura_state_fx(
                     .iter()
                     .filter(|p| {
                         let now = auras.iter().find(|a| a.slot == p.slot);
-                        now.is_none_or(|a| a.spell_id != p.spell_id && p.active)
+                        // 0x72f7a1-0x72f7cc: a vanished slot or one that was active and is not
+                        // the same spell still active.
+                        now.is_none_or(|a| {
+                            p.active
+                                && !(a.spell_id == p.spell_id && a.flags & AURA_EFFECT_BITS != 0)
+                        })
                     })
                     .map(|p| p.spell_id);
                 for spell_id in vanished.chain(removed.iter().copied()) {
