@@ -37,7 +37,6 @@ const NOT_READ: &[(&str, &str)] = &[
         "WorldSafeLocs",
         "#238 graveyards on the map: GetMapLandmarkInfo",
     ),
-    ("WorldStateZoneSounds", "#244 world-state zone sounds"),
 ];
 
 /// Tables benilla reads that 12340 loads and never reads: each is a reader the reference does

@@ -258,6 +258,7 @@ tables! {
         "WorldMapOverlay" => world_map_overlay::schema(),
         "WorldMapTransforms" => world_map_transforms::schema(),
         "WorldStateUI" => world_state_ui::schema(),
+        "WorldStateZoneSounds" => world_state_zone_sounds::schema(),
         "ZoneIntroMusicTable" => area_sound::intro_schema(),
         "ZoneMusic" => area_sound::zone_music_schema(),
     }
