@@ -589,3 +589,16 @@ means and records the difference here.
   and an in-range slot with no row loads null (`0x4d248d`). `0x4d2494` then tests its flags with
   `test BYTE PTR [esi+0x8],0x80`, a read of address `0x8` through null.
 - **benilla:** drops the candidate when its liquid type has no record.
+
+### Terrain shadow query: a reduced bitmap's row stride
+
+- **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the
+  MHDR byte `0x30` shift (`0x7a07c5`, `0x7a07ce`) and steps rows by `8 >> shift` bytes
+  (`0x7a07c7` `mov esi,0x8`, `0x7a07cc` `sar esi,cl`), so its byte index is
+  `(8 >> shift) * (row >> shift) + ((col >> shift) >> 3)` (`0x7a07d0`-`0x7a07d8`). From shift 4
+  the stride is zero, so every row reads bits `0..7` of the bitmap's first byte: texel `(3, 1)` at
+  shift 4 reads bit 1. The bitmap's expansion (`0x7b7930`, called at `0x7b9995` with `64 >> shift`
+  bits a row at `0x7b997f`-`0x7b9984`) packs the reduced map at `64 >> shift` bits a row, four bits
+  a row at shift 4.
+- **benilla:** indexes dense rows of `64 >> shift` bits, as `0x7b7930` packs them, and clamps a
+  shift past 6 to one bit a row, so texel `(3, 1)` at shift 4 reads bit 13.

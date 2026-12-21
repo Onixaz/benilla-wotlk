@@ -161,7 +161,8 @@ impl ChunkMesh {
     /// Whether the raw MCSH bitmap texel `(row, col)` is shadowed (`0x7a06a0`, `0x7a07d0`-
     /// `0x7a07e8`): the MHDR byte `0x30` shifts the 0x3f-masked index right, and the bit index
     /// walks dense rows of `64 >> shift` bits (`0x7a07c5`-`0x7a07ce`'s byte stride is 0 from
-    /// shift 4, where benilla keeps the rows distinct as `0x7b7930` packs them); no MCSH is lit.
+    /// shift 4, where benilla keeps the rows distinct as `0x7b7930` packs them, docs/DEVIATIONS.md
+    /// "Bugs in 12340"); no MCSH is lit.
     pub fn mcsh_shadowed_bit(&self, row: u32, col: u32) -> bool {
         let Some(bits) = self.mcsh.as_ref() else {
             return false;
@@ -1075,7 +1076,9 @@ pub fn load_tiles_around(
 /// column repeat the one before, as the unfixed unpack does at both mips (`0x7b85a0`,
 /// `0x7b8620`, through `0x7b84a0`); a `0x8000` chunk keeps its own last texel. A reduced map
 /// (`0x7a06a0`'s header byte `0x30`, `shift`) has `64 >> shift` texels a row.
-/// `0x7a07c5`-`0x7a07ce`'s byte row stride `8 >> shift` is zero from shift 4 (every row reads row 0), while the expansion `0x7b7930` packs `64 >> shift` texels a row; benilla keeps the rows distinct.
+/// `0x7a07c5`-`0x7a07ce`'s byte row stride `8 >> shift` is zero from shift 4 (every row reads
+/// row 0), while the expansion `0x7b7930` packs `64 >> shift` texels a row; benilla keeps the
+/// rows distinct (docs/DEVIATIONS.md, "Bugs in 12340").
 fn shadow_texels(shadowed: impl Fn(usize, usize) -> bool, fix: bool, shift: u8) -> Vec<u8> {
     let n = SHADOW_MAP_SIZE as usize;
     let size = (n >> shift).max(1);
