@@ -11,6 +11,7 @@ use benilla_movement::object::object_matrix;
 use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
 use bevy::prelude::*;
+use std::collections::HashMap;
 
 use crate::entities::GameObjects;
 use crate::net::{Guid, NetEntity, ObjectStore};
@@ -74,8 +75,13 @@ fn solid(go_type: u32, state: Option<u32>) -> bool {
 
 /// Whether a model path names an M2, which a map entity or doodad can hold.
 fn is_m2(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
-    p.ends_with(".m2") || p.ends_with(".mdx") || p.ends_with(".mdl")
+    has_ext(path, ".m2") || has_ext(path, ".mdx") || has_ext(path, ".mdl")
+}
+
+/// Whether `path` ends in `ext`, ASCII case ignored.
+fn has_ext(path: &str, ext: &str) -> bool {
+    let (p, e) = (path.as_bytes(), ext.as_bytes());
+    p.len() >= e.len() && p[p.len() - e.len()..].eq_ignore_ascii_case(e)
 }
 
 /// Whether a model path names a WMO, which the map places as a map object (`0x783500` compares
@@ -98,20 +104,19 @@ pub(crate) fn world_object_matrix(t: &Transform) -> Matrix {
     object_matrix(MVec3::new(x, y, z), bevy_rotation_to_wow(t.rotation), 1.0)
 }
 
-/// A WMO GameObject's def: a moving one by its own matrix and with its guid as the faces' id; any
-/// other at its create position turned about z by its facing (`0x7bf120`), id 0. A destructible
-/// building places none here (`0x711a10` skips type 33).
-fn wmo_object(
+/// A WMO GameObject's def, as its matrix and the faces' id: a moving one by its own matrix and
+/// with its guid as the id; any other at its create position turned about z by its facing
+/// (`0x7bf120`), id 0. A destructible building places none here (`0x711a10` skips type 33).
+fn wmo_pose(
     guid: u64,
-    model: &str,
     go_type: u32,
     transform: &Transform,
     wire: Option<&WirePosition>,
-) -> Option<FacetWmoObject> {
+) -> Option<(Matrix, u64)> {
     if go_type == DESTRUCTIBLE_BUILDING {
         return None;
     }
-    let (matrix, id) = match wire {
+    Some(match wire {
         Some(w) if !moves_world_object(go_type) => {
             let (s, c) = (w.facing * 0.5).sin_cos();
             let [x, y, z] = w.at;
@@ -121,13 +126,23 @@ fn wmo_object(
             world_object_matrix(transform),
             if moves_world_object(go_type) { guid } else { 0 },
         ),
-    };
-    Some(FacetWmoObject {
-        guid,
-        model: model.to_string(),
-        matrix,
-        id,
     })
+}
+
+/// One M2 game object as read this frame, its model borrowed until it lands in the list.
+struct Seen<'a> {
+    order: u64,
+    model: &'a str,
+    o: FacetObject,
+}
+
+/// One WMO game object as read this frame.
+struct SeenWmo<'a> {
+    order: u64,
+    guid: u64,
+    model: &'a str,
+    matrix: Matrix,
+    id: u64,
 }
 
 /// What a streamed object is read by.
@@ -141,18 +156,22 @@ type StreamedObject = (
     Option<&'static UnitWmoRoom>,
 );
 
-/// The game objects as they stand, in the order they came.
+/// The game objects as they stand, in the order they came. Both lists are written in place, so a
+/// frame where only a lift moved writes its new position and allocates no object.
+#[allow(clippy::too_many_arguments)]
 fn publish_facet_objects(
     mut out: ResMut<FacetObjects>,
     mut out_wmos: ResMut<FacetWmoObjects>,
     mut order: Local<Vec<u64>>,
+    mut slot: Local<HashMap<u64, usize>>,
+    mut held: Local<Vec<bool>>,
     gos: Option<Res<GameObjects>>,
     objects: Query<StreamedObject>,
     placements: Query<&WmoPlacementId>,
 ) {
     let Some(gos) = gos else { return };
-    let mut now: Vec<(u64, FacetObject)> = Vec::new();
-    let mut wmos: Vec<(u64, FacetWmoObject)> = Vec::new();
+    let mut now: Vec<Seen> = Vec::new();
+    let mut wmos: Vec<SeenWmo> = Vec::new();
     for (guid, net, store, transform, wire, deck, room) in &objects {
         if net.kind != EntityKind::GameObject || deck.is_some() {
             continue;
@@ -162,9 +181,16 @@ fn publish_facet_objects(
         };
         let fields = &store.0;
         let go_type = fields.gameobject_type_id() as u32;
+        let came = wire.map_or(u64::MAX, |w| w.order);
         if is_wmo(model) {
-            if let Some(o) = wmo_object(guid.0, model, go_type, transform, wire) {
-                wmos.push((wire.map_or(u64::MAX, |w| w.order), o));
+            if let Some((matrix, id)) = wmo_pose(guid.0, go_type, transform, wire) {
+                wmos.push(SeenWmo {
+                    order: came,
+                    guid: guid.0,
+                    model,
+                    matrix,
+                    id,
+                });
             }
             continue;
         }
@@ -176,11 +202,12 @@ fn publish_facet_objects(
             (TRANSPORT, _) | (_, None) => bevy_to_wow(transform.translation),
             (_, Some(w)) => w.at,
         };
-        now.push((
-            wire.map_or(u64::MAX, |w| w.order),
-            FacetObject {
+        now.push(Seen {
+            order: came,
+            model,
+            o: FacetObject {
                 guid: guid.0,
-                model: model.to_string(),
+                model: String::new(),
                 position,
                 rotation: fields.gameobject_rotation().unwrap_or([0.0, 0.0, 0.0, 1.0]),
                 scale: net.scale,
@@ -194,33 +221,97 @@ fn publish_facet_objects(
                     Some((id.0, u32::from(r.group)))
                 }),
             },
-        ));
+        });
     }
-    // The order they came: those held keep theirs, new ones follow in create order.
-    now.sort_by_key(|(order, _)| *order);
-    let present: std::collections::HashSet<u64> = now.iter().map(|(_, o)| o.guid).collect();
-    order.retain(|g| present.contains(g));
-    for (_, o) in &now {
-        if !order.contains(&o.guid) {
-            order.push(o.guid);
-        }
-    }
-    let by_guid: std::collections::HashMap<u64, FacetObject> =
-        now.into_iter().map(|(_, o)| (o.guid, o)).collect();
-    let list: Vec<FacetObject> = order
-        .iter()
-        .filter_map(|g| by_guid.get(g).cloned())
-        .collect();
-    if out.0 != list {
-        out.0 = list;
+    if write_objects(
+        &mut out.bypass_change_detection().0,
+        &mut now,
+        &mut order,
+        &mut slot,
+        &mut held,
+    ) {
+        out.set_changed();
     }
     // The defs join the map's list in the order the objects came (`0x7bf120` links each to the
     // tail).
-    wmos.sort_by_key(|(order, _)| *order);
-    let wmos: Vec<FacetWmoObject> = wmos.into_iter().map(|(_, o)| o).collect();
-    if out_wmos.0 != wmos {
-        out_wmos.0 = wmos;
+    wmos.sort_by_key(|s| s.order);
+    let list = &mut out_wmos.bypass_change_detection().0;
+    let mut changed = list.len() != wmos.len();
+    list.truncate(wmos.len());
+    for (k, s) in wmos.iter().enumerate() {
+        let Some(o) = list.get_mut(k) else {
+            list.push(FacetWmoObject {
+                guid: s.guid,
+                model: s.model.to_owned(),
+                matrix: s.matrix,
+                id: s.id,
+            });
+            changed = true;
+            continue;
+        };
+        if o.model != s.model {
+            o.model.clear();
+            o.model.push_str(s.model);
+            changed = true;
+        }
+        if (o.guid, o.matrix, o.id) != (s.guid, s.matrix, s.id) {
+            (o.guid, o.matrix, o.id) = (s.guid, s.matrix, s.id);
+            changed = true;
+        }
     }
+    if changed {
+        out_wmos.set_changed();
+    }
+}
+
+/// Writes this frame's M2 objects into `list` in place, in the order they came: those held keep
+/// theirs (`order`), new ones follow in create order. Whether anything in the list changed.
+fn write_objects(
+    list: &mut Vec<FacetObject>,
+    now: &mut [Seen],
+    order: &mut Vec<u64>,
+    slot: &mut HashMap<u64, usize>,
+    held: &mut Vec<bool>,
+) -> bool {
+    now.sort_by_key(|s| s.order);
+    slot.clear();
+    slot.extend(now.iter().enumerate().map(|(i, s)| (s.o.guid, i)));
+    order.retain(|g| slot.contains_key(g));
+    held.clear();
+    held.resize(now.len(), false);
+    for g in order.iter() {
+        held[slot[g]] = true;
+    }
+    for (s, &kept) in now.iter().zip(held.iter()) {
+        if !kept {
+            order.push(s.o.guid);
+        }
+    }
+    let mut changed = list.len() != order.len();
+    list.truncate(order.len());
+    for (k, g) in order.iter().enumerate() {
+        let s = &mut now[slot[g]];
+        match list.get_mut(k) {
+            Some(o) => {
+                // The held string is reused: rewritten only when the model changed.
+                let mut model = std::mem::take(&mut o.model);
+                if model != s.model {
+                    model.clear();
+                    model.push_str(s.model);
+                    changed = true;
+                }
+                changed |= *o != s.o;
+                s.o.model = model;
+                std::mem::swap(o, &mut s.o);
+            }
+            None => {
+                s.o.model = s.model.to_owned();
+                list.push(s.o.clone());
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -244,13 +335,83 @@ mod tests {
             Transform::from_translation(benilla_assets::coords::wow_to_bevy([10.0, 20.0, 30.0]))
                 .with_rotation(Quat::from_rotation_y(0.5));
         let wire = WirePosition::next([1.0, 2.0, 3.0], 0.5);
-        let ship = wmo_object(7, "ship.wmo", MO_TRANSPORT, &t, Some(&wire)).unwrap();
-        assert_eq!(ship.id, 7);
-        assert_eq!(&ship.matrix.rows[3][..3], &[10.0, 20.0, 30.0]);
-        let still = wmo_object(8, "hut.wmo", 5, &t, Some(&wire)).unwrap();
-        assert_eq!(still.id, 0);
-        assert_eq!(&still.matrix.rows[3][..3], &[1.0, 2.0, 3.0]);
-        assert!(wmo_object(9, "wall.wmo", DESTRUCTIBLE_BUILDING, &t, Some(&wire)).is_none());
+        let (matrix, id) = wmo_pose(7, MO_TRANSPORT, &t, Some(&wire)).unwrap();
+        assert_eq!(id, 7);
+        assert_eq!(&matrix.rows[3][..3], &[10.0, 20.0, 30.0]);
+        let (matrix, id) = wmo_pose(8, 5, &t, Some(&wire)).unwrap();
+        assert_eq!(id, 0);
+        assert_eq!(&matrix.rows[3][..3], &[1.0, 2.0, 3.0]);
+        assert!(wmo_pose(9, DESTRUCTIBLE_BUILDING, &t, Some(&wire)).is_none());
+    }
+
+    fn seen(order: u64, guid: u64, model: &str, x: f32) -> Seen<'_> {
+        Seen {
+            order,
+            model,
+            o: FacetObject {
+                guid,
+                model: String::new(),
+                position: [x, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                go_type: 5,
+                id: guid,
+                solid: true,
+                doodad: false,
+                room: None,
+            },
+        }
+    }
+
+    #[test]
+    fn the_list_keeps_the_held_order_and_reports_only_a_real_change() {
+        let (mut list, mut order, mut slot, mut held) =
+            (Vec::new(), Vec::new(), HashMap::new(), Vec::new());
+        let mut w = |list: &mut Vec<FacetObject>, now: &mut [Seen]| {
+            write_objects(list, now, &mut order, &mut slot, &mut held)
+        };
+        let guids = |list: &[FacetObject]| list.iter().map(|o| o.guid).collect::<Vec<_>>();
+        assert!(w(
+            &mut list,
+            &mut [seen(2, 20, "b.m2", 0.0), seen(1, 10, "a.m2", 0.0)]
+        ));
+        assert_eq!(guids(&list), [10, 20]);
+        assert_eq!(list[0].model, "a.m2");
+        // The same objects again: nothing changed.
+        assert!(!w(
+            &mut list,
+            &mut [seen(1, 10, "a.m2", 0.0), seen(2, 20, "b.m2", 0.0)]
+        ));
+        // One moved: written in place.
+        assert!(w(
+            &mut list,
+            &mut [seen(1, 10, "a.m2", 0.0), seen(2, 20, "b.m2", 5.0)]
+        ));
+        assert_eq!(list[1].position[0], 5.0);
+        // A new one created earlier than both still follows those held.
+        assert!(w(
+            &mut list,
+            &mut [
+                seen(1, 10, "a.m2", 0.0),
+                seen(2, 20, "b.m2", 5.0),
+                seen(0, 30, "c.m2", 0.0)
+            ]
+        ));
+        assert_eq!(guids(&list), [10, 20, 30]);
+        // One gone, one changing its model.
+        assert!(w(
+            &mut list,
+            &mut [seen(2, 20, "d.m2", 5.0), seen(0, 30, "c.m2", 0.0)]
+        ));
+        assert_eq!(guids(&list), [20, 30]);
+        assert_eq!(
+            (list[0].model.as_str(), list[1].model.as_str()),
+            ("d.m2", "c.m2")
+        );
+        assert!(!w(
+            &mut list,
+            &mut [seen(2, 20, "d.m2", 5.0), seen(0, 30, "c.m2", 0.0)]
+        ));
     }
 
     #[test]
