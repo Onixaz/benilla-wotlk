@@ -276,6 +276,26 @@ mod tests {
         assert!(linked(&app, high), "the high object clears the ridge");
     }
 
+    /// A bucket's object cull runs before that bucket's terrain fill (`0x793060` at `0x79a806`,
+    /// `0x793760` at `0x79a836`): a low object 110 yd off (bucket 3) in front of a ridge whose
+    /// near corner is 150 yd off (bucket 4) is kept, though the finished buffer holds the ridge.
+    #[test]
+    fn an_object_in_front_of_a_farther_ridge_is_kept() {
+        let (mut app, _) = app_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(high_map()));
+        let front = spawn_object(&mut app, [60.0, 116.0, 0.0], 0.5);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(queries.chunk_clips() > 0, "the ridge was clipped");
+        assert!(
+            queries.buffer_occludes(Vec3::new(60.0, 116.0, 0.0), 0.5),
+            "the finished buffer holds the ridge in front of the object"
+        );
+        assert!(
+            linked(&app, front),
+            "the object's bucket is culled before the ridge's bucket fills"
+        );
+    }
+
     /// `showCull` (`0x77f650`) clears the buffer's enable bit: the buffer query answers nothing
     /// occluded while the terrain still fills nothing.
     #[test]

@@ -4,7 +4,9 @@
 //! Both are built once per frame ahead of the scene cull (`0x0079a870` clears the buffer and its
 //! mask at `0x0079a94b`-`0x0079a96d` and adds the world occluders at `0x0079a974`; the sort-table
 //! cull `0x0079a790` builds the volumes at `0x0079a7a5` and fills the buffer per distance bucket
-//! from its terrain chunks and occluder segments in `0x00793760`). The volumes are the clip planes
+//! from its terrain chunks and occluder segments in `0x00793760`). The object cull of a bucket
+//! precedes that bucket's fill (`0x79a806` before `0x79a836`), so the buffer keeps the heights
+//! each bucket's cull reads. The volumes are the clip planes
 //! `0x007cd4e0` builds from the 62 static polygons (`0x007cd850`), filtered by the map id and the
 //! camera frustum. The buffer is a 384-column skyline: terrain strips (`0x007cfb10` ->
 //! `0x0078f6a0`) and occluder segments (`0x007cc880` -> `0x0078f900`) raise its heights; a sphere's
@@ -515,14 +517,17 @@ impl OcclusionVolumes {
         portal_view_depth: f32,
     ) {
         let count = verts.len();
-        if count > 16 {
-            return;
-        }
         let mut point_buf = [Vec3::ZERO; 16];
-        for (dst, v) in point_buf.iter_mut().zip(verts) {
-            *dst = Vec3::new(v[0], v[1], v[2]);
-        }
-        let points = &point_buf[..count];
+        let mut large_points = Vec::new();
+        let points: &[Vec3] = if count <= point_buf.len() {
+            for (dst, v) in point_buf.iter_mut().zip(verts) {
+                *dst = Vec3::new(v[0], v[1], v[2]);
+            }
+            &point_buf[..count]
+        } else {
+            large_points.extend(verts.iter().map(|v| Vec3::new(v[0], v[1], v[2])));
+            &large_points
+        };
         let plane_start = self.planes.len() as u32;
         let mut plane_count = 0u32;
         if clip_to_view && portal_view_depth > VIEW_CLIP_MIN_DEPTH {
@@ -530,8 +535,15 @@ impl OcclusionVolumes {
             let d = -((depth * cam_vec.z + eye.z) * cam_vec.z
                 + cam_vec.y * (cam_vec.y * depth + eye.y)
                 + cam_vec.x * (cam_vec.x * depth + eye.x));
-            let mut out = [Vec3::ZERO; 32];
-            let clipped = clip_to_plane(points, cam_vec, d, CLIP_EPS, true, &mut out);
+            let mut out_buf = [Vec3::ZERO; 32];
+            let mut large_out = Vec::new();
+            let out: &mut [Vec3] = if count <= 16 {
+                &mut out_buf[..]
+            } else {
+                large_out.resize(2 * count, Vec3::ZERO);
+                &mut large_out[..]
+            };
+            let clipped = clip_to_plane(points, cam_vec, d, CLIP_EPS, true, out);
             if clipped <= 2 {
                 return;
             }
@@ -645,11 +657,20 @@ fn clip_to_plane(
     plane_d: f32,
     eps: f32,
     keep_coplanar: bool,
-    out: &mut [Vec3; 32],
+    out: &mut [Vec3],
 ) -> usize {
     let count = verts.len();
-    let mut dist = [0f32; 17];
-    let mut side = [0u8; 17];
+    let mut dist_buf = [0f32; 17];
+    let mut side_buf = [0u8; 17];
+    let mut dist_vec = Vec::new();
+    let mut side_vec = Vec::new();
+    let (dist, side): (&mut [f32], &mut [u8]) = if count <= 16 {
+        (&mut dist_buf[..], &mut side_buf[..])
+    } else {
+        dist_vec.resize(count + 1, 0.0);
+        side_vec.resize(count + 1, 0);
+        (&mut dist_vec[..], &mut side_vec[..])
+    };
     let mut side_count = [0u32; 3];
     for i in 0..count {
         let p = verts[i];
@@ -727,6 +748,9 @@ struct BufferedChunk {
 /// projection reads (`0xadf460`, `0xadf628`).
 pub struct OcclusionBuffer {
     heights: [f32; COLUMNS],
+    /// The heights each distance bucket's object cull reads: the buffer after the buckets below
+    /// it filled (`0x79a806` culls a bucket's objects before `0x79a836` fills it).
+    bucket_heights: Vec<[f32; COLUMNS]>,
     mask: [u8; COLUMNS],
     clip_matrix: ClipMatrix,
     proj_matrix: ClipMatrix,
@@ -744,6 +768,7 @@ impl Default for OcclusionBuffer {
     fn default() -> Self {
         Self {
             heights: [EMPTY; COLUMNS],
+            bucket_heights: vec![[EMPTY; COLUMNS]; 64],
             mask: [0; COLUMNS],
             clip_matrix: ClipMatrix::identity(),
             proj_matrix: ClipMatrix::identity(),
@@ -841,7 +866,7 @@ impl OcclusionBuffer {
         self.clip_matrix = ClipMatrix::identity();
         self.proj_matrix = ClipMatrix::identity();
         self.cam_vec = Vec3::ZERO;
-        self.culling = true;
+        self.culling = false;
         for b in &mut self.chunk_buckets {
             b.clear();
         }
@@ -869,7 +894,8 @@ impl OcclusionBuffer {
 
     /// Builds the frame's buffer: clears the heights and mask, adds the world occluders
     /// (`0x007cc810`), gathers the resident terrain chunks (`0x007c3e70` / `0x00792d80`) and fills
-    /// the buckets in the scene cull's order (`0x00799d40`, `0x00793760`).
+    /// the buckets in the scene cull's order (`0x00799d40`, `0x00793760`), keeping the heights
+    /// each bucket's object cull reads before that bucket fills.
     pub fn build(
         &mut self,
         frame: &OcclusionFrame,
@@ -984,6 +1010,9 @@ impl OcclusionBuffer {
         // `0x79a8e0`-`0x79a8ec` sets the far occlusion depth to farclip - 33.333332.
         let far_depth = frame.farclip - BUCKET_YARDS;
         for bucket in 0..64usize {
+            // The cull of this bucket's objects (`0x793060` at `0x79a806`) runs before this
+            // bucket's fill (`0x793760` at `0x79a836`).
+            self.bucket_heights[bucket] = self.heights;
             if bucket < 63 {
                 self.kept.clear();
                 if let Some(map) = facets {
@@ -1186,9 +1215,25 @@ impl OcclusionBuffer {
         self.stats.occluder_clips += 1;
     }
 
-    /// The sphere buffer query (`0x0078fc40`): true when the sphere's projected column span lies
-    /// at or below every buffer height.
+    /// The sphere buffer query (`0x0078fc40`) on the frame's finished heights: true when the
+    /// sphere's projected column span lies at or below every buffer height.
     pub fn query(&self, center: Vec3, radius: f32, flags: u8) -> bool {
+        self.query_with_heights(center, radius, flags, &self.heights)
+    }
+
+    /// The sphere buffer query (`0x0078fc40`) on the heights the buffer held when distance
+    /// `bucket`'s object cull ran: the buckets below it filled (`0x79a806` before `0x79a836`).
+    pub fn query_in_bucket(&self, center: Vec3, radius: f32, flags: u8, bucket: u8) -> bool {
+        self.query_with_heights(center, radius, flags, &self.bucket_heights[bucket as usize])
+    }
+
+    fn query_with_heights(
+        &self,
+        center: Vec3,
+        radius: f32,
+        flags: u8,
+        heights: &[f32; COLUMNS],
+    ) -> bool {
         if !self.culling
             || radius.abs() < MIN_RADIUS
             || self.cam_vec.z < -CAM_VEC_LIMIT
@@ -1217,7 +1262,7 @@ impl OcclusionBuffer {
             return true;
         }
         for i in first..=last {
-            if view.y > self.heights[i as usize] {
+            if view.y > heights[i as usize] {
                 return false;
             }
         }
@@ -1436,9 +1481,14 @@ impl OcclusionQueries {
         self.volumes.query(center, radius)
     }
 
-    /// The buffer query (`0x0078fc40`) on a WoW-space sphere.
+    /// The buffer query (`0x0078fc40`) on the frame's finished heights.
     pub fn buffer_occludes(&self, center: Vec3, radius: f32) -> bool {
         self.buffer.query(center, radius, 0)
+    }
+
+    /// The buffer query (`0x0078fc40`) on the heights distance `bucket`'s object cull reads.
+    pub fn buffer_occludes_in_bucket(&self, center: Vec3, radius: f32, bucket: u8) -> bool {
+        self.buffer.query_in_bucket(center, radius, 0, bucket)
     }
 
     /// The buffer box query (`0x0078fdc0`) on a WoW-space box.
@@ -1447,8 +1497,21 @@ impl OcclusionQueries {
     }
 
     /// Whether a WoW-space sphere is occluded: the volumes query then the buffer query
-    /// (`0x79311c`, `0x793135`), short-circuiting as the cull does.
+    /// (`0x79311c`, `0x793135`) on the finished heights, short-circuiting as the cull does.
     pub fn occludes(&self, center: Vec3, radius: f32) -> bool {
+        self.occludes_by(center, radius, || self.buffer.query(center, radius, 0))
+    }
+
+    /// Whether a WoW-space sphere is occluded at distance `bucket`: the volumes query (`0x79311c`)
+    /// then the buffer query with the sphere's radius (`0x793135`) against the heights that
+    /// bucket's object cull reads before the bucket fills (`0x79a806`, `0x79a836`).
+    pub fn occludes_in_bucket(&self, center: Vec3, radius: f32, bucket: u8) -> bool {
+        self.occludes_by(center, radius, || {
+            self.buffer.query_in_bucket(center, radius, 0, bucket)
+        })
+    }
+
+    fn occludes_by(&self, center: Vec3, radius: f32, buffer_query: impl FnOnce() -> bool) -> bool {
         if self.timing {
             let t = Instant::now();
             let hit = self.volumes.query(center, radius);
@@ -1460,7 +1523,7 @@ impl OcclusionQueries {
                 return true;
             }
             let t = Instant::now();
-            let hit = self.buffer.query(center, radius, 0);
+            let hit = buffer_query();
             self.buffer_ns
                 .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             self.queries.fetch_add(1, Ordering::Relaxed);
@@ -1469,7 +1532,7 @@ impl OcclusionQueries {
             }
             hit
         } else {
-            self.volumes.query(center, radius) || self.buffer.query(center, radius, 0)
+            self.volumes.query(center, radius) || buffer_query()
         }
     }
 
@@ -1607,8 +1670,42 @@ mod tests {
         assert!(clipped.query(Vec3::new(30.0, 0.0, 0.0), 0.0));
     }
 
+    /// The volume add (`0x7cd4e0`) has no vertex-count limit: a polygon of 24 vertices builds its
+    /// pyramid unclipped and through the portal-view clip (`0x7cd5fd` allocates for twice the
+    /// count), and a clipped outline past 16 vertices keeps all its edge planes.
+    #[test]
+    fn a_volume_with_more_than_16_vertices_builds_its_pyramid() {
+        let ring: Vec<[f32; 3]> = (0..24)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / 24.0;
+                [20.0, 10.0 * a.cos(), 10.0 * a.sin()]
+            })
+            .collect();
+        let mut whole = OcclusionVolumes::default();
+        whole.add_volume(Vec3::ZERO, &ring, false, Vec3::X, 0.0);
+        assert_eq!(whole.len(), 1, "a 24-vertex polygon is added");
+        assert!(
+            whole.query(Vec3::new(30.0, 0.0, 0.0), 0.5),
+            "beyond the cap"
+        );
+        assert!(!whole.query(Vec3::new(10.0, 0.0, 0.0), 0.5), "eye side");
+        let crossing: Vec<[f32; 3]> = (0..24)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / 24.0;
+                [15.0 + 7.0 * a.cos(), 15.0 * a.sin(), 5.0]
+            })
+            .collect();
+        let mut clipped = OcclusionVolumes::default();
+        clipped.add_volume(Vec3::ZERO, &crossing, true, Vec3::X, 10.0);
+        assert_eq!(clipped.len(), 1, "the clipped 24-vertex outline is added");
+        assert!(
+            clipped.plane_count() > 16,
+            "the clipped outline keeps its planes"
+        );
+    }
+
     /// The volume-list build (`0x7cd850`) builds the map's static volumes through the camera's
-    /// frustum, and none for a map with no volume in view.
+    /// frustum (`0x7cd8d0` culls the bounds out of view), and none for a map with no volume.
     #[test]
     fn the_static_volumes_build_for_the_map_in_view() {
         let camera = camera_at([5813.5, 532.5, 652.5], [1.0, 0.0, 0.0]);
@@ -1616,7 +1713,12 @@ mod tests {
         let frame = OcclusionFrame::new(&camera, &proj, 772.0, 571).expect("a perspective frame");
         let mut queries = OcclusionQueries::default();
         queries.build_volumes(&frame);
+        let on_map = data::VOLUMES.iter().filter(|d| d.map_id == 571).count();
         assert!(queries.volume_count() > 0, "map 571's volumes are in view");
+        assert!(
+            queries.volume_count() < on_map,
+            "the frustum culls map 571's volumes out of view"
+        );
         assert!(queries.volumes_occlude(Vec3::new(5830.0, 532.5, 652.5), 0.5));
         let other = OcclusionFrame::new(&camera, &proj, 772.0, 999).expect("a perspective frame");
         let mut none = OcclusionQueries::default();
@@ -1747,6 +1849,36 @@ mod tests {
         assert!(!queries.buffer_occludes(high, 0.5));
         assert!(queries.buffer_box_occludes(low - Vec3::splat(0.5), low + Vec3::splat(0.5)));
         assert!(!queries.buffer_box_occludes(high - Vec3::splat(0.5), high + Vec3::splat(0.5)));
+    }
+
+    /// The object cull of distance bucket k reads the buffer before bucket k's fill (`0x793060`
+    /// at `0x79a806` precedes `0x793760` at `0x79a836`): a ridge 150 yd off fills the buffer at
+    /// bucket 4 (`0x7c3e70` -> `0x792d80`), so a low sphere 110 yd off reads it as clear at
+    /// bucket 3, sees it at bucket 5, and the finished buffer holds it.
+    #[test]
+    fn the_object_cull_reads_the_buffer_as_of_its_bucket() {
+        let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let map = high_map(0);
+        let mut queries = OcclusionQueries::default();
+        queries.build(&frame, Some(&map), None, true);
+        assert!(queries.chunk_clips() > 0, "the ridge filled the buffer");
+        let low = Vec3::new(60.0, 116.0, 0.0);
+        assert!(
+            queries.buffer_occludes(low, 0.5),
+            "the finished buffer holds it"
+        );
+        assert!(
+            !queries.buffer_occludes_in_bucket(low, 0.5, 3),
+            "the sphere's bucket is culled before the ridge's bucket fills"
+        );
+        assert!(
+            !queries.buffer_occludes_in_bucket(low, 0.5, 4),
+            "the ridge's own bucket fills after its cull"
+        );
+        assert!(
+            queries.buffer_occludes_in_bucket(low, 0.5, 5),
+            "a bucket past the ridge's reads its fill"
+        );
     }
 
     /// The one map 0 volume's wall (`0x00af0040` entry 0): its midpoint, its normal and the height

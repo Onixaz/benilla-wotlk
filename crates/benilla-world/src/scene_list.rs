@@ -31,7 +31,8 @@
 //! The render sets them in its culls. First the sort table's (`0x79a790`, at `0x79aa56` or
 //! `0x79ab22`), its 64 distance buckets from the nearest (`0x79a7f0`-`0x79a848`): in each, the map
 //! chunks' doodads (`0x799d40` at `0x79a7f2`), the objects (`0x793060` at `0x79a806`), then the
-//! doodads of the buildings' exterior groups (`0x7987a0` at `0x79a830`). Then the room walk
+//! doodads of the buildings' exterior groups (`0x7987a0` at `0x79a830`), and last the bucket's
+//! terrain and occluder clips into the occlusion buffer (`0x793760` at `0x79a836`). Then the room walk
 //! (`0x79a260` at `0x79ab2a`), group by group: its doodads (`0x799b70` at `0x79a2eb`), then its
 //! objects (`0x793270` at `0x79a30b`). Last the sorted-models pass (`0x793450` at `0x79ab2f`)
 //! walks the objects the culls left out, the interior-linked ones listed when the map prepared
@@ -1206,10 +1207,11 @@ pub fn object_step(
         return ModelStep::NotReached;
     };
     // The frustum first (`0x79310e`), then the occlusion volumes (`0x79311c`) and the occlusion
-    // buffer with the sphere's radius (`0x793135`); a hit in any appends it to the left-out list
-    // (`0x793205`).
+    // buffer with the sphere's radius (`0x793135`) against the heights its bucket's cull reads,
+    // before that bucket's own fill (`0x79a806` before `0x79a836`); a hit in any appends it to
+    // the left-out list (`0x793205`).
     if cull.keeps(&cull.frustum, at.centre, at.radius)
-        && !occlusion.occludes(Vec3::from(bevy_to_wow(at.centre)), at.radius)
+        && !occlusion.occludes_in_bucket(Vec3::from(bevy_to_wow(at.centre)), at.radius, b)
     {
         ModelStep::Set(SetStep::SortTable(
             b,
