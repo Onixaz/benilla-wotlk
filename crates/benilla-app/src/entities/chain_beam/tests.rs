@@ -836,10 +836,14 @@ fn a_kit_clear_takes_only_its_kit_s_persistent_beams() {
         KitEffectClear {
             entity: owner,
             kit_id: BEAM_KIT + 1,
+            spell_id: None,
+            fade: None,
         },
         KitEffectClear {
             entity: other,
             kit_id: BEAM_KIT,
+            spell_id: None,
+            fade: None,
         },
     ] {
         app.world_mut().write_message(miss);
@@ -849,6 +853,8 @@ fn a_kit_clear_takes_only_its_kit_s_persistent_beams() {
     app.world_mut().write_message(KitEffectClear {
         entity: owner,
         kit_id: BEAM_KIT,
+        spell_id: None,
+        fade: None,
     });
     app.update();
     assert!(beams(&mut app).is_empty(), "its kit's clear takes it");

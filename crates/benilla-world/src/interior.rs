@@ -60,7 +60,7 @@ impl WmoResidency {
     }
 
     /// Bumps the generation only on a real change, so the per-frame rebuild keeps anchors settled.
-    pub(crate) fn update(&mut self, next: impl IntoIterator<Item = AssetId<WmoModel>>) {
+    pub fn update(&mut self, next: impl IntoIterator<Item = AssetId<WmoModel>>) {
         let next_ids: HashSet<AssetId<WmoModel>> = next.into_iter().collect();
         if next_ids != self.resident {
             self.resident = next_ids;

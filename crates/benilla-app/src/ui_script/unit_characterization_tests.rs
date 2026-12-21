@@ -1383,6 +1383,45 @@ fn an_unheld_members_stats_signal_its_token_from_the_handler() {
     );
 }
 
+/// A `SMSG_PARTY_MEMBER_STATS` delta whose mask high bit toggles with the STATUS bit clear moves
+/// only the record's status bit `0x20` (`0x6cfad2`): the dispatch tests the packet mask
+/// (`0x6cf743`), so no `UNIT_HEALTH` or power event fires.
+#[test]
+fn a_stats_mask_high_bit_toggle_fires_no_unit_health() {
+    use benilla_protocol::messages::PartyMemberStatsInfo;
+    const MATE: u64 = 0x77;
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let list = super::characterization_tests::group_list(
+        0,
+        &[("Mate", MATE)],
+        super::characterization_tests::ME,
+        2,
+    );
+    let stats =
+        |full: bool, status: Option<u16>, bit_20: Option<bool>| SessionEvent::PartyMemberStats {
+            guid: MATE,
+            full,
+            info: Box::new(PartyMemberStatsInfo {
+                status,
+                status_bit_20: bit_20,
+                ..Default::default()
+            }),
+        };
+    rig.packets(vec![list, stats(true, Some(1), Some(false))], 2);
+    let seen = rig.packets(vec![stats(false, None, Some(true))], 2);
+    assert_eq!(
+        pin(
+            &seen,
+            &["UNIT_HEALTH", "UNIT_MANA", "UNIT_DISPLAYPOWER"],
+            &["party1"]
+        ),
+        Vec::<String>::new(),
+        "a bit-31-only delta fires no status signal"
+    );
+}
+
 /// The unit script watch exists only for a registered unit (`0x614190` from `0x720960`): the
 /// target and focus hear their health (`0x60c240`), a player only `"npc"` names hears none. The
 /// player flags type handler is no watch (`0x6e1c20` -> `0x6e107a`): it signals `"npc"` too.

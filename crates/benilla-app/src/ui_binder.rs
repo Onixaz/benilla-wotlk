@@ -272,7 +272,11 @@ mod tests {
             row(186, 141, "Dolanaar"),
             row(187, 141, ""),
         ]));
-        let ids = |zone, area| ZoneIds { zone, area };
+        let ids = |zone, area| ZoneIds {
+            zone,
+            area,
+            ..Default::default()
+        };
         assert_eq!(
             area_row_name(ids(141, 186), Some(&areas)).as_deref(),
             Some("Dolanaar")

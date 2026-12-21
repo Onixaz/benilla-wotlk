@@ -127,6 +127,19 @@ pub(crate) fn queue_drop_own_mount(ecs: &mut Commands) {
     });
 }
 
+/// The animation a mounted rider holds (the unit's mount animation at `unit+0xb7c`):
+/// `Mount` (91) from the constructor (`0x73f660`), a mount aura's state kit `AnimID` while that
+/// aura lives (`0x724820`), and 91 again for our own player when it leaves (`0x71e930`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
+pub(crate) struct MountAnim(pub(crate) u16);
+
+impl Default for MountAnim {
+    fn default() -> Self {
+        Self(crate::creature_anim::select::MOUNT)
+    }
+}
+
 /// The mount child, the client's `unit+0xdc` second model.
 #[derive(Component)]
 pub(crate) struct MountBody {

@@ -44,6 +44,7 @@ fn app() -> App {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -59,6 +60,7 @@ fn app() -> App {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -82,6 +84,7 @@ fn app() -> App {
             (
                 PRECAST_KIT,
                 VisualKit {
+                    id: PRECAST_KIT,
                     anim_id: Some(HOLD_ANIM),
                     rearms_base: true,
                     ..Default::default()
@@ -90,6 +93,7 @@ fn app() -> App {
             (
                 RANGED_CAST_KIT,
                 VisualKit {
+                    id: RANGED_CAST_KIT,
                     anim_id: Some(FIRE_ANIM),
                     ..Default::default()
                 },
@@ -344,6 +348,7 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -359,6 +364,7 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -653,6 +659,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>();
     app.init_resource::<crate::net::GuidIndex>();
     app.add_message::<crate::aura_visual::BodyProcPlay>();
@@ -663,6 +670,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.init_resource::<FxLog>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables_with_paths(
@@ -824,6 +832,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>();
     app.init_resource::<crate::net::GuidIndex>();
     app.add_message::<crate::aura_visual::BodyProcPlay>();
@@ -839,11 +848,13 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.init_resource::<FxLog>();
     app.init_resource::<super::super::PlaySeq>();
@@ -955,6 +966,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -970,6 +982,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     let stages = VisualStages {
@@ -1095,6 +1108,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -1110,6 +1124,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -1246,6 +1261,7 @@ fn ground_app(
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -1261,6 +1277,7 @@ fn ground_app(
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables_with_paths(
@@ -1893,6 +1910,7 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -1908,6 +1926,7 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(visuals));
@@ -2128,6 +2147,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
@@ -2143,6 +2163,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
@@ -2270,12 +2291,14 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
@@ -2348,12 +2371,14 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
@@ -3833,6 +3858,79 @@ fn only_the_state_kit_play_hands_the_caster_to_its_beam() {
     assert_eq!(beam_plays(&mut app), vec![(target, 5, None)]);
 }
 
+/// A held play's replay rebuilds it with the caster guid (`0x72820b`-`0x72820e`) and fade stamp
+/// (`0x728211`) zeroed before `0x745230`, so a beam-waited impact state kit's chain beam names no
+/// source (`0x726a3b`), not the missile's caster.
+#[test]
+fn a_beam_waited_state_kit_replays_without_its_caster_guid() {
+    const SPELL: u32 = 44776;
+    const VISUAL: u32 = 9118;
+    const STATE_KIT: u32 = 911;
+    let mut app = app();
+    app.init_resource::<super::BeamKitWaits>();
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(
+            VISUAL,
+            VisualStages {
+                state: STATE_KIT,
+                ..Default::default()
+            },
+        )]),
+        HashMap::from([(
+            STATE_KIT,
+            VisualKit {
+                flags: benilla_formats::kit_flag::BEAM_WAIT,
+                ..beam_kit(STATE_KIT, 6)
+            },
+        )]),
+    )));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                ..Default::default()
+            },
+        )])),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    let caster = app.world_mut().spawn_empty().id();
+    // `OBJECT_FIELD_TYPE` mask 0x9: object and unit, so the kit player sees a unit and waits.
+    let target = app
+        .world_mut()
+        .spawn((
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            ])),
+            crate::unit_auras::UnitAuras::of(0, &[(0, SPELL, 1)]),
+        ))
+        .id();
+    app.world_mut().write_message(cast_event(
+        target,
+        SPELL,
+        CastEventKind::Impact {
+            on_caster: false,
+            at: None,
+            caster,
+        },
+    ));
+    app.update();
+    assert!(
+        beam_plays(&mut app).is_empty(),
+        "the state kit waits on the beam"
+    );
+    app.world_mut()
+        .resource_mut::<super::BeamKitWaits>()
+        .reach(target, SPELL, super::NO_BEAM_KEY);
+    app.update();
+    assert_eq!(
+        beam_plays(&mut app),
+        vec![(target, 6, None)],
+        "the replayed state kit's beam has no source (not the caster {caster:?})"
+    );
+}
+
 /// The aura beam fixture: Aura Beam Test (65444) with a state kit whose one slot is chain row 7.
 const AURA_BEAM_SPELL: u32 = 65444;
 
@@ -3856,12 +3954,14 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
@@ -4052,6 +4152,115 @@ fn a_channel_leaving_the_spell_unstores_its_aura_slots() {
         )]));
     app.update();
     assert_eq!(beam_plays(&mut app).len(), 1);
+}
+
+/// `0x72f904`-`0x72f97d`: an `ALL` packet calls the applied core for every live slot whatever its
+/// previous state, so it restores a slot the channel leave unstored (`0x73eb50`) and replays the
+/// kit, where a single update holding the same spell does not.
+#[test]
+fn an_all_aura_packet_re_adds_every_live_slot_through_the_applied_core() {
+    const A: u64 = 0xF130_0000_0000_00A1;
+    let mut app = aura_arm_app();
+    let holder = aura_holder(&mut app, &[(2, AURA_BEAM_SPELL, A)]);
+    app.update();
+    assert_eq!(beam_plays(&mut app).len(), 1, "the first add plays");
+    app.world_mut().write_message(super::ChannelSpellLeft {
+        entity: holder,
+        spell_id: AURA_BEAM_SPELL,
+    });
+    app.update();
+    let _ = clears_and_done(&mut app);
+    assert!(beam_plays(&mut app).is_empty(), "the channel clear");
+
+    let packet = |all: bool| benilla_protocol::messages::AuraUpdate {
+        unit: 0,
+        all,
+        slots: vec![(
+            2,
+            Some(benilla_protocol::messages::AuraRecord {
+                spell_id: AURA_BEAM_SPELL,
+                flags: 1,
+                level: 80,
+                stacks: 1,
+                caster: Some(A),
+                duration_ms: None,
+            }),
+        )],
+    };
+    let apply = |app: &mut App, all: bool| {
+        let mut table = app
+            .world()
+            .entity(holder)
+            .get::<crate::unit_auras::UnitAuras>()
+            .cloned()
+            .unwrap();
+        table.apply(&packet(all), 0.0);
+        app.world_mut().entity_mut(holder).insert(table);
+        app.update();
+    };
+    apply(&mut app, false);
+    assert!(
+        beam_plays(&mut app).is_empty(),
+        "a single update holding the stored spell adds nothing (`0x72f8e4`)"
+    );
+    apply(&mut app, true);
+    assert_eq!(
+        beam_plays(&mut app),
+        vec![(holder, 7, Some(Entity::PLACEHOLDER))],
+        "the ALL packet re-adds the unstored live slot with its creator"
+    );
+}
+
+/// `0x72f919`-`0x72f939`: an `ALL` packet skips the applied core for a spell with no Spell.dbc
+/// row, so the slot stays unstored and its later removal clears nothing (`0x71eb11`).
+#[test]
+fn an_all_aura_packet_does_not_store_a_spell_without_a_row() {
+    const A: u64 = 0xF130_0000_0000_00A1;
+    const NO_ROW: u32 = 999_999;
+    let mut app = aura_arm_app();
+    let holder = aura_holder(&mut app, &[(2, AURA_BEAM_SPELL, A)]);
+    app.update();
+    assert_eq!(beam_plays(&mut app).len(), 1, "the first add plays");
+    let mut table = app
+        .world()
+        .entity(holder)
+        .get::<crate::unit_auras::UnitAuras>()
+        .cloned()
+        .unwrap();
+    table.apply(
+        &benilla_protocol::messages::AuraUpdate {
+            unit: 0,
+            all: true,
+            slots: vec![(
+                2,
+                Some(benilla_protocol::messages::AuraRecord {
+                    spell_id: NO_ROW,
+                    flags: 1,
+                    level: 80,
+                    stacks: 1,
+                    caster: Some(A),
+                    duration_ms: None,
+                }),
+            )],
+        },
+        0.0,
+    );
+    app.world_mut().entity_mut(holder).insert(table);
+    app.update();
+    let (clears, _) = clears_and_done(&mut app);
+    assert!(
+        !clears.is_empty(),
+        "the beam spell leaving its slot is cleared"
+    );
+    app.world_mut()
+        .entity_mut(holder)
+        .insert(crate::unit_auras::UnitAuras::of_casters(&[]));
+    app.update();
+    assert_eq!(
+        clears_and_done(&mut app),
+        (Vec::new(), Vec::new()),
+        "the rowless spell was never stored, so its removal clears nothing"
+    );
 }
 
 /// The channel poll reports the spell a unit's channel leaves, to a new channel or to none
@@ -4679,6 +4888,119 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
     assert!(app.world().resource::<super::BeamKitWaits>().is_empty());
 }
 
+/// A missile's unit-targeting kit replayed after its beam wait runs the whole type-2 play
+/// (`0x702906` -> `0x745230` -> `0x73b140` -> `0x73b43b` -> `0x7265c0`): its sound, the state
+/// stage's anim-kit effect (`0x73b30d`) and its base recompute (`0x73b34b`), the dispatcher's node
+/// cases, and no beam source or fade: the saved play zeroes the caster guid and fade stamp
+/// (`0x72820b`-`0x728211`).
+#[test]
+fn a_held_targeting_kit_replays_the_whole_type_2_play_on_its_reach() {
+    use benilla_formats::{char_proc_type, CharProc};
+    const SPELL: u32 = 9;
+    const KIT: u32 = 8730;
+    const ANIM: u16 = 14;
+    let mut app = app();
+    app.init_resource::<super::BeamKitWaits>();
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::new(),
+        HashMap::from([(
+            KIT,
+            VisualKit {
+                id: KIT,
+                anim_id: Some(ANIM),
+                sound: Some(77),
+                char_proc_slots: [
+                    Some(CharProc {
+                        ty: char_proc_type::CHAIN_CHANNEL,
+                        params: [9.0, 0.0, 1.0, 0.0],
+                    }),
+                    Some(CharProc {
+                        ty: char_proc_type::ANIM_RATE,
+                        params: [0.0; 4],
+                    }),
+                    None,
+                    None,
+                ],
+                ..Default::default()
+            },
+        )]),
+    )));
+    let caster = app.world_mut().spawn_empty().id();
+    let target = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .resource_mut::<super::BeamKitWaits>()
+        .hold_targeting(target, SPELL, KIT, None, 0.0);
+    let adds = |app: &mut App| -> Vec<(u32, u32, u16, u32)> {
+        app.world_mut()
+            .resource_mut::<Messages<super::super::AnimKitEffectAdd>>()
+            .drain()
+            .map(|a| {
+                (
+                    a.effect.spell_id,
+                    a.effect.kit_id,
+                    a.effect.anim.anim_id,
+                    a.effect.fade,
+                )
+            })
+            .collect()
+    };
+    let recomputes = |app: &mut App| -> Vec<(Entity, u16)> {
+        app.world_mut()
+            .resource_mut::<Messages<super::BaseAnimRecompute>>()
+            .drain()
+            .map(|r| (r.entity, r.anim_id))
+            .collect()
+    };
+    let rang = |app: &mut App| -> usize {
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain()
+            .filter(|s| matches!(s, SpellKitSound::Play { entity, kit_sound: 77, .. } if *entity == target))
+            .count()
+    };
+    app.update();
+    assert!(adds(&mut app).is_empty(), "held on the beam");
+    app.world_mut()
+        .resource_mut::<super::BeamKitWaits>()
+        .reach(target, SPELL, super::NO_BEAM_KEY);
+    app.update();
+    assert_eq!(
+        adds(&mut app),
+        vec![(SPELL, KIT, ANIM, 0)],
+        "the replay adds the state effect with the saved zero fade stamp"
+    );
+    assert_eq!(recomputes(&mut app), vec![(target, ANIM)]);
+    assert_eq!(rang(&mut app), 1, "and rings the kit sound on the target");
+    let chains: Vec<super::ChainProcPlay> = app
+        .world_mut()
+        .resource_mut::<Messages<super::ChainProcPlay>>()
+        .drain()
+        .collect();
+    assert_eq!(
+        chains
+            .iter()
+            .map(|c| (c.entity, c.from))
+            .collect::<Vec<_>>(),
+        vec![(target, None)],
+        "the zeroed guid names no beam source (not the caster {caster:?})"
+    );
+    let nodes: Vec<crate::aura_visual::AuraProc> = app
+        .world_mut()
+        .resource_mut::<Messages<crate::aura_visual::AuraProc>>()
+        .drain()
+        .collect();
+    let [crate::aura_visual::AuraProc::Begin {
+        entity,
+        kit_id,
+        nodes,
+        ..
+    }] = &nodes[..]
+    else {
+        panic!("the dispatcher's node case runs, got {nodes:?}");
+    };
+    assert_eq!((*entity, *kit_id, nodes.len()), (target, KIT, 1));
+}
+
 /// An aura's flag-0x1 state kit on a beam spell waits for the beam to reach its unit before it
 /// arms (`0x72af60` via `0x724c86`); on a spell with no beam it arms at once.
 #[test]
@@ -4708,6 +5030,7 @@ fn a_beam_spells_flag_1_state_kit_arms_when_the_beam_reaches_its_unit() {
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.init_resource::<super::BeamKitWaits>();
     let state_only = VisualStages {
@@ -5208,14 +5531,16 @@ fn a_weapon_missile_row_keeps_the_weapons_out() {
 
 /// A state kit's anim joins the unit's effect list for as long as the aura holds the spell, with
 /// its own kit flags as play flags (`0x73b30d`, `0x73e79d`); its add edge's recompute carries the
-/// kit play's flags, which a dead or dying id is played with (`0x73b33e`).
+/// kit play's flags, which a dead or dying id is played with (`0x73b33e`). The spell-keyed clear
+/// drops the effect when the aura goes (`0x743b40`).
 #[test]
 fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
-    use super::super::{AnimPlayFlags, KitAnim, StateKitAnims};
+    use super::super::{anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim};
     use benilla_formats::kit_flag;
     const SPELL: u32 = 71372; // Harvest Soul
+    const SPELL_MOUNT: u32 = 71373;
     const VISUAL: u32 = 15103;
-    const STATE_KIT: u32 = 13959; // anim 132, flags 0x4 | 0x8
+    const STATE_KIT: u32 = 13959; // anim 132, kit flag 0x8 alone still sets the raw bit
     const DROWNED: u16 = 132;
 
     let mut app = App::new();
@@ -5230,11 +5555,16 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         .add_message::<SpellKitShake>()
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
+        .add_message::<super::KitEffectClear>()
+        .add_message::<crate::aura_visual::AuraProc>()
+        .add_message::<super::UnitEffectClear>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .init_resource::<crate::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::BaseRearm>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
@@ -5247,40 +5577,57 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         HashMap::from([(
             STATE_KIT,
             VisualKit {
+                id: STATE_KIT,
                 anim_id: Some(DROWNED),
-                flags: kit_flag::RAW_ANIM | kit_flag::NO_TIER_RESOLVE,
+                flags: kit_flag::NO_TIER_RESOLVE,
                 ..Default::default()
             },
         )]),
     )));
     app.insert_resource(crate::ui_action::Spells {
-        catalog: SpellCatalog::from_displays(HashMap::from([(
-            SPELL,
-            SpellDisplay {
-                visual: VISUAL,
-                attributes: 0x40000,
-                ..Default::default()
-            },
-        )])),
+        catalog: SpellCatalog::from_displays(HashMap::from([
+            (
+                SPELL,
+                SpellDisplay {
+                    visual: VISUAL,
+                    attributes: 0x40000,
+                    ..Default::default()
+                },
+            ),
+            (
+                SPELL_MOUNT,
+                SpellDisplay {
+                    visual: VISUAL,
+                    effect_apply_aura: [0, benilla_formats::SPELL_AURA_MOUNTED, 0],
+                    ..Default::default()
+                },
+            ),
+        ])),
         ..crate::ui_action::Spells::empty_for_tests()
     });
-    app.add_systems(Update, super::arm_aura_state_fx);
+    app.add_systems(
+        Update,
+        (super::arm_aura_state_fx, super::apply_anim_kit_effects).chain(),
+    );
 
     let unit = app
         .world_mut()
         .spawn(crate::unit_auras::aura_unit_for_test(&[SPELL]))
         .id();
     app.update();
-    let raw = AnimPlayFlags::RAW | AnimPlayFlags::NO_TIER;
+    let raw = AnimPlayFlags::NO_TIER;
     assert_eq!(
-        app.world().entity(unit).get::<StateKitAnims>().unwrap().0,
-        vec![(
-            SPELL,
-            KitAnim {
+        app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
+        vec![AnimKitEffect {
+            spell_id: SPELL,
+            kit_id: STATE_KIT,
+            anim: KitAnim {
                 anim_id: DROWNED,
                 play: AnimPlayFlags(raw),
-            }
-        )],
+            },
+            fade: 0,
+            flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::RAW_ANIM | anim_kit_flag::ADDED,
+        }],
         "the kit's own flags, without the spell's keep-weapons"
     );
     let plays: Vec<u8> = app
@@ -5298,8 +5645,41 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
     crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[]);
     app.update();
     assert!(
-        app.world().entity(unit).get::<StateKitAnims>().is_none(),
+        app.world()
+            .entity(unit)
+            .get::<AnimKitEffects>()
+            .unwrap()
+            .0
+            .is_empty(),
         "the aura's end takes the anim out"
+    );
+    assert!(
+        app.world()
+            .entity(unit)
+            .get::<AnimKitEffects>()
+            .unwrap()
+            .override_anim()
+            .is_none(),
+        "no override survives the aura"
+    );
+
+    // A spell with a mount aura in any effect slot carries 0x800000 (`0x74542a`-`0x74544c`),
+    // which the override skips.
+    let mount = app
+        .world_mut()
+        .spawn(crate::unit_auras::aura_unit_for_test(&[SPELL_MOUNT]))
+        .id();
+    app.update();
+    let effects = app.world().entity(mount).get::<AnimKitEffects>().unwrap();
+    assert_eq!(effects.0.len(), 1);
+    assert_eq!(
+        effects.0[0].flags & anim_kit_flag::MOUNT_AURA,
+        anim_kit_flag::MOUNT_AURA
+    );
+    assert!(effects.override_anim().is_none());
+    assert!(
+        effects.0[0].flags & 0x20000 == 0x20000,
+        "the spell's other bits stay"
     );
 }
 
@@ -5759,4 +6139,146 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
     });
     app.update();
     assert_eq!(played(&mut app), (0, 0), "the server's GO adds neither");
+}
+
+/// The anim-kit effect list hooks the three effect clears the reference ports: the kit clear
+/// (`0x744bd0`), the spell clear (`0x743b40`) and the effect-list clear (`0x744ac0`, a death
+/// sparing a death-persistent spell's entry `0x744b54`), and adds link newest first (`0x6f76c0`).
+#[test]
+fn the_anim_kit_effect_list_follows_the_three_clears_and_links_newest_first() {
+    use super::super::{anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim};
+    use crate::creature_anim::{
+        EffectListClear, KitEffectClear, SpellEffectClear, UnitEffectClear,
+    };
+
+    fn entry(spell_id: u32, kit_id: u32) -> AnimKitEffect {
+        AnimKitEffect {
+            spell_id,
+            kit_id,
+            anim: KitAnim {
+                anim_id: 14,
+                play: AnimPlayFlags(0),
+            },
+            fade: 0,
+            flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
+        }
+    }
+
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    app.add_message::<super::super::AnimKitEffectAdd>()
+        .add_message::<SpellEffectClear>()
+        .add_message::<KitEffectClear>()
+        .add_message::<UnitEffectClear>();
+    app.add_systems(Update, super::apply_anim_kit_effects);
+    let unit = app
+        .world_mut()
+        .spawn(AnimKitEffects(vec![entry(1, 10), entry(2, 20)]))
+        .id();
+
+    app.world_mut().write_message(KitEffectClear {
+        entity: unit,
+        kit_id: 10,
+        spell_id: None,
+        fade: None,
+    });
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
+        vec![entry(2, 20)]
+    );
+
+    app.world_mut().write_message(SpellEffectClear {
+        entity: unit,
+        spell_id: 2,
+    });
+    app.update();
+    assert!(app
+        .world()
+        .entity(unit)
+        .get::<AnimKitEffects>()
+        .unwrap()
+        .0
+        .is_empty());
+
+    app.world_mut()
+        .write_message(super::super::AnimKitEffectAdd {
+            entity: unit,
+            effect: entry(7, 70),
+        });
+    app.world_mut()
+        .write_message(super::super::AnimKitEffectAdd {
+            entity: unit,
+            effect: entry(8, 80),
+        });
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
+        vec![entry(8, 80), entry(7, 70)],
+        "the newer add is linked at the head"
+    );
+
+    app.insert_resource(EffectListClear::death_persistent_for_tests(7));
+    app.world_mut().write_message(UnitEffectClear {
+        entity: unit,
+        mode: EffectListClear::Death,
+    });
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
+        vec![entry(7, 70)],
+        "a death spares the death-persistent spell's effect"
+    );
+    app.world_mut().write_message(UnitEffectClear {
+        entity: unit,
+        mode: EffectListClear::Release,
+    });
+    app.update();
+    assert!(app
+        .world()
+        .entity(unit)
+        .get::<AnimKitEffects>()
+        .unwrap()
+        .0
+        .is_empty());
+}
+
+/// The kit clear (`0x744bd0`) on its production path: a cast's end clears the precast kit
+/// (`0x7fecc0`) through `KitEffectClear`, which drops that kit's anim-kit effect and leaves
+/// another kit's entry on the unit's effect list.
+#[test]
+fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
+    use crate::creature_anim::{
+        anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim,
+    };
+    let entry = |kit_id| AnimKitEffect {
+        spell_id: SPELL,
+        kit_id,
+        anim: KitAnim {
+            anim_id: 14,
+            play: AnimPlayFlags(0),
+        },
+        fade: 0,
+        flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
+    };
+    let mut app = app();
+    app.add_systems(
+        Update,
+        super::apply_anim_kit_effects.after(route_cast_visuals),
+    );
+    let unit = app
+        .world_mut()
+        .spawn(AnimKitEffects(vec![entry(PRECAST_KIT), entry(999)]))
+        .id();
+    app.world_mut().write_message(cast_event(
+        unit,
+        SPELL,
+        CastEventKind::Go { ends_cast: true },
+    ));
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
+        vec![entry(999)],
+        "the cast's end clears the precast kit's effect"
+    );
 }

@@ -121,7 +121,7 @@ mod creature_types;
 pub use creature_types::{load_creature_type_flags, CreatureTypeFlags};
 /// The chat language scramble, as the reference does it.
 mod garble;
-pub use garble::{garble, garble_chat, Garble, FLUENT_SKILL};
+pub use garble::{garble, garble_chat, sstr_hash, Garble, FLUENT_SKILL};
 mod declined_words;
 pub use declined_words::{load_declined_words, DeclinedWordRows};
 mod languages;
@@ -380,11 +380,11 @@ pub use models::{
 };
 mod terrain;
 pub use terrain::{
-    adt_to_tile_mesh, area_id_at, find_tile_near, ground_effect_at, impassable_at, load_tile_mesh,
-    load_tile_mesh_with, load_tiles_around, mcsh_shadowed_at, terrain_height_at, triangle_z_at,
-    ChunkLiquidGrid, ChunkMesh, Doodad, MapTiles, TerrainLiquid, TileMesh, WmoInstance,
-    ALPHA_MAP_SIZE, CHUNK_SIZE, MCCV_NEUTRAL, SHADOW_MAP_SIZE, STORMWIND_XY, TERRAIN_LAYER_TILES,
-    TILE_SIZE,
+    adt_to_tile_mesh, area_id_at, chunk_tile_of, find_tile_near, ground_effect_at,
+    ground_effect_tile_of, impassable_at, load_tile_mesh, load_tile_mesh_with, load_tiles_around,
+    mcsh_shadowed_at, terrain_height_at, terrain_tile_of, triangle_z_at, ChunkLiquidGrid,
+    ChunkMesh, Doodad, MapTiles, TerrainLiquid, TileMesh, WmoInstance, ALPHA_MAP_SIZE, CHUNK_SIZE,
+    MCCV_NEUTRAL, SHADOW_MAP_SIZE, STORMWIND_XY, TERRAIN_LAYER_TILES, TILE_SIZE,
 };
 mod wdl;
 /// World (x, y) to ADT tile `(col, row)`; minimap `map<X>_<Y>.blp` names use the same order.

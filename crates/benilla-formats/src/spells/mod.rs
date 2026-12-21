@@ -196,6 +196,8 @@ const AURA_VISION_INVISIBILITY: u8 = 0x40;
 const COL_ICON_ID: usize = 133;
 /// `ActiveIconID` (`+0x218`): druid forms carry 122, the dismiss paw.
 const COL_ACTIVE_ICON_ID: usize = 134;
+/// `SpellPriority` (`+0x21c`, signed): the applied core's stored-slot priority (`0x72490a`).
+const COL_SPELL_PRIORITY: usize = 135;
 /// `StanceBarOrder` (`+0x35c`, signed): the reference sorts ascending, -1 last, ties by spell id;
 /// Stealth is -1.
 const COL_STANCE_BAR_ORDER: usize = 215;
@@ -775,6 +777,7 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 }),
                 stance_bar_order: u32_at(r, COL_STANCE_BAR_ORDER).unwrap_or(0) as i32,
                 active_icon_id: u32_at(r, COL_ACTIVE_ICON_ID).unwrap_or(0),
+                priority: i32_at(r, COL_SPELL_PRIORITY).unwrap_or(0),
                 active_icon: u32_at(r, COL_ACTIVE_ICON_ID)
                     .filter(|&i| i != 0)
                     .and_then(|i| icons.get(&i).cloned()),

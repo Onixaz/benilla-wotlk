@@ -456,7 +456,11 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
         world.insert_resource(areas());
-        world.insert_resource(crate::area::ZoneIds { zone, area: zone });
+        world.insert_resource(crate::area::ZoneIds {
+            zone,
+            area: zone,
+            ..Default::default()
+        });
         world.insert_resource(channels());
         world.insert_resource(ZoneChannelWalk::ready_chat());
         world.init_resource::<crate::ui_script::live::UiEvents>();

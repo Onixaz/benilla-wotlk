@@ -58,6 +58,7 @@ mod trade;
 mod trainer;
 mod tutorial;
 mod vendor;
+mod zone;
 
 /// Write half of a split [`WorldSession`](super::WorldSession): a cloned socket and the encrypter.
 /// Movement sends need the active player confirmed as mover first

@@ -66,8 +66,9 @@ struct Head {
     flags2: u16,
     /// A path holds the mover: a refused emitter clears its bit with no stop (`0x5fbcb5`).
     on_spline: bool,
-    /// A vehicle record with `0x40` turns the pitch keys into its own aim (`0x6f1310`).
-    aims: bool,
+    /// A vehicle record with `0x40` turns a pitch start into the pitch-to-angle target at its
+    /// limits (`0x6f1310` -> `0x6ef490`).
+    aim_limits: Option<(f32, f32)>,
     /// The call's time raised to the last update's (`0x5fbc29`), which each event takes.
     time: u32,
 }
@@ -109,7 +110,10 @@ fn plan(
     // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
     // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
     let forced = forced_of(&player, unit, tables.as_deref());
-    let vehicle_flags = unit.and_then(|(_, v)| Some(tables.as_deref()?.vehicle(v?.id)?.flags));
+    let rec = unit.and_then(|(_, v)| tables.as_deref()?.vehicle(v?.id));
+    let aim_limits = rec
+        .filter(|r| r.flags & 0x40 != 0)
+        .map(|r| (r.pitch_min, r.pitch_max));
     let held = |i| i32::from(binds.pressed(i));
     let both = binds.steering() || rig.as_ref().is_some_and(|r| r.world_mouse.both());
     let look = both || rig.is_some_and(|r| r.look == Some(super::camera::LookButton::Right));
@@ -140,7 +144,7 @@ fn plan(
         flags: b.flags,
         flags2: player.move_flags2(),
         on_spline: player.path_holds(),
-        aims: vehicle_flags.is_some_and(|f| f & 0x40 != 0),
+        aim_limits,
         time,
     };
     // A refused move drops autorun (`0x5fbcff`).
@@ -190,8 +194,15 @@ enum Step {
     Stop(MoveEvent),
     /// The bit cleared with nothing queued.
     Clear,
-    /// A start or stop the vehicle's aim turns, the bit taking the direction.
-    Aim(i8),
+}
+
+/// A pitch start's queued event: on a record with `0x40` the pitch-to-angle target at its limit
+/// (`0x6f1310` -> `0x6ef490`), else the pitch start itself (`0x6f1367`).
+fn pitch_start_event(up: bool, aim_limits: Option<(f32, f32)>) -> MoveEvent {
+    match aim_limits {
+        Some((min, max)) => MoveEvent::PitchToAngle(if up { max } else { min }),
+        None => MoveEvent::StartPitch { up },
+    }
 }
 
 /// The move emitter (`0x5fae70`): a start while its bit is clear or while the mover's flags still
@@ -352,27 +363,63 @@ fn emit(world: &mut World, ch: Channel, h: &Head, legs: (bool, bool), step: fn(i
     else {
         return;
     };
-    apply(world, ch, step(bit, h), h.time);
+    apply(world, ch, step(bit, h), h.time, h, true);
 }
 
-/// A step's queueing at the sync's `time` and its bit.
-fn apply(world: &mut World, ch: Channel, step: Step, time: u32) {
+/// A step's queueing at the sync's `time` and its bit. A pitch start on a record with `0x40`
+/// becomes the pitch-to-angle target at the record's limit (`0x6f1310` -> `0x6ef490`); a plain
+/// pitch start unlinks the stop-pitch-at-angle event (`0x6f13c1`) and runs the stop callback
+/// (`0x6f13d1` -> `0x5fb510`); a pitch stop unlinks it too (`0x6eecf7`) and, from the input
+/// (`report_stop`), reports the mover's pitch at once (`0x5fb247`, `0x5fadb2`).
+fn apply(world: &mut World, ch: Channel, step: Step, time: u32, h: &Head, report_stop: bool) {
     let (event, bit, clears) = match step {
         Step::Hold => return,
-        Step::Start(e, dir) => (Some(e), dir, true),
+        Step::Start(e, dir) => {
+            let e = match e {
+                MoveEvent::StartPitch { up } => pitch_start_event(up, h.aim_limits),
+                other => other,
+            };
+            (Some(e), dir, true)
+        }
         Step::Stop(e) => (Some(e), 0, e == MoveEvent::StopPitch),
         Step::Clear => (None, 0, false),
-        Step::Aim(dir) => (None, dir, true),
     };
     if clears {
         end_auto_move(world);
         crate::ui_loot::close_on_move_start_now(world);
     }
+    let mut started_plain = false;
+    let mut stopped_pitch = false;
     if let Some(e) = event {
+        match e {
+            MoveEvent::StartPitch { .. } => started_plain = true,
+            MoveEvent::StopPitch => stopped_pitch = true,
+            _ => {}
+        }
+        if started_plain || stopped_pitch {
+            if let Some(mut player) = world.get_resource_mut::<Player>() {
+                player.driven.queue.unlink_stop_pitch_at_angle();
+            }
+        }
         queue_at(world, e, time);
     }
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         *player.synced.bit(ch) = bit;
+    }
+    if started_plain {
+        if let Some(mut aim) = world.get_resource_mut::<crate::vehicle::VehicleAim>() {
+            aim.clear_stored();
+        }
+        let pitch = world
+            .get_resource::<Player>()
+            .map_or(0.0, |p| p.driven.block.pitch);
+        crate::vehicle::report_angle(world, pitch);
+    }
+    if stopped_pitch && report_stop {
+        let pitch = world
+            .get_resource::<Player>()
+            .map_or(0.0, |p| p.driven.block.pitch);
+        crate::vehicle::report_angle(world, pitch);
     }
 }
 
@@ -413,15 +460,14 @@ fn run_sync(world: &mut World, allowed: bool, time: u32) {
             (Channel::Vertical, MoveEvent::StopAscend),
         ] {
             let bit = world.resource_mut::<Player>().synced.bit(ch).to_owned();
-            apply(world, ch, refused_step(bit, stop, sends), h.time);
+            apply(world, ch, refused_step(bit, stop, sends), h.time, &h, false);
         }
     }
     if h.may_turn {
         let turning = (!h.look || h.no_strafe) && h.turn != 0;
         emit(world, Channel::Turn, &h, (turning, turning), turn_step);
         if h.afloat() || h.flags2 & ALWAYS_PITCHES != 0 {
-            let step = if h.aims { aim_step } else { pitch_step };
-            emit(world, Channel::Pitch, &h, (false, false), step);
+            emit(world, Channel::Pitch, &h, (false, false), pitch_step);
         }
     } else {
         let sends = !h.on_spline;
@@ -431,6 +477,8 @@ fn run_sync(world: &mut World, allowed: bool, time: u32) {
             Channel::Turn,
             refused_step(turn, MoveEvent::StopTurn, sends),
             h.time,
+            &h,
+            false,
         );
         let pitch = world.resource_mut::<Player>().synced.pitch;
         apply(
@@ -438,18 +486,9 @@ fn run_sync(world: &mut World, allowed: bool, time: u32) {
             Channel::Pitch,
             refused_step(pitch, MoveEvent::StopPitch, sends && h.afloat()),
             h.time,
+            &h,
+            false,
         );
-    }
-}
-
-/// The pitch keys' emitter on a vehicle whose record aims: its start and stop move the bit as
-/// [`pitch_step`] does, and the pitch turns to the record's limit (`0x6f1310`), which the aim runs
-/// ([`crate::vehicle::VehicleAim`]).
-fn aim_step(bit: i8, h: &Head) -> Step {
-    match pitch_step(bit, h) {
-        Step::Start(_, dir) => Step::Aim(dir),
-        Step::Stop(_) => Step::Aim(0),
-        other => other,
     }
 }
 
@@ -625,6 +664,11 @@ impl Synced {
         self.turn != 0
     }
 
+    /// The camera pitch set clears the pitch-key started bit (`0x5fbba2`, `0x5fbefb`).
+    pub(crate) fn clear_pitch_started(&mut self) {
+        self.pitch = 0;
+    }
+
     /// The halted bits clear (`0x5f95e0`): the move, strafe, turn and pitch.
     pub(crate) fn halt(&mut self) {
         self.forward = 0;
@@ -663,6 +707,8 @@ fn face_body_to_camera(
     mut cam: Query<&mut super::FlyCam>,
     mover: Query<&ObjectStore, With<Embodied>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
+    mut live: crate::vehicle::LiveAim,
+    mut commands: Commands,
 ) {
     let (Some(mut rig), Ok(store), Ok(mut cam)) = (rig, mover.single(), cam.single_mut()) else {
         return;
@@ -684,13 +730,22 @@ fn face_body_to_camera(
     if !(may_turn && turn_bit && standing) {
         return;
     }
+    // The mover's vehicle facts at the sync (`0x6023d0`): its facing clamp (`0x71c1e0`) and its
+    // pitch route (`0x5fbe70` at `0x6025f4`) read the mover now.
+    let (vehicle, facing_range) = live.facts(&player, true);
+    rig.vehicle_facing = facing_range;
     let facing = super::camera::body_facing_from_camera(&mut rig, &mut cam);
     let sync = super::camera::LookSync {
         facing,
         aim_pitch: cam.pitch + rig.smart_pivot.bias(),
         at: clock.now(),
+        held_pitch_delta: 0.0,
     };
-    super::controller::apply_look_sync(&mut player, &rig, &sync, true);
+    let mut angles = crate::vehicle::Angles::new();
+    super::controller::apply_look_sync(&mut player, &sync, true, vehicle, &mut live, &mut angles);
+    for angle in angles {
+        commands.queue(move |world: &mut World| crate::vehicle::raise_angle(world, angle));
+    }
 }
 
 /// The committed stand state is not standing.
@@ -1235,10 +1290,10 @@ mod tests {
         );
     }
 
-    /// The pitch keys do nothing under the look (`0x5fb1a9`); a vehicle that aims takes their
-    /// start and stop in its aim (`0x6f1310`).
+    /// The pitch keys do nothing under the look (`0x5fb1a9`); a press starts and a release stops,
+    /// and an aiming record's start becomes its pitch-to-angle target (`0x6f1310`).
     #[test]
-    fn the_pitch_keys_pitch_or_aim() {
+    fn the_pitch_keys_start_and_stop_and_aim_at_the_record_limits() {
         let h = Head {
             pitch: -1,
             ..head(0)
@@ -1247,9 +1302,21 @@ mod tests {
             pitch_step(0, &h),
             Step::Start(MoveEvent::StartPitch { up: false }, -1)
         );
+        assert_eq!(pitch_step(-1, &h), Step::Hold);
         assert_eq!(pitch_step(0, &Head { look: true, ..h }), Step::Hold);
-        assert_eq!(aim_step(0, &h), Step::Aim(-1));
-        assert_eq!(aim_step(-1, &head(0)), Step::Aim(0));
+        assert_eq!(pitch_step(-1, &head(0)), Step::Stop(MoveEvent::StopPitch));
+        assert_eq!(
+            pitch_start_event(true, None),
+            MoveEvent::StartPitch { up: true }
+        );
+        assert_eq!(
+            pitch_start_event(false, Some((-0.5, 1.0))),
+            MoveEvent::PitchToAngle(-0.5)
+        );
+        assert_eq!(
+            pitch_start_event(true, Some((-0.5, 1.0))),
+            MoveEvent::PitchToAngle(1.0)
+        );
     }
 
     /// A refused emitter clears a standing bit, its stop queued unless a path holds the mover

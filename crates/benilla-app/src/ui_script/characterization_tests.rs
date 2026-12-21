@@ -373,6 +373,29 @@ local VERBS = {
     { "sets", function() return GetNumEquipmentSets() end },
     { "mapcont", function() return GetCurrentMapContinent() end },
     { "mapzone", function() return GetCurrentMapZone() end },
+    { "mappos", function() return string.format("%.4f,%.4f", GetPlayerMapPosition("player")) end },
+    { "mapparty", function() return string.format("%.4f,%.4f", GetPlayerMapPosition("party1")) end },
+    { "mapraid", function() return string.format("%.4f,%.4f", GetPlayerMapPosition("raid2")) end },
+    { "corpsepos", function() return string.format("%.4f,%.4f", GetCorpseMapPosition()) end },
+    { "releasepos", function() return string.format("%.4f,%.4f", GetDeathReleasePosition()) end },
+    { "mapovl", function() return GetNumMapOverlays() end },
+    { "mapovlinfo", function()
+        local t = {}
+        for i = 1, GetNumMapOverlays() do
+            t[i] = string.format("%s|%d|%d|%d|%d|%d|%d", GetMapOverlayInfo(i))
+        end
+        return table.concat(t, " || ")
+    end },
+    { "mapland", function() return GetNumMapLandmarks() end },
+    { "maplandinfo", function()
+        local t = {}
+        for i = 1, GetNumMapLandmarks() do
+            local name, desc, icon, x, y, link, battle = GetMapLandmarkInfo(i)
+            t[i] = tostring(name) .. "|" .. tostring(desc) .. "|" .. tostring(icon) .. "|"
+                .. string.format("%.4f,%.4f", x, y) .. "|" .. tostring(link) .. "|" .. tostring(battle)
+        end
+        return table.concat(t, " || ")
+    end },
     { "incin", function() return InCinematic() end },
     { "taxicost", function()
         for i = 1, NumTaxiNodes() do
@@ -1353,8 +1376,30 @@ fn mount_and_dismount() {
     );
 }
 
-/// The area lookup is the client's own (the terrain under the player), so the scenario sets its
-/// answer where the lookup writes it.
+/// Seed the terrain tile under the player's feet with `area`, the zone update's live source.
+pub(super) fn place_in_area(rig: &mut Rig, area: u32) {
+    let world = rig.app.world_mut();
+    let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
+    let mut streamer = world
+        .remove_resource::<benilla_world::terrain_stream::TerrainStreamer>()
+        .expect("streamer");
+    let mut tiles = world
+        .remove_resource::<bevy::prelude::Assets<benilla_assets::AdtTile>>()
+        .expect("tiles");
+    benilla_world::terrain_stream::seed_test_area(&mut streamer, &mut tiles, wow, area);
+    world.insert_resource(streamer);
+    world.insert_resource(tiles);
+    world.insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
+    {
+        let mut player = world.resource_mut::<crate::player::Player>();
+        player.settling = false;
+        player.world_stale = false;
+    }
+    let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
+    world.insert_resource(benilla_world::terrain_stream::ViewFocus::body(wow, true));
+}
+
+/// The area lookup is the client's own (the terrain under the player).
 #[test]
 fn zone_change() {
     let Some(mut rig) = Rig::login(&[]) else {
@@ -1368,10 +1413,12 @@ fn zone_change() {
     let verbs = &["zone"];
     rig.take();
     let area = |rig: &mut Rig, id: u32| {
+        place_in_area(rig, id);
         rig.app
             .world_mut()
-            .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(id)));
-        rig.run(3);
+            .resource_mut::<crate::area::ZoneUpdateCounter>()
+            .0 = 9;
+        rig.run(1);
         rig.take()
     };
     let elwynn = area(&mut rig, 12);
@@ -1399,10 +1446,12 @@ fn no_zone_event_fires_without_our_player() {
     ];
     let verbs = &["zone"];
     rig.packets(vec![SessionEvent::ObjectDestroyed(ME)], 2);
+    place_in_area(&mut rig, 12);
     rig.app
         .world_mut()
-        .insert_resource(benilla_world::terrain_stream::CurrentArea(Some(12)));
-    rig.run(3);
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
     let alone = rig.take();
     // A unit of the server's that we steer (the Eye of Acherus' case) is the active mover.
     let eye = SessionEvent::ObjectCreate {
@@ -1428,7 +1477,11 @@ fn no_zone_event_fires_without_our_player() {
         .world_mut()
         .resource_mut::<crate::player::Player>()
         .foreign_mover = Some(PET);
-    rig.run(3);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
     let moved = rig.take();
     assert_eq!(pin(&alone, events, verbs), Vec::<String>::new());
     assert_eq!(
@@ -14861,8 +14914,11 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
     rig.run(1);
     rig.take();
     // Elwynn Forest, the zone id the verbs compose the catalog for.
-    rig.app
-        .insert_resource(crate::area::ZoneIds { zone: 12, area: 12 });
+    rig.app.insert_resource(crate::area::ZoneIds {
+        zone: 12,
+        area: 12,
+        ..Default::default()
+    });
     let number = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run("JoinChannelByName('General')")?;
         s.eval::<i64>("return (GetChannelName('General - Elwynn Forest'))")

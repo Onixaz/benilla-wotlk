@@ -83,7 +83,7 @@ fn key_bone_pitch(
         Option<&crate::net::RemoteMotion>,
     )>,
     tables: Option<&crate::vehicle::VehicleTables>,
-    aim: Option<&crate::vehicle::VehicleAim>,
+    player: Option<&crate::player::Player>,
 ) -> Option<f32> {
     let (vehicle, mover, remote) = vehicles.get(unit).ok()?;
     let rec = tables?.vehicle(vehicle.id)?;
@@ -91,7 +91,7 @@ fn key_bone_pitch(
         return None;
     }
     Some(if mover {
-        aim.map_or(0.0, |a| a.pitch)
+        player.map_or(0.0, |p| p.driven.block.pitch)
     } else {
         remote.map_or(0.0, |r| r.pitch)
     })
@@ -121,7 +121,7 @@ pub(super) fn apply_body_twist(
         Option<&crate::net::RemoteMotion>,
     )>,
     tables: Option<Res<crate::vehicle::VehicleTables>>,
-    aim: Option<Res<crate::vehicle::VehicleAim>>,
+    player: Option<Res<crate::player::Player>>,
 ) {
     // `WOW_NO_TWIST=1` stands the pass down and logs the gap it would have closed.
     if twist_off() {
@@ -140,7 +140,7 @@ pub(super) fn apply_body_twist(
             .get(unit)
             .is_ok_and(|s| s.0.unit_mount_display_id() != 0);
         let (spine, head) = armed_shares(twist.yaw_gap, mounted);
-        let pitch = key_bone_pitch(unit, &vehicles, tables.as_deref(), aim.as_deref());
+        let pitch = key_bone_pitch(unit, &vehicles, tables.as_deref(), player.as_deref());
         // The `vpitch` trace (`WOW_MOVE_TRACE_TAGS=vpitch`): the pitch a 0x200 vehicle's SpineLow takes.
         if let Some(p) = pitch.filter(|_| benilla_assets::trace::enabled_for("vpitch")) {
             benilla_assets::trace::line("vpitch", &format!("unit={unit} pitch={p:+.3}"));

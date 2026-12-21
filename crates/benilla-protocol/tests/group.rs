@@ -567,6 +567,7 @@ fn party_member_stats_delta_status_through_zone() {
                 **info,
                 PartyMemberStatsInfo {
                     status: Some(member_status::ONLINE.into()),
+                    status_bit_20: Some(false),
                     cur_hp: Some(100_000),
                     max_hp: Some(150_000),
                     power_type: Some(0),
@@ -588,6 +589,33 @@ fn party_member_stats_delta_status_through_zone() {
         }] => assert_eq!(info.level, Some(80)),
         other => panic!("party member stats delta decode: {other:?}"),
     }
+}
+
+/// The mask's high bit is no field: it sets the record's status bit `0x20` (`0x6cfad2`).
+#[test]
+fn party_member_stats_mask_high_bit_sets_the_status_20_bit() {
+    let body = hx(concat!(
+        "012a",     // packed guid 0x2A
+        "01000080", // mask: STATUS | 0x80000000
+        "0100",     // status: ONLINE
+    ));
+    let p = parse_stats(opcode::SMSG_PARTY_MEMBER_STATS, &body);
+    let ServerPacket::PartyMemberStats { info, .. } = &p else {
+        panic!("expected PartyMemberStats, got {}", p.name());
+    };
+    assert_eq!(info.status, Some(member_status::ONLINE.into()));
+    assert_eq!(info.status_bit_20, Some(true));
+
+    let body = hx(concat!(
+        "012a",     // packed guid 0x2A
+        "01000000", // mask: STATUS
+        "0100",     // status: ONLINE
+    ));
+    let p = parse_stats(opcode::SMSG_PARTY_MEMBER_STATS, &body);
+    let ServerPacket::PartyMemberStats { info, .. } = &p else {
+        panic!("expected PartyMemberStats, got {}", p.name());
+    };
+    assert_eq!(info.status_bit_20, Some(false));
 }
 
 /// `SMSG_PARTY_MEMBER_STATS_FULL` with position, auras, the whole pet block and the vehicle seat:

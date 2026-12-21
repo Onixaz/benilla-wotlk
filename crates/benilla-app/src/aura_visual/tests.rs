@@ -240,6 +240,7 @@ fn app_with_chains() -> App {
         .add_message::<crate::creature_anim::UnitEffectClear>();
     app.init_resource::<crate::net::GuidIndex>();
     app.add_message::<crate::creature_anim::BaseAnimRecompute>();
+    app.add_message::<crate::creature_anim::AnimKitEffectAdd>();
     app.add_message::<crate::creature_anim::SheathRequest>();
     app.add_message::<BodyProcPlay>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
@@ -1417,6 +1418,8 @@ fn a_kit_clear_drops_only_the_anim_rate_of_its_kit() {
             .write_message(crate::creature_anim::KitEffectClear {
                 entity: unit,
                 kit_id,
+                spell_id: None,
+                fade: None,
             });
         app.update();
     };

@@ -1671,3 +1671,15 @@ fn real_spell_missile_ids_name_spell_missile_rows() {
         "missile ids with no row: {missing:?}"
     );
 }
+
+/// `SpellPriority` (column 135, `SpellRec+0x21c`): the applied core keeps a stored slot over an
+/// incoming spell of lower priority (`0x72490a`-`0x724923`); 12340 spells carry 0 or 50.
+#[test]
+fn real_spell_catalog_reads_spell_priority() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+
+    assert_eq!(cat.get(52987).expect("Penance").priority, 50);
+    assert_eq!(cat.get(61451).expect("Flying Carpet").priority, 0);
+}

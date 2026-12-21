@@ -71,6 +71,25 @@ pub struct AdtTile {
 }
 
 impl AdtTile {
+    /// A tile carrying `chunks` and no textures or pre-built cells: a headless rig's terrain
+    /// stand-in. The loader builds the drawn tile with the textures and cells it reads.
+    pub fn from_chunks(chunks: Vec<ChunkMesh>) -> Self {
+        Self {
+            shading: Vec::new(),
+            layer_array: Handle::default(),
+            alpha_array: Handle::default(),
+            shadow_array: Handle::default(),
+            env_cubes: Handle::default(),
+            has_env_cubes: false,
+            doodads: Vec::new(),
+            wmos: Vec::new(),
+            chunks,
+            flight_bounds: None,
+            big_alpha: false,
+            prebuilt_cells: Mutex::new(Vec::new()),
+        }
+    }
+
     /// Takes the off-thread pre-built mesh and AABB for cell `cell` (`0..ADT_CELLS_PER_TILE`).
     pub fn take_prebuilt_cell(&self, cell: usize) -> Option<PrebuiltCell> {
         self.prebuilt_cells

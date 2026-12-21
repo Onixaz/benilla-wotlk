@@ -1,5 +1,6 @@
 //! The VM's live view of the client and the events a packet handler fires. 12340's verbs read the live object when called (`0x60f396`) and a handler fires its events once its changes apply (`0x520fe0`). [`LiveView`] is the [`LiveState`] over the `World` every call into Lua is lent: every system that calls into Lua is exclusive and lends the `World` ([`with_live_world`], [`lend_world`]), and a verb builds the view over it at the call ([`with_world_view`]). [`UiEvents`] is the queue a handler fires into, emptied into the VM once that handler's commands apply.
 
+use benilla_assets::coords::bevy_to_wow;
 use benilla_ui::script::{LiveState, ScriptValue, UiScript};
 use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
@@ -248,6 +249,16 @@ pub(crate) struct LiveView<'w, 's> {
     /// Live directional speeds (`GetUnitSpeed`, `0x613290`) and remote movement pitch (`GetUnitPitch`, `0x613330`).
     movement_states: Query<'w, 's, &'static crate::creature_anim::MovementState>,
     remote_motion: Query<'w, 's, &'static crate::net::RemoteMotion>,
+    /// The world map's reads at the call: our mover's position and map, the zone, area and WMO
+    /// group the zone update's feedback wrote (`0xbd080c`, `0xbd0810`, `0x5204ef`), the held
+    /// units' positions, the corpse and release points and the gossip directions point.
+    player: Option<Res<'w, crate::player::Player>>,
+    current_map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    zone_ids: Option<Res<'w, crate::area::ZoneIds>>,
+    areas: Option<Res<'w, crate::area::AreaTableRes>>,
+    unit_pose: Query<'w, 's, &'static Transform, With<crate::net::NetEntity>>,
+    death_net: Option<Res<'w, crate::death::DeathNet>>,
+    poi_marker: Option<Res<'w, crate::poi_marker::PoiMarker>>,
 }
 
 impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
@@ -678,6 +689,110 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_world_xy(&self) -> Option<(f32, f32)> {
         self.minimap.player_world_xy()
+    }
+
+    /// `0x5444f0`: a held player object's position on the current map (`0x6ceaf0`), else the
+    /// group record's zone's map (`AreaTable`'s map id) and `i16` position at height 0, skipped
+    /// with status bit `0x20` (`0x544575`).
+    fn world_map_unit_position(&self, guid: u64) -> Option<benilla_ui::script::WorldMapPoint> {
+        use benilla_ui::script::WorldMapPoint;
+        if let Some(entity) = self.player_entity(guid) {
+            let map = self.current_map.as_deref()?.0;
+            // The held object's own position at the call (`0x544525` -> `0x54453c`): our mover's
+            // live pose, else the body's mirrored pose, else the object's local transform.
+            let wow = if self.active_player() == Some(guid) {
+                bevy_to_wow(self.player.as_deref()?.pos)
+            } else if let Ok(rm) = self.remote_motion.get(entity) {
+                rm.wow_pos
+            } else {
+                bevy_to_wow(self.unit_pose.get(entity).ok()?.translation)
+            };
+            return Some(WorldMapPoint {
+                map,
+                x: wow[0],
+                y: wow[1],
+                z: wow[2],
+            });
+        }
+        let state = self.party.stats(guid)?;
+        if state.status.unwrap_or(0) & 0x20 != 0 {
+            return None;
+        }
+        let area = self
+            .areas
+            .as_deref()?
+            .0
+            .get(u32::from(state.zone.unwrap_or(0)))?;
+        let (x, y) = state.position.unwrap_or((0, 0));
+        Some(WorldMapPoint {
+            map: area.map_id,
+            x: f32::from(x),
+            y: f32::from(y),
+            z: 0.0,
+        })
+    }
+
+    fn world_map_player(&self) -> Option<benilla_ui::script::WorldMapPlayer> {
+        use benilla_ui::script::{WorldMapPlayer, WorldMapPoint};
+        if !self.active_player_held() {
+            return None;
+        }
+        let player = self.player.as_deref()?;
+        let map = self.current_map.as_deref()?.0;
+        let wow = bevy_to_wow(player.pos);
+        Some(WorldMapPlayer {
+            pos: WorldMapPoint {
+                map,
+                x: wow[0],
+                y: wow[1],
+                z: wow[2],
+            },
+            zone: self.zone_ids.as_deref().map_or(0, |z| z.zone),
+            wmo_group: self.world_map_wmo_group(),
+        })
+    }
+
+    fn world_map_wmo_group(&self) -> u32 {
+        self.zone_ids.as_deref().map_or(0, |z| z.wmo_group)
+    }
+
+    fn world_map_explored_words(&self) -> Option<Vec<u32>> {
+        let entity = self.player_entity(self.active_player()?)?;
+        let store = self.stores.get(entity).ok()?;
+        Some(crate::ui_world_map::explored_words(store))
+    }
+
+    fn world_map_corpse(&self) -> Option<benilla_ui::script::WorldMapPoint> {
+        let cp = self.death_net.as_deref()?.corpse?;
+        Some(benilla_ui::script::WorldMapPoint {
+            map: u32::try_from(cp.display_map).unwrap_or(u32::MAX),
+            x: cp.position[0],
+            y: cp.position[1],
+            z: cp.position[2],
+        })
+    }
+
+    fn world_map_release(&self) -> Option<benilla_ui::script::WorldMapPoint> {
+        let r = self.death_net.as_deref()?.release?;
+        Some(benilla_ui::script::WorldMapPoint {
+            map: r.map,
+            x: r.position[0],
+            y: r.position[1],
+            z: r.position[2],
+        })
+    }
+
+    fn world_map_gossip_poi(&self) -> Option<benilla_ui::script::WorldMapPoiView> {
+        self.poi_marker
+            .as_deref()?
+            .poi
+            .as_ref()
+            .map(crate::ui_world_map::marker_view)
+    }
+
+    fn world_map_arrow_facing(&self) -> Option<f32> {
+        self.minimap
+            .camera_target_object_facing(self.active_player_held())
     }
 
     fn minimap_ping_point(&self) -> (f32, f32) {

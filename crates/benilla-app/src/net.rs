@@ -1268,6 +1268,11 @@ pub(crate) enum ClientCommand {
     FarSight {
         engage: bool,
     },
+    /// `CMSG_ZONEUPDATE`: the zone id, sent by the no-WMO zone step when its zone, leaf area or
+    /// map id changed (`0x78eeb0` -> `0x78ee30` at `0x78f00f`); zero sends nothing (`0x78ee3b`).
+    ZoneReport {
+        zone_id: u32,
+    },
     /// `MSG_MOVE_TELEPORT_ACK`: unacked, the server freezes our movement.
     TeleportAck {
         guid: u64,
