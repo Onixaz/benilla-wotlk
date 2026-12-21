@@ -66,6 +66,9 @@ pub struct WmoModel {
     /// Per-group antiportal occluder segments (MOGP group named `antiportal`, `0x007d81c0`), model
     /// space WoW axes: each triangle's edge between the two vertices above its mean height.
     pub group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>>,
+    /// Per-group loaded bit (`group+0x198 & 1`, stored at `0x7d8411` at create): true for a group
+    /// whose file parsed, false for a skipped one.
+    pub group_loaded: Vec<bool>,
     /// The root's MFOG records; record 0 is the building default.
     pub fogs: Vec<WmoFog>,
     /// The root's MOSB skybox model, drawn while the camera is in a group flagged `0x40000`.
@@ -724,6 +727,7 @@ impl AssetLoader for WmoModelLoader {
         let mut group_light_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
         let mut group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>> =
             vec![Vec::new(); group_count];
+        let mut group_loaded: Vec<bool> = vec![false; group_count];
         let mut group_liquids: Vec<Option<LiquidMesh>> = (0..group_count).map(|_| None).collect();
         let mut group_footprints: Vec<Option<FootprintTris>> =
             (0..group_count).map(|_| None).collect();
@@ -734,6 +738,7 @@ impl AssetLoader for WmoModelLoader {
             let Some(g) = parsed? else {
                 continue;
             };
+            group_loaded[gi] = true;
             if let (
                 Some((flags, ref_start, ref_count, area_table_id, fog_indices, liq)),
                 Some(nav),
@@ -861,6 +866,7 @@ impl AssetLoader for WmoModelLoader {
             portal_refs: portals.refs.clone(),
             group_nav,
             group_occluder_segments,
+            group_loaded,
             fogs: root.fogs().to_vec(),
             skybox: root.skybox().map(str::to_owned),
             group_collision_tris,

@@ -957,24 +957,37 @@ impl SceneCull {
     }
 
     fn keeps_box_in(&self, frustum: &Frustum, lo: Vec3, hi: Vec3) -> bool {
-        // The WoW-to-Bevy axis map is a signed permutation: Bevy = (-wow.y, wow.z, -wow.x).
-        let (lo, hi) = (Vec3::new(-hi.y, lo.z, -hi.x), Vec3::new(-lo.y, hi.z, -lo.x));
-        let centre = (lo + hi) * 0.5;
-        let half = (hi - lo) * 0.5;
-        for h in &frustum.half_spaces[..4] {
-            let nd = h.normal_d();
-            let n = nd.truncate();
-            if n.dot(centre) + nd.w + n.abs().dot(half) < 0.0 {
-                return false;
-            }
-        }
-        // The fifth plane carries `forward·(p − eye) ≥ -near`: the near wall is at `+near`.
-        let near_plane = frustum.half_spaces[4].normal_d();
-        let near = near_plane.w + near_plane.truncate().dot(self.eye);
-        let along = (centre - self.eye).dot(self.forward);
-        let depth = self.forward.abs().dot(half);
-        along + depth >= near && along - depth <= self.farclip
+        keeps_wow_box(frustum, self.eye, self.forward, self.farclip, lo, hi)
     }
+}
+
+/// Whether `frustum` keeps a WoW-axis box, testing the support point along each side plane
+/// (`0x9839e0`), with the near wall and the far clip from the camera at `eye` facing `forward`.
+pub(crate) fn keeps_wow_box(
+    frustum: &Frustum,
+    eye: Vec3,
+    forward: Vec3,
+    farclip: f32,
+    lo: Vec3,
+    hi: Vec3,
+) -> bool {
+    // The WoW-to-Bevy axis map is a signed permutation: Bevy = (-wow.y, wow.z, -wow.x).
+    let (lo, hi) = (Vec3::new(-hi.y, lo.z, -hi.x), Vec3::new(-lo.y, hi.z, -lo.x));
+    let centre = (lo + hi) * 0.5;
+    let half = (hi - lo) * 0.5;
+    for h in &frustum.half_spaces[..4] {
+        let nd = h.normal_d();
+        let n = nd.truncate();
+        if n.dot(centre) + nd.w + n.abs().dot(half) < 0.0 {
+            return false;
+        }
+    }
+    // The fifth plane carries `forward·(p − eye) ≥ -near`: the near wall is at `+near`.
+    let near_plane = frustum.half_spaces[4].normal_d();
+    let near = near_plane.w + near_plane.truncate().dot(eye);
+    let along = (centre - eye).dot(forward);
+    let depth = forward.abs().dot(half);
+    along + depth >= near && along - depth <= farclip
 }
 
 /// The buildings' groups: their flags and world boxes.

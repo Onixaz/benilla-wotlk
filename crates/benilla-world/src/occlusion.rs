@@ -19,8 +19,9 @@ pub use statics::{StaticOcclusion, VolumeDef, WorldOccluderDef};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
+use bevy::camera::primitives::Frustum;
 use bevy::camera::Projection;
-use bevy::math::Affine3A;
+use bevy::math::{Affine3A, Mat4};
 use bevy::prelude::{GlobalTransform, Resource, Vec3};
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -301,6 +302,12 @@ pub struct OcclusionFrame {
     proj: ClipMatrix,
     clip_matrix: ClipMatrix,
     frustum: ClipFrustum,
+    /// The sort-table cull's frustum (`0x79a7d6` narrows the camera frustum to the portal-view
+    /// rect indoors), and the Bevy-axis camera inputs its box test reads (`0x799df5`, `0x799e60`).
+    sort_frustum: Frustum,
+    clip_from_world: Mat4,
+    eye_world: Vec3,
+    forward_world: Vec3,
     chunk_rect: ChunkRect,
     map_id: u32,
     farclip: f32,
@@ -395,6 +402,7 @@ impl OcclusionFrame {
             min_y: coord(bx1),
             max_y: coord(bx0),
         };
+        let clip_from_world = projection.get_clip_from_view() * camera.to_matrix().inverse();
         Some(Self {
             eye,
             cam_vec,
@@ -404,6 +412,10 @@ impl OcclusionFrame {
             proj,
             clip_matrix,
             frustum: ClipFrustum::from_corners(&corners),
+            sort_frustum: Frustum::from_clip_from_world(&clip_from_world),
+            clip_from_world,
+            eye_world: camera.translation(),
+            forward_world: camera.forward().into(),
             chunk_rect,
             map_id,
             farclip,
@@ -427,6 +439,35 @@ impl OcclusionFrame {
         } else {
             OCCLUSION_NEAR_DEPTH
         };
+        // The sort-table cull's frustum: the camera frustum, narrowed indoors to the merged
+        // portal-view rect as `SceneCull::of_camera_with_sort` builds it (`0x790af0`).
+        self.sort_frustum = Frustum::from_clip_from_world(&self.clip_from_world);
+        if sort.inside && sort.cull_runs() {
+            let [x0, y0, x1, y1] = sort.rect;
+            if x1 > x0 && y1 > y0 {
+                let ndc = [
+                    x0 * 2.0 - 1.0,
+                    y0 * 2.0 - 1.0,
+                    x1 * 2.0 - 1.0,
+                    y1 * 2.0 - 1.0,
+                ];
+                self.sort_frustum =
+                    crate::exterior_cull::window_frustum(ndc, &self.clip_from_world);
+            }
+        }
+    }
+
+    /// Whether the sort-table cull's frustum keeps a WoW-axis box (`0x9839e0` at `0x799df5` and
+    /// `0x799e60`): the camera frustum, narrowed to the portal-view rect indoors (`0x79a7d6`).
+    fn sort_keeps_box(&self, lo: Vec3, hi: Vec3) -> bool {
+        crate::scene_list::keeps_wow_box(
+            &self.sort_frustum,
+            self.eye_world,
+            self.forward_world,
+            self.farclip,
+            lo,
+            hi,
+        )
     }
 
     /// Whether the chunk's 4x4 block overlaps the frustum corners' chunk rect (`0x7d6ccc` ->
@@ -1084,7 +1125,8 @@ impl OcclusionBuffer {
                         };
                         let bbox = chunk_bounds(chunk);
                         let (lo, hi) = (wow(bbox.min), wow(bbox.max));
-                        if frame.frustum.culls_box(lo, hi) {
+                        // `0x799df5` tests the chunk box against the sort-table cull's frustum.
+                        if !frame.sort_keeps_box(lo, hi) {
                             continue;
                         }
                         let center = (lo + hi) * 0.5;
@@ -1096,7 +1138,8 @@ impl OcclusionBuffer {
                             continue;
                         }
                         let (lo2, hi2) = terrain_box(chunk);
-                        if frame.frustum.culls_box(lo2, hi2) {
+                        // `0x799e60` tests the terrain box against the same sort-table frustum.
+                        if !frame.sort_keeps_box(lo2, hi2) {
                             continue;
                         }
                         if self.query_box(lo2, hi2, 0) {
@@ -1463,6 +1506,39 @@ pub fn wmo_occluder_world_point(world_from_local: &Affine3A, p: [f32; 3]) -> Vec
     Vec3::from(bevy_to_wow(
         world_from_local.transform_point3(wow_to_bevy(p)),
     ))
+}
+
+/// Map obj def flag set once the def's map obj root is read and prepared (`0x7b5d13`).
+pub const DEF_PREPARED: u8 = 0x80;
+/// Map obj def flag `0x20`, set by `0x783a60` when a dynamic def's render is disabled.
+pub const DEF_DISABLED: u8 = 0x20;
+
+/// Whether the map obj def walk `0x7b6110` queues a group's occluders: `0x7b63d5` add-to-scene,
+/// `0x7b63e5` prepared `0x80`, `0x7b63ed` group loaded, `0x7b63f6` not disabled `0x20`.
+pub fn def_walk_queues_occluders(add_to_scene: bool, def_flags: u8, group_loaded: bool) -> bool {
+    add_to_scene && def_flags & DEF_PREPARED != 0 && def_flags & DEF_DISABLED == 0 && group_loaded
+}
+
+/// Queues one group's occluder segments through the def's matrix when the map obj def walk
+/// `0x7b6110` reaches its `0x7927e0` call; each segment's endpoints go through the def matrix
+/// (`0x7b643e`, `0x7b644c`).
+pub fn queue_group_occluders(
+    add_to_scene: bool,
+    def_flags: u8,
+    group_loaded: bool,
+    world_from_local: &Affine3A,
+    segments: &[([f32; 3], [f32; 3])],
+    mut add: impl FnMut(Vec3, Vec3),
+) {
+    if !def_walk_queues_occluders(add_to_scene, def_flags, group_loaded) {
+        return;
+    }
+    for &(a, b) in segments {
+        add(
+            wmo_occluder_world_point(world_from_local, a),
+            wmo_occluder_world_point(world_from_local, b),
+        );
+    }
 }
 
 /// Whether the scene cull's occlusion buffer is enabled: the world's enable word (`0x00cd774c`)
@@ -1951,6 +2027,43 @@ mod tests {
         map
     }
 
+    struct TallHull;
+    impl crate::terrain_stream::FacetModels for TallHull {
+        fn m2(&self, _: &str) -> Option<std::sync::Arc<benilla_movement::doodad::Model>> {
+            use benilla_movement::math::{Bounds, Vec3 as Movec};
+            Some(std::sync::Arc::new(benilla_movement::doodad::Model {
+                bounds: Bounds::new(Movec::new(-5.0, -5.0, 0.0), Movec::new(5.0, 5.0, 90.0)),
+                collision_box: Bounds::new(Movec::new(-1.0, -1.0, 0.0), Movec::new(1.0, 1.0, 1.0)),
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                normals: Vec::new(),
+            }))
+        }
+        fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+            None
+        }
+    }
+
+    /// A ridge whose chunk box reaches z 90 through one doodad while its terrain box stops at 50.
+    fn tall_map() -> FacetMap {
+        let mut chunk = high_chunk(0);
+        chunk.doodad_refs = vec![7];
+        let origin = benilla_movement::terrain::MAP_ORIGIN;
+        let doodad = benilla_formats::Doodad {
+            model: "tall.mdx".to_string(),
+            position: [116.0, 116.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            unique_id: 7,
+            flags: 0,
+            raw_scale: 1024,
+            raw_position: [origin - 116.0, 0.0, origin - 116.0],
+        };
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[doodad], &[], None, &TallHull);
+        map
+    }
+
     /// A terrain chunk ahead of the camera fills the buffer (`0x7cfb10` -> `0x78f6a0`), occluding
     /// a low sphere behind it and not a high one; the buffer starts clear and a holed strip
     /// clears the columns it spans unless an occluder marked them.
@@ -1984,6 +2097,54 @@ mod tests {
         assert!(
             !holed.buffer_occludes(low, 0.5),
             "holes clear the strip's columns"
+        );
+    }
+
+    /// The def walk `0x7b6110` queues a group's occluders only in the scene-add pass (`0x7b63d5`),
+    /// for a prepared def (`0x7b63e5`), a loaded group (`0x7b63ed`) and a def not disabled
+    /// (`0x7b63f6`), transforming each segment's endpoints through the def matrix (`0x7b643e`).
+    #[test]
+    fn the_def_walk_gates_the_occluder_queue() {
+        let segments = [([1.0f32, 0.0, 2.0], [3.0, 0.0, 4.0])];
+        let queue = |add_to_scene, def_flags, group_loaded, matrix: Affine3A| {
+            let mut out = Vec::new();
+            queue_group_occluders(
+                add_to_scene,
+                def_flags,
+                group_loaded,
+                &matrix,
+                &segments,
+                |a, b| out.push((a, b)),
+            );
+            out
+        };
+        let identity = Affine3A::IDENTITY;
+        assert_eq!(
+            queue(true, DEF_PREPARED, true, identity),
+            vec![(Vec3::new(1.0, 0.0, 2.0), Vec3::new(3.0, 0.0, 4.0))],
+            "a prepared loaded def in the scene-add pass queues its segment"
+        );
+        let moved = Affine3A::from_translation(wow_to_bevy([10.0, 0.0, 0.0]));
+        assert_eq!(
+            queue(true, DEF_PREPARED, true, moved),
+            vec![(Vec3::new(11.0, 0.0, 2.0), Vec3::new(13.0, 0.0, 4.0))],
+            "the def matrix places the segment"
+        );
+        assert!(
+            queue(false, DEF_PREPARED, true, identity).is_empty(),
+            "0x7b63d5 add-to-scene off"
+        );
+        assert!(
+            queue(true, 0, true, identity).is_empty(),
+            "0x7b63e5 prepared clear"
+        );
+        assert!(
+            queue(true, DEF_PREPARED | DEF_DISABLED, true, identity).is_empty(),
+            "0x7b63f6 disabled set"
+        );
+        assert!(
+            queue(true, DEF_PREPARED, false, identity).is_empty(),
+            "0x7b63ed group unloaded"
         );
     }
 
@@ -2041,6 +2202,67 @@ mod tests {
         assert!(
             queries.buffer_occludes_in_bucket(low, 0.5, 6),
             "a bucket past the ridge's fill reads it"
+        );
+    }
+
+    /// The buffer fill's chunk culls (`0x799df5`, `0x799e60`) test against the sort-table cull's
+    /// frustum, narrowed indoors to the portal-view rect (`0x790af0` at `0x79a7d6`): a rect
+    /// beside the ridge rejects the chunk the camera frustum keeps, so nothing fills the buffer.
+    #[test]
+    fn the_buffer_chunk_cull_uses_the_sort_portal_frustum() {
+        let statics = empty_statics();
+        let map = high_map(0);
+        let mut outdoor = OcclusionQueries::default();
+        outdoor.build(
+            &statics,
+            &frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571),
+            Some(&map),
+            None,
+            true,
+        );
+        assert!(
+            outdoor.chunk_clips() > 0,
+            "the camera frustum keeps the ridge"
+        );
+        let mut frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        frame.set_sort_portal(&crate::wmo_portal::SortPortalView {
+            inside: true,
+            view_depth: 0.0,
+            rect: [0.0, 0.0, 0.2, 1.0],
+        });
+        let mut indoor = OcclusionQueries::default();
+        indoor.build(&statics, &frame, Some(&map), None, true);
+        assert_eq!(
+            indoor.chunk_clips(),
+            0,
+            "the narrowed sort frustum rejects the ridge outside the portal rect"
+        );
+        assert!(
+            !indoor.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5),
+            "an empty buffer occludes nothing"
+        );
+    }
+
+    /// A chunk whose doodad raises its box top is rejected by the terrain-box cull
+    /// (`0x799e60`) against the narrowed sort frustum, though its chunk box passes `0x799df5`.
+    #[test]
+    fn the_terrain_box_cull_uses_the_sort_portal_frustum() {
+        let statics = empty_statics();
+        let map = tall_map();
+        let mut frame = frame_at([0.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        // Screen y in [0.8, 1.0] (NDC y [0.6, 1.0]): the chunk box (z <= 90 over x 100..133)
+        // reaches NDC y 0.9, the terrain box (z <= 50) only 0.5.
+        frame.set_sort_portal(&crate::wmo_portal::SortPortalView {
+            inside: true,
+            view_depth: 0.0,
+            rect: [0.0, 0.8, 1.0, 1.0],
+        });
+        let mut queries = OcclusionQueries::default();
+        queries.build(&statics, &frame, Some(&map), None, true);
+        assert_eq!(
+            queries.chunk_clips(),
+            0,
+            "the terrain box falls outside the portal rect and fills nothing"
         );
     }
 

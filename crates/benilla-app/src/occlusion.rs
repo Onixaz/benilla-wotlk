@@ -9,7 +9,8 @@ use bevy::prelude::*;
 
 use benilla_assets::WmoModel;
 use benilla_world::occlusion::{
-    wmo_occluder_world_point, OcclusionFrame, OcclusionQueries, StaticOcclusion, WorldCulling,
+    def_walk_queues_occluders, wmo_occluder_world_point, OcclusionFrame, OcclusionQueries,
+    StaticOcclusion, WorldCulling, DEF_PREPARED,
 };
 use benilla_world::scene_list::{SceneRooms, SortView};
 use benilla_world::schedule::WorldWork;
@@ -77,18 +78,29 @@ pub(crate) fn build_occlusion_queries(
         queries.build_volumes(&statics, &frame);
         volume_us = t0.elapsed().as_secs_f64() * 1e6;
         let t1 = Instant::now();
+        // The map obj def walk `0x7b6110` runs in the render's scene-add pass (`0x7b63d5`) once a
+        // def is prepared (`0x7b63e5`, its root read at `0x7b5d13`) and its group loaded
+        // (`0x7b63ed`, `0x7d8411`); a static placement's def is never disabled (`0x7b63f6`).
         let wmo_segments = instances.iter().flat_map(|inst| {
-            let m = inst.world_from_local;
-            wmos.get(&inst.handle).into_iter().flat_map(move |model| {
+            let model = wmos.get(&inst.handle);
+            let def_flags = if model.is_some() { DEF_PREPARED } else { 0 };
+            let matrix = inst.world_from_local;
+            model.into_iter().flat_map(move |model| {
                 model
                     .group_occluder_segments
                     .iter()
-                    .flatten()
-                    .map(move |&(a, b)| {
-                        (
-                            wmo_occluder_world_point(&m, a),
-                            wmo_occluder_world_point(&m, b),
-                        )
+                    .enumerate()
+                    .filter(move |(g, _)| {
+                        let loaded = model.group_loaded.get(*g).copied().unwrap_or(false);
+                        def_walk_queues_occluders(true, def_flags, loaded)
+                    })
+                    .flat_map(move |(_, segments)| {
+                        segments.iter().map(move |&(a, b)| {
+                            (
+                                wmo_occluder_world_point(&matrix, a),
+                                wmo_occluder_world_point(&matrix, b),
+                            )
+                        })
                     })
             })
         });
@@ -211,6 +223,68 @@ mod tests {
         };
         let mut map = FacetMap::new(false, |_, _| true);
         map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoHull);
+        map
+    }
+
+    struct TallHull;
+    impl benilla_world::terrain_stream::FacetModels for TallHull {
+        fn m2(&self, _: &str) -> Option<Arc<benilla_movement::doodad::Model>> {
+            use benilla_movement::math::{Bounds, Vec3 as Movec};
+            Some(Arc::new(benilla_movement::doodad::Model {
+                bounds: Bounds::new(Movec::new(-5.0, -5.0, 0.0), Movec::new(5.0, 5.0, 90.0)),
+                collision_box: Bounds::new(Movec::new(-1.0, -1.0, 0.0), Movec::new(1.0, 1.0, 1.0)),
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                normals: Vec::new(),
+            }))
+        }
+        fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+            None
+        }
+    }
+
+    /// A ridge whose chunk box reaches z 90 through one doodad while its terrain box stops at 50.
+    fn tall_map() -> FacetMap {
+        let chunk = benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x: 12,
+            index_y: 12,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt: vec![50.0; 145],
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: vec![7],
+            wmo_refs: Vec::new(),
+        };
+        let origin = benilla_movement::terrain::MAP_ORIGIN;
+        let doodad = benilla_formats::Doodad {
+            model: "tall.mdx".to_string(),
+            position: [116.0, 116.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            unique_id: 7,
+            flags: 0,
+            raw_scale: 1024,
+            raw_position: [origin - 116.0, 0.0, origin - 116.0],
+        };
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[doodad], &[], None, &TallHull);
         map
     }
 
@@ -516,6 +590,7 @@ mod tests {
         let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
         let model = WmoModel {
             group_occluder_segments: vec![vec![([60.0, -20.0, 5.0], [60.0, 20.0, 5.0])]],
+            group_loaded: vec![true],
             ..Default::default()
         };
         let handle = app
@@ -633,5 +708,106 @@ mod tests {
             !linked(&app, edge),
             "outside the narrowed portal view, beyond 33.3 yd: stopped"
         );
+    }
+
+    /// The buffer fill's chunk culls (`0x799df5`, `0x799e60`) read the sort-table cull's frustum,
+    /// narrowed indoors to the portal-view rect (`0x790af0` at `0x79a7d6`): a rect beside the ridge
+    /// rejects the chunk the camera frustum keeps, leaving the buffer clear.
+    #[test]
+    fn the_portal_view_narrows_the_buffer_chunk_cull() {
+        let (mut app, _) = app_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(high_map()));
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().chunk_clips() > 0,
+            "outdoors the camera frustum keeps the ridge"
+        );
+        set_sort_portal(&mut app, true, 0.0, [0.0, 0.0, 0.2, 1.0]);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(
+            queries.chunk_clips(),
+            0,
+            "the portal rect beside the ridge rejects the chunk"
+        );
+        assert!(!queries.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5));
+    }
+
+    /// A chunk whose doodad raises its box top passes `0x799df5` against the narrowed sort
+    /// frustum, but its terrain box fails `0x799e60` against the same frustum and fills nothing.
+    #[test]
+    fn the_portal_view_narrows_the_terrain_box_cull() {
+        let (mut app, _) = app_at([0.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(tall_map()));
+        set_sort_portal(&mut app, true, 0.0, [0.0, 0.8, 1.0, 1.0]);
+        app.update();
+        assert_eq!(
+            app.world().resource::<OcclusionQueries>().chunk_clips(),
+            0,
+            "the terrain box falls outside the portal rect"
+        );
+    }
+
+    /// The antiportal queue follows the def walk `0x7b6110`: a group whose loaded bit is clear
+    /// (`0x7b63ed`) or a def whose model is not prepared (`0x7b63e5`) queues no occluder.
+    #[test]
+    fn the_antiportal_queue_skips_an_unloaded_group_or_unprepared_def() {
+        let segments = vec![vec![([60.0, -20.0, 5.0], [60.0, 20.0, 5.0])]];
+        let spawn = |app: &mut App, handle: Handle<WmoModel>| {
+            app.world_mut().spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: Vec::new(),
+                interior_fog: Vec::new(),
+                liquid_visited: Vec::new(),
+                views: Vec::new(),
+                flooded: Vec::new(),
+            });
+        };
+        let add = |app: &mut App, loaded: bool| {
+            app.world_mut()
+                .resource_mut::<Assets<WmoModel>>()
+                .add(WmoModel {
+                    group_occluder_segments: segments.clone(),
+                    group_loaded: vec![loaded],
+                    ..Default::default()
+                })
+        };
+
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        let handle = add(&mut app, false);
+        spawn(&mut app, handle);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(
+            queries.occluder_clips(),
+            0,
+            "a group whose loaded bit is clear queues no occluder"
+        );
+        assert!(!queries.buffer_occludes(Vec3::new(70.0, 0.0, 0.0), 0.5));
+
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        let handle = add(&mut app, true);
+        spawn(&mut app, handle);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.occluder_clips() > 0,
+            "a prepared loaded def queues its segment"
+        );
+        assert!(
+            queries.buffer_occludes(Vec3::new(70.0, 0.0, 0.0), 0.5),
+            "the loaded def fills the buffer"
+        );
+
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        spawn(&mut app, Handle::default());
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(
+            queries.occluder_clips(),
+            0,
+            "an unprepared def (model not read) queues nothing"
+        );
+        assert!(!queries.buffer_occludes(Vec3::new(70.0, 0.0, 0.0), 0.5));
     }
 }

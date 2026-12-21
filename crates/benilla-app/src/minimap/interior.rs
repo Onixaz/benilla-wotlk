@@ -279,6 +279,7 @@ mod tests {
             portal_vertices,
             portal_infos: vec![info(0), info(4), info(8)],
             group_occluder_segments: Vec::new(),
+            group_loaded: Vec::new(),
             // g0 refs portals 0,1 · g1 refs portal 0 · g2 refs portals 1,2 · g3 refs portal 2
             portal_refs: vec![
                 pref(0, 1, 1),
@@ -375,6 +376,7 @@ mod tests {
                 [0.0, -0.5, -299.5],
             ],
             group_occluder_segments: Vec::new(),
+            group_loaded: Vec::new(),
             portal_infos: vec![WmoPortalInfo {
                 start_vertex: 0,
                 count: 4,

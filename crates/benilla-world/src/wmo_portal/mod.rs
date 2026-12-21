@@ -2427,6 +2427,7 @@ mod tests {
             portal_refs: Vec::new(),
             group_nav: Vec::new(),
             group_occluder_segments: Vec::new(),
+            group_loaded: Vec::new(),
             fogs: Vec::new(),
             skybox: None,
             group_collision_tris: Vec::new(),

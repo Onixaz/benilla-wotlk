@@ -748,6 +748,10 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     // the load is the gate.
     let colors = fixed_colors(&group, group_bytes, root).unwrap_or_default();
     let law = root.light_law();
+    // An antiportal group's INT and EXT batch counts are zeroed (`0x7d82c9`, `0x7d82cd`, after
+    // the occluders at `0x7d8448`), so only its TRANS batches draw.
+    let antiportal = wmo_group_header(group_bytes).and_then(|h| root.group_name(h.name_offset))
+        == Some("antiportal");
     let ParsedWmo::Root(root) = &root.parsed else {
         anyhow::bail!("WmoRoot is not a root");
     };
@@ -790,6 +794,9 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
             ([p.x, p.y, p.z], n, uv, c)
         };
         for (bi, batch) in group.render_batches.iter().enumerate() {
+            if antiportal && bi >= trans_n {
+                continue;
+            }
             let class = if bi < trans_n {
                 WmoBatchClass::Trans
             } else if bi < trans_n + int_n {
@@ -926,6 +933,68 @@ mod tests {
             segments,
             vec![([1.0, 0.0, 10.0], [2.0, 0.0, 8.0])],
             "only the triangle with two vertices above its mean height yields an edge"
+        );
+    }
+
+    /// An antiportal group draws only its TRANS batches: its INT and EXT batch counts are zeroed
+    /// (`0x7d82c9`, `0x7d82cd`, after `0x7d8448`), while an ordinary group keeps all three.
+    #[test]
+    fn an_antiportal_group_drops_its_int_and_ext_batches() {
+        let mut root_bytes = Vec::new();
+        root_bytes.extend(chunk(b"DHOM", &[0u8; 64]));
+        root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
+        let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
+
+        let group = |name_offset: u32| {
+            let mut hdr = vec![0u8; 68];
+            hdr[0..4].copy_from_slice(&name_offset.to_le_bytes());
+            // MOGP +0x28/+0x2a/+0x2c: one TRANS, one INT and one EXT batch.
+            hdr[0x28..0x2a].copy_from_slice(&1u16.to_le_bytes());
+            hdr[0x2a..0x2c].copy_from_slice(&1u16.to_le_bytes());
+            hdr[0x2c..0x2e].copy_from_slice(&1u16.to_le_bytes());
+            let mut movt = Vec::new();
+            for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+                for c in p {
+                    movt.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let mut movi = Vec::new();
+            for i in [0u16, 1, 2] {
+                movi.extend_from_slice(&i.to_le_bytes());
+            }
+            let mut moba = Vec::new();
+            for _ in 0..3 {
+                let mut b = [0u8; 24];
+                b[12..16].copy_from_slice(&0u32.to_le_bytes());
+                b[16..18].copy_from_slice(&3u16.to_le_bytes());
+                b[20..22].copy_from_slice(&2u16.to_le_bytes());
+                moba.extend_from_slice(&b);
+            }
+            let mut payload = hdr;
+            payload.extend(chunk(b"ABOM", &moba));
+            payload.extend(chunk(b"IVOM", &movi));
+            payload.extend(chunk(b"TVOM", &movt));
+            let mut g = Vec::new();
+            g.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+            g.extend(chunk(b"PGOM", &payload));
+            g
+        };
+
+        let room = wmo_group_submeshes(&group(0), &root).expect("room submeshes");
+        assert_eq!(
+            room.iter().map(|s| s.wmo_batch).collect::<Vec<_>>(),
+            vec![
+                Some(WmoBatchClass::Trans),
+                Some(WmoBatchClass::Int),
+                Some(WmoBatchClass::Ext)
+            ],
+            "an ordinary group keeps all three batch classes"
+        );
+        let antiportal = wmo_group_submeshes(&group(5), &root).expect("antiportal submeshes");
+        assert_eq!(
+            antiportal.iter().map(|s| s.wmo_batch).collect::<Vec<_>>(),
+            vec![Some(WmoBatchClass::Trans)],
+            "an antiportal group draws only its TRANS batches"
         );
     }
 
