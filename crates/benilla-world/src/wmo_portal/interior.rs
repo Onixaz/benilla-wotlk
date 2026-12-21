@@ -297,9 +297,7 @@ pub(super) fn track_unit_interiors(
                     &footprints,
                     &streamer,
                     &adt_tiles,
-                    cast.probe,
-                    cast.mid,
-                    cast.at,
+                    LinkPose::object(cast.probe, cast.mid, cast.at),
                 );
                 let also = room.map_or_else(Vec::new, |room| {
                     room_overlaps(&wmos, &instances, &footprints, room, cast.bbox)
@@ -316,24 +314,19 @@ pub(super) fn track_unit_interiors(
                     &footprints,
                     &streamer,
                     &adt_tiles,
-                    mid + Vec3::Y * POSITION_PROBE_LIFT,
-                    mid,
-                    mid,
+                    LinkPose::unit(mid),
                 );
                 // Trace `room`: a unit's link when it changes, beside the feet's for comparison.
                 if benilla_assets::trace::enabled_for("room")
                     && claim.as_ref().is_none_or(|c| c.room != room)
                 {
-                    let up = Vec3::Y * POSITION_PROBE_LIFT;
                     let feet = room_cast(
                         &wmos,
                         &instances,
                         &footprints,
                         &streamer,
                         &adt_tiles,
-                        pos + up,
-                        pos,
-                        pos,
+                        LinkPose::unit(pos),
                     );
                     let w = benilla_assets::coords::bevy_to_wow(pos);
                     benilla_assets::trace::line(
@@ -486,23 +479,45 @@ pub(crate) fn overlapping_groups(
         .collect()
 }
 
-/// A body's link cast pose (`0x7c2a70`, `0x7c2e70`): the cast top, the own point an interior
-/// group's MOGI box must hold (`0x7c26a1`), and the upward retry's origin (`0x7c28f0`).
+/// A body's link cast pose (`0x7c2a70`, `0x7c2e70`): each cast leg's start and the point its
+/// interior-group MOGI box must hold (`0x7c26a1`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LinkPose {
+    /// The downward cast's start (`0x7c28f0` `[ebp+0xc]`).
     pub(crate) probe: Vec3,
-    pub(crate) mid: Vec3,
+    /// The point the downward cast's box test reads (`0x7c28f0` `[ebp+0x14]`): a unit's shared
+    /// probe buffer (`0x7c2a70`), a GameObject's anchor + 0.15 buffer (`0x7c2e70`).
+    pub(crate) probe_box: Vec3,
+    /// The upward retry's start: the unit's shared buffer overwritten with the entity position
+    /// (`0x7c29a0`-`0x7c29c9`), a GameObject's own anchor.
     pub(crate) origin: Vec3,
+    /// The point the upward retry's box test reads: the unit's overwritten buffer (its origin), a
+    /// GameObject's own anchor + 0.15 buffer, never overwritten.
+    pub(crate) origin_box: Vec3,
 }
 
 impl LinkPose {
-    /// A unit's link pose: from half its collision height (`0x7370d0`), the cast 0.1 above it
-    /// (`0x7c2a70`), the upward retry from that same point.
+    /// A unit's link pose (`0x7c2a70`): from half its collision height (`0x7370d0`), one buffer
+    /// at position + 0.1 yd (`0x9e3004`) is both the downward cast's start and its box point; the
+    /// upward retry overwrites that buffer with the position itself.
     pub(crate) fn unit(mid: Vec3) -> Self {
+        let probe = mid + Vec3::Y * POSITION_PROBE_LIFT;
         Self {
-            probe: mid + Vec3::Y * POSITION_PROBE_LIFT,
-            mid,
+            probe,
+            probe_box: probe,
             origin: mid,
+            origin_box: mid,
+        }
+    }
+
+    /// A GameObject's link pose (`0x7c2e70`): the probe starts the downward cast, the anchor +
+    /// 0.15 box point is its own buffer through both casts, and the retry starts at the anchor.
+    pub(crate) fn object(probe: Vec3, mid: Vec3, at: Vec3) -> Self {
+        Self {
+            probe,
+            probe_box: mid,
+            origin: at,
+            origin_box: mid,
         }
     }
 }
@@ -529,7 +544,7 @@ fn link_cast_dir(
     instances: &Query<(Entity, &WmoPortalInstance)>,
     footprints: &Query<&WmoFootprint>,
     probe_world: Vec3,
-    mid_world: Vec3,
+    box_world: Vec3,
     up: bool,
 ) -> (Option<(Entity, LinkHit, f32)>, bool) {
     let mut face: Option<(Entity, LinkHit, f32)> = None;
@@ -549,13 +564,13 @@ fn link_cast_dir(
         if !column_in_collision_bounds(model.link_faces.bounds, probe_local, up) {
             continue; // no link face of this building can own the probe column
         }
-        let mid_local = bevy_to_wow(local_from_world.transform_point3(mid_world));
+        let box_local = bevy_to_wow(local_from_world.transform_point3(box_world));
         let legs = link_legs(
             &model.link_faces,
             &model.group_nav,
             LinkPortals::of(model),
             probe_local,
-            mid_local,
+            box_local,
             up,
         );
         let scale = inst.world_from_local.transform_vector3(Vec3::Y).length();
@@ -608,12 +623,29 @@ pub(crate) fn link_cast(
     let terrain =
         terrain_height_under(streamer, adt_tiles, pose.probe).filter(|&z| z <= pose.probe.y);
     let terrain_depth = terrain.map(|z| pose.probe.y - z);
-    let down = link_cast_dir(wmos, instances, footprints, pose.probe, pose.mid, false);
+    let down = link_cast_dir(
+        wmos,
+        instances,
+        footprints,
+        pose.probe,
+        pose.probe_box,
+        false,
+    );
     let chosen = link_step(
         terrain_depth,
         down,
         |(_, _, depth)| *depth,
-        || link_cast_dir(wmos, instances, footprints, pose.origin, pose.mid, true).0,
+        || {
+            link_cast_dir(
+                wmos,
+                instances,
+                footprints,
+                pose.origin,
+                pose.origin_box,
+                true,
+            )
+            .0
+        },
     )?;
     Some(LinkClaim {
         instance: chosen.0,
@@ -623,29 +655,15 @@ pub(crate) fn link_cast(
 }
 
 /// The link cast's room: the claimed group when it is interior-class (no `MOGP` `0x8`).
-#[allow(clippy::too_many_arguments)]
 fn room_cast(
     wmos: &Assets<WmoModel>,
     instances: &Query<(Entity, &WmoPortalInstance)>,
     footprints: &Query<&WmoFootprint>,
     streamer: &TerrainStreamer,
     adt_tiles: &Assets<AdtTile>,
-    probe_world: Vec3,
-    mid_world: Vec3,
-    origin_world: Vec3,
+    pose: LinkPose,
 ) -> Option<WmoRoom> {
-    let claim = link_cast(
-        wmos,
-        instances,
-        footprints,
-        streamer,
-        adt_tiles,
-        LinkPose {
-            probe: probe_world,
-            mid: mid_world,
-            origin: origin_world,
-        },
-    )?;
+    let claim = link_cast(wmos, instances, footprints, streamer, adt_tiles, pose)?;
     (!claim.exterior).then_some(WmoRoom {
         instance: claim.instance,
         group: claim.group as u16,
@@ -1833,6 +1851,109 @@ mod tests {
         assert_ne!(room(tall), inside, "the middle is above the box");
         assert_eq!(room(short), inside);
         assert_eq!(room(scaled), inside, "the matrix scales the point");
+    }
+
+    /// `0x7c2a70` hands `0x7c28f0` one buffer, the position + 0.1 yd (`0x9e3004`), as both the
+    /// downward cast's start and the point its box test reads (`0x7c26a1`): an interior group
+    /// whose box tops out between the half-height point and the probe is not admitted, and one
+    /// whose box bottom starts between them is.
+    #[test]
+    fn a_unit_link_tests_its_group_box_at_the_probe() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        // Body height 2.0 at z 0: half-height point z 1.0, probe z 1.1.
+        let claims = |floor_z: f32, min_z: f32, max_z: f32| -> bool {
+            let mut model = floors(&[(-10.0, floor_z, 0)]);
+            model.group_nav[0].bbox_min[2] = min_z;
+            model.group_nav[0].bbox_max[2] = max_z;
+            let (mut world, _) = world_with(model, vec![true]);
+            let at = Transform::from_translation(wow_to_bevy([-5.0, 5.0, 0.0]));
+            let body = world
+                .spawn((
+                    GlobalTransform::from(at),
+                    crate::world_unit::WorldUnit {
+                        height: 2.0,
+                        ..unit(None)
+                    },
+                ))
+                .id();
+            world.run_system_once(track_unit_interiors).unwrap();
+            world.get::<UnitWmoRoom>(body).unwrap().room().is_some()
+        };
+        assert!(
+            !claims(0.0, 0.0, 1.05),
+            "box top between the point and the probe: the probe is outside"
+        );
+        assert!(
+            claims(1.05, 1.05, 11.05),
+            "box bottom between the point and the probe: the probe is inside"
+        );
+        assert!(claims(0.0, 0.0, 1.1), "the probe on the box top counts");
+    }
+
+    /// `0x7c28f0` at `0x7c29a0`-`0x7c29db` overwrites the unit's shared buffer with the entity
+    /// position: the upward retry tests the box at the origin (the half-height point), not the
+    /// probe 0.1 yd above it.
+    #[test]
+    fn a_unit_retry_tests_its_group_box_at_the_origin() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        // A room floored 3 yd above the body, its box topping out at 1.05: the half-height point
+        // 1.0 is inside, the probe 1.1 is outside, and the down cast hits nothing.
+        let mut model = floors(&[(-10.0, 3.0, 0)]);
+        model.group_nav[0].bbox_min[2] = 0.0;
+        model.group_nav[0].bbox_max[2] = 1.05;
+        let (mut world, building) = world_with(model, vec![true]);
+        let at = Transform::from_translation(wow_to_bevy([-5.0, 5.0, 0.0]));
+        let body = world
+            .spawn((
+                GlobalTransform::from(at),
+                crate::world_unit::WorldUnit {
+                    height: 2.0,
+                    ..unit(None)
+                },
+            ))
+            .id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(
+            world.get::<UnitWmoRoom>(body).unwrap().room(),
+            Some(WmoRoom {
+                instance: building,
+                group: 0
+            })
+        );
+    }
+
+    /// `0x7c2e70` gives `0x7c28f0` three separate buffers: a GameObject's downward cast starts at
+    /// its probe and tests its box at anchor + 0.15, so a group boxing that point but not the
+    /// higher probe still links; the probe stays the cast's start.
+    #[test]
+    fn an_object_link_tests_its_group_box_at_the_anchor_offset() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        // The anchor 1.0 above the feet puts the box point at 1.15; the probe caps at the box top
+        // + 0.1 = 2.1. The group's box tops out at 1.5, between the two.
+        let mut model = floors(&[(-10.0, 0.0, 0)]);
+        model.group_nav[0].bbox_max[2] = 1.5;
+        let (mut world, building) = world_with(model, vec![true]);
+        let at = GlobalTransform::from_translation(wow_to_bevy([-5.0, 5.0, 0.0]));
+        let object = world
+            .spawn((
+                at,
+                unit(Some(ObjectLink {
+                    anchor: Vec3::new(0.0, 1.0, 0.0),
+                    bbox: [Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 2.0, 0.5)],
+                })),
+            ))
+            .id();
+        world.run_system_once(track_unit_interiors).unwrap();
+        assert_eq!(
+            world.get::<UnitWmoRoom>(object).unwrap().room(),
+            Some(WmoRoom {
+                instance: building,
+                group: 0
+            })
+        );
     }
 
     /// The upward cast through the real ray: a body under a floor with nothing below it links into

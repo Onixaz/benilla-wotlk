@@ -271,9 +271,8 @@ impl AreaAtPosition<'_, '_> {
     }
 
     /// The body link cast at the half-height point `mid` (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`):
-    /// the claimed group, any class, read with no per-frame scan. One call is one terrain read,
-    /// a column bounds test per placed WMO plus a link face cast for each owning the column, and
-    /// no allocation.
+    /// the claimed group, any class. One call costs one terrain height read, a column bounds
+    /// test per placed WMO plus a link face cast for each owning the column; no allocation.
     fn link_cast_at(&self, mid: Vec3) -> Option<WmoGroupAt> {
         let claim = link_cast(
             &self.wmos,
@@ -327,10 +326,11 @@ impl AreaAtPosition<'_, '_> {
         }
     }
 
-    /// `0x77fbf0`'s sample at `pos`/`mid`: the link cast's claimed group, its exact `WMOAreaTable`
-    /// row flags, and the terrain chunk's area id (`0x7a0490`). One call is one terrain area
-    /// read, the link cast and one row lookup; no allocation, no per-frame scan.
-    pub fn place_at(&self, pos: Vec3, mid: Vec3) -> PlaceSample {
+    /// `0x77fbf0`'s WMO leg at `mid`: the link cast's claimed group and its exact `WMOAreaTable`
+    /// row flags (`0x77fc64`, `0x77fc75`), 0 absent. One call costs one terrain height read, a
+    /// column bounds test per placed WMO plus a link face cast for each owning the column, and
+    /// one row lookup; no allocation.
+    pub fn link_place_at(&self, mid: Vec3) -> (Option<WmoGroupAt>, u32) {
         let claimed = self.link_cast_at(mid);
         let group_flags = claimed
             .and_then(|g| {
@@ -344,15 +344,30 @@ impl AreaAtPosition<'_, '_> {
                 )
             })
             .unwrap_or(0);
+        (claimed, group_flags)
+    }
+
+    /// `0x77fbf0`'s terrain leg at `pos` (`0x7a0490`): the terrain chunk's area id, one tile and
+    /// chunk read, no allocation.
+    pub fn terrain_area_at(&self, pos: Vec3) -> Option<u32> {
+        area_id_under(&self.streamer, &self.adt_tiles, pos)
+    }
+
+    /// `0x77fbf0`'s sample at `pos`/`mid`: the link cast's claimed group, its exact `WMOAreaTable`
+    /// row flags, and the terrain chunk's area id (`0x7a0490`). One call costs one terrain area
+    /// read, one link cast (a column bounds test per placed WMO plus a link face cast for each
+    /// owning the column) and one row lookup; no allocation.
+    pub fn place_at(&self, pos: Vec3, mid: Vec3) -> PlaceSample {
+        let (claimed, group_flags) = self.link_place_at(mid);
         PlaceSample {
             claimed,
             group_flags,
-            terrain_area: area_id_under(&self.streamer, &self.adt_tiles, pos),
+            terrain_area: self.terrain_area_at(pos),
         }
     }
 
-    /// `0x77f090` (`0x4d24a2`): the link cast's inside verdict at the half-height point `mid`,
-    /// read live with no allocation and no per-frame scan.
+    /// `0x77f090` (`0x4d24a2`): the link cast's inside verdict at the half-height point `mid`.
+    /// One call costs one link cast (`link_cast_at`); no allocation.
     pub fn inside_at(&self, mid: Vec3) -> bool {
         self.link_cast_at(mid).is_some_and(|group| !group.exterior)
     }
@@ -1183,6 +1198,54 @@ mod tests {
             .unwrap();
         assert!(sample.nearest.is_some());
         assert!(sample.inside);
+    }
+
+    /// `0x7c2a70` hands `0x7c28f0` one buffer, position + 0.1 yd (`0x9e3004`), as both the
+    /// downward cast's start and its box point (`0x7c26a1`): the sample's claim, `inside_at` and
+    /// the place all admit an interior group whose box holds the probe, not the half-height point
+    /// 0.1 yd below it.
+    #[test]
+    fn the_link_cast_box_test_reads_the_probe() {
+        let wow = [100.0, 50.0, 25.0];
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        let mid_z = wow[2] + benilla_world_collision_height() * 0.5;
+        let probe_z = mid_z + POSITION_PROBE_LIFT;
+        let sample = |model: WmoModel| {
+            let mut w = area_world();
+            seed_area(&mut w, wow, 12);
+            flatten_seeded_ground(&mut w);
+            place_wmo(&mut w, model, 1);
+            let s = w
+                .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+                .unwrap();
+            let inside = w
+                .run_system_once(move |q: AreaAtPosition| q.inside_at(mid))
+                .unwrap();
+            let place = w
+                .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
+                .unwrap();
+            (
+                s.nearest.is_some(),
+                s.inside,
+                inside,
+                place.claimed.is_some(),
+            )
+        };
+        assert!(probe_z > mid_z + 0.05);
+        let mut over_top = wmo_floor(59, 1934, [100.0, 50.0], 10.0);
+        over_top.group_nav[0].bbox_max[2] = mid_z + 0.05;
+        assert_eq!(
+            sample(over_top),
+            (false, false, false, false),
+            "the box tops out between the point and the probe: no claim"
+        );
+        let under_bottom = wmo_floor(59, 1934, [100.0, 50.0], mid_z + 0.07);
+        assert_eq!(
+            sample(under_bottom),
+            (true, true, true, true),
+            "the box starts between the point and the probe, holding the probe: claimed"
+        );
     }
 
     /// No `wmoID` skip (`0x7a18d0` reads `[map+0x120]+0x20` whatever it is): a nearer unnamed
