@@ -2815,9 +2815,9 @@ fn the_player_place_reads_the_live_link_before_the_zone_step() {
 /// `0x77fbf0` walks the link list the player's map entity holds, which `0x780240` rebuilds
 /// (`0x7a1bc0` at `0x7804e9`) on a pose move and `0x7a1e90` rebuilds whenever the list is empty
 /// (`0x7a204b`-`0x7a2054`, calling `0x7a1bc0` at `0x7a2057`), so a building that leaves re-casts
-/// on the next tick; 12340 relinks no standing entity when a building arrives. Benilla keys the
-/// re-test on the placement spawn epoch, which moves on every placement spawn, handoff and
-/// release, so a building streamed in after the player is placed re-casts too. A standing player
+/// on the next tick, and an arriving building empties the lists its group's box overlaps
+/// (`0x7b6110` calls `0x7c1f20` at `0x7b63ae`), so it re-casts too. Benilla keys the re-test on
+/// the placement spawn epoch, which moves on every placement spawn, handoff and release. A standing player
 /// with no placement change casts nothing; a move or a placement change re-casts.
 #[test]
 fn the_player_place_casts_on_a_move_or_a_placement_change() {
@@ -2864,8 +2864,8 @@ fn the_player_place_casts_on_a_move_or_a_placement_change() {
         "the claimed building leaving re-casts with no residency change"
     );
     // A second copy of the resident model arrives over the standing player: the residency set is
-    // unchanged. 12340 relinks no standing entity on an arrival; benilla re-casts on the placement
-    // epoch so a building streamed in after the player is placed is seen.
+    // unchanged. Its arrival empties the player's link list (`0x7c1f20` at `0x7b63ae`), so it
+    // re-casts.
     let copy = spawn_instance(&mut rig, here_bevy, handle.clone(), 0, 1);
     note_placement(&mut rig);
     rig.run(1);
