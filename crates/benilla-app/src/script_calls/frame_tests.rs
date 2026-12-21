@@ -3531,6 +3531,7 @@ fn a_go_chains_before_it_releases_then_updates_the_selection() {
             target_mask: 0,
             src: None,
             dest: None,
+            power: None,
             ammo: None,
             item_caster: None,
             trajectory: None,

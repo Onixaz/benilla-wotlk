@@ -92,7 +92,7 @@ out of scope is closed with the reason.
   means "no install", which is how the no-install boot is tested on a machine that has one.
 - **Without the install, green is hollow.** Well over a thousand tests read the install and skip
   when it is absent, and a few dozen more read a corpus of addons
-  (`BENILLA_ADDON_CORPUS=<a folder of addons>`, or a `wow-addons-vanilla` link at the root),
+  (`BENILLA_ADDON_CORPUS=<a folder of 3.3.5a addons>`, or a `wow-addons-wotlk` link at the root),
   third-party content that is not in this repo. `scripts/check.sh` runs them and prints how many
   skipped and why. Where the data is, a skip is a failure: the check sets
   `BENILLA_REQUIRE_DATA=1` when the install resolves and `BENILLA_REQUIRE_CORPUS=1` when the

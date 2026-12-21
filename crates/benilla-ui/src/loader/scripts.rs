@@ -5,14 +5,15 @@ use crate::framexml::Element;
 use super::{children_named, Loader};
 
 impl Loader<'_> {
-    /// `<Scripts>`: `SetScript` for each handler. Returns the `OnLoad`, which the caller fires
+    /// `<Scripts>`: `SetScript` for each handler under its authoring template/file's taint
+    /// (`0x48f400`, `0x48fef0`). Returns the `OnLoad` and its taint, which the caller fires
     /// bottom-up.
     pub(super) fn apply_scripts(
         &mut self,
         el: &Element,
         wrapper: &Table,
         dbg: &str,
-    ) -> Option<Function> {
+    ) -> Option<(Function, u8)> {
         let mut onload = None;
         let mut scripts_iter = children_named(el, "Scripts").peekable();
         scripts_iter.peek()?;
@@ -29,6 +30,7 @@ impl Loader<'_> {
         for scripts in scripts_iter {
             for handler in &scripts.children {
                 let name = handler.tag.clone();
+                let handler_taint = handler.taint;
                 // An empty body clears the handler to nil, but a whitespace one is an empty
                 // function: `SetScript` tests only NULL and the first byte, and nothing trims the
                 // body. The stock blanks (`BuffFrame.xml:101`) are whitespace, so their `GetScript`
@@ -39,7 +41,9 @@ impl Loader<'_> {
                 } else if cleared {
                     None
                 } else {
-                    match self.compile_handler(handler, &name, dbg) {
+                    match crate::script::taint::run_as(handler_taint, || {
+                        self.compile_handler(handler, &name, dbg)
+                    }) {
                         Some(f) => Some(f),
                         None => continue,
                     }
@@ -58,12 +62,14 @@ impl Loader<'_> {
                         continue;
                     }
                 };
-                if let Err(e) = crate::script::object::events_regions::set_script(
-                    self.lua(),
-                    wrapper,
-                    kind,
-                    func.clone(),
-                ) {
+                if let Err(e) = crate::script::taint::run_as(handler_taint, || {
+                    crate::script::object::events_regions::set_script(
+                        self.lua(),
+                        wrapper,
+                        kind,
+                        func.clone(),
+                    )
+                }) {
                     self.warn_once(
                         &format!("script:{name}"),
                         format!("{dbg}: SetScript(\"{name}\") unsupported in v1: {e}"),
@@ -106,7 +112,7 @@ impl Loader<'_> {
                 }
                 if name.eq_ignore_ascii_case("OnLoad") {
                     // A cleared `OnLoad` also unsets a template's, or the caller would fire it.
-                    onload = func;
+                    onload = func.map(|f| (f, handler_taint));
                 }
             }
         }
@@ -160,7 +166,7 @@ impl Loader<'_> {
             return None;
         }
         let cache = self.handler_cache();
-        let key = format!("{name}\0{body}");
+        let key = format!("{}\0{name}\0{body}", handler.taint);
         if let Some(f) = cache
             .as_ref()
             .and_then(|c| c.raw_get::<Option<Function>>(key.as_str()).ok().flatten())
@@ -204,10 +210,10 @@ impl Loader<'_> {
         Some(t)
     }
 
-    /// Fire a captured `OnLoad` under the event path's convention, `this` set and restored; an
-    /// error is recorded, never propagated.
-    pub(super) fn fire_onload(&mut self, wrapper: &Table, func: &Function, dbg: &str) {
-        if let Err(e) = self.invoke_handler(wrapper, func) {
+    /// Fire a captured `OnLoad` under its authoring taint and the event path's convention (`this`
+    /// set and restored); an error is recorded, never propagated.
+    pub(super) fn fire_onload(&mut self, wrapper: &Table, func: &Function, taint: u8, dbg: &str) {
+        if let Err(e) = crate::script::taint::run_as(taint, || self.invoke_handler(wrapper, func)) {
             self.report_dispatched_error(format!("{dbg}: OnLoad: {e}"));
         }
     }

@@ -62,6 +62,7 @@ fn go(caster: u64, spell_id: u32) -> SessionEvent {
         target_mask: 0,
         src: None,
         dest: None,
+        power: None,
         ammo: None,
         item_caster: None,
         trajectory: None,

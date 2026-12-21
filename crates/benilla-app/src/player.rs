@@ -429,13 +429,15 @@ impl Plugin for PlayerPlugin {
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
         );
         #[cfg(target_os = "macos")]
-        app.add_systems(
-            PreUpdate,
-            camera::poll_macos_mouse_delta
-                .after(bevy::input::InputSystems)
-                .before(crate::loading_screen::CoverInput)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
-        );
+        app.insert_resource(crate::bindings::RelativeMoves::Polled)
+            .add_systems(
+                PreUpdate,
+                camera::poll_macos_mouse_delta
+                    .after(bevy::input::InputSystems)
+                    .before(crate::loading_screen::CoverInput)
+                    .run_if(resource_equals(crate::bindings::RelativeMoves::Polled))
+                    .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
+            );
     }
 }
 

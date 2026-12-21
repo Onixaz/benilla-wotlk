@@ -35,7 +35,7 @@ fn a_recorded_launcher_folder_is_where_a_dev_build_looks() {
         );
         assert_eq!(
             benilla_formats::addon_corpus_candidates(),
-            vec![checkout.join("wow-addons-vanilla")],
+            vec![checkout.join("wow-addons-wotlk")],
             "the corpus is benilla's whoever the launcher is"
         );
     } else {

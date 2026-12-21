@@ -198,17 +198,16 @@ fn the_use_column_can_fail() {
     );
 }
 
-/// `!OmniCC` is never `raised`: its output is a `FontString` on an anonymous mouse-disabled frame,
-/// so it is `untouched`. Bagnon's item slots must be reachable (`driven >= 1` on a `BagnonItem*`
-/// frame); whether they raise is not asserted here.
+/// OmniCC is never `raised`: its output is a `FontString` on an anonymous mouse-disabled frame, so
+/// it is `untouched`. Bagnon's window must be reachable (`driven >= 1` on a frame of its own);
+/// whether that raises is not asserted here.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn bagnon_is_reachable_and_omnicc_is_not_broken() {
     benilla_formats::wow_data_or_skip!();
     // A skip the gate can refuse (`benilla_formats::install`).
     let corpus = benilla_formats::addon_corpus_or_skip!();
     let fx = Fixtures::new("oracle");
-    for name in ["!OmniCC", "Bagnon", "Bagnon_Core", "Bagnon_Forever"] {
+    for name in ["OmniCC", "Bagnon", "Bagnon_Forever"] {
         #[cfg(unix)]
         std::os::unix::fs::symlink(corpus.join(name), fx.root().join(name)).unwrap();
         #[cfg(windows)]
@@ -222,11 +221,11 @@ fn bagnon_is_reachable_and_omnicc_is_not_broken() {
             .unwrap_or_else(|| panic!("{name} is not in the corpus"))
     };
 
-    let omni = row("!OmniCC");
+    let omni = row("OmniCC");
     assert_ne!(
         omni.used.verdict(),
         Used::Raised,
-        "!OmniCC draws in the live client and works; a column that calls it broken is broken \
+        "OmniCC draws in the live client and works; a column that calls it broken is broken \
          itself: {:?}",
         omni.used.errors
     );
@@ -234,8 +233,8 @@ fn bagnon_is_reachable_and_omnicc_is_not_broken() {
     let bagnon = row("Bagnon");
     assert!(
         bagnon.used.driven >= 1,
-        "Bagnon draws bag slots a player can put a cursor on; the probe must be able to reach \
-         at least one (drew={:?} touchable={})",
+        "Bagnon draws a window a player can put a cursor on; the probe must be able to reach \
+         at least one of its frames (drew={:?} touchable={})",
         bagnon.render.frames,
         bagnon.used.touchable
     );
@@ -244,8 +243,8 @@ fn bagnon_is_reachable_and_omnicc_is_not_broken() {
             .used
             .frames
             .iter()
-            .any(|f| f.starts_with("BagnonItem")),
-        "…and the thing it touched must be a SLOT — the exact widget a player hovers: {:?}",
+            .any(|f| f.starts_with("BagnonFrameinventory") || f.starts_with("BagnonMoneyFrame")),
+        "…and the thing it touched must be Bagnon's own — the window a player hovers: {:?}",
         bagnon.used.frames
     );
 }

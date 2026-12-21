@@ -283,7 +283,7 @@ fn skipped_under(required: bool, switch: &str, what: &str, looked_in: &[PathBuf]
 }
 
 /// The third-party addon corpus the UI engine's real-addon tests run against, or `None`:
-/// `$BENILLA_ADDON_CORPUS` (set and empty: none), then `<benilla's checkout>/wow-addons-vanilla`
+/// `$BENILLA_ADDON_CORPUS` (set and empty: none), then `<benilla's checkout>/wow-addons-wotlk`
 /// (`dev` only), a gitignored link beside `WoW`. Never a folder beside the checkout, which depends
 /// on where the checkout sits.
 pub fn addon_corpus() -> Option<PathBuf> {
@@ -308,7 +308,7 @@ fn addon_corpus_candidates_from(override_dir: Option<PathBuf>) -> Vec<PathBuf> {
     // benilla's checkout, dev builds only, whoever the launcher is: the corpus tests are benilla's.
     #[cfg(feature = "dev")]
     if let Some(root) = benilla_checkout() {
-        out.push(root.join("wow-addons-vanilla"));
+        out.push(root.join("wow-addons-wotlk"));
     }
     out
 }
@@ -324,7 +324,7 @@ macro_rules! addon_corpus_or_skip {
             Some(root) => root,
             None => {
                 $crate::skipped_corpus(
-                    "no vanilla addon corpus (set $BENILLA_ADDON_CORPUS)",
+                    "no 3.3.5a addon corpus (set $BENILLA_ADDON_CORPUS)",
                     &$crate::addon_corpus_candidates(),
                 );
                 return $ret;
@@ -558,10 +558,7 @@ mod tests {
         let c = addon_corpus_candidates_from(Some(PathBuf::from("/opt/corpus")));
         assert_eq!(
             c,
-            vec![
-                PathBuf::from("/opt/corpus"),
-                root.join("wow-addons-vanilla")
-            ],
+            vec![PathBuf::from("/opt/corpus"), root.join("wow-addons-wotlk")],
             "{c:?}"
         );
         for c in addon_corpus_candidates_from(None) {
@@ -615,7 +612,7 @@ mod tests {
         skipped_under(
             true,
             "BENILLA_REQUIRE_CORPUS",
-            "no vanilla addon corpus",
+            "no 3.3.5a addon corpus",
             &[PathBuf::from("/nowhere")],
         );
     }

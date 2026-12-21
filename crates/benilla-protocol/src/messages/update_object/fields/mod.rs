@@ -142,6 +142,8 @@ struct Shadow {
     mount_kept: u32,
     /// The form our own cancel dropped ahead of the server (`[unit+0x9f4]`, `0x721d82`), until the form byte next moves (`0x6da174`).
     form_suppressed: bool,
+    /// The five-second mana rule deadline in frame ms (`[unit+0xfd4]`, `0x71c390`), 0 when unarmed.
+    mana_regen_interrupt_ms: u32,
 }
 
 /// An object's descriptor length in dwords: the `*_END` of its innermost block, so a Player spans
@@ -483,6 +485,18 @@ impl ObjectFields {
     /// The predicted health while one stands.
     fn predicted_health(&self) -> Option<u32> {
         self.shadow.as_deref()?.health
+    }
+
+    /// Arm the five-second mana rule cell (`[unit+0xfd4]`, `0x71c390`) with `frame_ms + 5000`.
+    pub fn set_mana_regen_interrupt(&mut self, until_ms: u32) {
+        self.shadow.get_or_insert_default().mana_regen_interrupt_ms = until_ms;
+    }
+
+    /// The five-second mana rule deadline in frame ms (`[unit+0xfd4]`), 0 when unarmed.
+    pub fn mana_regen_interrupt(&self) -> u32 {
+        self.shadow
+            .as_deref()
+            .map_or(0, |s| s.mana_regen_interrupt_ms)
     }
 
     /// `SMSG_DISMOUNT` (`0x741a40`): the mount reads 0 until its field next moves. Whether it

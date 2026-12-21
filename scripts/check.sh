@@ -12,7 +12,7 @@
 # workspace even with no changes.
 # Where the install resolves (WOW_DATA, or the resolver's own ladder), BENILLA_REQUIRE_DATA=1 turns
 # an install-gated skip into a failure; where the addon corpus does (BENILLA_ADDON_CORPUS, or the
-# `wow-addons-vanilla` link), BENILLA_REQUIRE_CORPUS=1 does the same for a corpus-gated one. The
+# `wow-addons-wotlk` link), BENILLA_REQUIRE_CORPUS=1 does the same for a corpus-gated one. The
 # no-install rungs run only where some data was found: elsewhere the first run already had none.
 #
 #   scripts/check.sh
@@ -163,7 +163,7 @@ if cargo build -q -p benilla -p benilla-formats --example where >/dev/null 2>&1;
     wow_data="$("${CARGO_TARGET_DIR:-target}/debug/examples/where" 2>/dev/null || true)"
 fi
 corpus="${BENILLA_ADDON_CORPUS-}"
-[ -z "${BENILLA_ADDON_CORPUS+set}" ] && [ -d "$root/wow-addons-vanilla" ] && corpus="$root/wow-addons-vanilla"
+[ -z "${BENILLA_ADDON_CORPUS+set}" ] && [ -d "$root/wow-addons-wotlk" ] && corpus="$root/wow-addons-wotlk"
 [ -n "$corpus" ] && [ ! -d "$corpus" ] && corpus=""
 # Each switch follows its own data: a machine with the install and no corpus still requires every
 # install-gated test, which is most of them.
