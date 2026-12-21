@@ -1136,9 +1136,10 @@ pub(crate) fn apply_predicted_health(
 
 /// `SMSG_SPELL_START` (`0x806897`) and `SMSG_SPELL_GO` (`0x80e690`) power word (`castFlags & 0x800`):
 /// updates predicted health (`-2`, `0x716050`) or predicted power (`0x722c50`) unless
-/// `UNIT_FIELD_FLAGS_2 & 0x100` is set, leaves rune spells (`5`) to `on_rune_packet`, and on a
-/// mana `SMSG_SPELL_GO` arms the five-second mana rule (`0x71c390`, `frame_ms + 5000`) regardless
-/// of `UNIT_FIELD_FLAGS_2 & 0x100`.
+/// `UNIT_FIELD_FLAGS_2 & 0x100` is set, and on a mana `SMSG_SPELL_GO` arms the five-second mana
+/// rule (`0x71c390`, `frame_ms + 5000`) regardless of `UNIT_FIELD_FLAGS_2 & 0x100`. A rune spell
+/// (`5`) leaves its rune block to `on_rune_packet`; the start alone then sets predicted power 5 as
+/// well, in its second set after the switch (`0x80690b`-`0x80692a`), which the go has not.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_cast_power(
     caster: u64,
@@ -1163,12 +1164,12 @@ pub(crate) fn apply_cast_power(
     let Ok(store) = stores.get(entity) else {
         return;
     };
-    // Only units carry predicted power/health (`0x806885` type mask `0x8`).
-    if matches!(
+    // Only a unit is looked up (`0x806885`, `0x80e638`: type mask `0x8`).
+    if !matches!(
         store.0.object_type(),
         Some(
-            benilla_protocol::messages::ObjectType::GameObject
-                | benilla_protocol::messages::ObjectType::Object
+            benilla_protocol::messages::ObjectType::Unit
+                | benilla_protocol::messages::ObjectType::Player
         )
     ) {
         return;
@@ -1180,7 +1181,11 @@ pub(crate) fn apply_cast_power(
                 apply_predicted_health(caster, power, index, stores);
             }
         }
-        POWER_RUNES => {}
+        POWER_RUNES => {
+            if !is_go && !skip_predict {
+                apply_predicted_power(caster, POWER_RUNES as u8, power, index, stores, me, ui);
+            }
+        }
         ty => {
             if !skip_predict {
                 if let Ok(ty_u8) = u8::try_from(ty) {
@@ -3097,20 +3102,25 @@ mod tests {
     /// `SMSG_SPELL_START` (`0x806897`) and `SMSG_SPELL_GO` (`0x80e690`) power word (`castFlags & 0x800`):
     /// mana go sets predicted power and arms the five-second cell (`0x71c390`), start never arms
     /// the cell, `UNIT_FIELD_FLAGS_2 & 0x100` skips the predicted copy but not the go's cell,
-    /// health-cost (`-2`) sets predicted health, and rune (`5`) touches neither.
+    /// health-cost (`-2`) sets predicted health, a rune (`5`) go touches neither while a rune start
+    /// sets predicted power 5 (`0x80690b`), and a caster that is not a unit is left alone.
     #[test]
     fn cast_power_word_updates_predicted_power_health_and_five_second_rule() {
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
             FIELD_UNIT_MAXPOWER1, FIELD_UNIT_POWER1,
         };
+        let power6 = FIELD_UNIT_POWER1 + 5;
+        let maxpower6 = FIELD_UNIT_MAXPOWER1 + 5;
         use bevy::ecs::system::RunSystemOnce;
         const ME: u64 = 1;
-        let mk_world = |flags2: u32| {
+        let mk_typed = |object_type: u32, flags2: u32| {
             let mut world = World::new();
             let e = world
                 .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-                    (FIELD_OBJECT_TYPE, 0x19),
+                    (FIELD_OBJECT_TYPE, object_type),
+                    (power6, 8),
+                    (maxpower6, 8),
                     (FIELD_UNIT_HEALTH, 500),
                     (FIELD_UNIT_MAXHEALTH, 500),
                     (FIELD_UNIT_POWER1, 200),
@@ -3124,6 +3134,7 @@ mod tests {
             world.insert_resource(crate::ui_script::live::UiEvents::default());
             (world, e)
         };
+        let mk_world = |flags2: u32| mk_typed(0x19, flags2);
         let run = |world: &mut World, power_type: u32, word: u32, is_go: bool, frame_ms: u32| {
             let spell = benilla_formats::SpellDisplay {
                 power_type,
@@ -3182,12 +3193,30 @@ mod tests {
         assert_eq!(f.unit_predicted_health(), Some(420));
         assert_eq!(f.mana_regen_interrupt(), 0);
 
-        // Rune spell (5) leaves predicted power/health untouched and does not arm the cell.
+        // Rune spell (5) go leaves predicted power/health untouched and does not arm the cell.
         let (mut w, e) = mk_world(0);
-        run(&mut w, 5, 42, true, 10_000);
+        run(&mut w, 5, 6, true, 10_000);
         let f = &w.get::<ObjectStore>(e).unwrap().0;
         assert_eq!(f.unit_power(0), Some(200));
+        assert_eq!(f.unit_power(5), Some(8));
         assert_eq!(f.unit_predicted_health(), Some(500));
+        assert_eq!(f.mana_regen_interrupt(), 0);
+
+        // Rune spell start: the second set after the switch writes predicted power 5.
+        let (mut w, e) = mk_world(0);
+        run(&mut w, 5, 6, false, 10_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
+        assert_eq!(f.unit_power(5), Some(6));
+        assert_eq!(f.unit_power(0), Some(200));
+        // ... unless `UNIT_FIELD_FLAGS_2 & 0x100`, which gates both sets.
+        let (mut w, e) = mk_world(0x100);
+        run(&mut w, 5, 6, false, 10_000);
+        assert_eq!(w.get::<ObjectStore>(e).unwrap().0.unit_power(5), Some(8));
+
+        // A caster that is not a unit (a GameObject's type mask) is not looked up.
+        let (mut w, e) = mk_typed(0x21, 0);
+        run(&mut w, 0, 120, true, 10_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
         assert_eq!(f.mana_regen_interrupt(), 0);
     }
 }
