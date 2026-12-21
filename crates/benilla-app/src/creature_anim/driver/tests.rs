@@ -7700,7 +7700,7 @@ fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
 struct PinSpell {
     spell: u32,
     kit: u32,
-    anim: u16,
+    anim: Option<u16>,
     kit_flags: u32,
     auras: [u32; 3],
     cast_anim: Option<u16>,
@@ -7711,10 +7711,19 @@ impl PinSpell {
         Self {
             spell,
             kit,
-            anim,
+            anim: Some(anim),
             kit_flags: 0,
             auras: [0; 3],
             cast_anim: None,
+        }
+    }
+
+    /// A state kit whose `AnimID` is `-1`: the mount arms' `>= 0` test skips it (`0x724ac8`,
+    /// `0x71e9e8`).
+    fn state_without_anim(spell: u32, kit: u32) -> Self {
+        Self {
+            anim: None,
+            ..Self::state(spell, kit, 0)
         }
     }
 }
@@ -7754,7 +7763,7 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
             s.kit,
             VisualKit {
                 id: s.kit,
-                anim_id: Some(s.anim),
+                anim_id: s.anim,
                 flags: s.kit_flags,
                 ..Default::default()
             },
@@ -8877,4 +8886,257 @@ fn a_live_override_takes_a_masked_torso_overlay() {
         bevy::animation::RepeatAnimation::Forever,
         "the looping kit anim keeps its own loop on the spine"
     );
+}
+
+/// A mount aura's state-kit `AnimID` becomes the mounted rider's animation: 91 by default
+/// (`0x73f660`), the kit's id on the add edge (`0x724820`) for every unit, resolved through the
+/// rider model's fallbacks (`0x7385c0`), and reset to 91 for our own player only on removal
+/// (`0x71e930`).
+mod mount_anim {
+    use super::*;
+
+    const FIELD_MOUNTDISPLAYID: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+    const MOUNT_ANIM: u16 = 91;
+    const KIT_ANIM: u16 = 193;
+    const MOUNT_SPELL: u32 = 458;
+    const MOUNT_KIT: u32 = 1;
+
+    fn rider_model(anim: Option<u16>) -> ModelAnimations {
+        let mut clips = vec![clip(0, 1, true), clip(MOUNT_ANIM, 2, true)];
+        if let Some(anim) = anim {
+            clips.push(clip(anim, 3, true));
+        }
+        ModelAnimations {
+            graph: Handle::default(),
+            clips,
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// A mount spell carrying a mount aura (78) in its third effect slot.
+    fn mount_pin(anim: Option<u16>) -> PinSpell {
+        let mut s = match anim {
+            Some(anim) => PinSpell::state(MOUNT_SPELL, MOUNT_KIT, anim),
+            None => PinSpell::state_without_anim(MOUNT_SPELL, MOUNT_KIT),
+        };
+        s.auras = [0, 0, benilla_formats::SPELL_AURA_MOUNTED];
+        s
+    }
+
+    fn spawn_rider(
+        app: &mut App,
+        mount_display: u32,
+        self_player: bool,
+        model: ModelAnimations,
+    ) -> Entity {
+        let mut e = app.world_mut().spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                mount_display,
+            )])),
+            MovementState::default(),
+        ));
+        if self_player {
+            e.insert(crate::net::SelfPlayer);
+        }
+        e.id()
+    }
+
+    fn set_mount(app: &mut App, unit: Entity, display: u32) {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                display,
+            )])));
+    }
+
+    fn mount_anim_of(app: &App, unit: Entity) -> u16 {
+        app.world()
+            .entity(unit)
+            .get::<crate::entities::mount::MountAnim>()
+            .expect("a unit has its mount animation")
+            .0
+    }
+
+    fn playing(app: &App, unit: Entity, node: u32) -> bool {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(AnimationNodeIndex::new(node as usize))
+    }
+
+    /// The aura lands while on foot; mounting then seats the rider on the kit's anim (`0x73d5d0`).
+    #[test]
+    fn a_mount_auras_state_kit_anim_seats_the_rider_on_mount_up() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let unit = spawn_rider(&mut app, 0, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "standing, unmounted");
+
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(
+            mount_anim_of(&app, unit),
+            KIT_ANIM,
+            "the kit AnimID is stored for every unit on the add edge"
+        );
+        assert_eq!(gait_of(&app, unit), Some(0), "unmounted: no seat pose");
+
+        set_mount(&mut app, unit, 2404);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(KIT_ANIM),
+            "the mount attach seats the rider on the stored animation"
+        );
+        assert!(playing(&app, unit, 3), "the kit's clip");
+    }
+
+    /// The aura lands while mounted; the next base play re-points the rider (`0x7385c0`).
+    #[test]
+    fn a_mount_aura_arriving_while_mounted_repoints_the_rider() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let unit = spawn_rider(&mut app, 2404, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(MOUNT_ANIM));
+        assert!(playing(&app, unit, 2), "Mount(91)");
+
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(mount_anim_of(&app, unit), KIT_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(KIT_ANIM));
+        assert!(playing(&app, unit, 3), "the kit's clip replaces Mount");
+    }
+
+    /// A state kit whose `AnimID` is `-1` stores nothing: the rider keeps Mount (91).
+    #[test]
+    fn a_mount_auras_minus_one_anim_keeps_mount() {
+        let mut app = pin_state_kit_app(&[mount_pin(None)]);
+        let unit = spawn_rider(&mut app, 2404, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(mount_anim_of(&app, unit), MOUNT_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(MOUNT_ANIM));
+        assert!(playing(&app, unit, 2));
+    }
+
+    /// Removing the aura resets our own player's mount animation to 91; another unit keeps the
+    /// kit's id, as 12340's active-player branch does (`0x71e930`).
+    #[test]
+    fn a_mount_auras_removal_resets_the_mount_anim_for_our_own_player_only() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let me = spawn_rider(&mut app, 2404, true, rider_model(Some(KIT_ANIM)));
+        let other = spawn_rider(&mut app, 2404, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        for unit in [me, other] {
+            crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        }
+        app.update();
+        app.update();
+        for unit in [me, other] {
+            assert_eq!(gait_of(&app, unit), Some(KIT_ANIM));
+        }
+
+        for unit in [me, other] {
+            crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[]);
+        }
+        app.update();
+        app.update();
+        assert_eq!(mount_anim_of(&app, me), MOUNT_ANIM);
+        assert_eq!(gait_of(&app, me), Some(MOUNT_ANIM));
+        assert!(playing(&app, me, 2), "our own player sits back in Mount");
+        assert_eq!(
+            mount_anim_of(&app, other),
+            KIT_ANIM,
+            "another unit keeps the kit's id"
+        );
+        assert_eq!(gait_of(&app, other), Some(KIT_ANIM));
+        assert!(playing(&app, other, 3));
+    }
+
+    /// A rider model lacking the kit's anim plays its `AnimationData.dbc` fallback (`0x7385c0`).
+    #[test]
+    fn a_mount_auras_anim_resolves_through_the_rider_models_fallbacks() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let row = |fallback: u16, behavior: u16| AnimEntry {
+            weapon_flags: 0,
+            fallback,
+            flags: 0,
+            behavior,
+            tier: 0,
+        };
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0, 0)),
+            (MOUNT_ANIM, row(0, 0)),
+            (KIT_ANIM, row(MOUNT_ANIM, KIT_ANIM)),
+        ])));
+        let unit = spawn_rider(&mut app, 0, false, rider_model(None));
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        set_mount(&mut app, unit, 2404);
+        app.update();
+        assert_eq!(
+            drv_of(&app, unit).gait,
+            Some(KIT_ANIM),
+            "the requested mount animation"
+        );
+        assert!(
+            playing(&app, unit, 2),
+            "the model lacks 193, so it plays 91's clip through the fallback"
+        );
+    }
+
+    /// `0x738f0a`-`0x738f88`: a mounted torso holding the mount animation releases the key bone
+    /// when the base holds it too.
+    #[test]
+    fn a_mounted_torso_holding_the_mount_anim_releases_the_key_bone() {
+        const ANIM: u16 = 14; // the upper set (14..=36), never the full set
+        let mut app = pin_state_kit_app(&[mount_pin(Some(ANIM))]);
+        let mut upper = clip(ANIM, 3, true);
+        upper.upper_node = Some(AnimationNodeIndex::new(20));
+        let model = ModelAnimations {
+            clips: vec![clip(0, 1, true), clip(MOUNT_ANIM, 2, true), upper],
+            ..rider_model(None)
+        };
+        let unit = spawn_rider(&mut app, 2404, false, model);
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(ANIM), "base holds the mount anim");
+        assert!(playing(&app, unit, 3));
+
+        // A torso play of that same animation arms the key bone, which the base play releases.
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: ANIM,
+            seq: 2,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert!(
+            drv_of(&app, unit).overlay.is_none(),
+            "the torso key bone is unset when base and torso both hold the mount anim"
+        );
+        assert!(!playing(&app, unit, 20), "the upper node is stopped");
+        assert_eq!(gait_of(&app, unit), Some(ANIM));
+        assert!(playing(&app, unit, 3));
+    }
 }

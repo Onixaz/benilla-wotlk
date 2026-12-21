@@ -14,12 +14,14 @@ use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
 
 use crate::aura_visual::AuraProc;
+use crate::entities::mount::MountAnim;
 use crate::entities::ItemDisplays;
 use crate::items::{ItemObject, Items};
 use crate::net::{FieldChanged, NetCommands, NetEntity, ObjectStore};
 use crate::unit_auras::UnitAuras;
 use benilla_assets::{LockRecover, WorldAssets};
 
+use super::select;
 use super::{
     anim_kit_flag, AnimKitEffect, AnimKitEffectAdd, AnimKitEffects, AnimPlayFlags,
     BaseAnimRecompute, BaseRearm, CastEvent, CastEventKind, CastHold, EmoteAnim, ItemModel,
@@ -3357,6 +3359,9 @@ type AuraArmLanes<'w, 's> = (
     Res<'w, Time>,
     MessageWriter<'w, AnimKitEffectAdd>,
     TorsoAnims<'w, 's>,
+    // Each unit's mount animation (`unit+0xb7c`), set by a mount aura's add and reset on its
+    // removal for our own player (`0x724820`, `0x71e930`).
+    Query<'w, 's, &'static mut MountAnim>,
 );
 
 /// One state-kit play the applied core admits: the unit, the spell and the play's guid;
@@ -3439,6 +3444,31 @@ pub(crate) fn apply_anim_kit_effects(
     }
 }
 
+/// The mount animation a spell's first `SpellVisual` row's state kit names (`0x724820`,
+/// `0x71e930`): the kit's `AnimID` when at least 0, for a spell with a mount aura (78) in any
+/// effect slot (`SpellVisualID[0]`, never the low-violence pick).
+fn mount_anim_of(
+    spells: &crate::ui_action::Spells,
+    visuals: &SpellVisualCatalog,
+    spell_id: u32,
+) -> Option<u16> {
+    let display = spells.catalog.get(spell_id)?;
+    if !display
+        .effect_apply_aura
+        .contains(&benilla_formats::SPELL_AURA_MOUNTED)
+    {
+        return None;
+    }
+    if display.visual == 0 {
+        return None;
+    }
+    let kit_id = visuals.stages(display.visual)?.state;
+    if kit_id == 0 {
+        return None;
+    }
+    visuals.kit(kit_id)?.anim_id
+}
+
 /// Arm and reap each aura slot's state kit (stage 2) off the unit's [`UnitAuras`], per slot as
 /// 12340 does: a slot taking a spell plays its kit, also on a unit streamed in mid-aura (its first
 /// `SMSG_AURA_UPDATE_ALL`), and a slot losing it clears the spell. 12340's applied core
@@ -3472,7 +3502,7 @@ pub(crate) fn arm_aura_state_fx(
     // runs once per DBC-resource arrival.
     units: Query<(Entity, &UnitAuras)>,
     changed: Query<Entity, Changed<UnitAuras>>,
-    self_store: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
+    self_store: Query<(Entity, &ObjectStore), With<crate::net::SelfPlayer>>,
     visuals: Option<Res<SpellVisuals>>,
     spells: Option<Res<crate::ui_action::Spells>>,
     mut fx: MessageWriter<SpellKitFx>,
@@ -3499,12 +3529,13 @@ pub(crate) fn arm_aura_state_fx(
         time,
         mut anim_effects,
         torsos,
+        mut mount_anims,
     ) = lanes;
     // No active player sees nothing gated (`0x72496a` returns on a null player).
-    let vision = self_store
-        .iter()
-        .next()
-        .and_then(|s| s.0.player_aura_vision())
+    let self_player = self_store.iter().next();
+    let self_entity = self_player.map(|(entity, _)| entity);
+    let vision = self_player
+        .and_then(|(_, s)| s.0.player_aura_vision())
         .unwrap_or(0);
     let vision_changed = std::mem::replace(&mut state.vision, vision) ^ vision;
     let full_sweep = vision_changed != 0
@@ -3638,6 +3669,27 @@ pub(crate) fn arm_aura_state_fx(
             }
         }
         state.slots.insert(entity, next);
+        // `0x71e930`: our own player's mount animation returns to 91 when a mount aura's state kit
+        // AnimID it still holds leaves; another unit keeps the value. The removal core runs for
+        // every slot that moved, stored or not, before any add (`0x72f5d0`).
+        if Some(entity) == self_entity {
+            if let Ok(mut mount) = mount_anims.get_mut(entity) {
+                let vanished = prev
+                    .iter()
+                    .filter(|p| {
+                        let now = auras.iter().find(|a| a.slot == p.slot);
+                        now.is_none_or(|a| a.spell_id != p.spell_id && p.active)
+                    })
+                    .map(|p| p.spell_id);
+                for spell_id in vanished.chain(removed.iter().copied()) {
+                    if let Some(anim) = mount_anim_of(spells, &visuals.0, spell_id) {
+                        if mount.0 == anim && mount.0 != select::MOUNT {
+                            mount.0 = select::MOUNT;
+                        }
+                    }
+                }
+            }
+        }
         for spell_id in removed {
             debug!("anim: aura state kit reaped ({entity}, spell {spell_id})");
             let kit = state_kit(spell_id);
@@ -3654,6 +3706,15 @@ pub(crate) fn arm_aura_state_fx(
             done.write(StateDoneKit { entity, spell_id });
         }
         for aura in added {
+            // `0x724820`: a mount aura stores its first visual's state kit AnimID as the unit's
+            // mount animation, for every unit.
+            if let Some(anim) = mount_anim_of(spells, &visuals.0, aura.spell_id) {
+                if let Ok(mut mount) = mount_anims.get_mut(entity) {
+                    if mount.0 != anim {
+                        mount.0 = anim;
+                    }
+                }
+            }
             admit(
                 &mut state.deferred,
                 entity,

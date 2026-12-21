@@ -316,6 +316,8 @@ type UnitData = (
             Has<super::SplineDrowns>,
             // A server-moved body: its walk on its path is its block's.
             Option<&'static crate::net::UnitBody>,
+            // The unit's mount animation (`0x73f660`, `0x724820`, `0x71e930`).
+            Option<&'static crate::entities::mount::MountAnim>,
         ),
     ),
 );
@@ -687,9 +689,10 @@ fn drive_unit(
             fresh_spawn,
             anim_effects,
             kit_fx,
-            (swap_replay, spline_tier, spline_drowns, body),
+            (swap_replay, spline_tier, spline_drowns, body, mount_anim),
         ),
     ) = item;
+    let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
     // A mount fades with its host, so it plays on with it too.
     if mount_body.is_some_and(|mb| mount_hosts.get(mb.host).is_ok_and(|host| host.9)) {
         return;
@@ -1126,11 +1129,11 @@ fn drive_unit(
         }
     }
 
-    // The mount transition arms bone 0's primary through op4: the build plays 91 Mount with a
-    // cross-fade, the teardown plays 0 Stand without one. Last writer wins, so it displaces a
-    // full-body one-shot mid-clip (the mount summon's SpellCastOmni, armed while still unmounted).
-    // The key-bone overlay rides it untouched; while mounted re-pins 91 on every play, rendered by
-    // the gait pin.
+    // The mount transition arms bone 0's primary through op4: the build plays the unit's mount
+    // animation (`0x73d5d0`) with a cross-fade, the teardown plays 0 Stand without one. Last writer
+    // wins, so it displaces a full-body one-shot mid-clip (the mount summon's SpellCastOmni, armed
+    // while still unmounted). The key-bone overlay rides it untouched; while mounted re-pins the
+    // mount animation on every play, rendered by the gait pin.
     if mount_edge {
         if matches!(drv.mode, Mode::Swing { .. }) {
             drv.mode = Mode::Gait;
@@ -1803,6 +1806,8 @@ fn drive_unit(
             moving,
             relaxed,
             mounted,
+            mount_anim,
+            mount_attach: mount_edge && mounted,
             kit_override,
             seat_pose,
             seat_once,

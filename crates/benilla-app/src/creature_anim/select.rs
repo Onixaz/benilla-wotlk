@@ -34,9 +34,9 @@ pub(super) const STEALTH_WALK: u16 = 119;
 /// StealthStand (120), from the chain's last resolver, so every other one outranks it.
 pub(super) const STEALTH_STAND: u16 = 120;
 
-/// Mount (91), the rider's seat whatever the unit does: the client arms it outside the selector;
-/// benilla pins the gait slot, and the locomotion plays on the mount.
-pub(super) const MOUNT: u16 = 91;
+/// Mount (91), the unit's starting mount animation (`0x73f660`): a mount aura's state kit `AnimID`
+/// replaces it (`0x724820`), and benilla pins it in the gait slot while the locomotion plays on the mount.
+pub(crate) const MOUNT: u16 = 91;
 
 /// Loot (50), the kneel while a loot window is open: the loot leg, after locomotion and ahead of
 /// the cast pin and the Ready idle, declining when mounted or without the `[+0xd58] & 0x40` enable.

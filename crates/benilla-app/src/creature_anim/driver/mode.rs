@@ -19,7 +19,7 @@ use super::play::{
     kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
     play_clip, roll_loop,
 };
-use super::{set_sheath, transplant_up};
+use super::{set_sheath, transplant_up, unset_key_bone};
 
 /// The per-frame facts the mode machine reads, computed by [`super::drive_animations`] first.
 #[derive(Clone, Copy)]
@@ -32,6 +32,11 @@ pub(super) struct Frame<'a> {
     pub(super) moving: bool,
     pub(super) relaxed: bool,
     pub(super) mounted: bool,
+    /// The unit's mount animation (`unit+0xb7c`): `Mount` (91) from the constructor (`0x73f660`),
+    /// or a mount aura's state kit `AnimID` (`0x724820`).
+    pub(super) mount_anim: u16,
+    /// The mount attach this frame (`0x73d5d0`), which arms past the base-animation lock.
+    pub(super) mount_attach: bool,
     /// The first qualifying anim-kit effect, which replaces the base pick (`0x71e400`).
     pub(super) kit_override: Option<AnimKitEffect>,
     /// A passenger's seat anim (`0x747b20`), pinned as the mounted rider's Mount is.
@@ -87,6 +92,8 @@ pub(super) fn run(
         moving,
         relaxed,
         mounted,
+        mount_anim,
+        mount_attach,
         kit_override,
         seat_pose,
         seat_once,
@@ -530,12 +537,12 @@ pub(super) fn run(
                 } else {
                     cands
                 };
-                // The mounted pin: the rider holds Mount(91), the mount plays the locomotion. The
-                // client arms 91 outside this chain, at attach and on every play; the mount edge
-                // arms the attach over a live one-shot.
+                // The mounted pin: the rider holds the unit's mount animation, the mount plays the
+                // locomotion. The client arms it outside this chain, at attach (`0x73d5d0`) and on
+                // every base play (`0x7385c0`); the mount edge arms the attach over a live one-shot.
                 let mount_cands;
                 let cands: &[u16] = if mounted {
-                    mount_cands = [select::MOUNT, STAND];
+                    mount_cands = [mount_anim, STAND];
                     &mount_cands
                 } else {
                     cands
@@ -617,6 +624,17 @@ pub(super) fn run(
                     let dir = resolved(anims, id, catalog);
                     anims.find(dir.id).map(|c| (c, dir))
                 });
+                // `0x738f0a`-`0x738f88`: a mounted unit whose base holds the mount animation
+                // releases a torso key bone holding that same animation.
+                if mounted
+                    && !drv.base_lock.refuses()
+                    && clip.is_some_and(|(c, _)| c.anim_id == mount_anim)
+                    && drv
+                        .overlay
+                        .is_some_and(|ov| resolved(anims, ov.id, catalog).id == mount_anim)
+                {
+                    unset_key_bone(drv, player);
+                }
                 // Whether the base took a clip; only the lock refuses, skipping the bookkeeping.
                 let mut armed = true;
                 // An override anim already on the base sequence keeps its time (`0x71e4ce`-
@@ -632,7 +650,7 @@ pub(super) fn run(
                 } else if let Some((c, dir)) = clip {
                     // The death pose and the mount attach arm past the lock in the reference; here
                     // they are gait targets, so they drop it first.
-                    if target == DEATH || target == select::MOUNT {
+                    if target == DEATH || (mount_attach && target == mount_anim) {
                         drv.base_lock.release();
                     }
                     // Locked: no roll. The reference re-picks on events, so a per-frame retry would
