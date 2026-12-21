@@ -64,18 +64,24 @@ pub(super) const SUBMERGED: u16 = 202;
 /// Emerge (224): leaving stand state 9 when the model owns it.
 pub(super) const EMERGE: u16 = 224;
 
-/// `0x71dff0`'s submerge stage for a base pick with mask bit `0x2`: standing submerged enters
-/// Submerge (201) and holding it picks Submerged (202); leaving it picks Emerge (224) when the
-/// model owns the sequence (`0x825ee0`), else Birth (127). `Some(None)` claims the pick and holds
+/// `0x71dff0`'s submerge stage for a base pick with mask bit `0x2`: a held Birth or Submerge
+/// claims the pick with no id (`0x71dffc`); without the `0x40` bit or mounted it declines
+/// (`0x71e00d`, `0x71e015`); standing submerged enters Submerge (201) and holding it picks
+/// Submerged (202) (`0x71e07b`); leaving it picks Emerge (224) when the model owns the sequence
+/// (`0x825ee0`), else Birth (127) (`0x71e03e`-`0x71e053`). `Some(None)` claims the pick and holds
 /// what is playing (`0x71e08f`); `None` declines it.
 pub(super) fn submerge_pick(
     anims: &ModelAnimations,
+    hold: super::driver::play::HoldBits,
     prev_stand: u8,
     stand: u8,
     torso: Option<u16>,
     mounted: bool,
 ) -> Option<Option<u16>> {
-    if mounted {
+    if hold.holds() {
+        return Some(None);
+    }
+    if !hold.stand_edge() || mounted {
         return None;
     }
     let submerge = if stand == UNIT_SUBMERGED {
@@ -93,15 +99,15 @@ pub(super) fn submerge_pick(
     } else {
         return None;
     };
+    // `0x71e05f`: a model without the sequence declines.
     if !anims.owns(submerge) {
         return None;
     }
     Some((torso != Some(submerge)).then_some(submerge))
 }
 
-/// Whether a submerge-stage pick is a base one-shot: Submerge (201), Emerge (224) or the Birth
-/// (127) it falls back to. Only Submerged (202) loops; a one-shot plays to its end before the
-/// next base pick in 12340 (`0x73b510`, `0x73ac30`).
+/// Whether a submerge-stage pick arms as a one-shot clip: Submerge (201), Emerge (224) and the
+/// Birth (127) it falls back to; only Submerged (202) loops.
 pub(super) fn is_submerge_oneshot(id: u16) -> bool {
     matches!(id, SUBMERGE | EMERGE | BIRTH)
 }

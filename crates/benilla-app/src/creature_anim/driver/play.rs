@@ -66,14 +66,158 @@ impl BaseAnimLock {
     }
 }
 
+/// Bit `0x8` of the animation-state word `[unit+0xa38]`: a Birth (behaviour 127) plays on the
+/// base and must end before the next pick (`0x7380ad`).
+const BIRTH_HOLD: u32 = 0x8;
+/// Bit `0x400000`: a Submerge (behaviour 201) plays on the base (`0x7380e7`).
+const SUBMERGE_HOLD: u32 = 0x40_0000;
+/// Bit `0x40`, the stand-state pick enable the submerge and stand-state stages read (`0x71e00d`,
+/// `0x71e1f6`) and the re-pick's stand-state store gates on (`0x73ac9b`).
+const STAND_EDGE: u32 = 0x40;
+
+/// The one-shot hold bits of the animation-state word `[unit+0xa38]`: the arm helper `0x737ef0`
+/// sets `0x8` or `0x400000` on the armed anim's behaviour, the submerge stage claims every pick
+/// while either is set (`0x71dffc`), and the anim end clears it (`0x73b971`, `0x73b934`; an
+/// interrupted one, `0x73be5d`, `0x73be6d`). `held` is the armed id whose end is awaited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HoldBits {
+    bits: u32,
+    held: Option<u16>,
+}
+
+impl Default for HoldBits {
+    /// The constructor seeds the word `0x70` (`0x73f882`); `0x10` and `0x20` are not carried here.
+    fn default() -> Self {
+        Self {
+            bits: STAND_EDGE,
+            held: None,
+        }
+    }
+}
+
+/// What a held one-shot's end does (`0x73b510`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HoldEnd {
+    /// Birth ended: `0x73b971` clears `0x8` and re-picks.
+    Birth,
+    /// Submerge ended: `0x73b934` clears `0x400000` and plays Submerged (202).
+    Submerge,
+}
+
+impl HoldBits {
+    /// `0x737ef0` on a fresh base arm: the arm interrupts a held one-shot, whose end clears its
+    /// bit without a re-pick (`0x73be5d`, `0x73be6d`), then Birth sets `0x8` (`0x7380ad`) and
+    /// Submerge `0x400000` (`0x7380e7`), keyed on the requested anim's behaviour.
+    fn took(&mut self, requested: u16, catalog: Option<&AnimDataCatalog>) {
+        self.interrupt();
+        let bit = match select::behavior_of(requested, catalog) {
+            select::BIRTH => BIRTH_HOLD,
+            select::SUBMERGE => SUBMERGE_HOLD,
+            _ => return,
+        };
+        self.bits |= bit;
+        self.held = Some(requested);
+    }
+
+    /// An arm outside the base play helper (the death pose, the dismount's Stand) interrupts a
+    /// held one-shot as any arm does (`0x73be5d`, `0x73be6d`).
+    pub(super) fn interrupt(&mut self) {
+        self.bits &= !(BIRTH_HOLD | SUBMERGE_HOLD);
+        self.held = None;
+    }
+
+    /// The carried bits, for tests.
+    #[cfg(test)]
+    pub(super) fn bits(self) -> u32 {
+        self.bits
+    }
+
+    /// Whether `0x400008` is set, so the submerge stage claims the pick with no id (`0x71dffc`).
+    pub(crate) fn holds(self) -> bool {
+        self.bits & (BIRTH_HOLD | SUBMERGE_HOLD) != 0
+    }
+
+    /// Whether `0x40` is set (`0x71e00d`).
+    pub(crate) fn stand_edge(self) -> bool {
+        self.bits & STAND_EDGE != 0
+    }
+
+    /// The stand-state change sets `0x40` before its re-pick (`0x73f1a0`).
+    pub(super) fn set_stand_edge(&mut self) {
+        self.bits |= STAND_EDGE;
+    }
+
+    /// The held one-shot's end, polled once a frame (`0x73bf23` calls `0x73b510` when the base
+    /// sequence completes): clears its bit and says what follows.
+    pub(super) fn ended(
+        &mut self,
+        player: &AnimationPlayer,
+        anims: &ModelAnimations,
+        catalog: Option<&AnimDataCatalog>,
+    ) -> Option<HoldEnd> {
+        let id = self.held?;
+        if !oneshot_finished(player, anims, id, catalog) {
+            return None;
+        }
+        self.held = None;
+        if self.bits & SUBMERGE_HOLD != 0 {
+            self.bits &= !SUBMERGE_HOLD;
+            Some(HoldEnd::Submerge)
+        } else {
+            self.bits &= !BIRTH_HOLD;
+            Some(HoldEnd::Birth)
+        }
+    }
+}
+
+/// The base-play bits of the animation-state word `[unit+0xa38]` that `0x737ef0` sets on a fresh
+/// arm: the base-animation lock and the one-shot hold bits.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BaseArm {
+    pub(super) lock: BaseAnimLock,
+    pub(super) hold: HoldBits,
+}
+
+impl BaseArm {
+    /// Whether the lock refuses a play ([`BaseAnimLock::refuses`]).
+    pub(super) fn refuses(self) -> bool {
+        self.lock.refuses()
+    }
+
+    /// [`BaseAnimLock::release_finished`].
+    pub(super) fn release_finished(
+        &mut self,
+        player: &AnimationPlayer,
+        anims: &ModelAnimations,
+        catalog: Option<&AnimDataCatalog>,
+    ) {
+        self.lock.release_finished(player, anims, catalog);
+    }
+
+    /// [`BaseAnimLock::release`].
+    pub(super) fn release(&mut self) {
+        self.lock.release();
+    }
+
+    /// The setters `0x737ef0` runs on an arm that happened: the lock on the armed clip, the hold
+    /// bits on the requested anim.
+    fn took(&mut self, requested: u16, armed: u16, catalog: Option<&AnimDataCatalog>) {
+        self.lock.took(armed, catalog);
+        self.hold.took(requested, catalog);
+    }
+}
+
 /// Cross-fades into an already-resolved clip unless the lock refuses, returning whether it armed;
 /// `repeat` is always set, so a reused node keeps no stale count. On `false` the caller must not
 /// record the clip as held: the reference's guard returns before the arm's `[bone+0xf8] = animId`.
+/// `requested` is the anim the play asked for, before the model's fallback.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn play_clip(
-    lock: &mut BaseAnimLock,
+    lock: &mut BaseArm,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     c: &AnimClip,
+    requested: u16,
     repeat: RepeatAnimation,
     rate: f32,
     catalog: Option<&AnimDataCatalog>,
@@ -91,7 +235,7 @@ pub(super) fn play_clip(
         rate,
         Duration::from_secs_f32(c.blend_time.max(0.0)),
     );
-    lock.took(c.anim_id, catalog);
+    lock.took(requested, c.anim_id, catalog);
     true
 }
 
@@ -223,7 +367,7 @@ pub(super) fn model_loop_end<'a>(
 /// Resolves `id` through the model's baked fallback and cross-fades into it with its rolls; a loop
 /// publishes its `(node, R)` to `window` for the watchdog, a one-shot clears it.
 pub(super) fn play(
-    lock: &mut BaseAnimLock,
+    lock: &mut BaseArm,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     anims: &ModelAnimations,
@@ -250,7 +394,7 @@ pub(super) fn play(
             *window = None;
             roll_oneshot(anims, c, rng)
         };
-        if play_clip(lock, tr, player, c, repeat, rate, catalog) {
+        if play_clip(lock, tr, player, c, id, repeat, rate, catalog) {
             apply_direction(player, c, dir, rate);
         }
     }
@@ -447,7 +591,7 @@ pub(super) fn override_loops(
 /// own loop flag.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_requested(
-    lock: &mut BaseAnimLock,
+    lock: &mut BaseArm,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     anims: &ModelAnimations,
@@ -480,7 +624,7 @@ pub(super) fn play_requested(
 /// Enters Special `sp`, returning the mode to adopt. Fall has no enter: the client loops Fall(40)
 /// from the tick FALLING_FAR latches.
 pub(super) fn enter_special(
-    lock: &mut BaseAnimLock,
+    lock: &mut BaseArm,
     sp: Special,
     relaxed: bool,
     tr: &mut AnimationTransitions,
@@ -532,7 +676,7 @@ pub(super) fn enter_special(
 /// Leaves Special `sp`, returning the mode to adopt: a new Special's entry, the land pick after an
 /// airborne state, the gait for a pose cut by movement, else `sp`'s exit one-shot.
 pub(super) fn leave_special(
-    lock: &mut BaseAnimLock,
+    lock: &mut BaseArm,
     sp: Special,
     special: Option<Special>,
     moving: bool,

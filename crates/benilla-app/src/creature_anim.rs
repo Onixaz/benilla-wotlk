@@ -1321,8 +1321,12 @@ pub(crate) struct AnimDriver {
     /// window's end, a movement-flag edge, or leaving Gait.
     interact_hold: bool,
     /// The reference's `[unit+0xd58] & 0xc0000`: while Knockdown, LiftOff or Land holds it, base
-    /// requests are refused, so a stun's knockdown survives the root's Stand recompute.
-    base_lock: driver::play::BaseAnimLock,
+    /// requests are refused, so a stun's knockdown survives the root's Stand recompute. Beside it
+    /// the one-shot hold bits of `[unit+0xa38]` (`0x8`, `0x400000`, `0x40`).
+    arm: driver::play::BaseArm,
+    /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
+    /// (`0x73ac30`); between events the pick holds.
+    pick_key: Option<driver::mode::PickKey>,
     /// The committed sheath state `[unit+0xb5c]`: seeded from the descriptor, set by the setter.
     sheath_cur: Option<u8>,
     /// The state before it `[unit+0xb58]`, which a body clip's end restores after a queued emote.
@@ -1545,7 +1549,8 @@ impl Default for AnimDriver {
             gait: None,
             gait_flags: move_flags::MoveFlags::empty(),
             interact_hold: false,
-            base_lock: driver::play::BaseAnimLock::default(),
+            arm: driver::play::BaseArm::default(),
+            pick_key: None,
             sheath_cur: None,
             sheath_prev: 0,
             sheath_restore: false,

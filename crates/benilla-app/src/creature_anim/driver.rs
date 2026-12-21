@@ -37,7 +37,7 @@ use super::{
 };
 
 mod grip;
-mod mode;
+pub(super) mod mode;
 pub(super) mod play;
 mod special_idle;
 #[cfg(test)]
@@ -1103,12 +1103,17 @@ fn drive_unit(
             if let Some(wd) = drv.wound.take() {
                 player.stop(wd.node);
             }
+            // The death arm interrupts a held Birth or Submerge (`0x73be5d`, `0x73be6d`).
+            drv.arm.hold.interrupt();
             drv.mode = Mode::Gait;
             drv.gait = Some(id);
             drv.deferred = None; // a normal arm clears the cache
         }
         // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
         drv.anim_stand_state = mv.stand_state;
+        // Leaving death is a re-pick event: the life change (`0x73d56a`) or the dying kit's
+        // effect leaving (`0x6f8839`).
+        drv.pick_key = None;
         return;
     }
     // A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which the
@@ -1147,6 +1152,8 @@ fn drive_unit(
         } else {
             // The teardown cuts to Stand: it pushes crossFade 0 where the build pushes 1. The gait
             // re-pick that follows, a base recompute with no id, blends normally, from Stand.
+            // The cut interrupts a held Birth or Submerge (`0x73be5d`, `0x73be6d`).
+            drv.arm.hold.interrupt();
             play::cut_loop(
                 &mut tr,
                 &mut player,
@@ -1275,7 +1282,7 @@ fn drive_unit(
     //
     // The base-animation lock releases on the finished id before anything re-picks the base, so
     // completion and pre-emption both release it.
-    drv.base_lock.release_finished(&player, anims, catalog);
+    drv.arm.release_finished(&player, anims, catalog);
 
     let pre_state = (drv.mode, drv.gait);
     let mut base_played = false;
@@ -1360,7 +1367,7 @@ fn drive_unit(
             Arm::Rearm => {
                 // The base play's head guard: a locked unit re-picks nothing (`0x7385c0`), and a
                 // latched vehicle's re-pick offers nothing.
-                if drv.base_lock.refuses() || (cast_outranks && drv.special_idle.is_some()) {
+                if drv.arm.refuses() || (cast_outranks && drv.special_idle.is_some()) {
                     continue;
                 }
                 // A base arm clears the cache; mid-arc the airborne freeze keeps bone 0.
@@ -1394,7 +1401,7 @@ fn drive_unit(
         }
         // The lock first: the play call's head guard returns before routing, the fast path and the
         // dedup, so a locked unit gets no arm and no deferral.
-        if drv.base_lock.refuses() {
+        if drv.arm.refuses() {
             continue;
         }
         // The combat fast path: a combat clip over a live combat clip is not armed; the current
@@ -1548,10 +1555,11 @@ fn drive_unit(
                     drv.loop_window = window;
                 }
                 if play_clip(
-                    &mut drv.base_lock,
+                    &mut drv.arm,
                     &mut tr,
                     &mut player,
                     c,
+                    id,
                     repeat,
                     1.0,
                     catalog,
@@ -1670,10 +1678,11 @@ fn drive_unit(
                     if c.node == node {
                         drv.loop_window = Some((node, done + fresh));
                     } else if play_clip(
-                        &mut drv.base_lock,
+                        &mut drv.arm,
                         &mut tr,
                         &mut player,
                         c,
+                        armed.anim_id,
                         bevy::animation::RepeatAnimation::Forever,
                         rate,
                         catalog,
@@ -1694,10 +1703,11 @@ fn drive_unit(
                     let rate = player.animation(node).map_or(1.0, |a| a.speed());
                     let (c, fresh) = roll_loop(anims, head, relaxed, catalog, rng);
                     play_clip(
-                        &mut drv.base_lock,
+                        &mut drv.arm,
                         &mut tr,
                         &mut player,
                         c,
+                        head.anim_id,
                         bevy::animation::RepeatAnimation::Forever,
                         rate,
                         catalog,
@@ -1747,13 +1757,14 @@ fn drive_unit(
 
     // A CREATE_OBJECT2 creature's first pass, its previous stand state seeded past the last
     // (`0x740068`): Birth when the model owns it (`0x716fe5`), else a pose it streams in with
-    // starts at its loop, not its way down (`0x71e22a`). Death and a mount outrank both.
+    // starts at its loop, not its way down (`0x71e22a`). Death and a mount outrank both. Birth is
+    // the pick and holds on its `0x8` bit (`0x7380ad`) until its end re-picks (`0x73b971`).
     if fresh_spawn && !mounted && matches!(drv.mode, Mode::Gait) {
         let drv = &mut *drv;
         if anims.owns(select::BIRTH) {
             let id = play::base_play_id(select::BIRTH, override_id, catalog);
             play::play(
-                &mut drv.base_lock,
+                &mut drv.arm,
                 &mut tr,
                 &mut player,
                 anims,
@@ -1765,13 +1776,13 @@ fn drive_unit(
                 rng,
                 &mut drv.loop_window,
             );
-            drv.mode = Mode::Swing { id, under: None };
-            drv.gait = None;
+            drv.mode = Mode::Gait;
+            drv.gait = Some(id);
             drv.gait_flags = mv.flags;
             trace_spawn_seed(entity, "birth");
         } else if let Some(sp @ select::Special::Pose(_)) = special {
             play::play(
-                &mut drv.base_lock,
+                &mut drv.arm,
                 &mut tr,
                 &mut player,
                 anims,
@@ -2022,8 +2033,7 @@ fn drive_unit(
 
     // A mode or gait change stands in for the mode machine's plays, except under the base-anim
     // lock, where the machine walks its brackets with every play refused.
-    let base_played =
-        base_played || ((drv.mode, drv.gait) != pre_state && !drv.base_lock.refuses());
+    let base_played = base_played || ((drv.mode, drv.gait) != pre_state && !drv.arm.refuses());
     // The weapon-trail latch's edge: the reference's play call is the single animation entry point,
     // so any start counts. Written every pass, so it is this frame's alone.
     drv.started_anim = masked_played || base_played;
