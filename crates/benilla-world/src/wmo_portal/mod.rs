@@ -35,6 +35,7 @@ pub use interior::{
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
     INTERIOR_PROBE_HEIGHT,
 };
+pub(crate) use interior::{link_cast, LinkPose};
 use interior::{track_area_interior, track_current_interior, track_unit_interiors};
 pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
@@ -63,6 +64,9 @@ pub(crate) const EXTERIOR: u32 = 0x8;
 /// exterior leg on `MOGI & 0x48`, the zone-text bit on `0x8` alone. Stormwind's streets (115 of 306
 /// groups) and Orgrimmar's valleys are `0x40` without `0x8`.
 const EXTERIOR_LIT: u32 = 0x40;
+
+/// MOGP bits the object link cast skips (`0x7c2664`): a group flagged `0x410080` takes no link.
+const LINK_GROUP_SKIP: u32 = 0x0041_0080;
 
 /// Eye-on-portal-plane band (yd): an eye this close to a portal's plane and inside its polygon gets
 /// the full-screen rect (`|d| <= 0.01`). The side test still runs: the recorded skip flag is dead

@@ -33,7 +33,9 @@ pub(super) fn load_wmo_areas(
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoModel};
 
-use super::seed::{down_ray_claim, down_ray_seeds, link_ray, up_ray_claim, DownRayClaim};
+use super::seed::{
+    down_ray_claim, down_ray_seeds, link_legs, up_ray_claim, DownRayClaim, LinkHit, LinkPortals,
+};
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
 use crate::terrain_stream::{terrain_height_under, PropLobeLight, TerrainStreamer};
 use crate::world_unit::ObjectLink;
@@ -150,9 +152,6 @@ pub(super) fn track_area_interior(
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
-        if model.wmo_id == 0 {
-            continue;
-        }
         let local_from_world = inst.world_from_local.inverse();
         let eye_local = bevy_to_wow(local_from_world.transform_point3(eye_world));
         if !column_in_collision_bounds(model.collision_bounds, eye_local, false) {
@@ -225,9 +224,6 @@ pub(super) fn track_current_interior(
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
-        if model.wmo_id == 0 {
-            continue;
-        }
         let local_from_world = inst.world_from_local.inverse();
         let eye_local = bevy_to_wow(local_from_world.transform_point3(eye_world));
         let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z));
@@ -490,10 +486,143 @@ pub(crate) fn overlapping_groups(
         .collect()
 }
 
-/// The link step (`0x7c28f0`): one faces-only room cast down from `probe_world`, linking as the
-/// reference links a world object (`0x7c2a70`): an interior group must hold the body's own point
-/// `mid_world`. When the cast hits no face of any building and no terrain lies under its top, it
-/// casts again from `origin_world` 1000 yd up, with no terrain race.
+/// A body's link cast pose (`0x7c2a70`, `0x7c2e70`): the cast top, the own point an interior
+/// group's MOGI box must hold (`0x7c26a1`), and the upward retry's origin (`0x7c28f0`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkPose {
+    pub(crate) probe: Vec3,
+    pub(crate) mid: Vec3,
+    pub(crate) origin: Vec3,
+}
+
+impl LinkPose {
+    /// A unit's link pose: from half its collision height (`0x7370d0`), the cast 0.1 above it
+    /// (`0x7c2a70`), the upward retry from that same point.
+    pub(crate) fn unit(mid: Vec3) -> Self {
+        Self {
+            probe: mid + Vec3::Y * POSITION_PROBE_LIFT,
+            mid,
+            origin: mid,
+        }
+    }
+}
+
+/// What a body's link cast found (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`): the group the entity's
+/// link list holds, the first group link the map-object walks read (`0x7a18d0`, `0x7a1480`,
+/// `0x7a1640`, `0x7a13e0`). Stationary placements carry no def `0x400`, so no link is skipped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkClaim {
+    /// The placement entity holding the hit.
+    pub instance: Entity,
+    /// The group's raw per-WMO index (`0x7a1968`).
+    pub group: usize,
+    /// The group carries `MOGP` `0x8`: exterior class (`0x77f090` reports outside for it).
+    pub exterior: bool,
+}
+
+/// One cast direction across every placed building: the nearest face-interior hit over all
+/// placements, else the nearest ground-only hit (`0x7c2700`), with its placement and world depth
+/// (the placement's vertical scale times the local depth); and whether any group link was found
+/// at all (the upward retry's test, `0x7c28f0`). No `wmoID` skip.
+fn link_cast_dir(
+    wmos: &Assets<WmoModel>,
+    instances: &Query<(Entity, &WmoPortalInstance)>,
+    footprints: &Query<&WmoFootprint>,
+    probe_world: Vec3,
+    mid_world: Vec3,
+    up: bool,
+) -> (Option<(Entity, LinkHit, f32)>, bool) {
+    let mut face: Option<(Entity, LinkHit, f32)> = None;
+    let mut ground: Option<(Entity, LinkHit, f32)> = None;
+    let mut hit = false;
+    for (entity, inst) in instances {
+        let footprint = footprints.get(entity).ok();
+        if footprint.is_some_and(|f| !f.holds(probe_world)) {
+            continue; // the bounds test below would reject it
+        }
+        let Some(model) = wmos.get(&inst.handle) else {
+            continue;
+        };
+        let local_from_world =
+            footprint.map_or_else(|| inst.world_from_local.inverse(), |f| f.local_from_world);
+        let probe_local = bevy_to_wow(local_from_world.transform_point3(probe_world));
+        if !column_in_collision_bounds(model.link_faces.bounds, probe_local, up) {
+            continue; // no link face of this building can own the probe column
+        }
+        let mid_local = bevy_to_wow(local_from_world.transform_point3(mid_world));
+        let legs = link_legs(
+            &model.link_faces,
+            &model.group_nav,
+            LinkPortals::of(model),
+            probe_local,
+            mid_local,
+            up,
+        );
+        let scale = inst.world_from_local.transform_vector3(Vec3::Y).length();
+        let mut take = |slot: &mut Option<(Entity, LinkHit, f32)>, h: LinkHit| {
+            hit = true;
+            let depth = h.depth * scale;
+            if slot.is_none_or(|(_, _, b)| depth < b) {
+                *slot = Some((entity, h, depth));
+            }
+        };
+        if let Some(h) = legs.face {
+            take(&mut face, h);
+        }
+        if let Some(h) = legs.ground {
+            take(&mut ground, h);
+        }
+    }
+    (face.or(ground), hit)
+}
+
+/// The link step's order (`0x7c28f0`): the down cast races terrain straight under its top
+/// (`0x7c2a03`-`0x7c2a1e` clears a hit with `terrainT` strictly nearer); only when it hit no face
+/// (`0x7c2997`) and there is no terrain under it does the upward cast run, with no race.
+fn link_step<T>(
+    terrain_depth: Option<f32>,
+    down: (Option<T>, bool),
+    depth_of: impl Fn(&T) -> f32,
+    up: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let chosen = down
+        .0
+        .filter(|t| terrain_depth.is_none_or(|td| td >= depth_of(t)));
+    if chosen.is_some() || down.1 || terrain_depth.is_some() {
+        return chosen;
+    }
+    up()
+}
+
+/// A body's link cast (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`) at `pose`: the claimed group, any
+/// class, the way 12340 builds the entity's link list and the map-object walks read it.
+pub(crate) fn link_cast(
+    wmos: &Assets<WmoModel>,
+    instances: &Query<(Entity, &WmoPortalInstance)>,
+    footprints: &Query<&WmoFootprint>,
+    streamer: &TerrainStreamer,
+    adt_tiles: &Assets<AdtTile>,
+    pose: LinkPose,
+) -> Option<LinkClaim> {
+    // The terrain counts only at or under the cast's top; none on a WMO-only map.
+    let terrain =
+        terrain_height_under(streamer, adt_tiles, pose.probe).filter(|&z| z <= pose.probe.y);
+    let terrain_depth = terrain.map(|z| pose.probe.y - z);
+    let down = link_cast_dir(wmos, instances, footprints, pose.probe, pose.mid, false);
+    let chosen = link_step(
+        terrain_depth,
+        down,
+        |(_, _, depth)| *depth,
+        || link_cast_dir(wmos, instances, footprints, pose.origin, pose.mid, true).0,
+    )?;
+    Some(LinkClaim {
+        instance: chosen.0,
+        group: chosen.1.group,
+        exterior: !chosen.1.interior,
+    })
+}
+
+/// The link cast's room: the claimed group when it is interior-class (no `MOGP` `0x8`).
 #[allow(clippy::too_many_arguments)]
 fn room_cast(
     wmos: &Assets<WmoModel>,
@@ -505,89 +634,22 @@ fn room_cast(
     mid_world: Vec3,
     origin_world: Vec3,
 ) -> Option<WmoRoom> {
-    // The terrain counts only under the cast's top; none on a WMO-only map.
-    let terrain =
-        terrain_height_under(streamer, adt_tiles, probe_world).filter(|&z| z <= probe_world.y);
-    link_step(terrain, |terrain, up| {
-        let from = if up { origin_world } else { probe_world };
-        room_ray(wmos, instances, footprints, from, mid_world, terrain, up)
+    let claim = link_cast(
+        wmos,
+        instances,
+        footprints,
+        streamer,
+        adt_tiles,
+        LinkPose {
+            probe: probe_world,
+            mid: mid_world,
+            origin: origin_world,
+        },
+    )?;
+    (!claim.exterior).then_some(WmoRoom {
+        instance: claim.instance,
+        group: claim.group as u16,
     })
-}
-
-/// The link step's order (`0x7c28f0`): the down cast races `terrain`; only when it hit no face and
-/// there is no terrain under it does the upward cast run, with no race.
-fn link_step(terrain: Option<f32>, cast: impl Fn(Option<f32>, bool) -> RoomRay) -> Option<WmoRoom> {
-    let down = cast(terrain, false);
-    if down.room.is_some() || down.hit || terrain.is_some() {
-        return down.room;
-    }
-    cast(None, true).room
-}
-
-/// What one [`room_ray`] found: the room it links, and whether any building's face was hit at all,
-/// the link step's retry test (`0x7c28f0`).
-struct RoomRay {
-    room: Option<WmoRoom>,
-    hit: bool,
-}
-
-/// One link cast through every building, down or up: the first placement whose hit is interior
-/// and not beaten by nearer terrain names the room.
-fn room_ray(
-    wmos: &Assets<WmoModel>,
-    instances: &Query<(Entity, &WmoPortalInstance)>,
-    footprints: &Query<&WmoFootprint>,
-    probe_world: Vec3,
-    mid_world: Vec3,
-    terrain: Option<f32>,
-    up: bool,
-) -> RoomRay {
-    let mut hit = false;
-    for (entity, inst) in instances {
-        let footprint = footprints.get(entity).ok();
-        if footprint.is_some_and(|f| !f.holds(probe_world)) {
-            continue; // the bounds test below would reject it
-        }
-        let Some(model) = wmos.get(&inst.handle) else {
-            continue;
-        };
-        if model.wmo_id == 0 {
-            continue; // as the player's own claim skips it
-        }
-        let local_from_world =
-            footprint.map_or_else(|| inst.world_from_local.inverse(), |f| f.local_from_world);
-        let probe_local = bevy_to_wow(local_from_world.transform_point3(probe_world));
-        if !column_in_collision_bounds(model.link_faces.bounds, probe_local, up) {
-            continue; // no link face of this building can own the probe column
-        }
-        let Some(link) = link_ray(
-            &model.link_faces,
-            &model.group_nav,
-            super::seed::LinkPortals::of(model),
-            probe_local,
-            bevy_to_wow(local_from_world.transform_point3(mid_world)),
-            up,
-        ) else {
-            continue;
-        };
-        hit = true;
-        // Strictly nearer terrain wins the column, as in the down-ray's race.
-        let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, probe_world, z));
-        if terrain_local.is_some_and(|tz| tz <= probe_local[2] && probe_local[2] - tz < link.depth)
-        {
-            continue;
-        }
-        if link.interior {
-            return RoomRay {
-                room: Some(WmoRoom {
-                    instance: entity,
-                    group: link.group as u16,
-                }),
-                hit,
-            };
-        }
-    }
-    RoomRay { room: None, hit }
 }
 
 /// Whether a world position is indoors for the unit light law: the nearest surface under it is a
@@ -1280,6 +1342,63 @@ mod tests {
         assert_eq!(stand([50.0, 0.0, 0.0]), (None, 0, None), "open ground");
     }
 
+    /// No `wmoID` skip in the area trackers (`0x77fa00`, the camera locate): an unnamed WMO's
+    /// interior group names the area and the interior claim.
+    #[test]
+    fn an_unnamed_wmo_tracks_its_group() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let slab = vec![
+            [[-10.0, -5.0, 0.0], [10.0, -5.0, 0.0], [10.0, 5.0, 0.0]],
+            [[-10.0, -5.0, 0.0], [10.0, 5.0, 0.0], [-10.0, 5.0, 0.0]],
+        ];
+        let mut model = bare_model();
+        model.wmo_id = 0;
+        model.group_collision_tris = vec![slab];
+        let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+        model.group_collision_bounds = bounds;
+        model.collision_bounds = all;
+        model.group_nav = vec![benilla_assets::WmoGroupNav {
+            flags: 0,
+            bbox_min: [-10.0, -5.0, 0.0],
+            bbox_max: [10.0, 5.0, 10.0],
+            ref_start: 0,
+            ref_count: 0,
+            area_table_id: 501,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        }];
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        world.init_resource::<Assets<AdtTile>>();
+        world.init_resource::<TerrainStreamer>();
+        world.init_resource::<crate::view::Viewer>();
+        world.init_resource::<CurrentAreaInterior>();
+        world.init_resource::<CurrentWmoGroup>();
+        world.init_resource::<CurrentAreaWmo>();
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        world.spawn(WmoPortalInstance {
+            handle,
+            world_from_local: Affine3A::IDENTITY,
+            name_set: 0,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            views: Vec::new(),
+            flooded: vec![None],
+        });
+        world.resource_mut::<crate::view::Viewer>().at = Some(wow_to_bevy([0.0, 0.0, 0.0]));
+        world.run_system_once(track_area_interior).unwrap();
+        let keys = WmoInteriorKeys {
+            wmo_id: 0,
+            name_set: 0,
+            group_area_id: 501,
+        };
+        assert_eq!(world.resource::<CurrentAreaInterior>().0, Some(keys));
+        assert_eq!(world.resource::<CurrentWmoGroup>().0, 501);
+        assert_eq!(world.resource::<CurrentAreaWmo>().0, Some(keys));
+    }
+
     /// Across buildings the floor key is the nearest hit's group (`0x7c28f0` keeps one per slot),
     /// an exterior one included, while the zone-text claim still names the interior below it.
     #[test]
@@ -1641,47 +1760,43 @@ mod tests {
     /// under it, and it races no terrain.
     #[test]
     fn the_link_retries_upward_only_with_no_hit_and_no_terrain() {
-        let room = Some(WmoRoom {
-            instance: Entity::from_raw_u32(7).unwrap(),
-            group: 3,
-        });
-        let calls = std::cell::RefCell::new(Vec::new());
-        let step = |terrain, down: RoomRay| {
-            calls.borrow_mut().clear();
-            let down = std::cell::Cell::new(Some(down));
-            let found = link_step(terrain, |t, up| {
-                calls.borrow_mut().push((t, up));
-                if up {
-                    RoomRay { room, hit: true }
-                } else {
-                    down.take().unwrap()
-                }
-            });
-            (found, calls.borrow().clone())
-        };
-        let miss = || RoomRay {
-            room: None,
-            hit: false,
+        let room = Some((7u32, 3.0f32));
+        let step = |terrain, down: (Option<(u32, f32)>, bool)| {
+            let mut calls = 0;
+            let found = link_step(
+                terrain,
+                down,
+                |(_, depth)| *depth,
+                || {
+                    calls += 1;
+                    room
+                },
+            );
+            (found, calls)
         };
         assert_eq!(
-            step(None, miss()),
-            (room, vec![(None, false), (None, true)]),
+            step(None, (None, false)),
+            (room, 1),
             "nothing below: the retry links the room above"
         );
         assert_eq!(
-            step(Some(-4.0), miss()),
-            (None, vec![(Some(-4.0), false)]),
+            step(Some(4.0), (None, false)),
+            (None, 0),
             "terrain below suppresses it"
         );
         assert_eq!(
-            step(
-                None,
-                RoomRay {
-                    room: None,
-                    hit: true
-                }
-            ),
-            (None, vec![(None, false)]),
+            step(Some(1.0), (Some((5, 2.0)), true)),
+            (None, 0),
+            "strictly nearer terrain clears the hit and suppresses the retry"
+        );
+        assert_eq!(
+            step(Some(2.0), (Some((5, 2.0)), true)),
+            (Some((5, 2.0)), 0),
+            "terrain level with the hit keeps it"
+        );
+        assert_eq!(
+            step(None, (None, true)),
+            (None, 0),
             "an exterior face below suppresses it"
         );
     }

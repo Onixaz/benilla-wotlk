@@ -7,18 +7,19 @@
 //!   id change from the zeroed cache.
 //! - The zone is the leaf's single-hop parent (AreaTable field 2, itself when 0).
 //! - The WMO step (`0x78f020` at `0x78f107`/`0x78f10d` -> `0x78f137` -> `0x78ec70`) runs while a
-//!   map-object group is claimed (`0x77f160` -> `0x7a18d0`) or its claim changed: its keys are the area-id slot
-//!   (the group's raw index when nonzero, else the leaf, `0x7a161f`-`0x7a1629`), the WMO id, the
-//!   WMO path hash and the raw group index (`0x78eca3`-`0x78ecca`), and it never sends
-//!   `CMSG_ZONEUPDATE`. The no-WMO step (`0x78eeb0`) keys the zone, leaf-or-0 and map id and sends
-//!   it when they changed. A claim is skipped only for an exterior group (`MOGP` `0x8`) on a
-//!   placement flagged `0x400` (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so
-//!   its def flags carry no `0x400`.
-//! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`): the claimed group is outdoors when
-//!   exterior, unless its `WMOAreaTable` row's flag `0x4` forces outdoors or `0x2` forces indoors;
-//!   over terrain the leaf row's flags `0x4000000` (outdoors) and `0x2000000` (indoors) decide.
-//!   The zone event's own indoor bit is `0x77f090` (`0x7a1480` at `0x78f1c6`): the group lacks
-//!   `0x8`.
+//!   map-object group is claimed (`0x77f160` -> `0x7a18d0`, walking the body's link cast
+//!   `0x7c2a70` -> `0x7c28f0`) or its claim changed: its keys are the area-id slot (the group's raw
+//!   index when nonzero, else the leaf, `0x7a161f`-`0x7a1629`), the WMO id, the WMO path hash and
+//!   the raw group index (`0x78eca3`-`0x78ecca`), and it never sends `CMSG_ZONEUPDATE`. The no-WMO
+//!   step (`0x78eeb0`) keys the zone, leaf-or-0 and map id and sends it when they changed. A claim
+//!   is skipped only for an exterior group (`MOGP` `0x8`) on a placement flagged `0x400`
+//!   (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so its def flags carry no
+//!   `0x400`.
+//! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`) is live every frame from the
+//!   player's link cast: the claimed group is outdoors when exterior, unless its `WMOAreaTable`
+//!   row's flag `0x4` forces outdoors or `0x2` forces indoors; over terrain the leaf row's flags
+//!   `0x4000000` (outdoors) and `0x2000000` (indoors) decide. The zone event's own indoor bit is
+//!   `0x77f090` (`0x7a1480` at `0x78f1c6`): the claimed group lacks `0x8`.
 //! - Indoor naming: while indoors in the same group the whole updater is skipped. On a change, the
 //!   whole-WMO row overrides the zone slot and nulls the subzone when its name is non-empty and
 //!   differs from the subzone; an unnamed row resolves through its `AreaTableID`, a missing row
@@ -165,13 +166,15 @@ fn area_refusal(
     }
 }
 
-/// Where the player stands, for the macro conditions `indoors`, `outdoors` and `flyable`.
+/// Where the player stands, for the macro conditions `indoors`, `outdoors` and `flyable`: read
+/// every frame, not cached at the zone step.
 #[derive(Resource, Default, PartialEq, Eq)]
 pub(crate) struct PlayerPlace {
-    /// Not outdoors by the object's WMO test (`0x71b7f0`, group flag `0x8`), `WMOAreaTable`'s flag
-    /// `0x4` forcing outdoors.
+    /// Not outdoors by the player's live link cast (`0x71b7f0` -> `0x77fbf0`): `WMOAreaTable`
+    /// flags `0x4` (outdoors) and `0x2` (indoors) override the group's own `0x8`; over terrain the
+    /// leaf row's `0x4000000` (outdoors) and `0x2000000` (indoors) decide.
     pub(crate) indoors: bool,
-    /// The leaf area's flag `0x400` without `0x20000000` (`0x51a1d0`).
+    /// The zone-step area id's flag `0x400` without `0x20000000`, else the zone's (`0x51a1d0`).
     pub(crate) flyable_area: bool,
 }
 
@@ -350,6 +353,17 @@ struct ZoneFeedback {
     event: Option<&'static str>,
 }
 
+/// A unit's zone-step poses: its feet (`0x6d7c0d` reads the object's world position at
+/// `[eax+0xb8]` + `+0x6c`) and the half-collision-height point its link cast links from
+/// (`0x7370d0`, `0x7c2a70`).
+fn unit_pose(tf: &Transform, body: Option<&benilla_world::world_unit::WorldUnit>) -> (Vec3, Vec3) {
+    let height = body.map_or(0.0, |b| b.height);
+    (
+        tf.translation,
+        tf.translation + tf.rotation * (Vec3::Y * (height * 0.5)),
+    )
+}
+
 /// The zone update (`0x6d7bb0`) and its feedback (`0x5204c0`), with the `World` lent to each raise:
 /// the map's first selection (`0x5204f9`), the texts, the chat's zone update (`0x520680`), the zone
 /// event (`0x5206a6`), then the usable update (`0x5206d9`). 12340 runs it from the client idle
@@ -367,22 +381,35 @@ fn feed_zone_events(world: &mut World) {
     // `0x6d7be2` then `0x6d7bee`/`0x6d7c01`: the active mover object, else the active player
     // object; neither returns 1 (`0x6d7c0b`). `0x6d7c0d` reads the object's world position at
     // `[eax+0xb8]` + `+0x6c`, the entity's pose the movement idle set ahead of this one.
-    let pos = {
-        let mut movers = world.query_filtered::<&Transform, With<crate::net::ActiveMover>>();
-        let mover = movers.iter(world).next().map(|t| t.translation);
-        if let Some(pos) = mover {
-            pos
+    let pose = {
+        let mut movers = world.query_filtered::<(
+            &Transform,
+            Option<&benilla_world::world_unit::WorldUnit>,
+        ), With<crate::net::ActiveMover>>();
+        let mover = movers
+            .iter(world)
+            .next()
+            .map(|(tf, body)| unit_pose(tf, body));
+        if let Some(pose) = mover {
+            pose
         } else {
-            let mut players = world.query_filtered::<&Transform, With<crate::net::SelfPlayer>>();
-            let Some(pos) = players.iter(world).next().map(|t| t.translation) else {
+            let mut players = world.query_filtered::<(
+                &Transform,
+                Option<&benilla_world::world_unit::WorldUnit>,
+            ), With<crate::net::SelfPlayer>>();
+            let Some(pose) = players
+                .iter(world)
+                .next()
+                .map(|(tf, body)| unit_pose(tf, body))
+            else {
                 return;
             };
-            pos
+            pose
         }
     };
     // `0x78f16d`/`0x78f16f`: a zero step return skips the minimap text and the feedback; `None`
     // is that zero.
-    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, pos) else {
+    let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, pose) else {
         return;
     };
     if step.select_map.is_some() {
@@ -409,17 +436,16 @@ fn feed_zone_events(world: &mut World) {
     crate::ui_script::live::fire_handler_events(world);
 }
 
-/// Resolves the ids, the place, the texts and the PvP info, and elects the zone event; `None`
-/// where there is no area or the step's keys did not change (`0x78f16d`/`0x78f16f`).
+/// Resolves the ids, the texts and the PvP info, and elects the zone event; `None` where there is
+/// no area or the step's keys did not change (`0x78f16d`/`0x78f16f`).
 fn resolve_zone(
-    In(pos): In<Vec3>,
+    In((pos, mid)): In<(Vec3, Vec3)>,
     area: benilla_world::terrain_stream::AreaAtPosition,
     areas: Option<Res<AreaTableRes>>,
     factions: Option<Res<Factions>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     roster: Option<Res<crate::char_select::Roster>>,
     mut cache: ResMut<ZoneCache>,
-    mut place: ResMut<PlayerPlace>,
     mut ids: ResMut<ZoneIds>,
     mut sound: ResMut<ZoneSoundState>,
     mut step_keys: ResMut<ZoneStepKeys>,
@@ -429,9 +455,9 @@ fn resolve_zone(
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
 ) -> Option<ZoneStep> {
     let areas = areas?;
-    // One position query at this step (`0x78f03f`, `0x78f0ec`, `0x78f1c6`): the leaf area id, the
-    // claimed WMO group's keys and the inside verdict, all from `pos`.
-    let sample = area.sample_at(pos);
+    // One step (`0x78f03f`, `0x78f0ec`, `0x78f1c6`): the leaf area id from the position query at
+    // the feet, the claimed WMO group and the inside verdict from the body's link cast at `mid`.
+    let sample = area.sample_at(pos, mid);
     let leaf = sample.area?;
     // `0x78f05a`/`0x78f066` range and `0x78f07c` null row: an unknown AreaTable id keeps the last state.
     let leaf_row = areas.0.get(leaf)?;
@@ -578,27 +604,6 @@ fn resolve_zone(
     });
     let real_zone_text = areas.0.name(zone).unwrap_or_default().to_string();
     let indoor = sample.inside;
-    let fresh = PlayerPlace {
-        // `0x71b7f0` -> `0x77fbf0`: the claimed group is outdoors when exterior, unless its
-        // `WMOAreaTable` row forces outdoors (`0x4`) or indoors (`0x2`); over terrain the leaf
-        // row's `0x4000000` (outdoors) and `0x2000000` (indoors) decide.
-        indoors: match sample.nearest {
-            Some(g) => !match sample
-                .wmo_rows
-                .as_ref()
-                .and_then(|(_, group, _)| group.as_ref())
-            {
-                Some(row) if row.flags & 0x4 != 0 => true,
-                Some(row) if row.flags & 0x2 != 0 => false,
-                _ => g.exterior,
-            },
-            None => leaf_row.flags & 0x400_0000 == 0 && leaf_row.flags & 0x200_0000 != 0,
-        },
-        flyable_area: leaf_row.flags & 0x400 != 0 && leaf_row.flags & 0x2000_0000 == 0,
-    };
-    if *place != fresh {
-        *place = fresh;
-    }
 
     // The outdoor texts the indoor naming starts from.
     let mut zone_text = real_zone_text.clone();
@@ -810,6 +815,76 @@ pub(crate) fn shutdown_zone_state(world: &mut World) {
     }
 }
 
+/// `0x77fbf0` on the link's claimed group (`0x77fc64`, `0x77fc75`): the group's `WMOAreaTable`
+/// row flag `0x4` forces outdoors and `0x2` forces indoors, else the group's own exterior bit
+/// (`0x77fcbe`).
+fn group_outdoors(exterior: bool, flags: u32) -> bool {
+    if flags & 0x4 != 0 {
+        return true;
+    }
+    if flags & 0x2 != 0 {
+        return false;
+    }
+    exterior
+}
+
+/// `0x77fbf0`'s terrain leg (`0x77fc79`): an `AreaTable` row flagged `0x4000000` is outdoors and
+/// `0x2000000` indoors, else outdoors (`0x77fcae`, `0x77fcb5`).
+fn terrain_outdoors(flags: u32) -> bool {
+    if flags & 0x400_0000 != 0 {
+        return true;
+    }
+    if flags & 0x200_0000 != 0 {
+        return false;
+    }
+    true
+}
+
+/// `0x51a1d0`: the zone-step area id's row (`ZoneIds.area`) else the zone's (`ZoneIds.zone`),
+/// flagged `0x400` without `0x20000000`.
+fn flyable_area(areas: &AreaTableCatalog, ids: ZoneIds) -> bool {
+    areas
+        .get(ids.area)
+        .or_else(|| areas.get(ids.zone))
+        .is_some_and(|r| r.flags & 0x400 != 0 && r.flags & 0x2000_0000 == 0)
+}
+
+/// The player's live place (`0x71b7f0` -> `0x77fbf0` on the active player's map entity), written
+/// from the player entity's link cast and `0x51a1d0`'s zone-step area row every frame.
+fn refresh_player_place(
+    area: &benilla_world::terrain_stream::AreaAtPosition,
+    players: &Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
+    areas: &AreaTableCatalog,
+    ids: ZoneIds,
+    place: &mut PlayerPlace,
+) {
+    let outdoors = match players.single() {
+        Ok((tf, body)) => {
+            let (pos, mid) = unit_pose(tf, body);
+            let sample = area.place_at(pos, mid);
+            match sample.claimed {
+                Some(group) => group_outdoors(group.exterior, sample.group_flags),
+                None => {
+                    let flags = sample
+                        .terrain_area
+                        .and_then(|id| areas.get(id))
+                        .map_or(0, |row| row.flags);
+                    terrain_outdoors(flags)
+                }
+            }
+        }
+        // `0x77fbf0` with no object returns outdoors (`0x77fbfe`).
+        Err(_) => true,
+    };
+    let fresh = PlayerPlace {
+        indoors: !outdoors,
+        flyable_area: flyable_area(areas, ids),
+    };
+    if *place != fresh {
+        *place = fresh;
+    }
+}
+
 /// The shared area catalog and the zone-event feed.
 pub(crate) struct AreaPlugin;
 
@@ -834,9 +909,13 @@ impl Plugin for AreaPlugin {
             )
             .add_systems(
                 Update,
-                // The characters' ambient at our player's area, in the world's update after its
-                // stream (`0x782560` at `0x783434`).
-                follow_character_ambient.in_set(crate::game_loop::WorldStep::World),
+                // The world frame's area reads, after its stream (`0x782560` at `0x783434`): the
+                // characters' ambient (`0x7831a0`) and the player's live place (`0x71b7f0` ->
+                // `0x77fbf0`), one system so no per-frame pass is added; ahead of the scene's
+                // update work, which rescatters clutter through the streamer these read.
+                world_area_step
+                    .in_set(crate::game_loop::WorldStep::World)
+                    .before(benilla_world::schedule::WorldWork::Update),
             )
             .console_command(
                 "characterAmbient",
@@ -846,26 +925,36 @@ impl Plugin for AreaPlugin {
     }
 }
 
-/// The world frame's character-ambient step (`0x7831a0`): with a player in the world, the
-/// `AmbientMultiplier` of its area's lighting row eases the factor in. No area row, no change.
-fn follow_character_ambient(
+/// The world frame's area step: the character ambient (`0x7831a0`, the `AmbientMultiplier` of the
+/// player's area row eases the factor in) and the live player place (`0x71b7f0` -> `0x77fbf0`).
+fn world_area_step(
     time: Res<Time>,
     current: Option<Res<benilla_world::terrain_stream::CurrentArea>>,
     areas: Option<Res<AreaTableRes>>,
     ambient: Option<ResMut<benilla_world::lighting::CharacterAmbient>>,
+    area: benilla_world::terrain_stream::AreaAtPosition,
+    players: Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
+    ids: Option<Res<ZoneIds>>,
+    mut place: ResMut<PlayerPlace>,
 ) {
-    let (Some(current), Some(areas), Some(mut ambient)) = (current, areas, ambient) else {
-        return;
-    };
-    let Some(row) = current.0.and_then(|id| areas.0.character_ambient_row(id)) else {
-        return;
-    };
-    // Written only on a change: the light packer and the interior refold watch it.
-    let mut next = *ambient;
-    next.follow_area(row.ambient_multiplier, time.delta_secs());
-    if next != *ambient {
-        *ambient = next;
+    let Some(areas) = areas else { return };
+    if let (Some(current), Some(mut ambient)) = (current, ambient) {
+        if let Some(row) = current.0.and_then(|id| areas.0.character_ambient_row(id)) {
+            // Written only on a change: the light packer and the interior refold watch it.
+            let mut next = *ambient;
+            next.follow_area(row.ambient_multiplier, time.delta_secs());
+            if next != *ambient {
+                *ambient = next;
+            }
+        }
     }
+    refresh_player_place(
+        &area,
+        &players,
+        &areas.0,
+        ids.as_deref().copied().unwrap_or_default(),
+        &mut place,
+    );
 }
 
 /// `characterAmbient <v>` (`0x77f750`). Deviation: an argument that does not parse prints the range
@@ -907,12 +996,16 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<CharacterAmbient>()
+            .init_resource::<PlayerPlace>()
+            .init_resource::<benilla_world::terrain_stream::TerrainStreamer>()
+            .init_resource::<bevy::prelude::Assets<benilla_assets::AdtTile>>()
+            .init_resource::<bevy::prelude::Assets<benilla_assets::WmoModel>>()
             .insert_resource(CurrentArea(Some(3538)))
             .insert_resource(super::AreaTableRes(AreaTableCatalog::from_rows(vec![
                 (3483, row(0, 0.6)),
                 (3538, row(3483, 0.0)),
             ])))
-            .add_systems(Update, super::follow_character_ambient)
+            .add_systems(Update, super::world_area_step)
             .add_plugins(crate::console::ConsolePlugin)
             .console_command("characterAmbient", "", super::character_ambient_command);
         let factor = |app: &App| app.world().resource::<CharacterAmbient>().factor;
@@ -1066,6 +1159,108 @@ mod tests {
         assert_eq!(cache.zone_id, None);
         assert!(cache.zone_text.is_empty());
         assert_eq!(*world.resource::<ZoneTextState>(), ZoneTextState::default());
+    }
+
+    /// `0x77fbf0`: a claimed group is outdoors by its `MOGP` `0x8` class unless its
+    /// `WMOAreaTable` row's flag `0x4` forces outdoors (`0x77fc64`) or `0x2` forces indoors
+    /// (`0x77fc75`, `0x77fcba`); over terrain the leaf row's `0x4000000` (`0x77fcae`) and
+    /// `0x2000000` (`0x77fcb5`) decide, else outdoors.
+    #[test]
+    fn the_outdoors_verdict_reads_the_group_class_then_the_row_flags() {
+        // Group class without a forcing row.
+        assert!(
+            super::group_outdoors(true, 0),
+            "an exterior group is outdoors"
+        );
+        assert!(
+            !super::group_outdoors(false, 0),
+            "an interior group is indoors"
+        );
+        assert!(
+            !super::group_outdoors(false, 0x8),
+            "an unrelated row flag leaves the class"
+        );
+        // `WMOAreaTable` row flags override the class in either direction.
+        assert!(
+            super::group_outdoors(false, 0x4),
+            "flag 0x4 forces outdoors on an interior group"
+        );
+        assert!(
+            !super::group_outdoors(true, 0x2),
+            "flag 0x2 forces indoors on an exterior group"
+        );
+        assert!(
+            super::group_outdoors(false, 0x2 | 0x4),
+            "0x4 is tested first, so it forces outdoors even with 0x2 set"
+        );
+        // Terrain leg.
+        assert!(super::terrain_outdoors(0), "no flag is outdoors");
+        assert!(
+            super::terrain_outdoors(0x400_0000),
+            "flag 0x4000000 is outdoors"
+        );
+        assert!(
+            !super::terrain_outdoors(0x200_0000),
+            "flag 0x2000000 is indoors"
+        );
+        assert!(
+            super::terrain_outdoors(0x400_0000 | 0x200_0000),
+            "0x4000000 is tested first"
+        );
+    }
+
+    /// `0x51a1d0`: the zone-step area id's row (else the zone's) flagged `0x400` without
+    /// `0x20000000`.
+    #[test]
+    fn the_flyable_area_verdict_reads_the_zone_step_area_then_zone_row() {
+        use benilla_formats::AreaTableRow;
+        let row = |zone_id, flags| AreaTableRow {
+            map_id: 0,
+            zone_id,
+            explore_flag: 0,
+            flags,
+            faction_group_mask: 0,
+            exploration_level: 0,
+            name: String::new(),
+            ambient_multiplier: 0.0,
+        };
+        let areas = AreaTableCatalog::from_rows(vec![
+            (12, row(0, 0x400)),
+            (13, row(0, 0x400 | 0x2000_0000)),
+            (14, row(0, 0x400)),
+            (15, row(14, 0x400)),
+            (16, row(14, 0)),
+        ]);
+        let ids = |area, zone| ZoneIds {
+            zone,
+            area,
+            wmo_group: 0,
+        };
+        assert!(super::flyable_area(&areas, ids(12, 0)), "the area row");
+        assert!(
+            !super::flyable_area(&areas, ids(13, 12)),
+            "0x20000000 clears it"
+        );
+        assert!(
+            !super::flyable_area(&areas, ids(99, 13)),
+            "an absent area row falls to the zone row, which is not flyable"
+        );
+        assert!(
+            super::flyable_area(&areas, ids(99, 12)),
+            "an absent area row falls to a flyable zone row"
+        );
+        assert!(
+            super::flyable_area(&areas, ids(0, 14)),
+            "area 0 is absent and falls to the zone"
+        );
+        assert!(
+            super::flyable_area(&areas, ids(15, 12)),
+            "the area row's own flags decide without falling back"
+        );
+        assert!(
+            !super::flyable_area(&areas, ids(16, 12)),
+            "a present non-flyable area row never falls back to a flyable zone"
+        );
     }
 
     /// The override skip (abbey) and fire (inn) branches on the install's data.

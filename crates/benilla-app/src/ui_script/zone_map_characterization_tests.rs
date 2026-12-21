@@ -1540,13 +1540,15 @@ fn spawn_building(
     name_set: u16,
     group_id: u32,
 ) {
-    use benilla_assets::{WmoGroupNav, WmoModel};
+    use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel};
+    let floor = vec![
+        [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+        [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+    ];
     let mut model = WmoModel {
         wmo_id,
-        group_collision_tris: vec![vec![
-            [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
-            [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
-        ]],
+        group_collision_tris: vec![floor.clone()],
+        link_faces: WmoLinkFaces::new(vec![floor], vec![Vec::new()]),
         group_nav: vec![WmoGroupNav {
             flags: 0,
             bbox_min: [-10.0, -10.0, 0.0],
@@ -1591,17 +1593,19 @@ fn spawn_building_groups(
     name_set: u16,
     groups: &[(u32, u32, bool)],
 ) {
-    use benilla_assets::{WmoGroupNav, WmoModel};
+    use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel};
     let floor = vec![
         [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
         [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
     ];
+    let collision: Vec<_> = groups
+        .iter()
+        .map(|&(_, _, floors)| if floors { floor.clone() } else { Vec::new() })
+        .collect();
     let mut model = WmoModel {
         wmo_id,
-        group_collision_tris: groups
-            .iter()
-            .map(|&(_, _, floors)| if floors { floor.clone() } else { Vec::new() })
-            .collect(),
+        group_collision_tris: collision.clone(),
+        link_faces: WmoLinkFaces::new(collision, vec![Vec::new(); groups.len()]),
         group_nav: groups
             .iter()
             .map(|&(flags, group_id, _)| WmoGroupNav {
@@ -2596,6 +2600,90 @@ fn an_exterior_group_takes_the_wmo_step_and_sends_no_zone_report() {
         updates(&rx),
         Vec::<u32>::new(),
         "the WMO step never sends CMSG_ZONEUPDATE"
+    );
+}
+
+/// `0x71b7f0` -> `0x77fbf0` on the active player's map entity is a live read: `IsIndoors` and
+/// `IsOutdoors` follow the player's link cast every frame, not the zone step's ten-call cadence.
+#[test]
+fn the_player_place_reads_the_live_link_before_the_zone_step() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    let here = feet(&rig);
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(1);
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::area::PlayerPlace>()
+            .indoors
+    );
+    assert_eq!(
+        eval_now::<Option<f64>>(&mut rig, "return IsOutdoors()"),
+        Some(1.0)
+    );
+    assert_eq!(
+        eval_now::<Option<f64>>(&mut rig, "return IsIndoors()"),
+        None
+    );
+    // An interior building appears over the player: the next frame's live link cast turns the
+    // place indoors, with no zone update due (counter 1 of 10).
+    spawn_building(&mut rig, here_bevy, 656, 0, 478);
+    rig.run(1);
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::area::ZoneUpdateCounter>()
+            .0,
+        2,
+        "no zone step ran"
+    );
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::area::PlayerPlace>()
+            .indoors,
+        "the interior group is live indoors before the zone step"
+    );
+    assert_eq!(
+        eval_now::<Option<f64>>(&mut rig, "return IsIndoors()"),
+        Some(1.0)
+    );
+    assert_eq!(
+        eval_now::<Option<f64>>(&mut rig, "return IsOutdoors()"),
+        None
+    );
+    // An exterior group: outdoors again while the link still claims it.
+    let old: Vec<_> = {
+        let world = rig.app.world_mut();
+        let mut q = world.query_filtered::<
+            bevy::prelude::Entity,
+            bevy::prelude::With<benilla_world::wmo_portal::WmoPortalInstance>,
+        >();
+        q.iter(world).collect()
+    };
+    for e in old {
+        rig.app.world_mut().despawn(e);
+    }
+    spawn_building_groups(&mut rig, here_bevy, 4242, 0, &[(0x8, 777, true)]);
+    rig.run(1);
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::area::PlayerPlace>()
+            .indoors
+    );
+    assert_eq!(
+        eval_now::<Option<f64>>(&mut rig, "return IsOutdoors()"),
+        Some(1.0)
     );
 }
 

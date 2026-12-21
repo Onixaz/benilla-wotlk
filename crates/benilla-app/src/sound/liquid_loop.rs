@@ -63,7 +63,7 @@ fn drive_liquid_loop(
     tables: Option<Res<LiquidTables>>,
     world: benilla_world::world_point::WorldPoint,
     area: benilla_world::terrain_stream::AreaAtPosition,
-    player: Query<&Transform, With<SelfPlayer>>,
+    player: Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
     mut emitters: Query<
         (&mut Transform, &mut GlobalTransform),
         (Without<Embodied>, Without<SelfPlayer>, Without<ChildOf>),
@@ -124,7 +124,7 @@ fn drive_liquid_loop(
         return;
     }
     state.since_query = 0.0;
-    let Ok(player_tf) = player.single() else {
+    let Ok((player_tf, body)) = player.single() else {
         return; // no avatar yet
     };
     let here = bevy_to_wow(player_tf.translation);
@@ -132,6 +132,9 @@ fn drive_liquid_loop(
         return;
     }
     state.last_query_at = Some(here);
+    // `0x7370d0` `0x7c2a70`: the link cast's half-collision-height point.
+    let height = body.map_or(0.0, |b| b.height);
+    let mid = player_tf.translation + player_tf.rotation * (Vec3::Y * (height * 0.5));
 
     let types = &tables.0.types;
     // `0x4d23cc` finds the active player object (`0x4d23df`): its position feeds the liquid query
@@ -143,7 +146,7 @@ fn drive_liquid_loop(
             let Some((_, muted)) = types.sound(id) else {
                 return false;
             };
-            !muted || !*inside.get_or_init(|| area.sample_at(player_tf.translation).inside)
+            !muted || !*inside.get_or_init(|| area.inside_at(mid))
         })
         .and_then(|n| Some((types.sound(n.liquid_type)?.0, n.point, n.liquid_type)));
 

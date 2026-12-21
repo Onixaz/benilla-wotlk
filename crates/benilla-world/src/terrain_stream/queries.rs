@@ -9,8 +9,8 @@ use bevy::prelude::*;
 
 use super::{TerrainStreamer, TileState};
 use crate::wmo_portal::{
-    column_in_collision_bounds, down_ray_claim, terrain_z_local, WmoAreas, WmoInteriorKeys,
-    WmoPortalInstance, EXTERIOR, POSITION_PROBE_LIFT,
+    column_in_collision_bounds, down_ray_claim, link_cast, terrain_z_local, LinkPose, WmoAreas,
+    WmoFootprint, WmoInteriorKeys, WmoPortalInstance, EXTERIOR, POSITION_PROBE_LIFT,
 };
 
 /// The `AreaTable.dbc` id under the player's feet, written by [`update_current_area`]. `None` until
@@ -112,8 +112,10 @@ pub fn terrain_height_under_cached<'a>(
     benilla_formats::terrain_height_at(&adt.chunks, wow)
 }
 
-/// The WMO group the down-ray finds at a position: its exact `WMOAreaTable` keys, its raw WMO
-/// group index, its WMO's path hash and its exterior class (`MOGP` `0x8`).
+/// A WMO group the reference names at a position: its exact `WMOAreaTable` keys, its raw WMO
+/// group index, its WMO's path hash and its exterior class (`MOGP` `0x8`). The area query's
+/// position ray (`0x77fa00` -> `0x7a30d0`) names the leaf's group; the body's link cast
+/// (`0x7c2a70` -> `0x7c28f0`) names the claimed one (`0x78f0ec`, `0x77f090`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WmoGroupAt {
     pub keys: WmoInteriorKeys,
@@ -125,14 +127,14 @@ pub struct WmoGroupAt {
     pub exterior: bool,
 }
 
-/// What the position query reads at one point: the leaf area id (`0x77fa00`), the claimed WMO
-/// group (`0x77f160`, `0x77f090`) and that group's exact `WMOAreaTable` rows.
+/// What one zone-step sample reads at a point: the leaf area id from the position query
+/// (`0x77fa00`), the WMO group the body's link cast claims (`0x78f0ec` -> `0x77f160` ->
+/// `0x7a18d0`) and that group's exact `WMOAreaTable` rows.
 pub struct AreaSample {
-    /// The leaf `AreaTable` id under the position (`0x77fa00`), `None` for no area.
+    /// The leaf `AreaTable` id under the position (`0x77fa00` at `0x78f03f`), `None` for no area.
     pub area: Option<u32>,
-    /// The claimed WMO group (`0x77f160` -> `0x7a18d0`): the nearest group under the probe,
-    /// interior or exterior, since benilla spawns only static placements whose def flags carry no
-    /// `0x400` (`0x7b64fc` sets it on moved objects only).
+    /// The claimed WMO group (`0x77f160` -> `0x7a18d0`): the entity link cast's group, interior or
+    /// exterior; static placements carry no def flag `0x400`, so no group link is skipped.
     pub nearest: Option<WmoGroupAt>,
     /// `0x77f090`'s inside verdict on the claimed group (`0x7a14e8`, `0x7a14f1`): it is not
     /// exterior.
@@ -146,6 +148,17 @@ pub struct AreaSample {
     )>,
 }
 
+/// What `0x77fbf0` reads on a body's map entity: its link cast's claimed group, the group's
+/// `WMOAreaTable` row flags and, with no claimed group, the terrain chunk's area id.
+pub struct PlaceSample {
+    /// The link cast's claimed group (`0x7a13e0`, skip-hidden walk), `None` over terrain.
+    pub claimed: Option<WmoGroupAt>,
+    /// The claimed group's exact `WMOAreaTable` row flags (`0x77fc64`, `0x77fc75`), 0 absent.
+    pub group_flags: u32,
+    /// The terrain chunk's area id at the position (`0x7a0490`), read with no claimed group.
+    pub terrain_area: Option<u32>,
+}
+
 /// The shared placement walk at a position: the terrain height under the probe and the nearest
 /// WMO group, interior or exterior.
 struct AreaWalk {
@@ -153,13 +166,15 @@ struct AreaWalk {
 }
 
 /// The area at a position by the reference's query (`0x77fa00`), read live from the streamed
-/// terrain and WMO placements: the zone update's source at its step (`0x78f020` at `0x78f03f`).
+/// terrain and WMO placements: the zone update's source at its step (`0x78f020` at `0x78f03f`),
+/// and the body link cast (`0x7c2a70` -> `0x7c28f0`) the map-object walks read.
 #[derive(SystemParam)]
 pub struct AreaAtPosition<'w, 's> {
     streamer: Res<'w, TerrainStreamer>,
     adt_tiles: Res<'w, Assets<AdtTile>>,
     wmos: Res<'w, Assets<WmoModel>>,
-    instances: Query<'w, 's, &'static WmoPortalInstance>,
+    instances: Query<'w, 's, (Entity, &'static WmoPortalInstance)>,
+    footprints: Query<'w, 's, &'static WmoFootprint>,
     wmo_areas: Option<Res<'w, WmoAreas>>,
     current_map: Option<Res<'w, crate::world_map::CurrentMap>>,
     maps: Option<Res<'w, MapCatalogRes>>,
@@ -172,13 +187,10 @@ impl AreaAtPosition<'_, '_> {
         let probe = pos + Vec3::Y * POSITION_PROBE_LIFT;
         let terrain = terrain_height_under(&self.streamer, &self.adt_tiles, probe);
         let mut nearest: Option<(f32, WmoGroupAt)> = None;
-        for inst in &self.instances {
+        for (_, inst) in &self.instances {
             let Some(model) = self.wmos.get(&inst.handle) else {
                 continue;
             };
-            if model.wmo_id == 0 {
-                continue;
-            }
             let local_from_world = inst.world_from_local.inverse();
             let eye_local = bevy_to_wow(local_from_world.transform_point3(probe));
             if !column_in_collision_bounds(model.collision_bounds, eye_local, false) {
@@ -258,13 +270,44 @@ impl AreaAtPosition<'_, '_> {
         self.leaf_area(pos, &walk)
     }
 
-    /// One call is the same placement walk as [`Self::area_at`], plus the claimed group's two
-    /// exact `WMOAreaTable` row clones (the only allocation, and only over a WMO group with the
-    /// catalog loaded).
-    pub fn sample_at(&self, pos: Vec3) -> AreaSample {
+    /// The body link cast at the half-height point `mid` (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`):
+    /// the claimed group, any class, read with no per-frame scan. One call is one terrain read,
+    /// a column bounds test per placed WMO plus a link face cast for each owning the column, and
+    /// no allocation.
+    fn link_cast_at(&self, mid: Vec3) -> Option<WmoGroupAt> {
+        let claim = link_cast(
+            &self.wmos,
+            &self.instances,
+            &self.footprints,
+            &self.streamer,
+            &self.adt_tiles,
+            LinkPose::unit(mid),
+        )?;
+        let (_, inst) = self.instances.get(claim.instance).ok()?;
+        let model = self.wmos.get(&inst.handle)?;
+        let group = model.group_nav.get(claim.group);
+        Some(WmoGroupAt {
+            keys: WmoInteriorKeys {
+                wmo_id: model.wmo_id,
+                name_set: u32::from(inst.name_set),
+                group_area_id: group.map_or(0, |g| g.area_table_id),
+            },
+            group_num: claim.group as u32,
+            hash: model.hash,
+            exterior: claim.exterior,
+        })
+    }
+
+    /// One call is one terrain height and chunk area read, a column bounds test plus a group
+    /// down-ray per placed WMO for the position query (`0x77fa00` at `0x78f03f`), the link cast's
+    /// column test plus a link face cast per placed WMO (`0x7c2a70` -> `0x7c28f0`, `0x78f0ec`,
+    /// `0x78f1c6`), and the claimed group's two `WMOAreaTable` row clones (the only allocation):
+    /// one zone-step sample at the feet `pos` and half-height point `mid`, no per-frame scan.
+    pub fn sample_at(&self, pos: Vec3, mid: Vec3) -> AreaSample {
         let walk = self.walk(pos);
         let area = self.leaf_area(pos, &walk);
-        let wmo_rows = walk.nearest.and_then(|group| {
+        let nearest = self.link_cast_at(mid);
+        let wmo_rows = nearest.and_then(|group| {
             let keys = group.keys;
             let areas = self.wmo_areas.as_ref()?;
             Some((
@@ -278,10 +321,40 @@ impl AreaAtPosition<'_, '_> {
         });
         AreaSample {
             area,
-            nearest: walk.nearest,
-            inside: walk.nearest.is_some_and(|group| !group.exterior),
+            nearest,
+            inside: nearest.is_some_and(|group| !group.exterior),
             wmo_rows,
         }
+    }
+
+    /// `0x77fbf0`'s sample at `pos`/`mid`: the link cast's claimed group, its exact `WMOAreaTable`
+    /// row flags, and the terrain chunk's area id (`0x7a0490`). One call is one terrain area
+    /// read, the link cast and one row lookup; no allocation, no per-frame scan.
+    pub fn place_at(&self, pos: Vec3, mid: Vec3) -> PlaceSample {
+        let claimed = self.link_cast_at(mid);
+        let group_flags = claimed
+            .and_then(|g| {
+                let keys = g.keys;
+                let areas = self.wmo_areas.as_ref()?;
+                Some(
+                    areas
+                        .0
+                        .group_row(keys.wmo_id, keys.name_set, keys.group_area_id)?
+                        .flags,
+                )
+            })
+            .unwrap_or(0);
+        PlaceSample {
+            claimed,
+            group_flags,
+            terrain_area: area_id_under(&self.streamer, &self.adt_tiles, pos),
+        }
+    }
+
+    /// `0x77f090` (`0x4d24a2`): the link cast's inside verdict at the half-height point `mid`,
+    /// read live with no allocation and no per-frame scan.
+    pub fn inside_at(&self, mid: Vec3) -> bool {
+        self.link_cast_at(mid).is_some_and(|group| !group.exterior)
     }
 }
 
@@ -499,25 +572,39 @@ mod tests {
             .unwrap()
     }
 
-    /// One interior floor group at `z` over `centre`, for the WMO leg of the area query.
+    /// One interior floor group at `z` over `centre`, for the WMO leg of the area query and the
+    /// entity link cast.
     fn wmo_floor(wmo_id: u32, wmo_group_id: u32, centre: [f32; 2], z: f32) -> WmoModel {
+        wmo_floor_with_flags(wmo_id, wmo_group_id, centre, z, 0)
+    }
+
+    /// [`wmo_floor`] with the group's `MOGP` flags (`0x8` exterior).
+    fn wmo_floor_with_flags(
+        wmo_id: u32,
+        wmo_group_id: u32,
+        centre: [f32; 2],
+        z: f32,
+        flags: u32,
+    ) -> WmoModel {
         let [cx, cy] = centre;
+        let floor = vec![
+            [
+                [cx - 10.0, cy - 10.0, z],
+                [cx + 10.0, cy - 10.0, z],
+                [cx + 10.0, cy + 10.0, z],
+            ],
+            [
+                [cx - 10.0, cy - 10.0, z],
+                [cx + 10.0, cy + 10.0, z],
+                [cx - 10.0, cy + 10.0, z],
+            ],
+        ];
         let mut model = WmoModel {
             wmo_id,
-            group_collision_tris: vec![vec![
-                [
-                    [cx - 10.0, cy - 10.0, z],
-                    [cx + 10.0, cy - 10.0, z],
-                    [cx + 10.0, cy + 10.0, z],
-                ],
-                [
-                    [cx - 10.0, cy - 10.0, z],
-                    [cx + 10.0, cy + 10.0, z],
-                    [cx - 10.0, cy + 10.0, z],
-                ],
-            ]],
+            group_collision_tris: vec![floor.clone()],
+            link_faces: benilla_assets::WmoLinkFaces::new(vec![floor], vec![Vec::new()]),
             group_nav: vec![benilla_assets::WmoGroupNav {
-                flags: 0,
+                flags,
                 bbox_min: [cx - 10.0, cy - 10.0, z],
                 bbox_max: [cx + 10.0, cy + 10.0, z + 10.0],
                 ref_start: 0,
@@ -770,7 +857,8 @@ mod tests {
     }
 
     /// `0x78f020`'s one-position sample: the claimed group's keys, raw index, path hash and MOGP
-    /// id, the `0x77f090` inside verdict and its exact `WMOAreaTable` rows, all read at `pos`.
+    /// id, the `0x77f090` inside verdict and its exact `WMOAreaTable` rows, all read at `pos`;
+    /// the claim is the body's link cast (`0x7c2a70`), not the position ray.
     #[test]
     fn the_position_sample_carries_the_wmo_claim_and_the_inside_verdict() {
         let data = benilla_formats::wow_data_or_skip!();
@@ -783,8 +871,9 @@ mod tests {
         w.insert_resource(WmoAreas(cat));
         place_wmo(&mut w, wmo_floor(59, 1934, [100.0, 50.0], 10.0), 1);
         let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
         let sample = w
-            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos))
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
             .unwrap();
         assert_eq!(sample.area, Some(24), "the interior group's area");
         assert!(
@@ -807,12 +896,18 @@ mod tests {
         // Off the building's column: outdoors, no group claim, the terrain chunk answers.
         let off = benilla_assets::coords::wow_to_bevy([115.0, 50.0, 10.0]);
         let sample = w
-            .run_system_once(move |q: AreaAtPosition| q.sample_at(off))
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(off, off))
             .unwrap();
         assert_eq!(sample.area, Some(12));
         assert!(!sample.inside);
         assert!(sample.nearest.is_none());
         assert!(sample.wmo_rows.is_none());
+    }
+
+    /// The unit link's half collision height the zone step and the water sounds pass to the link
+    /// cast (`crate::player::DEFAULT_COLLISION_HEIGHT` in the app).
+    fn benilla_world_collision_height() -> f32 {
+        2.027_777_7
     }
 
     /// `0x77fa06`-`0x77fa35`: on a single-WMO map the per-frame area reads its `Map.dbc` row's
@@ -922,5 +1017,248 @@ mod tests {
             Some(12),
             "a loaded area answers the terrain"
         );
+    }
+
+    /// A landing (group 0) under a floor-hole portal at `z` into a hall (group 1): the landing
+    /// face belongs to a group whose box tops out 0.08 yd above the floor, so a body standing on
+    /// the landing is outside its box and the portal leg links the hall on the body's side.
+    fn portal_hole_building(wmo_id: u32, group_id: u32, centre: [f32; 2], z: f32) -> WmoModel {
+        use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoPortalInfo, WmoPortalRef};
+        let [cx, cy] = centre;
+        let landing = vec![
+            [
+                [cx - 5.0, cy - 5.0, z],
+                [cx + 5.0, cy - 5.0, z],
+                [cx + 5.0, cy + 5.0, z],
+            ],
+            [
+                [cx - 5.0, cy - 5.0, z],
+                [cx + 5.0, cy + 5.0, z],
+                [cx - 5.0, cy + 5.0, z],
+            ],
+        ];
+        let nav = |min: [f32; 3], max: [f32; 3], ref_start: u16, group_area_id: u32| WmoGroupNav {
+            flags: 0,
+            bbox_min: min,
+            bbox_max: max,
+            ref_start,
+            ref_count: 1,
+            area_table_id: group_area_id,
+            fog_indices: [0; 4],
+            group_liquid: benilla_formats::NO_GROUP_LIQUID,
+        };
+        let mut model = WmoModel {
+            wmo_id,
+            group_collision_tris: vec![landing.clone(), Vec::new()],
+            link_faces: WmoLinkFaces::new(vec![landing, Vec::new()], vec![Vec::new(); 2]),
+            group_nav: vec![
+                nav(
+                    [cx - 5.0, cy - 5.0, z - 10.0],
+                    [cx + 5.0, cy + 5.0, z + 0.08],
+                    0,
+                    group_id,
+                ),
+                nav(
+                    [cx - 20.0, cy - 20.0, z - 0.01],
+                    [cx + 20.0, cy + 20.0, z + 20.0],
+                    1,
+                    group_id + 1,
+                ),
+            ],
+            portal_vertices: vec![
+                [cx - 5.0, cy - 5.0, z],
+                [cx + 5.0, cy - 5.0, z],
+                [cx + 5.0, cy + 5.0, z],
+                [cx - 5.0, cy + 5.0, z],
+            ],
+            portal_infos: vec![WmoPortalInfo {
+                start_vertex: 0,
+                count: 4,
+                plane: [0.0, 0.0, 1.0, -z],
+            }],
+            portal_refs: vec![
+                WmoPortalRef {
+                    portal: 0,
+                    group: 1,
+                    side: -1,
+                },
+                WmoPortalRef {
+                    portal: 0,
+                    group: 0,
+                    side: 1,
+                },
+            ],
+            ..Default::default()
+        };
+        let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+        model.group_collision_bounds = bounds;
+        model.collision_bounds = all;
+        model
+    }
+
+    /// `0x78f0ec` -> `0x77f160` -> `0x7a18d0` walks the body's link list (`0x7c2a70` ->
+    /// `0x7c28f0`), not the position ray `0x77fa00` uses: a body on a floor-hole portal links into
+    /// the room it stands in, while the position cast claims the landing below.
+    #[test]
+    fn the_zone_sample_claim_reads_the_link_cast_not_the_position_ray() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        flatten_seeded_ground(&mut w);
+        w.insert_resource(WmoAreas(cat));
+        // WMO 59 name set 1: group 1934 is the Main Hall row (area 24), 1935 an unnamed room.
+        place_wmo(
+            &mut w,
+            portal_hole_building(59, 1934, [100.0, 50.0], 10.0),
+            1,
+        );
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(24),
+            "the position ray reads the landing group's row"
+        );
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+            .unwrap();
+        assert_eq!(sample.area, Some(24), "the leaf is the position query's");
+        let claimed = sample.nearest.expect("the portal links the hall above");
+        assert_eq!(claimed.group_num, 1, "the hall's raw group index");
+        assert_eq!(claimed.keys.group_area_id, 1935, "the hall's MOGP uniqueID");
+        assert!(sample.inside, "the hall is an interior group");
+        // The water sounds' `0x77f090` and the player's place read the same link: inside.
+        assert!(w
+            .run_system_once(move |q: AreaAtPosition| q.inside_at(mid))
+            .unwrap());
+        let place = w
+            .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
+            .unwrap();
+        assert_eq!(
+            place.claimed.expect("the link's group").group_num,
+            1,
+            "0x77fbf0 walks the same link list"
+        );
+    }
+
+    /// `0x7c26a1`: the link admits an interior group only when its MOGI box holds the body's own
+    /// point; a body above the group's box gets no link claim, though the position ray still
+    /// reads the group's floor.
+    #[test]
+    fn the_link_claim_requires_the_groups_box_to_hold_the_body() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        let wow = [100.0, 50.0, 25.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        flatten_seeded_ground(&mut w);
+        w.insert_resource(WmoAreas(cat));
+        // Floor at z 10, box to z 20; the feet at 25 put the half-height point at 26.01.
+        place_wmo(&mut w, wmo_floor(59, 1934, [100.0, 50.0], 10.0), 1);
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(24),
+            "the position ray reads the floor below"
+        );
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+            .unwrap();
+        assert_eq!(sample.area, Some(24), "the leaf is the position query's");
+        assert!(
+            sample.nearest.is_none(),
+            "the box misses the body's own point: no link claim"
+        );
+        assert!(!sample.inside);
+        // Inside the box the same body links the group.
+        let inside = benilla_assets::coords::wow_to_bevy([100.0, 50.0, 10.0]);
+        let mid = inside + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(inside, mid))
+            .unwrap();
+        assert!(sample.nearest.is_some());
+        assert!(sample.inside);
+    }
+
+    /// No `wmoID` skip (`0x7a18d0` reads `[map+0x120]+0x20` whatever it is): a nearer unnamed
+    /// group shadows a farther named group's row in the area query, and the link cast claims its
+    /// interior group.
+    #[test]
+    fn an_unnamed_wmo_claims_its_group_and_shadows_a_farther_named_one() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        flatten_seeded_ground(&mut w);
+        w.insert_resource(WmoAreas(cat));
+        // The named group's floor sits 1 yd under the unnamed group's: the unnamed one is nearer.
+        place_wmo(&mut w, wmo_floor(59, 1934, [100.0, 50.0], 9.0), 1);
+        assert_eq!(area_at(&mut w, wow), Some(24), "the named group's row");
+        place_wmo(&mut w, wmo_floor(0, 1934, [100.0, 50.0], 10.0), 1);
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "the nearer unnamed group has no row and falls to the terrain, never the farther row"
+        );
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+            .unwrap();
+        let claimed = sample.nearest.expect("the unnamed group is claimed");
+        assert_eq!(claimed.keys.wmo_id, 0, "the WMO id is read as is");
+        assert!(sample.inside, "its interior group is the inside claim");
+        assert!(
+            sample
+                .wmo_rows
+                .is_some_and(|(k, group, default)| k.wmo_id == 0
+                    && group.is_none()
+                    && default.is_none()),
+            "no rows exist for the unnamed WMO"
+        );
+    }
+
+    /// `0x77fbf0`'s inputs: over terrain the chunk area id is the `0x7a0490` fallback; a claimed
+    /// exterior group reports its class and its exact `WMOAreaTable` row flags.
+    #[test]
+    fn the_place_sample_reads_the_link_class_the_row_flags_and_the_terrain_area() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("chain");
+        let cat = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+        let row_flags = cat.group_row(59, 1, 1934).expect("abbey row").flags;
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        flatten_seeded_ground(&mut w);
+        w.insert_resource(WmoAreas(cat));
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        let terrain = w
+            .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
+            .unwrap();
+        assert!(terrain.claimed.is_none(), "no group over open terrain");
+        assert_eq!(terrain.terrain_area, Some(12), "the chunk area id");
+        // An exterior group at the feet claims with its `0x8` class and the exact row's flags.
+        place_wmo(
+            &mut w,
+            wmo_floor_with_flags(59, 1934, [100.0, 50.0], 10.0, 0x8),
+            1,
+        );
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.place_at(pos, mid))
+            .unwrap();
+        let claimed = sample.claimed.expect("the exterior group is claimed");
+        assert!(claimed.exterior, "MOGP 0x8");
+        assert_eq!(sample.group_flags, row_flags);
+        assert!(!w
+            .run_system_once(move |q: AreaAtPosition| q.inside_at(mid))
+            .unwrap());
     }
 }
