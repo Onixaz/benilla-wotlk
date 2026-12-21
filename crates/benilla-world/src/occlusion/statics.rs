@@ -171,10 +171,14 @@ impl StaticOcclusion {
         &self.world_occluders
     }
 
-    /// Reads both tables from the install's own executable.
+    /// Reads both tables from the install's own reference executable, which the drop-in binary
+    /// must leave beside it.
     pub fn from_install() -> Result<Self, String> {
-        let path = benilla_formats::wow_exe()
-            .ok_or_else(|| "no reference executable in the install for the tables".to_string())?;
+        let path = benilla_formats::wow_exe().ok_or_else(|| {
+            "no 3.3.5a reference executable in the install root (keep the original 3.3.5a \
+             executable beside the drop-in binary): the occlusion tables live in it"
+                .to_string()
+        })?;
         let image = ExeImage::open(&path).map_err(|e| format!("{}: {e:#}", path.display()))?;
         Self::from_image(&image)
     }

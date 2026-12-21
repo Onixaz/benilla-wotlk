@@ -25,7 +25,11 @@ fn load_static_occlusion(mut statics: ResMut<StaticOcclusion>) {
     match StaticOcclusion::from_install() {
         Ok(loaded) => *statics = loaded,
         Err(e) => {
-            warn!("occlusion: {e}");
+            error!("occlusion: static occlusion geometry unavailable, occluder volumes and world occluders cull nothing: {e}");
+            eprintln!(
+                "benilla: occlusion: static occlusion geometry unavailable, occluder volumes and \
+                 world occluders cull nothing — {e}"
+            );
             *statics = StaticOcclusion::new(Vec::new(), Vec::new());
         }
     }
