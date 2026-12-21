@@ -3,7 +3,9 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{AdtTile, MapCatalogRes, WmoModel};
-use benilla_formats::{chunk_tile_of, mcsh_shadowed_at, terrain_tile_of, ChunkMesh};
+use benilla_formats::{
+    chunk_tile_of, ground_effect_tile_of, mcsh_shadowed_at, terrain_tile_of, ChunkMesh,
+};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -72,7 +74,7 @@ pub fn ground_effect_under(
     bevy_pos: Vec3,
 ) -> Option<u32> {
     let wow = bevy_to_wow(bevy_pos);
-    let (tx, ty) = terrain_tile_of(wow);
+    let (tx, ty) = ground_effect_tile_of(wow);
     let ts = streamer.tiles.get(&(tx as i32, ty as i32))?;
     let adt = adt_tiles.get(&ts.handle)?;
     benilla_formats::ground_effect_at(&adt.chunks, wow)
@@ -402,6 +404,8 @@ pub fn seed_test_area(
         env_base: false,
         alpha_map: None,
         shadow: None,
+        mcsh: None,
+        shadow_shift: 0,
         pred_tex: [0; 64],
         no_effect_doodad: [false; 64],
         index_x: 0,
@@ -832,6 +836,8 @@ mod tests {
                     env_base: false,
                     alpha_map: None,
                     shadow: None,
+                    mcsh: None,
+                    shadow_shift: 0,
                     pred_tex: [0; 64],
                     no_effect_doodad: [false; 64],
                     index_x: row,
@@ -943,9 +949,10 @@ mod tests {
         assert!(nearest.exterior);
     }
 
-    /// `0x7c1660` + `0x7a0490`: at the north edge of tile 31_21 the 0.24 and 0.03 indices land
-    /// in tile 31_20, and the world queries read that neighbour's chunk (its hole and its area),
-    /// as the reference's area table does, not tile 31_21's clamped edge chunk.
+    /// `0x7c1660` + `0x7a0490`: at the north edge of tile 31_21 the 0.24 index keeps the x
+    /// difference on the stack and names tile 31_20's chunk (15, 2), while the 0.03 index stores
+    /// it to f32 (`0x7a04a8`) and names tile 31_21's chunk (0, 2); one f32 step north both name
+    /// tile 31_20 and the world queries read its chunk, not a clamped edge.
     #[test]
     fn a_tile_edge_column_reads_the_neighbour_tile_the_index_names() {
         let mut w = area_world();
@@ -964,13 +971,14 @@ mod tests {
             .chunks[0]
             .positions[0][0];
         let wow = [nw_x, 450.0, 149.03];
+        let north_wow = [nw_x.next_up(), 450.0, 149.03];
         assert_eq!(
             benilla_formats::world_to_tile(wow[0], wow[1]),
             (31, 21),
             "the geometric tile owns the point"
         );
         assert_eq!(benilla_formats::terrain_tile_of(wow), (31, 20));
-        assert_eq!(benilla_formats::chunk_tile_of(wow), (31, 20));
+        assert_eq!(benilla_formats::chunk_tile_of(wow), (31, 21));
         {
             let mut tiles = w.resource_mut::<Assets<AdtTile>>();
             let north = tiles.get_mut(&h20).expect("north tile");
@@ -979,11 +987,18 @@ mod tests {
             south.chunks[2].area_id = 999;
         }
         let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let north_pos = benilla_assets::coords::wow_to_bevy(north_wow);
         {
             let streamer = w.resource::<TerrainStreamer>();
             let tiles = w.resource::<Assets<AdtTile>>();
-            assert_eq!(area_id_under(streamer, tiles, pos), Some(777));
             assert_eq!(terrain_height_under(streamer, tiles, pos), Some(149.03));
+            assert_eq!(area_id_under(streamer, tiles, pos), Some(999));
+            assert_eq!(benilla_formats::chunk_tile_of(north_wow), (31, 20));
+            assert_eq!(
+                terrain_height_under(streamer, tiles, north_pos),
+                Some(149.03)
+            );
+            assert_eq!(area_id_under(streamer, tiles, north_pos), Some(777));
         }
         {
             let mut tiles = w.resource_mut::<Assets<AdtTile>>();
@@ -997,7 +1012,8 @@ mod tests {
             None,
             "the neighbour chunk's hole is the reference answer"
         );
-        assert_eq!(area_id_under(streamer, tiles, pos), Some(777));
+        assert_eq!(area_id_under(streamer, tiles, pos), Some(999));
+        assert_eq!(area_id_under(streamer, tiles, north_pos), Some(777));
     }
 
     /// Place `model` at the identity transform with `name_set`.
