@@ -8197,8 +8197,9 @@ fn a_held_birth_survives_a_re_pick_event_until_its_end_re_picks() {
     assert!(!playing(&app, 127));
 }
 
-/// A held Submerge (`0x400000`, `0x7380e7`) survives a re-pick event, and its end plays Submerged
-/// (202) directly (`0x73b934`) whatever the movement.
+/// A held Submerge (`0x400000`, `0x7380e7`) survives a re-pick event and a stand change out of 9
+/// (`0x73f1a0`, claimed at `0x71dffc`), and its end plays Submerged (202) directly (`0x73b934`)
+/// whatever the movement and the stand state, where a re-pick would walk.
 #[test]
 fn a_held_submerge_survives_a_re_pick_event_and_its_end_plays_submerged() {
     let mut app = app();
@@ -8226,10 +8227,29 @@ fn a_held_submerge_survives_a_re_pick_event_and_its_end_plays_submerged() {
         "the move event re-picks nothing"
     );
     assert!(playing(&app, 201));
-    advance(&mut app, 2000);
+    set_stand_state(&mut app, unit, 2);
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        stand_state: 2,
+        ..Default::default()
+    });
+    advance(&mut app, 200);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(201),
+        "the stand change's re-pick is claimed"
+    );
+    assert!(playing(&app, 201));
+    advance(&mut app, 1800);
     app.update();
-    assert_eq!(gait_of(&app, unit), Some(202), "the end plays Submerged");
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(202),
+        "the end plays Submerged out of stand state 9"
+    );
     assert!(playing(&app, 202));
+    advance(&mut app, 500);
+    assert_eq!(gait_of(&app, unit), Some(202), "no event, no pick");
 }
 
 /// Emerge (224) sets no hold bit (`0x737ef0` sets bits for behaviours 127 and 201 only): with no

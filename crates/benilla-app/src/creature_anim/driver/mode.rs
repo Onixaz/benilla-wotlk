@@ -119,7 +119,7 @@ pub(crate) struct PickKey {
     /// The first qualifying anim-kit effect: the kit play re-picks (`0x73b34b`), as does an
     /// anim effect's move to the destroy list (`0x6f8839`).
     kit: Option<(u32, u16, u32)>,
-    /// The passenger's seat state (`0x748a1f`).
+    /// The passenger's seat state: its set re-picks a live passenger (`0x748e58`).
     seat_pose: Option<u16>,
     seat_once: Option<u16>,
     anim_tier: u8,
@@ -592,8 +592,12 @@ pub(super) fn run(
             // any early return holds the pick.
             drv.anim_stand_state = mv.stand_state;
             let claimed = submerge.is_some();
-            // A claim with no id picks nothing (`0x1fa`), so nothing plays (`0x73ac62`).
+            // A claim with no id picks nothing (`0x1fa`), so nothing plays (`0x73ac62`): the base
+            // keeps the held one-shot or the torso's anim as its pick until the next event.
             if let Some(None) = submerge {
+                if drv.gait.is_none() {
+                    drv.gait = drv.arm.hold.held().or(torso);
+                }
                 return;
             }
             let submerge_anim = submerge.flatten();

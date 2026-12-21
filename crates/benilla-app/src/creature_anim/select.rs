@@ -69,7 +69,10 @@ pub(super) const EMERGE: u16 = 224;
 /// (`0x71e00d`, `0x71e015`); standing submerged enters Submerge (201) and holding it picks
 /// Submerged (202) (`0x71e07b`); leaving it picks Emerge (224) when the model owns the sequence
 /// (`0x825ee0`), else Birth (127) (`0x71e03e`-`0x71e053`). `Some(None)` claims the pick and holds
-/// what is playing (`0x71e08f`); `None` declines it.
+/// what is playing (`0x71e08f`); `None` declines it. A decline claims only for a mask with no
+/// bit past `0x3` (`0x71e068`, `0x71e0b0`), and every chooser call passes -1 (`0x73ac51`,
+/// `0x737c85`). The `0x40` bit is clear only inside the mount model's end call (`0x73c06a`-
+/// `0x73c083`), where the unit is mounted, so that decline matches the mounted one.
 pub(super) fn submerge_pick(
     anims: &ModelAnimations,
     hold: super::driver::play::HoldBits,

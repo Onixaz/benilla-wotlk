@@ -132,6 +132,11 @@ impl HoldBits {
         self.bits
     }
 
+    /// The held one-shot whose end is awaited.
+    pub(super) fn held(self) -> Option<u16> {
+        self.held
+    }
+
     /// Whether `0x400008` is set, so the submerge stage claims the pick with no id (`0x71dffc`).
     pub(crate) fn holds(self) -> bool {
         self.bits & (BIRTH_HOLD | SUBMERGE_HOLD) != 0
