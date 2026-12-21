@@ -9140,3 +9140,243 @@ mod mount_anim {
         assert!(playing(&app, unit, 3));
     }
 }
+
+/// The mount animation pins of #1866, on real mount spells' shapes: Flying Carpet's first visual's
+/// state kit names 120 and Mechano-hog's 484 (`SpellVisualKit.AnimID`), each with its mount aura
+/// (78) in the first effect slot.
+mod mount_anim_pins {
+    use super::*;
+    use crate::entities::mount::MountAnim;
+
+    const FIELD_MOUNTDISPLAYID: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+    const MOUNT: u16 = 91;
+    const CARPET: u32 = 61451;
+    const CARPET_KIT: u32 = 8629;
+    const CARPET_ANIM: u16 = 120;
+    const HOG: u32 = 55531;
+    const HOG_KIT: u32 = 13660;
+    const HOG_ANIM: u16 = 484;
+    /// A mount display, so the rider is mounted.
+    const DISPLAY: u32 = 25871;
+
+    fn mount_spell(spell: u32, kit: u32, anim: u16) -> PinSpell {
+        let mut s = PinSpell::state(spell, kit, anim);
+        s.auras = [benilla_formats::SPELL_AURA_MOUNTED, 0, 0];
+        s
+    }
+
+    /// A rider model holding Stand, Mount and the given extra anims, each on node 10 + its index.
+    fn rider(extra: &[u16]) -> ModelAnimations {
+        let mut clips = vec![clip(0, 1, true), clip(MOUNT, 2, true)];
+        for (i, &id) in extra.iter().enumerate() {
+            clips.push(clip(id, 10 + i as u32, true));
+        }
+        ModelAnimations {
+            graph: Handle::default(),
+            clips,
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    fn spawn(app: &mut App, model: ModelAnimations, ours: bool) -> Entity {
+        let mut e = app.world_mut().spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, DISPLAY)])),
+            MovementState::default(),
+        ));
+        if ours {
+            e.insert(crate::net::SelfPlayer);
+        }
+        e.id()
+    }
+
+    fn auras(app: &mut App, unit: Entity, slots: &[(u8, u32, u8)]) {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::unit_auras::UnitAuras::of(0, slots));
+        app.update();
+        app.update();
+    }
+
+    fn stored(app: &App, unit: Entity) -> u16 {
+        app.world().entity(unit).get::<MountAnim>().unwrap().0
+    }
+
+    fn plays(app: &App, unit: Entity, node: u32) -> bool {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(AnimationNodeIndex::new(node as usize))
+    }
+
+    /// `0x724a69`-`0x724acf`: a mount aura's state kit AnimID becomes the unit's mount animation,
+    /// and a mounted rider's base play re-points onto it (`0x738b51`-`0x738b7a`).
+    #[test]
+    fn a_carpet_mount_aura_seats_a_mounted_rider_on_its_kit_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(MOUNT), "Mount before the aura");
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), CARPET_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+        assert!(plays(&app, unit, 10), "the carpet seat clip");
+    }
+
+    /// `0x724a3a`: only an aura-78 slot stores a mount animation; another aura's state kit AnimID
+    /// leaves a mounted rider on Mount.
+    #[test]
+    fn a_non_mount_auras_kit_anim_never_becomes_the_mount_anim() {
+        let mut s = PinSpell::state(CARPET, CARPET_KIT, CARPET_ANIM);
+        s.auras = [4, 0, 0];
+        let mut app = pin_state_kit_app(&[s]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), MOUNT);
+        assert_eq!(gait_of(&app, unit), Some(MOUNT));
+        assert!(plays(&app, unit, 2));
+    }
+
+    /// `0x724ac5`-`0x724aca`: a mount aura whose state kit's AnimID is -1 stores nothing.
+    #[test]
+    fn a_mount_kit_with_no_anim_keeps_the_rider_on_mount() {
+        let mut s = mount_spell(CARPET, CARPET_KIT, 0);
+        s.anim = None;
+        let mut app = pin_state_kit_app(&[s]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), MOUNT);
+        assert_eq!(gait_of(&app, unit), Some(MOUNT));
+        assert!(plays(&app, unit, 2));
+    }
+
+    /// `0x71e95d`-`0x71e9f4`: the removal resets the mount animation to 91 inside the active
+    /// player's branch only; another rider keeps the kit's id.
+    #[test]
+    fn the_mount_auras_removal_returns_our_own_rider_to_mount_but_not_another() {
+        let mut app = pin_state_kit_app(&[mount_spell(HOG, HOG_KIT, HOG_ANIM)]);
+        let ours = spawn(&mut app, rider(&[HOG_ANIM]), true);
+        let other = spawn(&mut app, rider(&[HOG_ANIM]), false);
+        app.update();
+        for unit in [ours, other] {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::unit_auras::UnitAuras::of(0, &[(0, HOG, 1)]));
+        }
+        app.update();
+        app.update();
+        assert_eq!(
+            (stored(&app, ours), stored(&app, other)),
+            (HOG_ANIM, HOG_ANIM)
+        );
+        auras(&mut app, ours, &[]);
+        auras(&mut app, other, &[]);
+        assert_eq!(stored(&app, ours), MOUNT, "our own player resets to 91");
+        assert_eq!(gait_of(&app, ours), Some(MOUNT));
+        assert!(plays(&app, ours, 2));
+        assert_eq!(stored(&app, other), HOG_ANIM, "another unit keeps 484");
+        assert_eq!(gait_of(&app, other), Some(HOG_ANIM));
+        assert!(plays(&app, other, 10));
+    }
+
+    /// `0x71e9ec`-`0x71e9f2`: the reset runs only while the mount animation still equals the
+    /// leaving aura's kit AnimID, so a later mount aura's anim survives an earlier one leaving.
+    #[test]
+    fn a_later_mount_auras_anim_survives_an_earlier_one_leaving() {
+        let mut app = pin_state_kit_app(&[
+            mount_spell(CARPET, CARPET_KIT, CARPET_ANIM),
+            mount_spell(HOG, HOG_KIT, HOG_ANIM),
+        ]);
+        let ours = spawn(&mut app, rider(&[CARPET_ANIM, HOG_ANIM]), true);
+        app.update();
+        auras(&mut app, ours, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, ours), CARPET_ANIM);
+        auras(&mut app, ours, &[(0, CARPET, 1), (1, HOG, 1)]);
+        assert_eq!(stored(&app, ours), HOG_ANIM, "the newer add overwrites");
+        auras(&mut app, ours, &[(1, HOG, 1)]);
+        assert_eq!(stored(&app, ours), HOG_ANIM, "120 left, 484 is kept");
+        assert_eq!(gait_of(&app, ours), Some(HOG_ANIM));
+        assert!(plays(&app, ours, 11));
+    }
+
+    /// `0x738b5b`: a rider model lacking the kit's anim plays it through `AnimationData.dbc`'s
+    /// fallback chain, not the Stand candidate.
+    #[test]
+    fn a_rider_model_without_the_kit_anim_plays_its_fallback() {
+        let mut app = pin_state_kit_app(&[mount_spell(HOG, HOG_KIT, HOG_ANIM)]);
+        let row = |fallback: u16| AnimEntry {
+            weapon_flags: 0,
+            fallback,
+            flags: 0,
+            behavior: 0,
+            tier: 0,
+        };
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0)),
+            (MOUNT, row(0)),
+            (HOG_ANIM, row(MOUNT)),
+        ])));
+        let unit = spawn(&mut app, rider(&[]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, HOG, 1)]);
+        assert_eq!(stored(&app, unit), HOG_ANIM);
+        assert!(plays(&app, unit, 2), "484 falls back to Mount's clip");
+        assert!(!plays(&app, unit, 1), "not the Stand candidate");
+    }
+
+    /// `0x73d7d5`: the mount attach sets the rider's base sequence directly, past the base-animation
+    /// lock a running `Knockdown` holds, so the rider sits on the stored mount animation at once.
+    #[test]
+    fn the_mount_attach_seats_the_rider_past_a_knockdown_lock() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let mut model = rider(&[CARPET_ANIM]);
+        model.clips.push(clip(121, 20, false)); // Knockdown, takes the lock
+        let unit = spawn(&mut app, model, false);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                0,
+            )])));
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), CARPET_ANIM, "stored while on foot");
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: 121,
+            seq: 1,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert!(plays(&app, unit, 20), "the Knockdown holds the base");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                DISPLAY,
+            )])));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+        assert_eq!(
+            app.world()
+                .entity(unit)
+                .get::<AnimationTransitions>()
+                .unwrap()
+                .get_main_animation(),
+            Some(AnimationNodeIndex::new(10)),
+            "the carpet seat takes the base from the locked Knockdown"
+        );
+    }
+}
