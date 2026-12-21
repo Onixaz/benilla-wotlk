@@ -561,6 +561,17 @@ means and records the difference here.
 - **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
   so targeting a unit mid-cast shows its cast bar at once.
 
+### Occlusion volumes: bounds starting from the zero box
+
+- **12340:** The volume-list build (`0x7cd850` calls `0x7ccd20` once, at `0x7cd87a`) min/maxes each
+  static volume's vertices into the bounding box left in its table entry (`0x00af0048` onward, one
+  box per 0x28-byte entry) rather than starting from a vertex. The boxes are zero in the image, so
+  every box keeps the origin (`0x7ccd50`-`0x7ccdbc` only widens it with the vertices). The
+  frustum box test at `0x7cd8d0` then treats the volume as reaching the origin, and a volume the
+  view frustum misses can still be added when its box spans toward the origin.
+- **benilla:** takes each volume's bounds from its vertices alone (`bounds_of`), so the box is the
+  polygon's own and the frustum test culls it as written.
+
 ### Model batch transparency: a layer count above the material index
 
 - **12340:** The scene animate's transparent pick reads a layered batch's base material at the
