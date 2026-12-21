@@ -2891,8 +2891,8 @@ pub(crate) struct TestView {
     pub carry_asks: std::cell::RefCell<Vec<(u32, u32)>>,
     /// Each held unit's `(flags, health)`.
     pub units: std::collections::HashMap<u64, (u32, u32)>,
-    /// The control flag; the default view has lost control.
-    pub control: bool,
+    /// The control flag cleared; the default view has control, as a game start sets it (`0x52b8a0`).
+    pub control_lost: bool,
     /// The sound engine's cached output devices; `None` with no engine.
     pub sound_drivers: Option<Vec<String>>,
     /// Whether the view looks through a far-sight subject.
@@ -4093,7 +4093,7 @@ impl LiveState for TestView {
     }
 
     fn has_control(&self) -> bool {
-        self.control
+        !self.control_lost
     }
 
     fn far_sight(&self) -> bool {
@@ -4657,10 +4657,10 @@ mod tests {
             .unwrap()
         };
         assert_eq!(s.eval::<i64>("return HasFullControl()").unwrap(), 1);
-        let alive = |control| TestView {
+        let alive = |control: bool| TestView {
             player: Some(1),
             units: [(1, (0, 100))].into(),
-            control,
+            control_lost: !control,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut alive(true)), "1");
@@ -4673,18 +4673,15 @@ mod tests {
         let mut dead = TestView {
             player: Some(1),
             units: [(1, (0, 0))].into(),
-            control: true,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut dead), "nil");
         let mut nobody = TestView {
-            control: true,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut nobody), "nil");
         let mut unheld = TestView {
             player: Some(1),
-            control: true,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut unheld), "nil");
