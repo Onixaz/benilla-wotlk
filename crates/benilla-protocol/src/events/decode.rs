@@ -314,6 +314,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 // GameObject an open-lock cast opens.
                 target: s.targets.unit_target.or(s.targets.go_target),
                 target_mask: s.targets.mask,
+                power: s.power,
                 ammo_display_id: s.ammo_display_id,
                 immunities: s.immunities,
             }];
@@ -355,6 +356,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     .targets
                     .dest
                     .map(|d| ([d.x, d.y, d.z], s.targets.dest_transport)),
+                power: s.power,
                 ammo: s.ammo,
                 // Against the resolved caster: a GameObject's own guid in slot 1 is not an item.
                 item_caster: (s.item_or_caster != caster).then_some(s.item_or_caster),
@@ -1800,6 +1802,7 @@ mod tests {
                 src_transport: 0,
                 dest_transport: 0,
             },
+            power: None,
             ammo_display_id: None,
             runes: None,
             immunities: None,

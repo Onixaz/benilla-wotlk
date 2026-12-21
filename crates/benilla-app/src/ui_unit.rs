@@ -1048,6 +1048,29 @@ fn on_power_update(
     else {
         return;
     };
+    apply_predicted_power(
+        guid,
+        power_type,
+        value,
+        &index,
+        &mut stores,
+        self_guid.and_then(|g| g.0),
+        &mut ui,
+    );
+}
+
+/// The predicted-power set (`0x722c50`): clamps to the maximum, signals `UNIT_<POWER>` at the
+/// maximum (`0x722ca9` -> `0x60bf10`), and refreshes the book's usable power for our player or pet
+/// (`0x722cd2` -> `0x53d1b0`).
+pub(crate) fn apply_predicted_power(
+    guid: u64,
+    power_type: u8,
+    value: u32,
+    index: &crate::net::GuidIndex,
+    stores: &mut Query<&mut ObjectStore>,
+    me: Option<u64>,
+    ui: &mut crate::ui_script::live::UiEvents,
+) {
     let Some(mut store) = index.0.get(&guid).and_then(|&e| stores.get_mut(e).ok()) else {
         return;
     };
@@ -1066,7 +1089,6 @@ fn on_power_update(
         }
     }
     // Ours or our pet's moved: the power-only usable update (`0x722cd2` -> `0x53d1b0`).
-    let me = self_guid.and_then(|g| g.0);
     let pet = me
         .and_then(|g| index.0.get(&g))
         .and_then(|&e| stores.get(e).ok())
@@ -1090,6 +1112,16 @@ fn on_health_update(
     let benilla_protocol::SessionEvent::HealthUpdate { guid, value } = ev else {
         return;
     };
+    apply_predicted_health(guid, value, &index, &mut stores);
+}
+
+/// The predicted-health set (`0x716050`).
+pub(crate) fn apply_predicted_health(
+    guid: u64,
+    value: u32,
+    index: &crate::net::GuidIndex,
+    stores: &mut Query<&mut ObjectStore>,
+) {
     let Some(mut store) = index.0.get(&guid).and_then(|&e| stores.get_mut(e).ok()) else {
         return;
     };
@@ -1099,6 +1131,71 @@ fn on_health_update(
         .set_predicted_health(value)
     {
         store.set_changed();
+    }
+}
+
+/// `SMSG_SPELL_START` (`0x806897`) and `SMSG_SPELL_GO` (`0x80e690`) power word (`castFlags & 0x800`):
+/// updates predicted health (`-2`, `0x716050`) or predicted power (`0x722c50`) unless
+/// `UNIT_FIELD_FLAGS_2 & 0x100` is set, leaves rune spells (`5`) to `on_rune_packet`, and on a
+/// mana `SMSG_SPELL_GO` arms the five-second mana rule (`0x71c390`, `frame_ms + 5000`) regardless
+/// of `UNIT_FIELD_FLAGS_2 & 0x100`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_cast_power(
+    caster: u64,
+    spell: &benilla_formats::SpellDisplay,
+    power: u32,
+    is_go: bool,
+    frame_ms: u32,
+    index: &crate::net::GuidIndex,
+    stores: &mut Query<&mut ObjectStore>,
+    me: Option<u64>,
+    ui: &mut crate::ui_script::live::UiEvents,
+) {
+    const POWER_HEALTH: u32 = 0xFFFF_FFFE;
+    const POWER_RUNES: u32 = 5;
+    const POWER_MANA: u32 = 0;
+    const UNIT_FLAG2_SKIP_PREDICT: u32 = 0x100;
+    const FIVE_SECOND_RULE_MS: u32 = 5_000;
+
+    let Some(entity) = index.0.get(&caster).copied() else {
+        return;
+    };
+    let Ok(store) = stores.get(entity) else {
+        return;
+    };
+    // Only units carry predicted power/health (`0x806885` type mask `0x8`).
+    if matches!(
+        store.0.object_type(),
+        Some(
+            benilla_protocol::messages::ObjectType::GameObject
+                | benilla_protocol::messages::ObjectType::Object
+        )
+    ) {
+        return;
+    }
+    let skip_predict = store.0.unit_flags2() & UNIT_FLAG2_SKIP_PREDICT != 0;
+    match spell.power_type {
+        POWER_HEALTH => {
+            if !skip_predict {
+                apply_predicted_health(caster, power, index, stores);
+            }
+        }
+        POWER_RUNES => {}
+        ty => {
+            if !skip_predict {
+                if let Ok(ty_u8) = u8::try_from(ty) {
+                    apply_predicted_power(caster, ty_u8, power, index, stores, me, ui);
+                }
+            }
+            if is_go && ty == POWER_MANA {
+                if let Ok(mut store) = stores.get_mut(entity) {
+                    store
+                        .bypass_change_detection()
+                        .0
+                        .set_mana_regen_interrupt(frame_ms.wrapping_add(FIVE_SECOND_RULE_MS));
+                }
+            }
+        }
     }
 }
 
@@ -2995,5 +3092,102 @@ mod tests {
         );
         let (mut world, destroy) = destroyer(0);
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
+    }
+
+    /// `SMSG_SPELL_START` (`0x806897`) and `SMSG_SPELL_GO` (`0x80e690`) power word (`castFlags & 0x800`):
+    /// mana go sets predicted power and arms the five-second cell (`0x71c390`), start never arms
+    /// the cell, `UNIT_FIELD_FLAGS_2 & 0x100` skips the predicted copy but not the go's cell,
+    /// health-cost (`-2`) sets predicted health, and rune (`5`) touches neither.
+    #[test]
+    fn cast_power_word_updates_predicted_power_health_and_five_second_rule() {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+            FIELD_UNIT_MAXPOWER1, FIELD_UNIT_POWER1,
+        };
+        use bevy::ecs::system::RunSystemOnce;
+        const ME: u64 = 1;
+        let mk_world = |flags2: u32| {
+            let mut world = World::new();
+            let e = world
+                .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_TYPE, 0x19),
+                    (FIELD_UNIT_HEALTH, 500),
+                    (FIELD_UNIT_MAXHEALTH, 500),
+                    (FIELD_UNIT_POWER1, 200),
+                    (FIELD_UNIT_MAXPOWER1, 200),
+                    (FIELD_UNIT_FLAGS_2, flags2),
+                ])))
+                .id();
+            let mut idx = crate::net::GuidIndex::default();
+            idx.0.insert(ME, e);
+            world.insert_resource(idx);
+            world.insert_resource(crate::ui_script::live::UiEvents::default());
+            (world, e)
+        };
+        let run = |world: &mut World, power_type: u32, word: u32, is_go: bool, frame_ms: u32| {
+            let spell = benilla_formats::SpellDisplay {
+                power_type,
+                ..Default::default()
+            };
+            world
+                .run_system_once(
+                    move |index: Res<crate::net::GuidIndex>,
+                          mut stores: Query<&mut ObjectStore>,
+                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        apply_cast_power(
+                            ME,
+                            &spell,
+                            word,
+                            is_go,
+                            frame_ms,
+                            &index,
+                            &mut stores,
+                            Some(ME),
+                            &mut ui,
+                        );
+                    },
+                )
+                .unwrap();
+        };
+
+        // Mana GO sets predicted mana and arms the five-second rule to frame_ms + 5000.
+        let (mut w, e) = mk_world(0);
+        run(&mut w, 0, 120, true, 10_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
+        assert_eq!(f.unit_power(0), Some(120));
+        assert_eq!(f.mana_regen_interrupt(), 15_000);
+
+        // Mana START sets predicted mana but does NOT arm the five-second cell.
+        let (mut w, e) = mk_world(0);
+        run(&mut w, 0, 140, false, 10_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
+        assert_eq!(f.unit_power(0), Some(140));
+        assert_eq!(f.mana_regen_interrupt(), 0);
+
+        // UNIT_FIELD_FLAGS_2 & 0x100 skips predicted power, but a mana GO still arms the cell.
+        let (mut w, e) = mk_world(0x100);
+        run(&mut w, 0, 110, true, 20_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
+        assert_eq!(f.unit_power(0), Some(200), "predicted power skipped");
+        assert_eq!(
+            f.mana_regen_interrupt(),
+            25_000,
+            "five-second cell still armed"
+        );
+
+        // Health-cost spell (-2) sets predicted health and does not arm the five-second cell.
+        let (mut w, e) = mk_world(0);
+        run(&mut w, 0xFFFF_FFFE, 420, true, 10_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
+        assert_eq!(f.unit_predicted_health(), Some(420));
+        assert_eq!(f.mana_regen_interrupt(), 0);
+
+        // Rune spell (5) leaves predicted power/health untouched and does not arm the cell.
+        let (mut w, e) = mk_world(0);
+        run(&mut w, 5, 42, true, 10_000);
+        let f = &w.get::<ObjectStore>(e).unwrap().0;
+        assert_eq!(f.unit_power(0), Some(200));
+        assert_eq!(f.unit_predicted_health(), Some(500));
+        assert_eq!(f.mana_regen_interrupt(), 0);
     }
 }

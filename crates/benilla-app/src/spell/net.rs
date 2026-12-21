@@ -157,6 +157,8 @@ pub(crate) struct Scene<'w, 's> {
     decks: Query<'w, 's, &'static GlobalTransform>,
     /// Our sent trajectory casts, whose start sets no cast state.
     local_trajectory: Option<Res<'w, crate::vehicle::LocalTrajectoryGos>>,
+    /// The frame clock in ms (`[0xcd76ac]`), for `0x71c390`'s five-second mana rule.
+    real_time: Option<Res<'w, Time<Real>>>,
 }
 
 /// `SMSG_INITIAL_SPELLS`, once at login, into the action store the UI feed reads.
@@ -861,10 +863,27 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
         cast_time_ms,
         target,
         target_mask,
+        power,
         ammo_display_id,
         immunities,
     } = ev
     {
+        if let (Some(power), Some(d)) = (
+            power,
+            l.spells.as_deref().and_then(|s| s.catalog.get(spell_id)),
+        ) {
+            crate::ui_unit::apply_cast_power(
+                caster,
+                d,
+                power,
+                false,
+                0,
+                &l.index,
+                &mut sc.stores,
+                l.self_guid.0,
+                &mut l.ui,
+            );
+        }
         spell_start(
             caster,
             cast_count,
@@ -917,6 +936,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
         target_mask,
         src,
         dest,
+        power,
         ammo,
         item_caster,
         trajectory,
@@ -955,6 +975,28 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
         let dest = dest.map(|(p, t)| resolve_point(p, t, deck));
         // A source or dest on a transport not here ends the GO at its release (`0x80e647`).
         let here = !matches!(src, Some(None)) && !matches!(dest, Some(None));
+        if here {
+            if let (Some(power), Some(d)) = (
+                power,
+                l.spells.as_deref().and_then(|s| s.catalog.get(spell_id)),
+            ) {
+                let frame_ms = sc
+                    .real_time
+                    .as_deref()
+                    .map_or(0, |t| t.elapsed().as_millis() as u32);
+                crate::ui_unit::apply_cast_power(
+                    caster,
+                    d,
+                    power,
+                    true,
+                    frame_ms,
+                    &l.index,
+                    &mut sc.stores,
+                    l.self_guid.0,
+                    &mut l.ui,
+                );
+            }
+        }
         if benilla_assets::trace::enabled_for("dfx") {
             benilla_assets::trace::line(
                 "dfx",
@@ -2773,6 +2815,7 @@ mod tests {
                 target_mask: 0,
                 src: None,
                 dest: None,
+                power: None,
                 ammo: None,
                 item_caster: None,
                 trajectory: None,
