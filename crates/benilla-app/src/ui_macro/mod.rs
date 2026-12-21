@@ -26,8 +26,8 @@ pub(crate) struct MacroBoundSpells(
 );
 
 pub(crate) use bind::{
-    apply_change, book_rebind, drop_spell_names, dynamic_on_bar, find_unresolved_on_bar, parse_all,
-    update_dynamic, Held, MacroParses,
+    apply_change, book_rebind, drop_spell_names, dynamic_on_bar, find_one, find_unresolved_on_bar,
+    parse_all, update_dynamic, Held, MacroParses,
 };
 pub(crate) use run::BoundSpell;
 
@@ -219,25 +219,20 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     );
 }
 
-/// The VM's copy of `bound`, which `GetActionAutocast` reads; [`run::resolve`] binds the player's book only.
+/// The VM's copy of `bound`, which `GetActionAutocast` reads (`[rec+0x568]`, `[rec+0x56c]`).
 pub(crate) fn vm_bindings(
     bound: &std::collections::HashMap<u32, BoundSpell>,
 ) -> std::collections::HashMap<u32, benilla_ui::script::MacroBinding> {
     bound
         .iter()
         .map(|(&index, b)| {
-            let spell = match *b {
-                BoundSpell::None | BoundSpell::Item(_) => 0,
-                BoundSpell::Unresolved => -1,
-                BoundSpell::Spell(id) => id as i32,
+            let (spell, pet_book) = match *b {
+                BoundSpell::None | BoundSpell::Item(_) => (0, false),
+                BoundSpell::Unresolved => (-1, false),
+                BoundSpell::Spell(id) => (id as i32, false),
+                BoundSpell::PetSpell(id) => (id as i32, true),
             };
-            (
-                index,
-                benilla_ui::script::MacroBinding {
-                    spell,
-                    pet_book: false,
-                },
-            )
+            (index, benilla_ui::script::MacroBinding { spell, pet_book })
         })
         .collect()
 }

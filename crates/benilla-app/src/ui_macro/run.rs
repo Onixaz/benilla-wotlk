@@ -8,8 +8,8 @@
 //! them again whenever the book or the items move, and every frame for a dynamic macro on the bar
 //! (`0x566660`).
 //!
-//! `[rec+0x56c]` is the book the spell resolved from, 0 the player's and 1 the pet's. benilla
-//! resolves against the player's book only, so a macro that casts a pet spell binds nothing.
+//! `[rec+0x56c]` is the book the spell resolved from, 0 the player's and 1 the pet's (`0x540200` ->
+//! `0x53f5e0`).
 //!
 //! Not built: the `[...]` option groups. A line that opens with one is kept whole, names nothing
 //! and so greys the slot.
@@ -27,7 +27,7 @@ const FIRST_BAG: i64 = 19;
 /// The equipped bags a `<bag> <slot>` form names.
 const BAGS: i64 = 4;
 
-/// What a macro record is bound to, the reference's `[rec+0x564]` and `[rec+0x568]`.
+/// What a macro record is bound to, the reference's `[rec+0x564]`, `[rec+0x568]` and `[rec+0x56c]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BoundSpell {
     /// No command line: a usable macro with no spell state.
@@ -35,8 +35,10 @@ pub(crate) enum BoundSpell {
     None,
     /// Spell `-1`: a command that names nothing; the bar greys the slot.
     Unresolved,
-    /// A spell id: the slot shows that spell's state.
+    /// A player-book spell id (`[rec+0x56c] == 0`): the slot shows that spell's state.
     Spell(u32),
+    /// A pet-book spell id (`[rec+0x56c] == 1`): the slot reads pet usability, cooldown and autocast.
+    PetSpell(u32),
     /// An item id: the slot reads as that item's.
     Item(u32),
 }
@@ -193,8 +195,8 @@ pub(crate) fn item_at(text: &str) -> Option<ItemAt> {
 pub(crate) trait MacroLookups {
     /// The item a name or an `item:` link names (`0x709de0`), 0 for none.
     fn item_by_name(&mut self, name: &str) -> u32;
-    /// The spell a name casts, as `CastSpellByName` resolves it (`0x540200`).
-    fn spell_by_name(&mut self, name: &str) -> Option<u32>;
+    /// The spell a name casts and whether it came from the pet book (`0x540200` -> `0x53f5e0`).
+    fn spell_by_name(&mut self, name: &str) -> Option<(u32, bool)>;
     /// The entry of the item in a slot.
     fn item_at(&mut self, at: ItemAt) -> Option<u32>;
 }
@@ -233,9 +235,11 @@ pub(crate) fn resolve(
     ) {
         return BoundSpell::Unresolved;
     }
-    lookups
-        .spell_by_name(text)
-        .map_or(BoundSpell::Unresolved, BoundSpell::Spell)
+    match lookups.spell_by_name(text) {
+        Some((id, true)) => BoundSpell::PetSpell(id),
+        Some((id, false)) => BoundSpell::Spell(id),
+        None => BoundSpell::Unresolved,
+    }
 }
 
 #[cfg(test)]
@@ -277,10 +281,11 @@ mod tests {
             }
         }
 
-        fn spell_by_name(&mut self, name: &str) -> Option<u32> {
+        fn spell_by_name(&mut self, name: &str) -> Option<(u32, bool)> {
             match name.to_lowercase().as_str() {
-                "fireball" => Some(133),
-                "frostbolt" => Some(116),
+                "fireball" => Some((133, false)),
+                "frostbolt" => Some((116, false)),
+                "bite" => Some((17253, true)),
                 _ => None,
             }
         }
@@ -442,5 +447,20 @@ mod tests {
     #[test]
     fn an_option_group_line_binds_nothing() {
         assert_eq!(bound("/cast [mod] Fireball"), BoundSpell::Unresolved);
+    }
+
+    /// A macro that names a pet spell binds `BoundSpell::PetSpell` (`[rec+0x56c] == 1`) and
+    /// `vm_bindings` exposes `pet_book: true` for `GetActionAutocast`.
+    #[test]
+    fn a_pet_spell_macro_records_the_pet_book() {
+        assert_eq!(bound("/cast Bite"), BoundSpell::PetSpell(17253));
+        let mut map = std::collections::HashMap::new();
+        map.insert(1, BoundSpell::PetSpell(17253));
+        map.insert(2, BoundSpell::Spell(133));
+        let vm = crate::ui_macro::vm_bindings(&map);
+        assert_eq!(vm[&1].spell, 17253);
+        assert!(vm[&1].pet_book);
+        assert_eq!(vm[&2].spell, 133);
+        assert!(!vm[&2].pet_book);
     }
 }

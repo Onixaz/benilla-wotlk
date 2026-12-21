@@ -2557,11 +2557,14 @@ fn a_handler_event_sees_the_packets_before_it_and_none_after() {
         pin(&ahead, &["CHARZ_HANDLER"], &["taxi"]),
         vec!["CHARZ_HANDLER lost | taxi=1"]
     );
-    let first: Vec<&str> = ahead.iter().take(6).map(|s| s.event.as_str()).collect();
+    // The loss clears the cursor first, which signals even with nothing held (`0x521010` ->
+    // `0x519280`, `CURSOR_UPDATE` at `0x519476`).
+    let first: Vec<&str> = ahead.iter().take(7).map(|s| s.event.as_str()).collect();
     assert_eq!(
         first,
         [
             "UNIT_FLAGS",
+            "CURSOR_UPDATE",
             "PLAYER_CONTROL_LOST",
             "SPELL_UPDATE_USABLE",
             "VEHICLE_ANGLE_SHOW",

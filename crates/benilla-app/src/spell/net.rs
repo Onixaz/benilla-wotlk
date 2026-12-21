@@ -395,9 +395,13 @@ fn spell_removed(In(spell_id): In<u32>, mut l: Lifecycle, mut commands: Commands
         use crate::ui_action::usable_cache::{edit_step, ListEdit};
         l.ui.world(edit_step(ListEdit::Remove(spell_id)));
     }
-    // The removal ends in the book update, a spell it held or not (`0x5401b8`).
+    // The removal ends in the book update, a spell it held or not (`0x5401b8`), then the bar's
+    // spell removal (`0x6e7367` -> `0x5aab90`) and cursor spell drop (`0x6e738d`-`0x6e7396`).
     if exists {
         l.update_book(&LearnedInTab::default(), held);
+        l.ui.world(move |world| crate::ui_action::slots::remove_spell(world, spell_id));
+        // The drop's clear plays its sound, a verb that needs the `World` lent.
+        l.ui.write(move |script| script.drop_cursor_spell(spell_id));
     }
 }
 
@@ -1699,11 +1703,9 @@ fn announce_learn(
     errors.line(UiError::s(key, arg));
 }
 
-/// `SMSG_REMOVED_SPELL`: the spell leaves the book. A talent wipe arrives as these (vmangos
-/// `ResetTalents` calls `RemoveSpell` on every rank, each sending `SendSpellRemoved`), and
-/// [`crate::ui_talent`] derives rank from the book. The feeds diff `spells`, and
-/// [`crate::ui_action::LearnedAbilities`] re-derives from it (the reference's unlearn write site);
-/// a bar button naming the spell is left as is.
+/// `SMSG_REMOVED_SPELL`: the spell leaves the book (`0x6e7361` -> `0x53fad0`); `spell_removed`
+/// then clears every action bar slot holding it (`0x6e7367` -> `0x5aab90`) and drops it from the
+/// cursor (`0x6e738d`-`0x6e7396`).
 ///
 /// It announces "You have unlearned %s." under
 /// [`benilla_formats::SpellDisplay::announces_unlearn`]'s gates: the client's spell-removal block,

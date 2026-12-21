@@ -1097,7 +1097,6 @@ mod tests {
     /// The bank as the live view answers it, with control and 50000 copper in the bank.
     fn lend_bank() -> TestView {
         TestView {
-            control: true,
             guild_bank: bank(),
             guild_bank_money: 50_000,
             guild_bank_text_stale: vec![1],

@@ -272,3 +272,57 @@ fn a_game_start_regains_control_silently() {
         .unwrap();
     assert!(seen.is_empty(), "{seen:?}");
 }
+
+/// Losing control (`0x52100c`-`0x521021`) clears the cursor before `PLAYER_CONTROL_LOST` fires,
+/// and control-gated verbs (`0xbcfb8c`) refuse while control is lost.
+#[test]
+fn control_loss_clears_cursor_before_event_and_gates_verbs() {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .init_resource::<ControlFlag>()
+        .insert_resource(SelfGuid(Some(ME)))
+        .net_handler(SessionEventKind::ClientControl, on_control);
+    let body = benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+    ]);
+    let me = app.world_mut().spawn(ObjectStore(body)).id();
+    app.insert_resource(GuidIndex([(ME, me)].into()));
+    let mut script = UiScript::new().unwrap();
+    script
+        .run(
+            "SEEN = {}
+             local f = CreateFrame('Frame')
+             f:RegisterEvent('PLAYER_CONTROL_LOST')
+             f:SetScript('OnEvent', function(_, e)
+                 local kind = GetCursorInfo()
+                 SEEN[#SEEN + 1] = e .. ' ' .. tostring(kind)
+             end)",
+        )
+        .unwrap();
+    script.set_cursor_for_test(benilla_ui::script::CursorPayload::Money(
+        benilla_ui::script::CursorMoney { copper: 100 },
+    ));
+    app.insert_non_send_resource(script);
+
+    assert_eq!(
+        fired(&mut app, vec![control(ME, false)]),
+        vec!["PLAYER_CONTROL_LOST nil"]
+    );
+
+    // While control is lost, SplitContainerItem / PickupInventoryItem / PickupPetAction /
+    // PutItemInBackpack / PutItemInBag refuse.
+    let gated: (bool, bool, bool, bool, bool) =
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.eval(
+                "return SplitContainerItem(0, 1, 1) == false, \
+                        PickupInventoryItem(1) == false, \
+                        PickupPetAction(1) == false, \
+                        PutItemInBackpack() == nil, \
+                        PutItemInBag(20) == nil",
+            )
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(gated, (true, true, true, true, true));
+}
