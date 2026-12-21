@@ -16,9 +16,12 @@
 //!   (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so its def flags carry no
 //!   `0x400`.
 //! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`) is read every frame from the
-//!   player's link list, cast on a pose move (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or a
-//!   placement change (the empty-list relink `0x7a1e90` calls `0x7a1bc0` at `0x7a2057`, keyed on
-//!   the placement spawn epoch): the claimed group is outdoors when exterior, unless its
+//!   player's link list, cast on a pose move (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the
+//!   list is empty (`0x7a1e90` calls `0x7a1bc0` at `0x7a2057`); benilla also re-casts on the
+//!   placement spawn epoch, which moves on every placement spawn, handoff and release, so a
+//!   building streamed in after the player is placed is seen as well as one that leaves (12340
+//!   relinks no standing entity on an arrival): the claimed group is outdoors when exterior,
+//!   unless its
 //!   `WMOAreaTable` row's flag `0x4` forces outdoors or `0x2` forces indoors; over terrain the
 //!   leaf row's flags `0x4000000` (outdoors) and `0x2000000` (indoors) decide. The zone event's
 //!   own indoor bit is `0x77f090` (`0x7a1480` at `0x78f1c6`): the claimed group lacks `0x8`.
@@ -857,8 +860,10 @@ const LINK_RELINK_EPS_SQ: f32 = 1.0e-6;
 
 /// The player's link cast between changes: the map entity's link list, which 12340 rebuilds when
 /// its pose moves (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the list is empty (`0x7a1e90`
-/// calls `0x7a1bc0` at `0x7a2057`); benilla re-casts on the placement spawn epoch, which moves on
-/// every placement spawn, handoff and release.
+/// calls `0x7a1bc0` at `0x7a2057`); benilla also re-casts on the placement spawn epoch, which
+/// moves on every placement spawn, handoff and release, so a building streamed in after the
+/// player is placed is seen as well as one that leaves (12340 relinks no standing entity on an
+/// arrival).
 #[derive(Resource, Default)]
 struct PlayerLinkCast {
     last: Option<PlayerLinkSample>,
