@@ -1647,6 +1647,7 @@ mod tests {
     fn portal_model() -> WmoModel {
         WmoModel {
             wmo_id: 0,
+            hash: 0,
             root_bbox: None,
             convex_volume: Vec::new(),
             submeshes: Vec::new(),

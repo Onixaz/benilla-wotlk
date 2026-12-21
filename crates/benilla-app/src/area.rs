@@ -6,8 +6,19 @@
 //!   `ZONE_CHANGED_INDOORS` or `ZONE_CHANGED` by the indoor bit. The first world-enter is a zone
 //!   id change from the zeroed cache.
 //! - The zone is the leaf's single-hop parent (AreaTable field 2, itself when 0).
-//! - The indoor bit is the faces-only down-ray: the surface below is a WMO face whose group lacks
-//!   MOGP `0x8` EXTERIOR.
+//! - The WMO step (`0x78f020` at `0x78f107`/`0x78f10d` -> `0x78f137` -> `0x78ec70`) runs while a
+//!   map-object group is claimed (`0x77f160` -> `0x7a18d0`) or its claim changed: its keys are the area-id slot
+//!   (the group's raw index when nonzero, else the leaf, `0x7a161f`-`0x7a1629`), the WMO id, the
+//!   WMO path hash and the raw group index (`0x78eca3`-`0x78ecca`), and it never sends
+//!   `CMSG_ZONEUPDATE`. The no-WMO step (`0x78eeb0`) keys the zone, leaf-or-0 and map id and sends
+//!   it when they changed. A claim is skipped only for an exterior group (`MOGP` `0x8`) on a
+//!   placement flagged `0x400` (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so
+//!   its def flags carry no `0x400`.
+//! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`): the claimed group is outdoors when
+//!   exterior, unless its `WMOAreaTable` row's flag `0x4` forces outdoors or `0x2` forces indoors;
+//!   over terrain the leaf row's flags `0x4000000` (outdoors) and `0x2000000` (indoors) decide.
+//!   The zone event's own indoor bit is `0x77f090` (`0x7a1480` at `0x78f1c6`): the group lacks
+//!   `0x8`.
 //! - Indoor naming: while indoors in the same group the whole updater is skipped. On a change, the
 //!   whole-WMO row overrides the zone slot and nulls the subzone when its name is non-empty and
 //!   differs from the subzone; an unnamed row resolves through its `AreaTableID`, a missing row
@@ -25,13 +36,9 @@
 //! The zone step's key check (`0x78eeb0` at `0x78eec3`-`0x78eedb`, `0x78ec70` at
 //! `0x78eca3`-`0x78ecca`) is the return value `0x78f166` saves: a zero at `0x78f16d`/`0x78f16f`
 //! skips the minimap text (`0x5134c0` at `0x78f17e`) and the zone feedback (`0x5204c0` at
-//! `0x78f1dd`). The no-WMO step also sends `CMSG_ZONEUPDATE` with the zone id (`0x78ee30` at
-//! `0x78f00f`, skipped when zero at `0x78ee3b`) when its keys changed.
-//!
-//! Deviation: the indoor dedup keys `(WMOID, MOGP uniqueID, leaf area id)`, not the client's
-//! `(WMOID, instance hash, raw per-WMO group index)`, whose area-id slot the raw group index
-//! overwrites when nonzero (`0x7a161f`-`0x7a1629`): the raw index can alias across adjacent
-//! buildings and benilla keeps no instance hash.
+//! `0x78f1dd`). A passed step always runs the feedback, which ends in the full usable update
+//! (`0x5206d9` -> `0x53cf10`), event or not. The no-WMO step also sends `CMSG_ZONEUPDATE` with the
+//! zone id (`0x78ee30` at `0x78f00f`, skipped when zero at `0x78ee3b`) when its keys changed.
 //!
 use bevy::prelude::*;
 
@@ -255,8 +262,10 @@ pub(crate) struct ZoneCache {
     minimap_text: String,
     /// Whether the last resolve was indoors.
     indoor: bool,
-    /// The previous hit group (keyed as the module doc's deviation says).
+    /// The previous hit group's key: the WMO id, its path hash, its raw group index and the
+    /// area-id slot.
     wmo_id: u32,
+    wmo_hash: u32,
     wmo_group: u32,
     wmo_area: u32,
 }
@@ -271,13 +280,13 @@ pub(crate) struct ZoneTextState(pub(crate) benilla_ui::script::ZoneTexts);
 /// The zone step's change keys (`0xcd85ec`, `0xadf318`-`0xadf32c`): the dedup of the two sound
 /// steps, `0x78eeb0` (`0x78eec3`-`0x78eedb`) and `0x78ec70` (`0x78eca3`-`0x78ecca`), whose return
 /// `0x78f166` saves for the minimap-text and feedback gate (`0x78f16d`, `0x78f16f`). A `/reload`
-/// keeps them and the game shutdown `0x78e960` resets them. The WMO instance hash (`0xadf328`) is
-/// not kept, as the module doc's deviation says.
+/// keeps them and the game shutdown `0x78e960` resets them.
 #[derive(Resource, Default, PartialEq, Eq, Debug)]
 struct ZoneStepKeys {
     /// `0xcd85ec`: whether the last step had a WMO claim (`0x77f160`).
     in_map_obj: bool,
-    /// `0xadf318`: the no-WMO step's zone id, else the WMO step's leaf area id.
+    /// `0xadf318`: the no-WMO step's zone id, else the WMO step's area-id slot (the group's raw
+    /// index when nonzero, else the leaf area id).
     area_id: Option<u32>,
     /// `0xadf31c`: the no-WMO step's leaf area id, 0 when the leaf is its own zone.
     sub_area_id: Option<u32>,
@@ -285,7 +294,9 @@ struct ZoneStepKeys {
     map_id: Option<u32>,
     /// `0xadf324`: the WMO step's WMO id.
     wmo_id: Option<u32>,
-    /// `0xadf32c`: the WMO step's group, the MOGP uniqueID where the client keys the raw index.
+    /// `0xadf328`: the WMO step's path hash (`WmoModel::hash`).
+    wmo_hash: Option<u32>,
+    /// `0xadf32c`: the WMO step's raw per-WMO group index (`0x7a1629`).
     wmo_group: Option<u32>,
 }
 
@@ -369,35 +380,37 @@ fn feed_zone_events(world: &mut World) {
             pos
         }
     };
+    // `0x78f16d`/`0x78f16f`: a zero step return skips the minimap text and the feedback; `None`
+    // is that zero.
     let Ok(Some(step)) = world.run_system_cached_with(resolve_zone, pos) else {
         return;
     };
     if step.select_map.is_some() {
         crate::ui_script::safe_world::lend(world, |s| s.sync_world_map_to_player_zone());
     }
-    let Some(feedback) = step.feedback else {
-        return;
-    };
-    let texts = feedback.texts;
-    // The zone feedback stores the texts (`0x520552`) in the client's caches, which outlive the VM.
-    if let Some(mut state) = world.get_resource_mut::<ZoneTextState>() {
-        state.0 = texts.clone();
+    if let Some(feedback) = step.feedback {
+        let texts = feedback.texts;
+        // The zone feedback stores the texts (`0x520552`) in the client's caches, which outlive the VM.
+        if let Some(mut state) = world.get_resource_mut::<ZoneTextState>() {
+            state.0 = texts.clone();
+        }
+        crate::ui_script::safe_world::lend(world, |s| s.set_zone_texts(texts));
+        if feedback.chat_zone_update {
+            crate::ui_chat::zone_update_step(world);
+            crate::ui_script::live::fire_handler_events(world);
+        }
+        if let Some(event) = feedback.event {
+            crate::ui_script::safe_world::raise(world, event, Vec::new());
+        }
     }
-    crate::ui_script::safe_world::lend(world, |s| s.set_zone_texts(texts));
-    if feedback.chat_zone_update {
-        crate::ui_chat::zone_update_step(world);
-        crate::ui_script::live::fire_handler_events(world);
-    }
-    if let Some(event) = feedback.event {
-        crate::ui_script::safe_world::raise(world, event, Vec::new());
-    }
-    // The feedback ends in the usable update, which reads the place written by the resolve.
+    // `0x5206d9`: the feedback ends in the full usable update (`0x53cf10`) whether or not it
+    // fired an event, so every step the gate passed refreshes it.
     crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Full)(world);
     crate::ui_script::live::fire_handler_events(world);
 }
 
 /// Resolves the ids, the place, the texts and the PvP info, and elects the zone event; `None`
-/// where the zone update does not run.
+/// where there is no area or the step's keys did not change (`0x78f16d`/`0x78f16f`).
 fn resolve_zone(
     In(pos): In<Vec3>,
     area: benilla_world::terrain_stream::AreaAtPosition,
@@ -417,7 +430,7 @@ fn resolve_zone(
 ) -> Option<ZoneStep> {
     let areas = areas?;
     // One position query at this step (`0x78f03f`, `0x78f0ec`, `0x78f1c6`): the leaf area id, the
-    // nearest WMO group's MOGP id and the interior naming keys and rows, all from `pos`.
+    // claimed WMO group's keys and the inside verdict, all from `pos`.
     let sample = area.sample_at(pos);
     let leaf = sample.area?;
     // `0x78f05a`/`0x78f066` range and `0x78f07c` null row: an unknown AreaTable id keeps the last state.
@@ -431,47 +444,44 @@ fn resolve_zone(
     if zone == 0 {
         return None;
     }
-    let now = ZoneIds {
-        zone,
-        area: leaf,
-        wmo_group: sample.nearest.map_or(0, |g| g.keys.group_area_id),
-    };
     // The cached zone's zero test, ahead of the ids' write (`0x5204cd`, `0x5204e4`).
     let select_map = (ids.zone == 0).then_some(zone);
-    // `0x78f0ec`-`0x78f10d`: the WMO query's result is stored (`0xcd85ec`) and compared with the
-    // last step's; a claim now or a change since the last step runs `0x78ec70` at `0x78f15b`,
-    // only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
-    let wmo = sample.inside;
-    let changed = wmo != step_keys.in_map_obj;
-    step_keys.in_map_obj = wmo;
+    // `0x78f0ec`-`0x78f10d`: the claim (`0x77f160` -> `0x7a18d0`) is stored at `0xcd85ec` and
+    // compared with the last step's; a group under the probe is claimed, for the skip of an
+    // exterior group (`MOGP` `0x8`) on a def flagged `0x400` (`0x7a1923`-`0x7a1942`) never
+    // applies to benilla's static placements. A claim now or a change since the last step runs
+    // `0x78ec70` at `0x78f15b`, only neither runs `0x78eeb0` at `0x78f11b`/`0x78f12d`.
+    let claim = sample.nearest.is_some();
+    let changed = claim != step_keys.in_map_obj;
+    step_keys.in_map_obj = claim;
     let map_id = current_map.as_deref().map_or(0, |m| m.0);
     let mut zone_update_to_send = None;
-    let updated = if wmo || changed {
-        // `0x78eca3`-`0x78ecca`: keys are the area-id slot (`0x7a161f`-`0x7a1629` overwrites the
-        // leaf area id with the raw group index when nonzero), the WMO id, the instance hash (not
-        // kept) and the group (the MOGP uniqueID here; see the module doc's deviation).
-        let group = if wmo {
-            sample
-                .interior_rows
-                .as_ref()
-                .map(|(k, _, _)| (k.wmo_id, k.group_area_id))
-                .or_else(|| {
-                    sample
-                        .nearest
-                        .map(|g| (g.keys.wmo_id, g.keys.group_area_id))
-                })
-        } else {
-            None
+    let wmo_step = claim || changed;
+    let updated = if wmo_step {
+        // `0x78f137`-`0x78f14c` then `0x78ec95` -> `0x77f0f0` -> `0x7a15b0` at
+        // `0x7a161f`-`0x7a1629`: the area slot starts as the leaf and the hit group's raw index
+        // overwrites it when nonzero. The other keys are the WMO id, its path hash and that raw
+        // index (`0x78f0d7`-`0x78f0e9`, `0x78eca3`-`0x78ecca`); a step leaving the WMO passes the
+        // `0x78f0d7`-`0x78f0dd` -1 values, which differ from any stored group.
+        let group = sample.nearest;
+        let (wmo_id, wmo_hash, group_num) = match group {
+            Some(g) => (Some(g.keys.wmo_id), Some(g.hash), Some(g.group_num)),
+            None => (None, None, None),
         };
-        let (key_wmo_id, key_wmo_group) = match group {
-            Some((id, group)) => (Some(id), Some(group)),
-            None => (None, None),
-        };
-        let updated = (step_keys.area_id, step_keys.wmo_id, step_keys.wmo_group)
-            != (Some(leaf), key_wmo_id, key_wmo_group);
-        step_keys.area_id = Some(leaf);
-        step_keys.wmo_id = key_wmo_id;
-        step_keys.wmo_group = key_wmo_group;
+        let area_slot = Some(match group {
+            Some(g) if g.group_num != 0 => g.group_num,
+            _ => leaf,
+        });
+        let updated = (
+            step_keys.area_id,
+            step_keys.wmo_id,
+            step_keys.wmo_hash,
+            step_keys.wmo_group,
+        ) != (area_slot, wmo_id, wmo_hash, group_num);
+        step_keys.area_id = area_slot;
+        step_keys.wmo_id = wmo_id;
+        step_keys.wmo_hash = wmo_hash;
+        step_keys.wmo_group = group_num;
         updated
     } else {
         // `0x78eec3`-`0x78eedb`: keys are the zone id, the leaf area id (0 when the leaf is its
@@ -491,13 +501,18 @@ fn resolve_zone(
         }
         updated
     };
-    // `0x78f020`'s sound state: with a WMO (`0x78f0ec` nonzero or changed, `0x78f107`/`0x78f10d`)
-    // `0x78ec70` at `0x78f15b` -> `0x78e9a0` reads this sample's inside verdict (`0x77f090` at
-    // `0x78ed43`) and exact group and whole-WMO rows (`0x7a1640` at `0x78ed58`); without one
-    // (`0x78f10f`) `0x78eeb0` (`0x78f11b`/`0x78f12d`) forces inside 0 and takes the leaf then zone
-    // rows.
+    // `0x78f16d`/`0x78f16f`: a zero step return skips the minimap text (`0x5134c0` at `0x78f17e`)
+    // and the zone feedback (`0x5204c0` at `0x78f1dd`); neither sound step writes its state when
+    // its keys matched (`0x78eccd`, `0x78eede`).
+    if !updated {
+        return None;
+    }
+    // `0x78f020`'s sound state: the WMO step (`0x78ec70` at `0x78f15b` -> `0x78e9a0`) reads this
+    // sample's inside verdict (`0x77f090` at `0x78ed43`) and exact group and whole-WMO rows
+    // (`0x7a1640` at `0x78ed58`); the no-WMO step (`0x78eeb0` at `0x78f11b`/`0x78f12d`) forces
+    // inside 0 and takes the leaf then zone rows (`0x78ef31`-`0x78efb3`).
     let inside = sample.inside;
-    let (group, default) = match &sample.interior_rows {
+    let (group, default) = match &sample.wmo_rows {
         Some((_, group, default)) => (group.as_ref(), default.as_ref()),
         None => (None, None),
     };
@@ -525,11 +540,9 @@ fn resolve_zone(
         zone_music: field(|r| r.zone_music, |r| r.zone_music),
         intro_sound: field(|r| r.intro_sound, |r| r.intro_sound),
     };
-    // The step's sound-state write: `0x78eeb0` and `0x78ec70` write it only when their keys
-    // changed and return 1 (`0x78f016`, `0x78ed77`), the value `0x78f166` saves for the gate at
-    // `0x78f16d`/`0x78f16f`. The write itself is the value compare, so changed rows under
-    // unchanged keys still land. The world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`) and
-    // the chunk-location override `0x4c68e0` (`0x78f168`, before the gate) are not ported (#244).
+    // The step's sound-state write (`0x78f016`, `0x78ed77`), inside the step, so it lands only on a
+    // passed step. The world-state override `0x4cbe70` (`0x78ec1c`, `0x78efd1`) and the
+    // chunk-location override `0x4c68e0` (`0x78f168`, before the gate) are not ported (#244).
     if *sound != next_sound {
         *sound = next_sound;
     }
@@ -540,15 +553,22 @@ fn resolve_zone(
                 .send(crate::net::ClientCommand::ZoneReport { zone_id });
         }
     }
-    // `0x78f16d`/`0x78f16f`: a zero return from the sound step skips the minimap text (`0x5134c0`
-    // at `0x78f17e`) and the zone feedback (`0x5204c0` at `0x78f1dd`).
-    if !updated {
-        return Some(ZoneStep {
-            select_map: None,
-            feedback: None,
-        });
-    }
     // `0x5204e4`, `0x5204ea`, `0x5204ef`: the feedback writes the zone, area and WMO group ids.
+    // `0xadf330` is zeroed by the no-WMO step (`0x78ef0b`) and written only for an accepted group
+    // (`0x7a16c3`-`0x7a16cc`), so a WMO step leaving the WMO keeps its previous value.
+    let wmo_group = if wmo_step {
+        match sample.nearest {
+            Some(g) => g.keys.group_area_id,
+            None => ids.wmo_group,
+        }
+    } else {
+        0
+    };
+    let now = ZoneIds {
+        zone,
+        area: leaf,
+        wmo_group,
+    };
     if *ids != now {
         *ids = now;
     }
@@ -559,9 +579,20 @@ fn resolve_zone(
     let real_zone_text = areas.0.name(zone).unwrap_or_default().to_string();
     let indoor = sample.inside;
     let fresh = PlayerPlace {
-        indoors: match &sample.interior_rows {
-            Some((_, group, _)) => group.as_ref().is_none_or(|row| row.flags & 0x4 == 0),
-            None => indoor,
+        // `0x71b7f0` -> `0x77fbf0`: the claimed group is outdoors when exterior, unless its
+        // `WMOAreaTable` row forces outdoors (`0x4`) or indoors (`0x2`); over terrain the leaf
+        // row's `0x4000000` (outdoors) and `0x2000000` (indoors) decide.
+        indoors: match sample.nearest {
+            Some(g) => !match sample
+                .wmo_rows
+                .as_ref()
+                .and_then(|(_, group, _)| group.as_ref())
+            {
+                Some(row) if row.flags & 0x4 != 0 => true,
+                Some(row) if row.flags & 0x2 != 0 => false,
+                _ => g.exterior,
+            },
+            None => leaf_row.flags & 0x400_0000 == 0 && leaf_row.flags & 0x200_0000 != 0,
         },
         flyable_area: leaf_row.flags & 0x400 != 0 && leaf_row.flags & 0x2000_0000 == 0,
     };
@@ -577,19 +608,35 @@ fn resolve_zone(
         leaf_row.name.clone()
     };
 
-    let mut wmo_group = 0u32;
-    if let Some((k, group, default)) = sample.interior_rows {
-        // The client keys `[groupRec+0x7c]`, nonzero-gated; see the module doc's deviation.
-        wmo_group = k.group_area_id;
-        // `0x78eca3`-`0x78ecca` keys the leaf area id beside the WMO id and group (MOGP uniqueID
-        // here); the WMO step's 0 is the gate above (`0x78f16d`/`0x78f16f`).
+    // The hit group's area-id slot: its raw index when nonzero, else the leaf (`0x7a161f`-
+    // `0x7a1629`).
+    let hit_area_slot = match sample.nearest {
+        Some(g) if g.group_num != 0 => g.group_num,
+        _ => leaf,
+    };
+    if let Some(hit) = sample.nearest {
+        let k = hit.keys;
+        // The indoor dedup keys the hit group by its WMO id, path hash, raw group index and the
+        // area-id slot.
         if cache.indoor
             && k.group_area_id != 0
-            && (cache.wmo_id, cache.wmo_group, cache.wmo_area) == (k.wmo_id, wmo_group, leaf)
+            && (
+                cache.wmo_id,
+                cache.wmo_hash,
+                cache.wmo_group,
+                cache.wmo_area,
+            ) == (k.wmo_id, hit.hash, hit.group_num, hit_area_slot)
         {
             return quiet;
         }
         cache.wmo_id = k.wmo_id;
+        cache.wmo_hash = hit.hash;
+        cache.wmo_group = hit.group_num;
+        cache.wmo_area = hit_area_slot;
+        let (group, default) = match &sample.wmo_rows {
+            Some((_, group, default)) => (group.as_ref(), default.as_ref()),
+            None => (None, None),
+        };
         // The whole-WMO -1 row. An unnamed one with `AreaTableID` 0 takes the leaf's name, which
         // is the terrain areaId the client's area-0 arm reads.
         let a_name = default.as_ref().map(|d| {
@@ -732,8 +779,6 @@ fn resolve_zone(
     cache.subzone_text = signal.subzone_text;
     cache.minimap_text = minimap_text;
     cache.indoor = signal.indoor;
-    cache.wmo_group = wmo_group;
-    cache.wmo_area = leaf;
     Some(ZoneStep {
         select_map,
         feedback: Some(ZoneFeedback {

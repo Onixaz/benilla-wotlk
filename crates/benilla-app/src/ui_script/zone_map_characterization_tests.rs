@@ -1581,6 +1581,64 @@ fn spawn_building(
         });
 }
 
+/// A building at `pos` (Bevy space) whose WMO groups are `groups`, one entry per raw group index
+/// (`MOGP` flags, `MOGP` uniqueID, whether it floors the player's column at z 0); an entry
+/// without a floor carries no faces, so the down-ray claims only a flooring group's index.
+fn spawn_building_groups(
+    rig: &mut Rig,
+    pos: bevy::prelude::Vec3,
+    wmo_id: u32,
+    name_set: u16,
+    groups: &[(u32, u32, bool)],
+) {
+    use benilla_assets::{WmoGroupNav, WmoModel};
+    let floor = vec![
+        [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+        [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0], [-10.0, 10.0, 0.0]],
+    ];
+    let mut model = WmoModel {
+        wmo_id,
+        group_collision_tris: groups
+            .iter()
+            .map(|&(_, _, floors)| if floors { floor.clone() } else { Vec::new() })
+            .collect(),
+        group_nav: groups
+            .iter()
+            .map(|&(flags, group_id, _)| WmoGroupNav {
+                flags,
+                bbox_min: [-10.0, -10.0, 0.0],
+                bbox_max: [10.0, 10.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: group_id,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let (bounds, all) = benilla_assets::collision_tri_bounds(&model.group_collision_tris);
+    model.group_collision_bounds = bounds;
+    model.collision_bounds = all;
+    let handle = rig
+        .app
+        .world_mut()
+        .resource_mut::<bevy::prelude::Assets<WmoModel>>()
+        .add(model);
+    rig.app
+        .world_mut()
+        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::from_translation(pos),
+            name_set,
+            visible: vec![true; groups.len()],
+            interior_fog: vec![false; groups.len()],
+            liquid_visited: vec![false; groups.len()],
+            views: Vec::new(),
+            flooded: vec![None; groups.len()],
+        });
+}
+
 /// The zone feedback writes the WMO group id beside the zone and area ids (`0x5204e4`,
 /// `0x5204ea`, `0x5204ef`), from the group the step captured (`0x78f1d2`); the world map reads it
 /// (`0x5442a6`, `0x5474b2`, `0x54754a`), a `/reload` keeps it and the game shutdown zeroes it
@@ -1824,16 +1882,43 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
     );
     // A name set with no exact rows: 12340 looks up only that name set's group and -1 rows
     // (`0x7a1640`), while the per-frame name-set-0 fallback would have found the set-0 rows.
+    // The name set is not part of the step's key (`0x78eca3`-`0x78ecca`), so the unchanged step
+    // returns zero and skips its sound write; a changed key forces the updated step.
     let no_rows = u32::from(u16::MAX);
     assert!(
         wmo.resolve(656, no_rows, 478).is_some(),
         "name set 0 holds rows the fallback found"
     );
+    let chapel_state = *rig.app.world().resource::<ZoneSoundState>();
     {
         let world = rig.app.world_mut();
         let mut placements = world.query::<&mut benilla_world::wmo_portal::WmoPortalInstance>();
         for mut placement in placements.iter_mut(world) {
             placement.name_set = u16::MAX;
+        }
+    }
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    assert_eq!(
+        *rig.app.world().resource::<ZoneSoundState>(),
+        chapel_state,
+        "an unchanged key returns zero and skips the sound write"
+    );
+    let handles: Vec<_> = {
+        let world = rig.app.world_mut();
+        let mut placements = world.query::<&benilla_world::wmo_portal::WmoPortalInstance>();
+        placements.iter(world).map(|p| p.handle.clone()).collect()
+    };
+    {
+        let world = rig.app.world_mut();
+        let mut models = world.resource_mut::<bevy::prelude::Assets<benilla_assets::WmoModel>>();
+        for h in handles {
+            if let Some(model) = models.get_mut(&h) {
+                model.hash = 1;
+            }
         }
     }
     rig.app
@@ -2288,9 +2373,10 @@ fn the_no_wmo_zone_step_reports_the_zone_to_the_server() {
     );
 }
 
-/// `0x78ec70`'s key check includes the leaf area id (`0x78eca3`, `[ebp+0x1c]` against
-/// `0xadf318`): standing in the same WMO group while the leaf area changes re-runs the step
-/// instead of skipping it as `cache.indoor`'s `(WMOID, MOGP uniqueID)` alone would.
+/// `0x78ec70`'s key check (`0x78eca3`-`0x78ecca`, `[ebp+0x1c]` against `0xadf318`): the area-id
+/// slot is the leaf area id only for raw group index 0; a nonzero group index overwrites it at
+/// `0x7a161f`-`0x7a1629`, so a leaf change under that group returns zero at `0x78eccd` and skips
+/// the feedback.
 #[test]
 fn an_indoor_area_change_in_the_same_wmo_group_runs_the_zone_step() {
     let data = benilla_formats::wow_data_or_skip!();
@@ -2305,6 +2391,7 @@ fn an_indoor_area_change_in_the_same_wmo_group_runs_the_zone_step() {
     rig.take();
     super::input_characterization_tests::uncovered(&mut rig);
     let here = feet(&rig);
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
     ground_at(&mut rig, here, 12);
     rig.app
         .world_mut()
@@ -2314,13 +2401,7 @@ fn an_indoor_area_change_in_the_same_wmo_group_runs_the_zone_step() {
     rig.take();
     // The inn's building at our spot: a group id with no WMOAreaTable row (777), so the leaf
     // area id stays the terrain chunk's.
-    spawn_building(
-        &mut rig,
-        benilla_assets::coords::wow_to_bevy(here),
-        53,
-        2,
-        777,
-    );
+    spawn_building(&mut rig, here_bevy, 53, 2, 777);
     rig.app
         .world_mut()
         .resource_mut::<crate::area::ZoneUpdateCounter>()
@@ -2361,10 +2442,216 @@ fn an_indoor_area_change_in_the_same_wmo_group_runs_the_zone_step() {
             &[]
         ),
         ["ZONE_CHANGED_NEW_AREA"],
-        "the leaf area id is part of the WMO step's key"
+        "the leaf area id keys the WMO step for group 0"
     );
     assert_eq!(
         rig.app.world().resource::<crate::area::ZoneIds>().zone,
         1519
+    );
+
+    // A group past index 0 overwrites the area-id slot with its raw index: group 0 carries no
+    // faces and group 1 floors the column, so the hit group's raw index is 1.
+    let old: Vec<_> = {
+        let world = rig.app.world_mut();
+        let mut q = world.query_filtered::<
+            bevy::prelude::Entity,
+            bevy::prelude::With<benilla_world::wmo_portal::WmoPortalInstance>,
+        >();
+        q.iter(world).collect()
+    };
+    for e in old {
+        rig.app.world_mut().despawn(e);
+    }
+    ground_at(&mut rig, here, 12);
+    spawn_building_groups(&mut rig, here_bevy, 53, 2, &[(0, 0, false), (0, 777, true)]);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let entered = rig.take();
+    assert_eq!(
+        pin(
+            &entered,
+            &[
+                "ZONE_CHANGED_NEW_AREA",
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS"
+            ],
+            &[]
+        ),
+        ["ZONE_CHANGED_NEW_AREA"],
+        "the group-1 inn enters from Stormwind City"
+    );
+    assert_eq!(
+        *rig.app.world().resource::<crate::area::ZoneIds>(),
+        crate::area::ZoneIds {
+            zone: 12,
+            area: 12,
+            wmo_group: 777
+        },
+        "the group-1 step's ids"
+    );
+    // Same WMO and group 1, a new leaf area: the area-id slot holds the raw index 1, so the keys
+    // do not change, the step returns zero and the feedback and ids stay put.
+    ground_at(&mut rig, here, 1519);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let changed = rig.take();
+    assert_eq!(
+        pin(
+            &changed,
+            &[
+                "ZONE_CHANGED_NEW_AREA",
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS"
+            ],
+            &[]
+        ),
+        Vec::<String>::new(),
+        "the raw group index 1 hides the leaf change"
+    );
+    assert_eq!(
+        *rig.app.world().resource::<crate::area::ZoneIds>(),
+        crate::area::ZoneIds {
+            zone: 12,
+            area: 12,
+            wmo_group: 777
+        },
+        "the skipped step writes no ids"
+    );
+}
+
+/// `0x78f0ec` -> `0x77f160` -> `0x7a18d0`: a WMO group under the probe is the claim whether or
+/// not it is exterior; the skip of an exterior group (`0x8`) on a def flagged `0x400` at
+/// `0x7a1923`-`0x7a1942` does not apply to benilla's static placements. An exterior group
+/// therefore takes the WMO step `0x78ec70` and never sends `CMSG_ZONEUPDATE`; the leaf-only
+/// no-WMO step `0x78eeb0` would have reported the leaf change.
+#[test]
+fn an_exterior_group_takes_the_wmo_step_and_sends_no_zone_report() {
+    use crate::net::ClientCommand;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let updates = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<u32> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ZoneReport { zone_id } => Some(zone_id),
+                _ => None,
+            })
+            .collect()
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    let _ = updates(&rx);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    let _ = updates(&rx);
+    // An exterior-group building over the player: the WMO step claims it.
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
+    spawn_building_groups(&mut rig, here_bevy, 4242, 0, &[(0x8, 777, true)]);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let _ = rig.take();
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().wmo_group,
+        777,
+        "the exterior group took the WMO step"
+    );
+    // A leaf change under the same exterior group (raw index 0, so the leaf keys the step) still
+    // runs the WMO step, which never sends CMSG_ZONEUPDATE.
+    ground_at(&mut rig, here, 9);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "ZONE_CHANGED_NEW_AREA",
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS"
+            ],
+            &[]
+        ),
+        ["ZONE_CHANGED"],
+        "the leaf change under the exterior group steps the zone"
+    );
+    assert_eq!(
+        updates(&rx),
+        Vec::<u32>::new(),
+        "the WMO step never sends CMSG_ZONEUPDATE"
+    );
+}
+
+/// `0x78f1dd`: once the step's key gate passes (`0x78f16d`/`0x78f16f`), 12340 always calls the
+/// zone feedback `0x5204c0`, which ends in the full usable update (`0x5206d9` -> `0x53cf10`,
+/// `SPELL_UPDATE_USABLE`), even when the step fires no zone event: a new WMO group whose naming
+/// leaves the outdoor texts unchanged still refreshes the usable caches.
+#[test]
+fn a_passed_zone_step_refreshes_the_usable_caches_without_an_event() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    rig.take();
+    // A frame with no zone update due: the baseline usable events this frame fires on its own.
+    rig.run(1);
+    let idle = pin(&rig.take(), &["SPELL_UPDATE_USABLE"], &[]).len();
+    // A building whose WMO has no WMOAreaTable rows and whose interior leaves the texts as
+    // they are: no zone event, no minimap change, only the WMO step's keys.
+    spawn_building(
+        &mut rig,
+        benilla_assets::coords::wow_to_bevy(here),
+        4242,
+        0,
+        777,
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let seen = rig.take();
+    assert_eq!(
+        pin(
+            &seen,
+            &[
+                "ZONE_CHANGED_NEW_AREA",
+                "ZONE_CHANGED",
+                "ZONE_CHANGED_INDOORS"
+            ],
+            &[]
+        ),
+        Vec::<String>::new(),
+        "no zone event fires: the texts are unchanged"
+    );
+    assert!(
+        pin(&seen, &["SPELL_UPDATE_USABLE"], &[]).len() > idle,
+        "the passed step runs the full usable update"
     );
 }

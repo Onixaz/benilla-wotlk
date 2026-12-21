@@ -64,8 +64,13 @@ impl Garble {
     };
 }
 
-/// The string hash, case-folded with a zero seed as the reference calls it. The fold is ASCII-only
-/// (`a`-`z` up, `/` to `\`), and the walk stops at a NUL, both as the reference does.
+/// The zero-seed string hash (`0x76f340` with zero seeds): ASCII-only case fold (`a`-`z` up, `/`
+/// to `\`) and a NUL-terminated walk, returning 1 for a zero result.
+pub fn sstr_hash(bytes: &[u8]) -> u32 {
+    sstr_hash_folded(bytes)
+}
+
+/// [`sstr_hash`] over one word's bytes.
 fn sstr_hash_folded(bytes: &[u8]) -> u32 {
     let mut s1: u32 = 0x7FED_7FED;
     let mut s2: u32 = 0xEEEE_EEEE;
@@ -365,6 +370,11 @@ mod tests {
         assert_ne!(sstr_hash_folded(b"hello"), sstr_hash_folded(b"world"));
         // The empty string returns the untouched seed.
         assert_eq!(sstr_hash_folded(b""), 0x7FED_7FED);
+        // A lowercase forward-slash asset path hashes like the raw model path it came from.
+        assert_eq!(
+            sstr_hash(b"world/wmo/azeroth/foo.wmo"),
+            sstr_hash(b"World\\wmo\\Azeroth\\Foo.wmo")
+        );
     }
 
     #[test]

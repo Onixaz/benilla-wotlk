@@ -47,6 +47,9 @@ pub struct WmoGroupNav {
 pub struct WmoModel {
     /// The `WMOAreaTable.WMOID` key (root `MOHD.wmoID`).
     pub wmo_id: u32,
+    /// The WMO file path's zero-seed string hash (`0x7b0ccd` -> `0x76f340`): the map object's
+    /// hash the zone step keys on (`0x7a1958`-`0x7a195e`, `0xadf328`).
+    pub hash: u32,
     /// The root `MOHD` bounding box `(min, max)` in model space: the whole-WMO minimap's grid.
     pub root_bbox: Option<([f32; 3], [f32; 3])>,
     /// The root's `MCVP` convex volume in model space, `[nx, ny, nz, d]` with outside at
@@ -800,6 +803,8 @@ impl AssetLoader for WmoModelLoader {
         ));
         Ok(WmoModel {
             wmo_id: benilla_formats::wmo_root_id(&bytes),
+            // The path hash folds case and `/` to `\`, so this matches the raw model reference.
+            hash: benilla_formats::sstr_hash(root_path.as_bytes()),
             root_bbox: benilla_formats::wmo_root_bbox(&bytes),
             convex_volume: benilla_formats::wmo_root_convex_volume(&bytes),
             submeshes,

@@ -1035,6 +1035,7 @@ mod tests {
             root_bbox: None,
             convex_volume: Vec::new(),
             wmo_id: 0,
+            hash: 0,
             submeshes: Vec::new(),
             submesh_group: Vec::new(),
             portal_vertices: Vec::new(),

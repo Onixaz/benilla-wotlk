@@ -112,39 +112,44 @@ pub fn terrain_height_under_cached<'a>(
     benilla_formats::terrain_height_at(&adt.chunks, wow)
 }
 
-/// The WMO group the faces-only down-ray finds at a position: its exact `WMOAreaTable` keys and
-/// its exterior class (`MOGP` `0x8`).
+/// The WMO group the down-ray finds at a position: its exact `WMOAreaTable` keys, its raw WMO
+/// group index, its WMO's path hash and its exterior class (`MOGP` `0x8`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WmoGroupAt {
     pub keys: WmoInteriorKeys,
+    /// The group's raw per-WMO index (`0x7a1629`, `0x7a1968`).
+    pub group_num: u32,
+    /// The WMO's path hash (`0x7a1958`-`0x7a195e`).
+    pub hash: u32,
     /// The group's `MOGP` `0x8` EXTERIOR flag: `0x77f090` reports the group outside when set.
     pub exterior: bool,
 }
 
-/// What the position query reads at one point: the leaf area id (`0x77fa00`) and the WMO group
-/// claim the zone naming, the inside test and the floor key read (`0x77f160`, `0x77f090`).
+/// What the position query reads at one point: the leaf area id (`0x77fa00`), the claimed WMO
+/// group (`0x77f160`, `0x77f090`) and that group's exact `WMOAreaTable` rows.
 pub struct AreaSample {
     /// The leaf `AreaTable` id under the position (`0x77fa00`), `None` for no area.
     pub area: Option<u32>,
-    /// The nearest WMO group under the probe, interior or exterior (`0x7a1640`'s group id).
+    /// The claimed WMO group (`0x77f160` -> `0x7a18d0`): the nearest group under the probe,
+    /// interior or exterior, since benilla spawns only static placements whose def flags carry no
+    /// `0x400` (`0x7b64fc` sets it on moved objects only).
     pub nearest: Option<WmoGroupAt>,
-    /// Whether the faces-only down-ray finds an interior-class group: `0x77f090`'s inside
-    /// verdict.
+    /// `0x77f090`'s inside verdict on the claimed group (`0x7a14e8`, `0x7a14f1`): it is not
+    /// exterior.
     pub inside: bool,
-    /// The interior claim's keys and the two exact `WMOAreaTable` rows the zone naming reads
-    /// (`0x7a1500`, `0x7a15b0`): absent outdoors or without the catalog.
-    pub interior_rows: Option<(
+    /// The claimed group's keys and the two exact `WMOAreaTable` rows the naming and sound steps
+    /// read (`0x7a1500`, `0x7a15b0`, `0x7a1640`): absent over terrain or without the catalog.
+    pub wmo_rows: Option<(
         WmoInteriorKeys,
         Option<benilla_formats::WmoArea>,
         Option<benilla_formats::WmoArea>,
     )>,
 }
 
-/// The shared placement walk at a position: the terrain height under the probe, the nearest WMO
-/// group interior or exterior, and the first interior-class claim.
+/// The shared placement walk at a position: the terrain height under the probe and the nearest
+/// WMO group, interior or exterior.
 struct AreaWalk {
     nearest: Option<WmoGroupAt>,
-    interior: Option<WmoInteriorKeys>,
 }
 
 /// The area at a position by the reference's query (`0x77fa00`), read live from the streamed
@@ -167,7 +172,6 @@ impl AreaAtPosition<'_, '_> {
         let probe = pos + Vec3::Y * POSITION_PROBE_LIFT;
         let terrain = terrain_height_under(&self.streamer, &self.adt_tiles, probe);
         let mut nearest: Option<(f32, WmoGroupAt)> = None;
-        let mut interior: Option<WmoInteriorKeys> = None;
         for inst in &self.instances {
             let Some(model) = self.wmos.get(&inst.handle) else {
                 continue;
@@ -206,17 +210,15 @@ impl AreaAtPosition<'_, '_> {
                     claim.depth,
                     WmoGroupAt {
                         keys,
+                        group_num: claim.group as u32,
+                        hash: model.hash,
                         exterior: claim.outdoor,
                     },
                 ));
             }
-            if !claim.outdoor && interior.is_none() {
-                interior = Some(keys);
-            }
         }
         AreaWalk {
             nearest: nearest.map(|(_, group)| group),
-            interior,
         }
     }
 
@@ -256,13 +258,14 @@ impl AreaAtPosition<'_, '_> {
         self.leaf_area(pos, &walk)
     }
 
-    /// One call is the same placement walk as [`Self::area_at`], plus the interior claim's two
-    /// exact `WMOAreaTable` row clones (the only allocation, and only indoors with the catalog
-    /// loaded).
+    /// One call is the same placement walk as [`Self::area_at`], plus the claimed group's two
+    /// exact `WMOAreaTable` row clones (the only allocation, and only over a WMO group with the
+    /// catalog loaded).
     pub fn sample_at(&self, pos: Vec3) -> AreaSample {
         let walk = self.walk(pos);
         let area = self.leaf_area(pos, &walk);
-        let interior_rows = walk.interior.and_then(|keys| {
+        let wmo_rows = walk.nearest.and_then(|group| {
+            let keys = group.keys;
             let areas = self.wmo_areas.as_ref()?;
             Some((
                 keys,
@@ -276,8 +279,8 @@ impl AreaAtPosition<'_, '_> {
         AreaSample {
             area,
             nearest: walk.nearest,
-            inside: walk.interior.is_some(),
-            interior_rows,
+            inside: walk.nearest.is_some_and(|group| !group.exterior),
+            wmo_rows,
         }
     }
 }
@@ -766,8 +769,8 @@ mod tests {
         );
     }
 
-    /// `0x78f020`'s one-position sample: the nearest group's keys and MOGP id, the inside verdict
-    /// and the interior claim's keys and exact rows, all read at `pos`.
+    /// `0x78f020`'s one-position sample: the claimed group's keys, raw index, path hash and MOGP
+    /// id, the `0x77f090` inside verdict and its exact `WMOAreaTable` rows, all read at `pos`.
     #[test]
     fn the_position_sample_carries_the_wmo_claim_and_the_inside_verdict() {
         let data = benilla_formats::wow_data_or_skip!();
@@ -795,8 +798,9 @@ mod tests {
         };
         let nearest = sample.nearest.expect("the nearest group");
         assert_eq!(nearest.keys, keys);
+        assert_eq!(nearest.group_num, 0, "the group's raw index");
         assert!(!nearest.exterior);
-        let (claim, group, default) = sample.interior_rows.expect("the interior rows");
+        let (claim, group, default) = sample.wmo_rows.expect("the claimed group's rows");
         assert_eq!(claim, keys);
         assert_eq!(group.expect("the group row").name, "Main Hall");
         assert_eq!(default.expect("the whole-WMO row").name, "Northshire Abbey");
@@ -808,7 +812,7 @@ mod tests {
         assert_eq!(sample.area, Some(12));
         assert!(!sample.inside);
         assert!(sample.nearest.is_none());
-        assert!(sample.interior_rows.is_none());
+        assert!(sample.wmo_rows.is_none());
     }
 
     /// `0x77fa06`-`0x77fa35`: on a single-WMO map the per-frame area reads its `Map.dbc` row's
@@ -863,5 +867,60 @@ mod tests {
         seed_area(&mut w, wow, 0);
         assert_eq!(area_at(&mut w, wow), None, "area 0 is no area");
         assert_eq!(area_at(&mut w, [-3000.0, 3000.0, 10.0]), None, "no tile");
+    }
+
+    /// `0x77fb71` -> `0x7a0490`: an area entry whose ADT read is not loaded answers no area
+    /// (`0x7a0502`, `0x7a0504` -> `0x7a050a`), and a loaded one answers its chunk's area id
+    /// (`0x7a0526`) even with a WMO placement whose model is not loaded (the reference's map
+    /// object walk skips unloaded groups).
+    #[test]
+    fn an_unloaded_area_entry_answers_no_area_and_a_loaded_one_the_terrain() {
+        let wow = [100.0, 50.0, 10.0];
+        let mut w = area_world();
+        let (tx, ty) = benilla_formats::world_to_tile(wow[0], wow[1]);
+        {
+            let mut streamer = w.remove_resource::<TerrainStreamer>().expect("streamer");
+            let handle = w.resource_mut::<Assets<AdtTile>>().reserve_handle();
+            streamer.tiles.insert(
+                (tx as i32, ty as i32),
+                TileState {
+                    handle,
+                    entity: None,
+                    material: None,
+                    next_cell: 0,
+                    furnished: false,
+                    placements: Vec::new(),
+                    liquid: Vec::new(),
+                    wall: None,
+                    clutter: Vec::new(),
+                    welds: Vec::new(),
+                    merged: Vec::new(),
+                },
+            );
+            w.insert_resource(streamer);
+        }
+        assert_eq!(
+            area_at(&mut w, wow),
+            None,
+            "an unloaded area entry answers nothing"
+        );
+        let mut w = area_world();
+        seed_area(&mut w, wow, 12);
+        let handle = w.resource_mut::<Assets<WmoModel>>().reserve_handle();
+        w.spawn(WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::IDENTITY,
+            name_set: 0,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            views: Vec::new(),
+            flooded: vec![None],
+        });
+        assert_eq!(
+            area_at(&mut w, wow),
+            Some(12),
+            "a loaded area answers the terrain"
+        );
     }
 }

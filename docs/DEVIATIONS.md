@@ -560,3 +560,32 @@ means and records the difference here.
   re-bind).
 - **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
   so targeting a unit mid-cast shows its cast bar at once.
+
+### Area query: a Map.dbc row that is absent or out of range
+
+- **12340:** On a single-WMO map (`[0xcf08f4]` nonzero, `0x77fa06`), the position area query
+  (`0x77fa00`) reads the current map's `Map.dbc` record for its area id: a map id outside the
+  table's range clears the record pointer (`0x77fa1c`/`0x77fa24` -> `0x77fa33`), and an in-range
+  slot holding no row loads a null pointer (`0x77fa2e`). Either way `0x77fa35` reads `[eax+0x18]`
+  through it, a read of address `0x18`, where the code is written to fall to the zero test at
+  `0x77fa38`/`0x77fa3a` and the terrain query at `0x77fa4a`. A loaded single-WMO map has its
+  `Map.dbc` row, so the world does not reach the read.
+- **benilla:** answers no map area id for a row absent or out of range and falls through
+  (`0x77fa3a`).
+
+### Zone step: a leaf whose parent zone has no AreaTable row
+
+- **12340:** When the leaf's `AreaTable` row names a parent (`0x78f082` nonzero, `0x78f08a`), the
+  zone step (`0x78f020`) fetches the parent's record through `0x65c290`, which returns null for
+  an id outside the table's range (`0x65c2ae`) or with no row. `0x78f095` stores it and `0x78f097`
+  reads `[ebx]` with no null test, so a leaf whose parent id names no row faults.
+- **benilla:** takes the parent id as the zone id and treats a missing parent row as absent: its
+  name is empty and a sound fallback naming it is 0.
+
+### Water sounds: a liquid type with no LiquidType row
+
+- **12340:** The water-sounds idle (`0x4d2390`) looks up each candidate's `LiquidType` record: an
+  id outside the table's range clears the record pointer (`0x4d247b`/`0x4d2483` -> `0x4d2492`),
+  and an in-range slot with no row loads null (`0x4d248d`). `0x4d2494` then tests its flags with
+  `test BYTE PTR [esi+0x8],0x80`, a read of address `0x8` through null.
+- **benilla:** drops the candidate when its liquid type has no record.
