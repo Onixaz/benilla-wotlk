@@ -560,3 +560,14 @@ means and records the difference here.
   re-bind).
 - **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
   so targeting a unit mid-cast shows its cast bar at once.
+
+### `PickupPetAction` without control: a spell slot emptied with nothing picked up
+
+- **12340:** The verb (`0x5d65c0`) clears the cursor (`0x5d6692`) and, holding nothing, hands the
+  slot's action to the cursor setter (`0x5d66bf`), which refuses without player control
+  (`0x520a80`: `[0xbcfb8c]` at `0x520a89`). The verb does not look at the refusal: for a spell
+  slot it still empties the slot and sends it (`0x5d66c4`-`0x5d66d5` -> `0x5d64a0`), so a pickup
+  while feared, charmed or possessed loses the ability from the pet bar, server-side, with nothing
+  on the cursor.
+- **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
+  written. The clear and a held action's drop run as in 12340.
