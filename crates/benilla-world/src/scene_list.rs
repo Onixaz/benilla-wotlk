@@ -183,6 +183,15 @@ type AttachmentClock = (
     Option<&'static crate::rig_anim::RigPose>,
 );
 
+/// The `Visibility` reads [`ModelLinks::own_vis`] stays disjoint on from the scene's other
+/// `Visibility` writers: the particle sim's child-draws, the liquid dev override's surfaces and
+/// the far horizon's tiles.
+type OwnVisFilter = (
+    Without<crate::particles::ChildDraw>,
+    Without<crate::liquid::LiquidSurface>,
+    Without<crate::wdl::WdlTile>,
+);
+
 /// Reads a model root's scene animate list membership written by the frame's culls
 /// (`0x823f10`): a placed doodad's [`DoodadAnimHost`] or a unit's or GameObject's
 /// [`SceneAnimLinked`]. A root with neither yet judged is linked, and an attached child model
@@ -197,16 +206,7 @@ pub(crate) struct ModelLinks<'w, 's> {
     detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
     visibility: Query<'w, 's, &'static InheritedVisibility>,
-    // Disjoint from the particle sim's child-draw and the liquid dev override's surface writes.
-    own_vis: Query<
-        'w,
-        's,
-        &'static Visibility,
-        (
-            Without<crate::particles::ChildDraw>,
-            Without<crate::liquid::LiquidSurface>,
-        ),
-    >,
+    own_vis: Query<'w, 's, &'static Visibility, OwnVisFilter>,
     hierarchy: Query<'w, 's, &'static ChildOf>,
 }
 
@@ -688,14 +688,6 @@ impl SortView {
         self.distance(Vec3::new(x, y, 0.0))
     }
 
-    /// The distance of a WoW box's farthest corner on the horizontal facing plane, the opposite
-    /// of [`Self::nearest`]: the far corner an ADT liquid layer buckets by (`0x7c5b20`).
-    pub fn far_corner_distance(&self, lo: Vec3, hi: Vec3) -> f32 {
-        let x = if self.facing.x >= 0.0 { hi.x } else { lo.x };
-        let y = if self.facing.y >= 0.0 { hi.y } else { lo.y };
-        self.distance(Vec3::new(x, y, 0.0))
-    }
-
     /// The bucket of a WoW box's nearest corner (`0x792e60`), `None` past the last bucket.
     pub fn nearest_bucket(&self, lo: Vec3, hi: Vec3) -> Option<u8> {
         bucket(self.nearest(lo, hi))
@@ -705,28 +697,6 @@ impl SortView {
     /// exterior doodad bucket (`0x799920`, `0x7998a0`).
     pub fn sphere_near_bucket(&self, centre: Vec3, radius: f32) -> Option<u8> {
         bucket(self.distance(centre) - radius)
-    }
-
-    /// The bucket of map chunk `(chunk_x, chunk_y)` from its facing-near corner vertex point
-    /// (`0x7c3e70` -> `0x792d80`), `None` past the last bucket or without the chunk.
-    pub fn chunk_bucket(&self, map: &FacetMap, chunk_x: u32, chunk_y: u32) -> Option<u8> {
-        let point = map.chunk_corner_point(chunk_x, chunk_y, self.near_corner_index())?;
-        let point = Vec3::new(point.x, point.y, point.z);
-        bucket(self.distance(point))
-    }
-
-    /// The facing-near corner index `0x795a5c`-`0x795a9e` picks for a map chunk's bucket point:
-    /// 2 when the camera target lies ahead of the eye on WoW x (`0x795a78`, the low-x corner),
-    /// plus 1 on WoW y (`0x795a97`, the low-y corner).
-    fn near_corner_index(&self) -> u8 {
-        let mut i = 0;
-        if self.facing.x > 0.0 {
-            i = 2;
-        }
-        if self.facing.y > 0.0 {
-            i += 1;
-        }
-        i
     }
 }
 
@@ -1082,10 +1052,7 @@ impl SceneRooms<'_, '_> {
     /// `0x7ae670`), falling back to the box's own centre and half-diagonal outside a facet map.
     fn group_sphere(&self, instance: Entity, group: u16, lo: Vec3, hi: Vec3) -> (Vec3, f32) {
         if let (Some(map), Some(id)) = (self.facets.as_deref(), self.placement_id(instance)) {
-            if let (Some(c), Some(r)) = (
-                map.wmo_group_sphere(id, group),
-                map.wmo_group_sphere_radius(id, group),
-            ) {
+            if let Some((c, r)) = map.wmo_group_sphere(id, group) {
                 return (Vec3::new(c.x, c.y, c.z), r);
             }
         }
@@ -1112,13 +1079,6 @@ impl SceneRooms<'_, '_> {
     ) -> impl Iterator<Item = crate::terrain_stream::DoodadChunkRef> + '_ {
         let map = self.facets.as_deref();
         map.into_iter().flat_map(move |m| m.doodad_chunks(uid))
-    }
-
-    /// The facing-near corner point `0x7c3e70` hands `0x792d80` to bucket chunk `(chunk_x, chunk_y)`, in WoW axes.
-    fn chunk_corner_point(&self, chunk_x: u32, chunk_y: u32, corner: u8) -> Option<Vec3> {
-        let map = self.facets.as_deref()?;
-        let p = map.chunk_corner_point(chunk_x, chunk_y, corner)?;
-        Some(Vec3::new(p.x, p.y, p.z))
     }
 
     /// Whether a facet map exists: without one (a test scaffold) the chunk lane keeps its grid cell.
@@ -1364,21 +1324,14 @@ pub fn doodad_step(
         let mut best: Option<(u8, u32, u32, u32)> = None;
         if rooms.has_map() {
             if let Some(uid) = map_id {
-                let corner = view.near_corner_index();
+                // `0x799d40` reaches `0x799980` only for a chunk the chunk cull's frustum
+                // (`0x799df5`), volumes (`0x799e06`) and buffer box (`0x799e18`) tests kept, in the
+                // bucket that cull walked it in (`0x799e3f`).
                 for r in rooms.doodad_chunks(uid) {
                     let (cx, cy) = (r.chunk_x, r.chunk_y);
-                    // `0x7c3e70` hands `0x792d80` the chunk's facing-near corner vertex at its terrain height (`0x7c3eeb`, `0x7c3f0e`); the facing plane's z coefficient is 0 (`0xcd8f98`), so the bucket matches `view.nearest(lo, hi)`.
-                    let Some(point) = rooms.chunk_corner_point(cx, cy, corner) else {
+                    let Some(b) = occlusion.chunk_kept_bucket(cx, cy) else {
                         continue;
                     };
-                    let Some(b) = bucket(view.distance(point)) else {
-                        continue;
-                    };
-                    // `0x799d40` reaches `0x799980` only for a chunk its frustum (`0x799df5`), volumes
-                    // (`0x799e06`) and buffer box (`0x799e18`) tests kept in that bucket.
-                    if occlusion.chunk_kept_bucket(cx, cy) != Some(b) {
-                        continue;
-                    }
                     // `0x7b4df0` walks the areas nearest first at `0x7b5c41` and `0x792d80` tail-links each area's chunks at `0x6ded60`, so a chunk's bucket-list place is its area's rank then its walk rank.
                     let key = (b, areas.rank(cx >> 4, cy >> 4), r.chunk_order, r.mcrf);
                     if best.is_none_or(|m| key < m) {
@@ -2675,6 +2628,134 @@ mod tests {
                 }
             )),
             "the in-view listing chunk buckets the doodad to 1"
+        );
+    }
+
+    /// `0x799d40` calls the exterior-doodad cull (`0x799980`) from the bucket list the chunk sits
+    /// in (`0x799e3f`), so the chunk cull's kept bucket is the doodad's bucket even at a bucket
+    /// edge where the sort view's own rounding would pick the other one.
+    #[test]
+    fn a_map_doodads_bucket_is_the_one_the_chunk_cull_kept_it_in() {
+        use bevy::ecs::system::RunSystemOnce;
+        struct NoModels;
+        impl crate::terrain_stream::FacetModels for NoModels {
+            fn m2(&self, _: &str) -> Option<Arc<benilla_movement::doodad::Model>> {
+                None
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let chunk_x = 21 * 16 + 12;
+        let chunk_y = 21 * 16 + 12;
+        let mut c = terrain_chunk(12, 12);
+        c.doodad_refs = vec![1];
+        let placed = benilla_formats::Doodad {
+            model: "d.m2".into(),
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            unique_id: 1,
+            flags: 0,
+            raw_scale: 1024,
+            raw_position: [0.0; 3],
+        };
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(21, 21, &[c], &[placed], &[], None, &NoModels);
+        let tb = map
+            .chunk_terrain_box(chunk_x, chunk_y)
+            .expect("the chunk's stored terrain box");
+        let (lo, hi) = (
+            Vec3::new(tb.min.x, tb.min.y, tb.min.z),
+            Vec3::new(tb.max.x, tb.max.y, tb.max.z),
+        );
+        let look = wow_to_bevy([1.0, 1.0, 0.0]);
+        let camera = |ex: f32| {
+            let t = Transform::from_translation(wow_to_bevy([ex, 5400.0, 12.0]))
+                .looking_to(look, Vec3::Y);
+            GlobalTransform::from(t)
+        };
+        // Sweep the eye along x until the sort view's bucket flips, then scan that transition
+        // finely for an eye where the chunk cull's rounding keeps the other bucket.
+        let mut found = None;
+        let mut prev: Option<(f32, u8)> = None;
+        for k in 0..=5000 {
+            let ex = 5370.0 + k as f32 * 0.001;
+            let view = SortView::of_camera(&camera(ex));
+            let Some(b) = view.nearest_bucket(lo, hi) else {
+                prev = None;
+                continue;
+            };
+            if let Some((prev_ex, prev_b)) = prev {
+                if prev_b != b {
+                    for j in 1..200 {
+                        let fine = prev_ex + (ex - prev_ex) * (j as f32 / 200.0);
+                        let cam = camera(fine);
+                        let view = SortView::of_camera(&cam);
+                        let Some(old_b) = view.nearest_bucket(lo, hi) else {
+                            continue;
+                        };
+                        let queries = built_queries(&cam, 1000.0, &map);
+                        if let Some(kept_b) = queries.chunk_kept_bucket(chunk_x, chunk_y) {
+                            if kept_b != old_b {
+                                found = Some((fine, old_b, kept_b));
+                                break;
+                            }
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            prev = Some((ex, b));
+        }
+        let (ex, old_b, kept_b) =
+            found.expect("a bucket edge where the two bucketings disagree is in the sweep");
+        let cam = camera(ex);
+        let view = SortView::of_camera(&cam);
+        let cull_proj = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let clip = cull_proj.get_clip_from_view() * cam.to_matrix().inverse();
+        let cull = SceneCull::new(&cam, &Frustum::from_clip_from_world(&clip), 1000.0);
+        let queries = built_queries(&cam, 1000.0, &map);
+        world.insert_resource(map);
+        let mut host = host([5450.0, 5450.0, 12.0], None);
+        host.fade.radius = 10.0;
+        let step = world
+            .run_system_once(move |rooms: SceneRooms| {
+                doodad_step(
+                    &host,
+                    None,
+                    Some(1),
+                    &view,
+                    &cull,
+                    &rooms.area_order(&view),
+                    &rooms,
+                    &queries,
+                )
+            })
+            .expect("the step system runs");
+        assert_ne!(old_b, kept_b, "the sweep found a disagreeing edge");
+        assert_eq!(
+            step,
+            ModelStep::Set(SetStep::SortTable(
+                kept_b,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: crate::terrain_stream::chunk_add_order(12, 12),
+                    mcrf: 0,
+                }
+            )),
+            "the doodad takes the chunk cull's kept bucket {kept_b}, not the view's {old_b}"
         );
     }
 

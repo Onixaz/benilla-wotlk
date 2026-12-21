@@ -7,13 +7,12 @@ use bevy::prelude::*;
 
 use benilla_assets::WmoModel;
 use benilla_world::doodad_anim::DoodadAnimHost;
-use benilla_world::interact::WorldObject;
 use benilla_world::liquid::LiquidBounds;
 use benilla_world::occlusion::{
     def_walk_queues_occluders, wmo_occluder_world_point, OcclusionFrame, OcclusionQueries,
     WorldCulling, DEF_PREPARED,
 };
-use benilla_world::scene_list::{bucket, placed_bucket, Placed, SceneRooms, SortView};
+use benilla_world::scene_list::{placed_bucket, Placed, SceneRooms, SortView};
 use benilla_world::schedule::{WorldLive, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{SortPortalView, WmoPortalInstance};
@@ -35,7 +34,7 @@ pub(crate) fn build_occlusion_queries(
     gos: Query<crate::scene_keys::CulledObject, crate::scene_keys::GoObjectFilter>,
     units: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnitObjectFilter>,
     unkeyed: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnkeyedFilter>,
-    doodads: Query<(&DoodadAnimHost, Option<&WorldObject>)>,
+    doodads: Query<&DoodadAnimHost>,
     liquids: Query<&LiquidBounds>,
     mut queries: ResMut<OcclusionQueries>,
 ) {
@@ -77,24 +76,13 @@ pub(crate) fn build_occlusion_queries(
                 mask |= 1u64 << b;
             }
         }
-        for (host, object) in &doodads {
-            match host.placement() {
-                None => {
-                    if let (Some(map), Some(id)) = (rooms.map(), object.map(|o| o.id)) {
-                        for r in map.doodad_chunks(id) {
-                            if let Some(b) = sort_view.chunk_bucket(map, r.chunk_x, r.chunk_y) {
-                                mask |= 1u64 << b;
-                            }
-                        }
-                    }
-                }
-                Some((instance, _)) => {
-                    let (center, radius) = host.cull_sphere();
-                    let centre_w = Vec3::from(benilla_assets::coords::bevy_to_wow(center));
-                    if let Some(b) = sort_view.sphere_near_bucket(centre_w, radius) {
-                        mask |= 1u64 << b;
-                    }
-                    mask |= rooms.group_query_mask(&sort_view, instance);
+        for host in &doodads {
+            // The exterior group buckets come from the placement loop below, once per instance.
+            if host.placement().is_some() {
+                let (center, radius) = host.cull_sphere();
+                let centre_w = Vec3::from(benilla_assets::coords::bevy_to_wow(center));
+                if let Some(b) = sort_view.sphere_near_bucket(centre_w, radius) {
+                    mask |= 1u64 << b;
                 }
             }
         }
@@ -102,7 +90,7 @@ pub(crate) fn build_occlusion_queries(
             mask |= rooms.group_query_mask(&sort_view, entity);
         }
         for bounds in &liquids {
-            if let Some(b) = bucket(sort_view.far_corner_distance(bounds.lo, bounds.hi)) {
+            if let Some(b) = sort_view.nearest_bucket(bounds.lo, bounds.hi) {
                 mask |= 1u64 << b;
             }
         }
@@ -202,6 +190,7 @@ mod tests {
     use std::sync::Arc;
 
     use benilla_assets::coords::wow_to_bevy;
+    use benilla_world::interact::WorldObject;
     use benilla_world::occlusion::VolumeDef;
     use benilla_world::scene_list::{SceneAnimLinked, SceneBounds};
     use benilla_world::terrain_stream::FacetMap;
@@ -483,8 +472,8 @@ mod tests {
         );
         assert_eq!(
             queries.bucket_copies(),
-            1,
-            "only the object's bucket 3 is snapshotted"
+            2,
+            "only the object's bucket 3 and the ridge chunk's bucket 4 are snapshotted"
         );
         assert!(
             linked(&app, front),
@@ -1238,6 +1227,66 @@ mod tests {
         assert!(
             !doodad_linked(&app, host),
             "the group doodad is rejected by the buffer query"
+        );
+    }
+
+    /// The placement loop alone puts a sorted exterior group's bucket in the query mask
+    /// (`0x79a212` reads that bucket's heights), even with no doodad host naming the placement.
+    #[test]
+    fn a_wmo_instances_group_buckets_are_queried_without_a_doodad_host() {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        let model = WmoModel {
+            wmo_id: 1,
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [80.0, -3.0, 0.0],
+                bbox_max: [90.0, 3.0, 6.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        app.world_mut().spawn(WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::IDENTITY,
+            name_set: 0,
+            visible: vec![true],
+            interior_fog: vec![false],
+            liquid_visited: vec![false],
+            views: Vec::new(),
+            flooded: vec![None],
+        });
+        set_tables(
+            &mut app,
+            Vec::new(),
+            vec![benilla_world::occlusion::WorldOccluderDef {
+                map_id: 571,
+                depth: 0.0,
+                verts: {
+                    let verts: &'static [[f32; 3]] = Box::leak(
+                        vec![[60.0, -100.0, 33.0], [60.0, 100.0, 33.0]].into_boxed_slice(),
+                    );
+                    verts
+                },
+            }],
+        );
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.buffer_box_occludes_in_bucket(
+                Vec3::new(80.0, -3.0, 0.0),
+                Vec3::new(90.0, 3.0, 6.0),
+                1,
+                2
+            ),
+            "bucket 2 is in the mask and reads the wall filled at bucket 1"
         );
     }
 }

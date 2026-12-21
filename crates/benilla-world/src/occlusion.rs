@@ -1085,6 +1085,13 @@ impl OcclusionBuffer {
                 }
             }
         }
+        // A map doodad's exterior cull queries the heights of the bucket the chunk cull kept its
+        // chunk in (`0x799e3f` -> `0x799a18`), so the buckets the gather filled are queried too.
+        for (bucket, list) in self.chunk_buckets.iter().enumerate() {
+            if !list.is_empty() {
+                self.bucket_mask |= 1u64 << bucket;
+            }
+        }
         for bucket in 0..64usize {
             // The cull of this bucket's drawables (`0x79a7f0`-`0x79a830`) runs before this
             // bucket's fill (`0x793760` at `0x79a836`); a query reads the heights before its fill.
@@ -2697,7 +2704,8 @@ mod tests {
     }
 
     /// Snapshotting a bucket's heights (`0x79a806` before `0x79a836`) happens only for the
-    /// object buckets the cull queries: the mask keeps the copies to those buckets.
+    /// buckets the cull queries: the mask's buckets and the gathered chunks' buckets, since the
+    /// chunk cull's exterior-doodad cull (`0x799e3f` -> `0x799a18`) reads the chunk's own bucket.
     #[test]
     fn only_the_object_buckets_are_snapshotted() {
         let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
@@ -2715,8 +2723,8 @@ mod tests {
         queries.build(&frame, Some(&map), None, true);
         assert_eq!(
             queries.bucket_copies(),
-            2,
-            "two buckets queried, two copies"
+            3,
+            "the two queried buckets and the ridge chunk's bucket 5, three copies"
         );
         assert!(
             !queries.buffer_occludes_in_bucket(low, 0.5, 3),

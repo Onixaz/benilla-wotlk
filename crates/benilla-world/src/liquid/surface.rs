@@ -252,8 +252,9 @@ impl LiquidBounds {
 
 /// The sort-table cull of the ADT liquid layers (`0x7935a0`): a layer passes its box against the
 /// sort frustum (`0x7936f8`), the box buffer query with flags 0 (`0x793707`), then the volume
-/// query on its sphere (`0x79371b`), read at the heights of the bucket it was placed in
-/// (`0x7c5b20` -> `0x792df0`); a sealed sort table (`0x79aa67`) draws none.
+/// query on its sphere (`0x79371b`), read at the heights of the bucket it was placed in: its
+/// owner chunk's facing-near corner (`0x7c5b20`, the corner `0xcd8f38` indexes, `0x792df0`); a
+/// sealed sort table (`0x79aa67`) draws none.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn cull_liquid_surfaces(
     camera: Query<(&GlobalTransform, &Projection), With<crate::view::WorldCamera>>,
@@ -282,7 +283,8 @@ pub(super) fn cull_liquid_surfaces(
     for (bounds, mut vis) in &mut surfaces {
         let admitted = cull.sort_cull_runs()
             && cull.sort_keeps_box(bounds.lo, bounds.hi)
-            && crate::scene_list::bucket(view.far_corner_distance(bounds.lo, bounds.hi))
+            && view
+                .nearest_bucket(bounds.lo, bounds.hi)
                 .is_some_and(|bucket| {
                     !occlusion.buffer_box_occludes_in_bucket(bounds.lo, bounds.hi, 0, bucket)
                         && !occlusion.volumes_occlude(bounds.center, bounds.radius)
@@ -817,26 +819,20 @@ mod tests {
         }
     }
 
-    /// The sort-table cull's ADT liquid layers (`0x7935a0`) on one surface through the real
-    /// system: `eye` and `look` in WoW axes, the query tables, and the portal view state.
-    fn cull_one(
+    /// The built queries and camera for `eye` and `look` in WoW axes, the query tables and the
+    /// portal view state.
+    fn queries_at(
         eye: [f32; 3],
         look: [f32; 3],
-        bounds: LiquidBounds,
         volumes: Vec<crate::occlusion::VolumeDef>,
         occluders: Vec<crate::occlusion::WorldOccluderDef>,
-        portal: crate::wmo_portal::SortPortalView,
-    ) -> Visibility {
+        portal: &crate::wmo_portal::SortPortalView,
+    ) -> (
+        crate::occlusion::OcclusionQueries,
+        GlobalTransform,
+        Projection,
+    ) {
         use bevy::camera::PerspectiveProjection;
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = App::new();
-        app.insert_resource(crate::view::ViewDistance {
-            farclip: 1000.0,
-            setting: 1000.0,
-            nearclip: 0.1,
-            horizon_scale: 3.0,
-        });
-        app.insert_resource(portal);
         let t =
             Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y);
         let gt = GlobalTransform::from(t);
@@ -849,13 +845,33 @@ mod tests {
         });
         let mut frame = crate::occlusion::OcclusionFrame::new(&gt, &proj, 1000.0, 0)
             .expect("a perspective frame");
-        frame.set_sort_portal(&portal);
+        frame.set_sort_portal(portal);
         let mut queries = crate::occlusion::OcclusionQueries::default();
         queries.set_tables(
             Box::leak(volumes.into_boxed_slice()),
             Box::leak(occluders.into_boxed_slice()),
         );
         queries.build(&frame, None, None, true);
+        (queries, gt, proj)
+    }
+
+    /// The sort-table cull (`0x7935a0`) on one surface through the real system.
+    fn cull_built(
+        queries: crate::occlusion::OcclusionQueries,
+        gt: GlobalTransform,
+        proj: Projection,
+        bounds: LiquidBounds,
+        portal: crate::wmo_portal::SortPortalView,
+    ) -> Visibility {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.insert_resource(crate::view::ViewDistance {
+            farclip: 1000.0,
+            setting: 1000.0,
+            nearclip: 0.1,
+            horizon_scale: 3.0,
+        });
+        app.insert_resource(portal);
         app.insert_resource(queries);
         let surface = app
             .world_mut()
@@ -869,6 +885,20 @@ mod tests {
             .entity(surface)
             .get::<Visibility>()
             .expect("visibility")
+    }
+
+    /// The sort-table cull's ADT liquid layers (`0x7935a0`) on one surface through the real
+    /// system: `eye` and `look` in WoW axes, the query tables, and the portal view state.
+    fn cull_one(
+        eye: [f32; 3],
+        look: [f32; 3],
+        bounds: LiquidBounds,
+        volumes: Vec<crate::occlusion::VolumeDef>,
+        occluders: Vec<crate::occlusion::WorldOccluderDef>,
+        portal: crate::wmo_portal::SortPortalView,
+    ) -> Visibility {
+        let (queries, gt, proj) = queries_at(eye, look, volumes, occluders, &portal);
+        cull_built(queries, gt, proj, bounds, portal)
     }
 
     fn liquid_box(x: f32, z: f32) -> LiquidBounds {
@@ -1024,6 +1054,48 @@ mod tests {
             outside,
             Visibility::Hidden,
             "outside the portal view rect: the narrowed frustum rejects"
+        );
+    }
+
+    /// A layer's bucket is its owner chunk's facing-near corner (`0x7c5b20` takes the corner
+    /// `0xcd8f38` indexes, `0x7c5b4d`-`0x7c5b58`, and passes that point to `0x792df0`): a layer
+    /// spanning from bucket 2 into bucket 3 reads bucket 2's heights, taken before the bucket-2
+    /// wall filled, so it is drawn where reading the far corner's bucket 3 hides it.
+    #[test]
+    fn a_liquid_layer_reads_the_heights_of_its_near_corner_bucket() {
+        let default_portal = crate::wmo_portal::SortPortalView::default();
+        // Near corner x = 70 (bucket 2), far corner x = 110 (bucket 3).
+        let lo = Vec3::new(70.0, -10.0, 0.0);
+        let hi = Vec3::new(110.0, 10.0, 10.0);
+        let center = (lo + hi) * 0.5;
+        let bounds = LiquidBounds {
+            lo,
+            hi,
+            center,
+            radius: (hi - center).length(),
+        };
+        // The wall at x = 70 queues in bucket 2, so bucket 3's heights hold it and bucket 2's do
+        // not. A layer placed in the wrong bucket reads the later heights and is hidden.
+        let (queries, gt, proj) = queries_at(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            Vec::new(),
+            vec![side_wall(70.0, 50.0)],
+            &default_portal,
+        );
+        assert!(
+            !queries.buffer_box_occludes_in_bucket(lo, hi, 0, 2),
+            "bucket 2's heights precede the wall's fill"
+        );
+        assert!(
+            queries.buffer_box_occludes_in_bucket(lo, hi, 0, 3),
+            "bucket 3's heights hold the wall: the far corner's bucket would hide the layer"
+        );
+        let vis = cull_built(queries, gt, proj, bounds, default_portal);
+        assert_eq!(
+            vis,
+            Visibility::Inherited,
+            "the near corner's bucket 2 precedes the wall's fill, so the layer is drawn"
         );
     }
 

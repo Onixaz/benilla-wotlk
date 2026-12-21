@@ -892,6 +892,60 @@ impl FacetModels for NoModels {
     }
 }
 
+/// A placed WMO group's sphere query (`0x7ae670`) returns the centre and radius together, looked
+/// up once on the placement's def.
+#[test]
+fn a_placed_wmos_group_sphere_returns_its_centre_and_radius_together() {
+    struct OneWmo(benilla_assets::WmoModel);
+    impl FacetModels for OneWmo {
+        fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+            None
+        }
+        fn wmo(&self, _: &str) -> Option<&WmoModel> {
+            Some(&self.0)
+        }
+    }
+    let bounds = Bounds::new(Vec3::new(10.0, -5.0, -3.0), Vec3::new(20.0, 5.0, 3.0));
+    let movement = wmo::Model {
+        bounds,
+        group_bounds: vec![bounds],
+        ..Default::default()
+    };
+    let models = OneWmo(benilla_assets::WmoModel {
+        movement: Some(Arc::new(movement.clone())),
+        ..Default::default()
+    });
+    let w = benilla_formats::WmoInstance {
+        model: "world\\wmo\\none.wmo".into(),
+        position: [0.0; 3],
+        rotation: [0.0; 3],
+        unique_id: 2,
+        doodad_set: 0,
+        name_set: 0,
+        flags: 0,
+        raw_position: [0.0; 3],
+    };
+    let mut map = FacetMap::new(true, |_, _| false);
+    map.insert_global_wmo(&w, &models);
+    let (center, radius) = map
+        .wmo_group_sphere(super::GLOBAL_WMO_UID, 0)
+        .expect("the group sphere");
+    let place = wmo::Placement {
+        unique_id: super::GLOBAL_WMO_UID,
+        ..Default::default()
+    };
+    let mut def = PlacedWmo::new(&place, Vec3::default());
+    def.prepare(Arc::new(movement));
+    assert_eq!(
+        (center, radius),
+        def.group_sphere(0).expect("the def's group")
+    );
+    assert!(
+        (radius * radius - 59.0).abs() < 1e-4,
+        "half-diagonal of 10×10×6"
+    );
+}
+
 /// A one-WMO map fails every query until its building is placed (`0x7a57c6` -> `0x7a59f7`), so a
 /// unit created there does not fall through a floor not read yet; once placed it answers.
 #[test]

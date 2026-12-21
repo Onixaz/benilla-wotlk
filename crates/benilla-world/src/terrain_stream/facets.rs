@@ -166,10 +166,6 @@ impl Default for FacetMap {
 /// The unique id the map-global WMO's def is kept by.
 const GLOBAL_WMO_UID: u32 = u32::MAX;
 
-/// The grid vertices of a chunk's four corners that `0x7c3e70` selects among by the corner index
-/// `0x795a5c` sets; the grid's offsets are negative, so vertex 8 is low-y, 136 low-x and 144 both.
-const CHUNK_CORNER_VERTICES: [usize; 4] = [0, 8, 136, 144];
-
 /// A chunk's rank in its area's walk (`0x7d6bf0`): `0x7b4df0` splits 16×16 into four quadrants in
 /// the order low-y low-x, low-y high-x, high-y high-x, high-y low-x, recursing at
 /// `0x7b4e7e`/`0x7b4ea3`/`0x7b4ec7`/`0x7b4ee8` until depth 2 at `0x7b4e3d` hands a 4×4 block to
@@ -524,22 +520,16 @@ impl FacetMap {
             .map(|g| g.bounds)
     }
 
-    /// The world sphere of the placed WMO `unique_id`'s group `group` (`group+0x3c`, from the MOGI
-    /// box through the def matrix, `0x7ae670`), before any doodad grows the group box; `None`
-    /// before the placement or the group is in the map.
+    /// The world sphere (centre and radius) of the placed WMO `unique_id`'s group `group`
+    /// (`group+0x3c`, from the MOGI box through the def matrix, `0x7ae670`), before any doodad
+    /// grows the group box; `None` before the placement or the group is in the map.
     pub fn wmo_group_sphere(
         &self,
         unique_id: u32,
         group: u16,
-    ) -> Option<benilla_movement::math::Vec3> {
+    ) -> Option<(benilla_movement::math::Vec3, f32)> {
         let def = self.defs.iter().find(|d| d.unique_id == unique_id)?;
-        def.group_sphere(usize::from(group)).map(|(c, _)| c)
-    }
-
-    /// The radius of the placed WMO `unique_id`'s group sphere (`0x7ae670`).
-    pub fn wmo_group_sphere_radius(&self, unique_id: u32, group: u16) -> Option<f32> {
-        let def = self.defs.iter().find(|d| d.unique_id == unique_id)?;
-        def.group_sphere(usize::from(group)).map(|(_, r)| r)
+        def.group_sphere(usize::from(group))
     }
 
     /// Records the terrain-only chunk boxes of tile `(tile_x, tile_y)` while its models settle;
@@ -678,21 +668,6 @@ impl FacetMap {
             return tile.chunks.get(i).and_then(|c| c.as_ref());
         }
         self.pending.get(&(tile_x, tile_y))?.chunks.get(i)?.as_ref()
-    }
-
-    /// The facing-near corner vertex point `0x7c3e70` hands `0x792d80` to bucket chunk
-    /// `(chunk_x, chunk_y)`: grid vertex `CHUNK_CORNER_VERTICES[corner & 3]` (`0x7c3eeb` reads the
-    /// grid, `0x7c3f0e` its height), at its terrain height.
-    pub fn chunk_corner_point(&self, chunk_x: u32, chunk_y: u32, corner: u8) -> Option<Vec3> {
-        let chunk = self.chunk_geometry(chunk_x, chunk_y)?;
-        let vertex = CHUNK_CORNER_VERTICES[usize::from(corner & 3)];
-        let origin = benilla_movement::terrain::chunk_origin(chunk);
-        let (dx, dy) = benilla_movement::terrain::grid(vertex);
-        Some(Vec3::new(
-            origin.x + dx,
-            origin.y + dy,
-            chunk.z + chunk.heights[vertex],
-        ))
     }
 
     /// The chunks whose MCRF lists map doodad `unique_id`, each with its MCRF index and its
