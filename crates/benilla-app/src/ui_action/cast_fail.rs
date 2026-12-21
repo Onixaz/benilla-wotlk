@@ -222,13 +222,16 @@ pub(crate) const CAST_FAIL_KEYS: [&str; 193] = [
     "SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED",   // 0xc0
 ];
 
-/// A power type (`SpellRec+0x7c`) to its NO_POWER key and its power noun; health is -2.
+/// A power type (`SpellRec+0xa4`) to its NO_POWER key (`0xa439c8`) and its power noun (`0x7fe4b0`);
+/// health is `-2` (`0x808954`).
 fn power_keys(power_type: u32) -> (&'static str, &'static str) {
     match power_type {
         1 => ("ERR_OUT_OF_RAGE", "RAGE"),
         2 => ("ERR_OUT_OF_FOCUS", "FOCUS"),
         3 => ("ERR_OUT_OF_ENERGY", "ENERGY"),
         4 => ("ERR_NOT_HAPPY_ENOUGH", "HAPPINESS"),
+        5 => ("ERR_OUT_OF_RUNES", "RUNES"),
+        6 => ("ERR_OUT_OF_RUNIC_POWER", "RUNIC_POWER"),
         0xFFFFFFFE => ("ERR_OUT_OF_HEALTH", "HEALTH"),
         _ => ("ERR_OUT_OF_MANA", "MANA"),
     }
@@ -793,7 +796,38 @@ mod tests {
         assert_eq!(kind_of(its.key), MsgKind::Error);
     }
 
-    /// The pet's table holds the player's five ids.
+    /// `0x4d` maps all seven power types (`0xa439c8`) plus health (`-2`, `0x808954`) for both the
+    /// player and the pet (`0x8056cd`), including Death Knight runes (5) and runic power (6).
+    #[test]
+    fn no_power_maps_runes_runic_power_and_all_other_types() {
+        let mut m = gs();
+        m.insert("ERR_OUT_OF_ENERGY", "Not enough energy");
+        m.insert("ERR_NOT_HAPPY_ENOUGH", "Not happy enough");
+        m.insert("ERR_OUT_OF_RUNES", "Not enough runes");
+        m.insert("ERR_OUT_OF_RUNIC_POWER", "Not enough runic power");
+        m.insert("ERR_OUT_OF_HEALTH", "Not enough health");
+        let g = getter(&m);
+        for (ty, expected) in [
+            (0, "Not enough mana"),
+            (1, "Not enough rage"),
+            (2, "Not enough focus"),
+            (3, "Not enough energy"),
+            (4, "Not happy enough"),
+            (5, "Not enough runes"),
+            (6, "Not enough runic power"),
+            (0xFFFFFFFE, "Not enough health"),
+        ] {
+            let d = spell(ty, 0, 0);
+            for caster in [Caster::Player, Caster::Pet] {
+                let line = cast_fail_text(caster, 0x4D, Some(&d), FailArgs::default(), &g)
+                    .expect("a line");
+                assert_eq!(line.text, expected, "caster {caster:?} power type {ty}");
+                assert_eq!(line.logged(), expected, "logged text matches displayed");
+            }
+        }
+    }
+
+    /// The pet's table holds the player's ids.
     #[test]
     fn the_pets_no_power_pick_is_the_players() {
         let m = gs();

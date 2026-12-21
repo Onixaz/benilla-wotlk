@@ -851,6 +851,8 @@ pub enum SessionEvent {
         target: Option<u64>,
         /// The wire `SpellCastTargets` mask (`0x806a6c` tests `TARGET_FLAG_UNIT`, `0x2`).
         target_mask: u32,
+        /// The `CAST_FLAG_POWER_LEFT_SELF` (`0x800`) word (`0x806742`).
+        power: Option<u32>,
         /// The `CAST_FLAG_AMMO` tail: nocked ammo for any caster.
         ammo_display_id: Option<u32>,
         /// The `CAST_FLAG_IMMUNITY` tail, `(school, mechanic)`.
@@ -879,6 +881,8 @@ pub enum SessionEvent {
         /// The ground point (`TARGET_FLAG_DEST_LOCATION`, raw WoW) and its transport guid or 0;
         /// with a transport the point is in its frame. The lasting effect is a DynamicObject.
         dest: Option<([f32; 3], u64)>,
+        /// The `CAST_FLAG_POWER_LEFT_SELF` (`0x800`) word (`0x80e30c`).
+        power: Option<u32>,
         /// The ammo block, `(displayId, inventoryType)` (`CAST_FLAG_AMMO`).
         ammo: Option<(u32, u32)>,
         /// The cast item when the first guid is not the caster; the item cooldown keys on it.

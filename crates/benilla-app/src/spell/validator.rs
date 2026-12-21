@@ -45,27 +45,26 @@ pub(super) fn cast_range_refusal(
 const PREVENTION_SILENCE: u32 = 1;
 const PREVENTION_PACIFY: u32 = 2;
 
-/// The crowd-control leg, above its mounted block, so a stunned mounted caster is told about the
-/// stun. Six arms in the reference's order, first match wins:
+/// The crowd-control leg (`0x739650`), above its mounted block, so a stunned mounted caster is
+/// told about the stun. Six arms in the reference's order, first match wins:
 ///
-/// | # | arm | gate | reason |
-/// |---|---|---|---|
-/// | 1 | CHARMED | `UNIT_FIELD_CHARMEDBY != 0` and the charmer is not us | `0x14` |
-/// | 2 | STUNNED | bit 18, every spell | `0x64` |
-/// | 3 | SILENCED | bit 13 and `PreventionType == 1` | `0x60` |
-/// | 4 | PACIFIED | bit 17 and `PreventionType == 2` | `0x5a` |
-/// | 5 | FLEEING | bit 23 | `0x1e` |
-/// | 6 | CONFUSED | bit 22 | `0x16` |
+/// | # | arm | gate | attribute skips | reason |
+/// |---|---|---|---|---|
+/// | 1 | CHARMED | `UNIT_FIELD_CHARMEDBY != 0` and not us (`0x739ae2`) | — | `0x14` |
+/// | 2 | STUNNED | `UNIT_FIELD_FLAGS & 0x40000` (`0x739b39`) | `Ex5 & 0x8` (`0x739b45`) or `Ex7 & 0x100000` (`0x739b4b`) | `0x64` |
+/// | 3 | SILENCED | `UNIT_FIELD_FLAGS & 0x2000` and `PreventionType == 1` (`0x739bba`) | — | `0x60` |
+/// | 4 | PACIFIED | `UNIT_FIELD_FLAGS & 0x20000` and `PreventionType == 2` (`0x739c31`) | — | `0x5a` |
+/// | 5 | FLEEING | `UNIT_FIELD_FLAGS & 0x800000` (`0x739c9c`) | `Ex5 & 0x20000` (`0x739ca4`) or `Ex7 & 0x100000` (`0x739ca9`) | `0x1e` |
+/// | 6 | CONFUSED | `UNIT_FIELD_FLAGS & 0x400000` (`0x739d15`) | `Ex5 & 0x40000` (`0x739d1d`) or `Ex7 & 0x100000` (`0x739d26`) | `0x16` |
 ///
 /// A dead caster skips all six. Only the cast attempt calls this, so stun, silence and pacify
-/// refuse on the press without greying a button; the greying walk's own copy of these helpers
-/// (fear, confuse, charm) is not built. SILENCED reads `test ah,0x20`, invisible to a
-/// dword-immediate scan.
+/// refuse on the press without greying a button.
 ///
-/// Each arm first scans the caster's `UNIT_FIELD_AURA[0..47]` for auras of its own types (charm
-/// `{6, 177, 2}`, stun `{12}`, silence `{27, 12, 60}`, pacify `{25, 12, 60}`, fear `{7}`, confuse
-/// `{5}`) and asks [`benilla_formats::grants_immunity`] of each: a hit lifts the refusal; a named
-/// blocking mechanic turns the reason into `0x8d`.
+/// Each arm scans the caster's auras (`0x804430`) for auras of its own types (charm `{6, 177, 2}`
+/// `0x8046c0`, stun `{12}` `0x804590`, silence `{27, 12, 60}` `0x8045c0`, pacify `{25, 12, 60}`
+/// `0x804610`, fear `{7}` `0x804660`, confuse `{5}` `0x804690`) and asks
+/// [`benilla_formats::grants_immunity`] of each: a hit lifts the refusal; a named blocking
+/// mechanic turns the reason into `0x8d`.
 pub(crate) fn cast_cc_refusal(
     unit_flags: u32,
     health: Option<u32>,
@@ -74,24 +73,38 @@ pub(crate) fn cast_cc_refusal(
     exempt: &mut impl FnMut(&[u32]) -> benilla_formats::CcExemption,
 ) -> Option<(u8, Option<u32>)> {
     use crate::player::UNIT_FLAG_STUNNED;
-    /// `UNIT_FIELD_FLAGS` bits 13, 17, 22 and 23 (vmangos `UnitDefines.h`).
+    /// `UNIT_FIELD_FLAGS` bits 13, 17, 22 and 23 (`0x739bba`, `0x739c31`, `0x739d15`, `0x739c9c`).
     const UNIT_FLAG_SILENCED: u32 = 0x0000_2000;
     const UNIT_FLAG_PACIFIED: u32 = 0x0002_0000;
     const UNIT_FLAG_CONFUSED: u32 = 0x0040_0000;
     const UNIT_FLAG_FLEEING: u32 = 0x0080_0000;
+    /// `AttributesEx5` skips on stun (`0x739b45`), fear (`0x739ca4`) and confuse (`0x739d1d`).
+    const ATTR_EX5_USABLE_WHILE_STUNNED: u32 = 0x0000_0008;
+    const ATTR_EX5_USABLE_WHILE_FEARED: u32 = 0x0002_0000;
+    const ATTR_EX5_USABLE_WHILE_CONFUSED: u32 = 0x0004_0000;
+    /// `AttributesEx7` skip shared by stun (`0x739b4b`), fear (`0x739ca9`) and confuse (`0x739d26`).
+    const ATTR_EX7_USABLE_WHILE_CC: u32 = 0x0010_0000;
 
     // A dead caster skips the leg; an earlier rung refuses a corpse.
     if health == Some(0) {
         return None;
     }
     let prevention = spell.map_or(0, |d| d.prevention_type);
+    let ex5 = spell.map_or(0, |d| d.attributes_ex5);
+    let ex7 = spell.map_or(0, |d| d.attributes_ex7);
+    let skip_cc = ex7 & ATTR_EX7_USABLE_WHILE_CC != 0;
     // An exempt scan skips the arm; otherwise `0x8d` when it named a mechanic, else the arm's own
     // reason.
-    let mut arm = |aura_types: &[u32], own_reason: u8| -> Option<(u8, Option<u32>)> {
+    let mut arm = |name: &str, aura_types: &[u32], own_reason: u8| -> Option<(u8, Option<u32>)> {
         let scan = exempt(aura_types);
         if scan.exempt {
             return None;
         }
+        bevy::log::debug!(
+            "spell: crowd-control refusal arm={name} flags={unit_flags:#010x} mechanic={} blocking={:?}",
+            scan.mechanic,
+            scan.blocking
+        );
         Some(if scan.mechanic != 0 {
             // The mechanic is the message's `%s`, the one local refusal with an argument word.
             (REASON_PREVENTED_BY_MECHANIC, Some(scan.mechanic))
@@ -101,32 +114,33 @@ pub(crate) fn cast_cc_refusal(
     };
 
     if charmed_by_other {
-        if let Some(r) = arm(&[6, 177, 2], 0x14) {
+        if let Some(r) = arm("charm", &[6, 177, 2], 0x14) {
             return Some(r);
         }
     }
-    if unit_flags & UNIT_FLAG_STUNNED != 0 {
-        if let Some(r) = arm(&[12], 0x64) {
+    if unit_flags & UNIT_FLAG_STUNNED != 0 && !skip_cc && ex5 & ATTR_EX5_USABLE_WHILE_STUNNED == 0 {
+        if let Some(r) = arm("stun", &[12], 0x64) {
             return Some(r);
         }
     }
     if unit_flags & UNIT_FLAG_SILENCED != 0 && prevention == PREVENTION_SILENCE {
-        if let Some(r) = arm(&[27, 12, 60], 0x60) {
+        if let Some(r) = arm("silence", &[27, 12, 60], 0x60) {
             return Some(r);
         }
     }
     if unit_flags & UNIT_FLAG_PACIFIED != 0 && prevention == PREVENTION_PACIFY {
-        if let Some(r) = arm(&[25, 12, 60], 0x5a) {
+        if let Some(r) = arm("pacify", &[25, 12, 60], 0x5a) {
             return Some(r);
         }
     }
-    if unit_flags & UNIT_FLAG_FLEEING != 0 {
-        if let Some(r) = arm(&[7], 0x1e) {
+    if unit_flags & UNIT_FLAG_FLEEING != 0 && !skip_cc && ex5 & ATTR_EX5_USABLE_WHILE_FEARED == 0 {
+        if let Some(r) = arm("fear", &[7], 0x1e) {
             return Some(r);
         }
     }
-    if unit_flags & UNIT_FLAG_CONFUSED != 0 {
-        if let Some(r) = arm(&[5], 0x16) {
+    if unit_flags & UNIT_FLAG_CONFUSED != 0 && !skip_cc && ex5 & ATTR_EX5_USABLE_WHILE_CONFUSED == 0
+    {
+        if let Some(r) = arm("confuse", &[5], 0x16) {
             return Some(r);
         }
     }
@@ -1039,7 +1053,11 @@ mod cc_refusal_tests {
     fn the_exemption_skips_an_arm_or_renames_its_refusal() {
         let cast = spell(1);
         let scan = |exempt: bool, mechanic: u32| {
-            move |_: &[u32]| benilla_formats::CcExemption { exempt, mechanic }
+            move |_: &[u32]| benilla_formats::CcExemption {
+                exempt,
+                mechanic,
+                blocking: None,
+            }
         };
 
         // No aura of the arm's type: its own reason.
@@ -1087,6 +1105,7 @@ mod cc_refusal_tests {
                     benilla_formats::CcExemption {
                         exempt: types == [12],
                         mechanic: 0,
+                        blocking: None,
                     }
                 }
             )),
@@ -1099,7 +1118,11 @@ mod cc_refusal_tests {
     fn the_renamed_refusal_carries_the_mechanic_and_the_others_carry_nothing() {
         let cast = spell(1);
         let scan = |exempt: bool, mechanic: u32| {
-            move |_: &[u32]| benilla_formats::CcExemption { exempt, mechanic }
+            move |_: &[u32]| benilla_formats::CcExemption {
+                exempt,
+                mechanic,
+                blocking: None,
+            }
         };
 
         assert_eq!(
@@ -1160,6 +1183,66 @@ mod cc_refusal_tests {
                 &mut no_auras()
             )),
             Some(0x64)
+        );
+    }
+
+    /// `AttributesEx5` (`0x8`, `0x20000`, `0x40000`) and `AttributesEx7 & 0x100000` skip the stun,
+    /// fear and confuse arms (`0x739b45`, `0x739ca4`, `0x739d1d`), and never skip charm, silence
+    /// or pacify.
+    #[test]
+    fn cc_arms_honour_the_attributes_ex5_and_ex7_skips() {
+        let with_attrs = |prevention_type, attributes_ex5, attributes_ex7| SpellDisplay {
+            prevention_type,
+            attributes_ex5,
+            attributes_ex7,
+            ..Default::default()
+        };
+        let check = |flags, charmed, d: &SpellDisplay| {
+            reason_of(cast_cc_refusal(
+                flags,
+                Some(100),
+                charmed,
+                Some(d),
+                &mut no_auras(),
+            ))
+        };
+
+        // Stun: Ex5 & 0x8 or Ex7 & 0x100000.
+        assert_eq!(check(STUNNED, false, &with_attrs(0, 0x8, 0)), None);
+        assert_eq!(check(STUNNED, false, &with_attrs(0, 0, 0x10_0000)), None);
+        assert_eq!(
+            check(STUNNED, false, &with_attrs(0, 0x2_0000 | 0x4_0000, 0)),
+            Some(0x64)
+        );
+
+        // Fear: Ex5 & 0x20000 or Ex7 & 0x100000.
+        assert_eq!(check(FLEEING, false, &with_attrs(0, 0x2_0000, 0)), None);
+        assert_eq!(check(FLEEING, false, &with_attrs(0, 0, 0x10_0000)), None);
+        assert_eq!(
+            check(FLEEING, false, &with_attrs(0, 0x8 | 0x4_0000, 0)),
+            Some(0x1e)
+        );
+
+        // Confuse: Ex5 & 0x40000 or Ex7 & 0x100000.
+        assert_eq!(check(CONFUSED, false, &with_attrs(0, 0x4_0000, 0)), None);
+        assert_eq!(check(CONFUSED, false, &with_attrs(0, 0, 0x10_0000)), None);
+        assert_eq!(
+            check(CONFUSED, false, &with_attrs(0, 0x8 | 0x2_0000, 0)),
+            Some(0x16)
+        );
+
+        // Charm, silence and pacify are not skipped by Ex7 & 0x100000.
+        assert_eq!(
+            check(0, true, &with_attrs(0, 0x6_0008, 0x10_0000)),
+            Some(0x14)
+        );
+        assert_eq!(
+            check(SILENCED, false, &with_attrs(1, 0x6_0008, 0x10_0000)),
+            Some(0x60)
+        );
+        assert_eq!(
+            check(PACIFIED, false, &with_attrs(2, 0x6_0008, 0x10_0000)),
+            Some(0x5a)
         );
     }
 }
