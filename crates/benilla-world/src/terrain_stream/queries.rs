@@ -898,6 +898,51 @@ mod tests {
         );
     }
 
+    /// The zone step's sample at the Crystalsong floor under Dalaran (5600, 450, 149.03), a chunk
+    /// seam, with an exterior floor 417 yd overhead; `hole` punches the cell the seam names.
+    fn dalaran_underside_sample(hole: bool) -> AreaSample {
+        let wow = [5600.0, 450.0, 149.03];
+        let mut w = area_world();
+        seed_flat_tile(&mut w, 31, 21, wow[2]);
+        if hole {
+            let handle = w.resource::<TerrainStreamer>().tiles[&(31, 21)]
+                .handle
+                .clone();
+            let mut tiles = w.resource_mut::<Assets<AdtTile>>();
+            // `0x7c1660`: chunk (7, 2), cell (7, 3); `0x7ad3b0` hole bit 3 * 4 + 1.
+            tiles.get_mut(&handle).expect("tile").chunks[7 * 16 + 2].holes |= 1 << 13;
+        }
+        place_wmo(
+            &mut w,
+            wmo_floor_with_flags(59, 1934, [wow[0], wow[1]], wow[2] + 417.0, 0x8),
+            1,
+        );
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        w.run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+            .unwrap()
+    }
+
+    /// `0x7c1660` / `0x7ad3b0`: the seam column reads its terrain, so the zone step names the
+    /// terrain chunk's area and no overhead exterior group.
+    #[test]
+    fn the_dalaran_underside_seam_reads_terrain_not_the_floor_overhead() {
+        let sample = dalaran_underside_sample(false);
+        assert!(sample.nearest.is_none(), "{:?}", sample.nearest);
+        assert_eq!(sample.area, Some(12));
+    }
+
+    /// `0x7ad3fc` -> `0x7c2997`: only a hole in the named cell leaves the column without terrain,
+    /// and then the link cast's upward retry claims the exterior floor overhead, as 12340 does.
+    #[test]
+    fn a_hole_in_the_seam_cell_lets_the_upward_retry_claim_the_floor() {
+        let sample = dalaran_underside_sample(true);
+        let nearest = sample
+            .nearest
+            .expect("the upward retry claims the overhead floor");
+        assert!(nearest.exterior);
+    }
+
     /// Place `model` at the identity transform with `name_set`.
     fn place_wmo(w: &mut World, model: WmoModel, name_set: u16) {
         let handle = w.resource_mut::<Assets<WmoModel>>().add(model);

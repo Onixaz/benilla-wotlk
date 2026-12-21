@@ -1421,4 +1421,169 @@ mod tests {
             "the sample grid should land on terrain almost everywhere: {hits}"
         );
     }
+
+    /// Vertex coordinate of lattice line `idx` (unit cells from the map's north-west corner).
+    fn seam_line(idx: f64) -> f32 {
+        (32.0_f64 * 1600.0 / 3.0 - idx * (1600.0_f64 / 3.0) / 128.0) as f32
+    }
+
+    /// A full 256-chunk tile, rows from tile `tile_row` along x and columns from `tile_col` along
+    /// y, each vertex at `z(x, y)`, chunk `(r, c)` carrying area `r * 100 + c`.
+    fn seam_tile(tile_row: u32, tile_col: u32, z: impl Fn(f32, f32) -> f32) -> Vec<ChunkMesh> {
+        let mut chunks = Vec::with_capacity(256);
+        for r in 0..16u32 {
+            for c in 0..16u32 {
+                let row0 = f64::from(tile_row * 128 + r * 8);
+                let col0 = f64::from(tile_col * 128 + c * 8);
+                let mut positions = Vec::with_capacity(145);
+                let mut push = |i: f64, j: f64| {
+                    let (x, y) = (seam_line(row0 + i), seam_line(col0 + j));
+                    positions.push([x, y, z(x, y)]);
+                };
+                for i in 0..17u32 {
+                    let (half, n) = if i % 2 == 0 { (0.0, 9) } else { (0.5, 8) };
+                    for j in 0..n {
+                        push(f64::from(i / 2) + half, f64::from(j) + half);
+                    }
+                }
+                let mut ch = chunk(positions, Vec::new());
+                ch.index_x = r;
+                ch.index_y = c;
+                ch.area_id = r * 100 + c;
+                chunks.push(ch);
+            }
+        }
+        chunks
+    }
+
+    /// The hole bit of cell `(row, col)`: four 2×2 cell blocks per chunk row (`0x7ad3b0`, mask
+    /// table indexed by x-cell/2 * 4 + y-cell/2).
+    fn hole_bit(row: u32, col: u32) -> u16 {
+        1 << ((row >> 1) * 4 + (col >> 1))
+    }
+
+    /// `0x7c1660`: at (5600, 450), on a chunk seam in x and a cell seam in y, the unit index
+    /// picks chunk (7, 2) cell (7, 3), the north side of both seams; a hole there alone misses.
+    #[test]
+    fn a_seam_column_reads_the_cell_its_unit_index_names() {
+        let wow = [5600.0, 450.0, 0.0];
+        let mut tile = seam_tile(21, 31, |_, _| 149.03);
+        // Holes in every neighbour across both seams: the named cell still answers.
+        tile[8 * 16 + 2].holes |= hole_bit(0, 3);
+        tile[7 * 16 + 2].holes |= hole_bit(7, 4);
+        tile[8 * 16 + 2].holes |= hole_bit(0, 4);
+        let z = terrain_height_at(&tile, wow);
+        assert!(
+            z.is_some_and(|z| (z - 149.03).abs() < 1.0e-3),
+            "the named cell is not a hole: {z:?}"
+        );
+        // `0x7a0490`: the chunk's area from the same seam column.
+        assert_eq!(area_id_at(&tile, wow), Some(702));
+        tile[7 * 16 + 2].holes |= hole_bit(7, 3);
+        assert_eq!(
+            terrain_height_at(&tile, wow),
+            None,
+            "a hole in the named cell is no terrain (`0x7ad3fc`)"
+        );
+    }
+
+    /// `0x7ad3b0`: the cell's plane answers on every seam line of a sloped tile, and one f32 step
+    /// south or east of it, where the unit index still names the north or west cell: the plane
+    /// is evaluated with no range reject, so the surface is continuous across every seam.
+    #[test]
+    fn a_sloped_tile_answers_its_plane_on_every_seam_line() {
+        let plane = |x: f32, y: f32| 0.25 * (x - 5600.0) - 0.4 * (y - 450.0) + 150.0;
+        let tile = seam_tile(21, 31, plane);
+        for k in 0..=128u32 {
+            for j in (0..=128u32).step_by(4) {
+                for (a, b) in [(k, j), (j, k)] {
+                    let x = seam_line(f64::from(21 * 128 + a));
+                    let y = seam_line(f64::from(31 * 128 + b));
+                    for (x, y) in [(x, y), (x.next_down(), y), (x, y.next_down())] {
+                        let z = terrain_height_at(&tile, [x, y, 0.0]);
+                        assert!(
+                            z.is_some_and(|z| (z - plane(x, y)).abs() < 0.01),
+                            "line ({a}, {b}) at ({x}, {y}): {z:?} vs {}",
+                            plane(x, y)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `0x7ad3b0`: the two diagonal tests pick the fan triangle holding the column; a cell with
+    /// a raised centre reads a pyramid whose height falls with the dominant offset.
+    #[test]
+    fn a_cell_reads_the_fan_triangle_under_the_column() {
+        let (row, col) = (3u32, 4u32);
+        let cell_n = seam_line(f64::from(21 * 128 + row));
+        let cell_w = seam_line(f64::from(31 * 128 + col));
+        let half = UNIT_SIZE / 2.0;
+        let (cx, cy) = (cell_n - half, cell_w - half);
+        let peak = 10.0;
+        let mut tile = seam_tile(21, 31, |_, _| 0.0);
+        let centre = (row * 17 + 9 + col) as usize;
+        tile[0].positions[centre][2] = peak;
+        // (south, east) offsets from the centre, each in one fan triangle.
+        for (du, dv) in [(0.6, 0.1), (-0.6, 0.2), (0.15, 0.7), (-0.2, -0.65)] {
+            let wow = [cx - du * half, cy - dv * half, 0.0];
+            let want = peak * (1.0 - f32::max(f32::abs(du), f32::abs(dv)));
+            let z = terrain_height_at(&tile, wow);
+            assert!(
+                z.is_some_and(|z| (z - want).abs() < 0.01),
+                "offset ({du}, {dv}): {z:?} vs {want}"
+            );
+        }
+    }
+
+    /// `0x7a0530`: the ground effect comes from the unit index's cell and misses in a hole.
+    #[test]
+    fn ground_effect_reads_the_named_cell_and_misses_in_a_hole() {
+        let wow = [5600.0, 450.0, 0.0];
+        let mut tile = seam_tile(21, 31, |_, _| 0.0);
+        for ch in &mut tile {
+            ch.layer_effect_ids = vec![5, 9];
+        }
+        tile[7 * 16 + 2].pred_tex[7 * 8 + 3] = 1;
+        assert_eq!(ground_effect_at(&tile, wow), Some(9));
+        tile[7 * 16 + 2].holes |= hole_bit(7, 3);
+        assert_eq!(ground_effect_at(&tile, wow), None);
+    }
+
+    /// `0x7a06a0`: at the chunk seam x = 5600 the shadow comes from chunk row 7's last texel row,
+    /// the texel the 1.92 index names, not from the chunk south of the seam.
+    #[test]
+    fn mcsh_on_a_chunk_seam_reads_the_texel_its_index_names() {
+        let wow = [5600.0, 450.0, 0.0];
+        let n = SHADOW_MAP_SIZE as usize;
+        let mut tile = seam_tile(21, 31, |_, _| 0.0);
+        for ch in &mut tile {
+            ch.shadow = Some(vec![0; n * n]);
+        }
+        // y = 450: texel (17066.666 - 450) * 1.92 - 0.5 -> 31903, & 0x3f = 31.
+        tile[7 * 16 + 2].shadow.as_mut().unwrap()[63 * n + 31] = 255;
+        assert_eq!(mcsh_shadowed_at(&tile, wow), Some(true));
+    }
+
+    /// `0x7c1660` + `0x7ad3b0`: Northrend 31_21 alone reads the Crystalsong floor under Dalaran
+    /// on the x = 5600 chunk seam, level with the ground a few centimetres either side of it.
+    #[test]
+    fn the_crystalsong_floor_answers_on_its_chunk_seam_like_either_side() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let tile = load_tile_mesh(&mut chain, "Northrend", 31, 21).expect("Northrend_31_21.adt");
+        let at = |x: f32, y: f32| terrain_height_at(&tile.chunks, [x, y, 0.0]);
+        let seam = at(5600.0, 450.0).expect("terrain on the seam");
+        assert!((seam - 149.03).abs() < 0.05, "Crystalsong floor: {seam}");
+        for (x, y) in [
+            (5600.05, 450.0),
+            (5599.95, 450.0),
+            (5600.0, 450.05),
+            (5600.0, 449.95),
+        ] {
+            let z = at(x, y).expect("terrain beside the seam");
+            assert!((z - seam).abs() < 0.05, "({x}, {y}): {z} vs {seam}");
+        }
+    }
 }
