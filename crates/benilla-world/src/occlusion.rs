@@ -1180,18 +1180,21 @@ impl OcclusionBuffer {
                         if !frame.sort_keeps_box(lo, hi) {
                             continue;
                         }
-                        let center = (lo + hi) * 0.5;
-                        let radius = (hi - center).length();
+                        let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                            continue;
+                        };
+                        let (lo2, hi2) = terrain_box(chunk);
+                        // `0x799e02` passes the chunk's stored sphere at +0x3c/+0x48, which
+                        // `0x7c5220` builds from the terrain box (`0x7c53c3`-`0x7c5434`): doodads
+                        // raise the chunk box (`0x7b4fa0`) but not its sphere.
+                        let center = (lo2 + hi2) * 0.5;
+                        let radius = (hi2 - center).length();
                         if volumes.query(center, radius) {
                             continue;
                         }
                         if self.query_box(lo, hi, 0) {
                             continue;
                         }
-                        let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
-                            continue;
-                        };
-                        let (lo2, hi2) = terrain_box(chunk);
                         // `0x799e60` tests the terrain box against the same sort-table frustum.
                         if !frame.sort_keeps_box(lo2, hi2) {
                             continue;
@@ -2389,6 +2392,69 @@ mod tests {
             0,
             "the terrain box falls outside the portal rect and fills nothing"
         );
+    }
+
+    /// The chunk volume query (`0x799e06`) takes the chunk's stored sphere (`0x799e02` at
+    /// +0x3c/+0x48), which `0x7c5220` builds from the terrain box (`0x7c53c3`-`0x7c5434`) before
+    /// doodads raise the chunk box (`0x7b4fa0` at +0x60): a tall doodad's raised sphere crosses
+    /// the volume's cap while the terrain sphere stays inside, so the chunk is rejected and fills
+    /// no columns.
+    #[test]
+    fn the_chunk_volume_cull_uses_the_terrain_sphere() {
+        let frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let map = tall_map();
+        let chunk = map.chunk_geometry(508, 508).expect("the chunk geometry");
+        let (lo, hi) = terrain_box(chunk);
+        let terrain_center = (lo + hi) * 0.5;
+        let terrain_radius = (hi - terrain_center).length();
+        let raised = map.chunk_box(508, 508).expect("the raised chunk box");
+        let (rlo, rhi) = (wow(raised.min), wow(raised.max));
+        let raised_center = (rlo + rhi) * 0.5;
+        let raised_radius = (rhi - raised_center).length();
+        // The volume's cap stands 40 yd ahead of the eye (x = 90) and is wide enough to hold both
+        // spheres on its side planes.
+        let mut queries = OcclusionQueries::default();
+        set_tables(
+            &mut queries,
+            vec![VolumeDef {
+                map_id: 571,
+                flags: 0,
+                verts: leak_verts(&[
+                    [90.0, -200.0, -300.0],
+                    [90.0, 432.0, -300.0],
+                    [90.0, 432.0, 300.0],
+                    [90.0, -200.0, 300.0],
+                ]),
+            }],
+            Vec::new(),
+        );
+        queries.build(&frame, Some(&map), None, true);
+        assert_eq!(queries.volume_count(), 1, "the volume is in view");
+        assert!(
+            queries.volumes_occlude(terrain_center, terrain_radius),
+            "the terrain sphere is wholly past the cap"
+        );
+        assert!(
+            !queries.volumes_occlude(raised_center, raised_radius),
+            "the doodad-raised sphere crosses the cap"
+        );
+        assert_eq!(
+            queries.chunk_clips(),
+            0,
+            "the terrain sphere rejects the chunk: nothing fills"
+        );
+        assert!(
+            !queries.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5),
+            "the empty buffer occludes nothing"
+        );
+        let mut clear = OcclusionQueries::default();
+        empty_tables(&mut clear);
+        clear.build(&frame, Some(&map), None, true);
+        assert!(
+            clear.chunk_clips() > 0,
+            "without the volume the tall chunk fills the buffer"
+        );
+        assert!(clear.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5));
     }
 
     /// The volume-list build (`0x7cd850`) adds a volume only for the frame's map (`0x7cd8b6`) and
