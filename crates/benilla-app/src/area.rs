@@ -458,8 +458,15 @@ fn resolve_zone(
     net: Option<Res<crate::net::NetCommands>>,
     sounds: Option<Res<crate::sound::zone::AreaSounds>>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
+    focus: Res<benilla_world::terrain_stream::ViewFocus>,
 ) -> Option<ZoneStep> {
     let areas = areas?;
+    // The body's world is still arriving behind the loading screen (entry, a teleport, a world
+    // swap): the covering placement may still be pending, so hold the last zone state instead
+    // of committing the terrain-only answer.
+    if !focus.body_settled() {
+        return None;
+    }
     // One step (`0x78f03f`, `0x78f0ec`, `0x78f1c6`): the leaf area id from the position query at
     // the feet, the claimed WMO group and the inside verdict from the body's link cast at `mid`.
     let sample = area.sample_at(pos, mid);

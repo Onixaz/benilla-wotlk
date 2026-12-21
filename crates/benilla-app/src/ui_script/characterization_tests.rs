@@ -1387,6 +1387,13 @@ pub(super) fn place_in_area(rig: &mut Rig, area: u32) {
     world.insert_resource(streamer);
     world.insert_resource(tiles);
     world.insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
+    {
+        let mut player = world.resource_mut::<crate::player::Player>();
+        player.settling = false;
+        player.world_stale = false;
+    }
+    let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
+    world.insert_resource(benilla_world::terrain_stream::ViewFocus::body(wow, true));
 }
 
 /// The area lookup is the client's own (the terrain under the player).

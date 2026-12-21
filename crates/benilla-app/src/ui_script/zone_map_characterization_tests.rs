@@ -31,6 +31,29 @@ fn stand_in(rig: &mut Rig, area: u32) {
     world.insert_resource(benilla_world::terrain_stream::CurrentArea(Some(area)));
     // Tests that move the player settle the new area on the next frame's client idle call.
     world.resource_mut::<crate::area::ZoneUpdateCounter>().0 = 9;
+    settle_world(rig);
+}
+
+/// Stand the body in a settled world: through entry, a teleport and a world swap the zone step
+/// holds the last zone state (`ViewFocus::body_settled`).
+fn settle_world(rig: &mut Rig) {
+    set_world_settled(rig, true);
+}
+
+/// Put the body back in an arriving world, as world entry leaves it before the scene is up.
+fn unsettle_world(rig: &mut Rig) {
+    set_world_settled(rig, false);
+}
+
+fn set_world_settled(rig: &mut Rig, settled: bool) {
+    let world = rig.app.world_mut();
+    {
+        let mut player = world.resource_mut::<crate::player::Player>();
+        player.settling = !settled;
+        player.world_stale = !settled;
+    }
+    let wow = benilla_assets::coords::bevy_to_wow(world.resource::<crate::player::Player>().pos);
+    world.insert_resource(benilla_world::terrain_stream::ViewFocus::body(wow, settled));
 }
 
 /// Bring the client idle's ten-call zone-update counter to its last call before the next one runs
@@ -118,6 +141,52 @@ fn the_zone_update_reads_the_live_area_and_selects_its_map() {
             "WORLD_MAP_UPDATE | zone=Elwynn Forest mapcont=2 mapzone=10",
             "ZONE_CHANGED_NEW_AREA | zone=Elwynn Forest mapcont=2 mapzone=10",
         ]
+    );
+}
+
+/// A world entry holds the zone step until the body's world settles: while the covering WMO
+/// placement is still pending the live area query (`0x78f020` at `0x6d7c1a` -> `0x77fa00`)
+/// answers from terrain alone, so the step would commit a terrain-only `ZONE_CHANGED_NEW_AREA`
+/// with an empty subzone and a delayed `ZONE_CHANGED_INDOORS` would correct it. Held until the
+/// placement lands and the body settles, the first step announces the WMO naming once.
+#[test]
+fn the_zone_step_holds_until_the_body_world_settles() {
+    let events = &[
+        "ZONE_CHANGED",
+        "ZONE_CHANGED_NEW_AREA",
+        "ZONE_CHANGED_INDOORS",
+    ];
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    // The entry frame: terrain is resident, the inn's placement has not spawned yet.
+    unsettle_world(&mut rig);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &["zone"]),
+        Vec::<String>::new(),
+        "no terrain-only zone event while the covering placement is pending"
+    );
+    // The placement lands and the body's world settles; the first step reads the WMO naming.
+    spawn_inn_at(&mut rig, benilla_assets::coords::wow_to_bevy(here));
+    settle_world(&mut rig);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &["zone"]),
+        vec!["ZONE_CHANGED_NEW_AREA | zone=Lion's Pride Inn"],
+        "one event with the WMO naming at the first settled step"
+    );
+    rig.run(10);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        Vec::<String>::new(),
+        "no delayed indoor correction on a later step"
     );
 }
 
@@ -1338,6 +1407,7 @@ fn ground_at(rig: &mut Rig, wow: [f32; 3], area: u32) {
     benilla_world::terrain_stream::seed_test_area(&mut streamer, &mut tiles, wow, area);
     world.insert_resource(streamer);
     world.insert_resource(tiles);
+    settle_world(rig);
 }
 
 /// Our player's feet in raw WoW coordinates.

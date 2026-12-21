@@ -371,10 +371,11 @@ impl ViewFocus {
         self.body
     }
 
-    /// A body stands in a settled world: the area authority's gate. Through entry, a teleport and
-    /// a world swap the area under the body is a stale tile's, and publishing it would announce,
-    /// play and join the channels of zones the player was never in.
-    pub(crate) fn body_settled(&self) -> bool {
+    /// A body stands in a settled world: the area authority's and the zone step's live query gate.
+    /// Through entry, a teleport and a world swap the area under the body is a stale tile's and
+    /// its covering placements may still be pending, and publishing it would announce, play and
+    /// join the channels of zones the player was never in.
+    pub fn body_settled(&self) -> bool {
         self.body.is_some() && self.paced
     }
 }
