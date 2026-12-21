@@ -7745,7 +7745,8 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
                 id,
                 VisualKit {
                     id,
-                    anim_id: Some(anim),
+                    anim_id: (anim != 0).then_some(anim),
+                    raw_anim_id: Some(i32::from(anim)),
                     ..Default::default()
                 },
             );
@@ -7763,7 +7764,8 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
             s.kit,
             VisualKit {
                 id: s.kit,
-                anim_id: s.anim,
+                anim_id: s.anim.filter(|&a| a != 0),
+                raw_anim_id: Some(s.anim.map_or(-1, i32::from)),
                 flags: s.kit_flags,
                 ..Default::default()
             },
@@ -9245,6 +9247,20 @@ mod mount_anim_pins {
         assert_eq!(stored(&app, unit), MOUNT);
         assert_eq!(gait_of(&app, unit), Some(MOUNT));
         assert!(plays(&app, unit, 2));
+    }
+
+    /// `0x724ac5`-`0x724acf`: the `>= 0` test keeps a state kit's AnimID 0, seating the rider on
+    /// Stand (0) rather than leaving it on Mount (91).
+    #[test]
+    fn a_mount_kit_with_anim_zero_seats_the_rider_on_stand() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, 0)]);
+        let unit = spawn(&mut app, rider(&[]), false);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(MOUNT), "Mount before the aura");
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), 0, "AnimID 0 is stored, not read as -1");
+        assert_eq!(gait_of(&app, unit), Some(0));
+        assert!(plays(&app, unit, 1), "Stand's clip");
     }
 
     /// `0x724ac5`-`0x724aca`: a mount aura whose state kit's AnimID is -1 stores nothing.

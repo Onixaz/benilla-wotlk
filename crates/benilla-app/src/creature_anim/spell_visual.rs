@@ -3466,7 +3466,7 @@ fn mount_anim_of(
     if kit_id == 0 {
         return None;
     }
-    visuals.kit(kit_id)?.anim_id
+    visuals.kit(kit_id)?.anim_id_at_least_zero()
 }
 
 /// Arm and reap each aura slot's state kit (stage 2) off the unit's [`UnitAuras`], per slot as
