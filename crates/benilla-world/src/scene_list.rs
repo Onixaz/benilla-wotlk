@@ -1374,6 +1374,11 @@ pub fn doodad_step(
             Some((flags, ..)) if flags & SORTED_GROUP == 0 => {}
             Some((_, lo, hi)) => {
                 any_sorted = true;
+                // The exterior-group walk (`0x79a160` at `0x79a7fa`) runs only inside the
+                // sort-table cull, skipped when the table is cleared (`0x79aa67`).
+                if !cull.sort_cull {
+                    continue;
+                }
                 // An exterior group's doodads enter the buckets only after its box passes the
                 // frustum (`0x79a205`), volumes sphere (`0x79a212`) and buffer box (`0x79a221`;
                 // `0x7b3a76` repeats the same box query with flag 1 inside the group cull), the

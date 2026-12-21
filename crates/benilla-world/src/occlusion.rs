@@ -1787,10 +1787,12 @@ impl Default for OcclusionQueries {
 }
 
 impl OcclusionQueries {
-    /// Empties the volumes and resets the buffer, for a frame with no camera.
+    /// Empties the volumes, resets the buffer and clears the work counts, for a frame with no
+    /// camera or a cleared sort table (`0x79aa67`).
     pub fn clear(&mut self) {
         self.volumes.clear();
         self.buffer.clear();
+        self.reset_counts();
     }
 
     /// Selects the static tables the builds read; the 12340 data-section tables stay the default.
