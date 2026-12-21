@@ -125,7 +125,7 @@ pub enum ExteriorWindows {
 /// The sort-table cull's portal view (`0x00adf58c`): whether the viewer stands inside a WMO group
 /// (`0x00cd87a4`), the farthest distance (`0x00adf59c`) of the exterior-destination portal views
 /// its walk reached and the union of their screen rects in the render's `[0,1]` coordinates.
-/// Outdoors the depth is 0 and the rect is full screen (`0x0079ab0b`).
+/// Outdoors the depth is 0 (`0x0079aaf3`) and the rect is full screen (`0x0079aae3`-`0x0079ab17`).
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct SortPortalView {
     pub inside: bool,
@@ -419,7 +419,7 @@ pub(crate) fn compute_wmo_pvs(
     // `None` is the driver's outside leg: no containing map object, one full-screen walk.
     let mut windows: Option<Vec<Rect>> = None;
     // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
-    // and full screen (`0x79ab0b`).
+    // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
     for (entity, mut inst) in &mut instances {
         let Some(model) = wmos.get(&inst.handle) else {
@@ -777,7 +777,7 @@ pub(crate) struct GroupPvs {
     /// The deferred exterior-window worklist: one clipped NDC rect per `0x10008` doorway reached, read by Pass 2 and [`ExteriorWindows`].
     pub(crate) windows: Vec<Rect>,
     /// Each `0x10008` exterior view the interior pass pushed, first push per portal (`0x7a8f20`):
-    /// the portal index and its own NDC screen rect.
+    /// the portal index and the doorway's clipped NDC rect, the same rect as its window.
     pub(crate) sort_views: Vec<(u16, Rect)>,
     /// Each visit's group and the screen rect it carried in, in visit order.
     pub(crate) views: Vec<(u16, Rect)>,
@@ -907,9 +907,12 @@ impl Flood<'_> {
                     if let Some(stamp) = self.portal_pushed.get_mut(r.portal as usize) {
                         if !*stamp {
                             *stamp = true;
+                            // `0x7a8f20` clamps one rect from the clipped portal vertices and hands
+                            // it to the window (`0x795d00`), the world rect (`0x790ab0`) and the
+                            // sort-table frustum rect (`0x790ad0`).
                             if opens_a_window(nav, neighbour) {
                                 self.windows.push(inter);
-                                self.sort_views.push((r.portal, prect));
+                                self.sort_views.push((r.portal, inter));
                             }
                         }
                     }
@@ -2717,6 +2720,84 @@ mod tests {
         );
         assert!(view.rect[2] > view.rect[0] && view.rect[3] > view.rect[1]);
         assert!(view.cull_runs(), "a portal view keeps the sort-table cull");
+    }
+
+    /// The sort-portal view's rect is the doorway's clipped window rect, not its own wider screen
+    /// projection: `0x7a8f20` clamps one rect from the clipped portal vertices (`0x7a9019`-
+    /// `0x7a9049`) and hands it to `0x795d00`, `0x790ab0` and, under `0x10008`, `0x790ad0`.
+    #[test]
+    fn the_sort_portal_view_rect_is_the_clipped_doorway_window() {
+        use bevy::camera::CameraProjection;
+        let mut model = two_windows_model(false);
+        // Widen g1's exterior doorway (portal 2) past the lower doorway's carried rect, so its
+        // own screen projection reaches outside the window the flood clips it to.
+        model.portal_vertices[8..12].copy_from_slice(&[
+            [0.5, -3.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [0.5, 1.0, 2.0],
+            [0.5, -3.0, 2.0],
+        ]);
+        let eye = [-3.0, 0.0, 1.0];
+        let camera = Transform::from_translation(wow_to_bevy(eye))
+            .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+        let projection = bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        };
+        let clip = projection.get_clip_from_view() * camera.to_matrix().inverse();
+        let pvs = compute_pvs_traced(&model, eye, None, &clip, &Affine3A::IDENTITY, &mut ());
+        let view = sort_portal_of(model.clone(), eye);
+        let rect_of = |portal: usize| {
+            intersect_rect(
+                FULL_SCREEN,
+                portal_screen_rect(
+                    &model,
+                    &model.portal_infos[portal],
+                    &clip,
+                    &Affine3A::IDENTITY,
+                )
+                .expect("portal in view keeps a rect"),
+            )
+            .expect("portal overlaps the screen")
+        };
+        let lower = rect_of(0);
+        let own = rect_of(2);
+        let child = intersect_rect(lower, own).expect("the nested doorway overlaps");
+        assert!(
+            own[2] > child[2] + 0.1,
+            "the nested portal's own rect reaches past the carried rect: {own:?} vs {child:?}"
+        );
+        assert_eq!(
+            pvs.windows.len(),
+            2,
+            "the nested and the upper doorway each open a window"
+        );
+        let expected = pvs.windows.iter().fold(
+            [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+            |mut acc, &[x0, y0, x1, y1]| {
+                acc[0] = acc[0].min((x0 + 1.0) * 0.5);
+                acc[1] = acc[1].min((y0 + 1.0) * 0.5);
+                acc[2] = acc[2].max((x1 + 1.0) * 0.5);
+                acc[3] = acc[3].max((y1 + 1.0) * 0.5);
+                acc
+            },
+        );
+        for i in 0..4 {
+            assert!(
+                (view.rect[i] - expected[i]).abs() < 1e-5,
+                "rect {i}: got {} expected {expected:?} from windows {:?}",
+                view.rect[i],
+                pvs.windows
+            );
+        }
+        assert!(
+            view.rect[2] < (own[2] + 1.0) * 0.5 - 0.05,
+            "the unclipped nested portal rect would have widened the right edge: got {}",
+            view.rect[2]
+        );
     }
 
     /// Indoors with no exterior portal view reached, the published depth stays negative and the
