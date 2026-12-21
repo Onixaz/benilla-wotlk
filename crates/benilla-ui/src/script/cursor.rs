@@ -759,6 +759,17 @@ impl super::UiScript {
         clear_cursor(&mut self.model_mut());
     }
 
+    /// Drop the cursor if it holds `spell_id` (`0x6e738d`-`0x6e7396` -> `0x520a60`).
+    pub fn drop_cursor_spell(&mut self, spell_id: u32) {
+        let holds = matches!(
+            self.model_ref().cursor,
+            Some(CursorPayload::Spell(ref s)) if s.spell_id == spell_id
+        );
+        if holds {
+            clear_cursor(&mut self.model_mut());
+        }
+    }
+
     /// The object click's clear (`0x527870`): only a virtual item clears (`0x527873` ->
     /// `0x527880`), any other payload stays.
     pub fn clear_virtual_item_cursor(&mut self) {
@@ -979,6 +990,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SplitContainerItem",
         lua.create_function(|lua, (bag, slot, count): (i64, u32, i64)| {
+            // `0x5d8556`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(false);
+            }
             let mut model = crate::script::model_mut_of(lua);
             Ok(split_container_item(&mut model, bag, slot, count))
         })?,

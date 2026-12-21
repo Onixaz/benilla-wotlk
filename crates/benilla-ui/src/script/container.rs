@@ -972,6 +972,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "UseContainerItem",
         lua.create_function(|lua, (bag, slot, _rest): (i64, u32, mlua::MultiValue)| {
+            // `0x5d8a7f`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(());
+            }
             let mut model = crate::script::model_mut_of(lua);
             // Every right-click clears the cursor before it reads the slot: a held payload goes
             // back, never placed, and an armed gift wrap is cancelled.
@@ -1023,6 +1027,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "PickupContainerItem",
         lua.create_function(|lua, (bag, slot): (i64, u32)| {
+            // `0x5d8046`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(());
+            }
             pickup_container_item(&mut crate::script::model_mut_of(lua), bag, slot);
             Ok(())
         })?,

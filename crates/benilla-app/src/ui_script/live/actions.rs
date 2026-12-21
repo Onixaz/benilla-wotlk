@@ -156,6 +156,14 @@ impl<'w, 's> LiveView<'w, 's> {
                 use crate::ui_macro::BoundSpell;
                 match self.bound.as_deref().and_then(|b| b.0.get(&button.action)) {
                     Some(BoundSpell::Spell(s)) => out.spell = *s,
+                    Some(BoundSpell::PetSpell(s)) => {
+                        out.spell = *s;
+                        out.pet = self
+                            .spells
+                            .as_deref()
+                            .and_then(|sp| sp.catalog.get(*s))
+                            .is_none_or(|d| d.attributes_ex2 & EX2_CAST_BY_PLAYER == 0);
+                    }
                     Some(&BoundSpell::Item(item)) => {
                         out.item = item;
                         out.spell = self.item_use_spell(item);
@@ -443,7 +451,7 @@ impl<'w, 's> LiveView<'w, 's> {
         use crate::ui_macro::BoundSpell;
         Some(match self.bound.as_deref()?.0.get(&index) {
             Some(&BoundSpell::Item(item)) => self.item_art(item),
-            Some(&BoundSpell::Spell(spell)) => self
+            Some(&BoundSpell::Spell(spell) | &BoundSpell::PetSpell(spell)) => self
                 .spells
                 .as_deref()
                 .and_then(|s| s.catalog.get(spell))
@@ -463,7 +471,8 @@ impl<'w, 's> LiveView<'w, 's> {
     pub(super) fn bound_spell_info(&self, index: u32) -> Option<Option<(String, String)>> {
         use crate::ui_macro::BoundSpell;
         let bound = self.bound.as_deref()?;
-        let Some(&BoundSpell::Spell(spell)) = bound.0.get(&index) else {
+        let Some(&BoundSpell::Spell(spell) | &BoundSpell::PetSpell(spell)) = bound.0.get(&index)
+        else {
             return Some(None);
         };
         let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell));
@@ -547,9 +556,15 @@ impl<'w, 's> LiveView<'w, 's> {
         bool,
         std::collections::HashMap<u32, benilla_ui::script::MacroBinding>,
     )> {
+        let pet = self
+            .pet_bar
+            .as_deref()
+            .zip(self.spells.as_deref())
+            .map(|(bar, spells)| crate::ui_pet_book::named_slots(bar, spells));
         let book = self.book.as_deref()?;
         let bound = self.bound.as_deref_mut()?;
-        let (changed, resolved) = bound.set_spell(index, spell, target, &book.live.book);
+        let (changed, resolved) =
+            bound.set_spell(index, spell, target, &book.live.book, pet.as_ref());
         let vm = crate::ui_macro::vm_bindings(&bound.0);
         Some((changed, resolved, vm))
     }
@@ -560,8 +575,8 @@ impl<'w, 's> LiveView<'w, 's> {
         macros: &benilla_ui::script::MacroState,
         change: benilla_ui::script::MacroChange,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
-        self.with_macros(|table, book, held, bound| {
-            crate::ui_macro::apply_change(table, macros, book, held, bound, change);
+        self.with_macros(|table, book, pet, held, bound| {
+            crate::ui_macro::apply_change(table, macros, book, pet, held, bound, change);
             true
         })
     }
@@ -572,7 +587,7 @@ impl<'w, 's> LiveView<'w, 's> {
         index: u32,
         answer: Option<&str>,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
-        self.with_macros(|_, book, held, bound| bound.find(index, answer, book, held))
+        self.with_macros(|_, book, pet, held, bound| bound.find(index, answer, book, pet, held))
     }
 
     /// `f` over the macro records and what their resolve reads, the VM's copy back if `f` says.
@@ -581,10 +596,16 @@ impl<'w, 's> LiveView<'w, 's> {
         f: impl FnOnce(
             &crate::ui_chat::commands::SlashCommands,
             &benilla_ui::script::SpellBookState,
+            Option<&benilla_ui::script::PetBookState>,
             Option<&crate::ui_macro::Held>,
             &mut crate::ui_macro::MacroBoundSpells,
         ) -> bool,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
+        let pet = self
+            .pet_bar
+            .as_deref()
+            .zip(self.spells.as_deref())
+            .map(|(bar, spells)| crate::ui_pet_book::named_slots(bar, spells));
         let (table, book) = (self.macro_table.as_deref()?, self.book.as_deref()?);
         let bound = self.bound.as_deref_mut()?;
         let held = self.containers.as_ref().and_then(|c| {
@@ -597,7 +618,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 props: c.props(),
             })
         });
-        f(table, &book.live.book, held.as_ref(), bound)
+        f(table, &book.live.book, pet.as_ref(), held.as_ref(), bound)
             .then(|| crate::ui_macro::vm_bindings(&bound.0))
     }
 

@@ -659,6 +659,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "StopAttack",
         lua.create_function(|lua, _: MultiValue| {
+            // `0x51d0e6`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(());
+            }
             push_call(lua, ScriptCall::StopAttack);
             Ok(())
         })?,

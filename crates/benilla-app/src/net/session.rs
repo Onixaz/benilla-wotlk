@@ -326,9 +326,10 @@ fn on_mover_edge(
     }
 }
 
-/// The control update's UI half: only for our own unit (`0x71c98b`) it writes the control flag and,
-/// on a change, fires `PLAYER_CONTROL_GAINED` or `PLAYER_CONTROL_LOST`, then runs the usable
-/// update (`0x520fe0`).
+/// The control update's UI half (`0x520fe0`): only for our own unit (`0x71c98b`) it writes the
+/// control flag and, on a change, fires `PLAYER_CONTROL_GAINED` or — after clearing the cursor
+/// (`0x521010`) and cancelling the player's casts (`0x521015`) — `PLAYER_CONTROL_LOST`, then runs
+/// the usable update (`0x521007`, `0x52102a`).
 pub(crate) fn control_flag_half(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
@@ -342,12 +343,19 @@ pub(crate) fn control_flag_half(
         return;
     }
     flag.0 = allow_move;
-    let event = if allow_move {
-        "PLAYER_CONTROL_GAINED"
+    if allow_move {
+        ui.fire("PLAYER_CONTROL_GAINED", Vec::new());
     } else {
-        "PLAYER_CONTROL_LOST"
-    };
-    ui.fire(event, Vec::new());
+        ui.clear_cursor();
+        ui.world(|world| {
+            if world.contains_resource::<crate::spell::PendingCast>()
+                && world.contains_resource::<crate::spell::ActiveChannel>()
+            {
+                crate::net::handlers::step(world, crate::ui_transfer::cancel_player_spells, ());
+            }
+        });
+        ui.fire("PLAYER_CONTROL_LOST", Vec::new());
+    }
     ui.world(crate::ui_action::usable_cache::step(
         crate::ui_action::usable_cache::Pass::Full,
     ));

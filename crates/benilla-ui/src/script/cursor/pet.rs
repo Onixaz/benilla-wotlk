@@ -247,6 +247,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "PickupPetAction",
         lua.create_function(|lua, slot: u32| {
+            // `0x520a89`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(false);
+            }
             let mut read = bar_read(lua);
             Ok(pickup_pet_action(lua, &mut read, slot))
         })?,

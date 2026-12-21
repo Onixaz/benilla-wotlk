@@ -98,10 +98,53 @@ fn slot_spell(
     match button.kind {
         ACTION_KIND_SPELL => Some(button.action),
         ACTION_KIND_MACRO => match bound?.0.get(&button.action)? {
-            BoundSpell::Spell(s) => Some(*s),
+            BoundSpell::Spell(s) | BoundSpell::PetSpell(s) => Some(*s),
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The bar's spell removal (`0x5aab90`, called from the unlearn routine `0x6e7367`): walks all 144
+/// slots; for each slot whose resolved spell (`0x5a8c30`) is `spell_id`, re-finds a macro slot's
+/// spell (`0x5650c0`, `0x5aabdc`) and clears the slot (`0x5aaa90`), sending `CMSG_SET_ACTION_BUTTON`
+/// with 0 and firing `ACTIONBAR_SLOT_CHANGED`. A locked bar (`0x5aaac2`) leaves every slot alone.
+pub(crate) fn remove_spell(world: &mut World, spell_id: u32) {
+    let mut matching: Vec<(u8, Option<u32>)> = {
+        let Some(bar) = world.get_resource::<ActionSlots>() else {
+            return;
+        };
+        let bound = world.get_resource::<crate::ui_macro::MacroBoundSpells>();
+        (0u8..144)
+            .filter_map(|slot| {
+                let button = bar.buttons.get(&slot)?;
+                (slot_spell(button, bound) == Some(spell_id)).then_some((
+                    slot,
+                    (button.kind == ACTION_KIND_MACRO).then_some(button.action),
+                ))
+            })
+            .collect()
+    };
+    if matching.is_empty() {
+        return;
+    }
+    matching.sort_unstable_by_key(|&(slot, _)| slot);
+    for (slot, macro_id) in matching {
+        if let Some(index) = macro_id {
+            crate::ui_macro::find_one(world, index);
+        }
+        let cleared = if world.contains_resource::<ActionSlots>() {
+            world.resource_scope(|world, mut bar: Mut<ActionSlots>| {
+                world
+                    .get_resource::<NetCommands>()
+                    .is_some_and(|net| bar.write_slot(slot, 0, net))
+            })
+        } else {
+            false
+        };
+        if cleared {
+            slot_changed(world, slot);
+        }
     }
 }
 
@@ -462,4 +505,94 @@ pub(crate) fn spell_icon(
 ) -> Option<String> {
     super::weapon_icon::auto_attack_icon(d, store, &spells.forms, objects, items, icons, commands)
         .or_else(|| super::toggle::shown_icon(d, active))
+}
+
+#[cfg(test)]
+mod remove_spell_tests {
+    use super::*;
+    use benilla_protocol::messages::ActionButton;
+
+    /// `0x5aab90`: removing a spell clears every spell slot and macro slot bound to it, sends
+    /// `CMSG_SET_ACTION_BUTTON` with 0 for each, and fires `ACTIONBAR_SLOT_CHANGED` for each; a
+    /// locked bar (`0x5aaac2`) leaves every slot alone.
+    #[test]
+    fn remove_spell_clears_spell_and_macro_slots_and_respects_lock() {
+        const MORTAL_STRIKE: u32 = 12294;
+        const HEROIC_STRIKE: u32 = 78;
+        let setup = |locked: bool| {
+            let mut world = World::new();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            world.insert_resource(UiEvents::default());
+            let mut bar = ActionSlots {
+                locked,
+                ..Default::default()
+            };
+            bar.buttons.insert(
+                0,
+                ActionButton {
+                    slot: 0,
+                    action: MORTAL_STRIKE,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+            bar.buttons.insert(
+                4,
+                ActionButton {
+                    slot: 4,
+                    action: MORTAL_STRIKE,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+            bar.buttons.insert(
+                7,
+                ActionButton {
+                    slot: 7,
+                    action: 1,
+                    kind: ACTION_KIND_MACRO,
+                },
+            );
+            bar.buttons.insert(
+                9,
+                ActionButton {
+                    slot: 9,
+                    action: HEROIC_STRIKE,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+            world.insert_resource(bar);
+            let mut bound = crate::ui_macro::MacroBoundSpells::default();
+            bound
+                .0
+                .insert(1, crate::ui_macro::BoundSpell::Spell(MORTAL_STRIKE));
+            world.insert_resource(bound);
+            (world, rx)
+        };
+
+        // Unlocked: all three matching slots clear, send 0, and signal; unrelated slot stays.
+        let (mut world, rx) = setup(false);
+        remove_spell(&mut world, MORTAL_STRIKE);
+        let bar = world.resource::<ActionSlots>();
+        assert!(!bar.buttons.contains_key(&0));
+        assert!(!bar.buttons.contains_key(&4));
+        assert!(!bar.buttons.contains_key(&7));
+        assert_eq!(bar.buttons.get(&9).map(|b| b.action), Some(HEROIC_STRIKE));
+        let sent: Vec<(u8, u32)> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::SetActionButton { button, packed } => {
+                    Some((button, packed))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![(0, 0), (4, 0), (7, 0)]);
+
+        // Locked: nothing clears and nothing is sent.
+        let (mut world, rx) = setup(true);
+        remove_spell(&mut world, MORTAL_STRIKE);
+        let bar = world.resource::<ActionSlots>();
+        assert_eq!(bar.buttons.len(), 4);
+        assert!(rx.try_iter().next().is_none());
+    }
 }

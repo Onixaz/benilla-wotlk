@@ -301,6 +301,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PickupInventoryItem",
         lua.create_function(|lua, id: Value| {
+            // `0x5e85ff`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(false);
+            }
             let Some(id) = live_id(lua, &id)? else {
                 return Ok(false);
             };
