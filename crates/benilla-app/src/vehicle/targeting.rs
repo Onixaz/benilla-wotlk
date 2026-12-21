@@ -937,6 +937,7 @@ mod tests {
             target_mask: 0,
             src: None,
             dest: None,
+            power: None,
             ammo: None,
             item_caster: None,
             trajectory: None,

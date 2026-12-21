@@ -594,6 +594,9 @@ impl Rig {
             .init_asset::<benilla_assets::WmoModel>()
             .init_asset::<benilla_assets::AdtTile>()
             .init_asset::<benilla_assets::WdtIndex>();
+        // The reference's relative moves, one per window message, on every host: the macOS poll
+        // would read this machine's mouse.
+        app.insert_resource(crate::bindings::RelativeMoves::Messages);
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
@@ -6254,6 +6257,7 @@ fn cast_bar_events_fire_from_the_spell_handlers_in_wire_order() {
         cast_time_ms: 1500,
         target: None,
         target_mask: 0,
+        power: None,
         ammo_display_id: None,
         immunities: None,
     };
@@ -6271,6 +6275,7 @@ fn cast_bar_events_fire_from_the_spell_handlers_in_wire_order() {
         target_mask: 0,
         src: None,
         dest: None,
+        power: None,
         ammo: None,
         item_caster: None,
         trajectory: None,
@@ -6318,6 +6323,7 @@ fn a_casts_log_entries_fire_behind_its_unit_events() {
         cast_time_ms: 1500,
         target: None,
         target_mask: 0,
+        power: None,
         ammo_display_id: None,
         immunities: None,
     };
@@ -6335,6 +6341,7 @@ fn a_casts_log_entries_fire_behind_its_unit_events() {
         target_mask: 0x2,
         src: None,
         dest: None,
+        power: None,
         ammo: None,
         item_caster: None,
         trajectory: None,
@@ -6384,6 +6391,7 @@ fn a_go_on_a_transport_not_here_logs_nothing() {
         target_mask: 0x40,
         src: None,
         dest,
+        power: None,
         ammo: None,
         item_caster: None,
         trajectory: None,
@@ -8687,6 +8695,7 @@ fn own_start(spell_id: u32, cast_count: u8, ms: u32) -> SessionEvent {
         cast_time_ms: ms,
         target: None,
         target_mask: 0,
+        power: None,
         ammo_display_id: None,
         immunities: None,
     }
@@ -15908,6 +15917,7 @@ fn a_repeated_spell_failure_within_3s_of_the_last_is_silent() {
         target_mask: 0,
         src: None,
         dest: None,
+        power: None,
         ammo: None,
         item_caster: None,
         trajectory: None,

@@ -58,7 +58,7 @@ pub fn grants_immunity(cast: &SpellDisplay, aura: &SpellDisplay, aura_effect: us
     })
 }
 
-/// What one arm's scan concluded.
+/// What one arm's scan concluded (`0x804430`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CcExemption {
     /// The arm is skipped: an aura of the wanted type was found and every match accepted.
@@ -66,6 +66,8 @@ pub struct CcExemption {
     /// The rejected aura's mechanic (`EffectMechanic[i]`, else `Mechanic`), which makes the
     /// refusal "Can't do that while %s"; 0 means the arm refuses with its own reason.
     pub mechanic: u32,
+    /// The first rejecting aura's `(spell_id, effect_index)`, for diagnostics.
+    pub blocking: Option<(u32, u8)>,
 }
 
 /// The scanner: asks [`grants_immunity`] about each `wanted_aura_type` effect on the caster's auras
@@ -100,6 +102,7 @@ pub fn cc_exemption<'a>(
                 return CcExemption {
                     exempt: false,
                     mechanic,
+                    blocking: Some((id, i as u8)),
                 };
             }
         }
@@ -107,6 +110,7 @@ pub fn cc_exemption<'a>(
     CcExemption {
         exempt: found,
         mechanic: 0,
+        blocking: None,
     }
 }
 
@@ -235,7 +239,8 @@ mod tests {
             cc_exemption(&plain, [0, 0, 0], 12, lookup),
             CcExemption {
                 exempt: false,
-                mechanic: 0
+                mechanic: 0,
+                blocking: None,
             }
         );
 
@@ -244,7 +249,8 @@ mod tests {
             cc_exemption(&plain, [100], 12, lookup),
             CcExemption {
                 exempt: false,
-                mechanic: 9
+                mechanic: 9,
+                blocking: Some((100, 0)),
             }
         );
 
@@ -252,7 +258,8 @@ mod tests {
             cc_exemption(&ice_block, [100], 12, lookup),
             CcExemption {
                 exempt: true,
-                mechanic: 0
+                mechanic: 0,
+                blocking: None,
             }
         );
 

@@ -480,10 +480,13 @@ pub(crate) struct FacetFeed {
     map_dir: Option<String>,
     wdt_read: bool,
     waiting: HashMap<(i32, i32), Waiting>,
-    /// The game objects' models, by URL.
+    /// The game objects' models, by the name the object gives, so a frame's lookups build no URL.
     object_models: HashMap<String, Handle<M2Model>>,
     /// The WMO game objects' roots and their doodads' models, by URL.
     object_wmos: Waiting,
+    /// The WMO game objects' models whose root and doodads are all read or never will be, by the
+    /// name the object gives: settled for good, as `object_wmos` holds their handles.
+    object_wmos_ready: HashSet<String>,
 }
 
 /// The map-global WMO's waiting key, off the tile grid.
@@ -513,13 +516,28 @@ impl FacetModels for Loaded<'_> {
 fn feed_wmo_objects(
     map: &mut FacetMap,
     asked: &mut Waiting,
+    settled_names: &mut HashSet<String>,
     objects: &[FacetWmoObject],
     server: &AssetServer,
     m2s: &Assets<M2Model>,
     wmos: &Assets<WmoModel>,
 ) {
+    // Every model settled, the common frame: the objects go in as they came, nothing asked.
+    if objects.iter().all(|o| settled_names.contains(&o.model)) {
+        let loaded = Loaded {
+            m2: m2s,
+            wmo: wmos,
+            asked,
+        };
+        map.set_wmo_objects(objects, &loaded);
+        return;
+    }
     let mut ready = Vec::with_capacity(objects.len());
     for o in objects {
+        if settled_names.contains(&o.model) {
+            ready.push(o.clone());
+            continue;
+        }
         let url = wmo_url(&o.model);
         let h = asked
             .wmo
@@ -544,6 +562,7 @@ fn feed_wmo_objects(
             read &= settled(server, m2s, h);
         }
         if read {
+            settled_names.insert(o.model.clone());
             ready.push(o.clone());
         }
     }
@@ -647,20 +666,22 @@ pub(super) fn feed_facet_map(
     }
     if let Some(objects) = objects {
         for o in &objects.0 {
-            let url = m2_url(&o.model);
-            if !feed.object_models.contains_key(&url) {
-                feed.object_models.insert(url.clone(), server.load(url));
+            if !feed.object_models.contains_key(&o.model) {
+                let h = server.load(m2_url(&o.model));
+                feed.object_models.insert(o.model.clone(), h);
             }
         }
         let held = &feed.object_models;
         map.set_objects(&objects.0, &|name| {
-            m2s.get(held.get(&m2_url(name))?).map(|m| m.hull.clone())
+            m2s.get(held.get(name)?).map(|m| m.hull.clone())
         });
     }
     if let Some(objects) = wmo_objects {
+        let feed = &mut *feed;
         feed_wmo_objects(
             &mut map,
             &mut feed.object_wmos,
+            &mut feed.object_wmos_ready,
             &objects.0,
             &server,
             &m2s,
