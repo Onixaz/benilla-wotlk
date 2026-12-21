@@ -127,7 +127,7 @@ pub(crate) fn queue_drop_own_mount(ecs: &mut Commands) {
     });
 }
 
-/// The animation a mounted rider holds (the reference's `m_mountAnimBehaviorId` at `unit+0xb7c`):
+/// The animation a mounted rider holds (the unit's mount animation at `unit+0xb7c`):
 /// `Mount` (91) from the constructor (`0x73f660`), a mount aura's state kit `AnimID` while that
 /// aura lives (`0x724820`), and 91 again for our own player when it leaves (`0x71e930`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
