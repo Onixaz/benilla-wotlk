@@ -13,7 +13,7 @@ use benilla_world::occlusion::{
     StaticOcclusion, WorldCulling, DEF_PREPARED,
 };
 use benilla_world::scene_list::{SceneRooms, SortView};
-use benilla_world::schedule::WorldWork;
+use benilla_world::schedule::{WorldLive, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{SortPortalView, WmoPortalInstance};
 use benilla_world::world_map::CurrentMap;
@@ -40,6 +40,7 @@ fn load_static_occlusion(mut statics: ResMut<StaticOcclusion>) {
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn build_occlusion_queries(
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
+    live: Res<WorldLive>,
     view: Res<ViewDistance>,
     map: Option<Res<CurrentMap>>,
     rooms: SceneRooms,
@@ -51,6 +52,12 @@ pub(crate) fn build_occlusion_queries(
     instances: Query<&WmoPortalInstance>,
     mut queries: ResMut<OcclusionQueries>,
 ) {
+    // Only the world render runs the scene cull (`0x79a790` at `0x79aa56`/`0x79ab22`): a glue
+    // screen builds nothing and clears the queries.
+    if !live.0 {
+        queries.clear();
+        return;
+    }
     let mut volume_us = 0.0;
     let mut buffer_us = 0.0;
     if !sort_portal.cull_runs() {
@@ -304,6 +311,7 @@ mod tests {
             horizon_scale: 3.0,
         });
         app.insert_resource(CurrentMap(map_id));
+        app.insert_resource(WorldLive(true));
         app.insert_resource(StaticOcclusion::new(Vec::new(), Vec::new()));
         if let Some(facets) = facets {
             app.insert_resource(facets);
@@ -449,6 +457,66 @@ mod tests {
         assert!(
             linked(&app, front),
             "the object's bucket is culled before the ridge's bucket fills"
+        );
+    }
+
+    /// Only the world render runs the scene cull (`0x79a790` at `0x79aa56`/`0x79ab22`): with no
+    /// live world the volumes and buffer are cleared and nothing is occluded, and once the world
+    /// is live again they rebuild.
+    #[test]
+    fn no_live_world_clears_the_occlusion_queries() {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        app.insert_resource(wall_statics(571));
+        app.update();
+        assert_eq!(
+            app.world().resource::<OcclusionQueries>().volume_count(),
+            1,
+            "in the world the wall volume is built"
+        );
+        assert!(app
+            .world()
+            .resource::<OcclusionQueries>()
+            .volumes_occlude(Vec3::new(30.0, 0.0, 0.0), 0.5));
+        app.world_mut().resource_mut::<WorldLive>().0 = false;
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(queries.volume_count(), 0, "no world: volumes cleared");
+        assert_eq!(queries.plane_count(), 0, "no world: planes cleared");
+        assert!(
+            !queries.volumes_occlude(Vec3::new(30.0, 0.0, 0.0), 0.5),
+            "no world: the volume query answers nothing"
+        );
+        app.world_mut().resource_mut::<WorldLive>().0 = true;
+        app.update();
+        assert_eq!(
+            app.world().resource::<OcclusionQueries>().volume_count(),
+            1,
+            "back in the world the volume is built again"
+        );
+
+        let (mut app, _) = app_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(high_map()));
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().chunk_clips() > 0,
+            "in the world the ridge fills the buffer"
+        );
+        assert!(app
+            .world()
+            .resource::<OcclusionQueries>()
+            .buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5));
+        app.world_mut().resource_mut::<WorldLive>().0 = false;
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(queries.chunk_clips(), 0, "no world: the buffer clears");
+        assert!(
+            !queries.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5),
+            "no world: the buffer query answers nothing"
+        );
+        app.world_mut().resource_mut::<WorldLive>().0 = true;
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().chunk_clips() > 0,
+            "back in the world the buffer fills again"
         );
     }
 
