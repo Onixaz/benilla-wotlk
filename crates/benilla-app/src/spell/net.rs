@@ -397,14 +397,9 @@ fn spell_removed(In(spell_id): In<u32>, mut l: Lifecycle, mut commands: Commands
     // spell removal (`0x6e7367` -> `0x5aab90`) and cursor spell drop (`0x6e738d`-`0x6e7396`).
     if exists {
         l.update_book(&LearnedInTab::default(), held);
-        l.ui.world(move |world| {
-            crate::ui_action::slots::remove_spell(world, spell_id);
-            if let Some(mut script) =
-                world.get_non_send_resource_mut::<benilla_ui::script::UiScript>()
-            {
-                script.drop_cursor_spell(spell_id);
-            }
-        });
+        l.ui.world(move |world| crate::ui_action::slots::remove_spell(world, spell_id));
+        // The drop's clear plays its sound, a verb that needs the `World` lent.
+        l.ui.write(move |script| script.drop_cursor_spell(spell_id));
     }
 }
 

@@ -719,7 +719,7 @@ impl Reads<'_, '_, '_> {
                             .objects
                             .entity(bar.spells.pet_guid)
                             .and_then(|e| self.stores.get(e).ok())?;
-                        return Some(!usable::can_afford(d, pet, self.mods));
+                        return Some(usable::can_afford(d, pet, self.mods));
                     }
                     *s
                 }
