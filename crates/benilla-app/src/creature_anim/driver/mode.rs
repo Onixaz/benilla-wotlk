@@ -102,8 +102,8 @@ pub(crate) struct PickKey {
     /// untraced, so each change counts as one.
     auto_repeat: bool,
     sheath: Option<u8>,
-    /// The state emote (`0x73f4d9`) and the interact target's set and clear (`0x51fdaf`,
-    /// `0x518db0`).
+    /// The state emote (`0x73f4d9`). The interact target's set and clear (`0x51fdaf`, `0x518db0`)
+    /// force an event directly, whatever the emote state does.
     state_anim: Option<u16>,
     /// The cast and channel pin: the channel change (`0x73eb50`), the cast state clear
     /// (`0x7fec7a`) and the kit play (`0x73b34b`).

@@ -9955,3 +9955,414 @@ fn a_death_over_a_held_birth_clears_its_bit() {
     assert_eq!(gait_of(&app, unit), Some(0), "life re-picks Stand");
     assert!(plays_node(&app, unit, nodes[&0]));
 }
+
+/// A living unit's descriptor store with the given extra fields.
+fn alive_store(extra: &[(u16, u32)]) -> crate::net::ObjectStore {
+    let mut pairs = vec![
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+    ];
+    pairs.extend_from_slice(extra);
+    crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+}
+
+/// Each pick input of `PickKey` is a caller of the re-pick `0x73ac30`: changing it alone re-picks a
+/// settled loop, and the new pick then holds while the input stands still.
+#[test]
+fn each_pick_event_re_picks_a_settled_loop_and_holds() {
+    type Edit = Box<dyn Fn(&mut App, Entity)>;
+    let rows: &[(u16, bool)] = &[
+        (0, true),    // Stand
+        (4, true),    // Walk
+        (5, true),    // Run
+        (14, true),   // a state-kit anim
+        (25, true),   // ReadyUnarmed
+        (26, true),   // Ready1H
+        (32, true),   // a cast hold anim
+        (33, false),  // a precast start anim
+        (34, false),  // another precast start anim
+        (50, false),  // Loot
+        (91, true),   // Mount
+        (97, true),   // another mount animation
+        (105, false), // LoadBow
+        (120, true),  // StealthStand
+        (121, true),  // a seat loop
+        (135, true),  // Fly
+        (235, true),  // a state-emote loop
+    ];
+    let cat_rows: Vec<(u16, u16, u32)> = rows.iter().map(|&(id, _)| (id, 0, 0)).collect();
+    let cast = |start_anim: Option<u16>| CastHold {
+        anim_id: 32,
+        spell_id: 1,
+        ranged: false,
+        start_anim,
+        seq: 1,
+        play: Default::default(),
+    };
+    let cases: Vec<(&str, Option<Edit>, Edit, u16, u16)> = vec![
+        (
+            "move flags (0x740d30, 0x73ed10, 0x73d2b0, 0x73e3d1)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FORWARD,
+                    speed: 0.0,
+                    ..Default::default()
+                });
+            }),
+            0,
+            4,
+        ),
+        (
+            "live speed (0x7406a0, 0x740a60)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FORWARD,
+                    speed: 3.0,
+                    ..Default::default()
+                });
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FORWARD,
+                    speed: 8.0,
+                    ..Default::default()
+                });
+            }),
+            4,
+            5,
+        ),
+        (
+            "walk speed (0x7406a0, 0x740a60)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    MovementState {
+                        flags: move_flags::FORWARD,
+                        speed: 6.0,
+                        ..Default::default()
+                    },
+                    crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                        walk: 2.5,
+                        ..Default::default()
+                    }),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                        walk: 4.0,
+                        ..Default::default()
+                    }));
+            }),
+            5,
+            4,
+        ),
+        (
+            "flying spline (0x740ba0, 0x73c8e0, 0x740cc5)",
+            None,
+            Box::new(|app, unit| {
+                // A still spline (zero length): only `flying` changes, not speed or flags.
+                app.world_mut().entity_mut(unit).insert(crate::net::Spline {
+                    points: vec![[0.0; 3]],
+                    start: std::time::Instant::now(),
+                    duration: std::time::Duration::from_secs(1),
+                    id: 1,
+                    grounded: false,
+                    deck: None,
+                    arc: None,
+                    facing_fixed: false,
+                    fall_from: None,
+                    catmull_rom: false,
+                    end_facing: benilla_protocol::MonsterMoveFacing::None,
+                    cycle: None,
+                });
+            }),
+            0,
+            135,
+        ),
+        (
+            "creep vis flag (0x73c856)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_BYTES_1,
+                    0x2_0000,
+                )]));
+            }),
+            0,
+            120,
+        ),
+        (
+            "engagement (0x6e286d)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Engaged(0));
+            }),
+            0,
+            25,
+        ),
+        (
+            "wielded main hand (0x6e2142)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    Engaged(0),
+                    Wielded {
+                        main: None,
+                        ..Default::default()
+                    },
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Wielded {
+                    main: Some((2, 0x7)),
+                    ..Default::default()
+                });
+            }),
+            25,
+            26,
+        ),
+        (
+            "wielded ranged (0x6e2142)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::creature_anim::AutoRepeatArmed,
+                    Wielded {
+                        ranged: None,
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 2)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Wielded {
+                    ranged: Some((2, 0x2)),
+                    ..Default::default()
+                });
+            }),
+            25,
+            105,
+        ),
+        (
+            "auto-repeat armed (the ranged idle's untraced re-pick)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    Wielded {
+                        ranged: Some((2, 0x2)),
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 2)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::creature_anim::AutoRepeatArmed);
+            }),
+            0,
+            105,
+        ),
+        (
+            "sheath byte",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::creature_anim::AutoRepeatArmed,
+                    Wielded {
+                        ranged: Some((2, 0x2)),
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 0)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_BYTES_2,
+                    2,
+                )]));
+            }),
+            0,
+            105,
+        ),
+        (
+            "loot flag (0x73c391)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_FLAGS,
+                    0x400,
+                )]));
+            }),
+            0,
+            50,
+        ),
+        (
+            "state emote (0x73f4d9)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE,
+                    29,
+                )]));
+            }),
+            0,
+            235,
+        ),
+        (
+            "cast hold (0x73eb50, 0x7fec7a)",
+            None,
+            Box::new(move |app, unit| {
+                app.world_mut().entity_mut(unit).insert(cast(None));
+            }),
+            0,
+            32,
+        ),
+        (
+            "precast start anim (0x73bc77)",
+            Some(Box::new(move |app, unit| {
+                app.world_mut().entity_mut(unit).insert(cast(Some(33)));
+            })),
+            Box::new(move |app, unit| {
+                app.world_mut().entity_mut(unit).insert(cast(Some(34)));
+            }),
+            33,
+            34,
+        ),
+        (
+            "mount display (0x73d8f3, 0x73d9fd)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID,
+                    25871,
+                )]));
+            }),
+            0,
+            91,
+        ),
+        (
+            "mount animation (0x73f660)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 25871)]),
+                    crate::entities::mount::MountAnim(91),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::entities::mount::MountAnim(97));
+            }),
+            91,
+            97,
+        ),
+        (
+            "seat pose (0x748e58)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::vehicle::SeatPose {
+                        lower: [None, Some(121)],
+                        ..Default::default()
+                    });
+            }),
+            0,
+            121,
+        ),
+        (
+            "state kit effect (0x73b34b, 0x6f8839)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+            }),
+            0,
+            14,
+        ),
+    ];
+    for (name, init, change, from, to) in cases {
+        let mut app = app();
+        app.insert_resource(crate::sound::EmoteSounds(
+            benilla_formats::EmoteSoundCatalog::default().with_row(29, 235, 0),
+        ));
+        let (unit, nodes) = spawn_on_clips(&mut app, fallback_catalog(&cat_rows), rows);
+        if let Some(init) = init {
+            init(&mut app, unit);
+        }
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(from), "{name}: settled");
+        change(&mut app, unit);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(to), "{name}: the change re-picks");
+        assert!(plays_node(&app, unit, nodes[&to]), "{name}: plays {to}");
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(to), "{name}: holds with no event");
+    }
+}
+
+/// The interact target's set (`0x51fdaf`) and clear (`0x518db0`) both call the re-pick `0x73ac30`
+/// for a creature whatever its state emote does: with no emote state to change, each cuts a
+/// playing Emerge (224, which sets no hold bit) to Stand.
+#[test]
+fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
+    const GUID: u64 = 0xF130_0000_0000_0042;
+    let prepare = |app: &mut App, unit: Entity| {
+        app.init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<crate::ui_session::InteractRange>()
+            .init_resource::<crate::net::GuidIndex>();
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(GUID, unit);
+    };
+    let to_emerge = |app: &mut App, unit: Entity| {
+        app.update();
+        set_stand_state(app, unit, 9);
+        app.update();
+        advance(app, 2500);
+        app.update();
+        assert_eq!(gait_of(app, unit), Some(202));
+        set_stand_state(app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(app, unit), Some(224), "leaving 9 plays Emerge");
+    };
+
+    // The set at once.
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, false, true);
+        prepare(&mut app, unit);
+        to_emerge(&mut app, unit);
+        crate::ui_session::set_interact_target(app.world_mut(), GUID);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "the set re-pick cuts Emerge");
+        assert!(plays_node(&app, unit, nodes[&0]));
+    }
+
+    // The clear at once, with the target held while the unit emerges.
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, false, true);
+        prepare(&mut app, unit);
+        app.update();
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202));
+        crate::ui_session::set_interact_target(app.world_mut(), GUID);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202), "holding 9 claims the set");
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(224), "leaving 9 plays Emerge");
+        crate::ui_session::clear_interact_target(app.world_mut(), GUID);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(0),
+            "the clear re-pick cuts Emerge"
+        );
+        assert!(plays_node(&app, unit, nodes[&0]));
+    }
+}

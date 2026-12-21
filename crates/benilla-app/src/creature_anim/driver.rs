@@ -1736,13 +1736,15 @@ fn drive_unit(
     }
 
     // The interact target's set and clear re-pick the base at once (`0x51fdaf`, `0x518db0`), over a
-    // live one-shot as any base arm; in Gait the per-frame pick already follows. A pose under the
-    // one-shot re-picks to its own id and an airborne unit to the freeze, which cut nothing.
+    // live one-shot as any base arm; the forced key change runs the chooser next pass whatever the
+    // state emote did (`0x73ac30`). A pose under the one-shot re-picks to its own id and an
+    // airborne unit to the freeze, which cut nothing.
     let interacting = interact == Some(entity);
     if repicks.contains(&entity) && !latched {
         // The set re-picks with the NPC named, so it ends a hold; the clear re-picks with it still
         // named, so the state stays passed over until the next re-pick.
         drv.interact_hold = !interacting;
+        drv.pick_key = None;
         if matches!(drv.mode, Mode::Swing { under: None, .. }) && !airborne_frozen {
             drv.deferred = None;
             drv.mode = Mode::Gait;
