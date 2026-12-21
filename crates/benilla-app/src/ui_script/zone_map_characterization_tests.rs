@@ -880,6 +880,70 @@ fn a_reload_keeps_zone_state_and_fires_no_reselection() {
     );
 }
 
+/// The four zone-text getters' answers, joined by `|`: zone, real zone, subzone, minimap zone.
+fn zone_text_answers(rig: &mut Rig) -> String {
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>(
+            "return table.concat({GetZoneText(), GetRealZoneText(), GetSubZoneText(), GetMinimapZoneText()}, '|')",
+        )
+    })
+    .expect("a VM")
+    .expect("the getters run")
+}
+
+/// The zone texts live in the client's caches (`0x515570` reads `[0xbd0788]`, `0x5155a0` reads
+/// `[0xbd0780]`), which a `/reload` keeps: the getters still answer the pre-reload values with no
+/// zone event, before and after the next due zone update.
+#[test]
+fn a_reload_keeps_the_zone_texts() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 9);
+    rig.run(1);
+    let events = &[
+        "ZONE_CHANGED",
+        "ZONE_CHANGED_NEW_AREA",
+        "ZONE_CHANGED_INDOORS",
+    ];
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        ["ZONE_CHANGED_NEW_AREA"],
+        "the first resolve in Northshire Valley"
+    );
+    let before = zone_text_answers(&mut rig);
+    assert_eq!(
+        before,
+        "Elwynn Forest|Elwynn Forest|Northshire Valley|Northshire Valley"
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .expect("a VM")
+        .expect("the reload");
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        Vec::<String>::new(),
+        "the reload fires no zone event"
+    );
+    assert_eq!(
+        zone_text_answers(&mut rig),
+        before,
+        "the reloaded VM answers the pre-reload zone texts"
+    );
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    assert_eq!(
+        pin(&rig.take(), events, &[]),
+        Vec::<String>::new(),
+        "the due zone update fires no zone event"
+    );
+    assert_eq!(
+        zone_text_answers(&mut rig),
+        before,
+        "the due zone update keeps the zone texts"
+    );
+}
+
 /// After a `/reload` the UI idle re-registers ahead of the client idle (`0x52b03e`, `0x52b043`,
 /// `0x4804f0`), so the UI idle's unique signals fire ahead of the client idle's zone event; a
 /// fresh login runs the client idle first, so the zone event leads the UI idle's signals.

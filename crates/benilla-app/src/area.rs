@@ -261,6 +261,13 @@ pub(crate) struct ZoneCache {
     wmo_area: u32,
 }
 
+/// The zone-text caches the getters answer from, held host-side so a fresh VM is handed them:
+/// the client keeps them in BSS, written only by the zone feedback (`0x520552`, `0x520634`) and
+/// cleared only at the game shutdown (`0x5292b6`, `0x5292f6` in `0x529160`), so a `/reload` keeps
+/// them.
+#[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ZoneTextState(pub(crate) benilla_ui::script::ZoneTexts);
+
 /// The zone step's change keys (`0xcd85ec`, `0xadf318`-`0xadf32c`): the dedup of the two sound
 /// steps, `0x78eeb0` (`0x78eec3`-`0x78eedb`) and `0x78ec70` (`0x78eca3`-`0x78ecca`), whose return
 /// `0x78f166` saves for the minimap-text and feedback gate (`0x78f16d`, `0x78f16f`). A `/reload`
@@ -371,7 +378,12 @@ fn feed_zone_events(world: &mut World) {
     let Some(feedback) = step.feedback else {
         return;
     };
-    crate::ui_script::safe_world::lend(world, |s| s.set_zone_texts(feedback.texts));
+    let texts = feedback.texts;
+    // The zone feedback stores the texts (`0x520552`) in the client's caches, which outlive the VM.
+    if let Some(mut state) = world.get_resource_mut::<ZoneTextState>() {
+        state.0 = texts.clone();
+    }
+    crate::ui_script::safe_world::lend(world, |s| s.set_zone_texts(texts));
     if feedback.chat_zone_update {
         crate::ui_chat::zone_update_step(world);
         crate::ui_script::live::fire_handler_events(world);
@@ -742,6 +754,9 @@ pub(crate) fn shutdown_zone_state(world: &mut World) {
     if let Some(mut cache) = world.get_resource_mut::<ZoneCache>() {
         *cache = ZoneCache::default();
     }
+    if let Some(mut texts) = world.get_resource_mut::<ZoneTextState>() {
+        *texts = ZoneTextState::default();
+    }
     if let Some(mut sound) = world.get_resource_mut::<ZoneSoundState>() {
         *sound = ZoneSoundState::default();
     }
@@ -759,6 +774,7 @@ impl Plugin for AreaPlugin {
             .init_resource::<ZoneIds>()
             .init_resource::<ZoneSoundState>()
             .init_resource::<ZoneCache>()
+            .init_resource::<ZoneTextState>()
             .init_resource::<ZoneStepKeys>()
             .init_resource::<ZoneUpdateCounter>()
             .add_systems(
@@ -992,11 +1008,19 @@ mod tests {
             zone_text: "Elwynn Forest".into(),
             ..Default::default()
         });
+        world.insert_resource(ZoneTextState(benilla_ui::script::ZoneTexts {
+            zone: "Elwynn Forest".into(),
+            real_zone: "Elwynn Forest".into(),
+            minimap: "Goldshire".into(),
+            pvp_type: Some("friendly".into()),
+            ..Default::default()
+        }));
         shutdown_zone_state(&mut world);
         assert_eq!(*world.resource::<ZoneIds>(), ZoneIds::default());
         let cache = world.resource::<ZoneCache>();
         assert_eq!(cache.zone_id, None);
         assert!(cache.zone_text.is_empty());
+        assert_eq!(*world.resource::<ZoneTextState>(), ZoneTextState::default());
     }
 
     /// The override skip (abbey) and fire (inn) branches on the install's data.

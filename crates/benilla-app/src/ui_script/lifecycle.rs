@@ -221,6 +221,7 @@ fn new_vm<E: std::fmt::Display>(
         }
     };
     seed_vm_clock(world, &mut script);
+    seed_zone_texts(world, &mut script);
     script.set_live_clock(true);
     // Every call into this VM, 12340's one Lua state (`0x81acc9`), lends the `World`: a verb run with nothing lent is lost.
     script.report_lost_verbs(crate::script_calls::lost_verb);
@@ -276,6 +277,16 @@ fn seed_class_names(world: &World, script: &mut UiScript) {
             })
             .collect(),
     );
+}
+
+/// Hand the new VM the zone texts the client keeps across a UI rebuild: the getters read the
+/// client's zone caches (`0x515570` reads `[0xbd0788]`, `0x5155a0` reads `[0xbd0780]`), which only
+/// the zone feedback writes (`0x520552`, `0x520634`) and the game shutdown clears (`0x5292b6`,
+/// `0x5292f6` in `0x529160`).
+fn seed_zone_texts(world: &World, script: &mut UiScript) {
+    if let Some(state) = world.get_resource::<crate::area::ZoneTextState>() {
+        script.set_zone_texts(state.0.clone());
+    }
 }
 
 /// Start the new VM's `GetTime()` where the process already is and re-anchor [`UiClock`] to it,
