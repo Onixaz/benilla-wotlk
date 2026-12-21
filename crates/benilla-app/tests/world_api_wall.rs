@@ -121,7 +121,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("interact::WorldPick", "record"),
     ("interact::cast_pick_ray", "record"),
     ("interior::NodeAmbient", "record"),
-    ("liquid::LiquidBounds", "record"),
     ("lighting::CharacterAmbient", "record"),
     ("lighting::LightBlob", "record"),
     ("lighting::LightOverrides", "record"),

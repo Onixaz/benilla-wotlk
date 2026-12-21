@@ -160,16 +160,18 @@ fn horizon_frustum(
     Some(Frustum::from_clip_from_world(&clip))
 }
 
-/// The far horizon's area cull (`0x791980` -> `0x7cc0b0`), after the sort table's buckets: each
-/// low-detail area passes its box against the horizon frustum (`0x7cc1ca`), the volume query on
-/// its sphere (`0x7cc1da`), then, when farclip is past 300, the box buffer query on the finished
-/// heights with flags `0x28` (`0x7cc1fc`-`0x7cc1ff`, only bit `0x8` read at `0x78fe22`); a cleared
-/// sort table (`0x79aa67`) draws none.
+/// The far horizon's area cull (`0x791980` -> `0x7cc0b0`), after the sort table's buckets: when
+/// the low-detail enable bit is clear (`0x791989`) it returns without a horizon and draws no far
+/// tile; otherwise each low-detail area passes its box against the horizon frustum (`0x7cc1ca`),
+/// the volume query on its sphere (`0x7cc1da`), then, when farclip is past 300, the box buffer
+/// query on the finished heights with flags `0x28` (`0x7cc1fc`-`0x7cc1ff`, only bit `0x8` read
+/// at `0x78fe22`); a cleared sort table (`0x79aa67`) draws none.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn cull_horizon_areas(
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<crate::view::ViewDistance>,
     sort_portal: Res<crate::wmo_portal::SortPortalView>,
+    low_detail: Res<crate::occlusion::WorldLowDetail>,
     occlusion: Res<crate::occlusion::OcclusionQueries>,
     mut tiles: Query<
         (&WdlAreaBounds, &mut Visibility),
@@ -181,6 +183,12 @@ fn cull_horizon_areas(
         ),
     >,
 ) {
+    if !low_detail.0 {
+        for (_, mut vis) in &mut tiles {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
     let Ok((cam, proj)) = camera.single() else {
         return;
     };

@@ -873,6 +873,11 @@ pub struct OcclusionBuffer {
     kept_chunks: Vec<u8>,
     /// The `kept_chunks` entries set this frame, to clear without a whole-array fill.
     touched_kept: Vec<u32>,
+    /// Each chunk the gather walk placed in a bucket this frame, bucket + 1, indexed by
+    /// `chunk_y * 1024 + chunk_x`; `0` when not gathered (`0x7c3e70` -> `0x792d80`).
+    gathered_chunks: Vec<u8>,
+    /// The `gathered_chunks` entries set this frame, to clear without a whole-array fill.
+    touched_gathered: Vec<u32>,
     /// The chunks linked into this frame's render-chunk list (`0x799ee2`).
     render_chunks: Vec<RenderChunk>,
     stats: BufferStats,
@@ -897,6 +902,8 @@ impl Default for OcclusionBuffer {
             occluder_buckets: std::array::from_fn(|_| Vec::new()),
             kept_chunks: Vec::new(),
             touched_kept: Vec::new(),
+            gathered_chunks: Vec::new(),
+            touched_gathered: Vec::new(),
             render_chunks: Vec::new(),
             stats: BufferStats::default(),
         }
@@ -985,6 +992,11 @@ impl OcclusionBuffer {
                 *slot = 0;
             }
         }
+        for idx in self.touched_gathered.drain(..) {
+            if let Some(slot) = self.gathered_chunks.get_mut(idx as usize) {
+                *slot = 0;
+            }
+        }
         self.render_chunks.clear();
         self.stats = BufferStats::default();
     }
@@ -1021,6 +1033,17 @@ impl OcclusionBuffer {
             return None;
         }
         let slot = self.kept_chunks[(chunk_y * 1024 + chunk_x) as usize];
+        (slot != 0).then(|| slot - 1)
+    }
+
+    /// The bucket the gather walk placed map chunk `(chunk_x, chunk_y)` in this frame, if any
+    /// (`0x7c3e70` -> `0x792d80`): the bucket the chunk's liquid layers are bucketed into
+    /// (`0x7c5b20` -> `0x792df0`).
+    pub fn gathered_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
+        if chunk_x >= 1024 || chunk_y >= 1024 || self.gathered_chunks.is_empty() {
+            return None;
+        }
+        let slot = self.gathered_chunks[(chunk_y * 1024 + chunk_x) as usize];
         (slot != 0).then(|| slot - 1)
     }
 
@@ -1085,8 +1108,9 @@ impl OcclusionBuffer {
                 }
             }
         }
-        // A map doodad's exterior cull queries the heights of the bucket the chunk cull kept its
-        // chunk in (`0x799e3f` -> `0x799a18`), so the buckets the gather filled are queried too.
+        // A map doodad's exterior cull reads the heights of the bucket the chunk cull kept its
+        // chunk in (`0x799e3f` -> `0x799a18`) and an ADT liquid layer reads its owner chunk's
+        // gather bucket (`0x7c5b20` at `0x7d6ce1`), so the buckets the gather filled are queried.
         for (bucket, list) in self.chunk_buckets.iter().enumerate() {
             if !list.is_empty() {
                 self.bucket_mask |= 1u64 << bucket;
@@ -1202,8 +1226,26 @@ impl OcclusionBuffer {
                     dist_to_camera,
                     free_fill,
                 });
+                self.mark_gathered(chunk_bucket, cx, cy);
             }
         }
+    }
+
+    /// Records the gather walk's bucket of map chunk `(chunk_x, chunk_y)` (`0x7c3e70` popped the
+    /// chunk into the bucket list at `0x792de6`): `0x7c5b20` at `0x7d6ce1` buckets its liquids
+    /// into the same bucket from the same corner `0xcd8f38`.
+    fn mark_gathered(&mut self, bucket: u8, chunk_x: u32, chunk_y: u32) {
+        if chunk_x >= 1024 || chunk_y >= 1024 {
+            return;
+        }
+        if self.gathered_chunks.is_empty() {
+            self.gathered_chunks = vec![0; 1024 * 1024];
+        }
+        let idx = chunk_y * 1024 + chunk_x;
+        if self.gathered_chunks[idx as usize] == 0 {
+            self.touched_gathered.push(idx);
+        }
+        self.gathered_chunks[idx as usize] = bucket + 1;
     }
 
     /// Records the chunk cull's keep of map chunk `(chunk_x, chunk_y)` at `bucket`: the terrain
@@ -1871,8 +1913,7 @@ impl OcclusionQueries {
     /// `(chunk_x, chunk_y)` in this frame, if any: its ADT liquid layers are bucketed with their
     /// owner chunk (`0x7c5b20` -> `0x792df0`).
     pub fn gathered_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
-        let _ = (chunk_x, chunk_y);
-        None
+        self.buffer.gathered_chunk_bucket(chunk_x, chunk_y)
     }
 
     /// The volume query (`0x007cce00`) on a WoW-space sphere.
@@ -2897,12 +2938,12 @@ mod tests {
             "the chunk ahead at x 66.7..100 is gathered in bucket 2"
         );
         let mut behind = FacetMap::new(false, |_, _| true);
-        behind.insert_tile(31, 31, &[high_chunk_at(0, 12, 15)], &[], &[], None, &NoHull);
+        behind.insert_tile(31, 32, &[high_chunk_at(0, 15, 1)], &[], &[], None, &NoHull);
         let mut empty = OcclusionQueries::default();
         empty_tables(&mut empty);
         empty.build(&frame, Some(&behind), None, true);
         assert_eq!(
-            empty.gathered_chunk_bucket(508, 511),
+            empty.gathered_chunk_bucket(511, 513),
             None,
             "a chunk behind the camera is not gathered into any bucket"
         );

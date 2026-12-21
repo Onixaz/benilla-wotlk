@@ -476,6 +476,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::quest_markers::", "Post/Scene"),
     ("benilla_world::exterior_cull::", "Post/Scene"),
     ("benilla_world::liquid::", "Post/Scene"),
+    ("benilla_world::wdl::cull_horizon_areas", "Post/Scene"),
     ("benilla_world::rig_anim::", "Post/Scene"),
     ("benilla_app::bowstring::", "Post/Scene"),
     ("benilla_app::fishing_line::", "Post/Scene"),

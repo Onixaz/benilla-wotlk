@@ -863,7 +863,8 @@ fn stream_terrain(
                     hi_y = hi_y.max(p[1]);
                 }
                 let square = [lo_x, lo_y, hi_x, hi_y];
-                c.liquids.iter().map(move |lq| (lq, square))
+                let chunk = (tx as u32 * 16 + c.index_x, ty as u32 * 16 + c.index_y);
+                c.liquids.iter().map(move |lq| (lq, square, chunk))
             }),
             liquid_assets.as_deref(),
             &mut meshes,

@@ -7,7 +7,6 @@ use bevy::prelude::*;
 
 use benilla_assets::WmoModel;
 use benilla_world::doodad_anim::DoodadAnimHost;
-use benilla_world::liquid::LiquidBounds;
 use benilla_world::occlusion::{
     def_walk_queues_occluders, wmo_occluder_world_point, OcclusionFrame, OcclusionQueries,
     WorldCulling, WorldLowDetail, DEF_PREPARED,
@@ -35,7 +34,6 @@ pub(crate) fn build_occlusion_queries(
     units: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnitObjectFilter>,
     unkeyed: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnkeyedFilter>,
     doodads: Query<&DoodadAnimHost>,
-    liquids: Query<&LiquidBounds>,
     mut queries: ResMut<OcclusionQueries>,
 ) {
     // Only the world render runs the scene cull (`0x79a790` at `0x79aa56`/`0x79ab22`): a glue
@@ -66,8 +64,8 @@ pub(crate) fn build_occlusion_queries(
         let sort_view = SortView::of_camera(&camera_tf);
         let areas = rooms.area_order(&sort_view);
         // The buckets the frame's cull queries: only their heights are snapshotted (`0x79a806`
-        // reads the buffer before `0x79a836` fills the bucket). Objects, then map and WMO
-        // doodads, exterior groups and ADT liquid layers.
+        // reads the buffer before `0x79a836` fills the bucket). Objects, map and WMO doodads and
+        // exterior groups; the gather walk adds its chunk buckets for doodads and liquid layers.
         let mut mask = 0u64;
         for (entity, bounds, world) in gos.iter().chain(units.iter()).chain(unkeyed.iter()) {
             let world = placed.global(entity).unwrap_or(*world);
@@ -88,11 +86,6 @@ pub(crate) fn build_occlusion_queries(
         }
         for (entity, _) in &instances {
             mask |= rooms.group_query_mask(&sort_view, entity);
-        }
-        for bounds in &liquids {
-            if let Some(b) = sort_view.nearest_bucket(bounds.lo, bounds.hi) {
-                mask |= 1u64 << b;
-            }
         }
         queries.set_query_buckets(mask);
         queries.reset_counts();
@@ -158,8 +151,16 @@ fn show_cull(world: &mut World, _args: &str) -> Vec<String> {
 
 /// `/console showLowDetail`: toggles terrain low detail (the world's enable word `0x00cd774c` bit
 /// `0x4000000`, `0x0077f820`), which gates the far horizon (`0x00791989`).
-fn show_low_detail(_world: &mut World, _args: &str) -> Vec<String> {
-    Vec::new()
+fn show_low_detail(world: &mut World, _args: &str) -> Vec<String> {
+    let Some(mut low_detail) = world.get_resource_mut::<WorldLowDetail>() else {
+        return vec!["showLowDetail: no low detail state".to_string()];
+    };
+    low_detail.0 = !low_detail.0;
+    vec![if low_detail.0 {
+        "terrain low detail enabled".to_string()
+    } else {
+        "terrain low detail disabled".to_string()
+    }]
 }
 
 /// The occlusion queries' builder system, the `showCull` and `showLowDetail` console commands.

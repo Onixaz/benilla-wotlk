@@ -260,10 +260,11 @@ pub(crate) struct LiquidOwnerChunk {
 }
 
 /// The sort-table cull of the ADT liquid layers (`0x7935a0`): a layer passes its box against the
-/// sort frustum (`0x7936f8`), the box buffer query with flags 0 (`0x793707`), then the volume
-/// query on its sphere (`0x79371b`), read at the heights of the bucket it was placed in: its
-/// owner chunk's facing-near corner (`0x7c5b20`, the corner `0xcd8f38` indexes, `0x792df0`); a
-/// sealed sort table (`0x79aa67`) draws none.
+/// sort frustum (`0x7936f8`), the box buffer query with flags 0 (`0x793707`) and the volume query
+/// on its sphere (`0x79371b`), read at the heights of the bucket its owner chunk was gathered
+/// into (`0x7c5b20` at `0x7d6ce1` -> `0x792df0`, the corner `0xcd8f38` indexes); a layer whose
+/// chunk the gather walk did not reach is in no bucket, and a sealed sort table (`0x79aa67`)
+/// draws none.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn cull_liquid_surfaces(
     camera: Query<(&GlobalTransform, &Projection), With<crate::view::WorldCamera>>,
@@ -271,7 +272,7 @@ pub(super) fn cull_liquid_surfaces(
     sort_portal: Res<crate::wmo_portal::SortPortalView>,
     occlusion: Res<crate::occlusion::OcclusionQueries>,
     mut surfaces: Query<
-        (&LiquidBounds, &mut Visibility),
+        (&LiquidBounds, &LiquidOwnerChunk, &mut Visibility),
         (
             With<LiquidSurface>,
             Without<crate::billboard::BillboardCard>,
@@ -288,12 +289,11 @@ pub(super) fn cull_liquid_surfaces(
         distance.farclip,
         &sort_portal,
     );
-    let view = crate::scene_list::SortView::of_camera(cam);
-    for (bounds, mut vis) in &mut surfaces {
+    for (bounds, chunk, mut vis) in &mut surfaces {
         let admitted = cull.sort_cull_runs()
             && cull.sort_keeps_box(bounds.lo, bounds.hi)
-            && view
-                .nearest_bucket(bounds.lo, bounds.hi)
+            && occlusion
+                .gathered_chunk_bucket(chunk.chunk_x, chunk.chunk_y)
                 .is_some_and(|bucket| {
                     !occlusion.buffer_box_occludes_in_bucket(bounds.lo, bounds.hi, 0, bucket)
                         && !occlusion.volumes_occlude(bounds.center, bounds.radius)
@@ -336,10 +336,11 @@ pub(crate) struct LiquidSoundSource {
 }
 
 /// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile. Each layer comes
-/// with its owner chunk's x/y square `[min_x, min_y, max_x, max_y]` (its cull box, `0x7cde80`).
+/// with its owner chunk's x/y square `[min_x, min_y, max_x, max_y]` (its cull box, `0x7cde80`)
+/// and the chunk's grid coordinates (`0x7c5b20` buckets it with that chunk).
 pub(crate) fn spawn_liquids<'a>(
     commands: &mut Commands,
-    liquids: impl Iterator<Item = (&'a LiquidMesh, [f32; 4])>,
+    liquids: impl Iterator<Item = (&'a LiquidMesh, [f32; 4], (u32, u32))>,
     liquid_assets: Option<&LiquidAssets>,
     meshes: &mut Assets<Mesh>,
     entities: &mut Vec<Entity>,
@@ -347,7 +348,7 @@ pub(crate) fn spawn_liquids<'a>(
     let Some(liquid) = liquid_assets else {
         return;
     };
-    for (lq, square) in liquids {
+    for (lq, square, (chunk_x, chunk_y)) in liquids {
         // The scene fog (the ADT passes submit none and draw under the scene submit), and never a
         // scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
         let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt, false)
@@ -372,6 +373,7 @@ pub(crate) fn spawn_liquids<'a>(
                     Transform::IDENTITY,
                     LiquidSurface,
                     LiquidBounds::of(square, lq),
+                    LiquidOwnerChunk { chunk_x, chunk_y },
                     // Exterior scene: the ADT liquid producer is called only from the per-window
                     // populate, like ADT terrain and doodads, one entity per MCNK layer.
                     crate::exterior_cull::ExteriorScene,
@@ -1287,16 +1289,8 @@ mod tests {
         let (fx, fy) = (d.x, d.y);
         let dist = (small_b as f32 + 0.5) * 33.333_332;
         let (w, px, py) = (2000.0f32, -fy, fx);
-        let p0: [f32; 3] = [
-            ex + fx * dist + px * w,
-            5400.0 + fy * dist + py * w,
-            50.0,
-        ];
-        let p1: [f32; 3] = [
-            ex + fx * dist - px * w,
-            5400.0 + fy * dist - py * w,
-            50.0,
-        ];
+        let p0: [f32; 3] = [ex + fx * dist + px * w, 5400.0 + fy * dist + py * w, 50.0];
+        let p1: [f32; 3] = [ex + fx * dist - px * w, 5400.0 + fy * dist - py * w, 50.0];
         let verts: &'static [[f32; 3]] = Box::leak(vec![p0, p1].into_boxed_slice());
         let queries = opened_queries(
             &cam,
@@ -1490,7 +1484,9 @@ mod tests {
                     let mut ents = Vec::new();
                     spawn_liquids(
                         &mut commands,
-                        sheets.iter().map(|lq| (lq, [0.0, 0.0, 33.333, 33.333])),
+                        sheets
+                            .iter()
+                            .map(|lq| (lq, [0.0, 0.0, 33.333, 33.333], (2, 3))),
                         Some(&assets),
                         &mut meshes,
                         &mut ents,
