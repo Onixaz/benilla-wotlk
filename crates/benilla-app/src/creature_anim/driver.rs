@@ -17,7 +17,7 @@ use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
 
-use crate::names::type_flags::DO_NOT_PLAY_WOUND_ANIM;
+use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
 use crate::net::{
     ClientCommand, FacingStep, NetCommands, ObjectStore, RemoteMotion, SelfPlayer, Spline,
     UnitSpeeds,
@@ -306,8 +306,8 @@ type UnitData = (
         ),
         // Created by update type 3: the stand-state seed its first pass reads.
         Has<crate::net::FreshSpawn>,
-        // The unit's effect list: its state kits' anims and its live kit models' (`0x71f560`).
-        Option<&'static super::StateKitAnims>,
+        // The unit's anim-kit effects: its effect list's kit anims (`0x71f560`, `0x71e400`).
+        Option<&'static super::AnimKitEffects>,
         Option<&'static crate::entities::spell_fx::FxAttached>,
         // A display swap's carry-over to this rebuilt driver (`0x73e410`), and the tier a
         // monster move set (`0x73af00`).
@@ -317,6 +317,8 @@ type UnitData = (
             Has<super::SplineDrowns>,
             // A server-moved body: its walk on its path is its block's.
             Option<&'static crate::net::UnitBody>,
+            // The unit's mount animation (`0x73f660`, `0x724820`, `0x71e930`).
+            Option<&'static crate::entities::mount::MountAnim>,
         ),
     ),
 );
@@ -687,11 +689,12 @@ fn drive_unit(
             mut unit_rng,
             (seat_pose, seat_loop, vehicle),
             fresh_spawn,
-            state_kits,
+            anim_effects,
             kit_fx,
-            (swap_replay, spline_tier, spline_drowns, body),
+            (swap_replay, spline_tier, spline_drowns, body, mount_anim),
         ),
     ) = item;
+    let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
     // A mount fades with its host, so it plays on with it too.
     if mount_body.is_some_and(|mb| mount_hosts.get(mb.host).is_ok_and(|host| host.9)) {
         return;
@@ -775,9 +778,9 @@ fn drive_unit(
     let store_dead = store.is_some_and(|s| s.0.unit_reads_dead());
     // A live kit effect whose anim is dead or dying reads the unit dead too (`0x71f591`), as does
     // the state kit arming one this frame.
-    let dying_kits: Vec<super::KitAnim> = state_kits
+    let dying_kits: Vec<super::KitAnim> = anim_effects
         .into_iter()
-        .flat_map(|s| s.0.iter().map(|&(_, k)| k))
+        .flat_map(|s| s.0.iter().map(|e| e.anim))
         .chain(kit_fx.into_iter().flat_map(|f| f.kit_anims()))
         .filter(|k| select::is_dead_or_dying(k.anim_id, catalog))
         .collect();
@@ -786,9 +789,8 @@ fn drive_unit(
         .copied()
         .filter(|&(id, _)| select::is_dead_or_dying(id, catalog));
     let dead = store_dead || !dying_kits.is_empty() || dying_recompute.is_some();
-    // The newest state kit's anim overrides the base pick (`0x71e400`); the effect list is
-    // newest-first and the store appends.
-    let kit_override = state_kits.and_then(|s| s.0.last()).map(|&(_, k)| k);
+    // The first qualifying anim-kit effect overrides the base pick (`0x71e400`): newest first.
+    let kit_override = anim_effects.and_then(|e| e.override_anim());
     if drv.dead != dead {
         drv.dead = dead;
     }
@@ -801,6 +803,10 @@ fn drive_unit(
     // never reads as mounted.
     let mount_display = store.map_or(0, |s| s.0.unit_mount_display_id());
     let mounted = mount_display != 0;
+    // The live anim-kit override's anim as every base play requests it (`0x7385c0` through
+    // `0x71e400`, `0x71e4e1`).
+    let override_id = play::kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
+    let override_raw = play::kit_override_raw(kit_override, mounted);
     // Latched before the death override so an early return still consumes the edge: a unit
     // that mounts and dies in one frame must not arm Mount over Death later.
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
@@ -980,13 +986,33 @@ fn drive_unit(
 
     wound_upkeep(entity, &mut drv, &mut player);
 
-    // The stand-state seed lasts one pass (`0x73acf1`), this one.
+    // The stand-state seed lasts one pass (`0x73acf1`), this one: `0x740068` seeds the previous
+    // stand state past the last so the first pick enters the pose.
     if fresh_spawn {
         commands.entity(entity).remove::<crate::net::FreshSpawn>();
+        drv.anim_stand_state = 10;
     }
 
+    // The creature template's `type_flags`, keyed by `OBJECT_FIELD_ENTRY`; 0 when not received.
+    let type_flags = store
+        .and_then(|s| s.0.object_entry())
+        .zip(names)
+        .and_then(|(entry, n)| n.creature_record(entry))
+        .map_or(0, |r| r.type_flags);
+    let never_sheathe = type_flags & NEVER_SHEATHE != 0;
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
+        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
+        // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
+        // local player's posture path already covers its own.
+        if !is_self
+            && drv.anim_stand_state != mv.stand_state
+            && mv.stand_state != 0
+            && mv.stand_state != 2
+            && drv.sheath_cur.unwrap_or(0) != 0
+        {
+            let _ = set_sheath(&mut drv, 0, mounted, is_self, never_sheathe, net);
+        }
         let tier = anim_tier;
         let torso = drv.gait;
         let lying = torso.is_some_and(|g| g == DEATH || select::is_dead_or_dying(g, catalog));
@@ -1083,6 +1109,8 @@ fn drive_unit(
             drv.gait = Some(id);
             drv.deferred = None; // a normal arm clears the cache
         }
+        // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
+        drv.anim_stand_state = mv.stand_state;
         return;
     }
     // A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which the
@@ -1103,11 +1131,11 @@ fn drive_unit(
         }
     }
 
-    // The mount transition arms bone 0's primary through op4: the build plays 91 Mount with a
-    // cross-fade, the teardown plays 0 Stand without one. Last writer wins, so it displaces a
-    // full-body one-shot mid-clip (the mount summon's SpellCastOmni, armed while still unmounted).
-    // The key-bone overlay rides it untouched; while mounted re-pins 91 on every play, rendered by
-    // the gait pin.
+    // The mount transition arms bone 0's primary through op4: the build plays the unit's mount
+    // animation (`0x73d5d0`) with a cross-fade, the teardown plays 0 Stand without one. Last writer
+    // wins, so it displaces a full-body one-shot mid-clip (the mount summon's SpellCastOmni, armed
+    // while still unmounted). The key-bone overlay rides it untouched; while mounted re-pins the
+    // mount animation on every play, rendered by the gait pin.
     if mount_edge {
         if matches!(drv.mode, Mode::Swing { .. }) {
             drv.mode = Mode::Gait;
@@ -1175,7 +1203,7 @@ fn drive_unit(
     // The setter: a no-op when unchanged (`newState == CUR`), else commit and volunteer
     // `CMSG_SETSHEATHED` for the local player, a snap.
     if let Some(req) = pending_sheath.get(&entity) {
-        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, net) {
+        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, never_sheathe, net) {
             debug!("sheath: unit {entity} {cur} -> {} (request)", req.state);
         }
     }
@@ -1255,13 +1283,9 @@ fn drive_unit(
     let mut base_played = false;
     let mut masked_played = false;
     let mut played_oneshot: Option<u16> = None;
-    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8) on the template keyed by `OBJECT_FIELD_ENTRY`;
-    // false when not received. Read by the parry and the flinch.
-    let no_wound_anim = store
-        .and_then(|s| s.0.object_entry())
-        .zip(names)
-        .and_then(|(entry, n)| n.creature_record(entry))
-        .is_some_and(|r| r.type_flags & DO_NOT_PLAY_WOUND_ANIM != 0);
+    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8); false when the template was not received. Read
+    // by the parry and the flinch.
+    let no_wound_anim = type_flags & DO_NOT_PLAY_WOUND_ANIM != 0;
     // Defense plays after a same-frame own swing or emote: the `$CPP` arm is the later call. Gated
     // alive.
     let defense = pending_defense.get(&entity).and_then(|&vs| {
@@ -1396,26 +1420,14 @@ fn drive_unit(
         }
         // A normal arm clears the cache.
         drv.deferred = None;
-        // Same-id dedup: an id still playing in its slot is not re-armed (`0x738000`), so an
-        // eat/drink loop free-runs across the server's ~5 s kit resends; a re-pick between re-arms.
-        let overlay_live = drv.overlay.is_some_and(|ov| {
-            ov.id == id && player.animation(ov.node).is_some_and(|a| !a.is_finished())
-        });
-        let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
-            && !oneshot_finished(&player, anims, id, catalog);
-        if !std::mem::take(&mut rearmed) && (overlay_live || base_live) {
-            if benilla_assets::trace::enabled() {
-                benilla_assets::trace::line(
-                    "fct",
-                    &format!(
-                        "anim dedup-eat unit={entity} id={id} overlay_live={overlay_live} base_live={base_live}"
-                    ),
-                );
-            }
-            continue;
-        }
         // A mounted rider plays only its upper-set ids off the full set, on the key bone, and
         // nothing else; a mount child plays the clip on its own bone 0.
+        // `0x7385c0` runs the attachment override (`0x71e400`) on every base play whose request is
+        // not dead or dying (`0x738d6e`); the effective id is what plays, so the dedup below
+        // compares it too.
+        let requested = id;
+        let id = play::base_play_id(requested, override_id, catalog);
+        let overridden = play::override_applies(requested, override_id, catalog);
         // The model's own fallback walk runs on every arm, a raw kit id's too (`0x832bb7`).
         let dir = resolved(anims, id, catalog);
         let behavior = select::behavior_of(dir.id, catalog);
@@ -1429,20 +1441,70 @@ fn drive_unit(
                 && !unsplit
                 && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked
         };
+        // Same-id dedup: an id still playing in its slot is not re-armed (`0x738000`), so an
+        // eat/drink loop free-runs across the server's ~5 s kit resends; a re-pick between re-arms.
+        let overlay_live = drv.overlay.is_some_and(|ov| {
+            ov.id == id && player.animation(ov.node).is_some_and(|a| !a.is_finished())
+        });
+        let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
+            && !oneshot_finished(&player, anims, id, catalog);
+        // `0x71e400` copies the current sequence info first (`0x71e4ce`) and compares its id with
+        // the kit's raw anim (`0x71e4d0`-`0x71e4d5`) before any resolve, zeroing its time on a
+        // mismatch (`0x71e4da`), so an override already on the base keeps its clock; a model
+        // lacking the kit's anim restarts its fallback on every base play (12340 bug, kept).
+        let kept_override = overridden
+            && !masked
+            && override_raw.is_some_and(|raw| play::base_keeps_time(&tr, &player, anims, raw));
+        if !std::mem::take(&mut rearmed) && (overlay_live || base_live || kept_override) {
+            if kept_override
+                && !base_live
+                && !matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
+            {
+                // The request takes the base slot without restarting the playing override.
+                drv.mode = Mode::Swing { id, under: special };
+                drv.gait = None;
+                base_played = true;
+                played_oneshot = Some(id);
+                oneshot_keeps = keeps;
+            }
+            if benilla_assets::trace::enabled() {
+                benilla_assets::trace::line(
+                    "fct",
+                    &format!(
+                        "anim dedup-eat unit={entity} id={id} overlay_live={overlay_live} base_live={base_live} kept_override={kept_override}"
+                    ),
+                );
+            }
+            continue;
+        }
         // Resolve to a clip this model has, roll its variation and its replay budget (a clamp
-        // one-shot authored `(min,max)` plays R times).
-        let picked = anims.find(dir.id).map(|h| roll_oneshot(anims, h, rng));
+        // one-shot authored `(min,max)` plays R times). An override plays with the sequence's own
+        // loop flag: a looping kit anim loops rather than running one pass as a one-shot.
+        let looping_override = overridden && anims.find(dir.id).is_some_and(|h| h.looping);
+        let picked = anims.find(dir.id).map(|h| {
+            if looping_override {
+                let (c, budget) = roll_loop(anims, h, relaxed, catalog, rng);
+                (
+                    c,
+                    bevy::animation::RepeatAnimation::Forever,
+                    Some((c.node, budget)),
+                )
+            } else {
+                let (c, repeat) = roll_oneshot(anims, h, rng);
+                (c, repeat, None)
+            }
+        });
         // No split bone (`[+0xd5c] == -1`): a key-bone play arms nothing.
         if masked
             && match picked {
-                Some((c, _)) => c.upper_node.is_none(),
+                Some((c, _, _)) => c.upper_node.is_none(),
                 None => mounted,
             }
         {
             continue;
         }
         let upper = masked
-            .then(|| picked.and_then(|(c, r)| c.upper_node.map(|n| (n, r))))
+            .then(|| picked.and_then(|(c, r, _)| c.upper_node.map(|n| (n, r))))
             .flatten();
         if let Some((node, repeat)) = upper {
             // Masked: a blended key-bone re-arm (op4 `blendFlag = 1`) over the incoming clip's own
@@ -1451,14 +1513,14 @@ fn drive_unit(
             retire_overlay(
                 &mut drv,
                 &mut player,
-                picked.map_or(0.0, |(c, _)| c.blend_time.max(0.0)),
+                picked.map_or(0.0, |(c, _, _)| c.blend_time.max(0.0)),
             );
             let active = player.play(node);
             active.replay();
             active.set_repeat(repeat); // a reused node keeps no stale count
             active.set_speed(1.0); // nor a stale whiff slow-down
             active.set_weight(0.0); // the fade upkeep raises it this same frame
-            if let Some((c, _)) = picked.filter(|_| dir.dir_flags != 0) {
+            if let Some((c, _, _)) = picked.filter(|_| dir.dir_flags != 0) {
                 dir.apply(active, 1.0, c.duration);
             }
             drv.overlay = Some(Overlay {
@@ -1483,7 +1545,10 @@ fn drive_unit(
                     active.set_speed(0.0);
                 }
             }
-            if let Some((c, repeat)) = picked {
+            if let Some((c, repeat, window)) = picked {
+                if window.is_some() {
+                    drv.loop_window = window;
+                }
                 if play_clip(
                     &mut drv.base_lock,
                     &mut tr,
@@ -1575,7 +1640,7 @@ fn drive_unit(
     if drv.sheath_restore && body_clip_ended(&drv, &player, &tr, anims, catalog) {
         drv.sheath_restore = false;
         let prev = drv.sheath_prev;
-        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, net) {
+        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, never_sheathe, net) {
             if benilla_assets::trace::enabled() {
                 benilla_assets::trace::line(
                     "fct",
@@ -1688,12 +1753,13 @@ fn drive_unit(
     if fresh_spawn && !mounted && matches!(drv.mode, Mode::Gait) {
         let drv = &mut *drv;
         if anims.owns(select::BIRTH) {
+            let id = play::base_play_id(select::BIRTH, override_id, catalog);
             play::play(
                 &mut drv.base_lock,
                 &mut tr,
                 &mut player,
                 anims,
-                select::BIRTH,
+                id,
                 false,
                 false,
                 1.0,
@@ -1701,10 +1767,7 @@ fn drive_unit(
                 rng,
                 &mut drv.loop_window,
             );
-            drv.mode = Mode::Swing {
-                id: select::BIRTH,
-                under: None,
-            };
+            drv.mode = Mode::Swing { id, under: None };
             drv.gait = None;
             drv.gait_flags = mv.flags;
             trace_spawn_seed(entity, "birth");
@@ -1714,7 +1777,7 @@ fn drive_unit(
                 &mut tr,
                 &mut player,
                 anims,
-                sp.loop_id(),
+                play::base_play_id(sp.loop_id(), override_id, catalog),
                 true,
                 relaxed,
                 1.0,
@@ -1745,6 +1808,8 @@ fn drive_unit(
             moving,
             relaxed,
             mounted,
+            mount_anim,
+            mount_attach: mount_edge && mounted,
             kit_override,
             seat_pose,
             seat_once,
@@ -1763,6 +1828,9 @@ fn drive_unit(
             interacting: interacting || drv.interact_hold,
             walk,
             model_scale,
+            is_self,
+            never_sheathe,
+            net,
             traced,
             subject: &subject,
         },
@@ -1777,8 +1845,7 @@ fn drive_unit(
             &format!("anim mode unit={entity} {mode_before:?} -> {:?}", drv.mode),
         );
     }
-
-    // ── The base slot's playback rate, written over whatever the mode machine settled on: the rate
+    // The base slot's playback rate, written over whatever the mode machine settled on: the rate
     // write sits outside the selector. JumpLandRun 187 resolves to Run 5 on creature models, so a
     // mount's landing is rate-scaled like any locomotion.
     play::sync_base_rate(
@@ -1850,7 +1917,8 @@ fn drive_unit(
     let masked_hold = kit_hold
         .filter(|_| mv.flags.intersects(move_flags::SPLIT_CAST_MOVE) && !casting_over_movement)
         .and_then(|h| {
-            let id = h.play.special(h.anim_id, wielded);
+            // The masked torso play takes the attachment override like any base play (`0x71e400`).
+            let id = play::base_play_id(h.play.special(h.anim_id, wielded), override_id, catalog);
             let dir = resolved(anims, id, catalog);
             anims
                 .find(dir.id)
@@ -2047,15 +2115,16 @@ fn drive_unit(
                 forced
             };
             if forced != cur {
-                debug!(
-                    "sheath: unit {entity} {cur} -> {forced} (anim {anim} flags {flags:#x}, \
-                     engaged {engaged})"
-                );
-                drv.commit_sheath(forced);
-                if is_self {
-                    let _ = net.0.send(ClientCommand::SetSheathed {
-                        state: u32::from(forced),
-                    });
+                // The reconcile's setter calls pass no-send 0 (`0x738216`, `0x73827f`,
+                // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
+                // creature refuses the snap (`0x736dd4`-`0x736deb`).
+                if let Some(cur) =
+                    set_sheath(&mut drv, forced, mounted, is_self, never_sheathe, net)
+                {
+                    debug!(
+                        "sheath: unit {entity} {cur} -> {forced} (anim {anim} flags {flags:#x}, \
+                         engaged {engaged})"
+                    );
                 }
             }
         }
@@ -2094,16 +2163,23 @@ fn drive_unit(
 }
 
 /// The sheath setter's commit and `CMSG_SETSHEATHED`, returning the state left; no change, `None`.
+/// Every benilla call passes no-send 0, so a creature template flagged `0x10000000` refuses
+/// (`0x736dd4`-`0x736deb`).
 fn set_sheath(
     drv: &mut AnimDriver,
     state: u8,
     mounted: bool,
     is_self: bool,
+    never_sheathe: bool,
     net: &NetCommands,
 ) -> Option<u8> {
     let cur = drv.sheath_cur.unwrap_or(0);
     // Deviation: a mounted draw is refused, as our rider track never replays the force-stow.
     if state == cur || (mounted && state != 0) {
+        return None;
+    }
+    // `0x736dd4`-`0x736deb`: the template's `0x10000000` bit with no-send 0 refuses the change.
+    if !is_self && never_sheathe {
         return None;
     }
     drv.commit_sheath(state);

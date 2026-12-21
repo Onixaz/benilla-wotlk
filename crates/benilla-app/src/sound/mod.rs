@@ -21,7 +21,6 @@ mod gameobject;
 mod glue;
 mod greeting;
 mod hrtf;
-pub(crate) mod interior;
 mod kit;
 mod limiter;
 mod liquid_loop;
@@ -57,18 +56,12 @@ pub(crate) use glue::{run_request as glue_music, GlueMusicRequest};
 pub(crate) use glue::{test_rig as glue_music_rig, test_taken as glue_music_taken};
 pub(crate) use greeting::NpcGreetingRequest;
 pub(crate) use kit::SoundKits;
+#[cfg(test)]
+pub(crate) use liquid_loop::liquid_loop_kit;
 pub(crate) use mixer::Mixer;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
-
-/// The water sounds' idle (`0x4d2390`).
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct LiquidLoopSet;
-
-/// The zone sounds' idle (`0x4c9910`), with the Lua music's loop and the server's plays ahead of it.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ZoneSoundsSet;
 
 /// The world render's one-shot plays and registrars, which share the voice budget: behind the
 /// frame's anim keys, ahead of the ambient emitters' pump.
@@ -559,7 +552,6 @@ impl Plugin for SoundPlugin {
         glue::plugin(app);
         money::plugin(app);
         reverb::plugin(app);
-        interior::plugin(app);
         sheathe::plugin(app);
     }
 }

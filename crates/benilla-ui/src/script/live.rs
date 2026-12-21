@@ -237,6 +237,54 @@ pub trait LiveState {
         None
     }
 
+    /// A unit's world position as the world map projects it at the call (`0x5444f0`): a held
+    /// player object's position on the current map, else the party or raid record's zone's map
+    /// and `i16` position at height 0; `None` for no such unit or a record with status bit
+    /// `0x20` (`0x544575`).
+    fn world_map_unit_position(&self, _guid: u64) -> Option<super::WorldMapPoint> {
+        None
+    }
+
+    /// The active player as the world map reads it at the call (`0x547170`): its position on the
+    /// current map, its zone (`0xbd080c`) and the WMO group under it (`0xbd0814`); `None` without
+    /// the active player object.
+    fn world_map_player(&self) -> Option<super::WorldMapPlayer> {
+        None
+    }
+
+    /// The WMO group under the active player at the call (`0xbd0814`), 0 in none: the floor
+    /// lookup's key (`0x5442a6`).
+    fn world_map_wmo_group(&self) -> u32 {
+        0
+    }
+
+    /// The active player's 128 `PLAYER_EXPLORED_ZONES` words at the call; `None` without the
+    /// active player object.
+    fn world_map_explored_words(&self) -> Option<Vec<u32>> {
+        None
+    }
+
+    /// Our corpse's map and world position at the call (`0x54596e`).
+    fn world_map_corpse(&self) -> Option<super::WorldMapPoint> {
+        None
+    }
+
+    /// The release graveyard's map and world position at the call (`0x5459da`).
+    fn world_map_release(&self) -> Option<super::WorldMapPoint> {
+        None
+    }
+
+    /// The gossip directions point at the call (`0x7f3be0`), `None` with none held.
+    fn world_map_gossip_poi(&self) -> Option<super::WorldMapPoiView> {
+        None
+    }
+
+    /// The facing of the held object the active camera follows at the call (`0x5449f0`); `None`
+    /// with no camera or no held target, which leaves the arrows' facing alone.
+    fn world_map_arrow_facing(&self) -> Option<f32> {
+        None
+    }
+
     /// The ping's world `(x, y)`, the statics the ping seat writes and nothing clears (`0x57eb80`).
     fn minimap_ping_point(&self) -> (f32, f32) {
         (0.0, 0.0)

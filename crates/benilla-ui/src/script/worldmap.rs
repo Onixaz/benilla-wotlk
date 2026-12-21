@@ -1,5 +1,5 @@
-//! The world map, as 12340 runs it, over a catalog the app pushes once and a per-frame feed of
-//! world positions. The selection is four cells, `[0xaccf04]` continent, `[0xaccf08]` zone,
+//! The world map, as 12340 runs it, over a catalog the app pushes once and the world read at
+//! each call through the lent view. The selection is four cells, `[0xaccf04]` continent, `[0xaccf08]` zone,
 //! `[0xaccf0c]` `DungeonMap` row and `[0xaccf10]` direct `WorldMapArea` row, with one writer, the
 //! setter `0x546310`: it rebuilds the landmark list and fires `WORLD_MAP_UPDATE` before it returns,
 //! so a handler reading the map inside a selection verb sees the new one.
@@ -173,6 +173,9 @@ pub struct WorldMapContinentView {
     pub zone_grid: Vec<u16>,
     /// The rows drawn on this map, sorted by name: the Lua zone index.
     pub zones: Vec<WorldMapZoneView>,
+    /// The overlays whose `WorldMapArea` row is this continent's own, in `WorldMapOverlay.dbc`
+    /// order.
+    pub overlays: Vec<WorldMapOverlayView>,
 }
 
 impl WorldMapContinentView {
@@ -239,29 +242,14 @@ pub struct WorldMapCatalog {
     pub pois: Vec<WorldMapPoiView>,
 }
 
-/// The player as the map reads it.
+/// The active player as the map reads it at the call (`0x547170`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorldMapPlayer {
     pub pos: WorldMapPoint,
-    /// Radians, 0 north, counterclockwise-positive.
-    pub facing: f32,
     /// The zone `AreaTable` id the resolver matches (`[0xbd080c]`).
     pub zone: u32,
     /// The MOGP id of the WMO group the player stands in, 0 in none (`[0xbd0814]`).
     pub wmo_group: u32,
-}
-
-/// The per-frame feed: world positions the position verbs project when called.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WorldMapFeed {
-    pub player: Option<WorldMapPlayer>,
-    pub corpse: Option<WorldMapPoint>,
-    /// The release graveyard (`SMSG_DEATH_RELEASE_LOC`).
-    pub release: Option<WorldMapPoint>,
-    /// `party1`..`party4` in party order.
-    pub party: Vec<Option<WorldMapPoint>>,
-    /// `raid1`..`raid40` in roster order.
-    pub raid: Vec<Option<WorldMapPoint>>,
 }
 
 /// The four selection cells, as the reference keeps them.
@@ -291,17 +279,31 @@ enum Landmark {
     Marker((f32, f32)),
 }
 
+/// The catalog row an overlay belongs to: a continent's own row, a zone row, or an orphan row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayRow {
+    Continent(usize),
+    Zone(usize, usize),
+    Orphan(usize),
+}
+
+/// A revealed overlay slot: its row and its index in that row's `WorldMapOverlay` list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OverlaySlot {
+    row: OverlayRow,
+    index: usize,
+}
+
 /// The engine-side world map.
 #[derive(Default)]
 pub struct WorldMapState {
     catalog: WorldMapCatalog,
     selection: WorldMapSelection,
-    feed: WorldMapFeed,
-    /// `PLAYER_EXPLORED_ZONES`, bit n being `AreaTable` `exploreFlag` n.
-    explored: Vec<u32>,
     world_states: HashMap<u32, i32>,
-    marker: Option<WorldMapPoiView>,
     landmarks: Vec<Landmark>,
+    /// The setter's revealed overlays (`[0xbe8f2c]`, count `[0xbe8ee4]`), in `WorldMapOverlay.dbc`
+    /// order.
+    overlays: Vec<OverlaySlot>,
     /// The floor lookup's last map and its first chunk row (`[0xbe8ef8]`, `[0xbe8efc]`).
     chunk_cache: Cell<(u32, usize)>,
     /// The arrow frames' wrapper ids, built once per session.
@@ -319,11 +321,6 @@ fn explored_bit(explored: &[u32], n: u32) -> bool {
 const GRID_K: f32 = 2.929_687_6e-5;
 
 impl WorldMapState {
-    /// The player's facing, for the arrow frames; `None` with no player.
-    pub(crate) fn player_facing(&self) -> Option<f32> {
-        self.feed.player.map(|p| p.facing)
-    }
-
     fn continent(&self, c: i32) -> Option<&WorldMapContinentView> {
         usize::try_from(c)
             .ok()
@@ -459,11 +456,10 @@ impl WorldMapState {
         floor
     }
 
-    /// The floor under the player on `map` (`0x5439e0` over `[0xbd0814]`), -1 for none.
-    fn player_floor(&self, map: u32) -> i32 {
-        self.feed
-            .player
-            .map_or(-1, |p| self.floor_at(map, p.wmo_group, p.pos.z))
+    /// The floor under the player on `map` (`0x5439e0` over `[0xbd0814]`, called at `0x5478ce`),
+    /// -1 for none.
+    fn player_floor(&self, map: u32, player: &WorldMapPlayer) -> i32 {
+        self.floor_at(map, player.wmo_group, player.pos.z)
     }
 
     /// [`Self::project_on`] with no floor passed in.
@@ -473,9 +469,26 @@ impl WorldMapState {
 
     /// `0x544140`: a world position on the displayed map, `(0, 0)` off it. The second value is
     /// the Outland flag the Azeroth sheet raises for map 530 (`0x212`), which every caller but
-    /// the corpse's honours by hiding. A `floor` below 1 is looked up instead: the player's WMO
-    /// group at the position's own map and height (`0x5442a3`).
+    /// the corpse's honours by hiding. A `floor` below 1 is looked up instead: the WMO group
+    /// under the player read at the call (`0x5442a6`, `0x5442b1`).
     fn project_on(&self, p: WorldMapPoint, floor: i32) -> ((f32, f32), bool) {
+        self.project_inner(p, floor, || {
+            super::read_live(|l| l.world_map_wmo_group()).unwrap_or(0)
+        })
+    }
+
+    /// [`Self::project_on`] over `wmo_group`, for a caller that already read it in its one view.
+    fn project_with(&self, p: WorldMapPoint, floor: i32, wmo_group: u32) -> ((f32, f32), bool) {
+        self.project_inner(p, floor, || wmo_group)
+    }
+
+    /// `0x544140` over `wmo_group`, read only where the floor lookup runs (`0x5442b1`).
+    fn project_inner(
+        &self,
+        p: WorldMapPoint,
+        floor: i32,
+        wmo_group: impl FnOnce() -> u32,
+    ) -> ((f32, f32), bool) {
         const OFF: ((f32, f32), bool) = ((0.0, 0.0), false);
         let s = self.selection;
         let (t, t_dungeon) = self.transform(p);
@@ -511,8 +524,7 @@ impl WorldMapState {
         let at_floor = if floor > 0 {
             floor
         } else {
-            let group = self.feed.player.map_or(0, |pl| pl.wmo_group);
-            self.floor_at(p.map, group, p.z)
+            self.floor_at(p.map, wmo_group(), p.z)
         };
         let shown = self.current_dungeon();
         let floor = if at_floor == shown {
@@ -582,27 +594,74 @@ impl WorldMapState {
         }
     }
 
-    /// The revealed overlays of the displayed zone (`0x546310`'s second half): only at zone
-    /// level and with a player, any area slot revealing.
-    fn overlays(&self) -> Vec<&WorldMapOverlayView> {
-        let s = self.selection;
-        if self.feed.player.is_none() || s.continent < 0 || s.zone < 0 {
-            return Vec::new();
+    /// A stored overlay slot's view in the catalog.
+    fn overlay_view(&self, slot: OverlaySlot) -> Option<&WorldMapOverlayView> {
+        let list = match slot.row {
+            OverlayRow::Continent(ci) => &self.catalog.continents.get(ci)?.overlays,
+            OverlayRow::Zone(ci, zi) => &self.catalog.continents.get(ci)?.zones.get(zi)?.overlays,
+            OverlayRow::Orphan(oi) => &self.catalog.orphans.get(oi)?.overlays,
+        };
+        list.get(slot.index)
+    }
+
+    /// The `WorldMapArea` row `id` and its `WorldMapOverlay` rows in file order.
+    fn overlay_row(&self, id: u32) -> Option<(OverlayRow, &[WorldMapOverlayView])> {
+        for (ci, c) in self.catalog.continents.iter().enumerate() {
+            if c.id == id {
+                return Some((OverlayRow::Continent(ci), &c.overlays));
+            }
+            if let Some(zi) = c.zones.iter().position(|z| z.id == id) {
+                return Some((OverlayRow::Zone(ci, zi), &c.zones[zi].overlays));
+            }
         }
-        let Some(zone) = self
-            .continent(s.continent)
-            .and_then(|c| c.zones.get(s.zone as usize))
-        else {
+        self.catalog
+            .orphans
+            .iter()
+            .enumerate()
+            .find_map(|(oi, o)| (o.id == id).then_some((OverlayRow::Orphan(oi), &o.overlays[..])))
+    }
+
+    /// The setter's overlay list (`0x546707`-`0x5468c6`): with a player object, the displayed
+    /// row's overlays in `WorldMapOverlay.dbc` order, each revealed by an area slot whose
+    /// exploration bit is set or whose `ExplorationLevel` is negative (`0x546813`).
+    fn overlay_list(&self, words: Option<&[u32]>) -> Vec<OverlaySlot> {
+        let Some(words) = words else {
+            return Vec::new(); // 0x546707: no active player object
+        };
+        let s = self.selection;
+        if s.continent == -2 {
+            return Vec::new(); // 0x546716: a direct row builds no overlays
+        }
+        if s.zone < 0 && s.direct < 1 {
+            return Vec::new(); // 0x546720-0x546732
+        }
+        let area_id = if s.continent < 0 {
+            s.direct // 0x54676f
+        } else {
+            let Some(c) = self.continent(s.continent) else {
+                return Vec::new();
+            };
+            if s.zone < 0 {
+                c.id as i32 // 0x546766
+            } else {
+                let Some(z) = c.zones.get(s.zone as usize) else {
+                    return Vec::new();
+                };
+                z.id as i32 // 0x54675a
+            }
+        };
+        let Ok(area_id) = u32::try_from(area_id) else {
             return Vec::new();
         };
-        zone.overlays
-            .iter()
-            .filter(|o| {
-                o.always_revealed
-                    || o.explore_bits
-                        .iter()
-                        .any(|&b| explored_bit(&self.explored, b))
+        let Some((row, list)) = self.overlay_row(area_id) else {
+            return Vec::new();
+        };
+        list.iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                o.always_revealed || o.explore_bits.iter().any(|&b| explored_bit(words, b))
             })
+            .map(|(index, _)| OverlaySlot { row, index })
             .collect()
     }
 
@@ -631,24 +690,44 @@ impl WorldMapState {
         true
     }
 
-    /// The landmark list (`0x546310`'s first half): each `AreaPOI` row past its level, map,
-    /// exploration and world-state gates, then the guard marker, ungated.
-    fn rebuild_landmarks(&mut self) {
+    /// The setter's two lists: the landmark list (`0x546310`'s first half): each `AreaPOI` row
+    /// past its level, map, exploration and world-state gates, then the guard marker, ungated;
+    /// and the revealed overlay list (`0x546707`-`0x5468c6`). The player's presence, explored
+    /// words, gossip point and WMO group are read once through the lent view.
+    fn rebuild_lists(&mut self) {
         // One lent view serves every row's read: no value moves while the builder runs.
-        let landmarks = super::read_live(|l| self.landmark_list(&|id| l.world_state(id)))
-            .unwrap_or_else(|| self.landmark_list(&|_| None));
+        let (landmarks, overlays) = super::read_live(|l| {
+            let words = l.world_map_explored_words();
+            let marker = l.world_map_gossip_poi();
+            let wmo_group = l.world_map_wmo_group();
+            let landmarks =
+                self.landmark_list(words.as_deref(), marker.as_ref(), wmo_group, &|id| {
+                    l.world_state(id)
+                });
+            let overlays = self.overlay_list(words.as_deref());
+            (landmarks, overlays)
+        })
+        .unwrap_or_else(|| (self.landmark_list(None, None, 0, &|_| None), Vec::new()));
         self.landmarks = landmarks;
+        self.overlays = overlays;
     }
 
-    /// [`Self::rebuild_landmarks`]' list, over `live` for a world state's value where a view
-    /// lends the table (`None`: the set values stand in).
-    fn landmark_list(&self, live: &dyn Fn(u32) -> Option<i32>) -> Vec<Landmark> {
+    /// [`Self::rebuild_lists`]' landmark list over the explored `words` (their presence is the player
+    /// object's), the gossip `marker`, the WMO `wmo_group`, and `live` for a world state's value
+    /// where a view lends the table (`None`: the set values stand in).
+    fn landmark_list(
+        &self,
+        words: Option<&[u32]>,
+        marker: Option<&WorldMapPoiView>,
+        wmo_group: u32,
+        live: &dyn Fn(u32) -> Option<i32>,
+    ) -> Vec<Landmark> {
         let degenerate = |(u, v): (f32, f32)| u.abs() < 2.384_185_8e-7 && v.abs() < 2.384_185_8e-7;
-        let has_player = self.feed.player.is_some();
+        let has_player = words.is_some();
         let mut landmarks = Vec::new();
         for (i, poi) in self.catalog.pois.iter().enumerate() {
             let uv = if self.poi_level_passes(poi) {
-                match self.project(poi.pos) {
+                match self.project_with(poi.pos, 0, wmo_group) {
                     (uv, false) => uv,
                     (_, true) => (0.0, 0.0),
                 }
@@ -662,7 +741,7 @@ impl WorldMapState {
                 WorldMapExploreGate::Open => true,
                 WorldMapExploreGate::Never => false,
                 WorldMapExploreGate::Free => has_player,
-                WorldMapExploreGate::Bit(b) => has_player && explored_bit(&self.explored, b),
+                WorldMapExploreGate::Bit(b) => words.is_some_and(|w| explored_bit(w, b)),
             };
             // The builder reads the value as it runs (`0x5464ff`).
             let state = poi.world_state_id == 0
@@ -673,18 +752,21 @@ impl WorldMapState {
                 landmarks.push(Landmark::Poi(i, uv));
             }
         }
-        if let Some(marker) = &self.marker {
-            if let (uv, false) = self.project(marker.pos) {
-                if !degenerate(uv) {
-                    landmarks.push(Landmark::Marker(uv));
+        if let Some(marker) = marker {
+            // A zero world position is skipped before the projection (`0x5465fb`).
+            if marker.pos.x.abs() >= 2.384_185_8e-7 || marker.pos.y.abs() >= 2.384_185_8e-7 {
+                if let (uv, false) = self.project_with(marker.pos, 0, wmo_group) {
+                    if !degenerate(uv) {
+                        landmarks.push(Landmark::Marker(uv));
+                    }
                 }
             }
         }
         landmarks
     }
 
-    /// The setter `0x546310`: a zone with a default floor opens as its row; then the landmarks.
-    /// The caller fires `WORLD_MAP_UPDATE`.
+    /// The setter `0x546310`: a zone with a default floor opens as its row; then the landmarks
+    /// and overlays. The caller fires `WORLD_MAP_UPDATE`.
     fn set_map(&mut self, mut c: i32, mut z: i32, mut d: i32) {
         let s = &mut self.selection;
         if let Some(cont) = usize::try_from(c)
@@ -698,7 +780,7 @@ impl WorldMapState {
             match zone.filter(|r| r.default_dungeon_floor >= 1) {
                 None => {
                     s.continent = c;
-                    self.rebuild_landmarks();
+                    self.rebuild_lists();
                     return;
                 }
                 Some(row) => {
@@ -712,7 +794,7 @@ impl WorldMapState {
         s.dungeon_map = d;
         s.direct = if c == -2 { z } else { -1 };
         s.continent = c;
-        self.rebuild_landmarks();
+        self.rebuild_lists();
     }
 
     /// `0x50f490`, the refresh the data edges run: the setter over the current cells.
@@ -727,9 +809,9 @@ impl WorldMapState {
 
     /// The current-zone lookup (`0x547170`): the player's continent and zone, else the row
     /// of the instance map on the floor under the player, else the zone holding the instance's
-    /// entrance; `(-2, -1, -1)` is the cosmic sheet.
-    fn current_zone(&self) -> (i32, i32, i32) {
-        let Some(player) = self.feed.player else {
+    /// entrance; `(-2, -1, -1)` is the cosmic sheet. `player` is read at the call.
+    pub(crate) fn current_zone(&self, player: Option<WorldMapPlayer>) -> (i32, i32, i32) {
+        let Some(player) = player else {
             return (-1, -1, -1);
         };
         let (t, t_dungeon) = self.transform(player.pos);
@@ -747,7 +829,7 @@ impl WorldMapState {
             {
                 // The floor under the player when positive (`0x5474db`), else the transform's
                 // row, else the lookup's own answer.
-                let floor = self.player_floor(orphan.map_id);
+                let floor = self.player_floor(orphan.map_id, &player);
                 let dungeon = if floor < 1 && t_dungeon != 0 {
                     t_dungeon as i32
                 } else {
@@ -781,18 +863,18 @@ impl WorldMapState {
                             return (ci as i32, i32::from(zi) - 1, -1);
                         }
                     }
-                    return self.zone_of(ci, player.zone);
+                    return self.zone_of(ci, player.zone, &player);
                 }
             }
             return (-2, -1, -1);
         };
-        self.zone_of(ci, player.zone)
+        self.zone_of(ci, player.zone, &player)
     }
 
     /// `0x547170`'s zone walk, as the setter's three cells: the row of the player's zone with a
     /// rect; a rectless row opens directly on the floor under the player when one resolves
     /// (`0x5478da`), else leaves its parent; zone -1 is the continent map.
-    fn zone_of(&self, ci: usize, area: u32) -> (i32, i32, i32) {
+    fn zone_of(&self, ci: usize, area: u32, player: &WorldMapPlayer) -> (i32, i32, i32) {
         let zones = &self.catalog.continents[ci].zones;
         let mut found = -1;
         for z in zones.iter().filter(|z| z.area_id == area) {
@@ -803,7 +885,7 @@ impl WorldMapState {
                     .map_or(-1, |i| i as i32);
                 break;
             }
-            let floor = self.player_floor(z.map_id);
+            let floor = self.player_floor(z.map_id, player);
             if floor >= 0 {
                 return (-2, z.id as i32, floor);
             }
@@ -819,20 +901,23 @@ impl WorldMapState {
     /// The overlay pre-search (`0x545110`): a revealed overlay whose hit rect holds the cursor,
     /// edges inclusive, names its first area; a nameless one is walked past.
     fn overlay_hover(&self, x: f32, y: f32) -> Option<String> {
-        self.overlays().into_iter().find_map(|o| {
-            let (top, left, bottom, right) = o.hit_rect;
-            let (xlo, xhi) = (left as f32 * 0.000_998_004, right as f32 * 0.000_998_004);
-            let (ylo, yhi) = (top as f32 * 0.001_497_006, bottom as f32 * 0.001_497_006);
-            let inside = xhi - xlo != 0.0
-                && yhi - ylo != 0.0
-                && (xlo..=xhi).contains(&x)
-                && (ylo..=yhi).contains(&y);
-            if inside {
-                o.area_name.clone()
-            } else {
-                None
-            }
-        })
+        self.overlays
+            .iter()
+            .filter_map(|&slot| self.overlay_view(slot))
+            .find_map(|o| {
+                let (top, left, bottom, right) = o.hit_rect;
+                let (xlo, xhi) = (left as f32 * 0.000_998_004, right as f32 * 0.000_998_004);
+                let (ylo, yhi) = (top as f32 * 0.001_497_006, bottom as f32 * 0.001_497_006);
+                let inside = xhi - xlo != 0.0
+                    && yhi - ylo != 0.0
+                    && (xlo..=xhi).contains(&x)
+                    && (ylo..=yhi).contains(&y);
+                if inside {
+                    o.area_name.clone()
+                } else {
+                    None
+                }
+            })
     }
 
     /// `0x544420`: the row under the cursor; a continent's on the Azeroth sheet, a zone's through
@@ -1037,16 +1122,6 @@ impl super::UiScript {
         signal_update(&mut model);
     }
 
-    /// Pushes the discovery bitset; a change refreshes the map (`0x547120`'s field callback).
-    pub fn set_world_map_explored(&mut self, explored: Vec<u32>) {
-        let mut model = self.model_mut();
-        if model.worldmap.explored != explored {
-            model.worldmap.explored = explored;
-            model.worldmap.refresh();
-            signal_update(&mut model);
-        }
-    }
-
     /// The world-state handler's map refresh (`0x5269c5`, `0x526a0b`): the setter over the current cells rebuilds the landmarks against the live values and signals `WORLD_MAP_UPDATE` before it returns (`0x50f490`, `0x546310`).
     pub fn refresh_world_map(&mut self) {
         self.model_mut().worldmap.refresh();
@@ -1063,64 +1138,14 @@ impl super::UiScript {
         }
     }
 
-    /// The explored words' watch (`0x5470d0`): the new bits stand, then the setter over the current cells rebuilds against them and signals `WORLD_MAP_UPDATE` before it returns (`0x546310`).
-    pub fn world_map_explored_moved(&mut self, explored: Vec<u32>) {
-        self.model_mut().worldmap.explored = explored;
+    /// The explored words' watch (`0x5470d0`): the setter over the current cells rebuilds the landmarks against the live words and signals `WORLD_MAP_UPDATE` before it returns (`0x546310`).
+    pub fn world_map_explored_moved(&mut self) {
         self.refresh_world_map();
     }
 
-    /// Seats the discovery bitset with no signal, for a VM that missed the watch (a reload's); a change rebuilds the map's rows.
-    pub fn seat_world_map_explored(&mut self, explored: Vec<u32>) {
-        if self.model_ref().worldmap.explored == explored {
-            return;
-        }
-        let mut model = self.model_mut();
-        model.worldmap.explored = explored;
-        model.worldmap.refresh();
-    }
-
-    /// The gossip point's handler (`0x58a870`, calling `0x7f4870` at `0x58a8e0`): the marker stands, then the map is set again over its current cells (`0x7f490f` -> `0x546310`), which signals `WORLD_MAP_UPDATE`.
-    pub fn world_map_gossip_poi_set(&mut self, marker: WorldMapPoiView) {
-        self.model_mut().worldmap.marker = Some(marker);
+    /// The gossip point's handler (`0x58a870`, calling `0x7f4870` at `0x58a8e0`): the point stands, then the map is set again over its current cells (`0x7f490f` -> `0x546310`), which signals `WORLD_MAP_UPDATE`.
+    pub fn world_map_gossip_poi_set(&mut self) {
         self.refresh_world_map();
-    }
-
-    /// Seats the guard-directions marker with no signal, for a VM that missed its handler or a world entry's clear; a change rebuilds the map's rows.
-    pub fn seat_world_map_gossip_poi(&mut self, marker: Option<WorldMapPoiView>) {
-        if self.model_ref().worldmap.marker == marker {
-            return;
-        }
-        let mut model = self.model_mut();
-        model.worldmap.marker = marker;
-        model.worldmap.refresh();
-    }
-
-    /// Pushes the guard-directions marker; a change refreshes the map.
-    pub fn set_world_map_gossip_poi(&mut self, marker: Option<WorldMapPoiView>) {
-        let mut model = self.model_mut();
-        if model.worldmap.marker != marker {
-            model.worldmap.marker = marker;
-            model.worldmap.refresh();
-            signal_update(&mut model);
-        }
-    }
-
-    /// Pushes the per-frame world positions; the player's arrival or departure re-runs the
-    /// landmark gates, which need a player. The feed is no extract input: the map's Lua reads it
-    /// through its verbs, whose own writes count, so a moving player's every frame leaves the
-    /// mutation count standing.
-    pub fn set_world_map_feed(&mut self, feed: WorldMapFeed) {
-        if self.model_ref().worldmap.feed == feed {
-            return;
-        }
-        let mut model = self.model_mut();
-        let quiet = model.epoch();
-        let had_player = model.worldmap.feed.player.is_some();
-        model.worldmap.feed = feed;
-        if had_player != model.worldmap.feed.player.is_some() {
-            model.worldmap.rebuild_landmarks();
-        }
-        model.set_epoch(quiet);
     }
 
     /// The four selection cells.
@@ -1145,14 +1170,12 @@ impl super::UiScript {
 
     /// The zone feedback's call with no cached zone (`0x5204f9` into `0x547170`): the player's map
     /// set, its `WORLD_MAP_UPDATE` signalled before the setter returns (`0x546310`). The lookup
-    /// keys on `zone`, the id the feedback wrote just before (`0x5204e4`, read at `0x547850`).
-    pub fn sync_world_map_to_player_zone(&mut self, zone: u32) {
+    /// keys on the zone the feedback wrote just before (`0x5204e4`, read at `0x547850`).
+    pub fn sync_world_map_to_player_zone(&mut self) {
+        let player = super::read_live(|l| l.world_map_player()).flatten();
         {
             let mut model = self.model_mut();
-            if let Some(player) = model.worldmap.feed.player.as_mut() {
-                player.zone = zone;
-            }
-            let (c, z, d) = model.worldmap.current_zone();
+            let (c, z, d) = model.worldmap.current_zone(player);
             model.worldmap.set_map(c, z, d);
         }
         self.fire_event("WORLD_MAP_UPDATE", Vec::new());
@@ -1230,10 +1253,10 @@ impl WorldMapState {
     }
 
     /// The quest POI distance's per-region term (`0x5e3b90`): the floor delta to the displayed
-    /// floor and the squared distance from the player, for a region whose own area is on the
-    /// player's map.
+    /// floor and the squared distance from the player, read at the call, for a region whose own
+    /// area is on the player's map.
     pub(crate) fn quest_poi_distance(&self, poi: &QuestPoiPlace) -> Option<(i32, f32)> {
-        let player = self.feed.player?;
+        let player = super::read_live(|l| l.world_map_player()).flatten()?;
         let area = self.row(i32::try_from(poi.area).ok()?)?;
         if area.map_id != player.pos.map {
             return None;
@@ -1290,15 +1313,18 @@ impl WorldMapState {
         self.project_on(WorldMapPoint::flat(map, x, y), floor)
     }
 
-    /// The player's map position, the icon update's distance origin.
+    /// The player's map position at the call, the icon update's distance origin.
     pub(crate) fn player_point(&self) -> Option<WorldMapPoint> {
-        self.feed.player.map(|p| p.pos)
+        super::read_live(|l| l.world_map_player())
+            .flatten()
+            .map(|p| p.pos)
     }
 
     /// `GetQuestWorldMapAreaID`'s move to the player's zone (`0x5e2b9c`); the caller fires the
     /// setter's `WORLD_MAP_UPDATE`.
     pub(crate) fn set_to_player_zone(&mut self) {
-        let (c, z, d) = self.current_zone();
+        let player = super::read_live(|l| l.world_map_player()).flatten();
+        let (c, z, d) = self.current_zone(player);
         self.set_map(c, z, d);
     }
 
@@ -1580,11 +1606,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetMapToCurrentZone() (`0x547c10`): the resolver into the setter.
+    // SetMapToCurrentZone() (`0x547c10`): the resolver into the setter, the player read at the call (`0x547170`).
     g.set(
         "SetMapToCurrentZone",
         lua.create_function(|lua, ()| {
-            let (c, z, d) = with_map(lua, WorldMapState::current_zone);
+            let player = super::live::read_live(|l| l.world_map_player()).flatten();
+            let (c, z, d) = with_map(lua, |wm| wm.current_zone(player));
             set_map_now(lua, c, z, d);
             Ok(())
         })?,
@@ -1732,7 +1759,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetPlayerMapPosition(unit) (`0x545880`): the player or a group member, projected now.
+    // GetPlayerMapPosition(unit) (`0x545880`): the token resolved at the call (`0x5458c1` ->
+    // `0x60c1c0`, `0x60abf0`, 0 on failure), kept for the active player, a party member
+    // (`0x5458e2`) or a raid member (`0x5458f2`), then that unit's position projected now
+    // (`0x54590e` -> `0x5444f0`), the Outland map hidden.
     g.set(
         "GetPlayerMapPosition",
         lua.create_function(|lua, unit: Value| {
@@ -1741,40 +1771,44 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 unit,
                 "Usage: GetPlayerMapPosition(\"player\")",
             )?;
-            Ok(pair(with_map(lua, |wm| {
-                let slot = |prefix: &str, list: &[Option<WorldMapPoint>]| {
-                    unit.strip_prefix(prefix)
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .filter(|n| *n >= 1)
-                        .and_then(|n| list.get(n - 1).copied().flatten())
-                };
-                let pos = match unit.to_ascii_lowercase().as_str() {
-                    "player" => wm.feed.player.map(|p| p.pos),
-                    u if u.starts_with("party") => slot("party", &wm.feed.party),
-                    u if u.starts_with("raid") => slot("raid", &wm.feed.raid),
-                    _ => None,
-                };
-                wm.blip(pos)
-            })))
+            let pos = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                let guid = model.token_guid(&unit).unwrap_or(0);
+                let tokens = model.tokens();
+                let kept = guid != 0
+                    && (guid == tokens.player() || tokens.in_party(guid) || tokens.in_raid(guid));
+                if kept {
+                    super::live::read_live(|l| l.world_map_unit_position(guid)).flatten()
+                } else {
+                    None
+                }
+            };
+            Ok(pair(with_map(lua, |wm| wm.blip(pos))))
         })?,
     )?;
 
-    // GetCorpseMapPosition() (`0x545950`): projected without the Outland hide.
+    // GetCorpseMapPosition() (`0x545950`): the corpse read at the call (`0x54596e`), projected
+    // at the call (`0x545989`) without the Outland hide.
     g.set(
         "GetCorpseMapPosition",
         lua.create_function(|lua, ()| {
+            let corpse = super::live::read_live(|l| l.world_map_corpse()).flatten();
             Ok(pair(with_map(lua, |wm| {
-                wm.feed.corpse.map_or((0.0, 0.0), |p| wm.project(p).0)
+                corpse.map_or((0.0, 0.0), |p| wm.project(p).0)
             })))
         })?,
     )?;
 
-    // GetDeathReleasePosition() (`0x5459c0`): the release graveyard, projected as the corpse is.
+    // GetDeathReleasePosition() (`0x5459c0`): the release graveyard read at the call (`0x5459da`),
+    // projected as the corpse is (`0x5459f5`).
     g.set(
         "GetDeathReleasePosition",
         lua.create_function(|lua, ()| {
+            let release = super::live::read_live(|l| l.world_map_release()).flatten();
             Ok(pair(with_map(lua, |wm| {
-                wm.feed.release.map_or((0.0, 0.0), |p| wm.project(p).0)
+                release.map_or((0.0, 0.0), |p| wm.project(p).0)
             })))
         })?,
     )?;
@@ -1873,7 +1907,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let slot = usize::try_from(i - 1).ok()?;
                 let (poi, uv, marker) = match *wm.landmarks.get(slot)? {
                     Landmark::Poi(p, uv) => (wm.catalog.pois.get(p)?.clone(), uv, false),
-                    Landmark::Marker(uv) => (wm.marker.clone()?, uv, true),
+                    // The gossip point is read at the call (`0x545b3d`).
+                    Landmark::Marker(uv) => (
+                        super::live::read_live(|l| l.world_map_gossip_poi()).flatten()?,
+                        uv,
+                        true,
+                    ),
                 };
                 let s = wm.selection;
                 let icon = if marker || poi.flags & 0x80 != 0 || (s.zone == -1 && s.continent != -2)
@@ -1923,11 +1962,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetNumMapOverlays",
-        lua.create_function(|lua, ()| Ok(with_map(lua, |wm| wm.overlays().len() as i64)))?,
+        lua.create_function(|lua, ()| Ok(with_map(lua, |wm| wm.overlays.len() as i64)))?,
     )?;
 
     // GetMapOverlayInfo(i) → textureName, textureWidth, textureHeight, offsetX, offsetY,
-    // mapPointX, mapPointY (`0x545c80`).
+    // mapPointX, mapPointY (`0x545c80`): the setter's stored list, slot `i`.
     g.set(
         "GetMapOverlayInfo",
         lua.create_function(|lua, i: Value| {
@@ -1935,7 +1974,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let overlay = with_map(lua, |wm| {
                 usize::try_from(i - 1)
                     .ok()
-                    .and_then(|i| wm.overlays().get(i).map(|o| (*o).clone()))
+                    .and_then(|i| wm.overlays.get(i).copied())
+                    .and_then(|slot| wm.overlay_view(slot))
+                    .cloned()
             });
             let n = |v: u32| Value::Number(f64::from(v));
             let Some(o) = overlay else {

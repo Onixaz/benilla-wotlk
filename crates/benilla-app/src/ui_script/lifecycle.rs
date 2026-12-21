@@ -221,6 +221,7 @@ fn new_vm<E: std::fmt::Display>(
         }
     };
     seed_vm_clock(world, &mut script);
+    seed_zone_texts(world, &mut script);
     script.set_live_clock(true);
     // Every call into this VM, 12340's one Lua state (`0x81acc9`), lends the `World`: a verb run with nothing lent is lost.
     script.report_lost_verbs(crate::script_calls::lost_verb);
@@ -276,6 +277,16 @@ fn seed_class_names(world: &World, script: &mut UiScript) {
             })
             .collect(),
     );
+}
+
+/// Hand the new VM the zone texts the client keeps across a UI rebuild: the getters read the
+/// client's zone caches (`0x515570` reads `[0xbd0788]`, `0x5155a0` reads `[0xbd0780]`), which only
+/// the zone feedback writes (`0x520552`, `0x520634`) and the game shutdown clears (`0x5292b6`,
+/// `0x5292f6` in `0x529160`).
+fn seed_zone_texts(world: &World, script: &mut UiScript) {
+    if let Some(state) = world.get_resource::<crate::area::ZoneTextState>() {
+        script.set_zone_texts(state.0.clone());
+    }
 }
 
 /// Start the new VM's `GetTime()` where the process already is and re-anchor [`UiClock`] to it,
@@ -464,6 +475,11 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     if let Some((guid, name)) = &pick {
         crate::account_data::open_character_scope(world, *guid, name);
     }
+    // The game init registers the zone sounds' idle then the water sounds' at 0.0 (`0x4055e7` ->
+    // `0x4c9bd7`, `0x4c9bdf` -> `0x4d2747`), before the UI init's UI idle; equal priorities run
+    // last-registered first (`0x4804f0`), so the water sounds run ahead of the zone sounds.
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
+    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::WaterSounds);
     initialize_game(world);
     let start = std::time::Instant::now();
     load_ingame_ui_on_world_entry(world);
@@ -907,6 +923,10 @@ pub(crate) fn destroy_game_head(world: &mut World) {
     crate::ui_loot_roll::shutdown(world);
     // The movement idle leaves after the rolls (`0x4065f7`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Movement);
+    // The sound idles' shutdown unregisters the zone sounds' (`0x4c9bf6`), then the water
+    // sounds' (`0x4d276f`).
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
+    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::WaterSounds);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::ui_unit::destroy_active_player(world);
 }
@@ -962,6 +982,11 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
         super::live::with_live_world(world, |script| {
             shutdown_ui_state(script, identity.as_ref());
         });
+    }
+    // The game shutdown clears the zone and area ids and the zone text cache (`0x52928a`); a
+    // `/reload` keeps them (`0x52b03e`).
+    if root == ShutdownRoot::GameDestroy {
+        crate::area::shutdown_zone_state(world);
     }
     // The UI shutdown unregisters the UI idle (`0x529112`), and the world frame's goes with the
     // frame (`0x4fa3b3`).
@@ -1103,6 +1128,7 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     super::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
     });
+    crate::area::shutdown_zone_state(world);
 }
 
 /// [`shutdown_on_exit`]'s gate: the identity, on a quit with an in-game UI to shut down.

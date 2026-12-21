@@ -561,6 +561,8 @@ pub(crate) fn plugin(app: &mut App) {
         cull_scene_anim_list
             .in_set(WorldWork::Scene)
             .after(SceneModels)
+            // The world render sets the projection (`0x872c10` at `0x4f9086`) before the scene (`0x4f909f`).
+            .after(bevy::camera::CameraUpdateSystems)
             .after(crate::creature_anim::UnitPreAnimate)
             .before(AnimationSystems)
             .before(crate::go_anim::AnimKeyFire)
@@ -1783,6 +1785,8 @@ mod tests {
             env_base: false,
             alpha_map: None,
             shadow: None,
+            mcsh: None,
+            shadow_shift: 0,
             pred_tex: [0; 64],
             no_effect_doodad: [false; 64],
             index_x,

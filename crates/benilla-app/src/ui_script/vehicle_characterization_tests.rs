@@ -928,3 +928,758 @@ fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
         "at {at:?} facing {yaw}"
     );
 }
+
+/// The order of one frame's `OnUpdate`s and a pitching mover's angle report: the world frame's
+/// hooked `OnUpdate`, a `UIParent` child's, and `VEHICLE_ANGLE_UPDATE`.
+fn pitch_frame(rig: &mut Rig) -> String {
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<String>("local t = table.concat(CHARZ_PITCH, ', '); CHARZ_PITCH = {}; return t")
+    })
+    .expect("a VM")
+    .expect("the log")
+}
+
+/// The Demolisher's create block grants `ALWAYS_ALLOW_PITCHING` (`0x20`), which the movement
+/// layer's pitch start needs on land (`0x989220`).
+fn grant_always_allow_pitching(rig: &mut Rig) {
+    let e = entity(rig, DEMOLISHER);
+    rig.app
+        .world_mut()
+        .entity_mut(e)
+        .insert(crate::vehicle::MoveFlags2(0x20));
+}
+
+/// The Demolisher in our control, its aim's up key held (`VehicleAimUpStart`): each frame's angle
+/// report (`0x5fa910`, the input control's step at `0x4fa33c` -> `0x5fac4b`) comes after the world
+/// frame's own `OnUpdate` (`0x4fa052`) and ahead of a `UIParent` child's, later in the walk.
+#[test]
+fn a_pitching_movers_angle_against_the_frames_on_updates() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    grant_always_allow_pitching(&mut rig);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"CHARZ_PITCH = {}
+               WorldFrame:HookScript("OnUpdate", function()
+                   CHARZ_PITCH[#CHARZ_PITCH + 1] = "WorldFrame"
+               end)
+               local child = CreateFrame("Frame", nil, UIParent)
+               child:SetScript("OnUpdate", function()
+                   CHARZ_PITCH[#CHARZ_PITCH + 1] = "child"
+               end)
+               local e = CreateFrame("Frame")
+               e:RegisterEvent("VEHICLE_ANGLE_UPDATE")
+               e:SetScript("OnEvent", function(_, ev) CHARZ_PITCH[#CHARZ_PITCH + 1] = ev end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    pitch_frame(&mut rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("VehicleAimUpStart()"))
+        .expect("a VM")
+        .expect("the key");
+    let frames = [pitch_frame(&mut rig), pitch_frame(&mut rig)];
+    assert_eq!(
+        frames,
+        [
+            "WorldFrame, VEHICLE_ANGLE_UPDATE, child",
+            "WorldFrame, VEHICLE_ANGLE_UPDATE, child",
+        ]
+    );
+}
+
+/// The Demolisher in our control with a Lua log of `WorldFrame`'s hooked `OnUpdate` ("wf"), a
+/// `WorldFrame` child's ("wfchild") and each `VEHICLE_ANGLE_UPDATE` with its first argument.
+fn aiming_demolisher() -> Option<Rig> {
+    let mut rig = demolisher_rig()?;
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    grant_always_allow_pitching(&mut rig);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"CHARZ_AIM = {}
+               WorldFrame:HookScript("OnUpdate", function() CHARZ_AIM[#CHARZ_AIM + 1] = "wf" end)
+               local child = CreateFrame("Frame", nil, WorldFrame)
+               child:SetScript("OnUpdate", function() CHARZ_AIM[#CHARZ_AIM + 1] = "wfchild" end)
+               local e = CreateFrame("Frame")
+               e:RegisterEvent("VEHICLE_ANGLE_UPDATE")
+               e:SetScript("OnEvent", function(_, _, a)
+                   CHARZ_AIM[#CHARZ_AIM + 1] = string.format("angle %.4f", a)
+               end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    Some(rig)
+}
+
+/// One frame's log from [`aiming_demolisher`].
+fn aim_frame(rig: &mut Rig) -> Vec<String> {
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("local t = CHARZ_AIM; CHARZ_AIM = {}; return t")
+    })
+    .expect("a VM")
+    .expect("the log")
+}
+
+/// The held aim's angle report (`0x5fa910`, from the input control's per-frame step at `0x4fa33c`
+/// -> `0x5fac4b`) is the world frame's work: after its own `OnUpdate` (`0x4fa052`) and ahead of its
+/// children's (stratum WORLD, `0x4fad83`).
+#[test]
+fn a_held_aims_angle_comes_between_the_world_frame_and_its_child() {
+    let Some(mut rig) = aiming_demolisher() else {
+        return;
+    };
+    aim_frame(&mut rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("VehicleAimUpStart()"))
+        .expect("a VM")
+        .expect("the key");
+    let shape = |f: Vec<String>| -> Vec<String> {
+        f.into_iter()
+            .map(|l| {
+                if l.starts_with("angle") {
+                    "angle".into()
+                } else {
+                    l
+                }
+            })
+            .collect()
+    };
+    let frames = [shape(aim_frame(&mut rig)), shape(aim_frame(&mut rig))];
+    assert_eq!(
+        frames,
+        [["wf", "angle", "wfchild"], ["wf", "angle", "wfchild"]],
+    );
+}
+
+/// The aim's pitch is the mover's movement pitch: the key's press queues the pitch-to-angle event
+/// (`0x6f1310` -> `0x6ef490`, event `0x36`), the movement idle turns it and queues the stop at the
+/// limit (`0x6ef7a0`, event `0x33`), and the input control's per-frame step (`0x5fac35`-`0x5fac4b`)
+/// reports the pitch every pitching frame for any vehicle record, with no `0x400` gate.
+#[test]
+fn the_aim_pitch_turns_in_the_movement_layer_and_reports_every_frame() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    grant_always_allow_pitching(&mut rig);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+    {
+        let world = rig.app.world_mut();
+        let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+        let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+        rec.flags = 0x40;
+        rec.pitch_min = -1.0;
+        rec.pitch_max = 1.0;
+        world
+            .resource_mut::<crate::vehicle::VehicleTables>()
+            .catalog = std::sync::Arc::new(catalog);
+        let p = &mut *world.resource_mut::<crate::player::Player>();
+        // A headless rig streams no terrain, so the settle hold never releases on its own, and
+        // the activation's fall (`0x6efc7a`) found no floor under the body: the rig stands it on
+        // its ground, where a seated demolisher is.
+        p.settling = false;
+        p.driven.block.flags &= !benilla_movement::flags::FALLING;
+        p.driven.block.pitch_rate = std::f32::consts::PI;
+        p.driven.block.pitch = 0.0;
+    }
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"CHARZ_MOVE = {}
+               local e = CreateFrame("Frame")
+               e:RegisterEvent("VEHICLE_ANGLE_UPDATE")
+               e:SetScript("OnEvent", function(_, _, norm, a)
+                   CHARZ_MOVE[#CHARZ_MOVE + 1] = string.format("%.3f %.3f", norm, a)
+               end)"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    rig.run(1);
+    rig.take();
+    let _ = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("CHARZ_MOVE = {} return CHARZ_MOVE")
+    });
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("VehicleAimUpStart()"))
+        .expect("a VM")
+        .expect("the key");
+    {
+        let world = rig.app.world();
+        let p = world.resource::<crate::player::Player>();
+        assert_eq!(
+            p.driven.queue.timed().last().map(|q| q.1),
+            Some(crate::player::move_queue::MoveEvent::PitchToAngle(1.0)),
+            "the key queues the pitch-to-angle target at the record's limit"
+        );
+        assert_eq!(
+            p.driven.block.flags & benilla_movement::flags::PITCH_UP,
+            0,
+            "nothing turns until the movement idle runs the event"
+        );
+        assert_eq!(p.driven.block.pitch, 0.0);
+    }
+    let frame_log = |rig: &mut Rig| -> (Vec<String>, f32, u32) {
+        rig.run(1);
+        let angles = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<Vec<String>>("local t = CHARZ_MOVE CHARZ_MOVE = {} return t")
+        })
+        .expect("a VM")
+        .expect("the log");
+        let world = rig.app.world();
+        let p = world.resource::<crate::player::Player>();
+        (angles, p.driven.block.pitch, p.driven.block.flags)
+    };
+    // The frame the event runs starts the pitch; it may move nothing until the next span.
+    let (angles, mut prev, flags) = frame_log(&mut rig);
+    assert_ne!(flags & benilla_movement::flags::PITCH_UP, 0);
+    let norm = (prev + 1.0) / 2.0;
+    assert_eq!(
+        angles,
+        [format!("{norm:.3} {prev:.3}")],
+        "one report for the record with no 0x400"
+    );
+    for _ in 0..2 {
+        let (angles, pitch, _) = frame_log(&mut rig);
+        let norm = (pitch + 1.0) / 2.0;
+        assert_eq!(
+            angles,
+            [format!("{norm:.3} {pitch:.3}")],
+            "one report for the record with no 0x400 each pitching frame"
+        );
+        assert!(
+            pitch > prev,
+            "the movement layer turned the pitch: {prev} -> {pitch}"
+        );
+        prev = pitch;
+    }
+}
+
+/// Mouselook's vehicle pitch is the relative move's (`0x5fba60` at `0x512ce7` -> `0x5fb3a0` at
+/// `0x5fbb9d`; the camera route `0x5fbbb4` -> `0x6023d0` -> `0x5fbe70` at `0x6025f4`), set ahead of
+/// the movement idle (`0x6f1490`) so the pitch event it queues at the move's clock runs in that
+/// frame's movement idle: one frame with vertical mouse motion applies the mover's pitch.
+#[test]
+fn a_mouse_aimed_pitch_turns_in_the_same_frames_movement_idle() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    super::input_characterization_tests::uncovered(&mut rig);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+    {
+        let world = rig.app.world_mut();
+        let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+        let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+        rec.flags = 0x40;
+        rec.pitch_min = -1.0;
+        rec.pitch_max = 1.0;
+        rec.mouse_look_offset_pitch = 0.0;
+        world
+            .resource_mut::<crate::vehicle::VehicleTables>()
+            .catalog = std::sync::Arc::new(catalog);
+    }
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("MouselookStart()"))
+        .expect("a VM")
+        .expect("the chunk runs");
+    // A look session is up and the aim's first camera pitch is seen.
+    rig.run(2);
+    let pitch = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::player::Player>()
+            .driven
+            .block
+            .pitch
+    };
+    assert_eq!(pitch(&rig), 0.0, "no motion, no pitch yet");
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 100.0),
+        });
+    rig.run(1);
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        (p.driven.block.pitch - p.mouse_aim_pitch()).abs() < 1e-5 && p.mouse_aim_pitch() < -0.1,
+        "the move's pitch set ran in this frame's movement idle: aim {}, block {}",
+        p.mouse_aim_pitch(),
+        p.driven.block.pitch
+    );
+}
+
+/// The Demolisher in our control, looking, with a row whose `flags` pick mouselook's aim route and
+/// whose `offset` is its `MouseLookOffsetPitch`.
+fn aim_mouse_rig(flags: u32, offset: f32) -> Option<Rig> {
+    let mut rig = demolisher_rig()?;
+    super::input_characterization_tests::uncovered(&mut rig);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+    {
+        let world = rig.app.world_mut();
+        let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+        let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+        rec.flags = 0x40 | flags;
+        rec.pitch_min = -1.0;
+        rec.pitch_max = 1.0;
+        rec.mouse_look_offset_pitch = offset;
+        world
+            .resource_mut::<crate::vehicle::VehicleTables>()
+            .catalog = std::sync::Arc::new(catalog);
+    }
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    {
+        let world = rig.app.world_mut();
+        world.resource_mut::<crate::player::Player>().settling = false;
+        let mut q = world.query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(world) {
+            w.focused = true;
+        }
+    }
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("MouselookStart()"))
+        .expect("a VM")
+        .expect("the chunk runs");
+    rig.run(2);
+    Some(rig)
+}
+
+/// The input pass's move queue, read after the bindings and before the movement idle drains it.
+#[derive(Resource, Default)]
+struct InputQueue(Vec<(u32, crate::player::move_queue::MoveEvent)>);
+
+fn snapshot_input_queue(mut snap: ResMut<InputQueue>, player: Res<crate::player::Player>) {
+    snap.0 = player.driven.queue.timed();
+}
+
+/// The camera rig's pitch, for the aim route's tests.
+fn cam_pitch(rig: &mut Rig) -> f32 {
+    let world = rig.app.world_mut();
+    let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
+    q.single(world).expect("the camera").pitch_for_test()
+}
+
+/// Each relative move sets the mover's pitch at its own clock read (`0x5fbb94` in the suppressed
+/// route, `0x6025aa` in the camera route, `0x5fbe70` at `0x6025f4`), not one summed set in the
+/// poll: two moves around a key whose binding holds 20 ms queue two sets, each at its move's time
+/// and value.
+#[test]
+fn mouse_aim_sets_the_pitch_at_each_moves_own_clock() {
+    use crate::game_loop::GameLoop;
+    use crate::player::move_queue::MoveEvent;
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    use bevy::input::mouse::MouseMotion;
+    use bevy::prelude::IntoScheduleConfigs;
+    use bevy::window::WindowEvent;
+    const HOLD_MS: u32 = 20;
+    const OFFSET: f32 = 0.25;
+    #[derive(Resource, Default)]
+    struct Burst(bool);
+    fn deliver(
+        mut burst: ResMut<Burst>,
+        mut plane: ResMut<ButtonInput<KeyCode>>,
+        mut keys: MessageWriter<KeyboardInput>,
+        mut moves: MessageWriter<MouseMotion>,
+        mut window: MessageWriter<WindowEvent>,
+    ) {
+        if !std::mem::take(&mut burst.0) {
+            return;
+        }
+        let motion = MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        };
+        let key = KeyboardInput {
+            key_code: KeyCode::F7,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: bevy::input::ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+        plane.press(KeyCode::F7);
+        keys.write(key.clone());
+        window.write(WindowEvent::KeyboardInput(key));
+        moves.write(motion);
+        window.write(WindowEvent::MouseMotion(motion));
+    }
+    let Some(mut rig) = aim_mouse_rig(0, OFFSET) else {
+        return;
+    };
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::Automatic)
+        .init_resource::<Burst>()
+        .init_resource::<InputQueue>()
+        .add_systems(
+            PreUpdate,
+            deliver.after(crate::loading_screen::input::CoverInput),
+        )
+        .add_systems(
+            Update,
+            snapshot_input_queue
+                .in_set(GameLoop::Input)
+                .after(crate::bindings::BindingSet),
+        );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(&format!(
+            r#"SetBinding("F7", "MOVEFORWARD")
+               hooksecurefunc("MoveForwardStart", function()
+                   local t = debugprofilestop()
+                   while debugprofilestop() - t < {HOLD_MS} do end
+               end)"#
+        ))
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    rig.run(1);
+    let before = cam_pitch(&mut rig);
+    rig.app.world_mut().resource_mut::<Burst>().0 = true;
+    rig.run(1);
+    let pitches: Vec<(u32, f32)> = rig
+        .app
+        .world()
+        .resource::<InputQueue>()
+        .0
+        .iter()
+        .filter_map(|(t, e)| match e {
+            MoveEvent::Pitch(p) => Some((*t, *p)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pitches.len(),
+        2,
+        "one pitch set per move: {:?}",
+        rig.app.world().resource::<InputQueue>().0
+    );
+    let [(t1, p1), (t2, p2)] = pitches[..] else {
+        unreachable!()
+    };
+    let step = p2 - p1;
+    assert!(step < -0.001, "each move turns the aim: {pitches:?}");
+    assert!(
+        (p1 - (OFFSET + before + step)).abs() < 1e-4,
+        "the first move's set is its own step from the start: {pitches:?}, start {before}"
+    );
+    assert!(
+        (p2 - (OFFSET + before + 2.0 * step)).abs() < 1e-4,
+        "the second move's set adds its own step: {pitches:?}, start {before}"
+    );
+    assert!(
+        (HOLD_MS - 1..10_000).contains(&t2.wrapping_sub(t1)),
+        "each move's set at its own clock: {pitches:?}"
+    );
+}
+
+/// The aim route is the mover's state at each move (`0x756f00` at `0x5fbb23` and again at
+/// `0x6025e1`): a move off land takes the camera route, the camera's pitch changing and the mover
+/// set to the row's offset past it, and a move on land takes the suppressed route, the camera's
+/// pitch held and the mover set by the move's delta.
+#[test]
+fn mouse_aim_route_follows_the_movers_flags_on_each_move() {
+    use crate::creature_anim::move_flags::{MoveFlags, SWIMMING};
+    use crate::game_loop::GameLoop;
+    use bevy::prelude::IntoScheduleConfigs;
+    const OFFSET: f32 = 0.5;
+    #[derive(Resource, Default)]
+    struct NextFlags(Option<MoveFlags>);
+    fn flip(mut next: ResMut<NextFlags>, mut player: ResMut<crate::player::Player>) {
+        if let Some(flags) = next.0.take() {
+            player.set_move_flags(flags);
+        }
+    }
+    let Some(mut rig) = aim_mouse_rig(0x4_0000, OFFSET) else {
+        return;
+    };
+    rig.app.init_resource::<NextFlags>().add_systems(
+        Update,
+        flip.in_set(GameLoop::Input)
+            .before(crate::bindings::BindingSet),
+    );
+    // Off land: the camera's pitch turns and the mover follows it past the row's offset.
+    let before = cam_pitch(&mut rig);
+    rig.app.world_mut().resource_mut::<NextFlags>().0 = Some(SWIMMING);
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        });
+    rig.run(1);
+    let cam = cam_pitch(&mut rig);
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        cam < before - 0.001,
+        "a move off land turns the camera's pitch: {before} -> {cam}"
+    );
+    assert!(
+        (p.driven.block.pitch - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the camera route sets the offset past the aim: {} vs {}",
+        p.driven.block.pitch,
+        OFFSET + p.mouse_aim_pitch()
+    );
+    let prev = p.driven.block.pitch;
+    let delta = cam - before;
+    // On land: the camera's pitch stays still and the mover moves by the move's delta.
+    rig.app.world_mut().resource_mut::<NextFlags>().0 = Some(MoveFlags::empty());
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        });
+    rig.run(1);
+    assert!(
+        (cam_pitch(&mut rig) - cam).abs() < 1e-5,
+        "a move on land holds the camera's pitch: {} vs {cam}",
+        cam_pitch(&mut rig)
+    );
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        (p.driven.block.pitch - (prev + delta)).abs() < 1e-4,
+        "the suppressed route sets the mover by the delta: {} vs {}",
+        p.driven.block.pitch,
+        prev + delta
+    );
+}
+
+/// The camera route runs on every syncing move with the row's offset (`0x5fbee8`): a horizontal
+/// move sets the mover back to the camera's aim pitch past the offset even when the camera's
+/// pitch did not change, and a vertical move sets the offset past the new aim, as one pitch set
+/// per move.
+#[test]
+fn the_camera_route_sets_the_offset_and_resets_a_key_moved_pitch_on_a_horizontal_move() {
+    use crate::game_loop::GameLoop;
+    use crate::player::move_queue::MoveEvent;
+    use bevy::prelude::IntoScheduleConfigs;
+    const OFFSET: f32 = 0.25;
+    let Some(mut rig) = aim_mouse_rig(0, OFFSET) else {
+        return;
+    };
+    rig.app.init_resource::<InputQueue>().add_systems(
+        Update,
+        snapshot_input_queue
+            .in_set(GameLoop::Input)
+            .after(crate::bindings::BindingSet),
+    );
+    // The pitch keys moved the mover away from the camera's aim.
+    let aim = cam_pitch(&mut rig);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .driven
+        .block
+        .pitch = 0.5;
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(-30.0, 0.0),
+        });
+    rig.run(1);
+    let pitched = |rig: &Rig| -> Vec<f32> {
+        rig.app
+            .world()
+            .resource::<InputQueue>()
+            .0
+            .iter()
+            .filter_map(|(_, e)| match e {
+                MoveEvent::Pitch(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    };
+    let sets = pitched(&rig);
+    assert_eq!(sets.len(), 1, "one pitch set for the move: {sets:?}");
+    assert!(
+        (cam_pitch(&mut rig) - aim).abs() < 1e-5,
+        "a horizontal move leaves the camera's pitch: {aim} -> {}",
+        cam_pitch(&mut rig)
+    );
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        (sets[0] - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the horizontal move sets the camera's aim pitch plus the offset: {sets:?}, aim {}",
+        p.mouse_aim_pitch()
+    );
+    assert!(
+        (p.driven.block.pitch - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the horizontal move reset the key-moved pitch: {} vs {}",
+        p.driven.block.pitch,
+        OFFSET + p.mouse_aim_pitch()
+    );
+    // A vertical move sets the offset past the camera's new aim pitch.
+    rig.app
+        .world_mut()
+        .write_message(bevy::input::mouse::MouseMotion {
+            delta: Vec2::new(0.0, 20.0),
+        });
+    rig.run(1);
+    let sets = pitched(&rig);
+    assert_eq!(sets.len(), 1, "one pitch set for the move: {sets:?}");
+    let p = rig.app.world().resource::<crate::player::Player>();
+    assert!(
+        p.mouse_aim_pitch() < aim - 0.001,
+        "the camera aim pitched: {aim} -> {}",
+        p.mouse_aim_pitch()
+    );
+    assert!(
+        (p.driven.block.pitch - (OFFSET + p.mouse_aim_pitch())).abs() < 1e-4,
+        "the vertical move sets the offset past the aim: {} vs {}",
+        p.driven.block.pitch,
+        OFFSET + p.mouse_aim_pitch()
+    );
+}
+
+/// The rest of `0x5fa790` refuses the mouse's vehicle pitch: a server path without `0x400`
+/// (`0x5fa7ee`-`0x5fa805`), a passenger transition (`0x5fa809` -> `0x74ba40`: the charmer's
+/// transition at `0x74baba`, the mover's and its charmer's anim wait at `0x74ba7a`/`0x74bac6`)
+/// and an active camera following another unit (`0x5fa85d`-`0x5fa873`).
+/// A vertical move sets the mover's pitch with the gate open and queues none in each closed state.
+#[test]
+fn a_gated_mouse_move_sets_no_vehicle_pitch() {
+    use crate::game_loop::GameLoop;
+    use crate::player::move_queue::MoveEvent;
+    use bevy::prelude::IntoScheduleConfigs;
+    let Some(mut rig) = aim_mouse_rig(0, 0.25) else {
+        return;
+    };
+    rig.app.init_resource::<InputQueue>().add_systems(
+        Update,
+        snapshot_input_queue
+            .in_set(GameLoop::Input)
+            .after(crate::bindings::BindingSet),
+    );
+    let sets = |rig: &mut Rig| -> Vec<f32> {
+        rig.app
+            .world()
+            .resource::<InputQueue>()
+            .0
+            .iter()
+            .filter_map(|(_, e)| match e {
+                MoveEvent::Pitch(p) => Some(*p),
+                _ => None,
+            })
+            .collect()
+    };
+    let move_vertical = |rig: &mut Rig| {
+        rig.app
+            .world_mut()
+            .write_message(bevy::input::mouse::MouseMotion {
+                delta: Vec2::new(0.0, 20.0),
+            });
+        rig.run(1);
+    };
+    move_vertical(&mut rig);
+    assert_eq!(sets(&mut rig).len(), 1, "the open gate pitches the mover");
+    // A server path on the mover whose flags lack 0x400.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .driven
+        .path = Some(benilla_movement::spline::Path {
+        duration_ms: 60_000,
+        ..Default::default()
+    });
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a path without 0x400 refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .driven
+        .path = None;
+    // Our seat entering: the charmer is in a transition.
+    let me = entity(&rig, ME);
+    rig.app
+        .world_mut()
+        .get_mut::<crate::vehicle::Passenger>(me)
+        .expect("seated")
+        .state = 1;
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a seat transition refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .get_mut::<crate::vehicle::Passenger>(me)
+        .expect("seated")
+        .state = 3;
+    // The charmer waits for the vehicle's transition anim (`flag 0x200`, `0x748073`).
+    let demolisher = entity(&rig, DEMOLISHER);
+    rig.app
+        .world_mut()
+        .entity_mut(me)
+        .insert(crate::vehicle::TransitWait::for_test(demolisher));
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a charmer waiting for the anim refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .entity_mut(me)
+        .remove::<crate::vehicle::TransitWait>();
+    // The mover waits for its own vehicle's transition anim (`0x74ba6d`-`0x74ba7a`).
+    rig.app
+        .world_mut()
+        .entity_mut(demolisher)
+        .insert(crate::vehicle::TransitWait::for_test(demolisher));
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a mover waiting for its vehicle's anim refuses the pitch"
+    );
+    rig.app
+        .world_mut()
+        .entity_mut(demolisher)
+        .remove::<crate::vehicle::TransitWait>();
+    // The active camera follows another unit than the mover.
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::far_sight::FarSightCamera>()
+        .0 = Some(ME);
+    move_vertical(&mut rig);
+    assert!(
+        sets(&mut rig).is_empty(),
+        "a camera following another unit refuses the pitch"
+    );
+}

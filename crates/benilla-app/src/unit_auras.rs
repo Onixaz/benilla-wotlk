@@ -70,9 +70,10 @@ pub(crate) enum AuraEdge {
 }
 
 /// A unit's live auras by slot, and the order the aura UI lists them in. A record without an
-/// effect bit is an empty slot to every reader the client has (`0x72f7a5`, `0x72c5e6`), so it is
-/// not kept.
+/// effect bit is an empty slot to every aura reader (`0x72f7a5`, `0x72c5e6`); only its spell and
+/// caster are kept, for the spell-id walks and the display-change re-add.
 #[derive(Component, Debug, Default, Clone, PartialEq)]
+#[require(crate::entities::mount::MountAnim)]
 #[component(storage = "SparseSet")]
 pub(crate) struct UnitAuras {
     by_slot: BTreeMap<u8, UnitAura>,
@@ -83,14 +84,24 @@ pub(crate) struct UnitAuras {
     /// Packets folded in: each signals `UNIT_AURA` for its unit, whether or not a slot moved
     /// (`0x72f5d0`, deduplicated per unit by the queue `0x6143f0`).
     packets: u64,
-    /// Slots holding a spell with no effect bit: no reader sees them but the spell-id walk.
-    inactive: BTreeMap<u8, u32>,
+    /// `ALL` packets folded in: each re-adds every live slot through the applied core
+    /// (`0x72f904`, `0x72f97d`), whatever its previous state.
+    all_packets: u64,
+    /// Slots holding a spell with no effect bit, with the caster guid the display-change re-add
+    /// reads (`0x728e70`, `0x724c77`): no reader of auras sees them, but the spell-id walks and
+    /// the re-add do.
+    inactive: BTreeMap<u8, (u32, u64)>,
 }
 
 impl UnitAuras {
     /// Packets folded in so far, which a `UNIT_AURA` feed compares.
     pub(crate) fn packets(&self) -> u64 {
         self.packets
+    }
+
+    /// `ALL` packets folded in so far, which the applied core compares to re-add every live slot.
+    pub(crate) fn all_packets(&self) -> u64 {
+        self.all_packets
     }
 
     /// Folds one packet in: `ALL` empties every slot first (`0x72f659`-`0x72f69f`), then each
@@ -100,6 +111,7 @@ impl UnitAuras {
     pub(crate) fn apply(&mut self, update: &AuraUpdate, now: f64) {
         self.packets = self.packets.wrapping_add(1);
         if update.all {
+            self.all_packets = self.all_packets.wrapping_add(1);
             self.by_slot.clear();
             self.inactive.clear();
         }
@@ -113,7 +125,8 @@ impl UnitAuras {
                 None => {
                     self.by_slot.remove(slot);
                     if let Some(r) = record.filter(|r| r.spell_id != 0) {
-                        self.inactive.insert(*slot, r.spell_id);
+                        self.inactive
+                            .insert(*slot, (r.spell_id, r.caster.unwrap_or(update.unit)));
                     }
                 }
             }
@@ -169,7 +182,7 @@ impl UnitAuras {
     /// Any slot holds `spell_id`, an effect applied or not (`0x7282a0`).
     pub(crate) fn holds_spell(&self, spell_id: u32) -> bool {
         self.by_slot.values().any(|a| a.spell_id == spell_id)
-            || self.inactive.values().any(|&s| s == spell_id)
+            || self.inactive.values().any(|&(s, _)| s == spell_id)
     }
 
     /// A slot holds `spell_id` with an effect bit set (`0x728300`).
@@ -190,7 +203,7 @@ impl UnitAuras {
             .chain(
                 self.inactive
                     .iter()
-                    .map(|(&slot, &spell)| (slot, spell, 0.0)),
+                    .map(|(&slot, &(spell, _))| (slot, spell, 0.0)),
             )
             .collect();
         slots.sort_by_key(|&(slot, ..)| slot);
@@ -203,6 +216,17 @@ impl UnitAuras {
     /// Live auras by ascending slot.
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &UnitAura> + '_ {
         self.by_slot.values()
+    }
+    /// Slots holding a spell with no effect bit, ascending slot, with their caster guid: the
+    /// display-change re-add applies every one (`0x728e70`).
+    pub(crate) fn inactive(&self) -> impl Iterator<Item = (u8, u32, u64)> + '_ {
+        self.inactive
+            .iter()
+            .map(|(&slot, &(spell, caster))| (slot, spell, caster))
+    }
+    /// The caster guid of the inactive slot `slot`.
+    pub(crate) fn inactive_caster(&self, slot: u8) -> Option<u64> {
+        self.inactive.get(&slot).map(|&(_, caster)| caster)
     }
     /// Live auras in display order, the order `UnitAura`'s index counts (`0x72c9b0`).
     pub(crate) fn listed(&self) -> impl Iterator<Item = &UnitAura> + '_ {
@@ -640,6 +664,22 @@ mod tests {
         assert_eq!((a.slot, a.spell_id, a.caster), (3, 43039, UNIT));
         assert_eq!(a.duration_ms, 60_000);
         assert!((a.expires_at - 40.0).abs() < 1e-9);
+    }
+
+    /// A record with no effect bit is an inactive slot with its caster guid, not a live aura, for
+    /// the display-change re-add (`0x728e70`, `0x724c77`).
+    #[test]
+    fn an_inactive_slot_keeps_its_caster_for_the_display_change_re_add() {
+        let mut t = UnitAuras::default();
+        t.apply(
+            &update(false, vec![(2, Some(rec(61451, 0, Some(0x99))))]),
+            0.0,
+        );
+        assert_eq!(t.iter().count(), 0);
+        assert!(t.holds_spell(61451));
+        assert_eq!(t.inactive().collect::<Vec<_>>(), vec![(2, 61451, 0x99)]);
+        assert_eq!(t.inactive_caster(2), Some(0x99));
+        assert!(!t.has_applied(61451));
     }
 
     #[test]

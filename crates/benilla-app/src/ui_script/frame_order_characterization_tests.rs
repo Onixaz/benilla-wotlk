@@ -236,15 +236,18 @@ fn a_bindings_cast_and_a_handlers_send_in_one_frame() {
 
 /// The idle's handler list (`0x4804f0`) as 12340 keeps it: the console's at 7.0 ahead of all
 /// (`0x76601d`); the glue idle from process start
-/// (`0x4dbb27`) runs behind every later registration; after a fresh login the client idle runs
-/// ahead of the UI idle, the UI init (`0x4055f6`) registering before the world entry
-/// (`0x40566e`); a `/reload` re-registers the UI idle inside its shutdown and init (`0x52b03e`,
-/// `0x52b043`), in front of the client idle; and a character with no auto-ranged spell enters
-/// melee, which registers nothing (`0x6e4a94` -> `0x6e2610`).
+/// (`0x4dbb27`) runs behind every later registration; the world init registers the zone sounds'
+/// idle and the water sounds' at 0.0 (`0x4055e7` -> `0x4c9bd7`, `0x4c9bdf` -> `0x4d2747`), equal
+/// priorities running last-registered first (`0x4804f0`), so the water sounds run ahead of the
+/// zone sounds; after a fresh login the client idle runs ahead of the UI idle, the UI init
+/// (`0x4055f6`) registering before the world entry (`0x40566e`); a `/reload` re-registers the UI
+/// idle inside its shutdown and init (`0x52b03e`, `0x52b043`), in front of the client idle; and a
+/// character with no auto-ranged spell enters melee, which registers nothing (`0x6e4a94` ->
+/// `0x6e2610`).
 #[test]
 fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     use crate::game_loop::{IdleHandler, IdleList};
-    use IdleHandler::{Client, Console, Glue, Movement, Ui, WorldFrame};
+    use IdleHandler::{Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds};
     const MOB: u64 = 0xF130_0000_0300_0001;
     // A human (faction template 1) against a monster (14), hostile to all.
     let Some(mut rig) = Rig::login(&[
@@ -256,14 +259,32 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     let order = |rig: &Rig| rig.app.world().resource::<IdleList>().order();
     assert_eq!(
         order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "a fresh login"
     );
     lua(&mut rig, "ReloadUI()");
     rig.run(3);
     assert_eq!(
         order(&rig),
-        [Console, Movement, Ui, Client, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "after a /reload"
     );
     rig.packets(
@@ -292,7 +313,16 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     rig.run(1);
     assert_eq!(
         order(&rig),
-        [Console, Movement, Ui, Client, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "a melee attack"
     );
     rig.packets(
@@ -305,7 +335,16 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
     );
     assert_eq!(
         order(&rig),
-        [Console, Movement, Ui, Client, Glue, WorldFrame],
+        [
+            Console,
+            Movement,
+            Ui,
+            Client,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame
+        ],
         "the attack stopped"
     );
 }
@@ -455,7 +494,7 @@ fn repeat_signals(seen: &[super::characterization_tests::Seen]) -> Vec<String> {
 #[test]
 fn a_hunters_attack_in_melee_reach() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, rx)) = hunter() else {
         return;
@@ -466,7 +505,17 @@ fn a_hunters_attack_in_melee_reach() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
@@ -477,7 +526,9 @@ fn a_hunters_attack_in_melee_reach() {
 /// and auto-combat never registers; the swing goes out.
 #[test]
 fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
-    use crate::game_loop::IdleHandler::{Client, Console, Glue, Movement, Ui, WorldFrame};
+    use crate::game_loop::IdleHandler::{
+        Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
+    };
     let Some((mut rig, rx)) = hunter() else {
         return;
     };
@@ -490,7 +541,16 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), ["swing"]);
 }
@@ -505,7 +565,7 @@ fn a_hunters_auto_ranged_off_then_attack_in_one_call_enters_melee() {
 #[test]
 fn a_hunters_attack_at_range() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, rx)) = hunter() else {
         return;
@@ -517,7 +577,17 @@ fn a_hunters_attack_at_range() {
     let seen = rig.packets(Vec::new(), 2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(
@@ -531,7 +601,16 @@ fn a_hunters_attack_at_range() {
     let seen = rig.packets(Vec::new(), 1);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(attack_sends(&rx), Vec::<String>::new());
     assert_eq!(repeat_signals(&seen), ["STOP_AUTOREPEAT_SPELL"]);
@@ -545,7 +624,7 @@ fn a_hunters_attack_at_range() {
 #[test]
 fn a_hunters_auto_shot_press_at_range() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, rx)) = hunter() else {
         return;
@@ -557,7 +636,17 @@ fn a_hunters_auto_shot_press_at_range() {
     let seen = rig.packets(Vec::new(), 2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     assert_eq!(
         (
@@ -582,7 +671,17 @@ fn a_hunters_auto_shot_press_at_range() {
     );
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
 }
 
@@ -922,6 +1021,64 @@ fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
     );
 }
 
+/// The tap, and how many commands stood on it each time the UI idle's unique signals went out.
+#[derive(Resource)]
+struct TapAtFlush(Receiver<ClientCommand>, Vec<usize>);
+
+fn count_at_flush(mut tap: ResMut<TapAtFlush>) {
+    let n = tap.0.len();
+    tap.1.push(n);
+}
+
+/// A held move key's start goes out in the movement idle, ahead of the UI idle's unique signals in
+/// the same frame: the key's call only queues the start on the mover (`0x5faf70` -> `0x72e5d0`),
+/// the movement idle at 2.0 (`0x6f1490`, registered at `0x4015d3`) sends it from its update
+/// (`0x6ef860` at `0x6f0b58`), and the UI idle at 0.0 (`0x52af40`) sends the signals after it
+/// (`0x52b247` -> `0x614760`). The input control's per-frame step (`0x5fab70`) reads no key, so the
+/// held key sends no second start.
+#[test]
+fn a_held_keys_move_start_goes_out_ahead_of_the_ui_idles_signals() {
+    let Some((mut rig, rx)) = hearth_caster() else {
+        return;
+    };
+    rig.app
+        .insert_resource(TapAtFlush(rx.clone(), Vec::new()))
+        .add_systems(
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+            count_at_flush.after(super::live::flush_unique_signals),
+        );
+    rig.run(1);
+    rx.try_iter().count();
+    let frame = |rig: &mut Rig| {
+        rig.app.world_mut().resource_mut::<TapAtFlush>().1.clear();
+        rig.run(1);
+        let at_flush = rig.app.world().resource::<TapAtFlush>().1.clone();
+        let moves: Vec<usize> = rx
+            .try_iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c, ClientCommand::Move { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        (moves, at_flush)
+    };
+    key_code(&mut rig, KeyCode::F6, true);
+    let (pressed, at_flush) = frame(&mut rig);
+    assert_eq!(at_flush.len(), 1, "one UI idle a frame");
+    assert!(
+        pressed.len() == 1 && pressed[0] < at_flush[0],
+        "the start is on the tap when the signals go out: moves at {pressed:?}, {} commands at \
+         the flush",
+        at_flush[0]
+    );
+    let (held, _) = frame(&mut rig);
+    assert!(
+        held.is_empty(),
+        "the held key starts nothing again: {held:?}"
+    );
+    key_code(&mut rig, KeyCode::F6, false);
+    rig.run(1);
+}
+
 /// The mouse speed each frame's movement idle read, captured just ahead of our control.
 #[derive(Resource, Default)]
 struct ControlSpeeds(Vec<f32>);
@@ -965,7 +1122,7 @@ fn a_presss_mouse_speed_reaches_the_movement_idle_in_the_same_frame() {
 #[test]
 fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     use crate::game_loop::IdleHandler::{
-        AutoCombat, Client, Console, Glue, Movement, Ui, WorldFrame,
+        AutoCombat, Client, Console, Glue, Movement, Ui, WaterSounds, WorldFrame, ZoneSounds,
     };
     let Some((mut rig, _rx)) = hunter() else {
         return;
@@ -975,7 +1132,17 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     rig.run(2);
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, AutoCombat, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            AutoCombat,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
     rig.take();
     let seen = rig.packets(
@@ -996,7 +1163,16 @@ fn a_cancel_combats_teardown_signals_in_its_packets_turn() {
     );
     assert_eq!(
         idle_order(&rig),
-        [Console, Movement, Client, Ui, Glue, WorldFrame]
+        [
+            Console,
+            Movement,
+            Client,
+            Ui,
+            WaterSounds,
+            ZoneSounds,
+            Glue,
+            WorldFrame,
+        ]
     );
 }
 
@@ -1351,4 +1527,203 @@ fn a_due_area_trigger_claim_goes_out_before_the_frames_packet_answers() {
         })
         .collect();
     assert_eq!(sent, ["claim 101", "time sync 9"]);
+}
+
+/// The speaker whose bubble the world frame's work watches for.
+#[derive(Resource)]
+struct BubbleSpeaker(Entity);
+
+/// What the world frame's work read of the chat bubbles' active set, each frame after its
+/// `OnUpdate`.
+#[derive(Resource, Default)]
+struct BubbleAtWorldFrame(Vec<bool>);
+
+fn read_bubble_active(
+    active: Res<crate::chat_bubble::BubblesActive>,
+    speaker: Res<BubbleSpeaker>,
+    mut seen: ResMut<BubbleAtWorldFrame>,
+) {
+    seen.0.push(active.0.contains(&speaker.0));
+}
+
+/// The chat bubbles' world step (`0x4fa057` -> `0x56d050`) runs in the world frame's work after
+/// its own `OnUpdate` (`0x4fa052`), so a read there sees the active set this frame's step wrote
+/// `[true, true]` over two frames.
+#[test]
+fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
+    const SPEAKER: u64 = 0xF130_0000_0B00_0011;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    let me = world
+        .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+        .single(world)
+        .expect("our body")
+        .translation;
+    let speaker = world
+        .spawn((
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: None,
+                scale: 1.0,
+            },
+            crate::net::Guid(SPEAKER),
+            Transform::from_translation(me + Vec3::new(5.0, 0.0, 0.0)),
+        ))
+        .id();
+    rig.app
+        .insert_resource(BubbleSpeaker(speaker))
+        .init_resource::<BubbleAtWorldFrame>()
+        .add_systems(
+            crate::game_loop::WorldFrameWork,
+            read_bubble_active.after(crate::target::WorldPick),
+        );
+    rig.run(1);
+    rig.app
+        .world_mut()
+        .resource_mut::<BubbleAtWorldFrame>()
+        .0
+        .clear();
+    crate::chat_bubble::spawn_bubble(
+        rig.app.world_mut(),
+        SPEAKER,
+        crate::ui_chat::ChatEventKind::Say,
+        "hello there",
+    );
+    rig.run(2);
+    assert_eq!(
+        rig.app.world().resource::<BubbleAtWorldFrame>().0,
+        [true, true],
+        "the world frame's slot after its OnUpdate sees this frame's step"
+    );
+}
+
+/// What the plate focus resource held as the world frame's work began, ahead of the focus pick.
+#[derive(Resource, Default)]
+struct PlateHoverAtWork(Vec<Option<Entity>>);
+
+fn read_plate_hover_at_work(
+    hover: Option<Res<crate::vplates::PlateHover>>,
+    mut seen: ResMut<PlateHoverAtWork>,
+) {
+    seen.0.push(hover.and_then(|h| h.0));
+}
+
+/// The nameplate focus pick (`0x4fa0e3`, `0x4fa0ee`) runs in the world frame's slot after its
+/// `OnUpdate` (`0x4fa052`) and before the frames later in the walk: with the pointer on a plate
+/// whose unit has no world geometry, the world frame's work starts with no plate focus (the pick
+/// is not earlier), the hooked `OnUpdate` reads no mouseover, the pick sets the focus, and a
+/// `WorldFrame` child's `OnUpdate` reads the plate's unit in the same frame.
+#[test]
+fn the_nameplate_focus_against_the_world_frames_on_update() {
+    const PAL: u64 = 0x51;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![npc_create(PAL, 0)], 2);
+    lua(
+        &mut rig,
+        r#"CHARZ_FOCUS = {}
+           WorldFrame:EnableMouse(true)
+           WorldFrame:HookScript("OnUpdate", function()
+               CHARZ_FOCUS[#CHARZ_FOCUS + 1] = "wf " .. tostring(UnitGUID("mouseover"))
+           end)
+           local child = CreateFrame("Frame", nil, WorldFrame)
+           child:SetScript("OnUpdate", function()
+               CHARZ_FOCUS[#CHARZ_FOCUS + 1] = "child " .. tostring(UnitGUID("mouseover"))
+           end)"#,
+    );
+    rig.app
+        .insert_resource(PlateHoverAtWork::default())
+        .add_systems(
+            crate::game_loop::WorldFrameWork,
+            read_plate_hover_at_work.before(crate::target::WorldPick),
+        );
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        crate::vplates::test_plate::walk(s, &[PAL]);
+        s.resolve();
+        s.mouse_move(500.0, 384.0);
+    })
+    .expect("a VM");
+    rig.run(1);
+    let log = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<String>>("local t = CHARZ_FOCUS CHARZ_FOCUS = {} return t")
+    })
+    .expect("a VM")
+    .expect("the log");
+    assert_eq!(
+        log,
+        ["wf nil".to_string(), format!("child {}", guid_text(PAL)),]
+    );
+    assert_eq!(
+        rig.app.world().resource::<PlateHoverAtWork>().0,
+        [None],
+        "the world frame's work begins before the pick sets the plate focus"
+    );
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::vplates::PlateHover>()
+            .0
+            .is_some(),
+        "and the pick runs later in the world frame's work"
+    );
+}
+
+/// What the bubbles' render read of the active set, each frame, just ahead of its draw.
+#[derive(Resource, Default)]
+struct BubbleAtDraw(Vec<bool>);
+
+fn read_bubble_at_draw(
+    active: Res<crate::chat_bubble::BubblesActive>,
+    speaker: Res<BubbleSpeaker>,
+    mut seen: ResMut<BubbleAtDraw>,
+) {
+    seen.0.push(active.0.contains(&speaker.0));
+}
+
+/// The chat bubbles' world step (`0x4fa057` -> `0x56d050`) is done in the world frame's slot of
+/// the walk, so the paint's bubble render (`0x56c340`) after the walk draws the set this frame's
+/// step left: a line's first frame is already live ahead of the draw.
+#[test]
+fn the_bubbles_render_reads_the_world_steps_set_of_the_same_frame() {
+    const SPEAKER: u64 = 0xF130_0000_0B00_0012;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    let me = world
+        .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+        .single(world)
+        .expect("our body")
+        .translation;
+    let speaker = world
+        .spawn((
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: None,
+                scale: 1.0,
+            },
+            crate::net::Guid(SPEAKER),
+            Transform::from_translation(me + Vec3::new(0.0, 0.0, 4.0)),
+        ))
+        .id();
+    rig.app
+        .insert_resource(BubbleSpeaker(speaker))
+        .init_resource::<BubbleAtDraw>()
+        .add_systems(
+            PostUpdate,
+            read_bubble_at_draw.before(crate::chat_bubble::BubbleSet),
+        );
+    rig.run(1);
+    rig.app.world_mut().resource_mut::<BubbleAtDraw>().0.clear();
+    crate::chat_bubble::spawn_bubble(
+        rig.app.world_mut(),
+        SPEAKER,
+        crate::ui_chat::ChatEventKind::Say,
+        "well met",
+    );
+    rig.run(1);
+    assert_eq!(rig.app.world().resource::<BubbleAtDraw>().0, [true]);
 }

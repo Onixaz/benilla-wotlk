@@ -43,11 +43,7 @@ impl Plugin for UiTextPlugin {
         // both reach this frame's draw.
         app.init_resource::<GlyphUploadQueue>()
             // The text engine's build, no 12340 counterpart, ahead of the UI render's first draw.
-            .add_systems(
-                PostUpdate,
-                init.before(crate::area::ZoneEventsSet)
-                    .in_set(crate::game_loop::RenderStep::Ahead),
-            )
+            .add_systems(PostUpdate, init.in_set(crate::game_loop::RenderStep::Ahead))
             .add_systems(PostUpdate, publish_sheet.in_set(GlyphSheetPublish));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
