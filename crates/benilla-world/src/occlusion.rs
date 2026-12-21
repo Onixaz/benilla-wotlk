@@ -1918,27 +1918,41 @@ impl OcclusionQueries {
 
     /// The volume query (`0x007cce00`) on a WoW-space sphere.
     pub fn volumes_occlude(&self, center: Vec3, radius: f32) -> bool {
-        self.volumes.query(center, radius)
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        let hit = self.volumes.query(center, radius);
+        if hit {
+            self.volume_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        hit
     }
 
     /// The buffer query (`0x0078fc40`) on the frame's finished heights.
     pub fn buffer_occludes(&self, center: Vec3, radius: f32) -> bool {
-        self.buffer.query(center, radius, 0)
+        self.count_buffer_query(|| self.buffer.query(center, radius, 0))
     }
 
     /// The buffer query (`0x0078fc40`) on the heights distance `bucket`'s object cull reads.
     pub fn buffer_occludes_in_bucket(&self, center: Vec3, radius: f32, bucket: u8) -> bool {
-        self.buffer.query_in_bucket(center, radius, 0, bucket)
+        self.count_buffer_query(|| self.buffer.query_in_bucket(center, radius, 0, bucket))
     }
 
     /// The buffer box query (`0x0078fdc0`) on the finishing buffer.
     pub fn buffer_box_occludes(&self, lo: Vec3, hi: Vec3, flags: u8) -> bool {
-        self.buffer.query_box(lo, hi, flags)
+        self.count_buffer_query(|| self.buffer.query_box(lo, hi, flags))
     }
 
     /// The buffer box query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads.
     pub fn buffer_box_occludes_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
-        self.buffer.query_box_in_bucket(lo, hi, flags, bucket)
+        self.count_buffer_query(|| self.buffer.query_box_in_bucket(lo, hi, flags, bucket))
+    }
+
+    fn count_buffer_query(&self, query: impl FnOnce() -> bool) -> bool {
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        let hit = query();
+        if hit {
+            self.buffer_hits.fetch_add(1, Ordering::Relaxed);
+        }
+        hit
     }
 
     /// Whether a WoW-space sphere is occluded: the volumes query then the buffer query
@@ -1965,12 +1979,7 @@ impl OcclusionQueries {
         flags: u8,
         bucket: u8,
     ) -> bool {
-        self.queries.fetch_add(1, Ordering::Relaxed);
-        let hit = self.buffer.query_in_bucket(center, radius, flags, bucket);
-        if hit {
-            self.buffer_hits.fetch_add(1, Ordering::Relaxed);
-        }
-        hit
+        self.count_buffer_query(|| self.buffer.query_in_bucket(center, radius, flags, bucket))
     }
 
     /// Whether a WoW-space sphere is occluded by the volumes query and then the buffer query
@@ -2001,7 +2010,8 @@ impl OcclusionQueries {
     }
 
     /// The query work counts since the frame's build started: `(queries, volume hits, buffer
-    /// hits)`.
+    /// hits)`, one query per sphere or box query call (`0x7cce00`, `0x78fc40`, `0x78fdc0`), the
+    /// combined sphere occlude counting once.
     pub fn query_counts(&self) -> (u32, u32, u32) {
         (
             self.queries.load(Ordering::Relaxed),
