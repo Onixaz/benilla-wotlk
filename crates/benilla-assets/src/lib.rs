@@ -46,6 +46,8 @@ pub use adt::{
 pub use wdt::{WdtIndex, WdtIndexLoader};
 mod blp;
 pub use blp::{BlpImageLoader, BlpLoaderSettings, BlpVariant};
+mod failed_texture;
+pub use failed_texture::{failed_texture_image, FAILED_TEXTURE_RGBA};
 /// Whether this GPU takes WoW's stored DXT blocks, and the chain form that follows.
 mod gpu_blp;
 pub use gpu_blp::{bc_supported, for_upload, publish_bc_support, BlpGpuSupportPlugin, UploadChain};
@@ -256,6 +258,7 @@ pub fn register_asset_loaders(app: &mut App) {
     app.register_asset_loader(WmoModelLoader::with_chain(chain.clone()));
     app.register_asset_loader(AdtLoader::with_chain(liquid, chain));
     app.register_asset_loader(WdtIndexLoader);
+    app.add_systems(Update, failed_texture::failed_textures_draw_green);
     // The materials' WGSL, compiled in; it too needs `AssetPlugin` first.
     materials::register_shaders(app);
 }

@@ -415,7 +415,7 @@ fn build_skyboxes(
             let texture = sub
                 .texture
                 .as_deref()
-                .and_then(|t| world_assets.texture(t, (sub.wrap_x, sub.wrap_y), &mut images));
+                .map(|t| world_assets.texture(t, (sub.wrap_x, sub.wrap_y), &mut images));
             let combiner = sub.combiner.clone().map(|mut c| {
                 c.uv1 = None;
                 c
@@ -423,7 +423,7 @@ fn build_skyboxes(
             let texture2 = combiner
                 .as_ref()
                 .and_then(|c| c.texture2.as_deref().map(|t| (t, c.wrap2)))
-                .and_then(|(t, wrap)| world_assets.texture(t, wrap, &mut images));
+                .map(|(t, wrap)| world_assets.texture(t, wrap, &mut images));
             let skinned = rig_slot.is_some()
                 && sub.joints.iter().zip(&sub.weights).any(|(j, w)| {
                     (0..4).any(|k| {
