@@ -72,8 +72,7 @@ pub struct ChunkMesh {
     pub alpha_map: Option<Vec<u8>>,
     /// The baked MCSH shadow, a byte per texel over `SHADOW_MAP_SIZE`² (255 shadowed, 0 lit).
     pub shadow: Option<Vec<u8>>,
-    /// The raw MCSH bitmap, which the reference's shadow query (`0x7a06a0`) reads directly rather
-    /// than the render texels' unfixed last-row copy.
+    /// The raw MCSH bitmap the reference's shadow query reads (`0x7a06a0`).
     pub mcsh: Option<Vec<u8>>,
     /// The MHDR byte `0x30` MCSH reduction shift (`0x7a06a0`), clamped to 6.
     pub shadow_shift: u8,
@@ -404,8 +403,8 @@ fn chunk_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<&ChunkMesh> {
     tile_chunk(chunks, wow, chunk_index(wow), 4, 0).map(|(chunk, _, _)| chunk)
 }
 
-/// A chunk and geometric cell of a partial or multi-tile slice covering `wow`: the footprint test
-/// the full tile's integer index replaces, tolerant of a snapped vertex a hair past the seam.
+/// A chunk and geometric cell of a partial or multi-tile slice covering `wow`, by footprint,
+/// tolerant of a snapped vertex a hair past the seam.
 fn walk_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<(&ChunkMesh, u32, u32)> {
     const EDGE: f32 = 1.0e-3;
     chunks.iter().find_map(|c| {
