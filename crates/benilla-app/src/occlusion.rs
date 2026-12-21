@@ -10,7 +10,7 @@ use benilla_world::doodad_anim::DoodadAnimHost;
 use benilla_world::liquid::LiquidBounds;
 use benilla_world::occlusion::{
     def_walk_queues_occluders, wmo_occluder_world_point, OcclusionFrame, OcclusionQueries,
-    WorldCulling, DEF_PREPARED,
+    WorldCulling, WorldLowDetail, DEF_PREPARED,
 };
 use benilla_world::scene_list::{placed_bucket, Placed, SceneRooms, SortView};
 use benilla_world::schedule::{WorldLive, WorldWork};
@@ -156,13 +156,20 @@ fn show_cull(world: &mut World, _args: &str) -> Vec<String> {
     }]
 }
 
-/// The occlusion queries' builder system and the `showCull` console command.
+/// `/console showLowDetail`: toggles terrain low detail (the world's enable word `0x00cd774c` bit
+/// `0x4000000`, `0x0077f820`), which gates the far horizon (`0x00791989`).
+fn show_low_detail(_world: &mut World, _args: &str) -> Vec<String> {
+    Vec::new()
+}
+
+/// The occlusion queries' builder system, the `showCull` and `showLowDetail` console commands.
 pub(crate) struct OcclusionPlugin;
 
 impl Plugin for OcclusionPlugin {
     fn build(&self, app: &mut App) {
         use crate::console::ConsoleCommandApp;
         app.init_resource::<WorldCulling>()
+            .init_resource::<WorldLowDetail>()
             .init_resource::<OcclusionQueries>()
             .init_resource::<SortPortalView>()
             .add_systems(
@@ -180,6 +187,11 @@ impl Plugin for OcclusionPlugin {
                 "showCull",
                 "Toggle terrain culling (the occlusion buffer).",
                 show_cull,
+            )
+            .console_command(
+                "showLowDetail",
+                "Toggle terrain low detail (the far horizon).",
+                show_low_detail,
             );
     }
 }
@@ -559,6 +571,32 @@ mod tests {
             "culling off: the buffer is not filled"
         );
         assert!(linked(&app, low), "culling off: the object is not occluded");
+    }
+
+    /// `showLowDetail` (`0x77f820`) toggles the low-detail enable bit (`0xcd774c` bit `0x4000000`,
+    /// set at boot by `0x780f5b`): the command clears it, says so, and sets it again; the far
+    /// horizon cull reads it (`0x791989`).
+    #[test]
+    fn show_low_detail_toggles_the_low_detail_bit() {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        assert!(
+            app.world().resource::<WorldLowDetail>().0,
+            "the low-detail bit is on at boot"
+        );
+        let lines = show_low_detail(app.world_mut(), "");
+        assert_eq!(
+            lines,
+            vec!["terrain low detail disabled".to_string()],
+            "the command reports the bit cleared"
+        );
+        assert!(!app.world().resource::<WorldLowDetail>().0);
+        let lines = show_low_detail(app.world_mut(), "");
+        assert_eq!(
+            lines,
+            vec!["terrain low detail enabled".to_string()],
+            "the command reports the bit set again"
+        );
+        assert!(app.world().resource::<WorldLowDetail>().0);
     }
 
     /// The synthetic map 0 wall at x = 0: the point `k` yd along its normal and the look

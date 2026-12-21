@@ -476,7 +476,7 @@ mod horizon_tests {
 
     /// The horizon area cull (`0x791980` -> `0x7cc0b0`) on one tile through the real system:
     /// `eye` and `look` in WoW axes, its `farclip` and `horizon_scale`, the query tables and the
-    /// portal view.
+    /// portal view, with the low-detail bit on.
     #[allow(clippy::too_many_arguments)] // one test rig's inputs
     fn cull_one(
         eye: [f32; 3],
@@ -488,6 +488,33 @@ mod horizon_tests {
         occluders: Vec<WorldOccluderDef>,
         portal: crate::wmo_portal::SortPortalView,
     ) -> Visibility {
+        cull_one_with_low_detail(
+            eye,
+            look,
+            farclip,
+            horizon_scale,
+            bounds,
+            volumes,
+            occluders,
+            portal,
+            true,
+        )
+    }
+
+    /// [`cull_one`] with the low-detail enable bit set to `low_detail` (`0xcd774c` bit
+    /// `0x4000000`).
+    #[allow(clippy::too_many_arguments)] // one test rig's inputs
+    fn cull_one_with_low_detail(
+        eye: [f32; 3],
+        look: [f32; 3],
+        farclip: f32,
+        horizon_scale: f32,
+        bounds: WdlAreaBounds,
+        volumes: Vec<VolumeDef>,
+        occluders: Vec<WorldOccluderDef>,
+        portal: crate::wmo_portal::SortPortalView,
+        low_detail: bool,
+    ) -> Visibility {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.insert_resource(crate::view::ViewDistance {
@@ -497,6 +524,7 @@ mod horizon_tests {
             horizon_scale,
         });
         app.insert_resource(portal);
+        app.insert_resource(crate::occlusion::WorldLowDetail(low_detail));
         let t =
             Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y);
         let gt = GlobalTransform::from(t);
@@ -528,6 +556,44 @@ mod horizon_tests {
             .entity(tile)
             .get::<Visibility>()
             .expect("visibility")
+    }
+
+    /// The low-detail enable bit (`0xcd774c` bit `0x4000000`, on at boot at `0x780f5b`) gates the
+    /// horizon cull: `0x791980` returns early when it is clear (`0x791989`), so no far tile is
+    /// drawn. `showLowDetail` (`0x77f820`) toggles it.
+    #[test]
+    fn the_low_detail_bit_gates_the_horizon_cull() {
+        let kept = bounds_of(400.0, 500.0, -50.0, 50.0, 0.0, 10.0);
+        assert_eq!(
+            cull_one_with_low_detail(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                350.0,
+                4.0,
+                kept,
+                Vec::new(),
+                Vec::new(),
+                open(),
+                true
+            ),
+            Visibility::Inherited,
+            "low detail on: the tile inside the horizon frustum is drawn"
+        );
+        assert_eq!(
+            cull_one_with_low_detail(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                350.0,
+                4.0,
+                kept,
+                Vec::new(),
+                Vec::new(),
+                open(),
+                false
+            ),
+            Visibility::Hidden,
+            "low detail off: the horizon cull returns early and hides every tile"
+        );
     }
 
     /// The low-detail area's box and sphere (`0x7cc310`): the tile's fixed square and the height

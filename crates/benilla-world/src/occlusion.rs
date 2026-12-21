@@ -1705,6 +1705,18 @@ impl Default for WorldCulling {
     }
 }
 
+/// Whether the far horizon's low-detail areas are drawn: the world's enable word (`0x00cd774c`)
+/// bit `0x4000000`, set at boot (`0x00780f5b`) and toggled by the `showLowDetail` console
+/// command (`0x0077f820`); clear, the horizon cull returns early (`0x00791989`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldLowDetail(pub bool);
+
+impl Default for WorldLowDetail {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
 /// The frame's two CPU occlusion queries, built once before the scene cull and read by it.
 #[derive(Resource)]
 pub struct OcclusionQueries {
@@ -1853,6 +1865,14 @@ impl OcclusionQueries {
     /// The map chunks in this frame's render-chunk list (`0x799ee2`).
     pub fn render_chunks(&self) -> &[RenderChunk] {
         self.buffer.render_chunks()
+    }
+
+    /// The distance bucket the gather walk (`0x7c3e70` -> `0x792d80`) placed map chunk
+    /// `(chunk_x, chunk_y)` in this frame, if any: its ADT liquid layers are bucketed with their
+    /// owner chunk (`0x7c5b20` -> `0x792df0`).
+    pub fn gathered_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
+        let _ = (chunk_x, chunk_y);
+        None
     }
 
     /// The volume query (`0x007cce00`) on a WoW-space sphere.
@@ -2855,5 +2875,36 @@ mod tests {
             "a pending tile stores the same terrain box"
         );
         assert!(pending.chunk_sphere(508, 508).is_some());
+    }
+
+    /// The gather walk (`0x7c3e70` -> `0x792d80`) buckets each chunk by the facing-near corner
+    /// vertex `0xcd8f38` indexes (`0x7c3ed4`) on the horizontal facing plane: the chunk at
+    /// x 66.7..100 and y 0..33.3 is gathered in bucket 2, and a chunk behind the camera has none;
+    /// `0x7c5b20` at `0x7d6ce1` buckets the chunk's liquid layers the same way.
+    #[test]
+    fn the_gather_walk_reports_each_chunks_bucket_for_its_liquid_layers() {
+        let frame = frame_at([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let mut chunk = high_chunk_at(0, 15, 13);
+        chunk.mcvt = vec![-50.0; 145];
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoHull);
+        let mut queries = OcclusionQueries::default();
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&map), None, true);
+        assert_eq!(
+            queries.gathered_chunk_bucket(511, 509),
+            Some(2),
+            "the chunk ahead at x 66.7..100 is gathered in bucket 2"
+        );
+        let mut behind = FacetMap::new(false, |_, _| true);
+        behind.insert_tile(31, 31, &[high_chunk_at(0, 12, 15)], &[], &[], None, &NoHull);
+        let mut empty = OcclusionQueries::default();
+        empty_tables(&mut empty);
+        empty.build(&frame, Some(&behind), None, true);
+        assert_eq!(
+            empty.gathered_chunk_bucket(508, 511),
+            None,
+            "a chunk behind the camera is not gathered into any bucket"
+        );
     }
 }

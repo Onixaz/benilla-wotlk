@@ -250,6 +250,15 @@ impl LiquidBounds {
     }
 }
 
+/// The map chunk that owns an ADT liquid layer: the chunk whose liquid list holds it and whose
+/// gather bucket (`0x7c3e70` at `0x7d6cda`, then `0x7c5b20` at `0x7d6ce1`) its bucketing step
+/// links it into.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LiquidOwnerChunk {
+    pub chunk_x: u32,
+    pub chunk_y: u32,
+}
+
 /// The sort-table cull of the ADT liquid layers (`0x7935a0`): a layer passes its box against the
 /// sort frustum (`0x7936f8`), the box buffer query with flags 0 (`0x793707`), then the volume
 /// query on its sphere (`0x79371b`), read at the heights of the bucket it was placed in: its
@@ -819,14 +828,90 @@ mod tests {
         }
     }
 
-    /// The built queries and camera for `eye` and `look` in WoW axes, the query tables and the
-    /// portal view state.
+    /// An empty-hull model source: the chunk's own faces suffice for the gather and buffer.
+    struct NoModels;
+    impl crate::terrain_stream::FacetModels for NoModels {
+        fn m2(&self, _: &str) -> Option<std::sync::Arc<benilla_movement::doodad::Model>> {
+            None
+        }
+        fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+            None
+        }
+    }
+
+    /// The smallest chunk geometry: 145 heights in `mcvt`, no positions.
+    fn chunk_mesh(index_x: u32, index_y: u32) -> benilla_formats::ChunkMesh {
+        benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x,
+            index_y,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt: vec![0.0; 145],
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs: Vec::new(),
+            wmo_refs: Vec::new(),
+        }
+    }
+
+    /// A map whose one chunk is tile (31, 31), index (15, 13): grid (511, 509), spanning
+    /// x 66.7..100 and y 0..33.3, flat at height `z` (about the camera's 0), gathered in bucket 2
+    /// from an eye at x = -1 facing +x.
+    fn flat_map(z: f32) -> crate::terrain_stream::FacetMap {
+        let mut chunk = chunk_mesh(15, 13);
+        chunk.mcvt = vec![z; 145];
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoModels);
+        map
+    }
+
+    /// The queries built for a camera at `gt` through `proj`, over `facets`.
+    fn opened_queries(
+        gt: &GlobalTransform,
+        proj: &Projection,
+        facets: Option<&crate::terrain_stream::FacetMap>,
+        volumes: Vec<crate::occlusion::VolumeDef>,
+        occluders: Vec<crate::occlusion::WorldOccluderDef>,
+        portal: &crate::wmo_portal::SortPortalView,
+    ) -> crate::occlusion::OcclusionQueries {
+        let mut frame = crate::occlusion::OcclusionFrame::new(gt, proj, 1000.0, 0)
+            .expect("a perspective frame");
+        frame.set_sort_portal(portal);
+        let mut queries = crate::occlusion::OcclusionQueries::default();
+        queries.set_tables(
+            Box::leak(volumes.into_boxed_slice()),
+            Box::leak(occluders.into_boxed_slice()),
+        );
+        queries.build(&frame, facets, None, true);
+        queries
+    }
+
+    /// The built queries and camera for `eye` and `look` in WoW axes, the query tables, the
+    /// portal view state and (when given) the facet map the gather walk reads.
+    #[allow(clippy::type_complexity)] // one test rig's whole input set
     fn queries_at(
         eye: [f32; 3],
         look: [f32; 3],
         volumes: Vec<crate::occlusion::VolumeDef>,
         occluders: Vec<crate::occlusion::WorldOccluderDef>,
         portal: &crate::wmo_portal::SortPortalView,
+        facets: Option<&crate::terrain_stream::FacetMap>,
     ) -> (
         crate::occlusion::OcclusionQueries,
         GlobalTransform,
@@ -843,15 +928,7 @@ mod tests {
             far: 1000.0,
             ..default()
         });
-        let mut frame = crate::occlusion::OcclusionFrame::new(&gt, &proj, 1000.0, 0)
-            .expect("a perspective frame");
-        frame.set_sort_portal(portal);
-        let mut queries = crate::occlusion::OcclusionQueries::default();
-        queries.set_tables(
-            Box::leak(volumes.into_boxed_slice()),
-            Box::leak(occluders.into_boxed_slice()),
-        );
-        queries.build(&frame, None, None, true);
+        let queries = opened_queries(&gt, &proj, facets, volumes, occluders, portal);
         (queries, gt, proj)
     }
 
@@ -861,6 +938,7 @@ mod tests {
         gt: GlobalTransform,
         proj: Projection,
         bounds: LiquidBounds,
+        owner: (u32, u32),
         portal: crate::wmo_portal::SortPortalView,
     ) -> Visibility {
         use bevy::ecs::system::RunSystemOnce;
@@ -875,7 +953,15 @@ mod tests {
         app.insert_resource(queries);
         let surface = app
             .world_mut()
-            .spawn((LiquidSurface, bounds, Visibility::Inherited))
+            .spawn((
+                LiquidSurface,
+                bounds,
+                LiquidOwnerChunk {
+                    chunk_x: owner.0,
+                    chunk_y: owner.1,
+                },
+                Visibility::Inherited,
+            ))
             .id();
         app.world_mut().spawn((crate::view::WorldCamera, gt, proj));
         app.world_mut()
@@ -888,17 +974,21 @@ mod tests {
     }
 
     /// The sort-table cull's ADT liquid layers (`0x7935a0`) on one surface through the real
-    /// system: `eye` and `look` in WoW axes, the query tables, and the portal view state.
+    /// system: `eye` and `look` in WoW axes, the owner chunk, the facet map, the query tables and
+    /// the portal view state.
+    #[allow(clippy::too_many_arguments)] // one test rig's whole input set
     fn cull_one(
         eye: [f32; 3],
         look: [f32; 3],
         bounds: LiquidBounds,
+        owner: (u32, u32),
+        facets: Option<&crate::terrain_stream::FacetMap>,
         volumes: Vec<crate::occlusion::VolumeDef>,
         occluders: Vec<crate::occlusion::WorldOccluderDef>,
         portal: crate::wmo_portal::SortPortalView,
     ) -> Visibility {
-        let (queries, gt, proj) = queries_at(eye, look, volumes, occluders, &portal);
-        cull_built(queries, gt, proj, bounds, portal)
+        let (queries, gt, proj) = queries_at(eye, look, volumes, occluders, &portal, facets);
+        cull_built(queries, gt, proj, bounds, owner, portal)
     }
 
     fn liquid_box(x: f32, z: f32) -> LiquidBounds {
@@ -947,11 +1037,17 @@ mod tests {
     /// nothing.
     #[test]
     fn the_liquid_cull_tests_the_frustum_the_buffer_box_and_the_volumes() {
+        let map = flat_map(-50.0);
+        let owner = (511, 509);
+        let eye = [-1.0, 0.0, 0.0];
+        let look = [1.0, 0.0, 0.0];
         let default_portal = crate::wmo_portal::SortPortalView::default();
         let open = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(70.0, 0.0),
+            owner,
+            Some(&map),
             Vec::new(),
             Vec::new(),
             default_portal,
@@ -963,9 +1059,11 @@ mod tests {
         );
 
         let behind = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(-80.0, 0.0),
+            owner,
+            Some(&map),
             Vec::new(),
             Vec::new(),
             default_portal,
@@ -977,9 +1075,11 @@ mod tests {
         );
 
         let buffered = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(70.0, 0.0),
+            owner,
+            Some(&map),
             Vec::new(),
             vec![side_wall(60.0, 50.0)],
             default_portal,
@@ -991,9 +1091,11 @@ mod tests {
         );
 
         let high = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(70.0, 60.0),
+            owner,
+            Some(&map),
             Vec::new(),
             vec![side_wall(60.0, 50.0)],
             default_portal,
@@ -1005,9 +1107,11 @@ mod tests {
         );
 
         let occluded = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(70.0, 0.0),
+            owner,
+            Some(&map),
             vec![big_box_wall(60.0)],
             Vec::new(),
             default_portal,
@@ -1024,9 +1128,11 @@ mod tests {
             rect: [0.0; 4],
         };
         let none = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(70.0, 0.0),
+            owner,
+            Some(&map),
             Vec::new(),
             Vec::new(),
             sealed,
@@ -1043,9 +1149,11 @@ mod tests {
             rect: [0.25, 0.25, 0.75, 0.75],
         };
         let outside = cull_one(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
+            eye,
+            look,
             liquid_box(70.0, 60.0),
+            owner,
+            Some(&map),
             Vec::new(),
             Vec::new(),
             doorway,
@@ -1057,16 +1165,48 @@ mod tests {
         );
     }
 
-    /// A layer's bucket is its owner chunk's facing-near corner (`0x7c5b20` takes the corner
-    /// `0xcd8f38` indexes, `0x7c5b4d`-`0x7c5b58`, and passes that point to `0x792df0`): a layer
-    /// spanning from bucket 2 into bucket 3 reads bucket 2's heights, taken before the bucket-2
-    /// wall filled, so it is drawn where reading the far corner's bucket 3 hides it.
+    /// A layer of a chunk the gather walk did not reach is in no sort-table bucket, so the liquid
+    /// cull draws none (`0x7c5b20` runs only on the walk's chunks at `0x7d6ce1`): the same layer
+    /// in front of the camera with an empty buffer stays hidden while its owner chunk is absent.
     #[test]
-    fn a_liquid_layer_reads_the_heights_of_its_near_corner_bucket() {
+    fn a_liquid_layer_of_a_chunk_the_gather_walk_did_not_reach_is_hidden() {
         let default_portal = crate::wmo_portal::SortPortalView::default();
-        // Near corner x = 70 (bucket 2), far corner x = 110 (bucket 3).
-        let lo = Vec3::new(70.0, -10.0, 0.0);
-        let hi = Vec3::new(110.0, 10.0, 10.0);
+        let vis = cull_one(
+            [-1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 0.0),
+            (511, 509),
+            None,
+            Vec::new(),
+            Vec::new(),
+            default_portal,
+        );
+        assert_eq!(
+            vis,
+            Visibility::Hidden,
+            "no gathered chunk: the layer is in no bucket and is not drawn"
+        );
+    }
+
+    /// The layer's bucket is its owner chunk's gather bucket (`0x7c5b20` takes the corner
+    /// `0xcd8f38` indexes, the same as `0x7c3e70` at `0x7c3ed4`, and passes it to `0x792df0`):
+    /// where the sort view's own arithmetic would pick the neighbouring bucket at a bucket edge,
+    /// the layer reads the gather bucket's heights.
+    #[test]
+    fn a_liquid_layer_reads_the_heights_of_its_owner_chunks_gather_bucket() {
+        let chunk_x = 21 * 16 + 12;
+        let chunk_y = 21 * 16 + 12;
+        let mut chunk = chunk_mesh(12, 12);
+        chunk.mcvt[0] = 2.0;
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(21, 21, &[chunk], &[], &[], None, &NoModels);
+        let tb = map
+            .chunk_terrain_box(chunk_x, chunk_y)
+            .expect("the chunk's stored terrain box");
+        let (lo, hi) = (
+            Vec3::new(tb.min.x, tb.min.y, 0.0),
+            Vec3::new(tb.max.x, tb.max.y, 2.0),
+        );
         let center = (lo + hi) * 0.5;
         let bounds = LiquidBounds {
             lo,
@@ -1074,28 +1214,127 @@ mod tests {
             center,
             radius: (hi - center).length(),
         };
-        // The wall at x = 70 queues in bucket 2, so bucket 3's heights hold it and bucket 2's do
-        // not. A layer placed in the wrong bucket reads the later heights and is hidden.
-        let (queries, gt, proj) = queries_at(
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            Vec::new(),
-            vec![side_wall(70.0, 50.0)],
-            &default_portal,
-        );
-        assert!(
-            !queries.buffer_box_occludes_in_bucket(lo, hi, 0, 2),
-            "bucket 2's heights precede the wall's fill"
-        );
-        assert!(
-            queries.buffer_box_occludes_in_bucket(lo, hi, 0, 3),
-            "bucket 3's heights hold the wall: the far corner's bucket would hide the layer"
-        );
-        let vis = cull_built(queries, gt, proj, bounds, default_portal);
+        let look = wow_to_bevy([1.0, 1.0, 0.0]);
+        let camera = |ex: f32| {
+            GlobalTransform::from(
+                Transform::from_translation(wow_to_bevy([ex, 5400.0, 12.0]))
+                    .looking_to(look, Vec3::Y),
+            )
+        };
+        let proj = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        // Sweep the eye along x until the sort view's bucket flips, then scan that transition
+        // finely for a frame where the gather's bucket keeps the other one.
+        let mut found = None;
+        let mut prev: Option<(f32, u8)> = None;
+        for k in 0..=5000 {
+            let ex = 5370.0 + k as f32 * 0.001;
+            let view = crate::scene_list::SortView::of_camera(&camera(ex));
+            let Some(b) = view.nearest_bucket(lo, hi) else {
+                prev = None;
+                continue;
+            };
+            if let Some((prev_ex, prev_b)) = prev {
+                if prev_b != b {
+                    for j in 1..200 {
+                        let fine = prev_ex + (ex - prev_ex) * (j as f32 / 200.0);
+                        let cam = camera(fine);
+                        let view = crate::scene_list::SortView::of_camera(&cam);
+                        let Some(old_b) = view.nearest_bucket(lo, hi) else {
+                            continue;
+                        };
+                        let queries = opened_queries(
+                            &cam,
+                            &proj,
+                            Some(&map),
+                            Vec::new(),
+                            Vec::new(),
+                            &crate::wmo_portal::SortPortalView::default(),
+                        );
+                        if let Some(gather_b) = queries.gathered_chunk_bucket(chunk_x, chunk_y) {
+                            if gather_b != old_b {
+                                found = Some((fine, old_b, gather_b));
+                                break;
+                            }
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            prev = Some((ex, b));
+        }
+        let (ex, old_b, gather_b) =
+            found.expect("a bucket edge where the two bucketings disagree is in the sweep");
         assert_eq!(
-            vis,
-            Visibility::Inherited,
-            "the near corner's bucket 2 precedes the wall's fill, so the layer is drawn"
+            old_b.abs_diff(gather_b),
+            1,
+            "the two bucketings differ by the one bucket edge"
+        );
+        let small_b = old_b.min(gather_b);
+        let big_b = old_b.max(gather_b);
+        // A wall in the smaller bucket's distance queues in that bucket's fill, so the larger
+        // bucket's heights hold it and occlude the layer.
+        let cam = camera(ex);
+        let forward: Vec3 = cam.forward().into();
+        let d = Vec3::from(benilla_assets::coords::bevy_to_wow(forward)).normalize_or_zero();
+        let (fx, fy) = (d.x, d.y);
+        let dist = (small_b as f32 + 0.5) * 33.333_332;
+        let (w, px, py) = (2000.0f32, -fy, fx);
+        let p0: [f32; 3] = [
+            ex + fx * dist + px * w,
+            5400.0 + fy * dist + py * w,
+            50.0,
+        ];
+        let p1: [f32; 3] = [
+            ex + fx * dist - px * w,
+            5400.0 + fy * dist - py * w,
+            50.0,
+        ];
+        let verts: &'static [[f32; 3]] = Box::leak(vec![p0, p1].into_boxed_slice());
+        let queries = opened_queries(
+            &cam,
+            &proj,
+            Some(&map),
+            Vec::new(),
+            vec![crate::occlusion::WorldOccluderDef {
+                map_id: 0,
+                depth: 0.0,
+                verts,
+            }],
+            &crate::wmo_portal::SortPortalView::default(),
+        );
+        assert!(
+            !queries.buffer_box_occludes_in_bucket(lo, hi, 0, small_b),
+            "the smaller bucket's heights precede the wall's fill"
+        );
+        assert!(
+            queries.buffer_box_occludes_in_bucket(lo, hi, 0, big_b),
+            "the larger bucket's heights hold the wall"
+        );
+        let vis = cull_built(
+            queries,
+            cam,
+            proj,
+            bounds,
+            (chunk_x, chunk_y),
+            crate::wmo_portal::SortPortalView::default(),
+        );
+        let expected = if gather_b == small_b {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        assert_eq!(
+            vis, expected,
+            "the layer reads its owner chunk's gather bucket {gather_b}, not the sort view's \
+             bucket {old_b}"
         );
     }
 
