@@ -634,7 +634,7 @@ pub(super) fn end_root(
 
 impl FxAttached {
     /// The anims of the kits whose models still live on the unit, decaying ones gone to the
-    /// destroy list (`0x744870`); a state kit's are [`crate::creature_anim::StateKitAnims`].
+    /// destroy list (`0x744870`); a state kit's are [`crate::creature_anim::AnimKitEffects`].
     pub(crate) fn kit_anims(&self) -> impl Iterator<Item = crate::creature_anim::KitAnim> + '_ {
         self.instances
             .iter()

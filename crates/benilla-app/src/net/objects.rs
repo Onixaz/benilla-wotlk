@@ -1758,6 +1758,10 @@ fn object_create(
     // Chain-only visibility: the root renders nothing itself, and culling flips its
     // `Visibility` through `Mut` writes, which do not re-add the sweep row.
     entity.vis_chain_only();
+    if matches!(kind, EntityKind::Unit | EntityKind::Player) {
+        // The unit's mount animation starts at Mount (91) (`0x73f660`).
+        entity.insert(crate::entities::mount::MountAnim::default());
+    }
     crate::go_difficulty::tag(
         &mut entity,
         kind,

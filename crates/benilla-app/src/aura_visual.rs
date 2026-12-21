@@ -559,7 +559,12 @@ pub(crate) fn drain_aura_procs(
         }
     }
     for clear in kit_clears.read() {
-        let matches = |r: &RateNode| r.kit_id == clear.kit_id;
+        let matches = |r: &RateNode| {
+            r.kit_id == clear.kit_id
+                && clear.spell_id.is_none_or(|s| r.spell_id == s)
+                // An anim-rate node's effect carries no fade stamp (`[effect+0xa0]` is 0).
+                && clear.fade.is_none_or(|f| f == 0)
+        };
         if let Ok(mut n) = nodes.get_mut(clear.entity) {
             if n.rate.iter().any(matches) {
                 n.rate.retain(|r| !matches(r));

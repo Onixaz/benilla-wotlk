@@ -5912,14 +5912,23 @@ fn gait_of(app: &App, unit: Entity) -> Option<u16> {
     app.world().entity(unit).get::<AnimDriver>().unwrap().gait
 }
 
-fn state_kit(anim_id: u16, play: u8) -> super::super::StateKitAnims {
-    super::super::StateKitAnims(vec![(
-        1,
-        super::super::KitAnim {
+fn state_kit(anim_id: u16, play: u8) -> super::super::AnimKitEffects {
+    use super::super::{anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim};
+    let raw = if play & (AnimPlayFlags::RAW | AnimPlayFlags::NO_TIER) != 0 {
+        anim_kit_flag::RAW_ANIM
+    } else {
+        0
+    };
+    AnimKitEffects(vec![AnimKitEffect {
+        spell_id: 1,
+        kit_id: 1,
+        anim: KitAnim {
             anim_id,
-            play: super::super::AnimPlayFlags(play),
+            play: AnimPlayFlags(play),
         },
-    )])
+        fade: 0,
+        flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED | raw,
+    }])
 }
 
 /// The death play reads the movement (`0x73af80`): a swimmer plays Drown, any other unit
@@ -5971,27 +5980,49 @@ fn a_state_kits_anim_overrides_the_base_pick_until_it_ends() {
     assert_eq!(gait_of(&app, unit), Some(14), "the kit's Stun");
     app.world_mut()
         .entity_mut(unit)
-        .remove::<super::super::StateKitAnims>();
+        .remove::<super::super::AnimKitEffects>();
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
 }
 
-/// The newest kit wins: the effect list is newest-first, the store oldest-first.
+/// The newest kit wins: the effect list is newest-first, the first qualifying effect.
 #[test]
 fn the_newest_state_kit_overrides_the_base() {
-    use super::super::{KitAnim, StateKitAnims};
+    use super::super::{AnimKitEffect, AnimKitEffects};
     let mut app = app();
     let (unit, _) = spawn_mortal(&mut app, false, 0);
-    let kit = |anim_id| KitAnim {
-        anim_id,
-        play: super::super::AnimPlayFlags(0),
-    };
+    let mut newest = state_kit(14, 0).0.remove(0);
+    let mut older = state_kit(193, 0).0.remove(0);
+    newest.spell_id = 2;
+    older.spell_id = 1;
     app.world_mut()
         .entity_mut(unit)
-        .insert(StateKitAnims(vec![(1, kit(193)), (2, kit(14))]));
+        .insert(AnimKitEffects(vec![newest, older]));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
+    // A leading effect carrying only the aura stage's 0x20000, not 0x1000, is skipped.
+    let mut qualifier = state_kit(193, 0).0.remove(0);
+    let skipped = AnimKitEffect {
+        spell_id: 2,
+        kit_id: 2,
+        anim: super::super::KitAnim {
+            anim_id: 14,
+            play: super::super::AnimPlayFlags(0),
+        },
+        fade: 0,
+        flags: super::super::anim_kit_flag::ADDED | 0x2_0000,
+    };
+    qualifier.spell_id = 1;
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimKitEffects(vec![skipped, qualifier]));
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(193),
+        "only the effect carrying 0x1000 qualifies"
+    );
 }
 
 /// A living unit under a state kit with a dead anim reads dead to the pick and lies in Dead
@@ -6008,7 +6039,7 @@ fn a_dying_state_kit_lays_a_living_unit_down_until_it_ends() {
     assert!(app.world().entity(unit).get::<AnimDriver>().unwrap().dead);
     app.world_mut()
         .entity_mut(unit)
-        .remove::<super::super::StateKitAnims>();
+        .remove::<super::super::AnimKitEffects>();
     app.update();
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the kit's end stands it");
@@ -7094,5 +7125,2463 @@ fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
             "player {self_player}: the throw, then the hold"
         );
         assert_eq!(driver(&app, unit).special_idle, None);
+    }
+}
+
+/// An anim-kit effect entry for the override tests.
+fn anim_kit_effect(anim_id: u16, flags: u32) -> super::super::AnimKitEffect {
+    use super::super::{AnimKitEffect, AnimPlayFlags, KitAnim};
+    AnimKitEffect {
+        spell_id: 1,
+        kit_id: 1,
+        anim: KitAnim {
+            anim_id,
+            play: AnimPlayFlags(0),
+        },
+        fade: 0,
+        flags,
+    }
+}
+
+/// A mount aura's effect carries `0x800000` and is skipped (`0x71e423`); the next qualifying
+/// effect in list order wins.
+#[test]
+fn the_override_skips_a_mount_auras_effect_and_takes_the_first_qualifying() {
+    use super::super::{anim_kit_flag, AnimKitEffects};
+    let state = anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED;
+    let mut app = app();
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    let mount = anim_kit_effect(193, state | anim_kit_flag::MOUNT_AURA);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimKitEffects(vec![mount]));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "only a mount aura: Stand");
+    let no_bit = anim_kit_effect(193, anim_kit_flag::ADDED);
+    let anim_zero = anim_kit_effect(0, state);
+    let winner = anim_kit_effect(14, state);
+    let older = anim_kit_effect(193, state);
+    app.world_mut().entity_mut(unit).insert(AnimKitEffects(vec![
+        mount, no_bit, anim_zero, winner, older,
+    ]));
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "the mount aura, no-0x1000 and zero-anim entries are skipped; the first qualifier wins"
+    );
+}
+
+/// `0x71e43e` tests `0x1000` alone: an effect carrying the aura stage's `0x20000` without it
+/// (for example a `0x22000` play word) does not override the body.
+#[test]
+fn an_effect_with_only_0x20000_does_not_override_the_body() {
+    use super::super::AnimKitEffects;
+    let mut app = app();
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(AnimKitEffects(vec![anim_kit_effect(
+            14,
+            super::super::anim_kit_flag::ADDED | 0x22800,
+        )]));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+}
+
+/// The override's raw bit (`0x71e4e1`): an effect flagged `0x1000000` (kit flags `0x4`/`0x8`)
+/// keeps the kit's own id without the tier resolve (`0x7176f0`); without it a tiered unit resolves
+/// through the tier's row.
+#[test]
+fn a_state_kit_effect_plays_raw_under_0x1000000_and_resolves_otherwise() {
+    use benilla_formats::kit_flag;
+    const SPELL: u32 = 7922;
+    let row = |behavior: u16, tier: u8| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier,
+    };
+    for (kit_flags, raw, want) in [
+        (kit_flag::RAW_ANIM, true, 14u16),
+        (kit_flag::NO_TIER_RESOLVE, true, 14),
+        (0, false, 193),
+    ] {
+        let mut stun = PinSpell::state(SPELL, 586, 14);
+        stun.kit_flags = kit_flags;
+        let mut app = pin_state_kit_app(&[stun]);
+        let (unit, nodes) = spawn_mortal(&mut app, false, 1);
+        // 193 is 14's row on tier 1.
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0, 0)),
+            (1, row(1, 0)),
+            (14, row(14, 0)),
+            (193, row(14, 1)),
+        ])));
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(want), "kit flags {kit_flags:#x}");
+        assert_eq!(
+            pin_effects(&app, unit)[0].flags & super::super::anim_kit_flag::RAW_ANIM != 0,
+            raw,
+            "kit flags {kit_flags:#x}"
+        );
+        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+        assert!(
+            player.is_playing_animation(nodes[&want]),
+            "kit flags {kit_flags:#x}"
+        );
+    }
+}
+
+/// `0x71e400` walks the list head to tail and the override reports the first effect without
+/// `0x800000`, with an anim above 0 and flags `0x1000`.
+#[test]
+fn the_override_picks_the_first_qualifying_effect_in_list_order() {
+    use super::super::{anim_kit_flag, AnimKitEffects};
+    let state = anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED;
+    let effects = AnimKitEffects(vec![
+        anim_kit_effect(193, state | anim_kit_flag::MOUNT_AURA),
+        anim_kit_effect(193, anim_kit_flag::ADDED),
+        anim_kit_effect(0, state),
+        anim_kit_effect(14, state),
+        anim_kit_effect(202, state),
+    ]);
+    assert_eq!(effects.override_anim().map(|e| e.anim.anim_id), Some(14));
+}
+
+/// The list clears (`0x743b40`, `0x744bd0`, `0x744ac0`): by spell id, by kit id, and by the
+/// effect-list predicate.
+#[test]
+fn anim_kit_effects_clear_by_spell_kit_and_list() {
+    use super::super::{anim_kit_flag, AnimKitEffect, AnimKitEffects};
+    let entry = |spell_id, kit_id| AnimKitEffect {
+        spell_id,
+        kit_id,
+        anim: super::super::KitAnim {
+            anim_id: 14,
+            play: super::super::AnimPlayFlags(0),
+        },
+        fade: 0,
+        flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
+    };
+    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
+    effects.clear_spell(1);
+    assert_eq!(effects.0, vec![entry(2, 20)]);
+    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20), entry(1, 30)]);
+    effects.clear_kit(30, None, None);
+    assert_eq!(effects.0, vec![entry(1, 10), entry(2, 20)]);
+    let mut effects = AnimKitEffects(vec![entry(1, 10), entry(2, 20)]);
+    effects.clear_list(|spell| spell == 2);
+    assert_eq!(effects.0, vec![entry(2, 20)]);
+}
+
+/// `0x744cb3`-`0x744cce`: the kit clear's spell and fade filters spare an effect of another
+/// spell, or of another flight's fade stamp, under the same kit (`0x6ff410`).
+#[test]
+fn the_kit_clear_filters_by_spell_and_fade() {
+    use super::super::{anim_kit_flag, AnimKitEffect, AnimKitEffects, AnimPlayFlags, KitAnim};
+    let entry = |spell_id, kit_id, fade| AnimKitEffect {
+        spell_id,
+        kit_id,
+        anim: KitAnim {
+            anim_id: 14,
+            play: AnimPlayFlags(0),
+        },
+        fade,
+        flags: anim_kit_flag::STATE_STAGE | anim_kit_flag::ADDED,
+    };
+    let mut effects = AnimKitEffects(vec![
+        entry(1, 10, 100),
+        entry(2, 10, 100),
+        entry(1, 10, 200),
+        entry(1, 20, 100),
+    ]);
+    effects.clear_kit(10, Some(1), Some(100));
+    assert_eq!(
+        effects.0,
+        vec![entry(2, 10, 100), entry(1, 10, 200), entry(1, 20, 100)],
+        "only spell 1 at fade 100 under kit 10 goes"
+    );
+    effects.clear_kit(10, None, None);
+    assert_eq!(effects.0, vec![entry(1, 20, 100)]);
+}
+
+/// A creature model with Stand, Submerge (201), Submerged (202), optionally Birth (127) and Emerge
+/// (224), with the authored-id table `owns` reads (`0x825ee0`).
+fn spawn_submerge_unit(
+    app: &mut App,
+    has_birth: bool,
+    has_emerge: bool,
+    stand_state: u32,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let mut rows: Vec<(u16, f32)> = vec![(0, 4.0), (201, 2.0), (202, 2.0)];
+    if has_birth {
+        rows.push((127, 1.0));
+    }
+    if has_emerge {
+        rows.push((224, 2.0));
+    }
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    for (slot, &(id, _)) in rows.iter().enumerate() {
+        animation_lookup[id as usize] = slot as u16;
+    }
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips: rows
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, d))| AnimClip {
+                anim_id: id,
+                node: nodes[i],
+                duration: d,
+                frequency: 0,
+                ..clip(id, 0, false)
+            })
+            .collect(),
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|&(id, _)| id).zip(nodes).collect();
+    (unit, by_id)
+}
+
+fn set_stand_state(app: &mut App, unit: Entity, state: u32) {
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
+        ])));
+}
+
+/// Entering stand state 9 picks Submerge (201), holding picks Submerged (202) and holds it;
+/// leaving for 0 plays Birth (127) when the model owns it, else Emerge (224) (`0x73f17a`-
+/// `0x73f199`), and the new stand state is stored (`0x73f1be`).
+#[test]
+fn the_submerge_stage_enters_holds_and_leaves_stand_state_9() {
+    for (has_birth, has_emerge, leave) in
+        [(true, true, 127u16), (false, true, 224), (true, false, 127)]
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerge_unit(&mut app, has_birth, has_emerge, 9);
+        let playing = |app: &App, id: u16| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .is_playing_animation(nodes[&id])
+        };
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "entered: Submerge");
+        assert!(playing(&app, 201));
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202), "held: Submerged");
+        assert!(playing(&app, 202));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202), "holding claims, no re-pick");
+        assert!(playing(&app, 202));
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(leave), "leaving: Emerge or Birth");
+        assert!(playing(&app, leave));
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "back to Stand");
+    }
+}
+
+/// Submerge (201) and Emerge (224) are base one-shots the submerge stage picks; 12340 runs its
+/// chooser on base re-picks, so each holds until its clip ends (`0x73b510`, `0x73ac30`) instead of
+/// being replaced by the next pick a frame later.
+#[test]
+fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
+    let mut app = app();
+    // No Birth row: leaving 9 plays Emerge (224) directly (`0x73f17a`-`0x73f199`).
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    assert!(playing(&app, 201));
+    advance(&mut app, 500);
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(201),
+        "Submerge plays on at 500 ms"
+    );
+    assert!(playing(&app, 201));
+    advance(&mut app, 2000);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerge ended: Submerged");
+    assert!(playing(&app, 202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving: Emerge");
+    assert!(playing(&app, 224));
+    advance(&mut app, 500);
+    assert_eq!(gait_of(&app, unit), Some(224), "Emerge plays on at 500 ms");
+    assert!(playing(&app, 224));
+    advance(&mut app, 2000);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "Emerge ended: Stand");
+}
+
+/// Registers the aura-state kit's production systems and messages on the driver's test app.
+fn aura_kit_messages(app: &mut App) {
+    app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>()
+        .add_message::<crate::creature_anim::SpellKitFx>()
+        .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::aura_visual::AuraProc>()
+        .add_message::<crate::creature_anim::ChainProcPlay>()
+        .add_message::<crate::creature_anim::ChannelSpellLeft>()
+        .add_message::<crate::entities::DisplaySwapped>()
+        .add_message::<crate::creature_anim::SpellKitShake>()
+        .add_message::<crate::weapon_trail::TrailArm>()
+        .add_message::<crate::creature_anim::SpellEffectClear>()
+        .add_message::<crate::creature_anim::KitEffectClear>()
+        .add_message::<crate::creature_anim::UnitEffectClear>()
+        .add_message::<crate::creature_anim::SpellKitSound>()
+        .add_message::<crate::creature_anim::AnimKitEffectAdd>()
+        .add_message::<crate::aura_visual::BodyProcPlay>()
+        .init_resource::<crate::net::GuidIndex>();
+    app.add_systems(
+        Update,
+        (
+            crate::creature_anim::spell_visual::arm_aura_state_fx,
+            crate::creature_anim::spell_visual::apply_anim_kit_effects,
+        )
+            .chain()
+            .before(drive_animations),
+    );
+}
+
+/// The state-kit effect lives for its aura's life: armed by the applied core's state-kit play,
+/// resolved by the driver into the body's anim, and dropped by the spell-keyed clear when the
+/// aura leaves.
+#[test]
+fn a_state_kits_anim_holds_for_its_aura_and_drops_at_removal() {
+    use benilla_formats::{
+        SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages,
+    };
+    use std::collections::HashMap;
+
+    const SPELL: u32 = 6902;
+    const VISUAL: u32 = 517;
+    const STATE_KIT: u32 = 586;
+    const STUN: u16 = 14;
+
+    let mut app = app();
+    aura_kit_messages(&mut app);
+    app.insert_resource(crate::creature_anim::SpellVisuals(
+        SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    state: STATE_KIT,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([(
+                STATE_KIT,
+                VisualKit {
+                    id: STATE_KIT,
+                    anim_id: Some(STUN),
+                    ..Default::default()
+                },
+            )]),
+        ),
+    ));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                ..Default::default()
+            },
+        )])),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "no aura: Stand");
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::unit_auras::UnitAuras::of(0, &[(0, SPELL, 1)]));
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(STUN),
+        "the state kit's Stun holds from its arm frame"
+    );
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(STUN),
+        "the state kit's Stun holds"
+    );
+    let effects = app
+        .world()
+        .entity(unit)
+        .get::<crate::creature_anim::AnimKitEffects>()
+        .unwrap();
+    assert_eq!(effects.0.len(), 1);
+    assert_eq!(effects.0[0].anim.anim_id, STUN);
+    assert_ne!(
+        effects.0[0].flags & crate::creature_anim::anim_kit_flag::STATE_STAGE,
+        0
+    );
+
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[]);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the aura's end stands it");
+    assert!(
+        app.world()
+            .entity(unit)
+            .get::<crate::creature_anim::AnimKitEffects>()
+            .unwrap()
+            .0
+            .is_empty(),
+        "the spell-keyed clear drops the effect"
+    );
+}
+
+/// `0x73b2b9`/`0x73b39d`: a state play whose kit anim already plays on the torso as the spell's
+/// cast kit anim takes the channel-hold branch: the effect is still added once and the base is
+/// not re-picked. Without the match the add-edge recompute is sent (`0x73b34b`).
+#[test]
+fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
+    use benilla_formats::{
+        SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages,
+    };
+    use std::collections::HashMap;
+
+    const SPELL: u32 = 6903;
+    const VISUAL: u32 = 518;
+    const CAST_KIT: u32 = 587;
+    const STATE_KIT: u32 = 588;
+    const ANIM: u16 = 14;
+
+    let mut app = app();
+    aura_kit_messages(&mut app);
+    app.insert_resource(crate::creature_anim::SpellVisuals(
+        SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    cast: CAST_KIT,
+                    state: STATE_KIT,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([
+                (
+                    CAST_KIT,
+                    VisualKit {
+                        id: CAST_KIT,
+                        anim_id: Some(ANIM),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    STATE_KIT,
+                    VisualKit {
+                        id: STATE_KIT,
+                        anim_id: Some(ANIM),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        ),
+    ));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                ..Default::default()
+            },
+        )])),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+
+    let (held, _) = spawn_mortal(&mut app, false, 0);
+    let (idle, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    // Put ANIM on the held unit's torso while idle stays on Stand.
+    app.world_mut().entity_mut(held).insert(state_kit(ANIM, 0));
+    app.update();
+    assert_eq!(gait_of(&app, held), Some(ANIM));
+    assert_eq!(gait_of(&app, idle), Some(0));
+    app.world_mut()
+        .entity_mut(held)
+        .remove::<crate::creature_anim::AnimKitEffects>();
+    for unit in [held, idle] {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::unit_auras::UnitAuras::of(0, &[(0, SPELL, 1)]));
+    }
+    app.update();
+
+    for unit in [held, idle] {
+        let effects = app
+            .world()
+            .entity(unit)
+            .get::<crate::creature_anim::AnimKitEffects>()
+            .unwrap();
+        assert_eq!(effects.0.len(), 1, "one effect, not two or none");
+        assert_eq!(effects.0[0].anim.anim_id, ANIM);
+    }
+    let recomputes: Vec<(Entity, u16)> = app
+        .world_mut()
+        .resource_mut::<Messages<super::super::BaseAnimRecompute>>()
+        .drain()
+        .map(|r| (r.entity, r.anim_id))
+        .collect();
+    assert!(
+        recomputes.iter().all(|&(e, _)| e == idle),
+        "the channel hold skips the recompute; the idle unit takes it: {recomputes:?}"
+    );
+    assert_eq!(recomputes.iter().filter(|&&(e, _)| e == idle).count(), 1);
+    assert_eq!(gait_of(&app, held), Some(ANIM));
+}
+
+/// An aura spell for the state-kit pins: its state kit's id, anim and kit flags, the auras of its
+/// three effect slots, and the anim of its cast kit if it has one.
+struct PinSpell {
+    spell: u32,
+    kit: u32,
+    anim: Option<u16>,
+    kit_flags: u32,
+    auras: [u32; 3],
+    cast_anim: Option<u16>,
+    priority: i32,
+}
+
+impl PinSpell {
+    fn state(spell: u32, kit: u32, anim: u16) -> Self {
+        Self {
+            spell,
+            kit,
+            anim: Some(anim),
+            kit_flags: 0,
+            auras: [0; 3],
+            cast_anim: None,
+            priority: 0,
+        }
+    }
+
+    /// A state kit whose `AnimID` is `-1`: the mount arms' `>= 0` test skips it (`0x724ac8`,
+    /// `0x71e9e8`).
+    fn state_without_anim(spell: u32, kit: u32) -> Self {
+        Self {
+            anim: None,
+            ..Self::state(spell, kit, 0)
+        }
+    }
+}
+
+/// The driver's app with the aura state-kit systems and `spells`' visual and spell rows.
+fn pin_state_kit_app(spells: &[PinSpell]) -> App {
+    use benilla_formats::{
+        SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages,
+    };
+    use std::collections::HashMap;
+    let mut app = app();
+    aura_kit_messages(&mut app);
+    let (mut stages, mut kits, mut displays) = (HashMap::new(), HashMap::new(), HashMap::new());
+    for s in spells {
+        let visual = s.spell;
+        let cast = s.cast_anim.map_or(0, |anim| {
+            let id = s.kit + 1;
+            kits.insert(
+                id,
+                VisualKit {
+                    id,
+                    anim_id: (anim != 0).then_some(anim),
+                    raw_anim_id: Some(i32::from(anim)),
+                    ..Default::default()
+                },
+            );
+            id
+        });
+        stages.insert(
+            visual,
+            VisualStages {
+                cast,
+                state: s.kit,
+                ..Default::default()
+            },
+        );
+        kits.insert(
+            s.kit,
+            VisualKit {
+                id: s.kit,
+                anim_id: s.anim.filter(|&a| a != 0),
+                raw_anim_id: Some(s.anim.map_or(-1, i32::from)),
+                flags: s.kit_flags,
+                ..Default::default()
+            },
+        );
+        displays.insert(
+            s.spell,
+            SpellDisplay {
+                visual,
+                effect_apply_aura: s.auras,
+                priority: s.priority,
+                ..Default::default()
+            },
+        );
+    }
+    app.insert_resource(crate::creature_anim::SpellVisuals(
+        SpellVisualCatalog::from_tables(stages, kits),
+    ));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(displays),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    app
+}
+
+fn pin_effects(app: &App, unit: Entity) -> Vec<super::super::AnimKitEffect> {
+    app.world()
+        .entity(unit)
+        .get::<super::super::AnimKitEffects>()
+        .map_or_else(Vec::new, |e| e.0.clone())
+}
+
+/// A stun's state kit and Parachute's (37897, kit 8582, anim 40) on one unit: each anim holds the
+/// body for its aura's life, the newer aura's effect is linked at the head and wins (`0x6f76c0`,
+/// `0x71e400`), and its removal hands the body back to the older one (`0x743b40`).
+#[test]
+fn state_kit_anims_hold_while_their_auras_live_newest_first() {
+    const STUN: u32 = 7922;
+    const PARACHUTE: u32 = 37897;
+    let mut app = pin_state_kit_app(&[
+        PinSpell::state(STUN, 586, 14),
+        PinSpell::state(PARACHUTE, 8582, 40),
+    ]);
+    let (unit, nodes) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14), "the stun's state kit anim");
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, PARACHUTE]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(40), "the newer aura's Fall wins");
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&40]));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(gait_of(&app, unit), Some(40), "held while the aura lives");
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "Parachute's removal returns the stun"
+    );
+    assert_eq!(
+        pin_effects(&app, unit)
+            .iter()
+            .map(|e| e.spell_id)
+            .collect::<Vec<_>>(),
+        vec![STUN]
+    );
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "no aura left: Stand");
+}
+
+/// A spell with a mount aura (78) in its third effect slot gives its state kit's effect `0x800000`
+/// (`0x74544c`), which the override passes over (`0x71e423`) to the older stun beneath it.
+#[test]
+fn a_mount_auras_state_kit_anim_is_passed_over_by_the_body_override() {
+    const STUN: u32 = 7922;
+    const MOUNT: u32 = 458;
+    let mut mount = PinSpell::state(MOUNT, 1, 193);
+    mount.auras = [0, 0, benilla_formats::SPELL_AURA_MOUNTED];
+    let mut app = pin_state_kit_app(&[PinSpell::state(STUN, 586, 14), mount]);
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, MOUNT]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "the mount aura's anim is skipped"
+    );
+    assert_eq!(pin_effects(&app, unit).len(), 2, "but its effect is listed");
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(0),
+        "the mount aura alone overrides nothing"
+    );
+}
+
+/// Kit flags `0x4` or `0x8` give the effect `0x1000000` (`0x7453b5`), so the override plays the
+/// kit's own id (`0x71e4e1`); any other kit's anim resolves through the unit's tier (`0x7176f0`).
+#[test]
+fn a_raw_flagged_state_kit_keeps_its_id_and_another_resolves_through_the_tier() {
+    use benilla_formats::kit_flag;
+    const SPELL: u32 = 7922;
+    let row = |behavior: u16, tier: u8| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier,
+    };
+    for (kit_flags, want) in [
+        (kit_flag::RAW_ANIM, 14u16),
+        (kit_flag::NO_TIER_RESOLVE, 14),
+        (kit_flag::NO_SPECIAL_REMAP, 193),
+        (0, 193),
+    ] {
+        let mut stun = PinSpell::state(SPELL, 586, 14);
+        stun.kit_flags = kit_flags;
+        let mut app = pin_state_kit_app(&[stun]);
+        let (unit, nodes) = spawn_mortal(&mut app, false, 1);
+        // 193 is 14's row on tier 1.
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0, 0)),
+            (1, row(1, 0)),
+            (14, row(14, 0)),
+            (193, row(14, 1)),
+        ])));
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(want), "kit flags {kit_flags:#x}");
+        let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+        assert!(
+            player.is_playing_animation(nodes[&want]),
+            "kit flags {kit_flags:#x}"
+        );
+    }
+}
+
+/// The channel hold (`0x73b298`): a state play while the spell's cast kit anim plays on the torso
+/// skips the first add (`0x73b2b9`) and adds the effect in the hold branch (`0x73b3fa`), once.
+#[test]
+fn a_channel_held_state_play_adds_its_effect_once() {
+    const STUN: u32 = 7922;
+    const CHANNEL: u32 = 75497;
+    let mut channel = PinSpell::state(CHANNEL, 14667, 40);
+    channel.cast_anim = Some(14);
+    let mut app = pin_state_kit_app(&[PinSpell::state(STUN, 586, 14), channel]);
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(14),
+        "the cast kit's anim on the torso"
+    );
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, CHANNEL]);
+    app.update();
+    app.update();
+    let spells: Vec<u32> = pin_effects(&app, unit).iter().map(|e| e.spell_id).collect();
+    assert_eq!(
+        spells,
+        vec![CHANNEL, STUN],
+        "the held play's effect, once, at the head"
+    );
+    assert_eq!(gait_of(&app, unit), Some(40));
+}
+
+/// A state play re-picks the base only when the torso plays another anim (`0x73b326`): a kit
+/// whose anim is already on the torso adds its effect and sends no recompute.
+#[test]
+fn a_state_play_re_picks_the_base_only_when_the_torso_differs() {
+    const STUN: u32 = 7922;
+    const SAME: u32 = 7923;
+    const OTHER: u32 = 37897;
+    let mut app = pin_state_kit_app(&[
+        PinSpell::state(STUN, 586, 14),
+        PinSpell::state(SAME, 587, 14),
+        PinSpell::state(OTHER, 8582, 40),
+    ]);
+    let (unit, _) = spawn_mortal(&mut app, false, 0);
+    app.update();
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN]);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    let recomputes = |app: &mut App| -> Vec<u16> {
+        app.world_mut()
+            .resource_mut::<Messages<super::super::BaseAnimRecompute>>()
+            .drain()
+            .filter(|r| r.entity == unit)
+            .map(|r| r.anim_id)
+            .collect()
+    };
+    recomputes(&mut app);
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, SAME]);
+    app.update();
+    assert_eq!(
+        recomputes(&mut app),
+        Vec::<u16>::new(),
+        "14 already on the torso"
+    );
+    assert_eq!(
+        pin_effects(&app, unit).len(),
+        2,
+        "the effect is added all the same"
+    );
+    crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[STUN, SAME, OTHER]);
+    app.update();
+    assert_eq!(recomputes(&mut app), vec![40], "the torso plays 14, not 40");
+}
+
+/// CryptLord's submerge rows on real clip assets: Stand and Submerged (202) loop, Submerge (201),
+/// optionally Birth (127) and Emerge (224) play once; standing (stand state 0).
+fn spawn_submerger(
+    app: &mut App,
+    has_birth: bool,
+    has_emerge: bool,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let mut rows: Vec<(u16, f32, bool)> =
+        vec![(0, 4.0, true), (201, 2.367, false), (202, 2.0, true)];
+    if has_birth {
+        rows.push((127, 1.0, false));
+    }
+    if has_emerge {
+        rows.push((224, 2.433, false));
+    }
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d, _)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    let clips = rows
+        .iter()
+        .zip(&nodes)
+        .enumerate()
+        .map(|(i, (&(id, duration, looping), &node))| {
+            animation_lookup[id as usize] = i as u16;
+            AnimClip {
+                node,
+                duration,
+                blend_time: 0.0,
+                ..clip(id, 0, looping)
+            }
+        })
+        .collect();
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips,
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, 0),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    (unit, by_id)
+}
+
+/// `0x73f060`'s transitions from a standing unit: entering stand state 9 plays Submerge (201),
+/// holding picks Submerged (202) from the stored state (`0x73acf1`), and leaving for 0 plays
+/// Birth (127) when the model owns it, else Emerge (224) (`0x73f17a`-`0x73f199`), then Stand.
+#[test]
+fn the_submerge_stage_follows_stand_state_9_in_and_out() {
+    for (has_birth, has_emerge, out) in
+        [(true, true, 127u16), (false, true, 224), (true, false, 127)]
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, has_birth, has_emerge);
+        let playing = |app: &App, id: u16| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .is_playing_animation(nodes[&id])
+        };
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "standing");
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "entering 9");
+        assert!(playing(&app, 201));
+        advance(&mut app, 2500);
+        app.update();
+        assert!(playing(&app, 202), "holding 9");
+        advance(&mut app, 2500);
+        app.update();
+        assert!(playing(&app, 202), "still holding 9");
+        assert!(!playing(&app, 201) && !playing(&app, 0));
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(out),
+            "leaving 9, emerge {has_emerge}"
+        );
+        assert!(playing(&app, out));
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "standing again");
+    }
+}
+
+/// Leaving stand state 9 for a state other than 0 or 7 runs the chooser while the stored state is
+/// still 9 (`0x73f1a0` before `0x73f1be`), so `0x71dff0` picks Emerge (224) when the model owns it,
+/// else Birth (127) (`0x71e036`-`0x71e058`).
+#[test]
+fn leaving_stand_state_9_for_another_pose_picks_emerge_then_birth() {
+    for (has_emerge, want) in [(true, 224u16), (false, 127)] {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerge_unit(&mut app, true, has_emerge, 9);
+        let playing = |app: &App, id: u16| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .is_playing_animation(nodes[&id])
+        };
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "submerge");
+        advance(&mut app, 2500);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202), "submerged");
+        set_stand_state(&mut app, unit, 2);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(want),
+            "leaving 9 into another state, emerge {has_emerge}"
+        );
+        assert!(playing(&app, want));
+        assert_eq!(
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .anim_stand_state,
+            2,
+            "the new state is stored after the pick"
+        );
+    }
+}
+
+/// `0x73f088`-`0x73f0ba`: an observed unit with a drawn weapon stows it for any stand state but 0
+/// or 2; the local player's posture path owns its own.
+#[test]
+fn an_observed_unit_stows_a_drawn_weapon_for_a_posed_stand_state() {
+    let store = |stand: u32, sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+        ]))
+    };
+    let sheath = |app: &App, unit: Entity| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .sheath_state()
+    };
+    // An observed unit sitting (1) with a drawn weapon stows it. A knockdown holds the base lock so
+    // no play follows in the same frame: the play's remote reconcile would re-apply the server's
+    // sheath byte (`0x738405`-`0x738420`).
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    let mut sitting = app();
+    let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (121, row(121))]));
+    let (unit, _) = spawn_on_clips(&mut sitting, catalog, &[(0, true), (121, false)]);
+    sitting.world_mut().entity_mut(unit).insert(store(0, 1));
+    sitting.update();
+    assert_eq!(sheath(&sitting, unit), Some(1), "drawn while standing");
+    sitting.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 121,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    sitting.update();
+    sitting.world_mut().entity_mut(unit).insert(store(1, 1));
+    sitting.update();
+    assert_eq!(sheath(&sitting, unit), Some(0), "a sit stows the weapon");
+
+    // The chair (2) is exempt.
+    let mut chair = app();
+    let (unit, _) = spawn_anim_probe(&mut chair, 0);
+    chair.world_mut().entity_mut(unit).insert(store(0, 1));
+    chair.update();
+    chair.world_mut().entity_mut(unit).insert(store(2, 1));
+    chair.update();
+    assert_eq!(sheath(&chair, unit), Some(1), "stand state 2 keeps it");
+
+    // The local player's posture path owns its own stow.
+    let mut self_app = app();
+    let (unit, _) = spawn_anim_probe(&mut self_app, 0);
+    self_app
+        .world_mut()
+        .entity_mut(unit)
+        .insert((store(0, 1), crate::net::SelfPlayer));
+    self_app.update();
+    self_app.world_mut().entity_mut(unit).insert(store(1, 1));
+    self_app.update();
+    assert_eq!(
+        sheath(&self_app, unit),
+        Some(1),
+        "the self player's posture path stows its own"
+    );
+}
+
+/// `0x73f0ba` stows through the setter `0x736d30`: a creature whose template type flags carry
+/// `0x10000000` refuses the state change with no-send 0 (`0x736dd4`-`0x736deb`) and keeps its
+/// weapon drawn when it sits.
+#[test]
+fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
+    use crate::names::{type_flags::NEVER_SHEATHE, CreatureRecord};
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    const ENTRY: u32 = 3870;
+    let store = |stand: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+            (OBJECT_FIELD_ENTRY, ENTRY),
+        ]))
+    };
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    let mut app = app();
+    app.world_mut()
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            ENTRY,
+            Some(CreatureRecord {
+                type_flags: NEVER_SHEATHE,
+                ..Default::default()
+            }),
+        );
+    let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (121, row(121))]));
+    let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (121, false)]);
+    app.world_mut().entity_mut(unit).insert(store(0));
+    app.update();
+    let sheath = |app: &App| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .sheath_state()
+    };
+    assert_eq!(sheath(&app), Some(1), "drawn while standing");
+    // The knockdown holds the base lock so no play's remote reconcile re-applies the byte.
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 121,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(store(1));
+    app.update();
+    assert_eq!(
+        sheath(&app),
+        Some(1),
+        "the flagged creature keeps its weapon when it sits"
+    );
+}
+
+/// The setter `0x736d30`'s `0x10000000` refusal (`0x736dd4`-`0x736deb`) is the setter's own, so
+/// every no-send-0 request is refused for a creature whose template carries the flag, not only the
+/// stand-state stow `0x73f0ba`: a weapon-effect stow (`0x73a728`, `0x73a7aa`), a ranged redraw
+/// (`0x73b181`) and a swing's draw (`0x7568f6`).
+#[test]
+fn a_never_sheathe_creature_refuses_sheath_requests() {
+    use crate::names::{type_flags::NEVER_SHEATHE, CreatureRecord};
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    const ENTRY: u32 = 3870;
+    let store = |sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+            (OBJECT_FIELD_ENTRY, ENTRY),
+        ]))
+    };
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    for (flagged, start, requested) in
+        [(true, 1u8, 0u8), (true, 0, 1), (false, 1, 0), (false, 0, 1)]
+    {
+        let mut app = app();
+        if flagged {
+            app.world_mut()
+                .resource_mut::<crate::names::NameCache>()
+                .insert_creature(
+                    ENTRY,
+                    Some(CreatureRecord {
+                        type_flags: NEVER_SHEATHE,
+                        ..Default::default()
+                    }),
+                );
+        }
+        let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (121, row(121))]));
+        let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (121, false)]);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(store(u32::from(start)));
+        app.update();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+        assert_eq!(sheath(&app), Some(start), "the server byte sets the state");
+        app.world_mut().write_message(SheathRequest {
+            entity: unit,
+            state: requested,
+        });
+        app.update();
+        let want = if flagged { start } else { requested };
+        assert_eq!(
+            sheath(&app),
+            Some(want),
+            "flagged {flagged}: request {start} -> {requested}"
+        );
+    }
+}
+
+/// The sheath reconcile inside every play routes its forced snap through the setter
+/// (`0x738180`, its no-send-0 calls `0x738216`-`0x738420`), whose `0x10000000` refusal
+/// (`0x736dd4`-`0x736deb`) keeps a flagged creature drawn when a clip's `WeaponFlags` `&4` stows.
+#[test]
+fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
+    use crate::names::{type_flags::NEVER_SHEATHE, CreatureRecord};
+    const OBJECT_FIELD_ENTRY: u16 = 3;
+    const ENTRY: u32 = 3870;
+    for flagged in [true, false] {
+        let mut app = app();
+        if flagged {
+            app.world_mut()
+                .resource_mut::<crate::names::NameCache>()
+                .insert_creature(
+                    ENTRY,
+                    Some(CreatureRecord {
+                        type_flags: NEVER_SHEATHE,
+                        ..Default::default()
+                    }),
+                );
+        }
+        let unit = app
+            .world_mut()
+            .spawn((
+                caster_model(),
+                AnimationPlayer::default(),
+                AnimationTransitions::new(),
+                AnimDriver::default(),
+                Engaged(0),
+                Wielded {
+                    main: Some((2, 0xa)), // a staff
+                    off: None,
+                    ranged: None,
+                    main_sheath: 2,
+                    off_sheath: 0,
+                    ..Default::default()
+                },
+                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+                    (OBJECT_FIELD_ENTRY, ENTRY),
+                ])),
+            ))
+            .id();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+        app.update();
+        assert_eq!(sheath(&app), Some(1), "drawn while standing");
+        // ReadySpellDirected (51) carries WeaponFlags `&4`: the play's reconcile force-stows.
+        app.world_mut().entity_mut(unit).insert(CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        });
+        app.update();
+        let want = if flagged { 1 } else { 0 };
+        assert_eq!(
+            sheath(&app),
+            Some(want),
+            "flagged {flagged}: the clip's `&4` force-stow"
+        );
+    }
+}
+
+/// `0x71e400` compares the playing base sequence's id with the kit's raw anim
+/// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
+/// (`0x71e4da`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on
+/// every base play.
+#[test]
+fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
+    for event in ["swing", "special", "stand_state"] {
+        let mut app = app();
+        let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+        // Kit anim 126 is non-raw; the model lacks it, so it plays its Stand fallback.
+        app.world_mut().entity_mut(unit).insert(state_kit(126, 0));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(126));
+        advance(&mut app, 500);
+        let seek = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimationPlayer>()
+                .unwrap()
+                .animation(nodes[&0])
+                .unwrap()
+                .seek_time()
+        };
+        let before = seek(&app);
+        assert!(before > 0.2, "{event}: the fallback played ({before})");
+        match event {
+            "swing" => probe_swing(&mut app, unit, 1),
+            "special" => {
+                app.world_mut().entity_mut(unit).insert(MovementState {
+                    flags: move_flags::FALLING | move_flags::FALLING_FAR,
+                    ..Default::default()
+                });
+            }
+            _ => set_stand_state(&mut app, unit, 9),
+        }
+        app.update();
+        let after = seek(&app);
+        assert!(
+            after < before,
+            "{event}: the base play restarts the fallback at 0 ({before} -> {after})"
+        );
+    }
+}
+
+/// A creature for the override and stand-state edges: Stand, Stun (14, SpineLow node 20),
+/// AttackUnarmed (16), Fall (40), EmoteEat (61, SpineLow node 21), Submerge (201), Submerged
+/// (202), Birth (127) and Emerge (224), with the authored-id table `owns` reads.
+fn spawn_anim_probe(
+    app: &mut App,
+    stand_state: u32,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let rows: Vec<(u16, f32, bool)> = vec![
+        (0, 4.0, true),
+        (14, 4.0, true),
+        (16, 1.0, false),
+        (40, 4.0, true),
+        (61, 4.0, true),
+        (127, 1.0, false),
+        (201, 2.0, false),
+        (202, 2.0, true),
+        (224, 2.0, false),
+    ];
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d, _)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    let clips = rows
+        .iter()
+        .zip(&nodes)
+        .enumerate()
+        .map(|(i, (&(id, duration, looping), &node))| {
+            animation_lookup[id as usize] = i as u16;
+            let mut c = AnimClip {
+                node,
+                duration,
+                blend_time: 0.0,
+                ..clip(id, 0, looping)
+            };
+            match id {
+                14 => c.upper_node = Some(AnimationNodeIndex::new(20)),
+                61 => c.upper_node = Some(AnimationNodeIndex::new(21)),
+                _ => {}
+            }
+            c
+        })
+        .collect();
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips,
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    (unit, by_id)
+}
+
+fn probe_swing(app: &mut App, unit: Entity, seq: u64) {
+    app.world_mut().write_message(SwingMessage {
+        attacker: unit,
+        victim: None,
+        hit_info: 0x2,
+        victim_state: 1,
+        damage: 1,
+        displayed: true,
+        school: 1,
+        seq,
+    });
+}
+
+/// A live state-kit override replaces a submerge-stage pick: entering 9 plays the kit's anim
+/// over Submerge (201), holding 9 keeps it over Submerged (202), and the chooser picks Submerged
+/// again once the effect leaves (`0x7385c0` through `0x71e400` after `0x71dff0`).
+#[test]
+fn a_live_state_kit_replaces_the_submerge_pick() {
+    let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(node)
+    };
+    // Entering 9 with the effect present from the first frame: the picked 201 becomes 14.
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+        app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(14), "the kit's Stun over 201");
+        assert!(playing(&app, unit, nodes[&14]));
+        assert!(!playing(&app, unit, nodes[&201]));
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(14),
+            "held while 9 holds and the effect lives"
+        );
+        assert!(!playing(&app, unit, nodes[&202]));
+        // The effect leaves: the chooser picks Submerged (202) from `0x73acf1`'s stored state.
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<super::super::AnimKitEffects>();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(202));
+        assert!(playing(&app, unit, nodes[&202]));
+    }
+
+    // A unit already holding 202 takes the live effect with no re-pick to ask for it.
+    let mut held = app();
+    let (unit, nodes) = spawn_anim_probe(&mut held, 9);
+    held.update();
+    assert_eq!(gait_of(&held, unit), Some(201));
+    advance(&mut held, 2100);
+    held.update();
+    assert_eq!(gait_of(&held, unit), Some(202), "holding 9");
+    assert!(playing(&held, unit, nodes[&202]));
+    held.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    held.update();
+    assert_eq!(
+        gait_of(&held, unit),
+        Some(14),
+        "the live override replaces the held 202"
+    );
+    assert!(playing(&held, unit, nodes[&14]));
+}
+
+/// A stand state arriving mid-swing acts at once (`0x73f060`, `0x73f112`): the swing is replaced
+/// by Submerge (201) and the state is stored, so the next pick holds Submerged (202) instead of
+/// skipping 201.
+#[test]
+fn stand_state_9_mid_swing_plays_submerge_201() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.update();
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert!(
+        matches!(
+            app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+            super::super::select::Mode::Swing { .. }
+        ),
+        "the swing is playing"
+    );
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9 mid-swing");
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(nodes[&201]));
+    assert!(!player.is_playing_animation(nodes[&16]));
+    advance(&mut app, 2100);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "then holds Submerged");
+}
+
+/// `0x7385c0` runs the attachment override on every base play, not only the Gait pick: a swing
+/// under a live effect keeps the kit's anim (`0x71e400`), and so does a Special's entry; the
+/// override copies the playing sequence and keeps its time (`0x71e4ce`-`0x71e4da`), looping with
+/// its own sequence flag.
+#[test]
+fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
+    let playing = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(node)
+    };
+    let seek = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .animation(node)
+            .unwrap()
+            .seek_time()
+    };
+    let repeating = |app: &App, unit: Entity, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .animation(node)
+            .unwrap()
+            .repeat_mode()
+            == bevy::animation::RepeatAnimation::Forever
+    };
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    assert!(repeating(&app, unit, nodes[&14]), "the loop stays a loop");
+    advance(&mut app, 500);
+    let before_swing = seek(&app, unit, nodes[&14]);
+    assert!(before_swing > 0.0, "the override advanced ({before_swing})");
+
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing {
+            id: 14,
+            under: None,
+        },
+        "the override replaces the swing's id"
+    );
+    assert!(playing(&app, unit, nodes[&14]), "the base plays Stun");
+    assert!(!playing(&app, unit, nodes[&16]), "not the swing");
+    let after_swing = seek(&app, unit, nodes[&14]);
+    assert!(
+        after_swing > before_swing,
+        "the swing kept the override's time ({before_swing} -> {after_swing})"
+    );
+    assert!(
+        repeating(&app, unit, nodes[&14]),
+        "not re-armed as a one-shot"
+    );
+
+    advance(&mut app, 500);
+    let before_special = seek(&app, unit, nodes[&14]);
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FALLING_FAR,
+        ..Default::default()
+    });
+    app.update();
+    assert!(playing(&app, unit, nodes[&14]), "the Special entry is Stun");
+    assert!(!playing(&app, unit, nodes[&40]), "not Fall");
+    let after_special = seek(&app, unit, nodes[&14]);
+    assert!(
+        after_special > before_special,
+        "the Special entry kept the override's time ({before_special} -> {after_special})"
+    );
+    assert!(
+        repeating(&app, unit, nodes[&14]),
+        "the Special entry kept the loop"
+    );
+}
+
+/// A cleared effect leaves the overridden sequence playing: 12340's clears (`0x743b40`,
+/// `0x744bd0`) only unlink the effect, and the base sequence stays until the next base play
+/// (`0x7385c0` runs `0x71e400` then).
+#[test]
+fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_play() {
+    let mut app = app();
+    app.add_message::<super::super::AnimKitEffectAdd>()
+        .add_message::<super::super::SpellEffectClear>()
+        .add_message::<super::super::KitEffectClear>()
+        .add_message::<super::super::UnitEffectClear>()
+        .add_systems(
+            Update,
+            super::super::spell_visual::apply_anim_kit_effects.before(drive_animations),
+        );
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert!(matches!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing { id: 14, .. }
+    ));
+    // The aura's spell-keyed clear (`0x743b40`) drops the effect; the sequence stays.
+    app.world_mut()
+        .write_message(super::super::SpellEffectClear {
+            entity: unit,
+            spell_id: 1,
+        });
+    app.update();
+    assert!(
+        app.world()
+            .entity(unit)
+            .get::<super::super::AnimKitEffects>()
+            .unwrap()
+            .0
+            .is_empty(),
+        "the production clear drops the effect"
+    );
+    assert!(matches!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing { id: 14, .. }
+    ));
+    let playing = |app: &App, node: AnimationNodeIndex| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(node)
+    };
+    assert!(
+        playing(&app, nodes[&14]),
+        "the overridden sequence keeps playing"
+    );
+    app.update();
+    assert!(
+        playing(&app, nodes[&14]),
+        "still playing until the next base play"
+    );
+
+    // The next base play takes the request: a new swing replaces the cleared override.
+    probe_swing(&mut app, unit, 2);
+    app.update();
+    assert!(
+        playing(&app, nodes[&16]),
+        "the next base play takes the swing"
+    );
+    assert!(!playing(&app, nodes[&14]));
+}
+
+/// A base play that first arms a looping override anim loops it instead of playing one pass as a
+/// one-shot (`0x71e400` writes the anim onto the sequence, whose own loop flag decides).
+#[test]
+fn a_swing_that_first_arms_a_looping_override_loops_it() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.update();
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    probe_swing(&mut app, unit, 1);
+    app.update();
+    assert_eq!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        super::super::select::Mode::Swing {
+            id: 14,
+            under: None,
+        }
+    );
+    let active = app
+        .world()
+        .entity(unit)
+        .get::<AnimationPlayer>()
+        .unwrap()
+        .animation(nodes[&14])
+        .expect("the override plays");
+    assert_eq!(
+        active.repeat_mode(),
+        bevy::animation::RepeatAnimation::Forever,
+        "the kit anim is a loop"
+    );
+}
+
+/// A masked key-bone one-shot takes the override's anim too (`0x737bd0`): EmoteEat's request
+/// plays Stun (14) on the torso, its SpineLow node, over the base.
+#[test]
+fn a_live_override_takes_a_masked_torso_overlay() {
+    let mut app = app();
+    let (unit, _) = spawn_anim_probe(&mut app, 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert((state_kit(14, 0), crate::net::FacingStep(0.3)));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14));
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 61,
+        seq: 2,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    let overlay = app
+        .world()
+        .entity(unit)
+        .get::<AnimDriver>()
+        .unwrap()
+        .overlay
+        .expect("a masked key-bone play");
+    assert_eq!(overlay.id, 14, "the override replaces EmoteEat (61)");
+    assert_eq!(
+        overlay.node,
+        AnimationNodeIndex::new(20),
+        "Stun's SpineLow node, not EmoteEat's"
+    );
+    let active = app
+        .world()
+        .entity(unit)
+        .get::<AnimationPlayer>()
+        .unwrap()
+        .animation(AnimationNodeIndex::new(20))
+        .expect("the masked override plays");
+    assert_eq!(
+        active.repeat_mode(),
+        bevy::animation::RepeatAnimation::Forever,
+        "the looping kit anim keeps its own loop on the spine"
+    );
+}
+
+/// A mount aura's state-kit `AnimID` becomes the mounted rider's animation: 91 by default
+/// (`0x73f660`), the kit's id on the add edge (`0x724820`) for every unit, resolved through the
+/// rider model's fallbacks (`0x7385c0`), and reset to 91 for our own player only on removal
+/// (`0x71e930`).
+mod mount_anim {
+    use super::*;
+
+    const FIELD_MOUNTDISPLAYID: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+    const MOUNT_ANIM: u16 = 91;
+    const KIT_ANIM: u16 = 193;
+    const MOUNT_SPELL: u32 = 458;
+    const MOUNT_KIT: u32 = 1;
+
+    fn rider_model(anim: Option<u16>) -> ModelAnimations {
+        let mut clips = vec![clip(0, 1, true), clip(MOUNT_ANIM, 2, true)];
+        if let Some(anim) = anim {
+            clips.push(clip(anim, 3, true));
+        }
+        ModelAnimations {
+            graph: Handle::default(),
+            clips,
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// A mount spell carrying a mount aura (78) in its third effect slot.
+    fn mount_pin(anim: Option<u16>) -> PinSpell {
+        let mut s = match anim {
+            Some(anim) => PinSpell::state(MOUNT_SPELL, MOUNT_KIT, anim),
+            None => PinSpell::state_without_anim(MOUNT_SPELL, MOUNT_KIT),
+        };
+        s.auras = [0, 0, benilla_formats::SPELL_AURA_MOUNTED];
+        s
+    }
+
+    fn spawn_rider(
+        app: &mut App,
+        mount_display: u32,
+        self_player: bool,
+        model: ModelAnimations,
+    ) -> Entity {
+        let mut e = app.world_mut().spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                mount_display,
+            )])),
+            MovementState::default(),
+        ));
+        if self_player {
+            e.insert(crate::net::SelfPlayer);
+        }
+        e.id()
+    }
+
+    fn set_mount(app: &mut App, unit: Entity, display: u32) {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                display,
+            )])));
+    }
+
+    fn mount_anim_of(app: &App, unit: Entity) -> u16 {
+        app.world()
+            .entity(unit)
+            .get::<crate::entities::mount::MountAnim>()
+            .expect("a unit has its mount animation")
+            .0
+    }
+
+    fn playing(app: &App, unit: Entity, node: u32) -> bool {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(AnimationNodeIndex::new(node as usize))
+    }
+
+    /// The aura lands while on foot; mounting then seats the rider on the kit's anim (`0x73d5d0`).
+    #[test]
+    fn a_mount_auras_state_kit_anim_seats_the_rider_on_mount_up() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let unit = spawn_rider(&mut app, 0, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(0), "standing, unmounted");
+
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(
+            mount_anim_of(&app, unit),
+            KIT_ANIM,
+            "the kit AnimID is stored for every unit on the add edge"
+        );
+        assert_eq!(gait_of(&app, unit), Some(0), "unmounted: no seat pose");
+
+        set_mount(&mut app, unit, 2404);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(KIT_ANIM),
+            "the mount attach seats the rider on the stored animation"
+        );
+        assert!(playing(&app, unit, 3), "the kit's clip");
+    }
+
+    /// The aura lands while mounted; the next base play re-points the rider (`0x7385c0`).
+    #[test]
+    fn a_mount_aura_arriving_while_mounted_repoints_the_rider() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let unit = spawn_rider(&mut app, 2404, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(MOUNT_ANIM));
+        assert!(playing(&app, unit, 2), "Mount(91)");
+
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(mount_anim_of(&app, unit), KIT_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(KIT_ANIM));
+        assert!(playing(&app, unit, 3), "the kit's clip replaces Mount");
+    }
+
+    /// A state kit whose `AnimID` is `-1` stores nothing: the rider keeps Mount (91).
+    #[test]
+    fn a_mount_auras_minus_one_anim_keeps_mount() {
+        let mut app = pin_state_kit_app(&[mount_pin(None)]);
+        let unit = spawn_rider(&mut app, 2404, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(mount_anim_of(&app, unit), MOUNT_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(MOUNT_ANIM));
+        assert!(playing(&app, unit, 2));
+    }
+
+    /// Removing the aura resets our own player's mount animation to 91; another unit keeps the
+    /// kit's id, as 12340's active-player branch does (`0x71e930`).
+    #[test]
+    fn a_mount_auras_removal_resets_the_mount_anim_for_our_own_player_only() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let me = spawn_rider(&mut app, 2404, true, rider_model(Some(KIT_ANIM)));
+        let other = spawn_rider(&mut app, 2404, false, rider_model(Some(KIT_ANIM)));
+        app.update();
+        for unit in [me, other] {
+            crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        }
+        app.update();
+        app.update();
+        for unit in [me, other] {
+            assert_eq!(gait_of(&app, unit), Some(KIT_ANIM));
+        }
+
+        for unit in [me, other] {
+            crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[]);
+        }
+        app.update();
+        app.update();
+        assert_eq!(mount_anim_of(&app, me), MOUNT_ANIM);
+        assert_eq!(gait_of(&app, me), Some(MOUNT_ANIM));
+        assert!(playing(&app, me, 2), "our own player sits back in Mount");
+        assert_eq!(
+            mount_anim_of(&app, other),
+            KIT_ANIM,
+            "another unit keeps the kit's id"
+        );
+        assert_eq!(gait_of(&app, other), Some(KIT_ANIM));
+        assert!(playing(&app, other, 3));
+    }
+
+    /// A rider model lacking the kit's anim plays its `AnimationData.dbc` fallback (`0x7385c0`).
+    #[test]
+    fn a_mount_auras_anim_resolves_through_the_rider_models_fallbacks() {
+        let mut app = pin_state_kit_app(&[mount_pin(Some(KIT_ANIM))]);
+        let row = |fallback: u16, behavior: u16| AnimEntry {
+            weapon_flags: 0,
+            fallback,
+            flags: 0,
+            behavior,
+            tier: 0,
+        };
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0, 0)),
+            (MOUNT_ANIM, row(0, 0)),
+            (KIT_ANIM, row(MOUNT_ANIM, KIT_ANIM)),
+        ])));
+        let unit = spawn_rider(&mut app, 0, false, rider_model(None));
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        set_mount(&mut app, unit, 2404);
+        app.update();
+        assert_eq!(
+            drv_of(&app, unit).gait,
+            Some(KIT_ANIM),
+            "the requested mount animation"
+        );
+        assert!(
+            playing(&app, unit, 2),
+            "the model lacks 193, so it plays 91's clip through the fallback"
+        );
+    }
+
+    /// `0x738f0a`-`0x738f88`: a mounted torso holding the mount animation releases the key bone
+    /// when the base holds it too.
+    #[test]
+    fn a_mounted_torso_holding_the_mount_anim_releases_the_key_bone() {
+        const ANIM: u16 = 14; // the upper set (14..=36), never the full set
+        let mut app = pin_state_kit_app(&[mount_pin(Some(ANIM))]);
+        let mut upper = clip(ANIM, 3, true);
+        upper.upper_node = Some(AnimationNodeIndex::new(20));
+        let model = ModelAnimations {
+            clips: vec![clip(0, 1, true), clip(MOUNT_ANIM, 2, true), upper],
+            ..rider_model(None)
+        };
+        let unit = spawn_rider(&mut app, 2404, false, model);
+        app.update();
+        crate::unit_auras::set_auras_for_test(app.world_mut(), unit, &[MOUNT_SPELL]);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(ANIM), "base holds the mount anim");
+        assert!(playing(&app, unit, 3));
+
+        // A torso play of that same animation arms the key bone, which the base play releases.
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: ANIM,
+            seq: 2,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert!(
+            drv_of(&app, unit).overlay.is_none(),
+            "the torso key bone is unset when base and torso both hold the mount anim"
+        );
+        assert!(!playing(&app, unit, 20), "the upper node is stopped");
+        assert_eq!(gait_of(&app, unit), Some(ANIM));
+        assert!(playing(&app, unit, 3));
+    }
+}
+
+/// The mount animation pins of #1866, on real mount spells' shapes: Flying Carpet's first visual's
+/// state kit names 120 and Mechano-hog's 484 (`SpellVisualKit.AnimID`), each with its mount aura
+/// (78) in the first effect slot.
+mod mount_anim_pins {
+    use super::*;
+    use crate::entities::mount::MountAnim;
+
+    const FIELD_MOUNTDISPLAYID: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+    const MOUNT: u16 = 91;
+    const CARPET: u32 = 61451;
+    const CARPET_KIT: u32 = 8629;
+    const CARPET_ANIM: u16 = 120;
+    const HOG: u32 = 55531;
+    const HOG_KIT: u32 = 13660;
+    const HOG_ANIM: u16 = 484;
+    /// A mount display, so the rider is mounted.
+    const DISPLAY: u32 = 25871;
+
+    fn mount_spell(spell: u32, kit: u32, anim: u16) -> PinSpell {
+        let mut s = PinSpell::state(spell, kit, anim);
+        s.auras = [benilla_formats::SPELL_AURA_MOUNTED, 0, 0];
+        s
+    }
+
+    /// A rider model holding Stand, Mount and the given extra anims, each on node 10 + its index.
+    fn rider(extra: &[u16]) -> ModelAnimations {
+        let mut clips = vec![clip(0, 1, true), clip(MOUNT, 2, true)];
+        for (i, &id) in extra.iter().enumerate() {
+            clips.push(clip(id, 10 + i as u32, true));
+        }
+        ModelAnimations {
+            graph: Handle::default(),
+            clips,
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    fn spawn(app: &mut App, model: ModelAnimations, ours: bool) -> Entity {
+        let mut e = app.world_mut().spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, DISPLAY)])),
+            MovementState::default(),
+        ));
+        if ours {
+            e.insert(crate::net::SelfPlayer);
+        }
+        e.id()
+    }
+
+    fn auras(app: &mut App, unit: Entity, slots: &[(u8, u32, u8)]) {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::unit_auras::UnitAuras::of(0, slots));
+        app.update();
+        app.update();
+    }
+
+    /// Folds an aura packet in through the production path, `UnitAuras::apply`.
+    fn send_auras(
+        app: &mut App,
+        unit: Entity,
+        slots: Vec<(u8, Option<benilla_protocol::messages::AuraRecord>)>,
+    ) {
+        let update = benilla_protocol::messages::AuraUpdate {
+            unit: 0,
+            all: false,
+            slots,
+        };
+        let mut table = app
+            .world()
+            .entity(unit)
+            .get::<crate::unit_auras::UnitAuras>()
+            .cloned()
+            .unwrap_or_default();
+        table.apply(&update, 0.0);
+        app.world_mut().entity_mut(unit).insert(table);
+        app.update();
+        app.update();
+    }
+
+    fn record(spell_id: u32, flags: u8) -> benilla_protocol::messages::AuraRecord {
+        benilla_protocol::messages::AuraRecord {
+            spell_id,
+            flags,
+            level: 80,
+            stacks: 1,
+            caster: None,
+            duration_ms: None,
+        }
+    }
+
+    fn stored(app: &App, unit: Entity) -> u16 {
+        app.world().entity(unit).get::<MountAnim>().unwrap().0
+    }
+
+    fn plays(app: &App, unit: Entity, node: u32) -> bool {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(AnimationNodeIndex::new(node as usize))
+    }
+
+    /// `0x724a69`-`0x724acf`: a mount aura's state kit AnimID becomes the unit's mount animation,
+    /// and a mounted rider's base play re-points onto it (`0x738b51`-`0x738b7a`).
+    #[test]
+    fn a_carpet_mount_aura_seats_a_mounted_rider_on_its_kit_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(MOUNT), "Mount before the aura");
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), CARPET_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+        assert!(plays(&app, unit, 10), "the carpet seat clip");
+    }
+
+    /// `0x724a3a`: only an aura-78 slot stores a mount animation; another aura's state kit AnimID
+    /// leaves a mounted rider on Mount.
+    #[test]
+    fn a_non_mount_auras_kit_anim_never_becomes_the_mount_anim() {
+        let mut s = PinSpell::state(CARPET, CARPET_KIT, CARPET_ANIM);
+        s.auras = [4, 0, 0];
+        let mut app = pin_state_kit_app(&[s]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), MOUNT);
+        assert_eq!(gait_of(&app, unit), Some(MOUNT));
+        assert!(plays(&app, unit, 2));
+    }
+
+    /// `0x724ac5`-`0x724acf`: the `>= 0` test keeps a state kit's AnimID 0, seating the rider on
+    /// Stand (0) rather than leaving it on Mount (91).
+    #[test]
+    fn a_mount_kit_with_anim_zero_seats_the_rider_on_stand() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, 0)]);
+        let unit = spawn(&mut app, rider(&[]), false);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(MOUNT), "Mount before the aura");
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), 0, "AnimID 0 is stored, not read as -1");
+        assert_eq!(gait_of(&app, unit), Some(0));
+        assert!(plays(&app, unit, 1), "Stand's clip");
+    }
+
+    /// `0x72f7a1`-`0x72f7cc`: an unarmed active slot whose same spell turns inactive still calls
+    /// the removal core (`0x71e930`), resetting our own player's mount animation to 91.
+    #[test]
+    fn an_unarmed_active_mount_slot_turning_inactive_resets_our_own_mount_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let ours = spawn(&mut app, rider(&[CARPET_ANIM]), true);
+        app.update();
+        send_auras(&mut app, ours, vec![(0, Some(record(CARPET, 1)))]);
+        assert_eq!(stored(&app, ours), CARPET_ANIM);
+        app.world_mut()
+            .write_message(crate::creature_anim::ChannelSpellLeft {
+                entity: ours,
+                spell_id: CARPET,
+            });
+        app.update();
+        send_auras(&mut app, ours, vec![(0, Some(record(CARPET, 0)))]);
+        assert_eq!(stored(&app, ours), MOUNT, "the unarmed slot still resets");
+        assert_eq!(gait_of(&app, ours), Some(MOUNT));
+        assert!(plays(&app, ours, 2));
+    }
+
+    /// `0x72f7c8`-`0x72f7cc` calls the removal core when a touched slot's new spell is zero,
+    /// whatever its old effect bits: an inactive mount slot stored by a display change
+    /// (`0x728e70`) resets our own player's mount animation when it empties (`0x71e930`).
+    #[test]
+    fn an_inactive_mount_slots_removal_resets_our_own_mount_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let ours = spawn(&mut app, rider(&[CARPET_ANIM]), true);
+        let other = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        for unit in [ours, other] {
+            send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            assert_eq!(stored(&app, unit), CARPET_ANIM, "the re-add stores it");
+        }
+        send_auras(&mut app, ours, vec![(0, None)]);
+        send_auras(&mut app, other, vec![(0, None)]);
+        assert_eq!(stored(&app, ours), MOUNT, "our own player resets to 91");
+        assert_eq!(gait_of(&app, ours), Some(MOUNT));
+        assert!(plays(&app, ours, 2));
+        assert_eq!(stored(&app, other), CARPET_ANIM, "another unit keeps 120");
+        assert_eq!(gait_of(&app, other), Some(CARPET_ANIM));
+    }
+
+    /// `0x724ac5`-`0x724aca`: a mount aura whose state kit's AnimID is -1 stores nothing.
+    #[test]
+    fn a_mount_kit_with_no_anim_keeps_the_rider_on_mount() {
+        let mut s = mount_spell(CARPET, CARPET_KIT, 0);
+        s.anim = None;
+        let mut app = pin_state_kit_app(&[s]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), MOUNT);
+        assert_eq!(gait_of(&app, unit), Some(MOUNT));
+        assert!(plays(&app, unit, 2));
+    }
+
+    /// `0x71e95d`-`0x71e9f4`: the removal resets the mount animation to 91 inside the active
+    /// player's branch only; another rider keeps the kit's id.
+    #[test]
+    fn the_mount_auras_removal_returns_our_own_rider_to_mount_but_not_another() {
+        let mut app = pin_state_kit_app(&[mount_spell(HOG, HOG_KIT, HOG_ANIM)]);
+        let ours = spawn(&mut app, rider(&[HOG_ANIM]), true);
+        let other = spawn(&mut app, rider(&[HOG_ANIM]), false);
+        app.update();
+        for unit in [ours, other] {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::unit_auras::UnitAuras::of(0, &[(0, HOG, 1)]));
+        }
+        app.update();
+        app.update();
+        assert_eq!(
+            (stored(&app, ours), stored(&app, other)),
+            (HOG_ANIM, HOG_ANIM)
+        );
+        auras(&mut app, ours, &[]);
+        auras(&mut app, other, &[]);
+        assert_eq!(stored(&app, ours), MOUNT, "our own player resets to 91");
+        assert_eq!(gait_of(&app, ours), Some(MOUNT));
+        assert!(plays(&app, ours, 2));
+        assert_eq!(stored(&app, other), HOG_ANIM, "another unit keeps 484");
+        assert_eq!(gait_of(&app, other), Some(HOG_ANIM));
+        assert!(plays(&app, other, 10));
+    }
+
+    /// `0x71e9ec`-`0x71e9f2`: the reset runs only while the mount animation still equals the
+    /// leaving aura's kit AnimID, so a later mount aura's anim survives an earlier one leaving.
+    #[test]
+    fn a_later_mount_auras_anim_survives_an_earlier_one_leaving() {
+        let mut app = pin_state_kit_app(&[
+            mount_spell(CARPET, CARPET_KIT, CARPET_ANIM),
+            mount_spell(HOG, HOG_KIT, HOG_ANIM),
+        ]);
+        let ours = spawn(&mut app, rider(&[CARPET_ANIM, HOG_ANIM]), true);
+        app.update();
+        auras(&mut app, ours, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, ours), CARPET_ANIM);
+        auras(&mut app, ours, &[(0, CARPET, 1), (1, HOG, 1)]);
+        assert_eq!(stored(&app, ours), HOG_ANIM, "the newer add overwrites");
+        auras(&mut app, ours, &[(1, HOG, 1)]);
+        assert_eq!(stored(&app, ours), HOG_ANIM, "120 left, 484 is kept");
+        assert_eq!(gait_of(&app, ours), Some(HOG_ANIM));
+        assert!(plays(&app, ours, 11));
+    }
+
+    /// `0x738b5b`: a rider model lacking the kit's anim plays it through `AnimationData.dbc`'s
+    /// fallback chain, not the Stand candidate.
+    #[test]
+    fn a_rider_model_without_the_kit_anim_plays_its_fallback() {
+        let mut app = pin_state_kit_app(&[mount_spell(HOG, HOG_KIT, HOG_ANIM)]);
+        let row = |fallback: u16| AnimEntry {
+            weapon_flags: 0,
+            fallback,
+            flags: 0,
+            behavior: 0,
+            tier: 0,
+        };
+        app.insert_resource(AnimData(AnimDataCatalog::from_rows([
+            (0, row(0)),
+            (MOUNT, row(0)),
+            (HOG_ANIM, row(MOUNT)),
+        ])));
+        let unit = spawn(&mut app, rider(&[]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, HOG, 1)]);
+        assert_eq!(stored(&app, unit), HOG_ANIM);
+        assert!(plays(&app, unit, 2), "484 falls back to Mount's clip");
+        assert!(!plays(&app, unit, 1), "not the Stand candidate");
+    }
+
+    /// `0x73d7d5`: the mount attach sets the rider's base sequence directly, past the base-animation
+    /// lock a running `Knockdown` holds, so the rider sits on the stored mount animation at once.
+    #[test]
+    fn the_mount_attach_seats_the_rider_past_a_knockdown_lock() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let mut model = rider(&[CARPET_ANIM]);
+        model.clips.push(clip(121, 20, false)); // Knockdown, takes the lock
+        let unit = spawn(&mut app, model, false);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                0,
+            )])));
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 1)]);
+        assert_eq!(stored(&app, unit), CARPET_ANIM, "stored while on foot");
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: 121,
+            seq: 1,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert!(plays(&app, unit, 20), "the Knockdown holds the base");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                DISPLAY,
+            )])));
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+        assert_eq!(
+            app.world()
+                .entity(unit)
+                .get::<AnimationTransitions>()
+                .unwrap()
+                .get_main_animation(),
+            Some(AnimationNodeIndex::new(10)),
+            "the carpet seat takes the base from the locked Knockdown"
+        );
+    }
+
+    /// `0x728e70` re-adds every slot through the applied core (`0x728f3e`), so an inactive
+    /// (unfired) mount slot stores the kit's AnimID on a display change and seats the rider.
+    #[test]
+    fn a_display_change_stores_an_inactive_mount_slots_kit_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+        assert_eq!(stored(&app, unit), MOUNT, "an inactive slot never armed");
+        assert_eq!(gait_of(&app, unit), Some(MOUNT));
+        app.world_mut()
+            .write_message(crate::entities::DisplaySwapped { entity: unit });
+        app.update();
+        assert_eq!(stored(&app, unit), CARPET_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+        assert!(plays(&app, unit, 10), "the carpet seat clip");
+    }
+
+    /// `0x7248d6`-`0x724923`: an inactive slot stored by a display change (`0x728e70`) keeps its
+    /// higher-priority spell when the same slot turns active with another mount spell, so the
+    /// incoming aura's state kit AnimID never becomes the mount animation; a stored priority less
+    /// than or equal to the incoming one yields (`0x724910` `jle`).
+    #[test]
+    fn a_higher_priority_stored_spell_keeps_the_slot_from_a_newer_mount_aura() {
+        for (stored_priority, incoming_priority, replaces) in
+            [(10, 5, false), (5, 5, true), (5, 10, true)]
+        {
+            let mut kept = mount_spell(CARPET, CARPET_KIT, CARPET_ANIM);
+            kept.priority = stored_priority;
+            let mut incoming = mount_spell(HOG, HOG_KIT, HOG_ANIM);
+            incoming.priority = incoming_priority;
+            let mut app = pin_state_kit_app(&[kept, incoming]);
+            let unit = spawn(&mut app, rider(&[CARPET_ANIM, HOG_ANIM]), false);
+            app.update();
+            send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            assert_eq!(stored(&app, unit), CARPET_ANIM, "the re-add stores Carpet");
+
+            send_auras(&mut app, unit, vec![(0, Some(record(HOG, 1)))]);
+            if replaces {
+                assert_eq!(stored(&app, unit), HOG_ANIM, "the incoming spell stores");
+                assert_eq!(gait_of(&app, unit), Some(HOG_ANIM));
+                assert!(plays(&app, unit, 11), "the hog seat clip");
+            } else {
+                assert_eq!(
+                    stored(&app, unit),
+                    CARPET_ANIM,
+                    "the higher-priority stored spell keeps the slot"
+                );
+                assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+                assert!(plays(&app, unit, 10), "the carpet seat clip stays");
+                assert!(!plays(&app, unit, 11), "the hog's clip never plays");
+            }
+        }
+    }
+
+    /// `0x72f5d0`'s add gate needs the new effect bits, so an inactive slot's spell change adds and
+    /// stores nothing; the stored spell survives and a later display-change re-add (`0x728e70`)
+    /// compares the live spell against it (`0x72490a`).
+    #[test]
+    fn an_inactive_slots_stored_spell_survives_a_new_inactive_spell() {
+        for (stored_priority, incoming_priority, replaces) in [(10, 5, false), (5, 5, true)] {
+            let mut kept = mount_spell(CARPET, CARPET_KIT, CARPET_ANIM);
+            kept.priority = stored_priority;
+            let mut incoming = mount_spell(HOG, HOG_KIT, HOG_ANIM);
+            incoming.priority = incoming_priority;
+            let mut app = pin_state_kit_app(&[kept, incoming]);
+            let unit = spawn(&mut app, rider(&[CARPET_ANIM, HOG_ANIM]), false);
+            app.update();
+            send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            assert_eq!(stored(&app, unit), CARPET_ANIM);
+
+            send_auras(&mut app, unit, vec![(0, Some(record(HOG, 0)))]);
+            assert_eq!(
+                stored(&app, unit),
+                CARPET_ANIM,
+                "an inactive replacement stores nothing"
+            );
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            if replaces {
+                assert_eq!(
+                    stored(&app, unit),
+                    HOG_ANIM,
+                    "the re-add replaces a lower-priority stored spell"
+                );
+                assert_eq!(gait_of(&app, unit), Some(HOG_ANIM));
+                assert!(plays(&app, unit, 11));
+            } else {
+                assert_eq!(
+                    stored(&app, unit),
+                    CARPET_ANIM,
+                    "the re-add keeps the higher-priority stored spell"
+                );
+                assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+                assert!(plays(&app, unit, 10));
+            }
+        }
     }
 }

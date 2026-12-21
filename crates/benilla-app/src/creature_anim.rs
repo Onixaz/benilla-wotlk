@@ -931,14 +931,14 @@ impl AnimPlayFlags {
 }
 
 /// A state kit's `AnimID`: both field-4 callers pass stage 2, which the kit player diverts, and a
-/// mismatch with the armed id recomputes the base, playing the id first only when it is dead or
+/// mismatch with the torso anim recomputes the base, playing the id first only when it is dead or
 /// dying (`0x73b32b`). So it cuts: Charge's Knockdown (121) gives way to the recomputed base,
-/// which the kit's own [`StateKitAnims`] entry overrides to its Stun (14). An in-place aura
+/// which the kit's own [`AnimKitEffects`] entry overrides to its Stun (14). An in-place aura
 /// refresh emits nothing.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct BaseAnimRecompute {
     pub(crate) entity: Entity,
-    /// The right side of the reference's armed-id compare.
+    /// The right side of the reference's torso-id compare (`0x73b326`).
     pub(crate) anim_id: u16,
     /// The kit play's flags, which a dead or dying id is played with (`0x73b33e`).
     pub(crate) play: AnimPlayFlags,
@@ -971,12 +971,98 @@ impl KitAnim {
     }
 }
 
-/// The anims of the unit's live state kits by spell, oldest first: a state kit's play adds an anim
-/// effect when no model carries the kit (`0x73b30d`); a model-borne one is the effect instances'.
-/// The newest overrides the base pick (`0x71e400`); a mount aura's is left out.
+/// The flags of an anim-kit effect on a unit's effect list (`0x6f7fd0`, `0x73b140`).
+pub(crate) mod anim_kit_flag {
+    /// The override's play bit, tested alone (`0x71e43e`).
+    pub(crate) const STATE_OVERRIDE: u32 = 0x1000;
+    /// The state stage's play bits (`0x745409`): `0x1000` with the aura-stage `0x20000`.
+    pub(crate) const STATE_STAGE: u32 = 0x2_0000 | STATE_OVERRIDE;
+    /// A spell with a mount aura in any of its three effect slots (`0x74542a`-`0x74544c`).
+    pub(crate) const MOUNT_AURA: u32 = 0x80_0000;
+    /// A kit flagged `0x4` or `0x8` (`0x7453b5`-`0x7453c1`, OR at `0x7453c1`): its anim is used raw.
+    pub(crate) const RAW_ANIM: u32 = 0x100_0000;
+    /// `0x6f802d` ORs this into every anim-kit effect.
+    pub(crate) const ADDED: u32 = 0x800;
+    /// The one-shot kit bits: `0x745402` sets `0x20` (the cast case `0x7453f2` also sets `0x80`,
+    /// the impact path clears `0x1` at `0x7453f8` before it); the spell clear spares these
+    /// (`0x743b7a`).
+    pub(crate) const ONCE: u32 = 0x20;
+}
+
+/// One anim-kit effect on a unit's effect list: the reference's effect object for a kit's anim
+/// (`0x6f7fd0`), carrying the kit, its anim and the effect's flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnimKitEffect {
+    /// The spell that added it, which the spell-keyed clear compares (`0x743b60`).
+    pub(crate) spell_id: u32,
+    /// The kit that added it, which the kit clear matches (`0x744ca0`).
+    pub(crate) kit_id: u32,
+    /// The kit's anim and its own flags as play flags (`0x73b198`).
+    pub(crate) anim: KitAnim,
+    /// The effect's fade stamp (`[effect+0xa0]`, stored at `0x6f8033`): the targeting kit's flight
+    /// stamp (`0x70292c`), 0 for the plays that carry none; the fade-filtered kit clear reads it
+    /// (`0x744cc8`).
+    pub(crate) fade: u32,
+    /// The effect flags (`0x6f7fd0`), which the override (`0x71e400`) and the clears read.
+    pub(crate) flags: u32,
+}
+
+/// A unit's anim-kit effects in the reference's effect-list order: newest first, as `0x6f76c0`
+/// links a new effect at the head and `0x71e400` walks from the head.
 #[derive(Component, Default, Clone, Debug)]
 #[component(storage = "SparseSet")]
-pub(crate) struct StateKitAnims(pub(crate) Vec<(u32, KitAnim)>);
+pub(crate) struct AnimKitEffects(pub(crate) Vec<AnimKitEffect>);
+
+impl AnimKitEffects {
+    /// Link a new effect at the head of the list (`0x6f76c0`, `0x6f7fd0`), newest first.
+    pub(crate) fn add(&mut self, effect: AnimKitEffect) {
+        self.0.insert(0, effect);
+    }
+
+    /// The spell-keyed clear (`0x743b40`, force 1): `0x743b60` compares the spell id and
+    /// `0x743b7a` spares each effect whose flags carry `0x20`.
+    pub(crate) fn clear_spell(&mut self, spell_id: u32) {
+        self.0
+            .retain(|e| e.spell_id != spell_id || e.flags & anim_kit_flag::ONCE != 0);
+    }
+
+    /// The kit-keyed clear (`0x744bd0`): drops each effect of `kit_id` (`0x744ca0`), optionally
+    /// only those of `spell_id` (`0x744cb3`-`0x744cbf`, when `Some`) and of the fade stamp `fade`
+    /// (`0x744cc1`-`0x744cce`, when `Some`).
+    pub(crate) fn clear_kit(&mut self, kit_id: u32, spell_id: Option<u32>, fade: Option<u32>) {
+        self.0.retain(|e| {
+            e.kit_id != kit_id
+                || spell_id.is_some_and(|s| e.spell_id != s)
+                || fade.is_some_and(|f| e.fade != f)
+        });
+    }
+
+    /// The effect-list clear (`0x744ac0`): drops each effect unless `keep` spares its spell.
+    pub(crate) fn clear_list(&mut self, keep: impl Fn(u32) -> bool) {
+        self.0.retain(|e| keep(e.spell_id));
+    }
+
+    /// The effect the attachment override picks (`0x71e400`): the first without `0x800000`
+    /// (`0x71e423`) whose kit anim is above 0 and whose flags carry `0x1000` (`0x71e43e`).
+    pub(crate) fn override_anim(&self) -> Option<AnimKitEffect> {
+        self.0
+            .iter()
+            .find(|e| {
+                e.flags & anim_kit_flag::MOUNT_AURA == 0
+                    && e.anim.anim_id > 0
+                    && e.flags & anim_kit_flag::STATE_OVERRIDE != 0
+            })
+            .copied()
+    }
+}
+
+/// Adds an anim-kit effect to a unit's list, applied before the driver by
+/// [`spell_visual::apply_anim_kit_effects`].
+#[derive(Message, Clone, Copy, Debug)]
+pub(crate) struct AnimKitEffectAdd {
+    pub(crate) entity: Entity,
+    pub(crate) effect: AnimKitEffect,
+}
 
 /// What a display swap carries to the rebuilt driver (`0x73e410`): a dying anim under half played
 /// restarts, and a falling unit keeps its torso anim.
@@ -1186,10 +1272,10 @@ use env_damage::{hard_landing_dust, load_env_damage_table};
 pub(crate) use env_damage::{lands_hard, EnvDamageTable, HardLanding, HARD_LANDING_DESCENT};
 pub(crate) use spell_visual::area_kit_models;
 use spell_visual::{
-    arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch, arm_mount_poof_fx,
-    arm_unit_edge_fx, load_spell_visuals, play_delayed_area_kits, play_dest_loc_casts,
-    play_state_done_kits, replay_morph_kit, route_cast_visuals, track_violence_level, MorphLatch,
-    StateDoneKit,
+    apply_anim_kit_effects, arm_aura_state_fx, arm_go_loot_fx, arm_loot_fx, arm_morph_latch,
+    arm_mount_poof_fx, arm_unit_edge_fx, load_spell_visuals, play_delayed_area_kits,
+    play_dest_loc_casts, play_state_done_kits, replay_morph_kit, route_cast_visuals,
+    track_violence_level, MorphLatch, StateDoneKit,
 };
 // `crate::aura_visual`'s tests drive the aura-slot watcher directly.
 #[cfg(test)]
@@ -1305,6 +1391,12 @@ pub(crate) struct AnimDriver {
     start_spent: Option<u64>,
     /// The seat anims last offered, whose change clears the start flags below (`0x7489c0`).
     seat: Option<crate::vehicle::SeatPose>,
+    /// The stand state the last pick ran from (`[unit+0x9f8]`, stored at `0x73acf1`): the submerge
+    /// stage's previous state (`0x71dff0`).
+    anim_stand_state: u8,
+    /// The first observation is the create baseline, not a field-update edge (`0x73f460` fires
+    /// nothing on a create block).
+    anim_stand_seen: bool,
     /// The seat's base start has played out (the passenger's flag `0x2`, `0x7484e0`).
     seat_lower_spent: bool,
     /// The seat's torso start has played out (flag `0x4`).
@@ -1478,6 +1570,8 @@ impl Default for AnimDriver {
             special_idle: None,
             start_spent: None,
             seat: None,
+            anim_stand_state: 0,
+            anim_stand_seen: false,
             seat_lower_spent: false,
             seat_upper_spent: false,
             seat_end: None,
@@ -1654,6 +1748,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<SpellEffectClear>()
             .add_message::<KitEffectClear>()
             .add_message::<UnitEffectClear>()
+            .add_message::<AnimKitEffectAdd>()
             .add_message::<KitPush>()
             // The aura CharProc edges, drained by `crate::aura_visual`.
             .add_message::<crate::aura_visual::AuraProc>()
@@ -1687,8 +1782,13 @@ impl Plugin for CreatureAnimPlugin {
                         arm_mount_poof_fx,
                     )
                         .chain(),
-                    // The removal core reaps the state kit, then plays the state-done kit.
-                    (arm_aura_state_fx, play_state_done_kits).chain(),
+                    // The removal core reaps the state kit, then plays the state-done kit; the
+                    // anim-kit effects apply their adds and clears before the driver reads them.
+                    (
+                        (arm_aura_state_fx, play_state_done_kits).chain(),
+                        apply_anim_kit_effects,
+                    )
+                        .chain(),
                     // The reference arms the latch and replays it on a display swap; arm first,
                     // since the swap crosses from last frame's teardown, armed by the same wire
                     // burst.

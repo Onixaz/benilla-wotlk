@@ -150,7 +150,10 @@ enum SwapEdge {
         item: u32,
     },
     EndSpell(u32),
-    EndKit(u32),
+    EndKit {
+        kit_id: u32,
+        spell_id: Option<u32>,
+    },
     /// The effect-list clear (`0x744ac0`), each effect it ends putting its slot's item back
     /// (`0x6f8700`).
     EndList(crate::creature_anim::EffectListClear),
@@ -192,9 +195,14 @@ impl SwapEdges<'_, '_> {
         }
         if let Some(clears) = self.clears.as_deref() {
             for clear in clear_cursor.read(clears) {
-                out.entry(clear.entity)
-                    .or_default()
-                    .push(SwapEdge::EndKit(clear.kit_id));
+                // A swap's effect carries no fade stamp (`[effect+0xa0]` is 0).
+                if clear.fade.is_some_and(|f| f != 0) {
+                    continue;
+                }
+                out.entry(clear.entity).or_default().push(SwapEdge::EndKit {
+                    kit_id: clear.kit_id,
+                    spell_id: clear.spell_id,
+                });
             }
         }
         if let Some(lists) = self.lists.as_deref() {
@@ -231,8 +239,8 @@ fn apply_swap_edges(
             SwapEdge::EndSpell(spell_id) => {
                 s.end_spell(spell_id);
             }
-            SwapEdge::EndKit(kit_id) => {
-                s.end_kit(kit_id);
+            SwapEdge::EndKit { kit_id, spell_id } => {
+                s.end_kit(kit_id, spell_id);
             }
             SwapEdge::EndList(mode) => {
                 s.end_list(|spell_id| mode.ends(spells, spell_id));
@@ -1444,6 +1452,8 @@ mod tests {
             .write_message(crate::creature_anim::KitEffectClear {
                 entity: player,
                 kit_id: 8381,
+                spell_id: None,
+                fade: None,
             });
         app.update();
         assert_eq!(helm(&app, player), (0, None), "hidden again");
@@ -1506,6 +1516,8 @@ mod tests {
             .write_message(crate::creature_anim::KitEffectClear {
                 entity: player,
                 kit_id: 8381,
+                spell_id: None,
+                fade: None,
             });
         swap_begin(&mut app, player, 44212, 8382, 500);
         app.update();
