@@ -295,4 +295,59 @@ mod tests {
         );
         assert!(linked(&app, low), "culling off: the object is not occluded");
     }
+
+    /// The one map 0 volume's wall (`0x00af0040` entry 0): the point `k` yd along its normal from
+    /// its midpoint at half height, and the normal scaled by `dir`.
+    fn off_wall(k: f32) -> [f32; 3] {
+        [-8900.625 - k * 0.766_495_2, 577.3 - k * 0.642_25, 69.4]
+    }
+    fn wall_dir(dir: f32) -> [f32; 3] {
+        [-dir * 0.766_495_2, -dir * 0.642_25, 0.0]
+    }
+
+    fn move_camera(app: &mut App, camera: Entity, eye: [f32; 3], look: [f32; 3]) {
+        let t =
+            Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert((t, GlobalTransform::from(t)));
+    }
+
+    /// The volumes are built before the cull of the same frame (`0x7cd850` at `0x79a7a5`, ahead of
+    /// the bucket walk's object cull `0x793060` at `0x79a806`): an object 40 yd past the wall is
+    /// kept while the camera looks at it from its own side, and left out and stopped in the very
+    /// update the camera crosses to the wall's far side.
+    #[test]
+    fn the_cull_reads_the_volumes_built_in_its_own_frame() {
+        let (mut app, camera) = app_at(off_wall(80.0), wall_dir(-1.0), 0, None);
+        let object = spawn_object(&mut app, off_wall(40.0), 1.0);
+        app.update();
+        assert!(linked(&app, object), "seen from its own side: set");
+        move_camera(&mut app, camera, off_wall(-60.0), wall_dir(1.0));
+        app.update();
+        assert_eq!(app.world().resource::<OcclusionQueries>().volume_count(), 1);
+        assert!(
+            !linked(&app, object),
+            "behind the wall 100 yd off: stopped in the same update"
+        );
+        move_camera(&mut app, camera, off_wall(80.0), wall_dir(-1.0));
+        app.update();
+        assert!(linked(&app, object), "back on its side: set again");
+    }
+
+    /// An object the frustum keeps but the volumes occlude (`0x79311c`, `0x793126`) goes to the
+    /// left-out list (`0x793205`): the sorted-models pass sets it within 33.3 yd (`0x793510`) and
+    /// stops it beyond (`0x793551`).
+    #[test]
+    fn an_occluded_object_is_set_within_33_yards_and_stopped_beyond() {
+        let (mut app, _) = app_at(off_wall(-20.0), wall_dir(1.0), 0, None);
+        let near = spawn_object(&mut app, off_wall(10.0), 1.0);
+        let far = spawn_object(&mut app, off_wall(40.0), 1.0);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(queries.volumes_occlude(Vec3::from(off_wall(10.0)), 1.0));
+        assert!(queries.volumes_occlude(Vec3::from(off_wall(40.0)), 1.0));
+        assert!(linked(&app, near), "30 yd off, occluded: set");
+        assert!(!linked(&app, far), "60 yd off, occluded: stopped");
+    }
 }

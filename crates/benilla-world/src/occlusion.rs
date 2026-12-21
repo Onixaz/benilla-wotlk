@@ -1748,4 +1748,119 @@ mod tests {
         assert!(queries.buffer_box_occludes(low - Vec3::splat(0.5), low + Vec3::splat(0.5)));
         assert!(!queries.buffer_box_occludes(high - Vec3::splat(0.5), high + Vec3::splat(0.5)));
     }
+
+    /// The one map 0 volume's wall (`0x00af0040` entry 0): its midpoint, its normal and the height
+    /// halfway up it.
+    const WALL_MID: [f32; 2] = [-8900.625, 577.3];
+    const WALL_N: [f32; 2] = [-0.766_495_2, -0.642_25];
+    const WALL_Z: f32 = 69.4;
+
+    /// The point `k` yd along the wall normal from its midpoint, at half height.
+    fn off_wall(k: f32) -> Vec3 {
+        Vec3::new(
+            WALL_MID[0] + k * WALL_N[0],
+            WALL_MID[1] + k * WALL_N[1],
+            WALL_Z,
+        )
+    }
+
+    /// The frame looking at the map 0 wall along `dir` (+1 or -1 times its normal) from `k` yd.
+    fn wall_frame(k: f32, dir: f32, map_id: u32) -> OcclusionFrame {
+        let eye = off_wall(k);
+        frame_at(
+            eye.to_array(),
+            [dir * WALL_N[0], dir * WALL_N[1], 0.0],
+            map_id,
+        )
+    }
+
+    /// The volume-list build (`0x7cd850`) adds a volume only for the frame's map (`0x7cd8b6`) and
+    /// only when the frustum keeps its bounds (`0x7cd8d0`); with none added the query returns
+    /// before the walk (`0x7cce12`) and occludes nothing.
+    #[test]
+    fn the_volume_build_keeps_its_map_and_frustum_and_an_empty_list_occludes_nothing() {
+        let behind = off_wall(40.0);
+        let mut seen = OcclusionQueries::default();
+        seen.build(&wall_frame(-60.0, 1.0, 0), None, None, true);
+        assert_eq!(seen.volume_count(), 1, "the map 0 wall in view is added");
+        assert!(
+            seen.volumes_occlude(behind, 1.0),
+            "behind the wall is occluded"
+        );
+        let mut other_map = OcclusionQueries::default();
+        other_map.build(&wall_frame(-60.0, 1.0, 1), None, None, true);
+        assert_eq!(other_map.volume_count(), 0, "another map adds nothing");
+        assert!(!other_map.volumes_occlude(behind, 1.0));
+        let mut back = OcclusionQueries::default();
+        back.build(&wall_frame(-200.0, 1.0, 0), None, None, true);
+        assert_eq!(back.volume_count(), 1, "from 200 yd facing it, still added");
+        let mut away = OcclusionQueries::default();
+        away.build(&wall_frame(-200.0, -1.0, 0), None, None, true);
+        assert_eq!(away.volume_count(), 0, "a wall behind the camera is culled");
+        assert!(!away.volumes_occlude(behind, 1.0));
+    }
+
+    /// The volume query (`0x7cce00`) occludes a sphere only when every plane keeps it with its
+    /// radius added (`n · c + d + r <= 0`): a sphere reaching back across the wall is not occluded.
+    #[test]
+    fn a_sphere_reaching_across_a_volume_plane_is_not_occluded() {
+        let mut queries = OcclusionQueries::default();
+        queries.build(&wall_frame(-60.0, 1.0, 0), None, None, true);
+        let behind = off_wall(10.0);
+        assert!(
+            queries.volumes_occlude(behind, 5.0),
+            "fully behind the wall"
+        );
+        assert!(
+            !queries.volumes_occlude(behind, 15.0),
+            "a radius past the wall plane reaches the eye side"
+        );
+        assert!(
+            queries.occludes(behind, 5.0),
+            "the cull's query asks the volumes"
+        );
+    }
+
+    /// The volume add flips every plane when the eye is on the cap's inner side (`0x7cd7bd`,
+    /// `0x7cd7e0`): from either side of the wall the far side is occluded and the eye side is not.
+    #[test]
+    fn a_volume_occludes_the_far_side_from_either_side_of_its_wall() {
+        for (eye_k, dir) in [(-60.0, 1.0), (60.0, -1.0)] {
+            let mut queries = OcclusionQueries::default();
+            queries.build(&wall_frame(eye_k, dir, 0), None, None, true);
+            assert_eq!(queries.volume_count(), 1);
+            let far = off_wall(-eye_k * 0.5);
+            let near = off_wall(eye_k * 0.5);
+            assert!(
+                queries.volumes_occlude(far, 1.0),
+                "eye at {eye_k}: past the wall"
+            );
+            assert!(
+                !queries.volumes_occlude(near, 1.0),
+                "eye at {eye_k}: between the eye and the wall"
+            );
+        }
+    }
+
+    /// The sphere buffer query (`0x78fc40`) tests nothing nearer than 50 yd without flag `0x8`
+    /// (`0x78fce4`): a low sphere 45 yd off inside the ridge is not occluded, one 80 yd off behind
+    /// it is.
+    #[test]
+    fn the_buffer_leaves_a_sphere_nearer_than_50_yards_unoccluded() {
+        let frame = frame_at([80.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let map = high_map(0);
+        let mut queries = OcclusionQueries::default();
+        queries.build(&frame, Some(&map), None, true);
+        assert!(queries.chunk_clips() > 0, "the ridge filled the buffer");
+        assert!(
+            !queries.buffer_occludes(Vec3::new(125.0, 116.0, 0.0), 0.5),
+            "45 yd off: under the depth floor"
+        );
+        assert!(
+            queries.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5),
+            "80 yd off: behind the ridge"
+        );
+        assert!(queries.occludes(Vec3::new(160.0, 116.0, 0.0), 0.5));
+        assert!(!queries.occludes(Vec3::new(125.0, 116.0, 0.0), 0.5));
+    }
 }
