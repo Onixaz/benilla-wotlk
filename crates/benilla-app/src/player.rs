@@ -93,10 +93,10 @@ pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
-pub(crate) use wire_in::{body_acks_before_the_return, receive_server_moves};
+pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, hand_back_control_at_create, in_local_control,
-    mover_outgoing, mover_stored, replay_deferred_control,
+    mover_activated, mover_outgoing, mover_stored, replay_deferred_control,
 };
 // `/follow`: chat sends the request, `crate::target` resolves the subject into the state, and
 // `follow` owns the motion.
@@ -205,10 +205,10 @@ pub(super) type BodyQuery<'w, 's> = Query<
     (With<Embodied>, Without<FlyCam>),
 >;
 
-/// The armed transports, for the deck carry ([`ride`]) and its hull test. `ColliderAabb` is for
-/// the ride trace:
-/// avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the deck in `Update`, so
-/// the broad-phase box lags its deck by a frame.
+/// The streamed objects a ride, the board and the deck carry ([`ride`]) resolve by guid or
+/// entity; [`is_transport`] picks the ones the board and the deck list take. `ColliderAabb` is for
+/// the ride trace: avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the
+/// deck in `Update`, so the broad-phase box lags its deck by a frame.
 pub(super) type TransportQuery<'w, 's> = Query<
     'w,
     's,
@@ -218,13 +218,28 @@ pub(super) type TransportQuery<'w, 's> = Query<
         Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
         Entity,
+        &'static crate::net::ObjectStore,
     ),
-    (
-        With<crate::transport::Transport>,
-        Without<Embodied>,
-        Without<FlyCam>,
-    ),
+    (Without<Embodied>, Without<FlyCam>),
 >;
+
+/// An object the board takes (`0x74b3f0` at `0x6ec43d`): a game object whose `GAMEOBJECT_FLAGS`
+/// carries `0x8` (`0x712f20`), from its create, whatever its template or arm.
+pub(super) fn is_transport(store: &crate::net::ObjectStore) -> bool {
+    use benilla_protocol::messages::ObjectType;
+    store.0.object_type() == Some(ObjectType::GameObject) && store.0.gameobject_flags() & 0x8 != 0
+}
+
+/// A game object's descriptor with `GAMEOBJECT_FLAGS` set to `flags`, for the board's tests.
+#[cfg(test)]
+pub(crate) fn go_store(flags: u32) -> crate::net::ObjectStore {
+    use benilla_protocol::field::{FIELD_GAMEOBJECT_FLAGS, FIELD_OBJECT_TYPE};
+    use benilla_protocol::messages::{ObjectFields, ObjectType};
+    crate::net::ObjectStore(
+        ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x21), (FIELD_GAMEOBJECT_FLAGS, flags)])
+            .into_created(ObjectType::GameObject),
+    )
+}
 
 /// The controller's ordering handle, for anything that writes the aim or the camera rig before
 /// `control` reads them (`capture::probe_look`, `capture::probe_cam`).

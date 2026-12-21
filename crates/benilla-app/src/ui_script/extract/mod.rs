@@ -342,6 +342,7 @@ fn span_bounds(spans: &[u32], i: usize) -> (usize, usize) {
 fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
     match &eq.content {
         QuadContent::Frame
+        | QuadContent::Cooldown(_)
         | QuadContent::QuestBlobs(_)
         | QuadContent::Backdrop { .. }
         // At most one quad and one idempotent tile request.

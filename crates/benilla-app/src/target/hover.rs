@@ -2,7 +2,7 @@
 //! [`super::Hovered`] or a GameObject into [`super::HoveredObject`], as the reference's pick
 //! finds it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
@@ -18,7 +18,8 @@ use crate::ui_script::PointerOverUi;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::collision::PickOccluder;
 use benilla_world::interact::{
-    ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickParts,
+    ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickMesh,
+    PickParts,
 };
 use benilla_world::view::WorldCamera;
 
@@ -202,14 +203,14 @@ impl PickPose<'_, '_> {
     }
 }
 
-/// The local identity and what of it and of the corpses the pick takes, one [`SystemParam`] under
-/// the picker's param limit.
+/// The local identity and what of it and of the corpses and units the pick takes, one
+/// [`SystemParam`] under the picker's param limit.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct TargetHoverState<'w, 's> {
-    /// For the selectable test's `UNIT_FIELD_CREATEDBY` clause and the pick filter's possession
-    /// clause.
+    /// For the highlight test's `UNIT_FIELD_CREATEDBY` clause (`0x71a390`) and the pick filter's
+    /// possession clause (`0x4f7350`).
     self_guid: Res<'w, crate::net::SelfGuid>,
-    /// The pet list, for the selectable test's pet clause.
+    /// The pet list, for the highlight test's pet clause (`0x71a390`).
     pets: Option<Res<'w, crate::ui_pet::PetList>>,
     /// The reference's pick flag `0x20`, as the frame began.
     picks_self: Res<'w, crate::spell::PicksSelf>,
@@ -217,18 +218,35 @@ pub(super) struct TargetHoverState<'w, 's> {
     corpse_pick: Res<'w, crate::spell::CorpsePick>,
     /// The corpse reaction gate's inputs.
     factions: Option<Res<'w, super::Factions>>,
-    self_store: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
-    /// The unit and player filter while a word stands.
+    /// The active player's store and world position: reaction, quest-log highlight (`0x70f580`)
+    /// and loot range (`0x6d5a60`).
+    self_q: Query<'w, 's, (&'static ObjectStore, &'static GlobalTransform), With<SelfPlayer>>,
+    /// The unit, player and GameObject filter while a word stands (`0x4f7530`, `0x801b10`).
     units: crate::spell::targeting::PickChecks<'w, 's>,
+    /// Spell catalog and shapeshift form flags (`0x7fff20`, `0x6d5a60`).
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    /// Learned skinning spells, for the low-priority check's skinnable leg (`0x7207e0` -> `0x53bce0`).
+    learned: Option<Res<'w, crate::ui_action::LearnedAbilities>>,
+    /// Creature template cache, for the creature skinning type (`0x715e50`).
+    names: Option<Res<'w, crate::names::NameCache>>,
+    /// Active loot window latch (`0x6d5a60`).
+    loot_latch: Option<Res<'w, crate::ui_loot::LootLatch>>,
+    /// Player movement and control state (`0x6d5a60`).
+    player: Option<Res<'w, crate::player::Player>>,
+    /// Auto-interact config (`0x6d5a60`).
+    approach: Option<Res<'w, crate::player::Approach>>,
 }
 
+/// `UNIT_FLAG_NOT_SELECTABLE` (bit 25, `0x71a390` / `0x7207e0`).
+const UNIT_FLAG_NOT_SELECTABLE: u32 = 1 << 25;
+
 impl TargetHoverState<'_, '_> {
-    /// The reference's two exclusions, which come first and which a pick whose flags carry `0x20`
-    /// skips ([`crate::spell::PicksSelf`]; it is set only for a word that takes the player, so
-    /// outside targeting they always run): the active player, and a unit they possess, an Eye of
-    /// Kilrogg or a Mind Controlled target ([`super::is_possessed_by`]), so the cursor and the
-    /// click pass through it to what lies behind.
-    /// The selectable test's two identities: the active player and the pet list's head.
+    /// The active player's store, if spawned.
+    fn self_store(&self) -> Option<&ObjectStore> {
+        self.self_q.iter().next().map(|(s, _)| s)
+    }
+
+    /// The selectable/highlight test's two identities: the active player and the pet list's head.
     fn selector(&self) -> (Option<u64>, Option<u64>) {
         (
             self.self_guid.0,
@@ -236,17 +254,17 @@ impl TargetHoverState<'_, '_> {
         )
     }
 
+    /// The reference's two exclusions (`0x4f7350`), which come first and which a pick whose flags
+    /// carry `0x20` skips ([`crate::spell::PicksSelf`]): the active player, and a unit they
+    /// possess, so the cursor and the click pass through it to what lies behind.
     fn excludes(&self, is_self: bool, store: Option<&ObjectStore>) -> bool {
         !self.picks_self.0 && (is_self || super::is_possessed_by(store, self.self_guid.0))
     }
 
-    /// Whether an object of this kind is a candidate of this pick, the posed pass and the box
-    /// fallback alike: every unit and player outside targeting but the two [`Self::excludes`]
-    /// drops, and while targeting the ones the unit filter passes for the word
-    /// ([`crate::spell::targeting::PickChecks::admits_unit`]); a corpse always outside targeting,
-    /// whose pick flags carry `0x40`, and while targeting only one the corpse filter passes. A
-    /// corpse whose store has not streamed is refused then. `is_self` is the active player's own
-    /// body. The hover and the press, which latches this pick, share it.
+    /// Whether a unit, player or corpse is admitted to the hit list (`0x4f96c4`-`0x4f96e0`): it
+    /// must pass the type filter (`0x4f7530`) and its highlight test (vtable `+0xa4`: `0x71a390`
+    /// for units/players, `0x706590` for corpses), unless the targeting spell bypasses highlight
+    /// tests (`0x801b10`).
     fn is_candidate(
         &self,
         entity: Entity,
@@ -254,32 +272,125 @@ impl TargetHoverState<'_, '_> {
         is_self: bool,
         store: Option<&ObjectStore>,
     ) -> bool {
+        let allows_terrain = self.units.allows_terrain();
         match kind {
             EntityKind::Unit | EntityKind::Player => {
-                !self.excludes(is_self, store) && self.units.admits_unit(entity, store)
+                if self.excludes(is_self, store) || !self.units.admits_unit(entity, store) {
+                    return false;
+                }
+                let (me, pet) = self.selector();
+                allows_terrain || super::relations::is_selectable(store, me, pet)
             }
             EntityKind::Corpse => {
-                let Some(word) = self.corpse_pick.0 else {
-                    return true;
-                };
-                store.is_some_and(|store| {
-                    crate::spell::targeting::corpse_pick_admits(
-                        word,
-                        store,
-                        self.factions.as_deref(),
-                        self.self_store.iter().next(),
-                    )
-                })
+                if let Some(word) = self.corpse_pick.0 {
+                    let admitted = store.is_some_and(|store| {
+                        crate::spell::targeting::corpse_pick_admits(
+                            word,
+                            store,
+                            self.factions.as_deref(),
+                            self.self_store(),
+                        )
+                    });
+                    if !admitted {
+                        return false;
+                    }
+                }
+                allows_terrain || store.is_none_or(super::cursor_mode::corpse_mouseover_eligible)
             }
             _ => false,
         }
     }
+
+    /// Whether the active player can currently loot `target` (`0x6d5a60`), as called by the
+    /// low-priority unit check (`0x72082a`).
+    fn can_loot_unit(&self, target: &ObjectStore, unit_pos: Vec3) -> bool {
+        let Some((me, me_tf)) = self.self_q.iter().next() else {
+            return false;
+        };
+        let reach = super::cursor_mode::melee_reach(target, me);
+        let auto_interact = self.player.as_deref().is_some_and(|p| {
+            crate::player::can_auto_interact(
+                self.approach.as_deref().is_some_and(|a| a.enabled),
+                Some(me),
+                p,
+            )
+        });
+        let in_reach =
+            auto_interact || me_tf.translation().distance_squared(unit_pos) <= reach * reach;
+        let form = me.0.unit_shapeshift_form();
+        let form_refuses = form != 0
+            && self
+                .spells
+                .as_deref()
+                .and_then(|sp| sp.forms.get(&u32::from(form)))
+                .is_some_and(|f| f.flags & 0x100 != 0);
+        let looting = self.loot_latch.as_deref().is_some_and(|l| l.0.is_some());
+        let dead_or_ghost = me.0.is_dead_or_ghost();
+        let falling = self.player.as_deref().is_some_and(|p| {
+            p.move_flags()
+                .intersects(crate::creature_anim::move_flags::FALLING)
+        });
+        let stunned = me.0.unit_flags() & crate::player::UNIT_FLAG_STUNNED != 0;
+        let not_in_control = self.player.as_deref().is_some_and(|p| p.control_lost);
+        in_reach
+            && !form_refuses
+            && !looting
+            && !dead_or_ghost
+            && !falling
+            && !stunned
+            && !not_in_control
+    }
+
+    /// Whether an admitted unit or player is held back on the low-priority list (`0x7207e0`),
+    /// resolved only when the primary list hits nothing (`0x4f9749`):
+    ///
+    /// - any unit carrying `UNIT_FLAG_NOT_SELECTABLE` (bit 25);
+    /// - a dead creature (`EntityKind::Unit`, signed `UNIT_FIELD_HEALTH <= 0`) that the player can
+    ///   neither loot (`0x717b60` + `0x6d5a60`) nor skin (`UNIT_FLAG_SKINNABLE` + `0x53bce0`).
+    fn is_low_priority_unit(
+        &self,
+        kind: EntityKind,
+        store: Option<&ObjectStore>,
+        unit_pos: Vec3,
+    ) -> bool {
+        let Some(store) = store else {
+            return false;
+        };
+        if store.0.unit_flags() & UNIT_FLAG_NOT_SELECTABLE != 0 {
+            return true;
+        }
+        if kind != EntityKind::Unit || unit_has_health(store) {
+            return false;
+        }
+        if store.0.unit_lootable() && self.can_loot_unit(store, unit_pos) {
+            return false;
+        }
+        if store.0.unit_flags() & super::cursor_mode::UNIT_FLAG_SKINNABLE != 0
+            && self
+                .learned
+                .as_deref()
+                .and_then(|l| {
+                    l.skinning_spell(crate::ui_action::SkinSubject::of(
+                        store,
+                        self.names.as_deref(),
+                    ))
+                })
+                .is_some()
+        {
+            return false;
+        }
+        true
+    }
 }
 
-/// The posed pick's geometry under one model root: its skinned parts. Ours are dropped while
-/// hidden: first person hides them ([`crate::player::apply_self_model_fade`] at alpha 0), where the
-/// reference's camera fade clears its player-visible flag and the render test refuses the active
-/// player, so it is never picked.
+/// Signed `UNIT_FIELD_HEALTH > 0` (`0x4f62a4`, `0x72080d`, `0x717b69`).
+fn unit_has_health(store: &ObjectStore) -> bool {
+    store.0.unit_health().unwrap_or(0) as i32 > 0
+}
+
+/// The posed pick's geometry under one model root: its skinned parts, skipping hidden self parts
+/// (first-person camera fade), batches the geometry test skips in every mode (`hit_skip`,
+/// `0x81daf0`), and batches whose animated material alpha is at or below zero (`0x81daf0`).
 fn posed_parts<'a>(
     kids: &Children,
     parts: &'a PosedParts,
@@ -287,8 +398,12 @@ fn posed_parts<'a>(
 ) -> Vec<(&'a Mesh3d, &'a benilla_world::rig_palette::RigPart)> {
     kids.iter()
         .filter_map(|c| parts.get(c).ok())
-        .filter(|(_, _, drawn)| !is_self || drawn.is_none_or(|v| v.get()))
-        .map(|(mesh, part, _)| (mesh, part))
+        .filter(|(_, _, drawn, pick_mesh, mat_anim)| {
+            (!is_self || drawn.is_none_or(|v| v.get()))
+                && pick_mesh.is_none_or(|pm| !pm.0.hit_skip)
+                && mat_anim.is_none_or(|m| m.current > 0.0)
+        })
+        .map(|(mesh, part, _, _, _)| (mesh, part))
         .collect()
 }
 
@@ -302,8 +417,6 @@ type UnitRoots<'w, 's> = Query<
         Has<SelfPlayer>,
         &'static GlobalTransform,
         &'static NetEntity,
-        Option<&'static ModelAnimations>,
-        Option<&'static AnimDriver>,
         Option<&'static ObjectStore>,
         Option<&'static Children>,
         Option<&'static crate::entities::mount::MountChild>,
@@ -313,7 +426,22 @@ type UnitRoots<'w, 's> = Query<
     With<Guid>,
 >;
 
-/// A skinned part of a pick model root: its mesh, its rig link and whether it is drawn.
+/// A model root's sequence bounds inputs and visibility, queried uniformly for body, mount and
+/// worn items (`0x81cff0`).
+type ModelBoundsQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static ModelAnimations>,
+        Option<&'static AnimDriver>,
+        Option<&'static AnimationTransitions>,
+        Option<&'static crate::entities::IdleSeqBounds>,
+        Option<&'static InheritedVisibility>,
+    ),
+>;
+
+/// A skinned part of a pick model root: its mesh, its rig link, whether it is drawn, its pick
+/// metadata (`hit_skip`), and its animated material alpha (`MatAnim`).
 type PosedParts<'w, 's> = Query<
     'w,
     's,
@@ -321,6 +449,8 @@ type PosedParts<'w, 's> = Query<
         &'static Mesh3d,
         &'static benilla_world::rig_palette::RigPart,
         Option<&'static InheritedVisibility>,
+        Option<&'static benilla_world::interact::PickMesh>,
+        Option<&'static benilla_world::doodad_anim::MatAnim>,
     ),
 >;
 
@@ -328,37 +458,63 @@ type PosedParts<'w, 's> = Query<
 /// geometry ([`pick_model_roots`]), each one a candidate that resolves to the unit.
 struct UnitCandidate {
     unit: Entity,
-    /// The pass-2 group: alive 3, dead 2, a corpse 2 when lootable, else 0. Deviation: the
-    /// reference's group (`0x4f6270`) gives a dead unit 2 only when it can be looted, else 0, so a
-    /// dead unit with no loot outranks a usable GameObject here and ranks under it there.
+    /// The pass-2 group (`0x4f6270`): living unit/player 3, lootable dead unit/player or lootable
+    /// corpse 2, else 0.
     group: u32,
     /// Its bounds sphere was tested against the segment, which is all that ties a halo hit to it.
     sphered: bool,
     meshes: Vec<AssetId<Mesh>>,
     /// The posed joint palette the meshes skin with.
     palette: Vec<Mat4>,
+    /// The model's billboard batches: world-root cards following a joint or anchor under the
+    /// model, tested with the meshes, as the geometry test walks every batch (`0x81daf0`).
+    cards: bevy::platform::collections::HashSet<Entity>,
 }
+
+/// The box fallback query for units without skinned parts.
+type BoxParts<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ChildOf,
+        &'static Aabb,
+        &'static GlobalTransform,
+        Option<&'static InheritedVisibility>,
+        Option<&'static benilla_world::doodad_anim::MatAnim>,
+    ),
+    With<CreaturePickPart>,
+>;
+
+/// A box-fallback hit: `(distance, entity)`.
+type BoxHit = (f32, Entity);
 
 /// The units, players and corpses of the pick as one [`SystemParam`] (the picker is at Bevy's
 /// 16-param limit).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct HitUnits<'w, 's> {
     roots: UnitRoots<'w, 's>,
+    /// Per-model sequence bounds and visibility, for body, worn items and mount.
+    model_bounds: ModelBoundsQuery<'w, 's>,
     /// The part children of every pick model root: body, worn items and mount.
     child_sets: Query<'w, 's, &'static Children>,
     parts: PosedParts<'w, 's>,
     /// The box fallback: every `CreaturePickPart`, the fallback cube included.
-    boxes: Query<
+    boxes: BoxParts<'w, 's>,
+    /// A unit model's billboard batches, world roots that follow a joint or anchor under it, with
+    /// their animated material alpha.
+    #[allow(clippy::type_complexity)]
+    cards: Query<
         'w,
         's,
         (
-            &'static ChildOf,
-            &'static Aabb,
-            &'static GlobalTransform,
-            Option<&'static InheritedVisibility>,
+            Entity,
+            &'static BillboardCard,
+            Option<&'static benilla_world::doodad_anim::MatAnim>,
         ),
-        With<CreaturePickPart>,
+        (With<CreaturePickPart>, With<PickMesh>),
     >,
+    /// The climb from a card's followed entity to its model.
+    card_chain: Query<'w, 's, &'static ChildOf>,
     /// The pick's guid and kind; the kind decides which slot of `Hovered` a hit lands in.
     kinds: Query<'w, 's, (&'static Guid, &'static NetEntity)>,
     /// The mouse focus's unit and the objects by guid; `Option`, as a pick harness holds neither.
@@ -440,9 +596,9 @@ fn plate_pick_inputs(world: &World) -> (Option<u64>, bool, bool) {
 }
 
 impl HitUnits<'_, '_> {
-    /// The posed candidates along the segment of `len` yards, past the sphere test, and every unit
-    /// that has skinned parts: those are out of the box fallback even when the sphere test rejects
-    /// them.
+    /// The posed candidates along the segment of `len` yards, split into the primary list and the
+    /// low-priority held-back list (`0x7207e0`), plus every unit that has skinned parts: those are
+    /// out of the box fallback even when the sphere test rejects them.
     fn candidates(
         &self,
         state: &TargetHoverState,
@@ -450,12 +606,34 @@ impl HitUnits<'_, '_> {
         origin: Vec3,
         dir: Vec3,
         len: f32,
-    ) -> (Vec<UnitCandidate>, HashSet<Entity>) {
-        let mut candidates = Vec::new();
+    ) -> (Vec<UnitCandidate>, Vec<UnitCandidate>, HashSet<Entity>) {
+        let mut primary = Vec::new();
+        let mut low_priority = Vec::new();
         let mut faithful = HashSet::new();
-        for (entity, is_self, gt, net, anims, drv, store, children, mount_child, drawn, held) in
-            &self.roots
-        {
+        // Each candidate's model root: `(low priority, index)`, where its cards are filed.
+        let mut at_root: HashMap<Entity, (bool, usize)> = HashMap::new();
+        // The drawn billboard batches, by the unit they climb to. A card at alpha 0 is skipped
+        // (`0x81daf0`), as the skinned parts are.
+        let mut drawn_cards: Vec<(Entity, Entity)> = Vec::new();
+        for (card, follow, mat_anim) in &self.cards {
+            if mat_anim.is_some_and(|m| m.current <= 0.0) {
+                continue;
+            }
+            let Some(mut cur) = follow.follows() else {
+                continue;
+            };
+            for _ in 0..NET_WALK_HOPS {
+                if self.roots.contains(cur) {
+                    drawn_cards.push((card, cur));
+                    break;
+                }
+                match self.card_chain.get(cur) {
+                    Ok(parent) => cur = parent.parent(),
+                    Err(_) => break,
+                }
+            }
+        }
+        for (entity, is_self, gt, net, store, children, mount_child, drawn, held) in &self.roots {
             if !state.is_candidate(entity, net.kind, is_self, store) {
                 continue;
             }
@@ -468,73 +646,142 @@ impl HitUnits<'_, '_> {
             let worn = held.map_or(&[][..], |h| h.spawned_slots().as_slice());
             // Membership in `faithful` is decided before the sphere test rejects; the parts are
             // collected below, for the survivors only.
-            if !children.iter().any(|c| self.parts.contains(c)) && worn.iter().all(Option::is_none)
+            // A body whose skinned parts have all parked (hidden at alpha 0 past
+            // `PARK_AFTER_FRAMES`, their `Mesh3d` put down) is still a model while a billboard
+            // batch of it draws: a dead ghost's hood.
+            if !children.iter().any(|c| self.parts.contains(c))
+                && worn.iter().all(Option::is_none)
+                && mount_child.is_none()
+                && !drawn_cards.iter().any(|&(_, unit)| unit == entity)
             {
                 continue; // static/cube unit → the box fallback
             }
             faithful.insert(entity);
-            // The sphere test: the playing sequence's bounds sphere in the model's drawn frame, as
-            // `0x81cff0` takes each model's own matrix, so a passenger's sphere rides its seat. An
-            // unauthored radius passes (the reference uses the header sphere), as does a mounted
-            // unit (the reference sizes it from the mount's box).
-            let clip = match (anims, drv) {
-                (Some(a), Some(d)) => d.active_anim().and_then(|id| a.find(id)),
-                _ => None,
-            };
-            let frame = pose.model_frame(entity).unwrap_or(gt);
-            let sphere = clip.filter(|c| c.bounds_radius > 0.0 && mount_child.is_none());
-            if let Some(c) = sphere {
-                let centre = frame.transform_point(c.bounds_center);
-                let radius = c.bounds_radius * frame.scale().max_element();
-                if !sphere_on_segment(centre, radius, origin, dir, len) {
-                    continue;
-                }
-            }
-            // A corpse has no UNIT block, so `unit_is_dead()` would answer alive for it.
+            // Pass-2 group (`0x4f6270`): living unit/player 3, lootable dead unit/player or
+            // lootable corpse 2, else 0.
             let group = if net.kind == EntityKind::Corpse {
                 u32::from(store.is_some_and(|s| s.0.corpse_lootable())) * 2
-            } else if store.is_some_and(|s| s.0.unit_is_dead()) {
+            } else if store.is_none_or(unit_has_health) {
+                3
+            } else if store.is_some_and(|s| s.0.unit_lootable()) {
                 2
             } else {
-                3
+                0
             };
-            // One candidate per model instance, all resolving to this unit. A partless body is no
-            // reason to stop: a trigger creature's whole visible self can be what it wears.
+            let is_low = matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+                && state.is_low_priority_unit(net.kind, store, gt.translation());
+            let bucket = if is_low {
+                &mut low_priority
+            } else {
+                &mut primary
+            };
+            // Each model chained to the unit (body, worn items, mount) enters the hit list on its
+            // own (`0x4f6370`) and runs the sphere test against its own playing sequence and its
+            // own drawn frame (`0x81cff0`). A model whose sequence bounds radius is under 2⁻²² or
+            // whose sphere misses the segment is dropped individually, so a mounted unit stays
+            // clickable through its mount or rider and a partless trigger creature through its
+            // held weapon.
             for root in pick_model_roots(entity, worn, mount_child.map(|mc| mc.0)) {
+                let bounds_row = self.model_bounds.get(root).ok();
+                if bounds_row.is_some_and(|(_, _, _, _, vis)| vis.is_some_and(|v| !v.get())) {
+                    continue;
+                }
+                let seq_bounds = bounds_row.and_then(|(anims, drv, tr, idle, _)| {
+                    anims
+                        .and_then(|a| {
+                            drv.and_then(|d| d.active_anim())
+                                .and_then(|id| a.find(id))
+                                .or_else(|| playing_clip(a, tr))
+                        })
+                        .map(|c| (c.bounds_center, c.bounds_radius))
+                        .or_else(|| idle.map(|b| (b.center, b.radius)))
+                });
+                let sphered = if let Some((center, radius)) = seq_bounds {
+                    if radius.abs() < UNBOUNDED_RADIUS {
+                        continue;
+                    }
+                    let Some(frame) = pose.model_frame(root) else {
+                        continue;
+                    };
+                    let centre = frame.transform_point(center);
+                    let world_radius = radius * frame.scale().max_element();
+                    if !sphere_on_segment(centre, world_radius, origin, dir, len) {
+                        continue;
+                    }
+                    true
+                } else {
+                    false
+                };
                 let Ok(kids) = self.child_sets.get(root) else {
                     continue;
                 };
                 let sk = posed_parts(kids, &self.parts, is_self);
                 // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
-                let Some(palette) = sk.first().and_then(|(_, part)| pose.palette(part.0)) else {
-                    continue;
+                // A model whose every skinned batch is at alpha 0 stays in the list with none: its
+                // billboard batches may still be drawn (a dead ghost's hood, `Ghost.m2`).
+                let palette = match sk.first() {
+                    Some((_, part)) => match pose.palette(part.0) {
+                        Some(palette) => palette,
+                        None => continue,
+                    },
+                    None => Vec::new(),
                 };
-                candidates.push(UnitCandidate {
+                at_root.insert(root, (is_low, bucket.len()));
+                bucket.push(UnitCandidate {
                     unit: entity,
                     group,
-                    sphered: sphere.is_some(),
+                    sphered,
                     meshes: sk.iter().map(|(m, _)| m.id()).collect(),
                     palette,
+                    cards: default(),
                 });
             }
         }
-        (candidates, faithful)
+        // The drawn billboard batches of the models that passed: a card climbs from what it
+        // follows to the nearest candidate model root, so a mount's glow card stays the mount's.
+        if !at_root.is_empty() {
+            for &(card, _) in &drawn_cards {
+                let Some(mut cur) = self.cards.get(card).ok().and_then(|(_, f, _)| f.follows())
+                else {
+                    continue;
+                };
+                for _ in 0..NET_WALK_HOPS {
+                    if let Some(&(is_low, i)) = at_root.get(&cur) {
+                        let bucket = if is_low {
+                            &mut low_priority
+                        } else {
+                            &mut primary
+                        };
+                        bucket[i].cards.insert(card);
+                        break;
+                    }
+                    match self.card_chain.get(cur) {
+                        Ok(parent) => cur = parent.parent(),
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        (primary, low_priority, faithful)
     }
 
     /// The box fallback, for the units outside `faithful`: the nearest drawn pick box of a
-    /// candidate. A bone pile lands here: its corpse model has no skeleton, so only this box test
-    /// can pick it. `dir` is normalized, so the distance is a world distance like a posed hit's.
-    fn box_hit(
+    /// candidate in each priority bucket `(primary, low_priority)`. A bone pile lands here: its
+    /// corpse model has no skeleton, so only this box test can pick it. `dir` is normalized, so
+    /// the distance is a world distance like a posed hit's.
+    fn box_hits(
         &self,
         state: &TargetHoverState,
         faithful: &HashSet<Entity>,
         origin: Vec3,
         dir: Vec3,
-    ) -> Option<(f32, Entity)> {
-        let mut best: Option<(f32, Entity)> = None;
-        for (child_of, aabb, gt, drawn) in &self.boxes {
-            // Not drawn, not clickable: a part inherits its root's visibility.
-            if !drawn.is_none_or(|v| v.get()) {
+        len: f32,
+    ) -> (Option<BoxHit>, Option<BoxHit>) {
+        let mut best_primary: Option<(f32, Entity)> = None;
+        let mut best_low: Option<(f32, Entity)> = None;
+        for (child_of, aabb, gt, drawn, mat_anim) in &self.boxes {
+            // Not drawn or zero animated alpha: not clickable (`0x81daf0`).
+            if !drawn.is_none_or(|v| v.get()) || mat_anim.is_some_and(|m| m.current <= 0.0) {
                 continue;
             }
             let parent = child_of.parent();
@@ -546,41 +793,72 @@ impl HitUnits<'_, '_> {
             };
             let root = self.roots.get(parent).ok();
             let is_self = root.as_ref().is_some_and(|root| root.1);
-            let store = root.and_then(|root| root.6);
+            let root_gt = root.map(|r| r.2).unwrap_or(gt);
+            let store = root.and_then(|root| root.4);
             if !state.is_candidate(parent, parent_net.kind, is_self, store) {
                 continue;
             }
+            // If the unrigged model carries sequence bounds, enforce `0x81cff0` here too.
+            if let Ok((anims, drv, tr, idle, _)) = self.model_bounds.get(parent) {
+                let seq_bounds = anims
+                    .and_then(|a| {
+                        drv.and_then(|d| d.active_anim())
+                            .and_then(|id| a.find(id))
+                            .or_else(|| playing_clip(a, tr))
+                    })
+                    .map(|c| (c.bounds_center, c.bounds_radius))
+                    .or_else(|| idle.map(|b| (b.center, b.radius)));
+                if let Some((center, radius)) = seq_bounds {
+                    if radius.abs() < UNBOUNDED_RADIUS
+                        || !sphere_on_segment(
+                            root_gt.transform_point(center),
+                            radius * root_gt.scale().max_element(),
+                            origin,
+                            dir,
+                            len,
+                        )
+                    {
+                        continue;
+                    }
+                }
+            }
             if let Some(t) = ray_mesh_bounds(origin, dir, aabb, gt) {
-                if best.is_none_or(|(bt, _)| t < bt) {
-                    best = Some((t, parent));
+                let is_low = matches!(parent_net.kind, EntityKind::Unit | EntityKind::Player)
+                    && state.is_low_priority_unit(parent_net.kind, store, root_gt.translation());
+                let slot = if is_low {
+                    &mut best_low
+                } else {
+                    &mut best_primary
+                };
+                if slot.is_none_or(|(bt, _)| t < bt) {
+                    *slot = Some((t, parent));
                 }
             }
         }
-        best
+        (best_primary, best_low)
     }
 
-    /// The hover grader's selectable test: the reference calls the highlight test (`0x71a390`, the
-    /// predicate the selection set runs), and a refusal jumps to the mouseover clear and `ResetCursor`, past the
-    /// publisher: no tooltip, cursor, brighten or click.
-    ///
-    /// It grades the winner and filters no candidate: a refused unit in front of a chest still
-    /// takes the pick ([`Hovered::refused`]). A corpse's slot 21 is the corpse object's, so only
-    /// the unit arms run this. A plate hover skips the grader, but the plate gate already refuses
-    /// the same units. Graded at the publish, so [`Hovered`] is never readable ungraded.
+    /// The unit highlight/selectable test (`0x71a390`), used by the mouse-focus frame leg
+    /// (`0x4f8274`).
     fn selectable(&self, entity: Entity, (me, pet): (Option<u64>, Option<u64>)) -> bool {
-        let store = self.roots.get(entity).ok().and_then(|r| r.6);
+        let store = self.roots.get(entity).ok().and_then(|r| r.4);
         super::relations::is_selectable(store, me, pet)
     }
 }
 
 /// The picker's state as one [`SystemParam`] (the picker is at Bevy's 16-param limit): the
-/// GameObject pick-set cache and the stream edges that rebuild it, the held pick and the probe's
-/// report.
+/// GameObject pick-set cache grouped by net entity and the stream edges that rebuild it, the
+/// per-frame reusable pass buffers, the held pick and the probe's report.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct GoPickSet<'w, 's> {
     added: Query<'w, 's, (), Added<GoPickPart>>,
     removed: RemovedComponents<'w, 's, GoPickPart>,
-    cache: Local<'s, bevy::platform::collections::HashSet<Entity>>,
+    /// Non-transport GameObject pick parts grouped by net entity, rebuilt only on stream edges.
+    groups: Local<'s, Vec<(Entity, Vec<Entity>)>>,
+    /// Reusable per-frame part set for GameObjects that passed type, highlight and sphere gates.
+    pass_set: Local<'s, bevy::platform::collections::HashSet<Entity>>,
+    /// Reusable per-frame set of GameObject net entities whose authored sphere touched the segment.
+    sphered: Local<'s, bevy::platform::collections::HashSet<Entity>>,
     /// Last frame's pick by net entity, of any type, which outranks everything in pass 2.
     last_pick: Local<'s, Option<Entity>>,
     /// Every billboard card, for [`net_entity_of`]'s first hop.
@@ -684,6 +962,18 @@ impl GoGateInputs<'_, '_> {
     }
 }
 
+/// Sequence bounds and world transform of a GameObject net entity, animated or static.
+type GoClocks<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static ModelAnimations>,
+        Option<&'static AnimationTransitions>,
+        Option<&'static crate::entities::IdleSeqBounds>,
+        &'static GlobalTransform,
+    ),
+>;
+
 /// The GameObjects of the pick as one [`SystemParam`] (the picker is at Bevy's 16-param limit).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct HitObjects<'w, 's> {
@@ -692,17 +982,13 @@ pub(super) struct HitObjects<'w, 's> {
     guids: Query<'w, 's, &'static Guid>,
     stores: Query<'w, 's, &'static ObjectStore>,
     gate: GoGateInputs<'w, 's>,
-    self_q: Query<'w, 's, &'static ObjectStore, With<crate::net::SelfPlayer>>,
     parts: PickParts<'w, 's>,
-    clocks: Query<
-        'w,
-        's,
-        (
-            &'static ModelAnimations,
-            Option<&'static AnimationTransitions>,
-            &'static GlobalTransform,
-        ),
-    >,
+    /// Sequence bounds and world transform of a GameObject net entity, animated or static.
+    clocks: GoClocks<'w, 's>,
+    /// Client-stored `GAMEOBJECT_STATE` (`+0x204`), for the lock action gate (`0x70ef90`).
+    go_anims: Query<'w, 's, &'static crate::go_anim::GoAnim>,
+    /// Animated batch alpha (`0x81daf0`), checked per GameObject part.
+    mat_anims: Query<'w, 's, &'static benilla_world::doodad_anim::MatAnim>,
 }
 
 /// What the object pick resolved to: a unit, player or corpse by its net entity, or a GameObject
@@ -718,17 +1004,16 @@ enum Pick {
 /// into [`Hovered`] or [`HoveredObject`] by the winner's type, so at most one of the two is set.
 ///
 /// The focused nameplate's unit, the layer update's kind-2 hit, comes first and has no world pick
-/// behind it (`0x4fa0ff`-`0x4fa11d`). The segment ends at
-/// the world hit ([`PickOcclusion`], `0x4f9930`). Pass 1: the ray against the exact geometry, a
-/// unit's posed render mesh and a GameObject's resident one, nearest wins, and nothing past the
-/// segment's end is hit. Pass 2, when pass 1 hit nothing anywhere: every vertex pushed 1 model
-/// unit along its normal, a halo of about a yard that makes a wispy herb clickable around its
-/// leaves, won by last frame's pick (`0x4f6400`), else the higher group (a living unit 3, a dead
-/// one or a lootable corpse 2, a usable GameObject 1, else 0; the dead unit's 2 deviates, see
-/// [`UnitCandidate::group`]), else the nearer. The halo's first hit takes no distance check
-/// (`0x81d510`): what ties it to the segment is the sphere test (`0x81cff0`), so the halo of a
-/// herb on a slope is hit just past the ground it grows from. A unit with no skinned parts takes
-/// a box test at pass-1 level. Inert while mouse-looking or over the UI.
+/// behind it (`0x4fa0ff`-`0x4fa11d`). The segment ends at the world hit ([`PickOcclusion`],
+/// `0x4f9930`). Admission (`0x4f96c4`-`0x4f96e0`) runs each object's type filter (`0x4f7530`) and
+/// highlight test (vtable `+0xa4`: `0x71a390`, `0x706590`, `0x70f580`, bypassed under `0x801b10`),
+/// holding back low-priority units (`0x7207e0`) for a second resolve run only when the first finds
+/// nothing. Each model's playing sequence sphere (`0x81cff0`) filters it against the segment; one
+/// with radius under 2⁻²² is dropped. Pass 1: the ray against the exact geometry, nearest wins,
+/// capped by the segment's end. Pass 2, when pass 1 hit nothing: every vertex pushed 1 model unit
+/// along its normal, won by last frame's pick (`0x4f6400`), else the higher group (`0x4f6270`:
+/// living unit 3, lootable dead unit or corpse 2, usable GameObject 1, else 0), else the nearer.
+/// Inert while mouse-looking or over the UI.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_hover(
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
@@ -752,11 +1037,13 @@ pub(super) fn update_hover(
     *cache.frame = cache.frame.wrapping_add(1);
     let added_parts = &cache.added;
     let removed_parts = &mut cache.removed;
-    let pickable = &mut *cache.cache;
+    let go_groups = &mut *cache.groups;
+    let go_pass_set = &mut *cache.pass_set;
+    let go_sphered = &mut *cache.sphered;
     let last_pick = &mut *cache.last_pick;
     let cards = &cache.cards;
     let resolve_net = |e: Entity| net_entity_of(e, cards, &objects.guids, &objects.child_of);
-    // The GameObject pick set, rebuilt only on GameObject-part stream edges (a type id never
+    // The GameObject pick groups, rebuilt only on GameObject-part stream edges (a type id never
     // changes after create). Maintained before any early return: an `Added` edge shows only on its
     // own frame, so a rebuild behind the cursor gates would drop parts streamed in while the
     // pointer sat on UI. A part despawned between edges misses at the caster.
@@ -765,21 +1052,31 @@ pub(super) fn update_hover(
     // resolver gives them no pick geometry and their interaction predicates are constant false, so
     // a ship's hull never swallows the pick of an NPC on deck.
     if removed_parts.read().next().is_some() || !added_parts.is_empty() {
-        pickable.clear();
-        pickable.extend(objects.go_parts.iter().filter(|&e| {
-            // Through the hit's own resolver, so a card and its mesh siblings agree.
-            !objects
+        go_groups.clear();
+        let mut by_net: bevy::platform::collections::HashMap<Entity, usize> = default();
+        for part in &objects.go_parts {
+            let net = resolve_net(part);
+            if objects
                 .stores
-                .get(resolve_net(e))
+                .get(net)
                 .is_ok_and(|s| matches!(s.0.gameobject_type_id(), 11 | 14 | 15))
-        }));
+            {
+                continue;
+            }
+            match by_net.get(&net) {
+                Some(&idx) => go_groups[idx].1.push(part),
+                None => {
+                    by_net.insert(net, go_groups.len());
+                    go_groups.push((net, vec![part]));
+                }
+            }
+        }
     }
     hovered.target = None;
     hovered.guid = None;
     hovered.corpse = None;
     hovered.corpse_guid = None;
     hovered.distance = f32::MAX;
-    hovered.refused = false;
     hovered_object.target = None;
     hovered_object.guid = None;
     hovered_object.distance = f32::MAX;
@@ -841,52 +1138,126 @@ pub(super) fn update_hover(
     let (origin, dir) = (ray.origin, *ray.direction);
     // The segment's end: a hit past the world hit is no hit, and one at it is.
     let reaches = |t: f32| t <= occlusion.distance;
-    let self_store = objects.self_q.single().ok();
+    let self_store = target_state.self_store();
+    let allows_terrain = target_state.units.allows_terrain();
 
-    // ── The hit list ──
-    let (candidates, faithful) =
+    // ── The hit list: units, players and corpses (split into primary and low-priority) ──
+    let (primary_units, low_units, faithful) =
         units.candidates(&target_state, &pose, origin, dir, occlusion.distance);
+    let (primary_box, low_box) =
+        units.box_hits(&target_state, &faithful, origin, dir, occlusion.distance);
 
-    // The sphere test's reject (`0x81cff0`): a model whose playing sequence authors no bounds radius
-    // never enters the hit list, so it neither takes the pick nor hides the one behind it. An open
-    // door whose Opened sequence is unbounded stops being hoverable the moment it settles.
-    let unbounded = |e: Entity| {
-        objects
-            .clocks
-            .get(resolve_net(e))
-            .ok()
-            .and_then(|(anims, tr, _)| playing_clip(anims, tr))
-            .is_some_and(|c| c.bounds_radius.abs() < UNBOUNDED_RADIUS)
-    };
-    let bounded: bevy::platform::collections::HashSet<Entity>;
-    let pickable: &bevy::platform::collections::HashSet<Entity> =
-        if !target_state.units.admits_objects() {
-            // The type filter (`0x4f7530`): a word outside `0x4800` puts no GameObject in the pick.
-            bounded = default();
-            &bounded
-        } else if pickable.iter().any(|&e| unbounded(e)) {
-            bounded = pickable
-                .iter()
-                .copied()
-                .filter(|&e| !unbounded(e))
-                .collect();
-            &bounded
-        } else {
-            &*pickable
+    // ── The hit list: GameObjects (`0x4f96c4`-`0x4f96e0` + `0x81cff0`) ──
+    // A GameObject's highlight test (`0x70f580`, vtable `+0xa4`): its type handler's highlight
+    // predicate (`mouseover_eligible`), plus property `0x14` (required quest in the active
+    // player's 25-slot quest log). A store not yet streamed is admitted.
+    let go_can_highlight = |net: Entity| {
+        let Ok(store) = objects.stores.get(net) else {
+            return true;
         };
+        let guid = objects.guids.get(net).ok().map(|g| g.0);
+        let tmpl = guid.and_then(|g| objects.gate.templates.get(g));
+        if !crate::target::cursor_mode::mouseover_eligible(
+            store.0.gameobject_type_id(),
+            store.0.gameobject_flags(),
+            store.0.gameobject_dynamic_flags(),
+            tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
+            crate::target::cursor_mode::go_reaction(
+                objects.gate.factions.as_deref(),
+                store.0.gameobject_faction(),
+                self_store,
+            ),
+            objects.gate.overrides(store, guid, self_store),
+        ) {
+            return false;
+        }
+        if let Some(quest_id) = tmpl.map(|t| t.quest_id).filter(|&q| q != 0) {
+            return self_store.is_some_and(|me| me.0.player_quest_ids().contains(&quest_id));
+        }
+        true
+    };
+
+    go_pass_set.clear();
+    go_sphered.clear();
+    if target_state.units.admits_objects() {
+        for (net, parts) in go_groups.iter() {
+            if target_state.units.targeting() {
+                let store = objects.stores.get(*net).ok();
+                let guid = objects.guids.get(*net).ok().map(|g| g.0);
+                let lock_id = guid
+                    .and_then(|g| objects.gate.templates.get(g))
+                    .map(|t| t.lock_id);
+                let go_state = objects
+                    .go_anims
+                    .get(*net)
+                    .ok()
+                    .and_then(crate::go_anim::GoAnim::state)
+                    .or_else(|| store.and_then(|s| s.0.gameobject_state()))
+                    .unwrap_or(1);
+                let flag_locked =
+                    store.is_some_and(|s| s.0.gameobject_flags() & super::GO_FLAG_LOCKED != 0);
+                if !target_state.units.admits_object(
+                    lock_id,
+                    go_state,
+                    flag_locked,
+                    objects.gate.locks.as_deref(),
+                    target_state.spells.as_deref(),
+                ) {
+                    continue;
+                }
+            }
+            if !allows_terrain && !go_can_highlight(*net) {
+                continue;
+            }
+            // The sphere test (`0x81cff0`): read the playing sequence from `ModelAnimations`, else
+            // `IdleSeqBounds` for static M2s without `ModelAnimations`. Radius under 2⁻²² or a
+            // sphere missing the segment drops the GameObject before either geometry pass.
+            if let Ok((anims, tr, idle, gt)) = objects.clocks.get(*net) {
+                let seq_bounds = anims
+                    .and_then(|a| playing_clip(a, tr))
+                    .map(|c| (c.bounds_center, c.bounds_radius))
+                    .or_else(|| idle.map(|b| (b.center, b.radius)));
+                if let Some((center, radius)) = seq_bounds {
+                    if radius.abs() < UNBOUNDED_RADIUS
+                        || !sphere_on_segment(
+                            gt.transform_point(center),
+                            radius * gt.scale().max_element(),
+                            origin,
+                            dir,
+                            occlusion.distance,
+                        )
+                    {
+                        continue;
+                    }
+                    go_sphered.insert(*net);
+                }
+            }
+            for &part in parts {
+                if objects
+                    .mat_anims
+                    .get(part)
+                    .ok()
+                    .is_none_or(|m| m.current > 0.0)
+                {
+                    go_pass_set.insert(part);
+                }
+            }
+        }
+    }
 
     // The probe's census, once a second: where the pickable GameObjects are on screen, so a
     // headless miss tells a pick fault from a camera looking elsewhere.
     if probing && (*cache.frame).is_multiple_of(60) {
-        let rows: Vec<String> = pickable
+        let total_parts: usize = go_groups.iter().map(|(_, p)| p.len()).sum();
+        let rows: Vec<String> = go_groups
             .iter()
-            .filter_map(|&e| {
-                let (_, gt, vis, ..) = objects.parts.get(e).ok()?;
+            .filter_map(|&(net, ref parts)| {
+                let part = *parts.first()?;
+                let (_, gt, vis, ..) = objects.parts.get(part).ok()?;
                 let world = gt.translation();
                 let screen = camera.world_to_viewport(cam_tf, world).ok();
                 Some(format!(
-                    "{:?}{} → {}",
-                    resolve_net(e),
+                    "{net:?}{} → {}",
                     if vis.get() { "" } else { " (unseen)" },
                     screen.map_or_else(
                         || "off-camera".to_string(),
@@ -900,91 +1271,63 @@ pub(super) fn update_hover(
             "hover probe census: window {:.0}x{:.0}, {} pickable — {}",
             window.width(),
             window.height(),
-            pickable.len(),
+            total_parts,
             rows.join(" · ")
         );
     }
 
-    // A GameObject's admission to the hit list (`0x4f96c4`-`0x4f96e0`): one its highlight test
-    // refuses (vtable `+0xa4`) never enters either pass, so it neither takes the pick nor hides the
-    // one behind it. A store not yet streamed is admitted.
-    let admitted = |net: Entity| {
-        let Ok(store) = objects.stores.get(net) else {
-            return true;
+    // ── Resolve 1 (`0x4f9740`): normal-priority units, corpses and GameObjects ──
+    let resolve_units = |unit_list: &[UnitCandidate],
+                         box_hit: Option<(f32, Entity)>,
+                         with_objects: bool|
+     -> Option<(f32, Pick)> {
+        // Pass 1: the exact geometry, the nearest hit of any type inside the segment wins.
+        let mut best: Option<(f32, Pick)> = None;
+        let mut offer = |t: f32, pick: Pick| {
+            if reaches(t) && best.is_none_or(|(bt, _)| t < bt) {
+                best = Some((t, pick));
+            }
         };
-        let guid = objects.guids.get(net).ok().map(|g| g.0);
-        crate::target::cursor_mode::mouseover_eligible(
-            store.0.gameobject_type_id(),
-            store.0.gameobject_flags(),
-            store.0.gameobject_dynamic_flags(),
-            guid.and_then(|g| objects.gate.templates.get(g))
-                .map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
-            crate::target::cursor_mode::go_reaction(
-                objects.gate.factions.as_deref(),
-                store.0.gameobject_faction(),
-                self_store,
-            ),
-            objects.gate.overrides(store, guid, self_store),
-        )
-    };
-
-    // ── Pass 1: the exact geometry, the nearest hit of any type wins ──
-    let mut best: Option<(f32, Pick)> = None;
-    let mut offer = |t: f32, pick: Pick| {
-        if reaches(t) && best.is_none_or(|(bt, _)| t < bt) {
-            best = Some((t, pick));
-        }
-    };
-    for c in &candidates {
-        for id in &c.meshes {
-            if let Some(t) = ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, false) {
-                offer(t, Pick::Unit(c.unit));
+        for c in unit_list {
+            for id in &c.meshes {
+                if let Some(t) = ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, false) {
+                    offer(t, Pick::Unit(c.unit));
+                }
+            }
+            if !c.cards.is_empty() {
+                if let Some((_, hit)) =
+                    benilla_world::interact::cast_pick_ray(ray, &c.cards, &objects.parts, false)
+                        .first()
+                {
+                    offer(hit.distance, Pick::Unit(c.unit));
+                }
             }
         }
-    }
-    if let Some((t, unit)) = units.box_hit(&target_state, &faithful, origin, dir) {
-        offer(t, Pick::Unit(unit));
-    }
-    // The nearest admitted GameObject: the front hit alone first, the whole list only when the
-    // front object is refused.
-    let front = benilla_world::interact::cast_pick_ray(ray, pickable, &objects.parts, false);
-    let object = match front.first() {
-        Some((e, h)) if admitted(resolve_net(*e)) => Some((h.distance, *e)),
-        Some(_) => benilla_world::interact::cast_pick_ray(ray, pickable, &objects.parts, true)
-            .into_iter()
-            .find(|&(e, _)| admitted(resolve_net(e)))
-            .map(|(e, h)| (h.distance, e)),
-        None => None,
-    };
-    if let Some((t, part)) = object {
-        offer(t, Pick::Object(part));
-    }
-
-    // ── Pass 2, when nothing hit exactly: the halo, won by the group ladder, not distance ──
-    if best.is_none() {
-        // A GameObject's sphere test: the playing sequence's bounds sphere in the model's frame.
-        let sphered = |net: Entity| {
-            objects.clocks.get(net).is_ok_and(|(anims, tr, gt)| {
-                playing_clip(anims, tr).is_some_and(|c| {
-                    sphere_on_segment(
-                        gt.transform_point(c.bounds_center),
-                        c.bounds_radius * gt.scale().max_element(),
-                        origin,
-                        dir,
-                        occlusion.distance,
-                    )
-                })
-            })
-        };
+        if let Some((t, unit)) = box_hit {
+            offer(t, Pick::Unit(unit));
+        }
+        if with_objects && !go_pass_set.is_empty() {
+            if let Some(&(part, ref hit)) =
+                benilla_world::interact::cast_pick_ray(ray, &*go_pass_set, &objects.parts, false)
+                    .first()
+            {
+                offer(hit.distance, Pick::Object(part));
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+        // Pass 2, when nothing hit exactly: the halo, won by last frame's pick (`0x4f6400`), else
+        // the group ladder (`0x4f6270`), else distance.
         let mut halo: Option<(f32, u32, Pick)> = None;
-        // `on_segment`: the candidate's sphere touches the segment, which admits its halo hit
-        // past the world hit too. Deviation: one with no authored sphere keeps the segment's end
-        // as a cap on the hit itself, where the reference tests the model header's sphere.
-        let mut offer = |t: f32, on_segment: bool, net: Entity, group: u32, pick: Pick| {
+        // `on_segment`: the candidate's sphere touched the segment (`0x81cff0`), which admits its
+        // halo hit past the world hit too (`0x81d510`). Deviation: a candidate with no authored
+        // sequence sphere (e.g. a WMO GameObject or a box fallback) keeps the segment's end as a
+        // cap on the hit itself.
+        let mut offer_halo = |t: f32, on_segment: bool, net: Entity, group: u32, pick: Pick| {
             if !on_segment && !reaches(t) {
                 return;
             }
-            // The held pick outranks everything, whatever its type.
             let group = if *last_pick == Some(net) {
                 u32::MAX
             } else {
@@ -994,82 +1337,89 @@ pub(super) fn update_hover(
                 halo = Some((t, group, pick));
             }
         };
-        for c in &candidates {
+        for c in unit_list {
+            let carded = (!c.cards.is_empty())
+                .then(|| {
+                    benilla_world::interact::cast_pick_ray_inflated(ray, &c.cards, &objects.parts)
+                        .into_iter()
+                        .map(|(_, hit)| hit.distance)
+                        .min_by(f32::total_cmp)
+                })
+                .flatten();
             let hit = c
                 .meshes
                 .iter()
                 .filter_map(|id| ray_posed_mesh(&mesh_assets, *id, &c.palette, origin, dir, true))
+                .chain(carded)
                 .min_by(f32::total_cmp);
             if let Some(t) = hit {
-                offer(t, c.sphered, c.unit, c.group, Pick::Unit(c.unit));
+                offer_halo(t, c.sphered, c.unit, c.group, Pick::Unit(c.unit));
             }
         }
-        for (part, hit) in
-            benilla_world::interact::cast_pick_ray_inflated(ray, pickable, &objects.parts)
-        {
-            let net = resolve_net(part);
-            if !admitted(net) {
-                continue;
-            }
-            // Usable 1, else 0. A store not yet streamed reads usable, the admission's own default.
-            let group = objects.stores.get(net).map_or(1, |s| {
-                let reaction = crate::target::cursor_mode::go_reaction(
-                    objects.gate.factions.as_deref(),
-                    s.0.gameobject_faction(),
-                    self_store,
+        if with_objects && !go_pass_set.is_empty() {
+            for (part, hit) in
+                benilla_world::interact::cast_pick_ray_inflated(ray, &*go_pass_set, &objects.parts)
+            {
+                let net = resolve_net(part);
+                // Usable (`0x70ba00`) 1, else 0. A store not yet streamed reads usable.
+                let group = objects.stores.get(net).map_or(1, |s| {
+                    let reaction = crate::target::cursor_mode::go_reaction(
+                        objects.gate.factions.as_deref(),
+                        s.0.gameobject_faction(),
+                        self_store,
+                    );
+                    let go_guid = objects.guids.get(net).ok().map(|g| g.0);
+                    let overrides = objects.gate.overrides(s, go_guid, self_store);
+                    u32::from(crate::target::cursor_mode::go_highlightable(
+                        s, reaction, overrides,
+                    ))
+                });
+                offer_halo(
+                    hit.distance,
+                    reaches(hit.distance) || go_sphered.contains(&net),
+                    net,
+                    group,
+                    Pick::Object(part),
                 );
-                let go_guid = objects.guids.get(net).ok().map(|g| g.0);
-                let overrides = objects.gate.overrides(s, go_guid, self_store);
-                u32::from(crate::target::cursor_mode::go_highlightable(
-                    s, reaction, overrides,
-                ))
-            });
-            offer(
-                hit.distance,
-                reaches(hit.distance) || sphered(net),
-                net,
-                group,
-                Pick::Object(part),
-            );
+            }
         }
-        best = halo.map(|(t, _, pick)| (t, pick));
-    }
+        halo.map(|(t, _, pick)| (t, pick))
+    };
+
+    // ── Resolve 1, then Resolve 2 for held-back low-priority units (`0x4f9749`-`0x4f97d8`) ──
+    let best = resolve_units(&primary_units, primary_box, true).or_else(|| {
+        if low_units.is_empty() && low_box.is_none() {
+            None
+        } else {
+            resolve_units(&low_units, low_box, false)
+        }
+    });
 
     *last_pick = best.map(|(_, pick)| match pick {
         Pick::Unit(unit) => unit,
         Pick::Object(part) => resolve_net(part),
     });
-    // Switch on type at the end, as the reference does.
+    // Switch on type at the end, as the reference does (`0x4f82a6`).
     let (distance, part) = match best {
         Some((t, Pick::Object(part))) => (t, part),
         Some((t, Pick::Unit(entity))) => {
-            // The one pick lands in the unit slot or the corpse slot, and a unit the selectable
-            // grader refuses in neither.
             let kind = units.kinds.get(entity).ok();
             if kind.is_some_and(|(_, net)| net.kind == EntityKind::Corpse) {
                 hovered.corpse = Some(entity);
                 hovered.corpse_guid = kind.map(|(guid, _)| guid.0);
-            } else if units.selectable(entity, target_state.selector()) {
+            } else {
                 hovered.target = Some(entity);
                 hovered.guid = kind.map(|(guid, _)| guid.0);
-            } else {
-                hovered.refused = true;
             }
-            // Set on every arm, the refusal included (`Hovered::refused`).
             hovered.distance = t;
             if probing {
                 cache.report.say(format!(
-                    "guid {:#x} at {t:.1} yd — a {}{} (occlusion {:.1})",
+                    "guid {:#x} at {t:.1} yd — a {}, published (occlusion {:.1})",
                     kind.map_or(0, |(guid, _)| guid.0),
                     if hovered.corpse.is_some() {
                         "corpse"
                     } else {
                         "unit"
-                    },
-                    if hovered.refused {
-                        ", refused by the selectable test"
-                    } else {
-                        ", published"
                     },
                     occlusion.distance,
                 ));
@@ -1080,7 +1430,7 @@ pub(super) fn update_hover(
             if probing {
                 cache.report.say(format!(
                     "aim {cursor:?} — no hit (pickable GameObjects {})",
-                    pickable.len()
+                    go_pass_set.len()
                 ));
             }
             return;
@@ -1090,39 +1440,9 @@ pub(super) fn update_hover(
     let Ok(guid) = objects.guids.get(net_entity) else {
         return;
     };
-    // The mouseover-eligibility gate (vtable `+0x54`): an ineligible object publishes the null
-    // mouseover, so no tooltip, brighten or cursor; the reference reaches those only past it.
-    // Deviation: the admission above runs this same test, where the reference's is the highlight
-    // test (`+0xa4`), so an object this gate would refuse never wins the pick here, and what stands
-    // behind it is hovered; the reference lets it win and publishes nothing.
-    if let Ok(store) = objects.stores.get(net_entity) {
-        let tmpl = objects.gate.templates.get(guid.0);
-        let reaction = crate::target::cursor_mode::go_reaction(
-            objects.gate.factions.as_deref(),
-            store.0.gameobject_faction(),
-            self_store,
-        );
-        if !crate::target::cursor_mode::mouseover_eligible(
-            store.0.gameobject_type_id(),
-            store.0.gameobject_flags(),
-            store.0.gameobject_dynamic_flags(),
-            tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
-            reaction,
-            objects.gate.overrides(store, Some(guid.0), self_store),
-        ) {
-            if probing {
-                cache.report.say(format!(
-                    "guid {:#x} type {} at {distance:.1} yd — hover ✗ (tmpl {:?}, highlight {:?}): \
-                     the eligibility gate refused it, so there is no tooltip BY DESIGN",
-                    guid.0,
-                    store.0.gameobject_type_id(),
-                    tmpl.map(|t| t.name.as_str()),
-                    tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
-                ));
-            }
-            return;
-        }
-        if probing {
+    if probing {
+        if let Ok(store) = objects.stores.get(net_entity) {
+            let tmpl = objects.gate.templates.get(guid.0);
             cache.report.say(format!(
                 "guid {:#x} type {} at {distance:.1} yd — hover ✓, published (tmpl {:?}, highlight \
                  {:?}, occlusion {:.1})",
@@ -1132,7 +1452,7 @@ pub(super) fn update_hover(
                 tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
                 occlusion.distance,
             ));
-            // `lock` holds only an object past the eligibility gate, the hit kept in the part's
+            // `lock` holds only an object past the highlight gate, the hit kept in the part's
             // frame so the aim survives the camera and the object moving.
             if super::hover_probe::locks() {
                 if let Ok((_, gt, ..)) = objects.parts.get(part) {
@@ -1641,6 +1961,106 @@ mod tests {
         );
     }
 
+    /// [`skinned_unit`] as a faded Writhing Highborne (`Creature\Ghost\Ghost.m2`): dead, its body
+    /// batch out of the geometry test (`parked`: hidden long enough to put its `Mesh3d` down, else
+    /// still held but skipped), and one billboard card following a joint under it. Death fades the body batches to alpha 0 and holds there (Dead falls back to Death on its last
+    /// frame, `0x826350`), while the hood's billboard batch fades in. Returns the unit and the card.
+    fn faded_ghost(app: &mut App, root: Vec3, card_at: Vec3, parked: bool) -> (Entity, Entity) {
+        use bevy::camera::visibility::SetViewVisibility;
+
+        let unit = skinned_unit(app, root, root);
+        let world = app.world_mut();
+        world.entity_mut(unit).insert(unit_store(2, 0, 0));
+        // The body batch at alpha 0.
+        let body = world
+            .query_filtered::<(Entity, &ChildOf), With<benilla_world::rig_palette::RigPart>>()
+            .iter(world)
+            .find(|(_, c)| c.parent() == unit)
+            .map(|(e, _)| e)
+            .expect("the body part");
+        if parked {
+            world.entity_mut(body).remove::<Mesh3d>();
+        } else {
+            // Skipped as a batch at alpha 0 is (`0x81daf0`).
+            world.entity_mut(body).insert(PickMesh(std::sync::Arc::new(
+                benilla_formats::RenderSubmesh {
+                    hit_skip: true,
+                    ..Default::default()
+                },
+            )));
+        }
+        let joint = world.spawn(ChildOf(unit)).id();
+        // A card facing the camera: the plane WoW x = 0.
+        let geometry = std::sync::Arc::new(benilla_formats::RenderSubmesh {
+            positions: vec![[0.0, -0.5, -0.5], [0.0, 0.5, -0.5], [0.0, 0.0, 0.5]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        });
+        let card = world
+            .spawn((
+                card(0, joint),
+                PickMesh(geometry),
+                CreaturePickPart,
+                GlobalTransform::from_translation(card_at),
+                ViewVisibility::HIDDEN,
+            ))
+            .id();
+        // Drawn this frame.
+        world
+            .get_mut::<ViewVisibility>(card)
+            .expect("just spawned")
+            .set_visible();
+        (unit, card)
+    }
+
+    /// The geometry test walks every batch of the model, billboards included, and skips only a
+    /// batch at alpha 0 (`0x81daf0`): a dead ghost whose body has faded out is picked through its
+    /// hood's billboard card, a card that follows a joint under the unit as a world root, both
+    /// before and after its hidden body parts park.
+    #[test]
+    fn a_faded_ghosts_billboard_card_takes_the_pick() {
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        for parked in [false, true] {
+            let mut app = skinned_app();
+            let (unit, _) = faded_ghost(&mut app, on_ray, on_ray, parked);
+            let hovered = pick_under(app.world_mut(), None);
+            assert_eq!(
+                hovered.target,
+                Some(unit),
+                "the card picks its unit (body parked: {parked})"
+            );
+            assert_eq!(hovered.guid, Some(9));
+        }
+    }
+
+    /// A card not drawn this frame (its alpha at 0) is no more pickable than a mesh batch is
+    /// (`0x81daf0`), so the faded ghost without its hood is no pick at all.
+    #[test]
+    fn an_undrawn_billboard_card_leaves_the_pick() {
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        let mut app = skinned_app();
+        let (_, card) = faded_ghost(&mut app, on_ray, on_ray, true);
+        app.world_mut()
+            .entity_mut(card)
+            .insert(ViewVisibility::HIDDEN);
+        assert_eq!(pick_under(app.world_mut(), None).target, None);
+    }
+
+    /// A card is a batch of its model, so it is tested only for a model that passed the sphere
+    /// test (`0x81cff0`): with the unit's sequence sphere off the ray, its card on the ray is not
+    /// hit.
+    #[test]
+    fn a_billboard_card_is_tested_only_for_a_model_its_sphere_admits() {
+        let mut app = skinned_app();
+        faded_ghost(
+            &mut app,
+            Vec3::new(6.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 2.0),
+            true,
+        );
+        assert_eq!(pick_under(app.world_mut(), None).target, None);
+    }
+
     /// One drawn pick box around the origin, the box fallback's geometry for a partless body.
     fn pick_box(world: &mut World, body: Entity) {
         world.spawn((
@@ -1737,11 +2157,31 @@ mod tests {
         let friend = || fx::corpse(fx::HUMAN, false);
         let foe = || fx::corpse(fx::ORC, false);
         let bones = || fx::corpse(fx::HUMAN, true);
+        let lootable_bones = || {
+            let mut f = fx::corpse(fx::HUMAN, true);
+            f.0 = benilla_protocol::ObjectFields::from_pairs(&[
+                (
+                    benilla_protocol::field::FIELD_CORPSE_BYTES_1,
+                    u32::from(fx::HUMAN) << 8,
+                ),
+                (benilla_protocol::field::FIELD_CORPSE_FLAGS, 0x1),
+                (benilla_protocol::field::FIELD_CORPSE_DYNAMIC_FLAGS, 0x1),
+            ]);
+            f
+        };
 
-        // Not targeting: every corpse, bones and foes included.
-        for (corpse, what) in [(friend(), "friend"), (foe(), "foe"), (bones(), "bones")] {
+        // Not targeting: `0x706590` admits bodies and lootable bones, and drops non-lootable bones.
+        for (corpse, what) in [
+            (friend(), "friend"),
+            (foe(), "foe"),
+            (lootable_bones(), "lootable bones"),
+        ] {
             assert!(hover(corpse, None), "{what} outside targeting");
         }
+        assert!(
+            !hover(bones(), None),
+            "non-lootable bones fail 0x706590 outside targeting"
+        );
         // Resurrection's word: a friend's corpse, never a foe's or bones.
         assert!(hover(friend(), Some(0x8000)));
         assert!(!hover(foe(), Some(0x8000)), "a hostile corpse");
@@ -1884,6 +2324,10 @@ mod tests {
         for (what, word, front_store, rear_store) in cases {
             let mut world = unit_pick_world();
             let front = unit_at(&mut world, 10, 5.0, front_store);
+            // A dead friend is a player (`0x720807` holds dead creatures back outside targeting).
+            if what.starts_with("a corpse before") {
+                world.entity_mut(front).get_mut::<NetEntity>().unwrap().kind = EntityKind::Player;
+            }
             let rear = unit_at(&mut world, 11, 0.0, rear_store);
             // Outside targeting the nearer unit wins, whoever it is.
             assert_eq!(
@@ -1932,15 +2376,13 @@ mod tests {
         }
     }
 
-    /// With nothing behind it, a unit the word cannot take leaves the pick empty, which is no
-    /// refusal: the selectable grader grades the winner only, and there is none.
+    /// With nothing behind it, a unit the word cannot take leaves the pick empty.
     #[test]
     fn a_lone_unit_the_word_cannot_take_is_no_pick_at_all() {
         let mut world = unit_pick_world();
         unit_at(&mut world, 10, 0.0, foe());
         let hovered = pick_under(&mut world, Some(0x0100));
         assert_eq!((hovered.target, hovered.guid), (None, None));
-        assert!(!hovered.refused);
         assert_eq!(hovered.distance, f32::MAX);
     }
 
@@ -2007,7 +2449,7 @@ mod tests {
         }
     }
 
-    /// With nothing behind it, the unit you possess leaves the pick empty, which is no refusal.
+    /// With nothing behind it, the unit you possess leaves the pick empty.
     #[test]
     fn a_lone_unit_you_possess_is_no_pick_at_all() {
         let mut world = unit_pick_world();
@@ -2019,7 +2461,6 @@ mod tests {
         );
         let hovered = pick_under(&mut world, None);
         assert_eq!((hovered.target, hovered.guid), (None, None));
-        assert!(!hovered.refused);
     }
 
     /// The exclusion asks for the flag, then for us: an owned unit that is not possessed, a unit
@@ -2077,7 +2518,6 @@ mod tests {
         for word in [0x0040, 0x0020, 0x4800, 0x0800, 0x0010] {
             let hovered = pick_under(&mut world, Some(word));
             assert_eq!(hovered.target, None, "{word:#06x}");
-            assert!(!hovered.refused, "{word:#06x}");
         }
         for word in [0x0002, 0x0100] {
             assert_eq!(
@@ -2200,21 +2640,72 @@ mod tests {
         assert!(super::super::go_is_nearest(&hovered, &go));
     }
 
-    /// A `UNIT_FLAG_NOT_SELECTABLE` unit in front of a GameObject takes the pick and is refused,
-    /// and the GameObject behind it is not hovered. The reference's pick admits no such unit: it
-    /// fails the unit's highlight test (`0x71a390`, called at `0x4f9550`) unless it is the
-    /// player's own pet, so its pick is the GameObject.
+    /// A `UNIT_FLAG_NOT_SELECTABLE` unit fails its highlight test (`0x71a390`, called at
+    /// `0x4f96cd`) and never enters the hit list (unless it is the active player's own created pet
+    /// or the targeting spell bypasses highlight tests via `0x801b10`), so a GameObject behind it
+    /// is picked.
     #[test]
-    fn a_unit_that_is_not_selectable_holds_the_ground_before_a_gameobject() {
+    fn a_not_selectable_unit_leaves_the_pick_to_the_gameobject_behind() {
         const NOT_SELECTABLE: u32 = 1 << 25;
         let mut world = unit_pick_world();
         unit_at(&mut world, 10, 5.0, unit_store(2, NOT_SELECTABLE, 100));
-        object_at(&mut world, 20, Vec3::ZERO);
+        let object = object_at(&mut world, 20, Vec3::ZERO);
         let (hovered, go) = both_picks(&mut world);
-        assert_eq!(hovered.target, None);
-        assert!(hovered.refused, "the grader refuses the winner");
-        assert_eq!(go.target, None, "the pick is the unit's");
-        assert!(!super::super::go_is_nearest(&hovered, &go));
+        assert_eq!(hovered.any(), None, "not admitted by 0x71a390");
+        assert_eq!(go.target, Some(object), "the GameObject behind it wins");
+        assert!(super::super::go_is_nearest(&hovered, &go));
+
+        // Our own created pet with `NOT_SELECTABLE` passes `0x71a390`, but `0x7207e0` holds it
+        // back on the low-priority list: behind a normal GameObject the GameObject still wins, and
+        // alone the pet is picked in resolve 2.
+        let mut world = unit_pick_world();
+        let pet_store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_GUID, 77),
+            (benilla_protocol::field::FIELD_OBJECT_GUID + 1, 0),
+            (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 2),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, NOT_SELECTABLE),
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_CREATEDBY, 1),
+            (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
+        ]));
+        let pet = unit_at(&mut world, 77, 5.0, pet_store);
+        world.insert_resource(crate::ui_pet::PetList(vec![77]));
+        let (hovered, _) = both_picks(&mut world);
+        assert_eq!(hovered.target, Some(pet), "own pet passes 0x71a390");
+        let chest = object_at(&mut world, 20, Vec3::ZERO);
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.any(), None, "held back by 0x7207e0");
+        assert_eq!(
+            go.target,
+            Some(chest),
+            "resolve 1 wins over low-priority pet"
+        );
+
+        // Under a targeting spell with `AttributesEx6 & 0x1000000` (`0x801b10`), `0x4f96dd`
+        // bypasses `0x71a390`, so under a plain unit word (`0x0002`) even a stranger's
+        // `NOT_SELECTABLE` unit is picked when alone, whereas without the bit it is refused.
+        let mut world = unit_pick_world();
+        let unselectable = unit_at(&mut world, 10, 5.0, unit_store(2, NOT_SELECTABLE, 100));
+        assert_eq!(
+            pick_under(&mut world, Some(SELF_WORD)).target,
+            None,
+            "without 0x801b10, 0x71a390 drops the NOT_SELECTABLE unit"
+        );
+        let def = benilla_formats::SpellDisplay {
+            id: fx::RESURRECTION,
+            attributes_ex6: 0x0100_0000,
+            ..Default::default()
+        };
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(fx::RESURRECTION, def)].into());
+        world.insert_resource(spells);
+        let hovered = pick_under(&mut world, Some(SELF_WORD));
+        assert_eq!(
+            hovered.target,
+            Some(unselectable),
+            "0x801b10 bypasses 0x71a390"
+        );
     }
 
     /// The halo (pass 2) opens only when nothing hit exactly, of any type (`0x81df10`): an exact
@@ -2263,7 +2754,6 @@ mod tests {
         world.resource_mut::<PickOcclusion>().distance = 10.0;
         let (hovered, go) = both_picks(&mut world);
         assert_eq!(hovered.any(), None, "the unit behind the world is not hit");
-        assert!(!hovered.refused);
         assert_eq!(
             go.target,
             Some(front),
@@ -2405,5 +2895,523 @@ mod tests {
         let hovered = pick_under(&mut world, None);
         assert_eq!(hovered.any(), None, "outside targeting the nearer wins");
         assert_eq!(world.resource::<HoveredObject>().target, Some(chest));
+    }
+
+    /// Static GameObjects without `ModelAnimations` carry [`crate::entities::IdleSeqBounds`] and
+    /// still run the `0x81cff0` sphere test: a zero-radius idle drops the object, a bounded idle
+    /// on the ray picks it, and a bounded idle off the ray drops it.
+    #[test]
+    fn a_static_gameobject_without_model_animations_checks_idle_seq_bounds() {
+        let mut world = unit_pick_world();
+        let unbounded = object_at(&mut world, 20, Vec3::new(0.0, 0.0, 5.0));
+        world
+            .entity_mut(unbounded)
+            .insert(crate::entities::IdleSeqBounds {
+                center: Vec3::ZERO,
+                radius: 0.0,
+            });
+        let behind = object_at(&mut world, 21, Vec3::ZERO);
+        world
+            .entity_mut(behind)
+            .insert(crate::entities::IdleSeqBounds {
+                center: Vec3::ZERO,
+                radius: 2.0,
+            });
+        assert_eq!(
+            both_picks(&mut world).1.target,
+            Some(behind),
+            "unbounded static GO drops so the bounded one behind it wins"
+        );
+
+        // A bounded static GO whose sphere misses the ray is dropped before geometry testing.
+        let mut world = unit_pick_world();
+        let missed = object_at(&mut world, 22, Vec3::ZERO);
+        world
+            .entity_mut(missed)
+            .insert(crate::entities::IdleSeqBounds {
+                center: Vec3::new(5.0, 0.0, 0.0),
+                radius: 0.5,
+            });
+        assert_eq!(both_picks(&mut world).1.target, None);
+    }
+
+    /// `0x81cff0` and `0x81daf0` on units: an unbounded playing sequence drops the model, a
+    /// `hit_skip` batch is ignored in the posed pick, and a zero-alpha `MatAnim` batch is skipped
+    /// for both units and GameObjects.
+    #[test]
+    fn unit_unbounded_sequence_hit_skip_and_zero_alpha_are_skipped() {
+        use benilla_formats::{AlphaAnim, AlphaSeq, RenderSubmesh, ScalarAnim};
+        use std::sync::Arc;
+
+        // 1. Unbounded playing sequence drops a skinned unit (`0x81cff0`).
+        let mut app = skinned_app();
+        let unit = skinned_unit(&mut app, Vec3::ZERO, Vec3::ZERO);
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<ModelAnimations>()
+            .unwrap()
+            .clips[0]
+            .bounds_radius = 0.0;
+        assert_eq!(
+            pick_under(app.world_mut(), None).target,
+            None,
+            "zero-radius sequence drops unit"
+        );
+
+        // 2. A `hit_skip` batch is never hit by the posed pick (`0x81daf0`).
+        let mut app = skinned_app();
+        let unit = skinned_unit(&mut app, Vec3::ZERO, Vec3::ZERO);
+        let part = app
+            .world()
+            .entity(unit)
+            .get::<Children>()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        let sub = RenderSubmesh {
+            hit_skip: true,
+            ..Default::default()
+        };
+        app.world_mut()
+            .entity_mut(part)
+            .insert(benilla_world::interact::PickMesh(Arc::new(sub)));
+        assert_eq!(
+            pick_under(app.world_mut(), None).target,
+            None,
+            "hit_skip skinned batch is skipped"
+        );
+
+        // 3. A zero-alpha `MatAnim` batch is skipped on both units and GameObjects (`0x81daf0`).
+        let zero_alpha = Arc::new(
+            AlphaAnim::new(vec![AlphaSeq {
+                color: Some(ScalarAnim {
+                    period: 0.0,
+                    step: true,
+                    wrap: false,
+                    gseq: false,
+                    keys: vec![(0.0, 0.0)],
+                }),
+                weight: None,
+            }])
+            .expect("non-empty alpha track"),
+        );
+        let mut app = skinned_app();
+        let unit = skinned_unit(&mut app, Vec3::ZERO, Vec3::ZERO);
+        let part = app
+            .world()
+            .entity(unit)
+            .get::<Children>()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        app.world_mut()
+            .entity_mut(part)
+            .insert(benilla_world::doodad_anim::MatAnim::resting(
+                zero_alpha.clone(),
+            ));
+        assert_eq!(
+            pick_under(app.world_mut(), None).target,
+            None,
+            "zero-alpha unit batch is skipped"
+        );
+
+        let mut world = unit_pick_world();
+        let go = object_at(&mut world, 20, Vec3::ZERO);
+        let go_part = world
+            .entity(go)
+            .get::<Children>()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        world
+            .entity_mut(go_part)
+            .insert(benilla_world::doodad_anim::MatAnim::resting(zero_alpha));
+        assert_eq!(
+            both_picks(&mut world).1.target,
+            None,
+            "zero-alpha GameObject batch is skipped"
+        );
+    }
+
+    /// A mounted unit's rider and mount each enter the hit list with their own sequence sphere
+    /// (`0x4f6370`, `0x81cff0`): even if the rider's sequence is unbounded, the mount keeps the
+    /// unit pickable; and when the ray hits the rider outside the mount's sphere, the rider picks
+    /// the unit.
+    #[test]
+    fn a_mounted_unit_picks_through_mount_and_rider_spheres_independently() {
+        let mut app = skinned_app();
+        let rider = skinned_unit(&mut app, Vec3::ZERO, Vec3::ZERO);
+        // Spawn a separate mount body at the origin (no `Guid`, as a real `MountChild` has none)
+        // and link it via `MountChild`.
+        let mount = skinned_unit(&mut app, Vec3::ZERO, Vec3::ZERO);
+        app.world_mut().entity_mut(mount).remove::<Guid>();
+        app.world_mut()
+            .entity_mut(rider)
+            .insert(crate::entities::mount::MountChild(mount));
+
+        // Make the rider's sequence unbounded: the mount still picks the rider unit.
+        app.world_mut()
+            .entity_mut(rider)
+            .get_mut::<ModelAnimations>()
+            .unwrap()
+            .clips[0]
+            .bounds_radius = 0.0;
+        assert_eq!(
+            pick_under(app.world_mut(), None).target,
+            Some(rider),
+            "mount keeps mounted unit pickable when rider sequence is unbounded"
+        );
+
+        // Restore rider radius and make the mount unbounded: the rider still picks the unit.
+        app.world_mut()
+            .entity_mut(rider)
+            .get_mut::<ModelAnimations>()
+            .unwrap()
+            .clips[0]
+            .bounds_radius = 1.5;
+        app.world_mut()
+            .entity_mut(mount)
+            .get_mut::<ModelAnimations>()
+            .unwrap()
+            .clips[0]
+            .bounds_radius = 0.0;
+        assert_eq!(
+            pick_under(app.world_mut(), None).target,
+            Some(rider),
+            "rider keeps mounted unit pickable when mount sequence is unbounded"
+        );
+    }
+
+    /// `0x7207e0`: a dead creature the player can neither loot nor skin is held back for resolve
+    /// 2, losing to any normal unit or GameObject behind it, and winning when alone. A dead
+    /// lootable creature in melee reach, a dead skinnable creature with a known skinning spell,
+    /// and a dead player stay in resolve 1.
+    #[test]
+    fn low_priority_dead_creatures_yield_to_normal_objects_and_pick_alone() {
+        let dead_creature = |flags: u32, dyn_flags: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 2),
+                (benilla_protocol::field::FIELD_UNIT_FLAGS, flags),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS, dyn_flags),
+            ]))
+        };
+
+        // 1. Dead unlootable creature in front of a GameObject: GameObject wins resolve 1.
+        let mut world = unit_pick_world();
+        let dead = unit_at(&mut world, 10, 5.0, dead_creature(0, 0));
+        let chest = object_at(&mut world, 20, Vec3::ZERO);
+        let (hovered, go) = both_picks(&mut world);
+        assert_eq!(hovered.any(), None, "dead unlootable held back");
+        assert_eq!(go.target, Some(chest), "GameObject wins resolve 1");
+        // Alone: the dead creature wins resolve 2.
+        world.despawn(chest);
+        assert_eq!(both_picks(&mut world).0.target, Some(dead));
+
+        // 2. Dead lootable creature: out of melee reach (player is at x=50) -> held back;
+        //    moved into melee reach -> stays in resolve 1 and beats the GameObject behind it.
+        let mut world = unit_pick_world();
+        let lootable = unit_at(&mut world, 10, 5.0, dead_creature(0, 0x1));
+        let chest = object_at(&mut world, 20, Vec3::ZERO);
+        assert_eq!(
+            both_picks(&mut world).1.target,
+            Some(chest),
+            "out of melee reach without auto-interact -> low priority"
+        );
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world
+            .entity_mut(me)
+            .insert(GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 5.0)));
+        assert_eq!(
+            both_picks(&mut world).0.target,
+            Some(lootable),
+            "in melee reach -> resolve 1"
+        );
+
+        // 3. Dead skinnable creature with learned Skinning stays in resolve 1.
+        let mut world = unit_pick_world();
+        let skinnable = unit_at(
+            &mut world,
+            10,
+            5.0,
+            dead_creature(super::super::cursor_mode::UNIT_FLAG_SKINNABLE, 0),
+        );
+        object_at(&mut world, 20, Vec3::ZERO);
+        let mut learned = crate::ui_action::LearnedAbilities::default();
+        learned.skinning[0] = Some(8613); // Skinning
+        world.insert_resource(learned);
+        assert_eq!(
+            both_picks(&mut world).0.target,
+            Some(skinnable),
+            "skinnable with learned skill -> resolve 1"
+        );
+
+        // 4. Dead player (`EntityKind::Player`) is never low-priority (`0x720807`).
+        let mut world = unit_pick_world();
+        let dead_player = unit_at(&mut world, 10, 5.0, dead_creature(0, 0));
+        world
+            .entity_mut(dead_player)
+            .get_mut::<NetEntity>()
+            .unwrap()
+            .kind = EntityKind::Player;
+        object_at(&mut world, 20, Vec3::ZERO);
+        assert_eq!(
+            both_picks(&mut world).0.target,
+            Some(dead_player),
+            "dead player stays in resolve 1"
+        );
+    }
+
+    /// Pass-2 group (`0x4f6270`): a lootable dead unit (group 2) outranks a usable GameObject
+    /// (group 1) in the halo, whereas an unlootable dead player (group 0, in resolve 1) loses to
+    /// a usable GameObject (group 1).
+    #[test]
+    fn pass_two_dead_unit_group_follows_lootability() {
+        let unit_at_pos = Vec3::new(-1.0, 0.0, 0.0); // halo-only
+        let go_pos = Vec3::new(1.5, 0.0, 5.0); // nearer, halo-only
+
+        // Lootable dead player (group 2) beats nearer usable GameObject (group 1).
+        let mut app = skinned_app();
+        let u = skinned_unit(&mut app, unit_at_pos, unit_at_pos);
+        app.world_mut()
+            .entity_mut(u)
+            .get_mut::<NetEntity>()
+            .unwrap()
+            .kind = EntityKind::Player;
+        app.world_mut().entity_mut(u).insert(ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS, 0x1),
+            ]),
+        ));
+        object_at(app.world_mut(), 20, go_pos);
+        assert_eq!(
+            both_picks(app.world_mut()).0.target,
+            Some(u),
+            "lootable dead (group 2) outranks usable GameObject (group 1)"
+        );
+
+        // Unlootable dead player (group 0) loses to usable GameObject (group 1).
+        let mut app = skinned_app();
+        let u = skinned_unit(&mut app, unit_at_pos, unit_at_pos);
+        app.world_mut()
+            .entity_mut(u)
+            .get_mut::<NetEntity>()
+            .unwrap()
+            .kind = EntityKind::Player;
+        app.world_mut().entity_mut(u).insert(ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS, 0),
+            ]),
+        ));
+        let go = object_at(app.world_mut(), 20, go_pos);
+        assert_eq!(
+            both_picks(app.world_mut()).1.target,
+            Some(go),
+            "usable GameObject (group 1) outranks unlootable dead (group 0)"
+        );
+    }
+
+    /// `0x70f580` property `0x14`: a GameObject whose template names a quest id is highlighted
+    /// only while the active player holds that quest in `PLAYER_QUEST_LOG`.
+    #[test]
+    fn a_gameobject_with_a_quest_id_requires_the_quest_in_the_log() {
+        let mut world = unit_pick_world();
+        // CHEST (type 3) with quest_id 42 in data[8].
+        let chest_guid = 0xF110_0000_0100_0001u64;
+        let chest = object_at(&mut world, chest_guid, Vec3::new(0.0, 0.0, 5.0));
+        world
+            .entity_mut(chest)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+            ])));
+        let mut data = [0i32; 24];
+        data[8] = 42;
+        world
+            .resource_mut::<crate::go_templates::GameObjectTemplates>()
+            .insert(1, 3, 0, "Quest Chest".into(), &data);
+        let behind = object_at(&mut world, 20, Vec3::ZERO);
+
+        assert_eq!(
+            both_picks(&mut world).1.target,
+            Some(behind),
+            "without quest 42, quest chest is not admitted"
+        );
+        // Add quest 42 to the active player's quest log.
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 1),
+                (benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1, 42),
+            ])));
+        assert_eq!(
+            both_picks(&mut world).1.target,
+            Some(chest),
+            "with quest 42 in log, quest chest wins"
+        );
+    }
+
+    /// `0x706590`: a non-lootable bone pile in front of a GameObject is not admitted, so the
+    /// GameObject behind it is picked; once lootable it wins.
+    #[test]
+    fn a_non_lootable_bone_pile_lets_the_pick_through_to_what_lies_behind() {
+        let mut world = unit_pick_world();
+        let bones = world
+            .spawn((
+                Guid(fx::CORPSE),
+                NetEntity {
+                    kind: EntityKind::Corpse,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0)),
+                InheritedVisibility::VISIBLE,
+                fx::corpse(fx::HUMAN, true),
+            ))
+            .id();
+        world.spawn((
+            ChildOf(bones),
+            CreaturePickPart,
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0)),
+            InheritedVisibility::VISIBLE,
+        ));
+        let chest = object_at(&mut world, 20, Vec3::ZERO);
+        assert_eq!(
+            both_picks(&mut world).1.target,
+            Some(chest),
+            "non-lootable bones fail 0x706590"
+        );
+        world
+            .entity_mut(bones)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (
+                    benilla_protocol::field::FIELD_CORPSE_BYTES_1,
+                    u32::from(fx::HUMAN) << 8,
+                ),
+                (benilla_protocol::field::FIELD_CORPSE_FLAGS, 0x1),
+                (benilla_protocol::field::FIELD_CORPSE_DYNAMIC_FLAGS, 0x1),
+            ])));
+        assert_eq!(
+            both_picks(&mut world).0.corpse,
+            Some(bones),
+            "lootable bones pass 0x706590"
+        );
+    }
+
+    /// `0x7fff20` -> `0x70f010` -> `0x70ef90`: under a lock word (`0x4800`), only a GameObject
+    /// whose lock matches the targeting spell's `OPEN_LOCK` effect and current state is admitted.
+    #[test]
+    fn a_lock_word_filters_gameobjects_by_lock_slots_and_state() {
+        use benilla_formats::{
+            LockCatalog, LockSlot, SpellDisplay, LOCK_KEY_SKILL, MAX_LOCK_SLOTS,
+        };
+        const PICK_LOCK: u32 = 1804;
+        const LOCK_WORD: u32 = 0x4800;
+
+        let mut world = unit_pick_world();
+        let def = SpellDisplay {
+            id: PICK_LOCK,
+            effects: [33, 0, 0],          // SPELL_EFFECT_OPEN_LOCK
+            effect_misc_value: [1, 0, 0], // LockType 1 = Pick Lock
+            ..Default::default()
+        };
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays([(PICK_LOCK, def)].into());
+        world.insert_resource(spells);
+
+        let mut locked_slots = [LockSlot::default(); MAX_LOCK_SLOTS];
+        locked_slots[0] = LockSlot {
+            key_type: LOCK_KEY_SKILL,
+            index: 1,
+            skill: 0,
+            action: 1, // unlock: READY + GO_FLAG_LOCKED
+        };
+        let mut mine_slots = [LockSlot::default(); MAX_LOCK_SLOTS];
+        mine_slots[0] = LockSlot {
+            key_type: LOCK_KEY_SKILL,
+            index: 3, // Mining
+            skill: 0,
+            action: 0,
+        };
+        world.insert_resource(crate::go_templates::Locks(LockCatalog::from_rows([
+            (10, locked_slots),
+            (20, mine_slots),
+        ])));
+
+        let mut templates = world.resource_mut::<crate::go_templates::GameObjectTemplates>();
+        let mut mine_data = [0i32; 24];
+        mine_data[0] = 20;
+        templates.insert(1, 3, 0, "Copper Vein".into(), &mine_data);
+        let mut chest_data = [0i32; 24];
+        chest_data[0] = 10;
+        templates.insert(2, 3, 0, "Locked Chest".into(), &chest_data);
+
+        // Mining vein in front (lock 20), locked chest behind (lock 10).
+        let vein_guid = 0xF110_0000_0100_0001u64;
+        let vein = object_at(&mut world, vein_guid, Vec3::new(0.0, 0.0, 5.0));
+        world
+            .entity_mut(vein)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (
+                    benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                    1 | (3 << 8), // state READY, type CHEST
+                ),
+            ])));
+        let chest_guid = 0xF110_0000_0200_0002u64;
+        let chest = object_at(&mut world, chest_guid, Vec3::ZERO);
+        world
+            .entity_mut(chest)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (
+                    benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                    1 | (3 << 8),
+                ),
+                (
+                    benilla_protocol::field::FIELD_GAMEOBJECT_FLAGS,
+                    super::super::GO_FLAG_LOCKED,
+                ),
+            ])));
+
+        // Arm Pick Lock targeting cursor.
+        world.resource_mut::<crate::spell::SpellTargeting>().enter(
+            PICK_LOCK,
+            crate::spell::CastCommit::Spell,
+            LOCK_WORD,
+        );
+        world
+            .run_system_cached(crate::spell::targeting::publish_unit_pick)
+            .expect("publish");
+        world
+            .run_system_cached(crate::spell::targeting::publish_picks_self)
+            .expect("publish");
+        world.run_system_cached(update_hover).expect("hover runs");
+        assert_eq!(
+            world.resource::<HoveredObject>().target,
+            Some(chest),
+            "Pick Lock skips Mining vein in front and picks locked chest behind it"
+        );
+
+        // Once the chest opens (`GoAnim` state 0 = ACTIVE), action 1 no longer applies (`0x70ef90`).
+        world
+            .entity_mut(chest)
+            .insert(crate::go_anim::GoAnim::seen_in(0));
+        world.run_system_cached(update_hover).expect("hover runs");
+        assert_eq!(
+            world.resource::<HoveredObject>().target,
+            None,
+            "open chest fails action 1"
+        );
     }
 }

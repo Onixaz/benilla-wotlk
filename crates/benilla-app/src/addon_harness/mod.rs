@@ -1050,7 +1050,23 @@ fn seat_a_session(script: &mut UiScript) {
     );
     // What this run's device offers, as the app seeds it at each VM's load.
     script.set_video_caps(crate::video::video_caps());
+    // `GetTime()` reads the OS clock live, as the app's VM does: QuestHelper's timesliced
+    // coroutines yield only when it passes their slice's deadline (`timeslice.lua:48`), so on a
+    // clock held between ticks its routing loop never returns.
+    script.set_live_clock(true);
     script.set_realm_name("Harness");
+    // `GetSpellInfo(id)` answers off the spell DBC from the UI load on, as the live client seeds it
+    // ([`crate::ui_spell_info::seed_spell_info_for_vm`]): Bartender4's stance table and
+    // QuestHelper's gather table index by it at file scope.
+    if let Some(spells) = installed_spells() {
+        script.set_spell_info_source(crate::ui_spell_info::installed_spell_source(spells));
+    }
+    // The world map catalog, from load as the live client seeds it
+    // ([`crate::ui_world_map::seed_world_map_catalog`]): Astrolabe sizes every zone off
+    // `GetMapContinents`/`GetMapZones` and QuestHelper asserts on the answer.
+    if let Some(catalog) = installed_world_map_catalog() {
+        script.set_world_map_catalog(catalog);
+    }
     // The bind point: the server sends `SMSG_BINDPOINTUPDATE` at login, before any addon runs; outside the tests, no area row reads the `HOME_INN` text.
     #[cfg(test)]
     script.set_bind_location("Stormwind City");
@@ -1150,9 +1166,8 @@ fn seat_a_session(script: &mut UiScript) {
     );
     // A spellbook (seated below) and a quest log. An empty book fails `TheoryCraftEngine.lua:306`
     // (`for i=1, numSpells` off `GetSpellTabInfo(1)`); two tabs, four spells, `Attack` in slot 1.
-    // The quest log is a zone header row (`isHeader`), an in-progress quest with one objective done
-    // and one not, and a complete one (`complete = 1`); failed (-1) and timed quests are not
-    // seated.
+    // The quest log is a zone header row (`isHeader`), an in-progress quest and a complete one
+    // (`complete = 1`); failed (-1) and timed quests are not seated.
     {
         use benilla_ui::script::{QuestLogEntryView, QuestLogObjectiveView, QuestLogState};
         let objective = |text: &str, cur: u32, req: u32| QuestLogObjectiveView {
@@ -1169,21 +1184,29 @@ fn seat_a_session(script: &mut UiScript) {
             is_header: true,
             ..Default::default()
         };
+        // Quest ids are the real quests' (an addon looks each up in a database of its own):
+        // Kobold Camp Cleanup (7) names one kill count, Kobold Candles (60) one item count.
         let in_progress = QuestLogEntryView {
-            quest_id: 62,
-            title: "The Fargodeep Mine".into(),
-            level: 10,
-            objectives: vec![
-                objective("Kobold Miner slain: 8/12", 8, 12),
-                objective("Kobold Vermin slain: 6/6", 6, 6),
-            ],
+            quest_id: 7,
+            title: "Kobold Camp Cleanup".into(),
+            level: 2,
+            objectives: vec![objective("Kobold Vermin slain: 6/10", 6, 10)],
             ..Default::default()
         };
+        // Complete: its item count stays on the log, met (`finished`).
         let done = QuestLogEntryView {
-            quest_id: 176,
+            quest_id: 60,
             title: "Kobold Candles".into(),
-            level: 8,
+            level: 6,
             complete: 1,
+            objectives: vec![QuestLogObjectiveView {
+                text: "Large Candle: 8/8".into(),
+                kind: "item".into(),
+                finished: true,
+                intermediate: false,
+                cur: 8,
+                req: 8,
+            }],
             ..Default::default()
         };
         script.seed_quest_log(QuestLogState {
@@ -1261,9 +1284,41 @@ fn seat_a_session(script: &mut UiScript) {
     // load, so a file-scope talent read answers the placeholder (`0x5c7c49`).
 }
 
+/// The spell tables, read once off the player's chain by the loader the live client uses; `None`
+/// with no install.
+pub(crate) fn installed_spells() -> Option<crate::ui_action::Spells> {
+    use std::sync::OnceLock;
+    static SPELLS: OnceLock<Option<crate::ui_action::Spells>> = OnceLock::new();
+    SPELLS
+        .get_or_init(|| {
+            let data = benilla_formats::wow_data()?;
+            let mut chain = benilla_formats::open_chain(&data).ok()?;
+            crate::ui_action::Spells::load(&mut chain).ok()
+        })
+        .clone()
+}
+
+/// The world map catalog, built once off the player's chain by the builder the live client uses;
+/// `None` with no install.
+pub(crate) fn installed_world_map_catalog() -> Option<benilla_ui::script::WorldMapCatalog> {
+    use std::sync::OnceLock;
+    static CATALOG: OnceLock<Option<benilla_ui::script::WorldMapCatalog>> = OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            let data = benilla_formats::wow_data()?;
+            let mut chain = benilla_formats::open_chain(&data).ok()?;
+            let areas = benilla_formats::load_area_table_catalog(&mut chain).ok()?;
+            let maps =
+                benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).ok()?);
+            let pois = benilla_formats::load_area_poi_catalog(&mut chain).ok();
+            crate::ui_world_map::build_catalog(&mut chain, &areas, &maps, pois.as_ref())
+        })
+        .clone()
+}
+
 /// The auction browse tree, read once off the player's chain by the builder the live client
 /// uses (`ui_auction::categories`); empty with no install.
-fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory> {
+pub(crate) fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory> {
     use std::sync::OnceLock;
     static TREE: OnceLock<Vec<benilla_ui::script::AuctionCategory>> = OnceLock::new();
     TREE.get_or_init(|| {
@@ -1294,7 +1349,9 @@ fn equip_slot(item_id: u32, name: &str) -> benilla_ui::script::InvSlotView {
         name: Some(name.to_string()),
         // Full durability: a worn item would light DurabilityFrame.
         durability: Some((100, 100)),
-        link: Some(format!("|cff1eff00|Hitem:{item_id}:0:0:0|h[{name}]|h|r")),
+        link: Some(format!(
+            "|cff1eff00|Hitem:{item_id}:0:0:0:0:0:0:0:0|h[{name}]|h|r"
+        )),
         ..Default::default()
     }
 }
@@ -1306,7 +1363,9 @@ fn bag_slot(item_id: u32, name: &str, count: u32) -> benilla_ui::script::Contain
         count,
         quality: Some(1),
         item_id,
-        link: Some(format!("|cffffffff|Hitem:{item_id}:0:0:0|h[{name}]|h|r")),
+        link: Some(format!(
+            "|cffffffff|Hitem:{item_id}:0:0:0:0:0:0:0:0|h[{name}]|h|r"
+        )),
         ..Default::default()
     }
 }
@@ -1364,6 +1423,7 @@ struct FileLoad {
 fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
     let provider = |req: &str| -> Option<Vec<u8>> { read_under(root, req) };
     let base = addon_base(name);
+    let addon_table = script.lua().create_table().expect("addon private table");
     let mut errors = Vec::new();
     let mut absent = AbsentFiles::default();
     let mut raised = false;
@@ -1385,11 +1445,15 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
             continue;
         };
         if is_lua(file) {
-            // Named as the 1.12 client names it (`@Interface\AddOns\<Folder>\<File>`, from the
+            // Named as the reference names it (`@Interface\AddOns\<Folder>\<File>`, from the
             // resolved path, as the loader names `<Script file=>`): the FuBar family parses
             // tracebacks for its own folder.
-            if let Err(e) = script.run_chunk_named(&bytes, &format!("@{}", path.replace('/', "\\")))
-            {
+            if let Err(e) = script.run_chunk_named_with_addon(
+                &bytes,
+                &format!("@{}", path.replace('/', "\\")),
+                name,
+                &addon_table,
+            ) {
                 errors.push(format!("{file}: {e}"));
                 raised = true;
             }
@@ -1397,7 +1461,14 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
         }
         match benilla_ui::framexml::parse(&benilla_ui::source::decode(&bytes)) {
             Ok(doc) => {
-                let report = benilla_ui::loader::load_in(script, &doc, &path, &provider);
+                let report = benilla_ui::loader::load_in_addon(
+                    script,
+                    &doc,
+                    &path,
+                    &provider,
+                    name,
+                    &addon_table,
+                );
                 // Retained with the file prefix, so the `warnings` column sees them.
                 for w in report.warnings {
                     script.report_warning(&format!("{file}: {w}"));
@@ -3563,15 +3634,17 @@ mod dependency_tests {
                 .unwrap(),
             1
         );
-        // A leaderboard walk sees one finished objective and one not.
+        // A leaderboard walk sees the in-progress quest's count outstanding and the complete
+        // quest's met.
         s.run("SelectQuestLogEntry(2)").unwrap();
         assert_eq!(
             s.eval::<i64>("return GetNumQuestLeaderBoards()").unwrap(),
-            2
+            1
         );
         assert_eq!(
             s.eval::<(bool, bool)>(
-                "local _,_,f1 = GetQuestLogLeaderBoard(1)                  local _,_,f2 = GetQuestLogLeaderBoard(2) return f1, f2"
+                "local _,_,f1 = GetQuestLogLeaderBoard(1) \
+                 local _,_,f2 = GetQuestLogLeaderBoard(1, 3) return f1, f2"
             )
             .unwrap(),
             (false, true),

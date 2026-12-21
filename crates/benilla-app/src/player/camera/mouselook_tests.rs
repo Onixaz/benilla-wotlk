@@ -944,3 +944,19 @@ fn a_chord_does_not_relatch_the_pick() {
     let tests = w.resource::<WorldClickTests>();
     assert!(tests.left.is_none() && tests.right.is_none());
 }
+
+/// A Stop whose bit is not set returns at once (`0x5fa45d`-`0x5fa463`): with a right press armed
+/// and its bit let go without its clear, a stray `TurnOrActionStop` from Lua runs no default
+/// action, where the bit's own clear would (`0x5fa656`-`0x5fa68d`).
+#[test]
+fn a_stop_of_a_bit_not_set_runs_no_default_action() {
+    use benilla_ui::script::{BindingInput, HeldInput};
+    let mut w = world(false);
+    press(&mut w, MouseButton::Right);
+    let armed = w.resource::<WorldClickTests>().right.is_some();
+    w.resource_mut::<crate::bindings::BindingsState>()
+        .apply_script_input(BindingInput::Stop(HeldInput::TurnOrAction, false));
+    crate::player::mover_sync::stop(&mut w, BindingInput::Stop(HeldInput::TurnOrAction, false));
+    let clicks = w.resource::<Messages<WorldRightClick>>().len();
+    assert_eq!((armed, clicks), (true, 0));
+}

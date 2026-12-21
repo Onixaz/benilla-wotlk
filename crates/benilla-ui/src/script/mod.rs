@@ -1559,7 +1559,7 @@ impl UiScript {
         self.run_chunk_named(chunk, "(chunk)")
     }
 
-    /// Run a chunk under the name the 1.12 client gives it ([`addon_chunk_name`] for addon files).
+    /// Run a chunk under the name the reference gives it ([`addon_chunk_name`] for addon files).
     pub fn run_chunk_named(&self, chunk: &[u8], name: &str) -> mlua::Result<()> {
         world_loan::assert_not_held();
         self.lua
@@ -1567,6 +1567,23 @@ impl UiScript {
             .set_name(name)
             .set_mode(mlua::ChunkMode::Text)
             .exec()
+    }
+
+    /// Run an addon `.lua` chunk with the `(addon_name, addon_table)` varargs 12340 pushes before
+    /// `lua_pcall` (`0x818ed8..0x818efb`, table created per addon at `0x5f8200`).
+    pub fn run_chunk_named_with_addon(
+        &self,
+        chunk: &[u8],
+        name: &str,
+        addon_name: &str,
+        addon_table: &mlua::Table,
+    ) -> mlua::Result<()> {
+        world_loan::assert_not_held();
+        self.lua
+            .load(crate::source::chunk(chunk))
+            .set_name(name)
+            .set_mode(mlua::ChunkMode::Text)
+            .call::<()>((addon_name, addon_table.clone()))
     }
 
     /// The script executor a Warden check binds (`0x819210`), called with no name and no taint:
@@ -2147,8 +2164,8 @@ impl UiScript {
         }
     }
 
-    /// Put the mutation count back to `epoch` ([`ModelCell::set_epoch`]): the caller took a
-    /// mutable borrow since and changed nothing the extract reads.
+    /// Put the mutation count back to `epoch` under [`ModelCell::set_epoch`]'s rules: the caller
+    /// took a mutable borrow since and changed nothing the extract reads.
     fn restore_epoch(&self, epoch: u64) {
         self.model_mut().set_epoch(epoch);
     }

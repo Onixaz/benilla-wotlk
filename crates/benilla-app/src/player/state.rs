@@ -283,6 +283,9 @@ pub(crate) struct Player {
     pub(super) auto_as_move: bool,
     /// A teleport landed: the frame's auto-move ends and the loot closes (`0x72aec0(1, 0)`).
     pub(super) teleported: bool,
+    /// A teleport whose tail names a transport not in view: applied once it is, as the executor
+    /// runs its event then (`0x71c600` at `0x6ef8cc`).
+    pub(super) teleport_wait: Option<crate::net::TeleportMessage>,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
     /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
@@ -331,6 +334,10 @@ pub(crate) struct Player {
     /// (`[movement+0x44]`): its own across the mover setter and back, which its queue's events run
     /// on as its update takes them (`0x6ef860` from `0x6f147f`).
     pub(super) body_block: Option<benilla_movement::block::MoveBlock>,
+    /// Our own body's path once it ended while another unit is the mover: a unit we do not move
+    /// keeps it marked `0x400` (`0x6eae7c`, the return at `0x6eaecb`), and the incoming mover's
+    /// activation stops it and owes its done (`0x6ee8e8` -> `0x6eaf36`).
+    pub(super) body_ended: Option<benilla_movement::spline::Path>,
     /// Events with no mover driven to run them (before control is taken, or detached), acked from
     /// the parked status at the movement idle.
     pub(super) undriven_owed: Vec<super::movement_net::OwedAck>,

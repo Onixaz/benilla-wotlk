@@ -662,6 +662,12 @@ impl UiScript {
             .is_some_and(|r| point_in_rect(*r, x, y))
     }
 
+    /// The event layer's button word, as `IsMouseButtonDown` reads it: left `0x1`, middle `0x2`,
+    /// right `0x4`, then `Button4` and `Button5`.
+    pub fn mouse_buttons_held(&self) -> u32 {
+        self.model_ref().mouse_buttons_down
+    }
+
     /// The event layer's button word (`0xb41834`), which `IsMouseButtonDown` reads (`0x47d1d0` at
     /// `0x5148d9`): a press sets its bit as its message is dispatched (`0x47fe54`), a release
     /// clears it (`0x47ff38`), whatever the handlers then do with the message.
@@ -799,10 +805,20 @@ impl UiScript {
         };
         if ended {
             self.fire_drag_stop(h);
-            // The drop goes to the mouse focus (`0x48fd2c`), the world frame's in relative mode
-            // (`0x512d7d`).
-            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnReceiveDrag", Vec::new()) {
-                self.push_error(e);
+            // The drop goes to the mouse focus as the release reads it (`[root+0x78]` at
+            // `0x48fd16`-`0x48fd2c`), none with none.
+            let focus = {
+                let model = self.model_ref();
+                model
+                    .mouseover
+                    .and_then(|f| model.frame_to_id.get(&f).copied())
+            };
+            if let Some(focus) = focus {
+                if let Err(e) =
+                    event::fire_widget_handler(&self.lua, focus, "OnReceiveDrag", Vec::new())
+                {
+                    self.push_error(e);
+                }
             }
             return;
         }

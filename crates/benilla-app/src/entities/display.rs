@@ -146,6 +146,9 @@ pub(crate) struct DisplayModel {
     /// The first sequence's authored duration, the spell-effect clock for a model whose sequences
     /// build no clip (the eat/drink tankard: 6.667 s, no bone keys).
     pub(crate) first_seq_span: Option<f32>,
+    /// The loader-idle sequence's bounds sphere `(center, radius)` in Bevy model space, kept even
+    /// when [`Self::animations`] is `None` (`0x81cff0`).
+    pub(super) idle_seq_bounds: Option<(Vec3, f32)>,
     /// The camera framing pivot's height in model-local yards before scale, stamped on each
     /// instance as `CameraPivot`; `0.0` without bounds.
     pub(super) pivot_height_local: f32,
@@ -289,6 +292,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         inverse_bindposes: None,
         animations: None,
         first_seq_span: None,
+        idle_seq_bounds: None,
         pivot_height_local: 0.0,
         swim_pivot_drop_local: 0.0,
         ground_radius_local: 0.0,
@@ -346,6 +350,7 @@ pub(super) fn build_parts(
     let mut inverse_bindposes = None;
     let mut animations = None;
     let mut first_seq_span = None;
+    let mut idle_seq_bounds = None;
     let mut pivot_height_local = 0.0;
     let mut swim_pivot_drop_local = 0.0;
     let mut ground_radius_local = 0.0;
@@ -432,6 +437,7 @@ pub(super) fn build_parts(
             inverse_bindposes = Some(model.inverse_bindposes.clone());
             animations = model.animations.clone();
             first_seq_span = model.first_seq_span;
+            idle_seq_bounds = model.idle_seq_bounds;
             portrait_camera = model.portrait_camera;
             pane_camera = model.pane_camera;
             if gameobject {
@@ -568,6 +574,7 @@ pub(super) fn build_parts(
     dm.inverse_bindposes = inverse_bindposes;
     dm.animations = animations;
     dm.first_seq_span = first_seq_span;
+    dm.idle_seq_bounds = idle_seq_bounds;
     dm.pivot_height_local = pivot_height_local;
     dm.swim_pivot_drop_local = swim_pivot_drop_local;
     dm.ground_radius_local = ground_radius_local;

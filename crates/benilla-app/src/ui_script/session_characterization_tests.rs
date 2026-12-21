@@ -212,7 +212,9 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
 
 /// `SMSG_TRIGGER_MOVIE` with our player held fires `PLAY_MOVIE` in its turn (`0x523632` ->
 /// `0x51d797`), with the file's name and the row's volume; `GameMovieFinished()`'s stop sends
-/// `CMSG_COMPLETE_MOVIE` inside its call (`0x5188c5`), once per movie (`0x518879`).
+/// `CMSG_COMPLETE_MOVIE` inside its call (`0x5188c5`), once per movie (`0x518879`). With
+/// `gxResolution` unpicked the lookup reads the rig's 1280-wide window, so the `_1024` file plays,
+/// as it does at the stock `1024x768` (`0x518765`).
 #[test]
 fn a_movie_plays_in_the_trigger_s_turn() {
     let Some((mut rig, rx)) = logged_in() else {
@@ -221,8 +223,6 @@ fn a_movie_plays_in_the_trigger_s_turn() {
     let seen = rig.packets(vec![SessionEvent::TriggerMovie { movie_id: 14 }], 1);
     assert_eq!(
         lines(&seen),
-        // The file for the screen's width (`0x518700`), the rig's 1024-wide window with
-        // `gxResolution` unpicked.
         ["PLAY_MOVIE INTERFACE\\CINEMATICS\\WOW_WRATHGATE_1024 100"],
         "in the trigger's frame"
     );

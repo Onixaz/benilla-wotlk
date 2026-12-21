@@ -55,11 +55,13 @@ impl PressGesture {
 
     /// The drag test (`0x5f9600`) at the release's input event time, negated.
     fn is_click(&self, now: u32) -> bool {
-        let elapsed = now.wrapping_sub(self.at);
-        elapsed < CLICK_FREE_WINDOW
-            || (elapsed < CLICK_HOLD_CEILING
-                && self.yaw_travel < CLICK_YAW_TRAVEL
-                && self.pitch_travel < CLICK_PITCH_TRAVEL)
+        // The gap is signed, each window's test on its difference's sign (`0x5f9609`-`0x5f9611`,
+        // `0x5f963e`-`0x5f9648`): a press stamped after the release is no drag.
+        let elapsed = now.wrapping_sub(self.at) as i32;
+        let past = |window: u32| elapsed.wrapping_sub(window as i32) >= 0;
+        !past(CLICK_HOLD_CEILING)
+            && (!past(CLICK_FREE_WINDOW)
+                || (self.yaw_travel < CLICK_YAW_TRAVEL && self.pitch_travel < CLICK_PITCH_TRAVEL))
     }
 }
 
@@ -1284,6 +1286,14 @@ pub(crate) fn default_action_in_call(world: &mut World) {
     default_action_at(world, now);
 }
 
+/// The armed presses let go with no default action, as a clear of the last mouse bit resets the
+/// armed one after its test (`0x5fa695`).
+pub(crate) fn forget_armed_presses(world: &mut World) {
+    if let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() {
+        *tests = WorldClickTests::default();
+    }
+}
+
 /// [`default_action_in_call`] at the clear's own time: the world enter's clear asks the drag test
 /// at the clock it read (`0x86ae20` at `0x5fac64`, passed to `0x5fa450` at `0x5fac72`).
 pub(crate) fn default_action_at(world: &mut World, now: u32) {
@@ -2214,7 +2224,7 @@ pub(super) fn poll_macos_mouse_delta(
     _pin_to_main_thread: bevy::ecs::system::NonSendMarker,
     rig: Res<CameraControl>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    mut motion: ResMut<AccumulatedMouseMotion>,
+    mut motion: ResMut<bevy::input::mouse::AccumulatedMouseMotion>,
 ) {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -3013,6 +3023,15 @@ mod tests {
             !press(0.0, 2.0).is_click(500),
             "the pitch gate is exclusive"
         );
+    }
+
+    /// The drag test's gap is signed (`0x5f9609`-`0x5f9611`): a release stamped ahead of its
+    /// press is inside both windows, a click, where an unsigned gap reads a hold of four billion
+    /// ms.
+    #[test]
+    fn a_release_stamped_before_its_press_is_a_click() {
+        let early = PressGesture::new(1000);
+        assert!(early.is_click(990));
     }
 
     /// The 800 ms ceiling is absolute: a long hold is never a click, so a deliberate orbit does not

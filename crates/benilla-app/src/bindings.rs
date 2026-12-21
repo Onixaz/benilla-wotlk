@@ -427,6 +427,11 @@ pub(crate) enum Taken {
     Button(MouseButton, ButtonState),
     /// The wheel's vertical travel in lines.
     Wheel(f32),
+    /// The window lost the pointer's capture with its focus (`WM_CAPTURECHANGED` posts it,
+    /// `0x869e00`): its dispatch releases each button the event layer's word holds, lowest first,
+    /// each a mouse-up of its own at the clock as it goes (`0x4800f0` at `0x480170`, `0x47ff10` at
+    /// `0x480117`).
+    CaptureLost,
 }
 
 /// The modifier keys by side as the pass dispatches each message, the reference's word
@@ -590,6 +595,7 @@ fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken
                 }
                 WindowEvent::CursorMoved(m) => push_pointer(&mut out, Some(m.position)),
                 WindowEvent::CursorLeft(_) => push_pointer(&mut out, None),
+                WindowEvent::WindowFocused(f) if !f.focused => out.push(Taken::CaptureLost),
                 _ => {}
             }
         }
@@ -738,7 +744,10 @@ pub(crate) fn run_input_pass(
             } else if deactivated {
                 crate::player::mover_sync::deactivate_sync(world);
             } else {
-                // The reload's clear syncs at the last input event's time, as the key's Stop would.
+                // The reload's clear syncs at the last input event's time, as the key's Stop would,
+                // and lets go of the armed press as the clear of the last mouse bit does
+                // (`0x5fa695`).
+                crate::player::camera::forget_armed_presses(world);
                 crate::script_calls::in_call_step(world, crate::player::mover_sync::resync_mover);
             }
             p = inputs.get_mut(world);
@@ -776,7 +785,18 @@ pub(crate) fn run_input_pass(
 
     // ── Keyboard ── press edges run their command, gated on ownership and the capture arm;
     // release edges unlatch and run the `runOnUp` up-half.
-    for taken in &events {
+    let mut events = std::collections::VecDeque::from(events);
+    while let Some(taken) = events.pop_front() {
+        let taken = &taken;
+        // A capture loss releases the word's lowest held button as a message of its own, then
+        // reads the word again (`0x48011c`).
+        if let Taken::CaptureLost = taken {
+            if let Some(b) = ui.as_ref().and_then(UiWalk::lowest_held_button) {
+                events.push_front(Taken::CaptureLost);
+                events.push_front(Taken::Button(b, ButtonState::Released));
+            }
+            continue;
+        }
         // A modifier's key message moves the word as it is dispatched, or is no message at all.
         if let Taken::Key(ev) = taken {
             if !mods.take(ev) {
@@ -830,7 +850,7 @@ pub(crate) fn run_input_pass(
         let ev = match taken {
             Taken::Key(ev) => ev,
             // A pointer move's only handler is the UI's (`0x4945a0`).
-            Taken::Pointer(_) => continue,
+            Taken::Pointer(_) | Taken::CaptureLost => continue,
             Taken::Look(delta) => {
                 // The relative move's handler (`0x5fba60` at `0x512ce7`) stores its time
                 // (`0x494775`), turns the look and syncs the body to it (`0x6023d0` at
@@ -2544,6 +2564,75 @@ mod tests {
         app.update();
         assert_eq!(lua_str(&app, "DOWN"), "down", "the frame took the press");
         assert_eq!(lua_str(&app, "ORDER"), "", "and the binding never ran");
+    }
+
+    /// Losing the capture with a drag going (`WM_CAPTURECHANGED`, posted at `0x869e00`) releases
+    /// each held button as a mouse-up of its own (`0x4800f0` at `0x480170`, `0x47ff10` at
+    /// `0x480117`): the dragged frame runs `OnDragStop` (`0x48fd14`) and no `OnMouseUp`
+    /// (`0x48fd3a`), and `IsMouseButtonDown` reads the button up.
+    #[test]
+    fn a_focus_loss_mid_drag_stops_the_drag() {
+        use bevy::window::{CursorMoved, WindowEvent, WindowFocused, WindowResolution};
+        let mut app = vm_harness(with_addon(ORDER_BINDINGS));
+        app.add_message::<WindowEvent>();
+        let mut window = Window {
+            resolution: WindowResolution::new(1024, 768),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(10.0, 10.0)));
+        let id = app
+            .world_mut()
+            .spawn((window, bevy::window::PrimaryWindow))
+            .id();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(
+                "LOG = '' local b = CreateFrame('Button', 'PROBEBOX') b:SetWidth(40) \
+                 b:SetHeight(40) b:SetPoint('BOTTOMLEFT', nil, 'BOTTOMLEFT', 500, 300) \
+                 b:RegisterForDrag('LeftButton') \
+                 b:SetScript('OnDragStart', function() LOG = LOG .. 'start ' end) \
+                 b:SetScript('OnDragStop', function() LOG = LOG .. 'stop ' end) \
+                 b:SetScript('OnMouseUp', function() LOG = LOG .. 'up ' end) b:Show()",
+            )
+            .expect("the frame loads");
+        app.update();
+        let moved = |app: &mut App, x: f32| {
+            app.world_mut()
+                .write_message(WindowEvent::CursorMoved(CursorMoved {
+                    window: id,
+                    position: Vec2::new(x, 768.0 - 320.0),
+                    delta: None,
+                }));
+        };
+        moved(&mut app, 510.0);
+        let left = MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: id,
+        };
+        app.world_mut().write_message(left);
+        app.world_mut()
+            .write_message(WindowEvent::MouseButtonInput(left));
+        app.update();
+        moved(&mut app, 530.0);
+        app.update();
+        assert_eq!(lua_str(&app, "LOG"), "start ", "the move started the drag");
+        app.world_mut()
+            .write_message(WindowEvent::WindowFocused(WindowFocused {
+                window: id,
+                focused: false,
+            }));
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("LEFT = IsMouseButtonDown('LeftButton') and 'held' or 'up'")
+            .expect("the read runs");
+        assert_eq!(
+            lua_str(&app, "LOG"),
+            "start stop ",
+            "the loss ended the drag"
+        );
+        assert_eq!(lua_str(&app, "LEFT"), "up", "and the button reads up");
     }
 
     /// The game UI's mouse-down filter (`0x51fa50` at `0x49551e`) runs ahead of every frame while

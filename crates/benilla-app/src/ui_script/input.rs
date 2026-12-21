@@ -313,6 +313,23 @@ impl UiWalk {
         p.capture.arrows_fall_through = !self.mods.alt && self.script.editbox_alt_arrow_mode();
     }
 
+    /// The lowest button the event layer's word holds (`0x480100`-`0x480105`), which a capture
+    /// loss releases first.
+    pub(crate) fn lowest_held_button(&self) -> Option<MouseButton> {
+        let word = self.script.mouse_buttons_held();
+        let bit = word.isolate_lowest_one();
+        [
+            (0x1, MouseButton::Left),
+            (0x2, MouseButton::Middle),
+            (0x4, MouseButton::Right),
+            (0x8, MouseButton::Forward),
+            (0x10, MouseButton::Back),
+        ]
+        .into_iter()
+        .find(|&(b, _)| b == bit)
+        .map(|(_, button)| button)
+    }
+
     /// A button message's bit in the event layer's button word, set or cleared as the message is
     /// dispatched (`0x47fe54`, `0x47ff38`), ahead of the game UI's filter and every handler; a
     /// press's event kept on the top too.
@@ -401,7 +418,7 @@ impl UiWalk {
         match *message {
             // A relative move's handler (`0x494730`) only hands it to the game UI's filter
             // (`0x494781`), the world's look, which the world half takes.
-            Taken::Look(_) => {}
+            Taken::Look(_) | Taken::CaptureLost => {}
             Taken::Pointer(at) => {
                 crate::ui_script::safe_world::release(p);
                 self.move_pointer(world, inputs, at);

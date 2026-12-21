@@ -252,9 +252,9 @@ impl Plate {
 pub(crate) struct NamePlates {
     plates: Vec<Plate>,
     /// Each live unit's pool slot, by [`PlateState::key`]: the reference's `[unit+0xc38]`.
-    assigned: std::collections::HashMap<u64, usize>,
+    assigned: crate::widget::HandleMap<u64, usize>,
     /// Frame to pool slot, never removed: plates are never destroyed.
-    by_frame: std::collections::HashMap<FrameHandle, usize>,
+    by_frame: crate::widget::HandleMap<FrameHandle, usize>,
     /// The live plates' slots in the last walk's seat order, the list the focus pick walks
     /// (`[0xadaa88]` through `[plate+0x2a0]`).
     seat_order: Vec<usize>,
@@ -288,8 +288,8 @@ impl Default for NamePlates {
     fn default() -> Self {
         Self {
             plates: Vec::new(),
-            assigned: std::collections::HashMap::new(),
-            by_frame: std::collections::HashMap::new(),
+            assigned: crate::widget::HandleMap::default(),
+            by_frame: crate::widget::HandleMap::default(),
             seat_order: Vec::new(),
             focus: None,
             geometry: None,
@@ -413,8 +413,10 @@ impl UiScript {
         let lua = self.lua();
         let (world, relayout) = {
             let mut model = crate::script::model_mut_of(lua);
+            let quiet = model.epoch();
             // No WorldFrame (no interface loaded), no plates: no addon walks an invented root.
             let Some(world) = model.arena.lookup("WorldFrame") else {
+                model.set_epoch(quiet);
                 return;
             };
             let relayout = model.nameplates.geometry != Some(geometry);
@@ -427,21 +429,28 @@ impl UiScript {
             model.nameplates.clock = Some(now);
             model.nameplates.step_ms = (elapsed * 1000.0) as i32;
             model.nameplates.step_secs = elapsed as f32;
+            // Geometry and clock are internal bookkeeping; any actual lay-out below bumps the epoch.
+            model.set_epoch(quiet);
             (world, relayout)
         };
         walk_plates(lua, Some((world, geometry)), walk, states);
         let mut model = crate::script::model_mut_of(lua);
+        let quiet = model.epoch();
         // The seat pass (`0x725890`): each live plate's point (`0x725916`), and with overlap on its
         // frame depth (`0x72591b`-`0x72592c`), in the list's order, the order the focus pick walks.
+        let mut seat_changed = false;
         let mut order = std::mem::take(&mut model.nameplates.seat_order);
         order.clear();
         for state in states {
             if let Some(&slot) = model.nameplates.assigned.get(&state.key) {
-                Plate::seat(&mut model, slot, world, state.top_centre, state.depth);
+                seat_changed |= Plate::seat(&mut model, slot, world, state.top_centre, state.depth);
                 order.push(slot);
             }
         }
         model.nameplates.seat_order = order;
+        if !seat_changed {
+            model.set_epoch(quiet);
+        }
         // A geometry change reaches retired plates too: addons still read them in the child list.
         if relayout {
             for i in 0..model.nameplates.plates.len() {
@@ -699,6 +708,7 @@ fn walk_plates(
 ) -> bool {
     let (stamp, stops, pool) = {
         let mut model = crate::script::model_mut_of(lua);
+        let quiet = model.epoch();
         let plates = &mut model.nameplates;
         plates.walk = plates.walk.wrapping_add(1);
         let stamp = plates.walk;
@@ -721,6 +731,7 @@ fn walk_plates(
         } else {
             plates.plates.len()
         };
+        model.set_epoch(quiet);
         (stamp, stops, pool)
     };
     let mut moved = false;
@@ -745,8 +756,13 @@ fn walk_plates(
         if let (Some(state), Some((world, geometry))) = (state, bind) {
             let step = {
                 let mut model = crate::script::model_mut_of(lua);
+                let quiet = model.epoch();
                 moved |= !model.nameplates.assigned.contains_key(&state.key);
-                bind_and_drive(&mut model, world, geometry, state)
+                let (step, visual) = bind_and_drive(&mut model, world, geometry, state);
+                if !visual {
+                    model.set_epoch(quiet);
+                }
+                step
             };
             // A plate nothing moved on owes nothing: one borrow for it.
             if step.fresh || step.health || step.feed || step.cast_step {
@@ -756,27 +772,39 @@ fn walk_plates(
         }
         let effects = {
             let mut model = crate::script::model_mut_of(lua);
+            let quiet = model.epoch();
             let mut effects = SyncEffects::default();
             if let Some(slot) = model.nameplates.assigned.remove(&visit.key) {
                 Plate::retire(&mut model, slot, &mut effects);
                 moved = true;
+            } else {
+                model.set_epoch(quiet);
             }
             effects
         };
         fire_effects(lua, effects);
     }
-    crate::script::model_mut_of(lua).nameplates.stops = stops;
+    {
+        let mut model = crate::script::model_mut_of(lua);
+        let quiet = model.epoch();
+        model.nameplates.stops = stops;
+        model.set_epoch(quiet);
+    }
     moved
 }
 
-/// One unit's plate step in the walk: bind it a plate when it has none, lay it out, write the look that moved on a plate it already held and name what the step still owes; a bind's look waits for the bar's load ([`finish_step`]).
+/// One unit's plate step in the walk: bind it a plate when it has none, lay it out, write the look
+/// that moved on a plate it already held and name what the step still owes; a bind's look waits for
+/// the bar's load ([`finish_step`]). The second return is `true` when any visual or layout field
+/// actually changed, so a settled plate keeps the model's mutation count put.
 fn bind_and_drive(
     model: &mut Model,
     world: FrameHandle,
     geometry: PlateGeometry,
     state: &PlateState,
-) -> PlateStep {
+) -> (PlateStep, bool) {
     let mut effects = SyncEffects::default();
+    let mut visual = false;
     let slot = match model.nameplates.assigned.get(&state.key) {
         Some(&i) => i,
         None => {
@@ -790,11 +818,13 @@ fn bind_and_drive(
                 model.nameplates.plates.len() - 1
             });
             model.nameplates.assigned.insert(state.key, i);
+            visual = true;
             i
         }
     };
     if model.nameplates.plates[slot].laid_out != Some(geometry) {
         Plate::lay_out(model, slot, geometry);
+        visual = true;
     }
     let p = &model.nameplates.plates[slot];
     let mut step = PlateStep {
@@ -815,20 +845,23 @@ fn bind_and_drive(
         let name = p.name;
         model.nameplates.plates[slot].damage_ms = 0;
         model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, 1.0, 1.0]);
+        visual = true;
     } else {
         let levels = model.nameplates.levels_due;
         let colours = model.nameplates.colours_due;
-        step.health = Plate::drive(model, slot, state, levels, colours);
+        let (health, drive_visual) = Plate::drive(model, slot, state, levels, colours);
+        step.health = health;
+        visual |= drive_visual;
         let visible = model.arena.is_visible(step.frame);
         if visible {
-            Plate::step(model, slot, state);
+            visual |= Plate::step(model, slot, state);
         }
         let p = &model.nameplates.plates[slot];
         step.feed = state.target && p.cast.fed != state.cast;
         let bar_shown = model.arena.frame(p.cast_bar).is_some_and(|f| f.shown);
         step.cast_step = visible && p.cast.stirs(bar_shown);
     }
-    step
+    (step, visual)
 }
 
 impl Plate {
@@ -1131,7 +1164,14 @@ impl Plate {
     /// `nameplateAllowOverlap` on its frame depth (`0x72591b`-`0x72592c`: stored z minus
     /// `[worldframe+0x80]`, the world frame's effective depth `1.0 + depth`). A moved offset keeps
     /// the graph's edges, so the precise touch; the first seat adds an edge, so the retarget.
-    fn seat(model: &mut Model, i: usize, world: FrameHandle, top_centre: (f32, f32), depth: f32) {
+    fn seat(
+        model: &mut Model,
+        i: usize,
+        world: FrameHandle,
+        top_centre: (f32, f32),
+        depth: f32,
+    ) -> bool {
+        let mut changed = false;
         let allow_overlap = model.nameplates.allow_overlap;
         let frame = model.nameplates.plates[i].frame;
         if allow_overlap {
@@ -1147,11 +1187,12 @@ impl Plate {
                 if let Some(f) = model.arena.frame_mut(frame) {
                     f.depth = target_depth;
                 }
+                changed = true;
             }
         }
         let plate = &mut model.nameplates.plates[i];
         if plate.seated == Some(top_centre) {
-            return;
+            return changed;
         }
         plate.seated = Some(top_centre);
         let world_id = model.frame_id(world);
@@ -1172,6 +1213,7 @@ impl Plate {
         } else {
             model.touch_layout_frame(frame);
         }
+        true
     }
 
     /// The unit's look on its plate, each property only when it moved; the seat is the seat
@@ -1181,7 +1223,14 @@ impl Plate {
     /// and, on a held plate, only with `colours`, the walk's colours flag (`0x72577d` ->
     /// `0x72578d`). Answers whether the bar's load is owed, which [`finish_step`] runs with its
     /// script. The bar and the per-frame look are written in the walk until #1768.
-    fn drive(model: &mut Model, i: usize, state: &PlateState, levels: bool, colours: bool) -> bool {
+    fn drive(
+        model: &mut Model,
+        i: usize,
+        state: &PlateState,
+        levels: bool,
+        colours: bool,
+    ) -> (bool, bool) {
+        let mut visual = false;
         let p = &model.nameplates.plates[i];
         let frame = p.frame;
         let (name, raid, fill) = (p.name, p.raid, p.fill);
@@ -1190,6 +1239,7 @@ impl Plate {
 
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
             model.arena.set_alpha(frame, state.alpha);
+            visual = true;
         }
 
         // Raw health on the bar, loaded past this borrow; the fill's reaction colour is written at
@@ -1206,24 +1256,30 @@ impl Plate {
         };
         if colours || last.as_ref().is_none_or(|l| l.lit != state.lit) {
             let boost = if state.lit { LIT_BOOST } else { 1.0 };
-            model.region_data.entry(fill).or_default().vertex_color = Some([
+            let target = Some([
                 active_colour[0] * boost,
                 active_colour[1] * boost,
                 active_colour[2] * boost,
                 1.0,
             ]);
+            if model.region_data.get(&fill).and_then(|d| d.vertex_color) != target {
+                model.region_data.entry(fill).or_default().vertex_color = target;
+                visual = true;
+            }
         }
 
         if last.as_ref().is_none_or(|l| l.name != state.name) {
             model.region_data.entry(name).or_default().text = Some(state.name.clone());
             model.touch_measure(name);
             model.touch_layout_region(name);
+            visual = true;
         }
 
         // A bind's write or the flag's, whatever the seat held: an addon's text goes too.
         let levels = levels || last.is_none();
         if levels {
             Plate::write_level(model, i, state.level_view());
+            visual = true;
         }
 
         // The elite icon, after the colour and the level and ahead of the raid mark (`0x98f75e`);
@@ -1231,6 +1287,7 @@ impl Plate {
         if last.is_none() {
             let elite = model.nameplates.plates[i].elite;
             model.region_data.entry(elite).or_default().hidden = !state.elite;
+            visual = true;
         }
 
         if last.as_ref().is_none_or(|l| l.raid_icon != state.raid_icon) {
@@ -1243,6 +1300,7 @@ impl Plate {
                 }
                 None => model.region_data.entry(raid).or_default().hidden = true,
             }
+            visual = true;
         }
 
         // The new state over the kept one, the name into the buffer it already holds.
@@ -1266,7 +1324,7 @@ impl Plate {
             }
             None => state.clone(),
         });
-        health
+        (health, visual)
     }
 
     /// The level writer (`0x98ef10`): the skull shows and the number hides, its text and colour
@@ -1497,7 +1555,8 @@ impl Plate {
     /// the glow is drawn, else white (`0x98ea27`-`0x98ea7e`). Then a status past 1 with the warning
     /// flag (`[0xbd08c0]`) on sets the status's colour and shows (`0x98eb23`-`0x98eb44`), anything
     /// else hides (`0x98eb58`).
-    fn step(model: &mut Model, i: usize, state: &PlateState) {
+    fn step(model: &mut Model, i: usize, state: &PlateState) -> bool {
+        let mut visual = false;
         let (frame, flash, glow, name, damage_ms) = {
             let p = &model.nameplates.plates[i];
             (p.frame, p.flash, p.glow, p.name, p.damage_ms)
@@ -1507,7 +1566,10 @@ impl Plate {
         } else {
             PLATE_LEVEL
         };
-        model.arena.set_frame_level(frame, level, true);
+        if model.arena.frame(frame).is_some_and(|f| f.level != level) {
+            model.arena.set_frame_level(frame, level, true);
+            visual = true;
+        }
         if damage_ms >= 0 {
             let left = damage_ms - model.nameplates.step_ms;
             model.nameplates.plates[i].damage_ms = left;
@@ -1516,16 +1578,28 @@ impl Plate {
                 let lit = model.arena.is_visible(frame)
                     && model.region_data.get(&glow).is_some_and(|d| !d.hidden);
                 let b = if lit { 0.0 } else { 1.0 };
-                model.region_data.entry(name).or_default().vertex_color = Some([1.0, 1.0, b, 1.0]);
+                let target = Some([1.0, 1.0, b, 1.0]);
+                if model.region_data.get(&name).and_then(|d| d.vertex_color) != target {
+                    model.region_data.entry(name).or_default().vertex_color = target;
+                    visual = true;
+                }
             }
         }
         let status = state.threat;
         let shown = status > 1 && super::instance::threat_warning_enabled(model);
-        let data = model.region_data.entry(flash).or_default();
-        data.hidden = !shown;
-        if shown {
-            data.vertex_color = Some(super::threat::threat_status_color(status));
+        let target_color = shown.then(|| super::threat::threat_status_color(status));
+        let cur = model.region_data.get(&flash);
+        let cur_hidden = cur.is_some_and(|d| d.hidden);
+        let cur_color = cur.and_then(|d| d.vertex_color);
+        if cur_hidden != !shown || (shown && cur_color != target_color) {
+            let data = model.region_data.entry(flash).or_default();
+            data.hidden = !shown;
+            if let Some(c) = target_color {
+                data.vertex_color = Some(c);
+            }
+            visual = true;
         }
+        visual
     }
 
     /// The focus steps: the gain (`0x98e910`) shows the glow, turns the name yellow and enables the

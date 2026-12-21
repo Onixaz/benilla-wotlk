@@ -35,7 +35,7 @@ pub(super) fn control(world: &mut World) {
                 (p.detached, !p.active, !p.driven.queue.is_empty())
             });
         if queued && detached {
-            wire_in::flush_outgoing(world);
+            wire_in::flush_outgoing(world, None);
         } else if queued && inactive {
             use super::move_queue::MoveEvent;
             let mut player = world.resource_mut::<Player>();
@@ -326,6 +326,7 @@ fn update_piece(
     mut player: ResMut<Player>,
     facets: benilla_world::terrain_stream::WorldFacets,
     point: benilla_world::world_point::WorldPoint,
+    index: Option<Res<crate::net::GuidIndex>>,
 ) -> bool {
     let p = &mut *player;
     let send = movement_net::SendMemory {
@@ -335,12 +336,14 @@ fn update_piece(
     };
     let mut source = facets.source();
     let liquid = |at: Vec3| swim::surface_over_feet(&point, at).is_some();
+    let present = |g: u64| index.as_ref().is_some_and(|i| i.0.contains_key(&g));
     p.driven.step(
         &mut drive.run,
         &drive.decks,
         &mut source,
         &|_| None,
         &liquid,
+        &present,
         send,
     )
 }
@@ -447,6 +450,8 @@ fn control_body(
                 Without<Camera>,
             ),
         >,
+        // Whether any object holds a guid, the executor's transport wait (`0x71c600`).
+        Option<Res<crate::net::GuidIndex>>,
     ),
 ) -> Option<Begun> {
     let (world, transports) = (&world_q.0, &world_q.1);
@@ -574,6 +579,7 @@ fn control_body(
         &mut speed_ui.5,
         self_guid,
         transports,
+        &|g| world_q.4.as_ref().is_some_and(|i| i.0.contains_key(&g)),
         body.single()
             .ok()
             .map(|(_, t, ..)| (t.translation, server_ride::yaw_of(t.rotation))),

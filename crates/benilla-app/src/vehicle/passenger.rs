@@ -219,33 +219,72 @@ pub(crate) fn exit_state(seat: &VehicleSeatRec, voluntary: bool) -> Option<u8> {
 /// vehicle record seats it (`0x74b810` refuses a unit without one), anything else unseats it.
 /// The server's own moves animate the change where the seat does (`0x749aa0`); a transition under
 /// way runs out in [`advance_transits`].
-#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system's full input set
-pub(super) fn track_passengers(
-    mut commands: Commands,
+pub(super) fn track_passengers(tracking: Tracking) {
+    track(tracking, None);
+}
+
+/// The seat tracking's reads and writes.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Tracking<'w, 's> {
+    commands: Commands<'w, 's>,
+    #[allow(clippy::type_complexity)]
     units: Query<
+        'w,
+        's,
         (
             Entity,
-            &Guid,
-            Option<&TransportRider>,
-            Option<&Passenger>,
+            &'static Guid,
+            Option<&'static TransportRider>,
+            Option<&'static Passenger>,
             Has<TransitionCue>,
-            Option<&super::aim::MoveFlags2>,
+            Option<&'static super::aim::MoveFlags2>,
         ),
         With<ObjectStore>,
     >,
-    vehicles: Query<&Vehicle>,
-    index: Res<GuidIndex>,
-    self_guid: Res<SelfGuid>,
-    group: Option<Res<crate::ui_party::GroupState>>,
-    tables: Res<VehicleTables>,
-    mut stop: ResMut<super::SeatStop>,
-    time: Res<Time<Real>>,
-    mut wait: VehicleWaits,
-    positions: Query<&GlobalTransform>,
-) {
+    vehicles: Query<'w, 's, &'static Vehicle>,
+    index: Res<'w, GuidIndex>,
+    self_guid: Res<'w, SelfGuid>,
+    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    tables: Res<'w, VehicleTables>,
+    stop: ResMut<'w, super::SeatStop>,
+    time: Res<'w, Time<Real>>,
+    wait: VehicleWaits<'w, 's>,
+    positions: Query<'w, 's, &'static GlobalTransform>,
+}
+
+/// The move queue's flush on `unit` (`0x6ed7e0`), its passenger leg (`0x6ed7f9`-`0x6ed829`): a
+/// record waiting on its vehicle's anim stops waiting and runs its held transport change inside
+/// the call (`0x748230` at `0x6ed822`, its `0x747990` at `0x74828c`). With no wait there is no
+/// change held to delete (`0x747910` at `0x6ed829`).
+pub(crate) fn flush_transit_wait(world: &mut World, unit: Entity) {
+    if world.get::<TransitWait>(unit).is_some() {
+        let _ = world.run_system_cached_with(track_released, unit);
+    }
+}
+
+/// [`track_passengers`] on `unit` alone, its wait over.
+fn track_released(In(unit): In<Entity>, tracking: Tracking) {
+    track(tracking, Some(unit));
+}
+
+/// The tracking over every unit, or over `released` alone with its wait ended.
+fn track(tracking: Tracking, released: Option<Entity>) {
+    let Tracking {
+        mut commands,
+        units,
+        vehicles,
+        index,
+        self_guid,
+        group,
+        tables,
+        mut stop,
+        time,
+        mut wait,
+        positions,
+    } = tracking;
     let now = time.elapsed_secs_f64();
     // A seat's stop lasts 2 s at most (`0x74af70`).
-    if stop.at.is_some_and(|at| now - at >= super::SEAT_STOP_SECS) {
+    if released.is_none() && stop.at.is_some_and(|at| now - at >= super::SEAT_STOP_SECS) {
         stop.at = None;
     }
     let vehicle_of = |guid: u64| index.0.get(&guid).and_then(|&e| vehicles.get(e).ok());
@@ -276,6 +315,7 @@ pub(super) fn track_passengers(
     let grab_events: Vec<(Entity, [u8; 4])> = wait
         .anim_events
         .as_mut()
+        .filter(|_| released.is_none())
         .map(|ev| {
             ev.read()
                 .filter(|ev| ev.ident[..3] == *b"$VG")
@@ -284,6 +324,9 @@ pub(super) fn track_passengers(
         })
         .unwrap_or_default();
     for (e, guid, rider, held, cue, flags2) in &units {
+        if released.is_some_and(|r| r != e) {
+            continue;
+        }
         let guid = guid.0;
         if cue {
             commands.entity(e).remove::<TransitionCue>();
@@ -291,7 +334,7 @@ pub(super) fn track_passengers(
         // A change held for the vehicle's anim waits it out, then runs with its cue.
         let mut cue = cue;
         if let Ok(w) = wait.held.get(e) {
-            if !wait.done(w, now, &grab_events) {
+            if released.is_none() && !wait.done(w, now, &grab_events) {
                 continue;
             }
             debug!(
@@ -1115,6 +1158,50 @@ mod tests {
                 "VEHICLE_PASSENGERS_CHANGED",
             ]
         );
+    }
+
+    /// The control grant during our seat's wait on its vehicle's enter anim: the setter's flush of
+    /// our player (`0x6ee920` -> `0x6ed7e0`) ends the wait and runs the held enter inside its
+    /// call (`0x748230` at `0x6ed822`, `0x747990` at `0x74828c`), where the frame's tracking
+    /// would still wait.
+    #[test]
+    fn the_setter_s_flush_ends_a_vehicle_wait_and_seats_in_its_call() {
+        let (mut w, me, cart) = world();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        w.insert_resource(crate::net::NetCommands(tx));
+        w.init_resource::<crate::player::Player>();
+        w.insert_resource(super::super::MoverGlobal(ME));
+        w.entity_mut(me).insert((
+            rider(CART, 0),
+            TransitionCue,
+            TransitWait {
+                start_s: 0.0,
+                until_s: Some(2.5),
+                vehicle: cart,
+                seat: 0,
+                entering: true,
+                key_bone: None,
+                cue: true,
+            },
+        ));
+        w.run_system_once(track_passengers).unwrap();
+        assert!(w.entity(me).get::<Passenger>().is_none(), "the frame waits");
+        assert!(heard(&mut w).is_empty());
+        super::super::set_active_mover(&mut w, CART);
+        assert!(
+            w.entity(me).get::<TransitWait>().is_none(),
+            "the wait ended"
+        );
+        assert_eq!(
+            w.entity(me)
+                .get::<Passenger>()
+                .map(|p| (p.vehicle, p.state)),
+            Some((CART, SEATED)),
+            "seated in the setter's call"
+        );
+        assert!(heard(&mut w)
+            .iter()
+            .any(|e| e == "UNIT_ENTERED_VEHICLE player true Mechanical  true 5"));
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).

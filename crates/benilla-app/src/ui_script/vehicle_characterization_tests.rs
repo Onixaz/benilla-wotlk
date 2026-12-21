@@ -434,7 +434,8 @@ fn a_reload_in_a_vehicle_hides_the_sliders_and_gains_it_again() {
 
 /// The verbs that ask or set act inside their call: the launch power (`0x5f9f10`), and the exit
 /// (`0x5fb660` -> `0x74c7f0`), the controlled vehicle's dismiss with our pose, sent before the call
-/// returns; the feed this replaced sent it a frame later.
+/// returns; the feed this replaced sent it a frame later. The pose carries `FALLING`: the vehicle's
+/// activation as the mover tried a fall (`0x6eccf0` at `0x6ee910`), with no ground in the rig.
 #[test]
 fn the_exit_and_the_power_act_inside_their_call() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -467,7 +468,7 @@ fn the_exit_and_the_power_act_inside_their_call() {
             "-- exit",
             "x",
             "-- sent",
-            "Controlled { mover: 17388398161277485318, flags: MoveFlags(0x00000000), flags2: 0, pos: \
+            "Controlled { mover: 17388398161277485318, flags: MoveFlags(0x00001000), flags2: 0, pos: \
              [-8949.95, -132.493, 83.5312], pitch: 0.0, orientation: 0.0, seat: None }",
         ]
     );

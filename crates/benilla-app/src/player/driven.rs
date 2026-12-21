@@ -54,11 +54,12 @@ pub(super) struct Deck {
     pub(super) hull: Option<crate::transport::TransportHull>,
 }
 
-/// The transports in the world this frame.
+/// The transports in the world this frame: the objects flagged one (`0x712f20`).
 pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
     transports
         .iter()
-        .map(|(t, guid, aabb, hull, entity)| Deck {
+        .filter(|(.., store)| super::is_transport(store))
+        .map(|(t, guid, aabb, hull, entity, _)| Deck {
             guid: guid.0,
             entity,
             yaw: t.rotation.to_euler(EulerRot::YXZ).0,
@@ -134,6 +135,8 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) target: &'a dyn Fn(u64) -> Option<MVec3>,
     /// Whether liquid stands at a world point, the unit's object's query (`0x77f1e0`).
     pub(super) liquid: &'a dyn Fn(Vec3) -> bool,
+    /// Whether an object of any kind holds a guid (`0x4d4db0` with mask 1, `0x71c61b`).
+    pub(super) present: &'a dyn Fn(u64) -> bool,
     /// The mover's queued events, which run in this update (`0x6ef860`); `None` while a path
     /// holds the mover, whose update skips its time and leaves them queued (`0x6f1421`).
     pub(super) events: Option<&'a mut super::move_queue::MoveQueue>,
@@ -221,6 +224,19 @@ impl PlayerUnit<'_> {
             if self.waiting && self.events.as_deref().is_some_and(|q| q.due(time)) {
                 self.waited = true;
                 return;
+            }
+            // A teleport whose tail names a transport not in view waits the same way, the queue
+            // whole (`0x6ef8c2`-`0x6ef8d3`, `0x71c600`).
+            let head = self.events.as_deref().and_then(|q| q.due_head(time));
+            if let Some(super::move_queue::Queued {
+                event: E::Server(super::movement_net::OwedAck::Teleport(t)),
+                ..
+            }) = head
+            {
+                if t.transport.is_some_and(|(g, ..)| !(self.present)(g)) {
+                    self.waited = true;
+                    return;
+                }
             }
             let Some(e) = self.events.as_deref_mut().and_then(|q| q.pop_due(time)) else {
                 return;
@@ -328,8 +344,8 @@ pub(super) enum Case {
     Ran,
     /// It changed nothing to send.
     Not,
-    /// A pitch set sank a still water walker into liquid and started its fall: a heartbeat goes
-    /// in the set's place.
+    /// A fall started where the event sends none of its own: a pitch set sank a still water
+    /// walker into liquid, or the activation's fall began; a heartbeat goes in its place.
     Sank,
 }
 
@@ -401,6 +417,13 @@ pub(super) fn run_case(
         E::Fly { on: false } => {
             b.stop_flying();
             true
+        }
+        // `0x6efc78`: a fall tried, and a heartbeat sent once it starts (`0x6efcbc`).
+        E::FallTry => {
+            if b.start_falling_unless_free() {
+                return Case::Sank;
+            }
+            false
         }
         E::Server(_) | E::PitchToAngle(_) => false,
     };
@@ -541,6 +564,20 @@ pub(super) fn run_queue_over(
     time: u32,
     liquid: &dyn Fn(Vec3) -> bool,
 ) -> (Vec<super::movement_net::Outgoing>, bool) {
+    let (ran, stopped, _) = run_queue_among(player, time, liquid, &[], &|_| false);
+    (ran, stopped)
+}
+
+/// [`run_queue_over`] among `decks` and the objects `present` holds, with whether the executor
+/// waited (`0x6f081c`).
+#[cfg(test)]
+pub(super) fn run_queue_among(
+    player: &mut super::Player,
+    time: u32,
+    liquid: &dyn Fn(Vec3) -> bool,
+    decks: &[Deck],
+    present: &dyn Fn(u64) -> bool,
+) -> (Vec<super::movement_net::Outgoing>, bool, bool) {
     let flags2 = player.modes.flags2;
     let p = player;
     let d = &mut p.driven;
@@ -548,10 +585,11 @@ pub(super) fn run_queue_over(
     let mut unit = PlayerUnit {
         asked: &mut asked,
         deadline: &mut d.deadline,
-        decks: &[],
+        decks,
         path: &mut d.path,
         target: &|_| None,
         liquid,
+        present,
         events: Some(&mut d.queue),
         waiting: false,
         waited: false,
@@ -565,8 +603,9 @@ pub(super) fn run_queue_over(
         seat_tail: None,
     };
     unit.run_events(&mut d.block, time);
+    let waited = unit.waited;
     let stopped = asked.sync_at.is_some();
-    (asked.ran, stopped)
+    (asked.ran, stopped, waited)
 }
 
 /// One server's event as the outgoing mover's flush runs it (`0x6ed0f0` at `0x6ed84e`): applied
@@ -593,6 +632,8 @@ pub(super) fn flush_server(
         target: &|_| None,
         // The flush runs the server's events alone, never a pitch set.
         liquid: &|_| false,
+        // Nor the executor's wait.
+        present: &|_| true,
         events: None,
         waiting: false,
         waited: false,
@@ -892,6 +933,7 @@ impl Driven {
         world: &mut dyn FacetSource,
         target: &dyn Fn(u64) -> Option<MVec3>,
         liquid: &dyn Fn(Vec3) -> bool,
+        present: &dyn Fn(u64) -> bool,
         send: super::movement_net::SendMemory<'_>,
     ) -> bool {
         let now = run.now_ms;
@@ -934,6 +976,7 @@ impl Driven {
             path,
             target,
             liquid,
+            present,
             events: run.events.then_some(queue),
             waiting: run.waiting,
             waited: false,
@@ -1166,6 +1209,30 @@ mod tests {
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
+    /// The deck list the step boards from holds only objects flagged a transport: the step's
+    /// board runs `0x6ec7b0` -> `0x6ec400` (`0x6ec827`), which refuses any other at `0x6ec43d`.
+    #[test]
+    fn the_deck_list_holds_only_flagged_transports() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        for (guid, flags) in [
+            (0x1fc0_0000_0000_0001_u64, 0x28),
+            (0x1fc0_0000_0000_0002, 0x20),
+        ] {
+            world.spawn((
+                crate::net::Guid(guid),
+                Transform::default(),
+                super::super::go_store(flags),
+            ));
+        }
+        let guids = world
+            .run_system_once(|t: super::super::TransportQuery| {
+                super::decks(&t).iter().map(|d| d.guid).collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
+
     /// A hover revoke starts the fall and latches it far at once (`0x6e9934`, `0x6e994c`).
     #[test]
     fn a_hover_revoke_drops_the_body_far_at_once() {
@@ -1243,6 +1310,110 @@ mod tests {
         assert_eq!(dry.driven.block.flags & mf::FALLING, 0);
     }
 
+    /// The activation's fall (`0x6eccf0`, event 9) tries a fall at its time (`0x98b710` at
+    /// `0x6efc7a`) and, once one starts, sends a heartbeat (`0x71f0c0` at `0x6efcbc`); a body
+    /// already falling, swimming or flying starts none and sends nothing; under a root it is
+    /// dropped (`0x6ef967`, its type 9 mapped to the drop by the table read at `0x6ef977`).
+    #[test]
+    fn the_activation_s_fall_starts_a_fall_and_sends_a_heartbeat() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let fall = |flags| {
+            let mut player = crate::player::Player::default();
+            player.driven.block.flags = flags;
+            player.driven.queue.enqueue(Queued {
+                time: 100,
+                event: MoveEvent::FallTry,
+            });
+            let (ran, _) = super::run_queue(&mut player, 100);
+            (
+                ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+                player.driven.block.flags & mf::FALLING,
+            )
+        };
+        let beat = super::super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat);
+        assert_eq!(fall(0), (vec![beat], mf::FALLING));
+        assert_eq!(fall(mf::FLYING), (vec![], 0));
+        assert_eq!(fall(mf::ROOT), (vec![], 0));
+    }
+
+    /// A teleport whose tail names a transport not in view stops the executor at its event with
+    /// the queue whole (`0x71c600` at `0x6ef8cc`, `0x6ef8d3` -> `0x6f081c`), the events behind it
+    /// too; with the transport in view it runs and acks, and stops for its sync (`0x7415ce`).
+    #[test]
+    fn a_teleport_onto_a_transport_not_in_view_waits_for_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        const BOAT: u64 = 0x1FC0_0000_0000_0001;
+        let mut player = crate::player::Player::default();
+        let t = crate::net::TeleportMessage {
+            guid: 7,
+            counter: 2,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: Some((BOAT, [1.0, 0.0, 0.0], 0.0)),
+            arrival: 0,
+        };
+        for event in [
+            MoveEvent::Server(OwedAck::Teleport(t)),
+            MoveEvent::Start { forward: true },
+        ] {
+            player.driven.queue.enqueue(Queued { time: 100, event });
+        }
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[], &|_| false);
+        assert!(ran.is_empty() && !stopped && waited, "it waits: {ran:?}");
+        assert_eq!(player.driven.queue.events().count(), 2, "the queue whole");
+        let boat = super::Deck {
+            guid: BOAT,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: super::deck_matrix(&Transform::IDENTITY),
+            world_box: None,
+            hull: None,
+        };
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 120, &|_| false, &[boat], &|g| g == BOAT);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [Sent::Ack(OwedAck::Teleport(t))]
+        );
+        assert!(stopped && !waited, "the ack's sync stops it");
+        assert_eq!(
+            player.driven.queue.events().count(),
+            1,
+            "the start behind it"
+        );
+    }
+
+    /// The wait asks for any object with the tail's guid (`0x4d4db0` with mask 1, `0x71c61b`): a
+    /// vehicle in view, no deck of ours, lets a seated passenger's teleport run and ack at once.
+    #[test]
+    fn a_teleport_naming_a_vehicle_in_view_runs_at_once() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        const VEHICLE: u64 = 0xF150_0081_2609_08CA;
+        let mut player = crate::player::Player::default();
+        let t = crate::net::TeleportMessage {
+            guid: 7,
+            counter: 3,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: Some((VEHICLE, [0.0, 0.0, 1.0], 0.0)),
+            arrival: 0,
+        };
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::Server(OwedAck::Teleport(t)),
+        });
+        let (ran, stopped, waited) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[], &|g| g == VEHICLE);
+        assert_eq!(
+            ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [Sent::Ack(OwedAck::Teleport(t))]
+        );
+        assert!(stopped && !waited);
+    }
+
     /// The pitch-to-angle event (`0x6ef490`, event `0x36`) runs in the movement update: it queues
     /// the stop at the angle (`0x6ef7a0`, event `0x33`), starts the pitch upward, and the span
     /// plots the pitch until the stop event clears the flags, sends `STOP_PITCH` and reports the
@@ -1282,9 +1453,15 @@ mod tests {
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
-        assert!(p
-            .driven
-            .step(&mut first, &[], &mut none, &|_| None, &|_| false, send));
+        assert!(p.driven.step(
+            &mut first,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            &|_| false,
+            send
+        ));
         assert_ne!(p.driven.block.flags & mf::PITCH_UP, 0, "the turn started");
         assert_eq!(
             p.driven.queue.timed(),
@@ -1305,9 +1482,15 @@ mod tests {
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
-        assert!(p
-            .driven
-            .step(&mut second, &[], &mut none, &|_| None, &|_| false, send));
+        assert!(p.driven.step(
+            &mut second,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            &|_| false,
+            send
+        ));
         assert_ne!(p.driven.block.flags & mf::PITCH_UP, 0, "still turning");
         assert_eq!(p.driven.block.pitch, 0.5);
         assert!(second.asked.angle_reports.is_empty());
@@ -1317,9 +1500,15 @@ mod tests {
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
-        assert!(p
-            .driven
-            .step(&mut third, &[], &mut none, &|_| None, &|_| false, send));
+        assert!(p.driven.step(
+            &mut third,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            &|_| false,
+            send
+        ));
         assert_eq!(p.driven.block.flags & (mf::PITCH_UP | mf::PITCH_DOWN), 0);
         assert_eq!(p.driven.block.pitch, 1.0);
         assert_eq!(third.asked.angle_reports, [1.0]);
@@ -1365,9 +1554,15 @@ mod tests {
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
-        assert!(p
-            .driven
-            .step(&mut behind, &[], &mut none, &|_| None, &|_| false, send));
+        assert!(p.driven.step(
+            &mut behind,
+            &[],
+            &mut none,
+            &|_| None,
+            &|_| false,
+            &|_| true,
+            send
+        ));
         assert_eq!(behind.asked.skipped, 0, "no time given up");
         assert_eq!(p.driven.last_ms, Some(1000), "the last update's time kept");
         assert_eq!(p.driven.queue.events().count(), 1, "the event waits");
@@ -1423,6 +1618,7 @@ mod tests {
                 &mut none,
                 &|_| None,
                 &|_| false,
+                &|_| true,
                 super::super::movement_net::SendMemory {
                     angles: &mut p.reported_angles,
                     turn: &mut p.deferred_turn,
@@ -1485,6 +1681,7 @@ mod tests {
             path: &mut path,
             target: &|_| None,
             liquid: &|_| false,
+            present: &|_| true,
             events: None,
             waiting: false,
             waited: false,

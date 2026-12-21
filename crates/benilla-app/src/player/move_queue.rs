@@ -43,6 +43,10 @@ pub(crate) enum MoveEvent {
     Pitch(f32),
     /// The flight start or end (`0x6ef230`), `on` for the start.
     Fly { on: bool },
+    /// The fall the incoming mover's activation queues at the last update's time (`0x6eccf0`,
+    /// event 9): the executor tries a fall (`0x98b710` at `0x6efc7a`) and, once one starts, sends
+    /// a heartbeat (`0x71f0c0` at `0x6efcbc`).
+    FallTry,
     /// A server's movement event, queued at its handler's time (`0x7307ab`, `0x6edb30`) and
     /// applied and acked as the executor runs it (`0x6ef860`).
     Server(super::movement_net::OwedAck),
@@ -75,13 +79,13 @@ impl MoveEvent {
             Self::Facing(_) => MoveKind::SetFacing,
             Self::Pitch(_) => MoveKind::SetPitch,
             Self::Fly { .. } => MoveKind::SetFly,
-            Self::Server(_) => return None,
+            Self::FallTry | Self::Server(_) => return None,
         })
     }
 
     /// A movement event, which the executor drops under the block's hold (`0x6ef927`), a root
     /// (`0x6ef967`) or a pending root (`0x6ef98f`): the move and strafe starts and stops, the
-    /// jump and the flight start and end.
+    /// activation's fall, the jump and the flight start and end.
     pub(crate) fn is_movement(self) -> bool {
         matches!(
             self,
@@ -89,6 +93,7 @@ impl MoveEvent {
                 | Self::Stop
                 | Self::StartStrafe { .. }
                 | Self::StopStrafe
+                | Self::FallTry
                 | Self::Jump
                 | Self::Fly { .. }
         )
@@ -131,6 +136,11 @@ impl MoveQueue {
         self.events
             .first()
             .is_some_and(|q| (time.wrapping_sub(q.time) as i32) >= 0)
+    }
+
+    /// The head, when it is due at `time`, left queued.
+    pub(crate) fn due_head(&self, time: u32) -> Option<&Queued> {
+        self.events.first().filter(|_| self.due(time))
     }
 
     /// The head, when it is due at `time` (`0x6ef894`-`0x6ef89a`).

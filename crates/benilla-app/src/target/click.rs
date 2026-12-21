@@ -307,9 +307,8 @@ fn world_click_step(
         // Deselect, except on the sky with a payload held (reachable only over a GameObject, as a
         // payload's empty-world press is the drop's); `deselectOnClick` 0 keeps the target.
         _ => {
-            // A corpse or a refused unit is an object hit, which never deselects: the down-edge
-            // pick still finds a `NOT_SELECTABLE` unit, and the reference refuses it.
-            if hovered.corpse.is_some() || hovered.refused {
+            // A corpse is an object hit, which never deselects.
+            if hovered.corpse.is_some() {
                 return false;
             }
             if click_cfg.deselect_on_click && (!held || occlusion.distance.is_finite()) {
@@ -2863,9 +2862,9 @@ mod tests {
         ));
     }
 
-    /// A corpse and a refused `NOT_SELECTABLE` unit reach `select_on_click`'s `_` arm with no
-    /// `target`, but are object hits, and only the terrain and nothing legs deselect, and those
-    /// only with `deselectOnClick` on (`0x5278c0`).
+    /// A corpse reaches `select_on_click`'s `_` arm with no `target`, but is an object hit, and
+    /// only the terrain and nothing legs deselect, and those only with `deselectOnClick` on
+    /// (`0x5278c0`).
     #[test]
     fn an_object_hit_never_deselects_but_empty_world_does() {
         use crate::net::NetCommands;
@@ -2928,15 +2927,6 @@ mod tests {
             }),
             Some(HELD),
             "a body is an object hit — the target must survive it"
-        );
-        assert_eq!(
-            click(Hovered {
-                refused: true,
-                distance: 5.0,
-                ..Hovered::default()
-            }),
-            Some(HELD),
-            "so is a NOT_SELECTABLE unit the grader threw away"
         );
     }
 
@@ -4396,7 +4386,6 @@ mod tests {
             corpse: object,
             corpse_guid: object.map(|_| CORPSE),
             distance: at,
-            ..Hovered::default()
         }
     }
 

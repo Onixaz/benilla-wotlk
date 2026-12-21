@@ -740,9 +740,10 @@ const ADDONS_ROOT: &str = "Interface/AddOns/";
 
 /// Run the addon's `.toc` files in order, by the startup walk's rules: `.lua` is a chunk, anything
 /// else FrameXML, each path resolved against the including file's directory. `toc` is the `.toc`'s
-/// load record.
+/// load record. One fresh private table is shared by every `.lua` file in this load (`0x5f8200`).
 fn run_files(lua: &Lua, name: &str, read: &Reader, files: &[String], toc: &mut Status) {
     let provider = |req: &str| -> Option<Vec<u8>> { read(req) };
+    let addon_table = lua.create_table().expect("addon private table");
     for file in files {
         let path = crate::loader::join_ref(name, file);
         let install = format!("{ADDONS_ROOT}{path}");
@@ -758,7 +759,13 @@ fn run_files(lua: &Lua, name: &str, read: &Reader, files: &[String], toc: &mut S
             continue;
         };
         if lua_file {
-            if let Err(e) = run_chunk(lua, &bytes, &crate::script::addon_chunk_name(name, file)) {
+            if let Err(e) = run_chunk_with_addon(
+                lua,
+                &bytes,
+                &crate::script::addon_chunk_name(name, file),
+                name,
+                &addon_table,
+            ) {
                 log_error(
                     lua,
                     &format!("{name}/{file}: {e}"),
@@ -777,7 +784,15 @@ fn run_files(lua: &Lua, name: &str, read: &Reader, files: &[String], toc: &mut S
                 continue;
             }
         };
-        let report = crate::loader::load_into_under(lua, &doc, &path, &provider, ADDONS_ROOT);
+        let report = crate::loader::load_into_under_addon(
+            lua,
+            &doc,
+            &path,
+            &provider,
+            ADDONS_ROOT,
+            name,
+            &addon_table,
+        );
         let banner = crate::status::file_banner(&install);
         report.status.close_into(toc, framexml_debug(lua), banner);
         // Warnings take the `<Addon>/<file>` prefix; a bare loader warning names no document.
@@ -808,12 +823,26 @@ fn load_failure(lua: &Lua, msg: &str) {
 use crate::source::read_under;
 
 /// Run a chunk read off disk, BOM stripped: [`crate::script::UiScript::run_chunk`] for the
-/// demand-load path, which has no `UiScript`.
+/// demand-load path, which has no `UiScript` (used for `SavedVariables`, which get no varargs).
 fn run_chunk(lua: &Lua, bytes: &[u8], name: &str) -> mlua::Result<()> {
     lua.load(crate::source::chunk(bytes))
         .set_name(name)
         .set_mode(mlua::ChunkMode::Text)
         .exec()
+}
+
+/// Run an addon `.lua` file chunk with `(addon_name, addon_table)` varargs (`0x818ed8`).
+fn run_chunk_with_addon(
+    lua: &Lua,
+    bytes: &[u8],
+    name: &str,
+    addon_name: &str,
+    addon_table: &mlua::Table,
+) -> mlua::Result<()> {
+    lua.load(crate::source::chunk(bytes))
+        .set_name(name)
+        .set_mode(mlua::ChunkMode::Text)
+        .call::<()>((addon_name, addon_table.clone()))
 }
 
 /// Record a demand-load error as the startup walk does ([`super::UiScript::report_script_error`]):

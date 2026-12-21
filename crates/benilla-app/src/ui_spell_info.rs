@@ -433,6 +433,17 @@ impl SpellInfoSource for Installed {
     }
 }
 
+/// The tables-alone source over `spells`, with no skill line, talent or modifier table: what a VM
+/// with no world behind it (the addon harness) installs so `GetSpellInfo(id)` answers at file scope.
+pub(crate) fn installed_spell_source(spells: Spells) -> Rc<dyn SpellInfoSource> {
+    Rc::new(Installed {
+        spells,
+        skill_lines: None,
+        talents: None,
+        mods: None,
+    })
+}
+
 /// 12340's `GetSpellInfo(id)` reads the spell DBC during the UI load, before any view is lent.
 pub(crate) fn seed_spell_info_for_vm(world: &World, script: &mut UiScript) {
     let Some(spells) = world.get_resource::<Spells>() else {

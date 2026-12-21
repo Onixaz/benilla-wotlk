@@ -441,7 +441,8 @@ mod tests {
     /// Each frame keeps its own record (`[frame+0x11c]`, `[frame+0x120]`): the world frame's drag,
     /// armed by a relative-mode press (`0x51fac0`) and started on a move the walk took down to it
     /// (`0x4946d5`), stands while a left press arms a frame above it, and ends at its own release
-    /// with `OnDragStop`, `OnReceiveDrag` and no `OnMouseUp` (`0x48fd14`-`0x48fd41`).
+    /// with `OnDragStop` and no `OnMouseUp` (`0x48fd14`-`0x48fd41`), its `OnReceiveDrag` on the
+    /// mouse focus, the frame under the pointer (`0x48fd16`-`0x48fd2c`).
     #[test]
     fn two_frames_keep_their_drags_apart() {
         let mut s = drag_script();
@@ -482,7 +483,7 @@ mod tests {
                 "WorldFrame OnDragStart RightButton",
                 "A OnMouseDown LeftButton",
                 "WorldFrame OnDragStop",
-                "WorldFrame OnReceiveDrag",
+                "A OnReceiveDrag",
                 "A OnDragStart LeftButton",
                 "A OnDragStop",
                 "A OnReceiveDrag",
@@ -493,7 +494,8 @@ mod tests {
 
     /// Each frame's track fires its `OnDragStart` before the walk reaches the next (`0x494690`,
     /// `0x48f9b4`, `0x4946a0`-`0x4946d5`): the capture's handler mouse-disables a frame further
-    /// down, which clears its record, so that frame's drag never starts in the same move.
+    /// down, which takes it out of the walk (`0x48f6f0` only unregisters it; its record stays,
+    /// cleared only at `0x4909e5`), so that frame's drag never starts in the same move.
     #[test]
     fn a_drag_start_handler_that_disables_a_lower_frame_stops_its_start() {
         let mut s = drag_script();

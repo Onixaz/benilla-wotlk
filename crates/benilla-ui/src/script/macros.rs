@@ -283,7 +283,10 @@ fn refresh(lua: &Lua, index: usize) {
 /// The icon macro `index` shows (`0x566ac0`): its stored one, the question mark standing for its
 /// bound item's or spell's.
 pub(super) fn icon(index: u32, stored: Option<&str>) -> Option<String> {
-    let stored = stored?;
+    let Some(stored) = stored else {
+        // `0x566ac0` formats `"Interface\\Icons\\%s"` over the node's icon buffer even when empty.
+        return Some("Interface\\Icons\\".to_string());
+    };
     let name = stored.rsplit('\\').next().unwrap_or(stored);
     if name == QUESTION_MARK_ICON {
         if let Some(bound) = super::live::read_live(|l| l.macro_icon(index))
@@ -1057,6 +1060,26 @@ mod tests {
         assert_eq!(
             s.eval::<String>("return GetMacroIconInfo(1)").unwrap(),
             "Interface\\Icons\\Ability_Ambush"
+        );
+    }
+
+    /// `0x566ac0` formats `"Interface\\Icons\\%s"` over the node's icon buffer even when empty, so
+    /// `GetMacroInfo` returns `"Interface\\Icons\\"` rather than `nil`.
+    #[test]
+    fn macro_without_icon_returns_icons_prefix() {
+        let mut s = UiScript::new().unwrap();
+        s.set_macros(MacroState {
+            account: vec![MacroView {
+                name: "Blank".into(),
+                texture: None,
+                body: "/wave".into(),
+            }],
+            character: Vec::new(),
+        });
+        assert_eq!(
+            s.eval::<(String, String, String)>("return GetMacroInfo(1)")
+                .unwrap(),
+            ("Blank".into(), "Interface\\Icons\\".into(), "/wave".into())
         );
     }
 }

@@ -71,6 +71,11 @@ pub(crate) struct GoAnim {
 }
 
 impl GoAnim {
+    /// The client's stored `GAMEOBJECT_STATE` (`+0x204` in 12340), or `None` before first sight.
+    pub(crate) fn state(&self) -> Option<u32> {
+        self.state
+    }
+
     /// An object whose model-loaded leg left it in `state`.
     #[cfg(test)]
     pub(crate) fn seen_in(state: u32) -> Self {

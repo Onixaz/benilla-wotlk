@@ -674,6 +674,9 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     let ui_scale = world
         .get_resource::<super::UiScaleCvar>()
         .map_or(1.0, |c| c.0);
+    // `0x52a9e6`: arm the `PLAYER_LOGIN` one-shot before `FrameXML` and addons load, so
+    // `IsLoggedIn()` (`0x60a450`) answers nil at file scope until world entry fires `PLAYER_LOGIN`.
+    script.arm_player_login();
     // No sound during the load edge, as in the reference's UI init. Every call into Lua reads the
     // client through the lent `World`.
     silenced_ui_load(&mut script, |script| {
