@@ -602,7 +602,7 @@ pub enum RoomPlace {
 pub enum LeftOut {
     /// Linked into an interior group, listed when the map prepared it (`0x792edb`).
     Interior,
-    /// Rejected by the sort table's frustum cull, listed in bucket order (`0x793205`).
+    /// Rejected by the sort table's frustum cull, listed in bucket order (`0x793205`), or spliced from its buckets when the table is cleared (`0x794250`).
     Rejected,
 }
 
@@ -1263,13 +1263,23 @@ pub fn object_step(
             };
         }
     }
-    // A cleared sort table (`0x79aa67`) never walks this bucket, so the object is not reached.
-    if !cull.sort_cull {
-        return ModelStep::NotReached;
-    }
     let Some(b) = placed_bucket(view, at) else {
         return ModelStep::NotReached;
     };
+    // A cleared sort table (`0x79aa67`) splices each bucket's entity list into the sorted-models
+    // pass's list (`0x794250`): the object is left out, set within 33.3 yd (`0x793510`) and
+    // stopped beyond (`0x793551`), without the frustum or occlusion tests.
+    if !cull.sort_cull {
+        return if near {
+            ModelStep::Set(SetStep::LeftOut(
+                LeftOut::Rejected,
+                b,
+                LeftOutTie::Rejected(Reverse(link)),
+            ))
+        } else {
+            ModelStep::Stop
+        };
+    }
     // The frustum first (`0x79310e`), then the occlusion volumes (`0x79311c`) and the occlusion
     // buffer with the sphere's radius (`0x793135`) against the heights its bucket's cull reads,
     // before that bucket's own fill (`0x79a806` before `0x79a836`); a hit in any appends it to
@@ -3404,6 +3414,78 @@ mod tests {
         assert!(
             interior[0] < rejected[0],
             "the interior list precedes every rejected bucket in the set order"
+        );
+    }
+
+    /// A cleared sort table (`0x79aa67`) splices each bucket's entity list into the sorted-models
+    /// pass's list (`0x794250`): its objects are left out rather than dropped, set within 33.3 yd
+    /// (`0x793510`) and stopped beyond (`0x793551`), without the frustum or occlusion tests. An
+    /// object past the last bucket (`0x792f36`) is never listed and stays unreached.
+    #[test]
+    fn a_cleared_sort_table_leaves_its_buckets_to_the_sorted_models_pass() {
+        use bevy::camera::{PerspectiveProjection, Projection};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, _, _) = camera_at([0.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let cull = SceneCull::of_camera_with_sort(
+            &camera,
+            &projection,
+            1000.0,
+            &SortPortalView {
+                inside: true,
+                view_depth: -1.0,
+                rect: [0.0, 0.0, 0.0, 0.0],
+            },
+        );
+        let link = MapLinkOrder(3);
+        let results = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let step = |at: [f32; 3]| {
+                    object_step(
+                        &view,
+                        &cull,
+                        &chest(at, 0.5),
+                        link,
+                        None,
+                        false,
+                        &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
+                    )
+                };
+                [
+                    step([20.0, 0.0, 0.0]),
+                    step([40.0, 0.0, 0.0]),
+                    step([2500.0, 0.0, 0.0]),
+                ]
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            results[0],
+            ModelStep::Set(SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(Reverse(link))
+            )),
+            "20 yd, in bucket 0: the spliced list sets it"
+        );
+        assert_eq!(
+            results[1],
+            ModelStep::Stop,
+            "40 yd, past 33.3 yd: the sorted-models pass stops it"
+        );
+        assert_eq!(
+            results[2],
+            ModelStep::NotReached,
+            "past the last bucket: not added to any bucket list, so never listed"
         );
     }
 

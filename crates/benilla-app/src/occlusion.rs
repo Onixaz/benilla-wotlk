@@ -737,8 +737,10 @@ mod tests {
     }
 
     /// Indoors with no exterior portal view the render clears the sort table (`0x79aa67`): the
-    /// object cull reaches nothing. With a portal view the cull runs narrowed to its rect
-    /// (`0x79a7d6`): an object outside the doorway and beyond 33.3 yd is rejected and stopped.
+    /// clear (`0x794250`) splices every bucket's entity list into the sorted-models pass's list,
+    /// so an object within 33.3 yd is set (`0x793510`) and one beyond is stopped (`0x793551`).
+    /// With a portal view the cull runs narrowed to its rect (`0x79a7d6`): an object outside the
+    /// doorway and beyond 33.3 yd is rejected and stopped.
     #[test]
     fn a_sealed_room_clears_the_sort_table_and_an_open_view_narrows_it() {
         let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
@@ -750,10 +752,13 @@ mod tests {
         set_sort_portal(&mut app, true, -1.0, [0.0, 0.0, 0.0, 0.0]);
         app.update();
         assert!(
-            !linked(&app, centre),
-            "a sealed room clears the sort table: no object is reached"
+            linked(&app, centre),
+            "a sealed room clears the sort table into the left-out list: 20 yd is within 33.3 yd"
         );
-        assert!(!linked(&app, edge));
+        assert!(
+            !linked(&app, edge),
+            "a cleared bucket's object beyond 33.3 yd is stopped"
+        );
         set_sort_portal(&mut app, true, 0.0, [0.25, 0.25, 0.75, 0.75]);
         app.update();
         assert!(linked(&app, centre), "through the portal view: set");
