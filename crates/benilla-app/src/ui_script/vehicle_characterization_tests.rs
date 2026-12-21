@@ -1093,8 +1093,11 @@ fn the_aim_pitch_turns_in_the_movement_layer_and_reports_every_frame() {
             .resource_mut::<crate::vehicle::VehicleTables>()
             .catalog = std::sync::Arc::new(catalog);
         let p = &mut *world.resource_mut::<crate::player::Player>();
-        // A headless rig streams no terrain, so the settle hold never releases on its own.
+        // A headless rig streams no terrain, so the settle hold never releases on its own, and
+        // the activation's fall (`0x6efc7a`) found no floor under the body: the rig stands it on
+        // its ground, where a seated demolisher is.
         p.settling = false;
+        p.driven.block.flags &= !benilla_movement::flags::FALLING;
         p.driven.block.pitch_rate = std::f32::consts::PI;
         p.driven.block.pitch = 0.0;
     }

@@ -1017,7 +1017,7 @@ fn the_world_update_runs_in_its_call_order() {
         ],
         &["benilla_world::weather::weather_tick"],
         &[
-            "benilla_app::area::follow_character_ambient",
+            "benilla_app::area::world_area_step",
             "benilla_world::model_render::visibility::apply_model_visibility",
             "benilla_app::entities::apply_unit_mat_alpha",
         ],
