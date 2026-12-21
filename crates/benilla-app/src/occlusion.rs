@@ -819,6 +819,44 @@ mod tests {
         );
     }
 
+    /// A cleared sort table (`0x79aa67`) and a frame with no camera build no queries and reset the
+    /// work count: the trace reads zero calls, never the last outdoor frame's numbers.
+    #[test]
+    fn a_cleared_sort_table_and_no_camera_reset_the_query_counts() {
+        let (mut app, camera) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        wall_tables(&mut app, 571, 10.0);
+        spawn_object(&mut app, [20.0, 0.0, 0.0], 0.5);
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().query_counts().0 > 0,
+            "outdoors the object cull asks the queries"
+        );
+        set_sort_portal(&mut app, true, -1.0, [0.0, 0.0, 0.0, 0.0]);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(queries.volume_count(), 0, "cleared table: no volumes");
+        assert_eq!(
+            queries.query_counts(),
+            (0, 0, 0),
+            "cleared table: the work count resets with the queries"
+        );
+        set_sort_portal(&mut app, false, 0.0, [0.0, 0.0, 1.0, 1.0]);
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().query_counts().0 > 0,
+            "outdoors again the cull asks the queries"
+        );
+        app.world_mut().despawn(camera);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(queries.volume_count(), 0, "no camera: no volumes");
+        assert_eq!(
+            queries.query_counts(),
+            (0, 0, 0),
+            "no camera: the work count resets with the queries"
+        );
+    }
+
     /// The buffer fill's chunk culls (`0x799df5`, `0x799e60`) read the sort-table cull's frustum,
     /// narrowed indoors to the portal-view rect (`0x790af0` at `0x79a7d6`): a rect beside the ridge
     /// rejects the chunk the camera frustum keeps, leaving the buffer clear.

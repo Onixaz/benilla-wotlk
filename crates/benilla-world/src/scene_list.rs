@@ -3644,6 +3644,62 @@ mod tests {
             .id()
     }
 
+    /// With the sort table cleared (`0x79aa67`) the exterior-group walk `0x79a160` does not run:
+    /// a building's sorted group asks no frustum, volume or buffer-box query.
+    #[test]
+    fn a_cleared_sort_table_asks_no_group_queries() {
+        use bevy::camera::{PerspectiveProjection, Projection};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let building = exterior_building(&mut world);
+        let doodad = world
+            .spawn(host([65.0, 0.0, 0.0], Some((building, &[0]))))
+            .id();
+        let (camera, _, _) = camera_at([10.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let projection = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let cull = SceneCull::of_camera_with_sort(
+            &camera,
+            &projection,
+            1000.0,
+            &SortPortalView {
+                inside: true,
+                view_depth: -1.0,
+                rect: [0.0, 0.0, 0.0, 0.0],
+            },
+        );
+        let (step, counts) = world
+            .run_system_once(move |hosts: Query<&DoodadAnimHost>, rooms: SceneRooms| {
+                let doodad_host = hosts.get(doodad).expect("the doodad host");
+                let occ = crate::occlusion::OcclusionQueries::default();
+                let step = doodad_step(
+                    doodad_host,
+                    None,
+                    None,
+                    &view,
+                    &cull,
+                    &rooms.area_order(&view),
+                    &rooms,
+                    &occ,
+                );
+                (step, occ.query_counts())
+            })
+            .expect("the step system runs");
+        assert_eq!(
+            step,
+            ModelStep::NotReached,
+            "the cleared table drops the sorted group"
+        );
+        assert_eq!(counts, (0, 0, 0), "the group's queries are not asked");
+    }
+
     /// Two placements' exterior groups in one bucket follow the defs' prepare order (`0x7b6110`, `0x792ad0` at `0x7b6412`), not entity order.
     #[test]
     fn two_placements_exterior_groups_follow_the_prepare_order() {
