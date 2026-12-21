@@ -3323,8 +3323,9 @@ pub(super) fn route_cast_visuals(
     channel_cache.retain(|e, _| units.contains(*e));
 }
 
-/// One aura slot as the applied core keeps it (`unit+0xedc`): the slot's spell, and whether a play
-/// stored it there, which only a visible add does and a channel clear undoes (`0x73eb50`).
+/// One aura slot as the applied core keeps it (`unit+0xedc`): the slot's spell, and whether the
+/// core stored it there, which a visible add or display-change re-add does (`0x72499a`,
+/// `0x728e70`) and a channel clear undoes (`0x73eb50`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArmedSlot {
     slot: u8,
@@ -3337,7 +3338,7 @@ pub(crate) struct ArmedSlot {
 /// What [`arm_aura_state_fx`] keeps between frames.
 #[derive(Default)]
 pub(crate) struct AuraArmState {
-    /// Every streamed unit's live slots in slot order.
+    /// Every streamed unit's slots, live or holding a spell with no effect bit, in slot order.
     slots: EntityHashMap<Vec<ArmedSlot>>,
     /// Our own `PLAYER_FIELD_BYTES2` byte 3 as last seen.
     vision: u8,
@@ -3628,24 +3629,54 @@ pub(crate) fn arm_aura_state_fx(
     };
     for (entity, auras) in scan {
         let prev = state.slots.remove(&entity).unwrap_or_default();
-        // The removal core for every stored slot whose spell left, before any add (`0x72f5d0`):
-        // an emptied slot always, a replaced one only if it was active.
+        // Every slot now, live or holding a spell with no effect bit (`0x72f7a1`), in slot order.
+        let mut now: Vec<(u8, u32, bool, u64)> = auras
+            .iter()
+            .map(|a| {
+                (
+                    a.slot,
+                    a.spell_id,
+                    a.flags & AURA_EFFECT_BITS != 0,
+                    a.caster,
+                )
+            })
+            .chain(
+                auras
+                    .inactive()
+                    .map(|(slot, spell_id, caster)| (slot, spell_id, false, caster)),
+            )
+            .collect();
+        now.sort_by_key(|&(slot, ..)| slot);
+        let now_state = |slot: u8| {
+            now.iter()
+                .find(|&&(s, ..)| s == slot)
+                .map(|&(_, spell_id, active, _)| (spell_id, active))
+        };
+        // `0x72f7a1`-`0x72f7cc`: a touched slot leaves when it held a spell with an effect bit and
+        // is not the same spell still live, or its new spell is zero.
+        let leaves = |p: &ArmedSlot| {
+            let (spell_id, active) = now_state(p.slot).unwrap_or((0, false));
+            (p.spell_id != 0 && p.active && !(spell_id == p.spell_id && active)) || spell_id == 0
+        };
+        // The removal core clears a stored slot before any add (`0x72f5d0`); its mount reset runs
+        // before the stored-slot check, for every slot that leaves (`0x71e930`, `0x71eb0f`).
         let mut removed: Vec<u32> = prev
             .iter()
-            .filter(|p| {
-                let now = auras.iter().find(|a| a.slot == p.slot);
-                p.armed && now.is_none_or(|a| a.spell_id != p.spell_id && p.active)
-            })
+            .filter(|p| p.armed && leaves(p))
+            .map(|p| p.spell_id)
+            .collect();
+        let mut vanished: Vec<u32> = prev
+            .iter()
+            .filter(|p| leaves(p))
             .map(|p| p.spell_id)
             .collect();
         let mut added = Vec::new();
-        let mut next = Vec::with_capacity(prev.len());
-        for aura in auras.iter() {
-            let (mask, shown) = shown(aura.spell_id);
-            let active = aura.flags & AURA_EFFECT_BITS != 0;
+        let mut next = Vec::with_capacity(now.len());
+        for &(slot, spell_id, active, caster) in &now {
+            let (mask, shown) = shown(spell_id);
             let old = prev
                 .iter()
-                .find(|p| p.slot == aura.slot && p.spell_id == aura.spell_id);
+                .find(|p| p.slot == slot && p.spell_id == spell_id);
             let was = old.is_some_and(|p| p.armed);
             let armed = match old {
                 // A vision change on its mask adds or removes it, active or not (`0x727a70`).
@@ -3655,38 +3686,34 @@ pub(crate) fn arm_aura_state_fx(
                 Some(p) => active && (p.armed || shown),
                 None => active && shown,
             };
+            // `0x727a70` runs the removal core for every slot whose mask hits the changed bits.
+            if mask & vision_changed != 0 && !shown {
+                vanished.push(spell_id);
+            }
             next.push(ArmedSlot {
-                slot: aura.slot,
-                spell_id: aura.spell_id,
+                slot,
+                spell_id,
                 active,
                 armed,
             });
             match (was, armed) {
-                (true, false) => removed.push(aura.spell_id),
+                (true, false) => {
+                    // A slot the reader already removed is not reaped twice.
+                    if !old.is_some_and(|p| p.armed && leaves(p)) {
+                        removed.push(spell_id);
+                    }
+                }
                 // A stored slot keeps its spell's kits (`0x7248a8`).
-                (false, true) => added.push(aura),
+                (false, true) => added.push((spell_id, caster)),
                 _ => {}
             }
         }
         state.slots.insert(entity, next);
         // `0x71e930`: our own player's mount animation returns to 91 when a mount aura's state kit
-        // AnimID it still holds leaves; another unit keeps the value. The removal core runs for
-        // every slot that moved, stored or not, before any add (`0x72f5d0`).
+        // AnimID it still holds leaves; another unit keeps the value.
         if Some(entity) == self_entity {
             if let Ok(mut mount) = mount_anims.get_mut(entity) {
-                let vanished = prev
-                    .iter()
-                    .filter(|p| {
-                        let now = auras.iter().find(|a| a.slot == p.slot);
-                        // 0x72f7a1-0x72f7cc: a vanished slot or one that was active and is not
-                        // the same spell still active.
-                        now.is_none_or(|a| {
-                            p.active
-                                && !(a.spell_id == p.spell_id && a.flags & AURA_EFFECT_BITS != 0)
-                        })
-                    })
-                    .map(|p| p.spell_id);
-                for spell_id in vanished.chain(removed.iter().copied()) {
+                for &spell_id in vanished.iter().chain(removed.iter()) {
                     if let Some(anim) = mount_anim_of(spells, &visuals.0, spell_id) {
                         if mount.0 == anim && mount.0 != select::MOUNT {
                             mount.0 = select::MOUNT;
@@ -3710,22 +3737,17 @@ pub(crate) fn arm_aura_state_fx(
             // Then the state-done kit (`0x71eb11`).
             done.write(StateDoneKit { entity, spell_id });
         }
-        for aura in added {
+        for (spell_id, caster) in added {
             // `0x724820`: a mount aura stores its first visual's state kit AnimID as the unit's
             // mount animation, for every unit.
-            if let Some(anim) = mount_anim_of(spells, &visuals.0, aura.spell_id) {
+            if let Some(anim) = mount_anim_of(spells, &visuals.0, spell_id) {
                 if let Ok(mut mount) = mount_anims.get_mut(entity) {
                     if mount.0 != anim {
                         mount.0 = anim;
                     }
                 }
             }
-            admit(
-                &mut state.deferred,
-                entity,
-                aura.spell_id,
-                creator(aura.caster),
-            );
+            admit(&mut state.deferred, entity, spell_id, creator(caster));
         }
     }
     // A display change re-adds every slot from the last through the applied core (`0x728e70`,
@@ -3752,14 +3774,18 @@ pub(crate) fn arm_aura_state_fx(
                     }
                 }
             }
+            // The slot's creator guid is the play's guid (`0x724c77`), live or inactive.
             let from = auras
                 .iter()
                 .find(|a| a.slot == s.slot)
-                .and_then(|a| creator(a.caster));
+                .map(|a| a.caster)
+                .or_else(|| auras.inactive_caster(s.slot))
+                .and_then(creator);
             admit(deferred, entity, s.spell_id, from);
         }
     }
-    // The model's load plays the stored spell's kit with no guid, if the unit still holds it.
+    // The model's load plays the stored spell's kit with no guid if the unit still holds the spell
+    // in any slot (`0x7282a0`, `0x73ea6d`).
     if !state.deferred.is_empty() {
         state.deferred.retain(|&entity, &mut spell_id| {
             let Ok((_, auras)) = units.get(entity) else {
@@ -3768,7 +3794,7 @@ pub(crate) fn arm_aura_state_fx(
             if !loaded.contains(entity) {
                 return true;
             }
-            if auras.iter().any(|a| a.spell_id == spell_id) {
+            if auras.holds_spell(spell_id) {
                 plays.push(StatePlay {
                     entity,
                     spell_id,

@@ -9208,6 +9208,40 @@ mod mount_anim_pins {
         app.update();
     }
 
+    /// Folds an aura packet in through the production path, `UnitAuras::apply`.
+    fn send_auras(
+        app: &mut App,
+        unit: Entity,
+        slots: Vec<(u8, Option<benilla_protocol::messages::AuraRecord>)>,
+    ) {
+        let update = benilla_protocol::messages::AuraUpdate {
+            unit: 0,
+            all: false,
+            slots,
+        };
+        let mut table = app
+            .world()
+            .entity(unit)
+            .get::<crate::unit_auras::UnitAuras>()
+            .cloned()
+            .unwrap_or_default();
+        table.apply(&update, 0.0);
+        app.world_mut().entity_mut(unit).insert(table);
+        app.update();
+        app.update();
+    }
+
+    fn record(spell_id: u32, flags: u8) -> benilla_protocol::messages::AuraRecord {
+        benilla_protocol::messages::AuraRecord {
+            spell_id,
+            flags,
+            level: 80,
+            stacks: 1,
+            caster: None,
+            duration_ms: None,
+        }
+    }
+
     fn stored(app: &App, unit: Entity) -> u16 {
         app.world().entity(unit).get::<MountAnim>().unwrap().0
     }
@@ -9270,7 +9304,7 @@ mod mount_anim_pins {
         let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
         let ours = spawn(&mut app, rider(&[CARPET_ANIM]), true);
         app.update();
-        auras(&mut app, ours, &[(0, CARPET, 1)]);
+        send_auras(&mut app, ours, vec![(0, Some(record(CARPET, 1)))]);
         assert_eq!(stored(&app, ours), CARPET_ANIM);
         app.world_mut()
             .write_message(crate::creature_anim::ChannelSpellLeft {
@@ -9278,10 +9312,35 @@ mod mount_anim_pins {
                 spell_id: CARPET,
             });
         app.update();
-        auras(&mut app, ours, &[(0, CARPET, 0)]);
+        send_auras(&mut app, ours, vec![(0, Some(record(CARPET, 0)))]);
         assert_eq!(stored(&app, ours), MOUNT, "the unarmed slot still resets");
         assert_eq!(gait_of(&app, ours), Some(MOUNT));
         assert!(plays(&app, ours, 2));
+    }
+
+    /// `0x72f7c8`-`0x72f7cc` calls the removal core when a touched slot's new spell is zero,
+    /// whatever its old effect bits: an inactive mount slot stored by a display change
+    /// (`0x728e70`) resets our own player's mount animation when it empties (`0x71e930`).
+    #[test]
+    fn an_inactive_mount_slots_removal_resets_our_own_mount_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let ours = spawn(&mut app, rider(&[CARPET_ANIM]), true);
+        let other = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        for unit in [ours, other] {
+            send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            assert_eq!(stored(&app, unit), CARPET_ANIM, "the re-add stores it");
+        }
+        send_auras(&mut app, ours, vec![(0, None)]);
+        send_auras(&mut app, other, vec![(0, None)]);
+        assert_eq!(stored(&app, ours), MOUNT, "our own player resets to 91");
+        assert_eq!(gait_of(&app, ours), Some(MOUNT));
+        assert!(plays(&app, ours, 2));
+        assert_eq!(stored(&app, other), CARPET_ANIM, "another unit keeps 120");
+        assert_eq!(gait_of(&app, other), Some(CARPET_ANIM));
     }
 
     /// `0x724ac5`-`0x724aca`: a mount aura whose state kit's AnimID is -1 stores nothing.
@@ -9424,7 +9483,7 @@ mod mount_anim_pins {
         let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
         let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
         app.update();
-        auras(&mut app, unit, &[(0, CARPET, 0)]);
+        send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
         assert_eq!(stored(&app, unit), MOUNT, "an inactive slot never armed");
         assert_eq!(gait_of(&app, unit), Some(MOUNT));
         app.world_mut()
