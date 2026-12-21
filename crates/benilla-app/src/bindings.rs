@@ -376,6 +376,21 @@ impl WheelNotches {
     }
 }
 
+/// Where [`run_input_pass`] reads the relative moves. 12340 takes each as its own input event,
+/// the cursor's offset from the centre read as its message is handled (`0x86a627`-`0x86a661`):
+/// [`Self::Messages`], the window's motion messages in their order, and the pass's reading when
+/// the resource is absent. [`Self::Polled`] deviates: on macOS winit delivers a zero drag delta
+/// on every other frame, so the player plugin there reads the frame's delta off
+/// `CGGetLastMouseDelta` (`camera::poll_macos_mouse_delta`) and the pass takes it as one move
+/// after the rest. A resource, not a `cfg`, so every host tests both readings and no test reads
+/// the machine's mouse.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum RelativeMoves {
+    #[default]
+    Messages,
+    Polled,
+}
+
 /// What [`run_input_pass`]'s world half reads and writes between its calls into Lua.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct DispatchInputs<'w, 's> {
@@ -398,8 +413,9 @@ pub(crate) struct DispatchInputs<'w, 's> {
     // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
     clock: crate::async_clock::AsyncClock<'w>,
     event_time: ResMut<'w, crate::async_clock::InputEventTime>,
-    // The relative moves this pass, each handled at its own clock read for the look's sets; on
-    // macOS the accumulated delta, which the poll writes.
+    // The relative moves this pass, each handled at its own clock read for the look's sets; under
+    // `RelativeMoves::Polled` the accumulated delta, which the poll writes.
+    moves_from: Option<Res<'w, RelativeMoves>>,
     motion: Res<'w, bevy::input::mouse::AccumulatedMouseMotion>,
     motions: MessageReader<'w, 's, bevy::input::mouse::MouseMotion>,
     // The window's messages in arrival order, which orders the keys against the relative moves.
@@ -517,8 +533,8 @@ impl ModWord {
 /// two other events is one move: a run of device motions with no other event between them is
 /// taken as their sum. The pointer's moves are the window's, and a run of them with no other event
 /// between is one move to where the run ends, as the OS posts one mouse move for the pointer's
-/// travel while no other message is waiting. On macOS the frame's polled delta
-/// (`camera::poll_macos_mouse_delta`) is the one relative move, taken after the rest.
+/// travel while no other message is waiting. Under [`RelativeMoves::Polled`] the frame's polled
+/// delta is the one relative move, taken after the rest.
 fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken> {
     use bevy::window::WindowEvent;
     use std::collections::VecDeque;
@@ -561,7 +577,7 @@ fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken
     let mut edges: VecDeque<MouseButtonInput> = p.button_edges.read().copied().collect();
     let mut wheels: VecDeque<MouseWheel> = p.wheels.read().copied().collect();
     let read: Vec<Vec2> = p.motions.read().map(|m| m.delta).collect();
-    let polled = cfg!(target_os = "macos");
+    let polled = p.moves_from.as_deref() == Some(&RelativeMoves::Polled);
     let moves: Vec<Vec2> = if polled {
         (p.motion.delta != Vec2::ZERO)
             .then_some(p.motion.delta)
@@ -3108,6 +3124,46 @@ mod tests {
             taken,
             [Some(Vec2::new(7.0, -1.0)), None, Some(Vec2::new(-5.0, 0.0))]
         );
+    }
+
+    /// Under the macOS deviation the frame's polled delta is the pass's one relative move, taken
+    /// after the rest; the window's motion messages are not read.
+    #[test]
+    fn a_polled_delta_is_one_relative_move_after_the_rest() {
+        use bevy::ecs::system::SystemState;
+        use bevy::input::mouse::{AccumulatedMouseMotion, MouseMotion};
+        use bevy::window::WindowEvent;
+        let mut app = vm_harness(with_addon(ORDER_BINDINGS));
+        app.add_message::<WindowEvent>()
+            .insert_resource(RelativeMoves::Polled);
+        let mut inputs = SystemState::<DispatchInputs>::new(app.world_mut());
+        let j = KeyboardInput {
+            key_code: KeyCode::KeyJ,
+            logical_key: Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        let world = app.world_mut();
+        let motion = MouseMotion {
+            delta: Vec2::new(3.0, 1.0),
+        };
+        world.write_message(motion);
+        world.write_message(WindowEvent::MouseMotion(motion));
+        world.write_message(j.clone());
+        world.write_message(WindowEvent::KeyboardInput(j));
+        world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(9.0, -4.0);
+        let mut p = inputs.get_mut(world);
+        let keys = p.keyboard.read().cloned().collect();
+        let taken: Vec<Option<Vec2>> = taken_in_order(keys, &mut p)
+            .iter()
+            .map(|t| match t {
+                Taken::Look(d) => Some(*d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(taken, [None, Some(Vec2::new(9.0, -4.0))]);
     }
 
     /// `#1695` (`0x5206e0` -> `0x55e550`): combat binding mode 1 activates when our player has
