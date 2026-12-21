@@ -7,13 +7,32 @@ use std::time::Instant;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
-use benilla_world::occlusion::{OcclusionFrame, OcclusionQueries, WorldCulling};
+use benilla_assets::WmoModel;
+use benilla_world::occlusion::{
+    wmo_occluder_world_point, OcclusionFrame, OcclusionQueries, StaticOcclusion, WorldCulling,
+};
 use benilla_world::scene_list::{SceneRooms, SortView};
 use benilla_world::schedule::WorldWork;
 use benilla_world::view::{ViewDistance, WorldCamera};
+use benilla_world::wmo_portal::{SortPortalView, WmoPortalInstance};
 use benilla_world::world_map::CurrentMap;
 
+/// Fills the static occlusion tables from the install's executable once the world starts.
+fn load_static_occlusion(mut statics: ResMut<StaticOcclusion>) {
+    if statics.is_loaded() {
+        return;
+    }
+    match StaticOcclusion::from_install() {
+        Ok(loaded) => *statics = loaded,
+        Err(e) => {
+            warn!("occlusion: {e}");
+            *statics = StaticOcclusion::new(Vec::new(), Vec::new());
+        }
+    }
+}
+
 /// Builds this frame's occlusion volumes and occlusion buffer ahead of the scene cull.
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn build_occlusion_queries(
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     view: Res<ViewDistance>,
@@ -21,28 +40,64 @@ pub(crate) fn build_occlusion_queries(
     rooms: SceneRooms,
     culling: Res<WorldCulling>,
     placed: crate::pass_now::PlacedNow,
+    statics: Res<StaticOcclusion>,
+    sort_portal: Res<SortPortalView>,
+    wmos: Res<Assets<WmoModel>>,
+    instances: Query<&WmoPortalInstance>,
     mut queries: ResMut<OcclusionQueries>,
 ) {
-    let Ok((entity, camera_tf, projection)) = camera.single() else {
+    let mut volume_us = 0.0;
+    let mut buffer_us = 0.0;
+    if !sort_portal.cull_runs() {
+        // Indoors with no exterior portal view the render clears the sort table (`0x79aa67`)
+        // and never builds the volumes or fills the buffer.
         queries.clear();
-        return;
-    };
-    let camera_tf = placed.global(entity).unwrap_or(*camera_tf);
-    let map_id = map.as_deref().map_or(0, |m| m.0);
-    let Some(frame) = OcclusionFrame::new(&camera_tf, projection, view.farclip, map_id) else {
-        queries.clear();
-        return;
-    };
-    // The resident areas ranked nearest first from the area of interest (`0x7b5950`), as the
-    // chunk-lane ties read them.
-    let sort_view = SortView::of_camera(&camera_tf);
-    let areas = rooms.area_order(&sort_view);
-    let t0 = Instant::now();
-    queries.build_volumes(&frame);
-    let volume_us = t0.elapsed().as_secs_f64() * 1e6;
-    let t1 = Instant::now();
-    queries.build_buffer(&frame, rooms.map(), Some(&areas), culling.0);
-    let buffer_us = t1.elapsed().as_secs_f64() * 1e6;
+    } else {
+        let Ok((entity, camera_tf, projection)) = camera.single() else {
+            queries.clear();
+            return;
+        };
+        let camera_tf = placed.global(entity).unwrap_or(*camera_tf);
+        let map_id = map.as_deref().map_or(0, |m| m.0);
+        let Some(mut frame) = OcclusionFrame::new(&camera_tf, projection, view.farclip, map_id)
+        else {
+            queries.clear();
+            return;
+        };
+        frame.set_sort_portal(&sort_portal);
+        // The resident areas ranked nearest first from the area of interest (`0x7b5950`), as the
+        // chunk-lane ties read them.
+        let sort_view = SortView::of_camera(&camera_tf);
+        let areas = rooms.area_order(&sort_view);
+        let t0 = Instant::now();
+        queries.build_volumes(&statics, &frame);
+        volume_us = t0.elapsed().as_secs_f64() * 1e6;
+        let t1 = Instant::now();
+        let wmo_segments = instances.iter().flat_map(|inst| {
+            let m = inst.world_from_local;
+            wmos.get(&inst.handle).into_iter().flat_map(move |model| {
+                model
+                    .group_occluder_segments
+                    .iter()
+                    .flatten()
+                    .map(move |&(a, b)| {
+                        (
+                            wmo_occluder_world_point(&m, a),
+                            wmo_occluder_world_point(&m, b),
+                        )
+                    })
+            })
+        });
+        queries.build_buffer_with_occluders(
+            &statics,
+            &frame,
+            rooms.map(),
+            Some(&areas),
+            culling.0,
+            wmo_segments,
+        );
+        buffer_us = t1.elapsed().as_secs_f64() * 1e6;
+    }
     queries.set_timing(bevy::log::tracing::enabled!(
         bevy::log::tracing::Level::TRACE
     ));
@@ -79,6 +134,9 @@ impl Plugin for OcclusionPlugin {
         use crate::console::ConsoleCommandApp;
         app.init_resource::<WorldCulling>()
             .init_resource::<OcclusionQueries>()
+            .init_resource::<StaticOcclusion>()
+            .init_resource::<SortPortalView>()
+            .add_systems(Startup, load_static_occlusion)
             .add_systems(
                 PostUpdate,
                 build_occlusion_queries
@@ -104,6 +162,7 @@ mod tests {
     use std::sync::Arc;
 
     use benilla_assets::coords::wow_to_bevy;
+    use benilla_world::occlusion::VolumeDef;
     use benilla_world::scene_list::{SceneAnimLinked, SceneBounds};
     use benilla_world::terrain_stream::FacetMap;
     use bevy::camera::PerspectiveProjection;
@@ -167,6 +226,7 @@ mod tests {
             horizon_scale: 3.0,
         });
         app.insert_resource(CurrentMap(map_id));
+        app.insert_resource(StaticOcclusion::new(Vec::new(), Vec::new()));
         if let Some(facets) = facets {
             app.insert_resource(facets);
         }
@@ -217,15 +277,33 @@ mod tests {
             .0
     }
 
+    /// A synthetic vertical quad wall at `x`, spanning y and z in [-10, 10], on `map_id`.
+    fn wall_statics(map_id: u32) -> StaticOcclusion {
+        StaticOcclusion::new(
+            vec![VolumeDef {
+                map_id,
+                flags: 0,
+                verts: vec![
+                    [10.0, -10.0, -10.0],
+                    [10.0, -10.0, 10.0],
+                    [10.0, 10.0, 10.0],
+                    [10.0, 10.0, -10.0],
+                ],
+            }],
+            Vec::new(),
+        )
+    }
+
     /// The volume builder runs ahead of the cull through the real systems: a sphere inside the
-    /// frustum behind the Dalaran wall volume is left out of the sort table; within 33.3 yd the
+    /// frustum behind the wall volume is left out of the sort table; within 33.3 yd the
     /// sorted-models pass still sets it animating and beyond it is stopped. A sphere clear of the
     /// volume is set by the bucket.
     #[test]
     fn the_volume_builder_leaves_an_occluded_object_out_ahead_of_the_cull() {
-        let (mut app, camera) = app_at([5813.5, 532.5, 652.5], [1.0, 0.0, 0.0], 571, None);
-        let near = spawn_object(&mut app, [5830.0, 532.5, 652.5], 0.5);
-        let far = spawn_object(&mut app, [5880.0, 532.5, 652.5], 0.5);
+        let (mut app, camera) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        app.insert_resource(wall_statics(571));
+        let near = spawn_object(&mut app, [20.0, 0.0, 0.0], 0.5);
+        let far = spawn_object(&mut app, [70.0, 0.0, 0.0], 0.5);
         app.update();
         let queries = app.world().resource::<OcclusionQueries>();
         assert!(queries.volume_count() > 0, "the volumes were built");
@@ -244,7 +322,7 @@ mod tests {
             .get::<Transform>()
             .copied()
             .unwrap();
-        transform.translation = wow_to_bevy([0.0, 0.0, 0.0]);
+        transform.translation = wow_to_bevy([0.0, 1000.0, 0.0]);
         let global = GlobalTransform::from(transform);
         app.world_mut()
             .entity_mut(camera)
@@ -316,13 +394,13 @@ mod tests {
         assert!(linked(&app, low), "culling off: the object is not occluded");
     }
 
-    /// The one map 0 volume's wall (`0x00af0040` entry 0): the point `k` yd along its normal from
-    /// its midpoint at half height, and the normal scaled by `dir`.
+    /// The synthetic map 0 wall at x = 0: the point `k` yd along its normal and the look
+    /// direction `dir` times the normal.
     fn off_wall(k: f32) -> [f32; 3] {
-        [-8900.625 - k * 0.766_495_2, 577.3 - k * 0.642_25, 69.4]
+        [-k, 0.0, 0.0]
     }
     fn wall_dir(dir: f32) -> [f32; 3] {
-        [-dir * 0.766_495_2, -dir * 0.642_25, 0.0]
+        [-dir, 0.0, 0.0]
     }
 
     fn move_camera(app: &mut App, camera: Entity, eye: [f32; 3], look: [f32; 3]) {
@@ -340,6 +418,20 @@ mod tests {
     #[test]
     fn the_cull_reads_the_volumes_built_in_its_own_frame() {
         let (mut app, camera) = app_at(off_wall(80.0), wall_dir(-1.0), 0, None);
+        // Re-anchor the synthetic wall at x = 0 for these frames.
+        app.insert_resource(StaticOcclusion::new(
+            vec![VolumeDef {
+                map_id: 0,
+                flags: 0,
+                verts: vec![
+                    [0.0, -10.0, -10.0],
+                    [0.0, -10.0, 10.0],
+                    [0.0, 10.0, 10.0],
+                    [0.0, 10.0, -10.0],
+                ],
+            }],
+            Vec::new(),
+        ));
         let object = spawn_object(&mut app, off_wall(40.0), 1.0);
         app.update();
         assert!(linked(&app, object), "seen from its own side: set");
@@ -361,6 +453,19 @@ mod tests {
     #[test]
     fn an_occluded_object_is_set_within_33_yards_and_stopped_beyond() {
         let (mut app, _) = app_at(off_wall(-20.0), wall_dir(1.0), 0, None);
+        app.insert_resource(StaticOcclusion::new(
+            vec![VolumeDef {
+                map_id: 0,
+                flags: 0,
+                verts: vec![
+                    [0.0, -10.0, -10.0],
+                    [0.0, -10.0, 10.0],
+                    [0.0, 10.0, 10.0],
+                    [0.0, 10.0, -10.0],
+                ],
+            }],
+            Vec::new(),
+        ));
         let near = spawn_object(&mut app, off_wall(10.0), 1.0);
         let far = spawn_object(&mut app, off_wall(40.0), 1.0);
         app.update();
@@ -369,5 +474,160 @@ mod tests {
         assert!(queries.volumes_occlude(Vec3::from(off_wall(40.0)), 1.0));
         assert!(linked(&app, near), "30 yd off, occluded: set");
         assert!(!linked(&app, far), "60 yd off, occluded: stopped");
+    }
+
+    fn set_sort_portal(app: &mut App, inside: bool, view_depth: f32, rect: [f32; 4]) {
+        *app.world_mut().resource_mut::<SortPortalView>() = SortPortalView {
+            inside,
+            view_depth,
+            rect,
+        };
+    }
+
+    /// A hole-free chunk's occlusion fill links to its opposite corner's bucket
+    /// (`0x799eff`-`0x799f5e`): the ridge's near corner is in bucket 4 and its far corner in
+    /// bucket 5, so an object in bucket 5 behind it is culled before that bucket fills and stays
+    /// set.
+    #[test]
+    fn an_object_in_the_far_corners_bucket_behind_a_hole_free_chunk_stays_set() {
+        let (mut app, _) = app_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(high_map()));
+        let behind = spawn_object(&mut app, [140.0, 116.0, 0.0], 0.5);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(queries.chunk_clips() > 0, "the ridge was clipped");
+        assert!(
+            queries.buffer_occludes(Vec3::new(140.0, 116.0, 0.0), 0.5),
+            "the finished buffer holds the ridge in front of it"
+        );
+        assert!(
+            linked(&app, behind),
+            "bucket 5's object cull runs before the chunk links into bucket 5"
+        );
+    }
+
+    /// An antiportal WMO group's segments (`0x7d81c0`, queued by `0x7b6459`) raise the occlusion
+    /// buffer each frame: an object below the group's top edge is occluded and one above clears it.
+    #[test]
+    fn an_antiportal_groups_top_edge_raises_the_buffer() {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        let model = WmoModel {
+            group_occluder_segments: vec![vec![([60.0, -20.0, 5.0], [60.0, 20.0, 5.0])]],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        app.world_mut().spawn(WmoPortalInstance {
+            handle,
+            world_from_local: bevy::math::Affine3A::IDENTITY,
+            name_set: 0,
+            visible: Vec::new(),
+            interior_fog: Vec::new(),
+            liquid_visited: Vec::new(),
+            views: Vec::new(),
+            flooded: Vec::new(),
+        });
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.occluder_clips() > 0,
+            "the antiportal segment was queued"
+        );
+        assert!(
+            queries.buffer_occludes(Vec3::new(70.0, 0.0, 0.0), 0.5),
+            "below the top edge"
+        );
+        assert!(
+            !queries.buffer_occludes(Vec3::new(70.0, 0.0, 20.0), 0.5),
+            "above the top edge"
+        );
+    }
+
+    /// Indoors the portal view depth (`0xadf59c`) clips the volumes in the add (`0x7cd55f`,
+    /// `0x7cd4e0`): a wall polygon before the view plane is clipped away, one past it survives.
+    #[test]
+    fn the_sort_portal_depth_clips_the_volumes() {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        app.insert_resource(wall_statics(571));
+        app.update();
+        assert_eq!(
+            app.world().resource::<OcclusionQueries>().volume_count(),
+            1,
+            "outdoors the wall volume is built"
+        );
+        set_sort_portal(&mut app, true, 25.0, [0.0, 0.0, 1.0, 1.0]);
+        app.update();
+        assert_eq!(
+            app.world().resource::<OcclusionQueries>().volume_count(),
+            0,
+            "a wall at 10 yd is clipped away by the 25 yd portal view plane"
+        );
+        set_sort_portal(&mut app, true, 5.0, [0.0, 0.0, 1.0, 1.0]);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(
+            queries.volume_count(),
+            1,
+            "the wall past the 5 yd view plane keeps its volume"
+        );
+        assert!(queries.volumes_occlude(Vec3::new(30.0, 0.0, 0.0), 0.5));
+    }
+
+    /// Indoors the near occlusion bound is the portal view depth plus 33.333 yd (`0x79aa44`-
+    /// `0x79aa50` into `0xcd8780`), the near edge the terrain fill's first loop tests
+    /// (`0x793800`): a chunk nearer than it is not clipped and leaves the buffer clear.
+    #[test]
+    fn the_sort_portal_depth_sets_the_near_occlusion_bound() {
+        let (mut app, _) = app_at([0.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(high_map()));
+        let low = spawn_object(&mut app, [160.0, 116.0, 0.0], 0.5);
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().chunk_clips() > 0,
+            "outdoors the near bound is -10000 and the ridge fills"
+        );
+        assert!(!linked(&app, low), "the low object is occluded");
+        set_sort_portal(&mut app, true, 100.0, [0.0, 0.0, 1.0, 1.0]);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert_eq!(
+            queries.chunk_clips(),
+            0,
+            "a 133.33 yd near bound sits past the ridge's 100 yd distance"
+        );
+        assert!(!queries.buffer_occludes(Vec3::new(160.0, 116.0, 0.0), 0.5));
+        set_sort_portal(&mut app, true, 10.0, [0.0, 0.0, 1.0, 1.0]);
+        app.update();
+        assert!(
+            app.world().resource::<OcclusionQueries>().chunk_clips() > 0,
+            "a 43.33 yd near bound sits below the ridge's distance and fills"
+        );
+    }
+
+    /// Indoors with no exterior portal view the render clears the sort table (`0x79aa67`): the
+    /// object cull reaches nothing. With a portal view the cull runs narrowed to its rect
+    /// (`0x79a7d6`): an object outside the doorway and beyond 33.3 yd is rejected and stopped.
+    #[test]
+    fn a_sealed_room_clears_the_sort_table_and_an_open_view_narrows_it() {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        let centre = spawn_object(&mut app, [20.0, 0.0, 0.0], 0.5);
+        let edge = spawn_object(&mut app, [60.0, 50.0, 0.0], 0.5);
+        app.update();
+        assert!(linked(&app, centre), "outdoors: the centre object is set");
+        assert!(linked(&app, edge), "outdoors: the edge object is in view");
+        set_sort_portal(&mut app, true, -1.0, [0.0, 0.0, 0.0, 0.0]);
+        app.update();
+        assert!(
+            !linked(&app, centre),
+            "a sealed room clears the sort table: no object is reached"
+        );
+        assert!(!linked(&app, edge));
+        set_sort_portal(&mut app, true, 0.0, [0.25, 0.25, 0.75, 0.75]);
+        app.update();
+        assert!(linked(&app, centre), "through the portal view: set");
+        assert!(
+            !linked(&app, edge),
+            "outside the narrowed portal view, beyond 33.3 yd: stopped"
+        );
     }
 }

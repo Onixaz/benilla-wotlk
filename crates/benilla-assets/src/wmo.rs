@@ -9,11 +9,12 @@ use std::sync::Arc;
 use benilla_formats::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
-    accumulate_wmo_group_pick_collision, parse_wmo_lights, parse_wmo_root, wmo_group_doodad_refs,
-    wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header, wmo_group_light_refs,
-    wmo_group_liquid_mesh, wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh,
-    RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoLiquidRule,
-    WmoPortalInfo, WmoPortalRef, WmoRoot,
+    accumulate_wmo_group_pick_collision, parse_wmo_lights, parse_wmo_root,
+    wmo_group_antiportal_segments, wmo_group_doodad_refs, wmo_group_footprint_tris,
+    wmo_group_has_liquid_grid, wmo_group_header, wmo_group_light_refs, wmo_group_liquid_mesh,
+    wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh, RenderSubmesh, WmoDoodad,
+    WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoLiquidRule, WmoPortalInfo, WmoPortalRef,
+    WmoRoot,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -62,6 +63,9 @@ pub struct WmoModel {
     pub portal_refs: Vec<WmoPortalRef>,
     /// Per-group cull data, indexed by absolute group index.
     pub group_nav: Vec<WmoGroupNav>,
+    /// Per-group antiportal occluder segments (MOGP group named `antiportal`, `0x007d81c0`), model
+    /// space WoW axes: each triangle's edge between the two vertices above its mean height.
+    pub group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>>,
     /// The root's MFOG records; record 0 is the building default.
     pub fogs: Vec<WmoFog>,
     /// The root's MOSB skybox model, drawn while the camera is in a group flagged `0x40000`.
@@ -517,6 +521,7 @@ struct ParsedWmoGroup {
     footprints: Option<FootprintTris>,
     liquid: Option<LiquidMesh>,
     movement: Option<Arc<benilla_movement::wmo::Group>>,
+    occluder_segments: Vec<([f32; 3], [f32; 3])>,
 }
 
 fn parse_wmo_group(
@@ -601,7 +606,19 @@ fn parse_wmo_group(
         footprints,
         liquid,
         movement,
+        occluder_segments: group_occluders(gbytes, root),
     })
+}
+
+/// A group's occluder segments when its MOGP header names it `antiportal` (`0x7d8448`), else none.
+fn group_occluders(gbytes: &[u8], root: &benilla_formats::WmoRoot) -> Vec<([f32; 3], [f32; 3])> {
+    let is_antiportal =
+        wmo_group_header(gbytes).and_then(|h| root.group_name(h.name_offset)) == Some("antiportal");
+    if is_antiportal {
+        wmo_group_antiportal_segments(gbytes)
+    } else {
+        Vec::new()
+    }
 }
 
 impl AssetLoader for WmoModelLoader {
@@ -705,6 +722,8 @@ impl AssetLoader for WmoModelLoader {
         let mut blend_idx: Vec<u32> = Vec::new();
         let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
         let mut group_light_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
+        let mut group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>> =
+            vec![Vec::new(); group_count];
         let mut group_liquids: Vec<Option<LiquidMesh>> = (0..group_count).map(|_| None).collect();
         let mut group_footprints: Vec<Option<FootprintTris>> =
             (0..group_count).map(|_| None).collect();
@@ -745,6 +764,7 @@ impl AssetLoader for WmoModelLoader {
             group_detail_tris[gi] = g.detail_tris;
             group_doodad_refs[gi] = g.doodad_refs;
             group_light_refs[gi] = g.light_refs;
+            group_occluder_segments[gi] = g.occluder_segments;
             group_footprints[gi] = g.footprints;
             group_liquids[gi] = g.liquid;
             group_movement[gi] = g.movement;
@@ -840,6 +860,7 @@ impl AssetLoader for WmoModelLoader {
             portal_infos: portals.infos.clone(),
             portal_refs: portals.refs.clone(),
             group_nav,
+            group_occluder_segments,
             fogs: root.fogs().to_vec(),
             skybox: root.skybox().map(str::to_owned),
             group_collision_tris,
@@ -1161,5 +1182,55 @@ mod doodad_base_tests {
             &[0]
         );
         assert!(modr_indices(2, &modr_refs(2, &[]), &[])[0].is_empty());
+    }
+}
+
+#[cfg(test)]
+mod antiportal_tests {
+    use super::*;
+
+    fn chunk(magic: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(magic);
+        v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn group_named(offset: u32) -> Vec<u8> {
+        let mut payload = vec![0u8; 68];
+        payload[0..4].copy_from_slice(&offset.to_le_bytes());
+        payload.extend(chunk(b"YPOM", &[0, 0]));
+        payload.extend(chunk(b"IVOM", &[0, 0, 1, 0, 2, 0]));
+        let mut movt = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 10.0], [2.0, 0.0, 8.0]] {
+            for c in p {
+                movt.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        payload.extend(chunk(b"TVOM", &movt));
+        let mut group = Vec::new();
+        group.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+        group.extend(chunk(b"PGOM", &payload));
+        group
+    }
+
+    /// The loader takes occluder segments only from a group its MOGP name offset resolves to
+    /// `antiportal` in the root's MOGN table (`0x7d8448`).
+    #[test]
+    fn only_the_antiportal_named_group_yields_occluder_segments() {
+        let mut root_bytes = Vec::new();
+        root_bytes.extend(chunk(b"DHOM", &[0u8; 64]));
+        root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
+        let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
+        let rule = benilla_formats::WmoLiquidRule::for_root(&root);
+        let anti = parse_wmo_group(&group_named(5), &root, &[], rule)
+            .expect("the antiportal group parses")
+            .occluder_segments;
+        assert_eq!(anti, vec![([1.0, 0.0, 10.0], [2.0, 0.0, 8.0])]);
+        let plain = parse_wmo_group(&group_named(0), &root, &[], rule)
+            .expect("the room group parses")
+            .occluder_segments;
+        assert!(plain.is_empty(), "a group named room yields no occluders");
     }
 }

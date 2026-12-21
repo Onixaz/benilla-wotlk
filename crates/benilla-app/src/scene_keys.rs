@@ -182,6 +182,7 @@ pub(crate) fn cull_scene_anim_list(
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     occlusion: Res<benilla_world::occlusion::OcclusionQueries>,
+    sort_portal: Res<benilla_world::wmo_portal::SortPortalView>,
     rooms: SceneRooms,
     mut doodads: Query<CullDoodad>,
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
@@ -202,8 +203,9 @@ pub(crate) fn cull_scene_anim_list(
     // advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
     let camera = &placed.global(camera_entity).unwrap_or(*camera);
     let view = SortView::of_camera(camera);
-    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
-    let cull = SceneCull::of_camera(camera, projection, distance.farclip);
+    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with; the
+    // sort table's cull uses the portal-view rect or is cleared when indoors with no view.
+    let cull = SceneCull::of_camera_with_sort(camera, projection, distance.farclip, &sort_portal);
     // The resident areas' distance order (`0x7b5950`), once for the frame's chunk-lane ties.
     let areas = rooms.area_order(&view);
     let list = &mut *list;
@@ -563,6 +565,7 @@ fn slot_shown(
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
     app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+    app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
     // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at `0x79ab2a`)
     // set or stop the animate list ahead of the time advance (`0x81c9c0` at `0x79ac08`).
     app.add_systems(
@@ -908,6 +911,7 @@ mod tests {
         app.init_resource::<ViewDistance>();
         app.init_resource::<AnimateList>();
         app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+        app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
         app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
         app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();

@@ -17,6 +17,7 @@ fn culls_and_sim() -> App {
     app.init_resource::<ViewDistance>();
     app.init_resource::<AnimateList>();
     app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+    app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
     app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
     app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
     app.init_resource::<benilla_world::rig_palette::RigPalettes>();

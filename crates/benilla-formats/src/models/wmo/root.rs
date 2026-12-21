@@ -60,6 +60,9 @@ pub struct WmoRoot {
     doodads: Vec<WmoDoodad>,
     doodad_sets: Vec<WmoDoodadSet>,
     group_infos: Vec<WmoGroupInfo>,
+    /// MOGN's NUL-separated group-name strings, the offsets MOGI's `nameOff` and MOGP's name
+    /// index point into.
+    group_names: Vec<u8>,
     portals: WmoPortals,
     fogs: Vec<WmoFog>,
     skybox: Option<String>,
@@ -161,6 +164,14 @@ impl WmoRoot {
     pub fn skybox(&self) -> Option<&str> {
         self.skybox.as_deref()
     }
+
+    /// The MOGN group name at `offset`, its NUL-terminated string, as a group's MOGP header names
+    /// it (`0x7d843d` compares it to `"antiportal"`).
+    pub fn group_name(&self, offset: u32) -> Option<&str> {
+        let rest = self.group_names.get(offset as usize..)?;
+        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+        std::str::from_utf8(&rest[..end]).ok()
+    }
 }
 
 /// Parse a WMO root file.
@@ -172,6 +183,9 @@ pub fn parse_wmo_root(bytes: &[u8]) -> Result<WmoRoot> {
     }
     let (doodads, doodad_sets) = parse_wmo_doodads(bytes);
     let group_infos = parse_wmo_group_infos(bytes);
+    let group_names = find_wmo_chunk(bytes, b"NGOM")
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default();
     let portals = parse_wmo_portals(bytes);
     let fogs = parse_wmo_fogs(bytes);
     let skybox = parse_skybox(bytes);
@@ -187,6 +201,7 @@ pub fn parse_wmo_root(bytes: &[u8]) -> Result<WmoRoot> {
         doodads,
         doodad_sets,
         group_infos,
+        group_names,
         portals,
         fogs,
         skybox,
@@ -518,6 +533,17 @@ mod tests {
         assert!(inside([-1.37, -0.64, 13.25]));
         assert!(!inside([0.0, 0.0, 200.0]));
         assert!(!inside([0.0, 120.0, 20.0]));
+    }
+
+    #[test]
+    fn reads_group_names_from_the_mogn_string_table() {
+        let mut bytes = Vec::new();
+        bytes.extend(chunk(b"DHOM", &[0u8; 64]));
+        bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
+        let root = parse_wmo_root(&bytes).expect("a root");
+        assert_eq!(root.group_name(0), Some("room"));
+        assert_eq!(root.group_name(5), Some("antiportal"));
+        assert_eq!(root.group_name(100), None);
     }
 
     #[test]

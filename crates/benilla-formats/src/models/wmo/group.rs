@@ -174,6 +174,8 @@ fn class_nibble(id: u32) -> Option<u8> {
 /// which the reference copies to `grp+0x10` and `+0x2c`/`+0x30`.
 #[derive(Debug, Clone, Copy)]
 pub struct WmoGroupHeader {
+    /// MOGP `+0x00`, an offset into the root's MOGN group-name table.
+    pub name_offset: u32,
     /// `0x8` is exterior, the bit the portal flood defers on; `& 0x48 == 0` is interior.
     pub flags: u32,
     /// First index of this group's portals in [`super::WmoPortals::refs`].
@@ -202,6 +204,7 @@ pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
             .then(|| u32::from_le_bytes([mogp[i], mogp[i + 1], mogp[i + 2], mogp[i + 3]]))
     };
     Some(WmoGroupHeader {
+        name_offset: u32_at(0).unwrap_or(0),
         flags: u32::from_le_bytes([mogp[8], mogp[9], mogp[10], mogp[11]]),
         portal_ref_start: u16::from_le_bytes([mogp[0x24], mogp[0x25]]),
         portal_ref_count: u16::from_le_bytes([mogp[0x26], mogp[0x27]]),
@@ -213,6 +216,42 @@ pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
         },
         group_liquid: u32_at(0x34).unwrap_or(NO_GROUP_LIQUID),
     })
+}
+
+/// A group's antiportal occluder segments (`0x007d81c0`): one per triangle (MOPY count, MOVI/MOVT
+/// order), the edge between the two vertices above the triangle's mean height, model space.
+pub fn wmo_group_antiportal_segments(group_bytes: &[u8]) -> Vec<([f32; 3], [f32; 3])> {
+    let Ok(ParsedWmo::Group(g)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
+        return Vec::new();
+    };
+    let tris = g.material_info.len().min(g.vertex_indices.len() / 3);
+    let mut out = Vec::new();
+    let mut above = [0usize; 2];
+    for ti in 0..tris {
+        let idx = &g.vertex_indices[ti * 3..ti * 3 + 3];
+        let (Some(a), Some(b), Some(c)) = (
+            g.vertex_positions.get(idx[0] as usize),
+            g.vertex_positions.get(idx[1] as usize),
+            g.vertex_positions.get(idx[2] as usize),
+        ) else {
+            continue;
+        };
+        let v = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
+        let mean = ((v[1][2] + v[2][2]) + v[0][2]) * (1.0f32 / 3.0f32);
+        let mut count = 0usize;
+        for (k, p) in v.iter().enumerate() {
+            if mean < p[2] {
+                if count < 2 {
+                    above[count] = k;
+                }
+                count += 1;
+            }
+        }
+        if count >= 2 {
+            out.push((v[above[0]], v[above[1]]));
+        }
+    }
+    out
 }
 
 /// An interior group's render triangles, per-vertex MOCV and per-triangle MOPY: the faces a game
@@ -845,6 +884,50 @@ mod tests {
 
     /// A root without MOHD `0x4`: `groupLiquid` and the tiles carry the type nibble.
     const LEGACY: WmoLiquidRule = WmoLiquidRule { mohd_ids: false };
+
+    /// The antiportal group's occluder segments (`0x7d81c0`): each triangle's edge between the two
+    /// vertices above its mean height; a triangle with one vertex at or below it adds none.
+    #[test]
+    fn an_antiportal_groups_top_edge_is_its_occluder_segment() {
+        let mut hdr = vec![0u8; 68];
+        hdr[0..4].copy_from_slice(&5u32.to_le_bytes()); // MOGP name offset
+        let mut mopy = Vec::new();
+        mopy.extend_from_slice(&[0, 0]);
+        mopy.extend_from_slice(&[0, 0]);
+        let mut movi = Vec::new();
+        for i in [0u16, 1, 2, 3, 4, 5] {
+            movi.extend_from_slice(&i.to_le_bytes());
+        }
+        let mut movt = Vec::new();
+        for p in [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 10.0],
+            [2.0, 0.0, 8.0],
+            [3.0, 0.0, 0.0],
+            [4.0, 0.0, 10.0],
+            [5.0, 0.0, 1.0],
+        ] {
+            for c in p {
+                movt.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let mut payload = hdr;
+        payload.extend(chunk(b"YPOM", &mopy));
+        payload.extend(chunk(b"IVOM", &movi));
+        payload.extend(chunk(b"TVOM", &movt));
+        let mut group = Vec::new();
+        group.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+        group.extend(chunk(b"PGOM", &payload));
+
+        let h = wmo_group_header(&group).expect("group header");
+        assert_eq!(h.name_offset, 5);
+        let segments = wmo_group_antiportal_segments(&group);
+        assert_eq!(
+            segments,
+            vec![([1.0, 0.0, 10.0], [2.0, 0.0, 8.0])],
+            "only the triangle with two vertices above its mean height yields an edge"
+        );
+    }
 
     /// `0x7d7380`: a TRANS vertex halves its RGB and keeps its alpha; any other vertex lifts by
     /// its alpha, `(c + c·a/64) / 2` capped at 255, and goes opaque.

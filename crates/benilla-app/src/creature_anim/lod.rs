@@ -342,6 +342,7 @@ mod tests {
         let mut app = bare_app();
         app.init_resource::<crate::scene_keys::AnimateList>();
         app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+        app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
         app.add_systems(
             PostUpdate,
             crate::scene_keys::cull_scene_anim_list

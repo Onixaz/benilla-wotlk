@@ -2115,6 +2115,7 @@ mod map_link_walk_tests {
             .init_resource::<MapLinkQueue>()
             .init_resource::<crate::scene_keys::AnimateList>()
             .init_resource::<benilla_world::occlusion::OcclusionQueries>()
+            .init_resource::<benilla_world::wmo_portal::SortPortalView>()
             .add_message::<AnimSoundEvent>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(200),

@@ -79,7 +79,8 @@ use benilla_assets::WmoModel;
 use crate::doodad_anim::DoodadAnimHost;
 use crate::terrain_stream::{AreaOrder, FacetMap, ViewFocus};
 use crate::wmo_portal::{
-    CameraInteriorClaim, UnitWmoRoom, WmoPlacementId, WmoPlacementOrder, WmoPortalInstance,
+    CameraInteriorClaim, SortPortalView, UnitWmoRoom, WmoPlacementId, WmoPlacementOrder,
+    WmoPortalInstance,
 };
 
 /// The bucket scale (`0x792f1b`): one bucket per 33.3 yd.
@@ -796,6 +797,12 @@ impl Placed {
 #[derive(Clone, Copy)]
 pub struct SceneCull {
     frustum: Frustum,
+    /// The sort-table cull's frustum (`0x79a7d6` narrows the camera frustum to the portal-view rect
+    /// indoors); the camera's own outdoors.
+    sort_frustum: Frustum,
+    /// Whether the sort-table cull runs: false when an indoor frame reached no exterior portal
+    /// view and the render cleared the table (`0x79aa42`, `0x79aa67`).
+    sort_cull: bool,
     farclip: f32,
     eye: Vec3,
     forward: Vec3,
@@ -865,6 +872,8 @@ impl SceneCull {
         let forward: Vec3 = camera.forward().into();
         Self {
             frustum: *frustum,
+            sort_frustum: *frustum,
+            sort_cull: true,
             farclip,
             eye,
             forward,
@@ -882,6 +891,36 @@ impl SceneCull {
             &Frustum::from_clip_from_world(&clip_from_world),
             farclip,
         )
+    }
+
+    /// [`Self::of_camera`] with the sort-table cull's portal view (`0x79aa56`): indoors the
+    /// frustum narrows to the merged portal-view rect (`0x79a7d6`), or the cull is cleared when no
+    /// exterior portal view was reached (`0x79aa67`).
+    pub fn of_camera_with_sort(
+        camera: &GlobalTransform,
+        projection: &Projection,
+        farclip: f32,
+        sort: &SortPortalView,
+    ) -> Self {
+        let mut cull = Self::of_camera(camera, projection, farclip);
+        if sort.inside {
+            cull.sort_cull = sort.cull_runs();
+            if cull.sort_cull {
+                let [x0, y0, x1, y1] = sort.rect;
+                if x1 > x0 && y1 > y0 {
+                    let clip_from_world =
+                        projection.get_clip_from_view() * camera.to_matrix().inverse();
+                    let ndc = [
+                        x0 * 2.0 - 1.0,
+                        y0 * 2.0 - 1.0,
+                        x1 * 2.0 - 1.0,
+                        y1 * 2.0 - 1.0,
+                    ];
+                    cull.sort_frustum = crate::exterior_cull::window_frustum(ndc, &clip_from_world);
+                }
+            }
+        }
+        cull
     }
 
     /// Whether `frustum` keeps a sphere: no plane has it wholly outside (`0x983d20`, the loop to
@@ -910,15 +949,19 @@ impl SceneCull {
         min_x <= r.max_x && min_y <= r.max_y && min_x + 3 >= r.min_x && min_y + 3 >= r.min_y
     }
 
-    /// Whether the frustum keeps a WoW-axis box, testing the support point along each plane
-    /// (`0x9839e0`, called for a map chunk's box at `0x799df5` and an exterior group's at
-    /// `0x79a205`), with the near and far planes from the camera.
-    fn keeps_box(&self, lo: Vec3, hi: Vec3) -> bool {
+    /// Whether the sort-table cull's frustum keeps a WoW-axis box, testing the support point along
+    /// each plane (`0x9839e0`, called for a map chunk's box at `0x799df5` and an exterior group's
+    /// at `0x79a205`), with the near and far planes from the camera.
+    fn sort_keeps_box(&self, lo: Vec3, hi: Vec3) -> bool {
+        self.keeps_box_in(&self.sort_frustum, lo, hi)
+    }
+
+    fn keeps_box_in(&self, frustum: &Frustum, lo: Vec3, hi: Vec3) -> bool {
         // The WoW-to-Bevy axis map is a signed permutation: Bevy = (-wow.y, wow.z, -wow.x).
         let (lo, hi) = (Vec3::new(-hi.y, lo.z, -hi.x), Vec3::new(-lo.y, hi.z, -lo.x));
         let centre = (lo + hi) * 0.5;
         let half = (hi - lo) * 0.5;
-        for h in &self.frustum.half_spaces[..4] {
+        for h in &frustum.half_spaces[..4] {
             let nd = h.normal_d();
             let n = nd.truncate();
             if n.dot(centre) + nd.w + n.abs().dot(half) < 0.0 {
@@ -926,7 +969,7 @@ impl SceneCull {
             }
         }
         // The fifth plane carries `forward·(p − eye) ≥ -near`: the near wall is at `+near`.
-        let near_plane = self.frustum.half_spaces[4].normal_d();
+        let near_plane = frustum.half_spaces[4].normal_d();
         let near = near_plane.w + near_plane.truncate().dot(self.eye);
         let along = (centre - self.eye).dot(self.forward);
         let depth = self.forward.abs().dot(half);
@@ -1202,6 +1245,10 @@ pub fn object_step(
             };
         }
     }
+    // A cleared sort table (`0x79aa67`) never walks this bucket, so the object is not reached.
+    if !cull.sort_cull {
+        return ModelStep::NotReached;
+    }
     let (min, max) = at.world_box;
     let Some(b) = bucket(view.nearest(min, max)) else {
         return ModelStep::NotReached;
@@ -1210,7 +1257,7 @@ pub fn object_step(
     // buffer with the sphere's radius (`0x793135`) against the heights its bucket's cull reads,
     // before that bucket's own fill (`0x79a806` before `0x79a836`); a hit in any appends it to
     // the left-out list (`0x793205`).
-    if cull.keeps(&cull.frustum, at.centre, at.radius)
+    if cull.keeps(&cull.sort_frustum, at.centre, at.radius)
         && !occlusion.occludes_in_bucket(Vec3::from(bevy_to_wow(at.centre)), at.radius, b)
     {
         ModelStep::Set(SetStep::SortTable(
@@ -1280,6 +1327,10 @@ pub fn doodad_step(
         }
     };
     let Some(instance) = fade.instance else {
+        // Map doodads ride the sort table's chunk culls, skipped when the table is cleared.
+        if !cull.sort_cull {
+            return ModelStep::NotReached;
+        }
         // `0x7c3e70` puts a visible map chunk in the sort table by its facing-near corner vertex
         // point, which `0x792d80` buckets on the horizontal facing plane and `0x6ded60` tail-links;
         // `0x799d40` walks each bucket's chunks in list order and `0x799980` their MCRF lists in
@@ -1298,7 +1349,7 @@ pub fn doodad_step(
                         continue;
                     };
                     // `0x7c3e70` frustum-tests the chunk box [chunk+0x4c] at `0x7c3e7e` and `0x799d40` tests it again at `0x799df5`, both against frustum entry `0xcdb168` and the same box; one `keeps_box` covers both.
-                    if !cull.keeps_box(lo, hi) {
+                    if !cull.sort_keeps_box(lo, hi) {
                         continue;
                     }
                     // `0x7c3e70` hands `0x792d80` the chunk's facing-near corner vertex at its terrain height (`0x7c3eeb`, `0x7c3f0e`); the facing plane's z coefficient is 0 (`0xcd8f98`), so the bucket matches `view.nearest(lo, hi)`.
@@ -1320,7 +1371,7 @@ pub fn doodad_step(
             let r = Vec3::new(fade.radius, fade.radius, 0.0);
             let lo = ((centre - r) / CHUNK).floor() * CHUNK;
             let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
-            if !cull.keeps_box(lo, hi) {
+            if !cull.sort_keeps_box(lo, hi) {
                 return ModelStep::NotReached;
             }
             if let Some(b) = bucket(view.nearest(lo, hi)) {
@@ -1330,7 +1381,7 @@ pub fn doodad_step(
         let Some((b, area, chunk, mcrf)) = best else {
             return ModelStep::NotReached;
         };
-        let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
+        let kept = cull.keeps(&cull.sort_frustum, fade.center, fade.radius);
         return verdict(
             SetStep::SortTable(b, SortLane::Chunk, SortTie::Chunk { area, chunk, mcrf }),
             kept,
@@ -1349,7 +1400,7 @@ pub fn doodad_step(
                 any_sorted = true;
                 // An exterior group's doodads enter the buckets only after its box passes the
                 // frustum (`0x79a205` -> `0x7998a0` at `0x79a242`).
-                if !cull.keeps_box(lo, hi) {
+                if !cull.sort_keeps_box(lo, hi) {
                     continue;
                 }
                 if let Some(b) = bucket(view.nearest(lo, hi)) {
@@ -1410,6 +1461,9 @@ pub fn doodad_step(
         }
         return ModelStep::Stop;
     }
+    if !cull.sort_cull {
+        return ModelStep::NotReached;
+    }
     if !sorted_reached {
         return ModelStep::NotReached;
     }
@@ -1422,7 +1476,7 @@ pub fn doodad_step(
         (Some(own_b), None) => own_b,
     };
     let (cull_bucket, group, modr) = culled_by.unwrap_or((u8::MAX, 0, 0));
-    let kept = cull.keeps(&cull.frustum, fade.center, fade.radius);
+    let kept = cull.keeps(&cull.sort_frustum, fade.center, fade.radius);
     verdict(
         SetStep::SortTable(
             b,
@@ -2971,6 +3025,7 @@ mod tests {
         world.init_resource::<crate::wmo_portal::CameraWmoFog>();
         world.init_resource::<CameraInteriorClaim>();
         world.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        world.init_resource::<crate::wmo_portal::SortPortalView>();
         world.init_resource::<Messages<AssetEvent<WmoModel>>>();
         let handle = world
             .resource_mut::<Assets<WmoModel>>()
@@ -3545,7 +3600,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Assets<WmoModel>>();
-        let (camera, frustum, _) = camera_at([5813.5, 532.5, 652.5]);
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
         let proj = Projection::Perspective(bevy::camera::PerspectiveProjection {
             fov: std::f32::consts::FRAC_PI_2,
             aspect_ratio: 1.0,
@@ -3555,16 +3610,29 @@ mod tests {
         });
         let frame = crate::occlusion::OcclusionFrame::new(&camera, &proj, 1000.0, 571)
             .expect("a perspective frame");
+        let statics = crate::occlusion::StaticOcclusion::new(
+            vec![crate::occlusion::VolumeDef {
+                map_id: 571,
+                flags: 0,
+                verts: vec![
+                    [20.0, -10.0, -10.0],
+                    [20.0, -10.0, 10.0],
+                    [20.0, 10.0, 10.0],
+                    [20.0, 10.0, -10.0],
+                ],
+            }],
+            Vec::new(),
+        );
         let mut queries = crate::occlusion::OcclusionQueries::default();
-        queries.build(&frame, None, None, true);
+        queries.build(&statics, &frame, None, None, true);
         assert!(queries.volume_count() > 0);
         let view = SortView::of_camera(&camera);
         let cull = SceneCull::new(&camera, &frustum, 1000.0);
         let link = MapLinkOrder(1);
         let steps = world
             .run_system_once(move |rooms: SceneRooms| {
-                let near = chest([5830.0, 532.5, 652.5], 0.5);
-                let far = chest([5880.0, 532.5, 652.5], 0.5);
+                let near = chest([30.0, 0.0, 0.0], 0.5);
+                let far = chest([70.0, 0.0, 0.0], 0.5);
                 let empty = crate::occlusion::OcclusionQueries::default();
                 [
                     object_step(&view, &cull, &near, link, None, false, &rooms, &queries),

@@ -122,6 +122,36 @@ pub enum ExteriorWindows {
     Windows(Vec<Rect>),
 }
 
+/// The sort-table cull's portal view (`0x00adf58c`): whether the viewer stands inside a WMO group
+/// (`0x00cd87a4`), the farthest distance (`0x00adf59c`) of the exterior-destination portal views
+/// its walk reached and the union of their screen rects in the render's `[0,1]` coordinates.
+/// Outdoors the depth is 0 and the rect is full screen (`0x0079ab0b`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct SortPortalView {
+    pub inside: bool,
+    pub view_depth: f32,
+    /// `[min_x, min_y, max_x, max_y]` in `[0, 1]` screen coordinates (`0x00adf58c`).
+    pub rect: [f32; 4],
+}
+
+impl Default for SortPortalView {
+    fn default() -> Self {
+        Self {
+            inside: false,
+            view_depth: 0.0,
+            rect: [0.0, 0.0, 1.0, 1.0],
+        }
+    }
+}
+
+impl SortPortalView {
+    /// Whether the sort-table cull runs: outdoors, or indoors with a portal view (`0x0079aa42`
+    /// clears the table when the depth is negative).
+    pub fn cull_runs(&self) -> bool {
+        !self.inside || self.view_depth >= 0.0
+    }
+}
+
 /// Tag on every portal-culled WMO piece (a group submesh, a group's MLIQ surface, a MODD prop): its
 /// placement instance and the absolute groups that can draw it. Geometry and liquid belong to one
 /// group; a prop can be named by many, as the reference admits a prop from any visited group whose
@@ -271,6 +301,7 @@ impl Plugin for WmoPortalPlugin {
         .init_resource::<CameraInteriorClaim>()
         .init_resource::<interior::RoomLinkCursor>()
         .init_resource::<ExteriorWindows>()
+        .init_resource::<SortPortalView>()
         .init_resource::<WmoCullProbe>()
         // In `First`: a building spawned mid-frame casts through its untransformed bounds until
         // the next frame stamps it.
@@ -334,6 +365,7 @@ pub(crate) fn compute_wmo_pvs(
     mut camera_fog: ResMut<CameraWmoFog>,
     mut camera_claim: ResMut<CameraInteriorClaim>,
     mut camera_windows: ResMut<ExteriorWindows>,
+    mut sort_portal: ResMut<SortPortalView>,
     mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
     mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize)>>,
 ) {
@@ -363,6 +395,11 @@ pub(crate) fn compute_wmo_pvs(
     let clip_from_world = proj.get_clip_from_view() * cam_t.to_matrix().inverse();
     let eye_world = cam_t.translation();
     probe.eye = eye_world;
+    // The world camera plane in the portal-distance form `0x7a70d0` reads in model space: the
+    // normalized forward and `-forward · eye`.
+    let cam_vec = Vec3::from(bevy_to_wow(*cam_t.forward())).normalize_or_zero();
+    let eye_wow = Vec3::from(bevy_to_wow(eye_world));
+    let cam_plane_d = -cam_vec.dot(eye_wow);
     // The seed's terrain leg, sampled once for the camera's column.
     let terrain = terrain_height_under(&streamer, &adt_tiles, eye_world);
     // The full camera pose: replaying a dump needs forward, fov and aspect, not just the eye.
@@ -381,6 +418,9 @@ pub(crate) fn compute_wmo_pvs(
     let mut claim: Option<InteriorClaim> = None;
     // `None` is the driver's outside leg: no containing map object, one full-screen walk.
     let mut windows: Option<Vec<Rect>> = None;
+    // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
+    // and full screen (`0x79ab0b`).
+    let mut sort_view: Option<SortPortalView> = None;
     for (entity, mut inst) in &mut instances {
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
@@ -494,6 +534,41 @@ pub(crate) fn compute_wmo_pvs(
                     // already used. Its push test is `0x10008` (`opens_a_window`), not the `0x148`
                     // of `exterior_visible` above.
                     windows = Some(std::mem::take(&mut fresh.windows));
+                    // The sort-table cull's portal view: no exterior portal view leaves the depth
+                    // negative, so the render clears the sort table (`0x79aa42`, `0x79aa67`).
+                    let mut view = SortPortalView {
+                        inside: true,
+                        view_depth: -1.0,
+                        rect: [0.0, 0.0, 0.0, 0.0],
+                    };
+                    if !fresh.sort_views.is_empty() {
+                        let mut depth = 0.0f32;
+                        let (mut min_x, mut min_y, mut max_x, mut max_y) =
+                            (f32::MAX, f32::MAX, -f32::MAX, -f32::MAX);
+                        for &(portal, rect) in &fresh.sort_views {
+                            let [x0, y0, x1, y1] = rect;
+                            min_x = min_x.min((x0 + 1.0) * 0.5);
+                            min_y = min_y.min((y0 + 1.0) * 0.5);
+                            max_x = max_x.max((x1 + 1.0) * 0.5);
+                            max_y = max_y.max((y1 + 1.0) * 0.5);
+                            if let Some(info) = model.portal_infos.get(portal as usize) {
+                                if let Some(verts) = portal_poly(&model.portal_vertices, info) {
+                                    for v in verts {
+                                        let w = Vec3::from(bevy_to_wow(
+                                            world_from_local.transform_point3(wow_to_bevy(*v)),
+                                        ));
+                                        let d = cam_vec.dot(w) + cam_plane_d;
+                                        if d > depth {
+                                            depth = d;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        view.view_depth = depth;
+                        view.rect = [min_x, min_y, max_x, max_y];
+                    }
+                    sort_view = Some(view);
                 }
             }
         }
@@ -527,6 +602,10 @@ pub(crate) fn compute_wmo_pvs(
     };
     if *camera_windows != want_windows {
         *camera_windows = want_windows;
+    }
+    let want_sort = sort_view.unwrap_or_default();
+    if *sort_portal != want_sort {
+        *sort_portal = want_sort;
     }
     if let Some((mut text, path)) = dump_text.zip(dump_to) {
         // The frame's published verdict, after every placement: the claim and the windows.
@@ -697,6 +776,9 @@ pub(crate) struct GroupPvs {
     pub(crate) interior_fog: Vec<bool>,
     /// The deferred exterior-window worklist: one clipped NDC rect per `0x10008` doorway reached, read by Pass 2 and [`ExteriorWindows`].
     pub(crate) windows: Vec<Rect>,
+    /// Each `0x10008` exterior view the interior pass pushed, first push per portal (`0x7a8f20`):
+    /// the portal index and its own NDC screen rect.
+    pub(crate) sort_views: Vec<(u16, Rect)>,
     /// Each visit's group and the screen rect it carried in, in visit order.
     pub(crate) views: Vec<(u16, Rect)>,
     /// Stack steps across every run of the walk this frame, Pass 1 and each Pass-2 replay; the dump
@@ -727,6 +809,8 @@ struct Flood<'a> {
     /// The deferred exterior-window worklist Pass 1 leaves: the client's window records, reset at
     /// the flood's start and filled at each push.
     windows: Vec<Rect>,
+    /// The first-pushed exterior destination portal views (`0x7a8f20`), for `SortPortalView`.
+    sort_views: Vec<(u16, Rect)>,
     /// The client's per-frame portal-word bit `0x4` (`0x7a8f2e` tests, `0x7a8f3b` sets): one exterior view per portal per frame, first push wins.
     portal_pushed: Vec<bool>,
     /// Each visit's group and the rect it carried in.
@@ -825,6 +909,7 @@ impl Flood<'_> {
                             *stamp = true;
                             if opens_a_window(nav, neighbour) {
                                 self.windows.push(inter);
+                                self.sort_views.push((r.portal, prect));
                             }
                         }
                     }
@@ -870,6 +955,7 @@ fn compute_pvs_traced<T: FloodTrace>(
         visible: vec![false; nav.len()],
         interior_fog: vec![false; nav.len()],
         windows: Vec::new(),
+        sort_views: Vec::new(),
         portal_pushed: vec![false; model.portal_infos.len()],
         views: Vec::new(),
         iters: 0,
@@ -995,6 +1081,7 @@ fn compute_pvs_traced<T: FloodTrace>(
         visible: flood.visible,
         interior_fog: flood.interior_fog,
         windows: flood.windows,
+        sort_views: flood.sort_views,
         views: flood.views,
         iters: flood.iters,
     }
@@ -2336,6 +2423,7 @@ mod tests {
             }],
             portal_refs: Vec::new(),
             group_nav: Vec::new(),
+            group_occluder_segments: Vec::new(),
             fogs: Vec::new(),
             skybox: None,
             group_collision_tris: Vec::new(),
@@ -2381,6 +2469,7 @@ mod tests {
         world.init_resource::<CameraWmoFog>();
         world.init_resource::<CameraInteriorClaim>();
         world.init_resource::<ExteriorWindows>();
+        world.init_resource::<SortPortalView>();
         world.init_resource::<Messages<AssetEvent<WmoModel>>>();
         let handle = world
             .resource_mut::<Assets<WmoModel>>()
@@ -2565,5 +2654,80 @@ mod tests {
             (0, 1),
             "the first visited room, the taproom, takes it"
         );
+    }
+
+    /// Runs the frame's flood (`compute_wmo_pvs`) over `model` at the origin from the camera at
+    /// `eye` looking along WoW +X, returning the published sort-portal view (`0xadf58c`).
+    fn sort_portal_of(model: WmoModel, eye: [f32; 3]) -> SortPortalView {
+        use bevy::camera::PerspectiveProjection;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        world.init_resource::<Assets<AdtTile>>();
+        world.init_resource::<TerrainStreamer>();
+        world.init_resource::<WmoCullProbe>();
+        world.init_resource::<CameraWmoFog>();
+        world.init_resource::<CameraInteriorClaim>();
+        world.init_resource::<ExteriorWindows>();
+        world.init_resource::<SortPortalView>();
+        world.init_resource::<Messages<AssetEvent<WmoModel>>>();
+        let groups = model.group_nav.len();
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let camera = Transform::from_translation(wow_to_bevy(eye))
+            .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
+        let projection = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        };
+        world.spawn((
+            WorldCamera,
+            GlobalTransform::from(camera),
+            Projection::Perspective(projection),
+        ));
+        world.spawn(WmoPortalInstance {
+            handle,
+            world_from_local: Affine3A::IDENTITY,
+            name_set: 0,
+            visible: vec![true; groups],
+            interior_fog: vec![false; groups],
+            liquid_visited: vec![false; groups],
+            views: Vec::new(),
+            flooded: vec![None; groups],
+        });
+        world
+            .run_system_once(compute_wmo_pvs)
+            .expect("the flood runs");
+        *world.resource::<SortPortalView>()
+    }
+
+    /// The sort-table cull's portal view (`0xadf58c`): indoors the farthest exterior-destination
+    /// doorway's plane distance (`0xadf59c`, `0x7a70d0`) over the first-pushed portal views
+    /// (`0x7a8f20`), with their merged screen rect.
+    #[test]
+    fn the_sort_portal_view_reads_the_exterior_doorways_depth() {
+        let view = sort_portal_of(two_windows_model(false), [-3.0, 0.0, 1.0]);
+        assert!(view.inside, "the camera is inside the building");
+        assert!(
+            (view.view_depth - 3.5).abs() < 1e-4,
+            "the farthest exterior doorway at x = 0.5 is 3.5 yd ahead: got {}",
+            view.view_depth
+        );
+        assert!(view.rect[2] > view.rect[0] && view.rect[3] > view.rect[1]);
+        assert!(view.cull_runs(), "a portal view keeps the sort-table cull");
+    }
+
+    /// Indoors with no exterior portal view reached, the published depth stays negative and the
+    /// sort table is cleared (`0x79aa42`, `0x79aa67`).
+    #[test]
+    fn a_sealed_room_publishes_no_portal_view_and_clears_the_sort_table() {
+        let mut model = two_windows_model(false);
+        model.portal_refs.clear();
+        let view = sort_portal_of(model, [-3.0, 0.0, 1.0]);
+        assert!(view.inside);
+        assert_eq!(view.view_depth, -1.0);
+        assert!(!view.cull_runs());
     }
 }
