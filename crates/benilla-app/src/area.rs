@@ -16,11 +16,12 @@
 //!   (`0x7a1923`-`0x7a1942`); benilla spawns static placements only, so its def flags carry no
 //!   `0x400`.
 //! - The indoor bit `IsIndoors` reads (`0x71b7f0` -> `0x77fbf0`) is read every frame from the
-//!   player's link list, cast only on a pose move (`0x780240`) or a building residency change: the
-//!   claimed group is outdoors when exterior, unless its `WMOAreaTable` row's flag `0x4` forces
-//!   outdoors or `0x2` forces indoors; over terrain the leaf row's flags `0x4000000` (outdoors)
-//!   and `0x2000000` (indoors) decide. The zone event's own indoor bit is `0x77f090` (`0x7a1480`
-//!   at `0x78f1c6`): the claimed group lacks `0x8`.
+//!   player's link list, cast on a pose move (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or a
+//!   placement change (the empty-list relink `0x7a1e90` calls `0x7a1bc0` at `0x7a2057`, keyed on
+//!   the placement spawn epoch): the claimed group is outdoors when exterior, unless its
+//!   `WMOAreaTable` row's flag `0x4` forces outdoors or `0x2` forces indoors; over terrain the
+//!   leaf row's flags `0x4000000` (outdoors) and `0x2000000` (indoors) decide. The zone event's
+//!   own indoor bit is `0x77f090` (`0x7a1480` at `0x78f1c6`): the claimed group lacks `0x8`.
 //! - Indoor naming: while indoors in the same group the whole updater is skipped. On a change, the
 //!   whole-WMO row overrides the zone slot and nulls the subzone when its name is non-empty and
 //!   differs from the subzone; an unnamed row resolves through its `AreaTableID`, a missing row
@@ -850,14 +851,14 @@ fn flyable_area(areas: &AreaTableCatalog, ids: ZoneIds) -> bool {
         .is_some_and(|r| r.flags & 0x400 != 0 && r.flags & 0x2000_0000 == 0)
 }
 
-/// `0x780240`'s pose test (`positionDelta.SquaredMag() > 0.000001`, `vec2`, box and sphere deltas
-/// over `0.0001`): the entity's link list is rebuilt (`0x7a1bc0` at `0x7804e9`) only once its pose
-/// moves.
+/// `0x780240`'s pose test: the entity's link list is rebuilt (`0x7a1bc0` at `0x7804e9`) once its
+/// position moves more than 0.000001 squared or its box or sphere delta more than 0.0001.
 const LINK_RELINK_EPS_SQ: f32 = 1.0e-6;
 
-/// The player's link cast between moves: the map entity's link list, which 12340 rebuilds only
-/// when its pose moves (`0x780240` -> `0x7a1bc0`) and which a building streaming in or out
-/// re-casts (`WmoResidency::generation`).
+/// The player's link cast between changes: the map entity's link list, which 12340 rebuilds when
+/// its pose moves (`0x780240` -> `0x7a1bc0` at `0x7804e9`) or when the list is empty (`0x7a1e90`
+/// calls `0x7a1bc0` at `0x7a2057`); benilla re-casts on the placement spawn epoch, which moves on
+/// every placement spawn, handoff and release.
 #[derive(Resource, Default)]
 struct PlayerLinkCast {
     last: Option<PlayerLinkSample>,
@@ -867,23 +868,23 @@ struct PlayerLinkCast {
 struct PlayerLinkSample {
     pos: Vec3,
     mid: Vec3,
-    generation: u32,
+    spawn_epoch: u64,
     claimed: Option<benilla_world::terrain_stream::WmoGroupAt>,
     group_flags: u32,
 }
 
 impl PlayerLinkCast {
     /// The claim at `pos`/`mid`: a fresh `0x77fbf0` link sample only when the player moved, the
-    /// resident buildings changed, or no sample was cast yet; a standing player casts nothing.
+    /// placement epoch moved, or no sample was cast yet; a standing player casts nothing.
     fn sample(
         &mut self,
         area: &benilla_world::terrain_stream::AreaAtPosition,
         pos: Vec3,
         mid: Vec3,
-        generation: u32,
+        spawn_epoch: u64,
     ) -> (Option<benilla_world::terrain_stream::WmoGroupAt>, u32) {
         let stale = self.last.is_none_or(|last| {
-            last.generation != generation
+            last.spawn_epoch != spawn_epoch
                 || last.pos.distance_squared(pos) > LINK_RELINK_EPS_SQ
                 || last.mid.distance_squared(mid) > LINK_RELINK_EPS_SQ
         });
@@ -892,7 +893,7 @@ impl PlayerLinkCast {
             self.last = Some(PlayerLinkSample {
                 pos,
                 mid,
-                generation,
+                spawn_epoch,
                 claimed,
                 group_flags,
             });
@@ -904,20 +905,20 @@ impl PlayerLinkCast {
 
 /// The player's live place (`0x71b7f0` -> `0x77fbf0` on the active player's map entity), read each
 /// frame from the player's link claim and `0x51a1d0`'s zone-step area row; the link cast runs only
-/// on a move or a residency change.
+/// on a move or a placement change.
 fn refresh_player_place(
     area: &benilla_world::terrain_stream::AreaAtPosition,
     players: &Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
     areas: &AreaTableCatalog,
     ids: ZoneIds,
-    generation: u32,
+    spawn_epoch: u64,
     cast: &mut PlayerLinkCast,
     place: &mut PlayerPlace,
 ) {
     let outdoors = match players.single() {
         Ok((tf, body)) => {
             let (pos, mid) = unit_pose(tf, body);
-            let (claimed, group_flags) = cast.sample(area, pos, mid, generation);
+            let (claimed, group_flags) = cast.sample(area, pos, mid, spawn_epoch);
             match claimed {
                 Some(group) => group_outdoors(group.exterior, group_flags),
                 None => {
@@ -993,7 +994,7 @@ fn world_area_step(
     area: benilla_world::terrain_stream::AreaAtPosition,
     players: Query<(&Transform, Option<&benilla_world::world_unit::WorldUnit>), With<SelfPlayer>>,
     ids: Option<Res<ZoneIds>>,
-    residency: Option<Res<benilla_world::interior::WmoResidency>>,
+    placements: Option<Res<benilla_world::terrain_stream::Placements>>,
     mut place: ResMut<PlayerPlace>,
     mut cast: ResMut<PlayerLinkCast>,
 ) {
@@ -1013,7 +1014,7 @@ fn world_area_step(
         &players,
         &areas.0,
         ids.as_deref().copied().unwrap_or_default(),
-        residency.as_deref().map_or(0, |r| r.generation()),
+        placements.as_deref().map_or(0, |p| p.spawn_epoch()),
         &mut cast,
         &mut place,
     );

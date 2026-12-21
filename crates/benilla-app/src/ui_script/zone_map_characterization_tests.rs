@@ -1532,7 +1532,8 @@ fn the_zone_update_reads_the_active_movers_position_then_the_players() {
 }
 
 /// A one-group flat building at `pos` (Bevy space): `wmo_id`, `name_set` and its group's MOGP
-/// uniqueID `group_id`, a streamed spawn whose residency generation moves with it.
+/// uniqueID `group_id`, a streamed spawn whose residency generation and placement epoch move with
+/// it.
 fn spawn_building(
     rig: &mut Rig,
     pos: bevy::prelude::Vec3,
@@ -1540,18 +1541,21 @@ fn spawn_building(
     name_set: u16,
     group_id: u32,
 ) {
-    let handle = spawn_building_raw(rig, pos, wmo_id, name_set, group_id);
+    let (handle, _) = spawn_building_raw(rig, pos, wmo_id, name_set, group_id);
     note_resident(rig, handle);
 }
 
-/// [`spawn_building`] with no residency change, so a test can drive the generation itself.
+/// [`spawn_building`] with no residency or placement change, so a test can drive them itself.
 fn spawn_building_raw(
     rig: &mut Rig,
     pos: bevy::prelude::Vec3,
     wmo_id: u32,
     name_set: u16,
     group_id: u32,
-) -> bevy::prelude::Handle<benilla_assets::WmoModel> {
+) -> (
+    bevy::prelude::Handle<benilla_assets::WmoModel>,
+    bevy::prelude::Entity,
+) {
     use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel};
     let floor = vec![
         [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
@@ -1581,27 +1585,51 @@ fn spawn_building_raw(
         .world_mut()
         .resource_mut::<bevy::prelude::Assets<WmoModel>>()
         .add(model);
+    let entity = spawn_instance(rig, pos, handle.clone(), name_set, 1);
+    (handle, entity)
+}
+
+/// Spawn a `groups`-group WMO placement entity at `pos` for a model already loaded as `handle`.
+fn spawn_instance(
+    rig: &mut Rig,
+    pos: bevy::prelude::Vec3,
+    handle: bevy::prelude::Handle<benilla_assets::WmoModel>,
+    name_set: u16,
+    groups: usize,
+) -> bevy::prelude::Entity {
     rig.app
         .world_mut()
         .spawn(benilla_world::wmo_portal::WmoPortalInstance {
-            handle: handle.clone(),
+            handle,
             world_from_local: bevy::math::Affine3A::from_translation(pos),
             name_set,
-            visible: vec![true],
-            interior_fog: vec![false],
-            liquid_visited: vec![false],
+            visible: vec![true; groups],
+            interior_fog: vec![false; groups],
+            liquid_visited: vec![false; groups],
             views: Vec::new(),
-            flooded: vec![None],
-        });
-    handle
+            flooded: vec![None; groups],
+        })
+        .id()
 }
 
-/// Note `handle` in the residency registry, as the stream's mirror does for a spawned building.
+/// Note `handle` in the residency registry and bump the placement epoch, as the stream's spawn
+/// does for a spawned building.
 fn note_resident(rig: &mut Rig, handle: bevy::prelude::Handle<benilla_assets::WmoModel>) {
     rig.app
         .world_mut()
         .resource_mut::<benilla_world::interior::WmoResidency>()
         .update([handle.id()]);
+    note_placement(rig);
+}
+
+/// Bump the placement spawn epoch, as a placement spawn, handoff or release does.
+fn note_placement(rig: &mut Rig) {
+    benilla_world::terrain_stream::seed_test_placement_change(
+        &mut rig
+            .app
+            .world_mut()
+            .resource_mut::<benilla_world::terrain_stream::Placements>(),
+    );
 }
 
 /// A building at `pos` (Bevy space) whose WMO groups are `groups`, one entry per raw group index
@@ -1614,18 +1642,21 @@ fn spawn_building_groups(
     name_set: u16,
     groups: &[(u32, u32, bool)],
 ) {
-    let handle = spawn_building_groups_raw(rig, pos, wmo_id, name_set, groups);
+    let (handle, _) = spawn_building_groups_raw(rig, pos, wmo_id, name_set, groups);
     note_resident(rig, handle);
 }
 
-/// [`spawn_building_groups`] with no residency change.
+/// [`spawn_building_groups`] with no residency or placement change.
 fn spawn_building_groups_raw(
     rig: &mut Rig,
     pos: bevy::prelude::Vec3,
     wmo_id: u32,
     name_set: u16,
     groups: &[(u32, u32, bool)],
-) -> bevy::prelude::Handle<benilla_assets::WmoModel> {
+) -> (
+    bevy::prelude::Handle<benilla_assets::WmoModel>,
+    bevy::prelude::Entity,
+) {
     use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel};
     let floor = vec![
         [[-10.0, -10.0, 0.0], [10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
@@ -1662,19 +1693,8 @@ fn spawn_building_groups_raw(
         .world_mut()
         .resource_mut::<bevy::prelude::Assets<WmoModel>>()
         .add(model);
-    rig.app
-        .world_mut()
-        .spawn(benilla_world::wmo_portal::WmoPortalInstance {
-            handle: handle.clone(),
-            world_from_local: bevy::math::Affine3A::from_translation(pos),
-            name_set,
-            visible: vec![true; groups.len()],
-            interior_fog: vec![false; groups.len()],
-            liquid_visited: vec![false; groups.len()],
-            views: Vec::new(),
-            flooded: vec![None; groups.len()],
-        });
-    handle
+    let entity = spawn_instance(rig, pos, handle.clone(), name_set, groups.len());
+    (handle, entity)
 }
 
 /// The zone feedback writes the WMO group id beside the zone and area ids (`0x5204e4`,
@@ -2723,11 +2743,12 @@ fn the_player_place_reads_the_live_link_before_the_zone_step() {
 }
 
 /// `0x77fbf0` walks the link list the player's map entity holds, which `0x780240` rebuilds
-/// (`0x7a1bc0` at `0x7804e9`) only on a pose move; benilla also re-casts when a building streams
-/// in or out (`WmoResidency::generation`). A standing player with no residency change casts
-/// nothing; a move or a residency change re-casts.
+/// (`0x7a1bc0` at `0x7804e9`) on a pose move and `0x7a1e90` rebuilds whenever the list is empty
+/// (`0x7a204b`-`0x7a2057`), so a building that leaves re-casts on the next tick; benilla keys the
+/// same re-test on the placement spawn epoch. A standing player with no placement change casts
+/// nothing; a move or a placement change re-casts.
 #[test]
-fn the_player_place_casts_only_on_a_move_or_a_residency_change() {
+fn the_player_place_casts_on_a_move_or_a_placement_change() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -2745,13 +2766,13 @@ fn the_player_place_casts_only_on_a_move_or_a_residency_change() {
             .indoors
     };
     assert!(!indoors(&rig));
-    // A raw placement over the standing player with the residency generation untouched: the
-    // stored link list is not rebuilt, so the place stays outdoors.
-    let handle = spawn_building_raw(&mut rig, here_bevy, 656, 0, 478);
+    // A raw placement over the standing player with no placement change: the stored link list is
+    // not rebuilt, so the place stays outdoors.
+    let (handle, claimed) = spawn_building_raw(&mut rig, here_bevy, 656, 0, 478);
     rig.run(1);
     assert!(
         !indoors(&rig),
-        "a standing player casts no link, even with a building spawned over it"
+        "a standing player casts no link without a placement change"
     );
     // Moving the player re-casts (`0x780240` relinks the entity on a pose move).
     rig.app.world_mut().resource_mut::<MoveInIdle>().0 =
@@ -2761,29 +2782,39 @@ fn the_player_place_casts_only_on_a_move_or_a_residency_change() {
         indoors(&rig),
         "the moved player re-cast into the interior group"
     );
-    // The building leaves with no residency change: the standing player keeps its last link.
-    let placed: Vec<_> = {
-        let world = rig.app.world_mut();
-        let mut q = world.query_filtered::<
-            bevy::prelude::Entity,
-            bevy::prelude::With<benilla_world::wmo_portal::WmoPortalInstance>,
-        >();
-        q.iter(world).collect()
-    };
-    for e in placed {
-        rig.app.world_mut().despawn(e);
-    }
-    rig.run(1);
-    assert!(
-        indoors(&rig),
-        "a building leaving re-casts only with the residency generation"
-    );
-    // A residency change re-casts: no building remains, so the place turns outdoors.
-    note_resident(&mut rig, handle);
+    // The claimed building leaves while its model stays resident: the placement change re-casts
+    // on the next tick, as the empty-list relink does (`0x7a204b`-`0x7a2057`).
+    rig.app.world_mut().despawn(claimed);
+    note_placement(&mut rig);
     rig.run(1);
     assert!(
         !indoors(&rig),
-        "the residency change re-cast with the building gone"
+        "the claimed building leaving re-casts with no residency change"
+    );
+    // A second copy of the resident model arrives over the standing player: the residency set is
+    // unchanged and the placement change re-casts on the next tick (`0x7a2057`).
+    let copy = spawn_instance(&mut rig, here_bevy, handle.clone(), 0, 1);
+    note_placement(&mut rig);
+    rig.run(1);
+    assert!(
+        indoors(&rig),
+        "a second copy of a resident model re-casts on its arrival"
+    );
+    // The player's copy leaves while another copy of the same model stays: the placement change
+    // re-casts again with the residency set still unchanged.
+    let _far = spawn_instance(
+        &mut rig,
+        here_bevy + bevy::prelude::Vec3::X * 100.0,
+        handle.clone(),
+        0,
+        1,
+    );
+    rig.app.world_mut().despawn(copy);
+    note_placement(&mut rig);
+    rig.run(1);
+    assert!(
+        !indoors(&rig),
+        "the player's copy leaving re-casts while another copy of the model stays"
     );
 }
 

@@ -165,7 +165,7 @@ struct TileState {
 
 /// Doodad and WMO placements, spawned once and refcounted across the tiles that list them.
 #[derive(Resource, Default)]
-pub(crate) struct Placements {
+pub struct Placements {
     /// By MDDF/MODF uniqueId.
     by_id: HashMap<u32, Placement>,
     /// The material dedup, so submeshes sharing a look share one handle and batch.
@@ -189,6 +189,17 @@ impl Placements {
             .flat_map(|p| p.entities.iter().copied())
             .collect()
     }
+
+    /// The placement spawn/handoff/release epoch: moves wherever a placement spawns or leaves.
+    pub fn spawn_epoch(&self) -> u64 {
+        self.spawn_epoch
+    }
+}
+
+/// Bump the placement epoch for a headless rig that spawns or despawns a placement entity by
+/// hand, as a streamed spawn or a release does.
+pub fn seed_test_placement_change(placements: &mut Placements) {
+    placements.spawn_epoch = placements.spawn_epoch.wrapping_add(1);
 }
 
 /// A shared placement: its model, transform and spawned entities.
