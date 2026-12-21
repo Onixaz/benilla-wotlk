@@ -3723,8 +3723,8 @@ pub(crate) fn arm_aura_state_fx(
             );
         }
     }
-    // A display change re-adds every slot from the last, active or not; a stored one is skipped
-    // and a hidden one stays unstored (`0x728e70`).
+    // A display change re-adds every slot from the last through the applied core (`0x728e70`,
+    // calls at `0x728f3e`), active or not; a stored one is skipped and a hidden one stays unstored.
     for swap in swaps.read() {
         let AuraArmState {
             slots, deferred, ..
@@ -3739,6 +3739,14 @@ pub(crate) fn arm_aura_state_fx(
                 continue;
             }
             s.armed = true;
+            // `0x724a69`-`0x724acf`: the re-add's aura-78 arm stores the kit's AnimID too.
+            if let Some(anim) = mount_anim_of(spells, &visuals.0, s.spell_id) {
+                if let Ok(mut mount) = mount_anims.get_mut(entity) {
+                    if mount.0 != anim {
+                        mount.0 = anim;
+                    }
+                }
+            }
             let from = auras
                 .iter()
                 .find(|a| a.slot == s.slot)

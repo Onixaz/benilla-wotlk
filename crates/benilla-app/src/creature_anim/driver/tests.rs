@@ -9379,4 +9379,22 @@ mod mount_anim_pins {
             "the carpet seat takes the base from the locked Knockdown"
         );
     }
+
+    /// `0x728e70` re-adds every slot through the applied core (`0x728f3e`), so an inactive
+    /// (unfired) mount slot stores the kit's AnimID on a display change and seats the rider.
+    #[test]
+    fn a_display_change_stores_an_inactive_mount_slots_kit_anim() {
+        let mut app = pin_state_kit_app(&[mount_spell(CARPET, CARPET_KIT, CARPET_ANIM)]);
+        let unit = spawn(&mut app, rider(&[CARPET_ANIM]), false);
+        app.update();
+        auras(&mut app, unit, &[(0, CARPET, 0)]);
+        assert_eq!(stored(&app, unit), MOUNT, "an inactive slot never armed");
+        assert_eq!(gait_of(&app, unit), Some(MOUNT));
+        app.world_mut()
+            .write_message(crate::entities::DisplaySwapped { entity: unit });
+        app.update();
+        assert_eq!(stored(&app, unit), CARPET_ANIM);
+        assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+        assert!(plays(&app, unit, 10), "the carpet seat clip");
+    }
 }
