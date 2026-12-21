@@ -3323,16 +3323,18 @@ pub(super) fn route_cast_visuals(
     channel_cache.retain(|e, _| units.contains(*e));
 }
 
-/// One aura slot as the applied core keeps it (`unit+0xedc`): the slot's spell, and whether the
-/// core stored it there, which a visible add or display-change re-add does (`0x72499a`,
-/// `0x728e70`) and a channel clear undoes (`0x73eb50`).
+/// One aura slot as the applied core keeps it (`unit+0xedc`): the slot's live spell and effect
+/// bit, and the spell the core stored there (`0x72499a`), which a visible add or display-change
+/// re-add sets (`0x728e70`) and a channel clear undoes (`0x73eb50`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArmedSlot {
     slot: u8,
     spell_id: u32,
     /// An effect bit was set, the reader's add and removal test (`0x72f8e1`).
     active: bool,
-    armed: bool,
+    /// The stored spell id (`0x72499a`), 0 for none: it can differ from the live spell when a
+    /// higher-priority stored spell keeps the slot (`0x72490a`-`0x724923`).
+    stored: u32,
 }
 
 /// What [`arm_aura_state_fx`] keeps between frames.
@@ -3473,8 +3475,9 @@ fn mount_anim_of(
 /// Arm and reap each aura slot's state kit (stage 2) off the unit's [`UnitAuras`], per slot as
 /// 12340 does: a slot taking a spell plays its kit, also on a unit streamed in mid-aura (its first
 /// `SMSG_AURA_UPDATE_ALL`), and a slot losing it clears the spell. 12340's applied core
-/// (`0x724820`) stores the slot's spell whatever its visual, skips a slot already holding it, and
-/// plays the spell's `SpellVisual` state kit (column 4, `+0x10`) at stage 2 through the unit's kit
+/// (`0x724820`) stores the slot's spell whatever its visual, skips a slot already holding it or a
+/// stored spell of higher priority (`0x72490a`-`0x724923`), and plays the spell's `SpellVisual`
+/// state kit (column 4, `+0x10`) at stage 2 through the unit's kit
 /// player (`0x745230`) with that slot's creator as the play's guid (`0x724c77`). Its removal core
 /// (`0x71e930`) runs only for a stored slot: it clears every effect of the spell on the unit
 /// (`0x743b40(spellId, force=1)`, `0x71ebda`), so losing one of two slots holding a spell takes
@@ -3555,6 +3558,23 @@ pub(crate) fn arm_aura_state_fx(
             .map_or(0, |d| d.aura_vision_mask());
         (mask, mask == 0 || vision & mask != 0)
     };
+    // `0x724820`'s stored-slot gates before the store (`0x72499a`): the same stored spell
+    // returns (`0x7248ce`-`0x7248d0`), a stored spell whose row has a higher priority returns
+    // (`0x7248f8`-`0x724923`), and the vision gate returns when hidden (`0x724979`).
+    let store_gate = |stored: u32, new_spell: u32| {
+        if stored != 0 {
+            if stored == new_spell {
+                return false;
+            }
+            if let Some(current) = spells.catalog.get(stored) {
+                let incoming = spells.catalog.get(new_spell).map_or(0, |d| d.priority);
+                if current.priority > incoming {
+                    return false;
+                }
+            }
+        }
+        shown(new_spell).1
+    };
     // The slot's own creator is the play's guid (`0x724c77`); an unstreamed one names no unit.
     let creator = |guid: u64| {
         Some(guid)
@@ -3617,8 +3637,9 @@ pub(crate) fn arm_aura_state_fx(
             left.spell_id,
         );
         for s in state.slots.get_mut(&left.entity).into_iter().flatten() {
-            if s.spell_id == left.spell_id {
-                s.armed = false;
+            // `0x73eb50` clears every stored slot holding the leaving channel spell.
+            if s.stored == left.spell_id {
+                s.stored = 0;
             }
         }
     }
@@ -3660,60 +3681,63 @@ pub(crate) fn arm_aura_state_fx(
         };
         // The removal core clears a stored slot before any add (`0x72f5d0`); its mount reset runs
         // before the stored-slot check, for every slot that leaves (`0x71e930`, `0x71eb0f`).
-        let mut removed: Vec<u32> = prev
-            .iter()
-            .filter(|p| p.armed && leaves(p))
-            .map(|p| p.spell_id)
-            .collect();
-        let mut vanished: Vec<u32> = prev
-            .iter()
-            .filter(|p| leaves(p))
-            .map(|p| p.spell_id)
-            .collect();
+        // Each entry is `(stored spell, leaving spell)`: the stored one keys the effect clear
+        // (`0x71ebda`) and the leaving one the state-done kit (`0x71eb11`).
+        let mut vanished: Vec<u32> = Vec::new();
+        let mut removed: Vec<(u32, u32)> = Vec::new();
+        for p in prev.iter().filter(|p| leaves(p)) {
+            vanished.push(p.spell_id);
+            if p.stored != 0 {
+                removed.push((p.stored, p.spell_id));
+            }
+        }
         let mut added = Vec::new();
         let mut next = Vec::with_capacity(now.len());
         for &(slot, spell_id, active, caster) in &now {
             let (mask, shown) = shown(spell_id);
-            let old = prev
-                .iter()
-                .find(|p| p.slot == slot && p.spell_id == spell_id);
-            let was = old.is_some_and(|p| p.armed);
-            let armed = match old {
-                // A vision change on its mask adds or removes it, active or not (`0x727a70`).
-                _ if mask & vision_changed != 0 => shown,
-                // The reader adds a slot turning active and removes one losing it (`0x72f8e1`).
-                Some(p) if p.active == active => p.armed,
-                Some(p) => active && (p.armed || shown),
-                None => active && shown,
-            };
-            // `0x727a70` runs the removal core for every slot whose mask hits the changed bits.
-            if mask & vision_changed != 0 && !shown {
+            let old = prev.iter().find(|p| p.slot == slot);
+            let old_stored = old.map_or(0, |p| p.stored);
+            // `0x72f7a1`-`0x72f7cc`: the old live slot was active and is not the same spell still
+            // live, so the removal core ran for it above and cleared its stored slot.
+            let left = old.is_some_and(|p| {
+                p.spell_id != 0 && p.active && !(p.spell_id == spell_id && active)
+            });
+            // `0x727a70` removes a slot whose mask hits the changed vision bits when now hidden.
+            let hidden = mask & vision_changed != 0 && !shown;
+            if hidden {
                 vanished.push(spell_id);
+                if !left && old_stored != 0 {
+                    removed.push((old_stored, spell_id));
+                }
+            }
+            // The stored slot is cleared by a removal (`0x71e930`), else kept across frames.
+            let mut stored = if left || hidden { 0 } else { old_stored };
+            // `0x72f8e4`-`0x72f97d`: the reader adds a touched slot turning active with a new
+            // spell; `0x727a70` re-adds a slot whose mask gained vision, active or not.
+            let reader_add = active && !old.is_some_and(|p| p.spell_id == spell_id && p.active);
+            let vision_add = mask & vision_changed != 0 && shown;
+            if (reader_add || vision_add) && store_gate(stored, spell_id) {
+                // `0x72499a` stores the spell; the mount arm and kit play follow the store.
+                stored = spell_id;
+                added.push((spell_id, caster));
             }
             next.push(ArmedSlot {
                 slot,
                 spell_id,
                 active,
-                armed,
+                stored,
             });
-            match (was, armed) {
-                (true, false) => {
-                    // A slot the reader already removed is not reaped twice.
-                    if !old.is_some_and(|p| p.armed && leaves(p)) {
-                        removed.push(spell_id);
-                    }
-                }
-                // A stored slot keeps its spell's kits (`0x7248a8`).
-                (false, true) => added.push((spell_id, caster)),
-                _ => {}
-            }
         }
         state.slots.insert(entity, next);
         // `0x71e930`: our own player's mount animation returns to 91 when a mount aura's state kit
         // AnimID it still holds leaves; another unit keeps the value.
         if Some(entity) == self_entity {
             if let Ok(mut mount) = mount_anims.get_mut(entity) {
-                for &spell_id in vanished.iter().chain(removed.iter()) {
+                for spell_id in vanished
+                    .iter()
+                    .copied()
+                    .chain(removed.iter().map(|&(_, leaving)| leaving))
+                {
                     if let Some(anim) = mount_anim_of(spells, &visuals.0, spell_id) {
                         if mount.0 == anim && mount.0 != select::MOUNT {
                             mount.0 = select::MOUNT;
@@ -3722,9 +3746,9 @@ pub(crate) fn arm_aura_state_fx(
                 }
             }
         }
-        for spell_id in removed {
-            debug!("anim: aura state kit reaped ({entity}, spell {spell_id})");
-            let kit = state_kit(spell_id);
+        for (stored, leaving) in removed {
+            debug!("anim: aura state kit reaped ({entity}, spell {stored})");
+            let kit = state_kit(stored);
             clear_spell_effects(
                 &mut fx,
                 &mut procs,
@@ -3732,10 +3756,13 @@ pub(crate) fn arm_aura_state_fx(
                 &mut clears,
                 kit.as_ref(),
                 entity,
-                spell_id,
+                stored,
             );
-            // Then the state-done kit (`0x71eb11`).
-            done.write(StateDoneKit { entity, spell_id });
+            // Then the state-done kit (`0x71eb11`) from the leaving spell's row.
+            done.write(StateDoneKit {
+                entity,
+                spell_id: leaving,
+            });
         }
         for (spell_id, caster) in added {
             // `0x724820`: a mount aura stores its first visual's state kit AnimID as the unit's
@@ -3761,11 +3788,15 @@ pub(crate) fn arm_aura_state_fx(
         else {
             continue;
         };
-        for s in slots.iter_mut().rev().filter(|s| !s.armed) {
-            if !shown(s.spell_id).1 {
+        for s in slots.iter_mut().rev() {
+            // `0x728ed9`-`0x728f34`: an empty slot or one with no Spell row is skipped.
+            if s.spell_id == 0 || spells.catalog.get(s.spell_id).is_none() {
                 continue;
             }
-            s.armed = true;
+            if !store_gate(s.stored, s.spell_id) {
+                continue;
+            }
+            s.stored = s.spell_id;
             // `0x724a69`-`0x724acf`: the re-add's aura-78 arm stores the kit's AnimID too.
             if let Some(anim) = mount_anim_of(spells, &visuals.0, s.spell_id) {
                 if let Ok(mut mount) = mount_anims.get_mut(entity) {

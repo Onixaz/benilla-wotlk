@@ -222,6 +222,9 @@ pub struct SpellDisplay {
     /// `ActiveIconID` (column 134) as stored: nonzero makes a second press cancel the spell's live
     /// aura. The client tests the id, not the texture.
     pub active_icon_id: u32,
+    /// `SpellPriority` (column 135, signed, `SpellRec+0x21c`): the applied core keeps a slot whose
+    /// stored spell has a higher priority than the incoming one (`0x72490a`-`0x724923`).
+    pub priority: i32,
     /// `Description` enUS (column 170): the tooltip body, its `$` tokens unsubstituted.
     pub description: Option<String>,
     /// `AuraDescription` enUS (column 187): the buff or debuff icon's tooltip.
@@ -367,6 +370,7 @@ impl Default for SpellDisplay {
             stance_bar_order: 0,
             active_icon: None,
             active_icon_id: 0,
+            priority: 0,
             description: None,
             aura_description: None,
             description_variables_id: 0,

@@ -7704,6 +7704,7 @@ struct PinSpell {
     kit_flags: u32,
     auras: [u32; 3],
     cast_anim: Option<u16>,
+    priority: i32,
 }
 
 impl PinSpell {
@@ -7715,6 +7716,7 @@ impl PinSpell {
             kit_flags: 0,
             auras: [0; 3],
             cast_anim: None,
+            priority: 0,
         }
     }
 
@@ -7775,6 +7777,7 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
             SpellDisplay {
                 visual,
                 effect_apply_aura: s.auras,
+                priority: s.priority,
                 ..Default::default()
             },
         );
@@ -9492,5 +9495,93 @@ mod mount_anim_pins {
         assert_eq!(stored(&app, unit), CARPET_ANIM);
         assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
         assert!(plays(&app, unit, 10), "the carpet seat clip");
+    }
+
+    /// `0x7248d6`-`0x724923`: an inactive slot stored by a display change (`0x728e70`) keeps its
+    /// higher-priority spell when the same slot turns active with another mount spell, so the
+    /// incoming aura's state kit AnimID never becomes the mount animation; a stored priority less
+    /// than or equal to the incoming one yields (`0x724910` `jle`).
+    #[test]
+    fn a_higher_priority_stored_spell_keeps_the_slot_from_a_newer_mount_aura() {
+        for (stored_priority, incoming_priority, replaces) in
+            [(10, 5, false), (5, 5, true), (5, 10, true)]
+        {
+            let mut kept = mount_spell(CARPET, CARPET_KIT, CARPET_ANIM);
+            kept.priority = stored_priority;
+            let mut incoming = mount_spell(HOG, HOG_KIT, HOG_ANIM);
+            incoming.priority = incoming_priority;
+            let mut app = pin_state_kit_app(&[kept, incoming]);
+            let unit = spawn(&mut app, rider(&[CARPET_ANIM, HOG_ANIM]), false);
+            app.update();
+            send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            assert_eq!(stored(&app, unit), CARPET_ANIM, "the re-add stores Carpet");
+
+            send_auras(&mut app, unit, vec![(0, Some(record(HOG, 1)))]);
+            if replaces {
+                assert_eq!(stored(&app, unit), HOG_ANIM, "the incoming spell stores");
+                assert_eq!(gait_of(&app, unit), Some(HOG_ANIM));
+                assert!(plays(&app, unit, 11), "the hog seat clip");
+            } else {
+                assert_eq!(
+                    stored(&app, unit),
+                    CARPET_ANIM,
+                    "the higher-priority stored spell keeps the slot"
+                );
+                assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+                assert!(plays(&app, unit, 10), "the carpet seat clip stays");
+                assert!(!plays(&app, unit, 11), "the hog's clip never plays");
+            }
+        }
+    }
+
+    /// `0x72f5d0`'s add gate needs the new effect bits, so an inactive slot's spell change adds and
+    /// stores nothing; the stored spell survives and a later display-change re-add (`0x728e70`)
+    /// compares the live spell against it (`0x72490a`).
+    #[test]
+    fn an_inactive_slots_stored_spell_survives_a_new_inactive_spell() {
+        for (stored_priority, incoming_priority, replaces) in [(10, 5, false), (5, 5, true)] {
+            let mut kept = mount_spell(CARPET, CARPET_KIT, CARPET_ANIM);
+            kept.priority = stored_priority;
+            let mut incoming = mount_spell(HOG, HOG_KIT, HOG_ANIM);
+            incoming.priority = incoming_priority;
+            let mut app = pin_state_kit_app(&[kept, incoming]);
+            let unit = spawn(&mut app, rider(&[CARPET_ANIM, HOG_ANIM]), false);
+            app.update();
+            send_auras(&mut app, unit, vec![(0, Some(record(CARPET, 0)))]);
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            assert_eq!(stored(&app, unit), CARPET_ANIM);
+
+            send_auras(&mut app, unit, vec![(0, Some(record(HOG, 0)))]);
+            assert_eq!(
+                stored(&app, unit),
+                CARPET_ANIM,
+                "an inactive replacement stores nothing"
+            );
+            app.world_mut()
+                .write_message(crate::entities::DisplaySwapped { entity: unit });
+            app.update();
+            if replaces {
+                assert_eq!(
+                    stored(&app, unit),
+                    HOG_ANIM,
+                    "the re-add replaces a lower-priority stored spell"
+                );
+                assert_eq!(gait_of(&app, unit), Some(HOG_ANIM));
+                assert!(plays(&app, unit, 11));
+            } else {
+                assert_eq!(
+                    stored(&app, unit),
+                    CARPET_ANIM,
+                    "the re-add keeps the higher-priority stored spell"
+                );
+                assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
+                assert!(plays(&app, unit, 10));
+            }
+        }
     }
 }
