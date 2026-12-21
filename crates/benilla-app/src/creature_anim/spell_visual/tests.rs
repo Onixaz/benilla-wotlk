@@ -4154,6 +4154,63 @@ fn a_channel_leaving_the_spell_unstores_its_aura_slots() {
     assert_eq!(beam_plays(&mut app).len(), 1);
 }
 
+/// `0x72f904`-`0x72f97d`: an `ALL` packet calls the applied core for every live slot whatever its
+/// previous state, so it restores a slot the channel leave unstored (`0x73eb50`) and replays the
+/// kit, where a single update holding the same spell does not.
+#[test]
+fn an_all_aura_packet_re_adds_every_live_slot_through_the_applied_core() {
+    const A: u64 = 0xF130_0000_0000_00A1;
+    let mut app = aura_arm_app();
+    let holder = aura_holder(&mut app, &[(2, AURA_BEAM_SPELL, A)]);
+    app.update();
+    assert_eq!(beam_plays(&mut app).len(), 1, "the first add plays");
+    app.world_mut().write_message(super::ChannelSpellLeft {
+        entity: holder,
+        spell_id: AURA_BEAM_SPELL,
+    });
+    app.update();
+    let _ = clears_and_done(&mut app);
+    assert!(beam_plays(&mut app).is_empty(), "the channel clear");
+
+    let packet = |all: bool| benilla_protocol::messages::AuraUpdate {
+        unit: 0,
+        all,
+        slots: vec![(
+            2,
+            Some(benilla_protocol::messages::AuraRecord {
+                spell_id: AURA_BEAM_SPELL,
+                flags: 1,
+                level: 80,
+                stacks: 1,
+                caster: Some(A),
+                duration_ms: None,
+            }),
+        )],
+    };
+    let apply = |app: &mut App, all: bool| {
+        let mut table = app
+            .world()
+            .entity(holder)
+            .get::<crate::unit_auras::UnitAuras>()
+            .cloned()
+            .unwrap();
+        table.apply(&packet(all), 0.0);
+        app.world_mut().entity_mut(holder).insert(table);
+        app.update();
+    };
+    apply(&mut app, false);
+    assert!(
+        beam_plays(&mut app).is_empty(),
+        "a single update holding the stored spell adds nothing (`0x72f8e4`)"
+    );
+    apply(&mut app, true);
+    assert_eq!(
+        beam_plays(&mut app),
+        vec![(holder, 7, Some(Entity::PLACEHOLDER))],
+        "the ALL packet re-adds the unstored live slot with its creator"
+    );
+}
+
 /// The channel poll reports the spell a unit's channel leaves, to a new channel or to none
 /// (`0x73eb50`), and nothing on a rising edge.
 #[test]

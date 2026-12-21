@@ -84,6 +84,9 @@ pub(crate) struct UnitAuras {
     /// Packets folded in: each signals `UNIT_AURA` for its unit, whether or not a slot moved
     /// (`0x72f5d0`, deduplicated per unit by the queue `0x6143f0`).
     packets: u64,
+    /// `ALL` packets folded in: each re-adds every live slot through the applied core
+    /// (`0x72f904`, `0x72f97d`), whatever its previous state.
+    all_packets: u64,
     /// Slots holding a spell with no effect bit, with the caster guid the display-change re-add
     /// reads (`0x728e70`, `0x724c77`): no reader of auras sees them, but the spell-id walks and
     /// the re-add do.
@@ -96,6 +99,11 @@ impl UnitAuras {
         self.packets
     }
 
+    /// `ALL` packets folded in so far, which the applied core compares to re-add every live slot.
+    pub(crate) fn all_packets(&self) -> u64 {
+        self.all_packets
+    }
+
     /// Folds one packet in: `ALL` empties every slot first (`0x72f659`-`0x72f69f`), then each
     /// named slot takes its record or clears; then the display order is rebuilt. The reference
     /// rebuilds lazily, before the next finder walk (`0x72c9de`), so two packets read by no walk
@@ -103,6 +111,7 @@ impl UnitAuras {
     pub(crate) fn apply(&mut self, update: &AuraUpdate, now: f64) {
         self.packets = self.packets.wrapping_add(1);
         if update.all {
+            self.all_packets = self.all_packets.wrapping_add(1);
             self.by_slot.clear();
             self.inactive.clear();
         }

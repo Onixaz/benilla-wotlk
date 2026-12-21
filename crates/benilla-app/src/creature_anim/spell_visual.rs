@@ -3342,6 +3342,8 @@ pub(crate) struct ArmedSlot {
 pub(crate) struct AuraArmState {
     /// Every streamed unit's slots, live or holding a spell with no effect bit, in slot order.
     slots: EntityHashMap<Vec<ArmedSlot>>,
+    /// Each unit's `UnitAuras::all_packets` as last scanned, for the `ALL` re-add arm.
+    all_seen: EntityHashMap<u64>,
     /// Our own `PLAYER_FIELD_BYTES2` byte 3 as last seen.
     vision: u8,
     /// The spell whose state kit waits for the unit's model (`unit+0xa8c`), one per unit.
@@ -3650,6 +3652,9 @@ pub(crate) fn arm_aura_state_fx(
     };
     for (entity, auras) in scan {
         let prev = state.slots.remove(&entity).unwrap_or_default();
+        // `0x72f904`-`0x72f97d`: an `ALL` packet calls the applied core for every live slot.
+        let all_count = auras.all_packets();
+        let all_applied = all_count != state.all_seen.insert(entity, all_count).unwrap_or(0);
         // Every slot now, live or holding a spell with no effect bit (`0x72f7a1`), in slot order.
         let mut now: Vec<(u8, u32, bool, u64)> = auras
             .iter()
@@ -3713,8 +3718,10 @@ pub(crate) fn arm_aura_state_fx(
             // The stored slot is cleared by a removal (`0x71e930`), else kept across frames.
             let mut stored = if left || hidden { 0 } else { old_stored };
             // `0x72f8e4`-`0x72f97d`: the reader adds a touched slot turning active with a new
-            // spell; `0x727a70` re-adds a slot whose mask gained vision, active or not.
-            let reader_add = active && !old.is_some_and(|p| p.spell_id == spell_id && p.active);
+            // spell, and an `ALL` packet re-adds every live slot; `0x727a70` re-adds a slot whose
+            // mask gained vision, active or not.
+            let reader_add =
+                active && (all_applied || !old.is_some_and(|p| p.spell_id == spell_id && p.active));
             let vision_add = mask & vision_changed != 0 && shown;
             if (reader_add || vision_add) && store_gate(stored, spell_id) {
                 // `0x72499a` stores the spell; the mount arm and kit play follow the store.
@@ -3920,6 +3927,7 @@ pub(crate) fn arm_aura_state_fx(
     }
     // Streamed units despawn on range-out; drop their rows.
     state.slots.retain(|e, _| units.contains(*e));
+    state.all_seen.retain(|e, _| units.contains(*e));
 }
 
 /// Arm and reap the loot sparkle on a dead lootable unit and on a corpse object with
