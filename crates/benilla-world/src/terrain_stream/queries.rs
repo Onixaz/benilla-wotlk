@@ -789,6 +789,115 @@ mod tests {
         }
     }
 
+    /// Seed a full flat 256-chunk tile `(tile_x, tile_y)` at height `z` over the snapped vertex
+    /// lattice, so the terrain leg answers on its chunk seams too.
+    fn seed_flat_tile(w: &mut World, tile_x: u32, tile_y: u32, z: f32) {
+        let map_center = 32.0_f64 * 1600.0 / 3.0;
+        let unit = (1600.0_f64 / 3.0) / 128.0;
+        let lattice = |idx: f64| (map_center - idx * unit) as f32;
+        let mut chunks = Vec::with_capacity(256);
+        for row in 0..16u32 {
+            for col in 0..16u32 {
+                let base_row = f64::from(tile_y) * 128.0 + f64::from(row) * 8.0;
+                let base_col = f64::from(tile_x) * 128.0 + f64::from(col) * 8.0;
+                let mut positions = Vec::with_capacity(145);
+                for r in 0..9u32 {
+                    for c in 0..9u32 {
+                        positions.push([
+                            lattice(base_row + f64::from(r)),
+                            lattice(base_col + f64::from(c)),
+                            z,
+                        ]);
+                    }
+                    if r < 8 {
+                        for c in 0..8u32 {
+                            positions.push([
+                                lattice(base_row + f64::from(r) + 0.5),
+                                lattice(base_col + f64::from(c) + 0.5),
+                                z,
+                            ]);
+                        }
+                    }
+                }
+                chunks.push(ChunkMesh {
+                    positions,
+                    normals: Vec::new(),
+                    uvs: Vec::new(),
+                    vertex_colors: Vec::new(),
+                    indices: Vec::new(),
+                    holes: 0,
+                    base_texture: None,
+                    layer_textures: Vec::new(),
+                    layer_effect_ids: Vec::new(),
+                    env_base: false,
+                    alpha_map: None,
+                    shadow: None,
+                    pred_tex: [0; 64],
+                    no_effect_doodad: [false; 64],
+                    index_x: row,
+                    index_y: col,
+                    area_id: 12,
+                    impassable: false,
+                    liquids: Vec::new(),
+                    liquid_grids: Vec::new(),
+                    mcvt: vec![0.0; 145],
+                    base_z: z,
+                    flags: 0,
+                    doodad_refs: Vec::new(),
+                    wmo_refs: Vec::new(),
+                });
+            }
+        }
+        let handle = w
+            .resource_mut::<Assets<AdtTile>>()
+            .add(AdtTile::from_chunks(chunks));
+        w.resource_mut::<TerrainStreamer>().tiles.insert(
+            (tile_x as i32, tile_y as i32),
+            TileState {
+                handle,
+                entity: None,
+                material: None,
+                next_cell: 0,
+                furnished: true,
+                placements: Vec::new(),
+                liquid: Vec::new(),
+                wall: None,
+                clutter: Vec::new(),
+                welds: Vec::new(),
+                merged: Vec::new(),
+            },
+        );
+    }
+
+    /// `0x7c28f0` / `0x7c2997`: a feet column on a chunk seam has terrain under the probe, so the
+    /// link cast takes no upward retry and claims no overhead exterior WMO floor 400 yd up; a
+    /// seam miss leaves the terrain absent and the retry claims the floor.
+    #[test]
+    fn a_seam_column_with_ground_claims_no_overhead_exterior_floor() {
+        let wow = [5600.0, 450.0, 149.03];
+        let mut w = area_world();
+        seed_flat_tile(&mut w, 31, 21, wow[2]);
+        place_wmo(
+            &mut w,
+            wmo_floor_with_flags(59, 1934, [wow[0], wow[1]], wow[2] + 400.0, 0x8),
+            1,
+        );
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        let mid = pos + Vec3::Y * (benilla_world_collision_height() * 0.5);
+        let sample = w
+            .run_system_once(move |q: AreaAtPosition| q.sample_at(pos, mid))
+            .unwrap();
+        assert!(
+            sample.nearest.is_none(),
+            "terrain under the seam keeps the link cast from the 400 yd overhead floor"
+        );
+        assert_eq!(
+            sample.area,
+            Some(12),
+            "the seam chunk's own area answers on the terrain fallback"
+        );
+    }
+
     /// Place `model` at the identity transform with `name_set`.
     fn place_wmo(w: &mut World, model: WmoModel, name_set: u16) {
         let handle = w.resource_mut::<Assets<WmoModel>>().add(model);
