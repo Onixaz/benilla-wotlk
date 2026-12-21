@@ -12,9 +12,9 @@
 //! `0x0078f6a0`) and occluder segments (`0x007cc880` -> `0x0078f900`) raise its heights; a sphere's
 //! column span is occluded when its projected height is at or below every column (`0x0078fc40`).
 
-mod statics;
+mod data;
 
-pub use statics::{StaticOcclusion, VolumeDef, WorldOccluderDef};
+pub use data::{VolumeDef, WorldOccluderDef};
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
@@ -25,7 +25,7 @@ use bevy::math::{Affine3A, Mat4};
 use bevy::prelude::{GlobalTransform, Resource, Vec3};
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_movement::terrain::{chunk_bounds, chunk_origin, grid, Chunk};
+use benilla_movement::terrain::{chunk_origin, grid, Chunk};
 
 use crate::scene_list::bucket;
 use crate::terrain_stream::{AreaOrder, FacetMap};
@@ -478,6 +478,14 @@ impl OcclusionFrame {
         min_x <= r.max_x && min_y <= r.max_y && min_x + 3 >= r.min_x && min_y + 3 >= r.min_y
     }
 
+    /// Whether any 4x4 block of the 16x16 tile at `(base_x, base_y)` can overlap the frustum
+    /// corners' chunk rect (`0x7d6ccc` -> `0x7d6690`).
+    fn tile_in_frustum_rect(&self, base_x: u32, base_y: u32) -> bool {
+        let r = self.chunk_rect;
+        let (lo_x, lo_y) = (base_x as i32, base_y as i32);
+        lo_x <= r.max_x && lo_y <= r.max_y && lo_x + 15 >= r.min_x && lo_y + 15 >= r.min_y
+    }
+
     /// The facing-near corner index (`0x795a5c`-`0x795a9e`): 2 when the camera faces +x, plus 1
     /// when it faces +y.
     fn near_corner_index(&self) -> u8 {
@@ -548,22 +556,27 @@ impl OcclusionVolumes {
         self.planes.len()
     }
 
-    /// The volume-list build (`0x007cd850`) with its flagged-only filter off: clears both lists,
-    /// builds a frustum from the frame's corners, and adds each matching map's volume from the
-    /// static table whose bounds it keeps.
-    pub fn build(&mut self, statics: &StaticOcclusion, frame: &OcclusionFrame) {
+    /// The volume-list build (`0x007cd850`) from the static table (`0x00af0040`) with its
+    /// flagged-only filter off: clears both lists, builds a frustum from the frame's corners, and
+    /// adds each matching map's volume whose bounds it keeps.
+    pub fn build(&mut self, frame: &OcclusionFrame) {
+        self.build_from(frame, &data::VOLUMES);
+    }
+
+    /// The volume-list build (`0x007cd850`) over an explicit table of volume definitions.
+    pub fn build_from(&mut self, frame: &OcclusionFrame, volumes: &[VolumeDef]) {
         self.clear();
-        for def in statics.volumes() {
+        for def in volumes {
             if def.map_id != frame.map_id {
                 continue;
             }
-            let (lo, hi) = bounds_of(&def.verts);
+            let (lo, hi) = bounds_of(def.verts);
             if frame.frustum.culls_box(lo, hi) {
                 continue;
             }
             self.add_volume(
                 frame.eye,
-                &def.verts,
+                def.verts,
                 def.flags & 1 == 0,
                 frame.cam_vec,
                 frame.portal_view_depth,
@@ -798,8 +811,10 @@ fn clip_to_plane(
 /// What the frame's buffer build did, for the trace line.
 #[derive(Default, Clone, Copy, Debug)]
 struct BufferStats {
+    chunks_walked: u32,
     chunk_clips: u32,
     occluder_clips: u32,
+    bucket_copies: u32,
 }
 
 /// One resident chunk queued in a distance bucket.
@@ -818,8 +833,12 @@ struct BufferedChunk {
 pub struct OcclusionBuffer {
     heights: [f32; COLUMNS],
     /// The heights each distance bucket's object cull reads: the buffer after the buckets below
-    /// it filled (`0x79a806` culls a bucket's objects before `0x79a836` fills it).
+    /// it filled (`0x79a806` culls a bucket's objects before `0x79a836` fills it), snapshotted only
+    /// for the buckets `bucket_mask` marks.
     bucket_heights: Vec<[f32; COLUMNS]>,
+    /// The distance buckets that hold an object the cull queries (`bit b`), so only their heights
+    /// are snapshotted.
+    bucket_mask: u64,
     mask: [u8; COLUMNS],
     clip_matrix: ClipMatrix,
     proj_matrix: ClipMatrix,
@@ -841,6 +860,7 @@ impl Default for OcclusionBuffer {
         Self {
             heights: [EMPTY; COLUMNS],
             bucket_heights: vec![[EMPTY; COLUMNS]; 64],
+            bucket_mask: u64::MAX,
             mask: [0; COLUMNS],
             clip_matrix: ClipMatrix::identity(),
             proj_matrix: ClipMatrix::identity(),
@@ -857,7 +877,9 @@ impl Default for OcclusionBuffer {
     }
 }
 
-fn chunk_in_add_order(order: u32) -> (u32, u32) {
+/// The base chunk index `(x, y)` of the tile's 4x4 block `block` (`0..16`) in the area walk's
+/// quadtree order (`0x7b4df0`).
+fn chunk_block_base(block: u32) -> (u32, u32) {
     fn inv(q: u32) -> (u32, u32) {
         match q {
             0 => (0, 0),
@@ -866,15 +888,9 @@ fn chunk_in_add_order(order: u32) -> (u32, u32) {
             _ => (1, 0),
         }
     }
-    let q0 = order / 64;
-    let q1 = (order % 64) / 16;
-    let leaf = order % 16;
-    let (y0, x0) = inv(q0);
-    let (y1, x1) = inv(q1);
-    (
-        ((x0 << 3) | (x1 << 2) | (leaf & 3)),
-        ((y0 << 3) | (y1 << 2) | (leaf >> 2)),
-    )
+    let (y0, x0) = inv(block / 4);
+    let (y1, x1) = inv(block % 4);
+    ((x0 << 3) | (x1 << 2), (y0 << 3) | (y1 << 2))
 }
 
 /// A chunk's terrain-only box at `+0x8c`: its grid square from its lowest to its highest height,
@@ -906,7 +922,7 @@ fn terrain_box(chunk: &Chunk) -> (Vec3, Vec3) {
 fn occluder_bounds(def: &WorldOccluderDef) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(-f32::MAX);
-    for v in &def.verts {
+    for v in def.verts {
         let p = Vec3::new(v[0], v[1], v[2]);
         if lo.x > p.x {
             lo.x = p.x;
@@ -958,6 +974,11 @@ impl OcclusionBuffer {
         self.reset();
     }
 
+    /// The chunks the gather walk (`0x7c3e70`) kept this frame.
+    pub fn chunks_walked(&self) -> u32 {
+        self.stats.chunks_walked
+    }
+
     /// The chunk strips clipped this frame.
     pub fn chunk_clips(&self) -> u32 {
         self.stats.chunk_clips
@@ -968,21 +989,30 @@ impl OcclusionBuffer {
         self.stats.occluder_clips
     }
 
+    /// How many buckets' heights were snapshotted this frame.
+    pub fn bucket_copies(&self) -> u32 {
+        self.stats.bucket_copies
+    }
+
+    /// Sets which object buckets the cull queries; only those buckets' heights are snapshotted.
+    pub fn set_bucket_mask(&mut self, mask: u64) {
+        self.bucket_mask = mask;
+    }
+
     /// Builds the frame's buffer: clears the heights and mask, queues the antiportal group
-    /// segments (`0x007b6459`) then the world occluders (`0x007cc810`), gathers the resident
+    /// segments (`0x007b6459`) then the world occluders (`0x007cc810`), walks the resident
     /// terrain chunks (`0x007c3e70` / `0x00792d80`) and fills the buckets in the scene cull's
     /// order (`0x00799d40`, `0x00793760`), keeping the heights each bucket's object cull reads
     /// before that bucket fills.
-    #[allow(clippy::too_many_arguments)] // one frame build's inputs
-    pub fn build(
+    pub fn build_with_world(
         &mut self,
-        statics: &StaticOcclusion,
         frame: &OcclusionFrame,
         volumes: &OcclusionVolumes,
         facets: Option<&FacetMap>,
         areas: Option<&AreaOrder>,
         culling: bool,
         wmo_occluders: impl IntoIterator<Item = (Vec3, Vec3)>,
+        world_occluders: &[WorldOccluderDef],
     ) {
         self.reset();
         self.clip_matrix = frame.clip_matrix;
@@ -1005,7 +1035,7 @@ impl OcclusionBuffer {
         for (a, b) in wmo_occluders {
             add_occluder_segment(&mut self.occluder_buckets, &self.bucket_w, frame, a, b);
         }
-        self.add_world_occluders(statics, frame);
+        self.add_world_occluders(world_occluders, frame);
         if let Some(map) = facets {
             if let Some(areas) = areas {
                 for (tx, ty) in areas.tiles() {
@@ -1015,7 +1045,9 @@ impl OcclusionBuffer {
                 for (tx, ty) in map.tile_keys() {
                     self.gather_tile(frame, map, tx, ty);
                 }
-                for (tx, ty) in map.pending_tile_keys() {
+                let mut pending: Vec<(u32, u32)> = map.pending_tile_keys().collect();
+                pending.sort_unstable();
+                for (tx, ty) in pending {
                     self.gather_tile(frame, map, tx, ty);
                 }
             }
@@ -1023,8 +1055,12 @@ impl OcclusionBuffer {
         self.fill_buckets(frame, volumes, facets);
     }
 
-    fn add_world_occluders(&mut self, statics: &StaticOcclusion, frame: &OcclusionFrame) {
-        for def in statics.world_occluders() {
+    fn add_world_occluders(
+        &mut self,
+        world_occluders: &[WorldOccluderDef],
+        frame: &OcclusionFrame,
+    ) {
+        for def in world_occluders {
             if def.map_id != frame.map_id {
                 continue;
             }
@@ -1041,65 +1077,78 @@ impl OcclusionBuffer {
     }
 
     fn gather_tile(&mut self, frame: &OcclusionFrame, map: &FacetMap, tile_x: u32, tile_y: u32) {
-        for order in 0..256u32 {
-            let (ix, iy) = chunk_in_add_order(order);
-            let cx = tile_x * 16 + ix;
-            let cy = tile_y * 16 + iy;
-            let Some(chunk) = map.chunk_geometry(cx, cy) else {
-                continue;
-            };
-            if !frame.block_in_frustum_rect(cx, cy) {
-                continue;
-            }
-            let bbox = chunk_bounds(chunk);
-            let (lo, hi) = (wow(bbox.min), wow(bbox.max));
-            if frame.frustum.culls_box(lo, hi) {
+        let base_x = tile_x * 16;
+        let base_y = tile_y * 16;
+        if !frame.tile_in_frustum_rect(base_x, base_y) {
+            return;
+        }
+        let near_vertex = CORNER_VERTICES[usize::from(frame.near_corner_index() & 3)];
+        let far_vertex = CORNER_VERTICES[usize::from(frame.far_corner_index() & 3)];
+        for block in 0..16u32 {
+            let (bx, by) = chunk_block_base(block);
+            if !frame.block_in_frustum_rect(base_x + bx, base_y + by) {
                 continue;
             }
-            let nearest = frame.nearest_corner(lo, hi);
-            let dist_to_camera = frame.cam_vec.z * nearest.z
-                + frame.cam_vec.y * nearest.y
-                + frame.cam_vec.x * nearest.x
-                + frame.cam_plane_d;
-            let vertex = CORNER_VERTICES[usize::from(frame.near_corner_index() & 3)];
-            let origin = chunk_origin(chunk);
-            let (dx, dy) = grid(vertex);
-            let point = Vec3::new(
-                origin.x + dx,
-                origin.y + dy,
-                chunk.z + chunk.heights[vertex],
-            );
-            let distance = point.y * frame.dir_xy.y
-                + point.z * frame.dir_xy.z
-                + point.x * frame.dir_xy.x
-                + frame.cam_plane_xy_w;
-            let Some(chunk_bucket) = bucket(distance) else {
-                continue;
-            };
-            // A hole-free chunk links its occlusion fill to its opposite corner's bucket
-            // (`0x799eff`-`0x799f5e`); 64 or more is not linked (`0x799f4c`).
-            let free_fill = if chunk.holes == 0 {
-                let vertex = CORNER_VERTICES[usize::from(frame.far_corner_index() & 3)];
-                let (dx, dy) = grid(vertex);
-                let far = Vec3::new(
+            for leaf in 0..16u32 {
+                let cx = base_x + bx + (leaf & 3);
+                let cy = base_y + by + (leaf >> 2);
+                let Some(bbox) = map.chunk_box(cx, cy) else {
+                    continue;
+                };
+                let Some(chunk) = map.chunk_geometry(cx, cy) else {
+                    continue;
+                };
+                let (lo, hi) = (
+                    Vec3::new(bbox.min.x, bbox.min.y, bbox.min.z),
+                    Vec3::new(bbox.max.x, bbox.max.y, bbox.max.z),
+                );
+                if frame.frustum.culls_box(lo, hi) {
+                    continue;
+                }
+                self.stats.chunks_walked += 1;
+                let nearest = frame.nearest_corner(lo, hi);
+                let dist_to_camera = frame.cam_vec.z * nearest.z
+                    + frame.cam_vec.y * nearest.y
+                    + frame.cam_vec.x * nearest.x
+                    + frame.cam_plane_d;
+                let origin = chunk_origin(chunk);
+                let (dx, dy) = grid(near_vertex);
+                let point = Vec3::new(
                     origin.x + dx,
                     origin.y + dy,
-                    chunk.z + chunk.heights[vertex],
+                    chunk.z + chunk.heights[near_vertex],
                 );
-                let far_distance = far.y * frame.dir_xy.y
-                    + far.z * frame.dir_xy.z
-                    + far.x * frame.dir_xy.x
+                let distance = point.y * frame.dir_xy.y
+                    + point.z * frame.dir_xy.z
+                    + point.x * frame.dir_xy.x
                     + frame.cam_plane_xy_w;
-                bucket(far_distance)
-            } else {
-                None
-            };
-            self.chunk_buckets[chunk_bucket as usize].push(BufferedChunk {
-                chunk_x: cx,
-                chunk_y: cy,
-                dist_to_camera,
-                free_fill,
-            });
+                let Some(chunk_bucket) = bucket(distance) else {
+                    continue;
+                };
+                // A hole-free chunk links its occlusion fill to its opposite corner's bucket
+                // (`0x799eff`-`0x799f5e`); 64 or more is not linked (`0x799f4c`).
+                let free_fill = if chunk.holes == 0 {
+                    let (dx, dy) = grid(far_vertex);
+                    let far = Vec3::new(
+                        origin.x + dx,
+                        origin.y + dy,
+                        chunk.z + chunk.heights[far_vertex],
+                    );
+                    let far_distance = far.y * frame.dir_xy.y
+                        + far.z * frame.dir_xy.z
+                        + far.x * frame.dir_xy.x
+                        + frame.cam_plane_xy_w;
+                    bucket(far_distance)
+                } else {
+                    None
+                };
+                self.chunk_buckets[chunk_bucket as usize].push(BufferedChunk {
+                    chunk_x: cx,
+                    chunk_y: cy,
+                    dist_to_camera,
+                    free_fill,
+                });
+            }
         }
     }
 
@@ -1114,16 +1163,18 @@ impl OcclusionBuffer {
         for bucket in 0..64usize {
             // The cull of this bucket's objects (`0x793060` at `0x79a806`) runs before this
             // bucket's fill (`0x793760` at `0x79a836`).
-            self.bucket_heights[bucket] = self.heights;
+            if self.bucket_mask & (1u64 << bucket) != 0 {
+                self.bucket_heights[bucket] = self.heights;
+                self.stats.bucket_copies += 1;
+            }
             if bucket < 63 {
                 if let Some(map) = facets {
                     let count = self.chunk_buckets[bucket].len();
                     for idx in 0..count {
                         let key = self.chunk_buckets[bucket][idx];
-                        let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                        let Some(bbox) = map.chunk_box(key.chunk_x, key.chunk_y) else {
                             continue;
                         };
-                        let bbox = chunk_bounds(chunk);
                         let (lo, hi) = (wow(bbox.min), wow(bbox.max));
                         // `0x799df5` tests the chunk box against the sort-table cull's frustum.
                         if !frame.sort_keeps_box(lo, hi) {
@@ -1137,6 +1188,9 @@ impl OcclusionBuffer {
                         if self.query_box(lo, hi, 0) {
                             continue;
                         }
+                        let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                            continue;
+                        };
                         let (lo2, hi2) = terrain_box(chunk);
                         // `0x799e60` tests the terrain box against the same sort-table frustum.
                         if !frame.sort_keeps_box(lo2, hi2) {
@@ -1340,6 +1394,9 @@ impl OcclusionBuffer {
     /// The sphere buffer query (`0x0078fc40`) on the heights the buffer held when distance
     /// `bucket`'s object cull ran: the buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_in_bucket(&self, center: Vec3, radius: f32, flags: u8, bucket: u8) -> bool {
+        if self.bucket_mask & (1u64 << bucket) == 0 {
+            return false;
+        }
         self.query_with_heights(center, radius, flags, &self.bucket_heights[bucket as usize])
     }
 
@@ -1553,16 +1610,36 @@ impl Default for WorldCulling {
 }
 
 /// The frame's two CPU occlusion queries, built once before the scene cull and read by it.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct OcclusionQueries {
     volumes: OcclusionVolumes,
     buffer: OcclusionBuffer,
+    /// The static tables the builds read: 12340's data-section lists by default.
+    volumes_table: &'static [VolumeDef],
+    world_table: &'static [WorldOccluderDef],
     timing: bool,
     volume_ns: AtomicU64,
     buffer_ns: AtomicU64,
     queries: AtomicU32,
     volume_hits: AtomicU32,
     buffer_hits: AtomicU32,
+}
+
+impl Default for OcclusionQueries {
+    fn default() -> Self {
+        Self {
+            volumes: OcclusionVolumes::default(),
+            buffer: OcclusionBuffer::default(),
+            volumes_table: &data::VOLUMES,
+            world_table: &data::WORLD_OCCLUDERS,
+            timing: false,
+            volume_ns: AtomicU64::new(0),
+            buffer_ns: AtomicU64::new(0),
+            queries: AtomicU32::new(0),
+            volume_hits: AtomicU32::new(0),
+            buffer_hits: AtomicU32::new(0),
+        }
+    }
 }
 
 /// The query timing of the frame's last cull, in microseconds and calls.
@@ -1582,42 +1659,55 @@ impl OcclusionQueries {
         self.buffer.clear();
     }
 
+    /// Selects the static tables the builds read; the 12340 data-section tables stay the default.
+    pub fn set_tables(
+        &mut self,
+        volumes: &'static [VolumeDef],
+        world_occluders: &'static [WorldOccluderDef],
+    ) {
+        self.volumes_table = volumes;
+        self.world_table = world_occluders;
+    }
+
+    /// Limits height snapshots to the object buckets in `mask` (`bit b`); all buckets by default.
+    pub fn set_object_buckets(&mut self, mask: u64) {
+        self.buffer.set_bucket_mask(mask);
+    }
+
     /// Builds this frame's volumes (`0x007cd850`) and buffer (`0x0079a94b`-`0x0079a974`,
     /// `0x007cfb10`, `0x00793760`).
     pub fn build(
         &mut self,
-        statics: &StaticOcclusion,
         frame: &OcclusionFrame,
         facets: Option<&FacetMap>,
         areas: Option<&AreaOrder>,
         culling: bool,
     ) {
-        self.build_volumes(statics, frame);
-        self.build_buffer(statics, frame, facets, areas, culling);
+        self.build_volumes(frame);
+        self.build_buffer(frame, facets, areas, culling);
     }
 
     /// Builds only the volume list.
-    pub fn build_volumes(&mut self, statics: &StaticOcclusion, frame: &OcclusionFrame) {
-        self.volumes.build(statics, frame);
+    pub fn build_volumes(&mut self, frame: &OcclusionFrame) {
+        self.volumes.build_from(frame, self.volumes_table);
     }
 
     /// Builds only the buffer list, against the volumes already built this frame.
     pub fn build_buffer(
         &mut self,
-        statics: &StaticOcclusion,
         frame: &OcclusionFrame,
         facets: Option<&FacetMap>,
         areas: Option<&AreaOrder>,
         culling: bool,
     ) {
-        self.buffer.build(
-            statics,
+        self.buffer.build_with_world(
             frame,
             &self.volumes,
             facets,
             areas,
             culling,
             core::iter::empty(),
+            self.world_table,
         );
     }
 
@@ -1626,21 +1716,20 @@ impl OcclusionQueries {
     #[allow(clippy::too_many_arguments)] // one frame build's inputs
     pub fn build_buffer_with_occluders(
         &mut self,
-        statics: &StaticOcclusion,
         frame: &OcclusionFrame,
         facets: Option<&FacetMap>,
         areas: Option<&AreaOrder>,
         culling: bool,
         wmo_occluders: impl IntoIterator<Item = (Vec3, Vec3)>,
     ) {
-        self.buffer.build(
-            statics,
+        self.buffer.build_with_world(
             frame,
             &self.volumes,
             facets,
             areas,
             culling,
             wmo_occluders,
+            self.world_table,
         );
     }
 
@@ -1662,6 +1751,16 @@ impl OcclusionQueries {
     /// The occluder pieces clipped this frame.
     pub fn occluder_clips(&self) -> u32 {
         self.buffer.occluder_clips()
+    }
+
+    /// How many chunks the gather walk kept this frame.
+    pub fn chunks_walked(&self) -> u32 {
+        self.buffer.chunks_walked()
+    }
+
+    /// How many buckets' heights were snapshotted this frame.
+    pub fn bucket_copies(&self) -> u32 {
+        self.buffer.bucket_copies()
     }
 
     /// The volume query (`0x007cce00`) on a WoW-space sphere.
@@ -1892,8 +1991,23 @@ mod tests {
         );
     }
 
-    fn empty_statics() -> StaticOcclusion {
-        StaticOcclusion::new(Vec::new(), Vec::new())
+    fn leak_verts(verts: &[[f32; 3]]) -> &'static [[f32; 3]] {
+        Box::leak(verts.to_vec().into_boxed_slice())
+    }
+
+    fn set_tables(
+        queries: &mut OcclusionQueries,
+        volumes: Vec<VolumeDef>,
+        world_occluders: Vec<WorldOccluderDef>,
+    ) {
+        queries.set_tables(
+            Box::leak(volumes.into_boxed_slice()),
+            Box::leak(world_occluders.into_boxed_slice()),
+        );
+    }
+
+    fn empty_tables(queries: &mut OcclusionQueries) {
+        set_tables(queries, Vec::new(), Vec::new());
     }
 
     /// A vertical quad wall at `x`, spanning y and z in [-10, 10].
@@ -1901,17 +2015,17 @@ mod tests {
         VolumeDef {
             map_id,
             flags: 0,
-            verts: vec![
+            verts: leak_verts(&[
                 [x, -10.0, -10.0],
                 [x, -10.0, 10.0],
                 [x, 10.0, 10.0],
                 [x, 10.0, -10.0],
-            ],
+            ]),
         }
     }
 
-    fn wall_statics(map_id: u32) -> StaticOcclusion {
-        StaticOcclusion::new(vec![wall_volume(map_id, 0.0)], Vec::new())
+    fn wall_tables(queries: &mut OcclusionQueries, map_id: u32) {
+        set_tables(queries, vec![wall_volume(map_id, 0.0)], Vec::new());
     }
 
     /// A point `k` yd along the wall normal from the wall at x = 0.
@@ -1919,7 +2033,7 @@ mod tests {
         Vec3::new(-k, 0.0, 0.0)
     }
 
-    /// The frame between the wall of `wall_statics(map_id)` and `k` yd off it, looking along
+    /// The frame between the wall of `wall_tables` and `k` yd off it, looking along
     /// `dir` times its normal.
     fn wall_frame(k: f32, dir: f32, map_id: u32) -> OcclusionFrame {
         let eye = off_wall(k);
@@ -1930,20 +2044,20 @@ mod tests {
     /// frustum (`0x7cd8d0` culls the bounds out of view), and none for a map with no volume.
     #[test]
     fn the_static_volumes_build_for_the_map_in_view() {
-        let statics = StaticOcclusion::new(
+        let volumes = || {
             vec![
                 wall_volume(571, 0.0),
                 wall_volume(571, -100.0),
                 wall_volume(0, 0.0),
-            ],
-            Vec::new(),
-        );
+            ]
+        };
+        let on_map = volumes().iter().filter(|d| d.map_id == 571).count();
         let camera = camera_at([-60.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         let proj = projection(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 772.0);
         let frame = OcclusionFrame::new(&camera, &proj, 772.0, 571).expect("a perspective frame");
         let mut queries = OcclusionQueries::default();
-        queries.build_volumes(&statics, &frame);
-        let on_map = statics.volumes().iter().filter(|d| d.map_id == 571).count();
+        set_tables(&mut queries, volumes(), Vec::new());
+        queries.build_volumes(&frame);
         assert!(queries.volume_count() > 0, "map 571's volumes are in view");
         assert!(
             queries.volume_count() < on_map,
@@ -1952,7 +2066,8 @@ mod tests {
         assert!(queries.volumes_occlude(Vec3::new(10.0, 0.0, 0.0), 0.5));
         let other = OcclusionFrame::new(&camera, &proj, 772.0, 999).expect("a perspective frame");
         let mut none = OcclusionQueries::default();
-        none.build_volumes(&statics, &other);
+        set_tables(&mut none, volumes(), Vec::new());
+        none.build_volumes(&other);
         assert_eq!(none.volume_count(), 0);
         assert!(!none.volumes_occlude(Vec3::new(10.0, 0.0, 0.0), 0.5));
     }
@@ -2027,6 +2142,13 @@ mod tests {
         map
     }
 
+    fn high_chunk_at(holes: u16, index_x: u32, index_y: u32) -> benilla_formats::ChunkMesh {
+        let mut chunk = high_chunk(holes);
+        chunk.index_x = index_x;
+        chunk.index_y = index_y;
+        chunk
+    }
+
     struct TallHull;
     impl crate::terrain_stream::FacetModels for TallHull {
         fn m2(&self, _: &str) -> Option<std::sync::Arc<benilla_movement::doodad::Model>> {
@@ -2069,19 +2191,20 @@ mod tests {
     /// clears the columns it spans unless an occluder marked them.
     #[test]
     fn a_terrain_strip_fills_the_buffer_behind_it() {
-        let statics = empty_statics();
         let frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
         let low = Vec3::new(160.0, 116.0, 0.0);
         let high = Vec3::new(160.0, 116.0, 80.0);
         let mut empty = OcclusionQueries::default();
-        empty.build(&statics, &frame, None, None, true);
+        empty_tables(&mut empty);
+        empty.build(&frame, None, None, true);
         assert!(
             !empty.buffer_occludes(low, 0.5),
             "no terrain, nothing occluded"
         );
         let mut queries = OcclusionQueries::default();
+        empty_tables(&mut queries);
         let map = high_map(0);
-        queries.build(&statics, &frame, Some(&map), None, true);
+        queries.build(&frame, Some(&map), None, true);
         assert!(queries.chunk_clips() > 0, "the chunk strips were clipped");
         assert!(
             queries.buffer_occludes(low, 0.5),
@@ -2092,8 +2215,9 @@ mod tests {
             "the high sphere clears it"
         );
         let mut holed = OcclusionQueries::default();
+        empty_tables(&mut holed);
         let map = high_map(1);
-        holed.build(&statics, &frame, Some(&map), None, true);
+        holed.build(&frame, Some(&map), None, true);
         assert!(
             !holed.buffer_occludes(low, 0.5),
             "holes clear the strip's columns"
@@ -2152,17 +2276,18 @@ mod tests {
     /// buffer (`0x78f900`), occluding a low sphere behind a wall segment.
     #[test]
     fn the_world_occluders_fill_the_buffer() {
-        let statics = StaticOcclusion::new(
+        let frame = frame_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let mut queries = OcclusionQueries::default();
+        set_tables(
+            &mut queries,
             Vec::new(),
             vec![WorldOccluderDef {
                 map_id: 571,
                 depth: -10.0,
-                verts: vec![[60.0, -20.0, 5.0], [60.0, 20.0, 5.0]],
+                verts: leak_verts(&[[60.0, -20.0, 5.0], [60.0, 20.0, 5.0]]),
             }],
         );
-        let frame = frame_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571);
-        let mut queries = OcclusionQueries::default();
-        queries.build(&statics, &frame, None, None, true);
+        queries.build(&frame, None, None, true);
         assert!(
             queries.occluder_clips() > 0,
             "the world segments were clipped"
@@ -2182,11 +2307,11 @@ mod tests {
     /// 5, sees it at bucket 6, and the finished buffer holds it.
     #[test]
     fn the_object_cull_reads_the_buffer_as_of_its_bucket() {
-        let statics = empty_statics();
         let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
         let map = high_map(0);
         let mut queries = OcclusionQueries::default();
-        queries.build(&statics, &frame, Some(&map), None, true);
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&map), None, true);
         assert!(queries.chunk_clips() > 0, "the ridge filled the buffer");
         let low = Vec3::new(60.0, 116.0, 0.0);
         assert!(
@@ -2210,11 +2335,10 @@ mod tests {
     /// beside the ridge rejects the chunk the camera frustum keeps, so nothing fills the buffer.
     #[test]
     fn the_buffer_chunk_cull_uses_the_sort_portal_frustum() {
-        let statics = empty_statics();
         let map = high_map(0);
         let mut outdoor = OcclusionQueries::default();
+        empty_tables(&mut outdoor);
         outdoor.build(
-            &statics,
             &frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571),
             Some(&map),
             None,
@@ -2231,7 +2355,8 @@ mod tests {
             rect: [0.0, 0.0, 0.2, 1.0],
         });
         let mut indoor = OcclusionQueries::default();
-        indoor.build(&statics, &frame, Some(&map), None, true);
+        empty_tables(&mut indoor);
+        indoor.build(&frame, Some(&map), None, true);
         assert_eq!(
             indoor.chunk_clips(),
             0,
@@ -2247,7 +2372,6 @@ mod tests {
     /// (`0x799e60`) against the narrowed sort frustum, though its chunk box passes `0x799df5`.
     #[test]
     fn the_terrain_box_cull_uses_the_sort_portal_frustum() {
-        let statics = empty_statics();
         let map = tall_map();
         let mut frame = frame_at([0.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
         // Screen y in [0.8, 1.0] (NDC y [0.6, 1.0]): the chunk box (z <= 90 over x 100..133)
@@ -2258,7 +2382,8 @@ mod tests {
             rect: [0.0, 0.8, 1.0, 1.0],
         });
         let mut queries = OcclusionQueries::default();
-        queries.build(&statics, &frame, Some(&map), None, true);
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&map), None, true);
         assert_eq!(
             queries.chunk_clips(),
             0,
@@ -2271,24 +2396,27 @@ mod tests {
     /// before the walk (`0x7cce12`) and occludes nothing.
     #[test]
     fn the_volume_build_keeps_its_map_and_frustum_and_an_empty_list_occludes_nothing() {
-        let statics = wall_statics(0);
         let behind = off_wall(40.0);
         let mut seen = OcclusionQueries::default();
-        seen.build(&statics, &wall_frame(-60.0, 1.0, 0), None, None, true);
+        wall_tables(&mut seen, 0);
+        seen.build(&wall_frame(-60.0, 1.0, 0), None, None, true);
         assert_eq!(seen.volume_count(), 1, "the map 0 wall in view is added");
         assert!(
             seen.volumes_occlude(behind, 1.0),
             "behind the wall is occluded"
         );
         let mut other_map = OcclusionQueries::default();
-        other_map.build(&statics, &wall_frame(-60.0, 1.0, 1), None, None, true);
+        wall_tables(&mut other_map, 0);
+        other_map.build(&wall_frame(-60.0, 1.0, 1), None, None, true);
         assert_eq!(other_map.volume_count(), 0, "another map adds nothing");
         assert!(!other_map.volumes_occlude(behind, 1.0));
         let mut back = OcclusionQueries::default();
-        back.build(&statics, &wall_frame(-200.0, 1.0, 0), None, None, true);
+        wall_tables(&mut back, 0);
+        back.build(&wall_frame(-200.0, 1.0, 0), None, None, true);
         assert_eq!(back.volume_count(), 1, "from 200 yd facing it, still added");
         let mut away = OcclusionQueries::default();
-        away.build(&statics, &wall_frame(-200.0, -1.0, 0), None, None, true);
+        wall_tables(&mut away, 0);
+        away.build(&wall_frame(-200.0, -1.0, 0), None, None, true);
         assert_eq!(away.volume_count(), 0, "a wall behind the camera is culled");
         assert!(!away.volumes_occlude(behind, 1.0));
     }
@@ -2297,9 +2425,9 @@ mod tests {
     /// radius added (`n · c + d + r <= 0`): a sphere reaching back across the wall is not occluded.
     #[test]
     fn a_sphere_reaching_across_a_volume_plane_is_not_occluded() {
-        let statics = wall_statics(0);
         let mut queries = OcclusionQueries::default();
-        queries.build(&statics, &wall_frame(-60.0, 1.0, 0), None, None, true);
+        wall_tables(&mut queries, 0);
+        queries.build(&wall_frame(-60.0, 1.0, 0), None, None, true);
         let behind = off_wall(10.0);
         assert!(
             queries.volumes_occlude(behind, 5.0),
@@ -2319,10 +2447,10 @@ mod tests {
     /// `0x7cd7e0`): from either side of the wall the far side is occluded and the eye side is not.
     #[test]
     fn a_volume_occludes_the_far_side_from_either_side_of_its_wall() {
-        let statics = wall_statics(0);
         for (eye_k, dir) in [(-60.0, 1.0), (60.0, -1.0)] {
             let mut queries = OcclusionQueries::default();
-            queries.build(&statics, &wall_frame(eye_k, dir, 0), None, None, true);
+            wall_tables(&mut queries, 0);
+            queries.build(&wall_frame(eye_k, dir, 0), None, None, true);
             assert_eq!(queries.volume_count(), 1);
             let far = off_wall(-eye_k * 0.5);
             let near = off_wall(eye_k * 0.5);
@@ -2342,11 +2470,11 @@ mod tests {
     /// it is.
     #[test]
     fn the_buffer_leaves_a_sphere_nearer_than_50_yards_unoccluded() {
-        let statics = empty_statics();
         let frame = frame_at([80.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
         let map = high_map(0);
         let mut queries = OcclusionQueries::default();
-        queries.build(&statics, &frame, Some(&map), None, true);
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&map), None, true);
         assert!(queries.chunk_clips() > 0, "the ridge filled the buffer");
         assert!(
             !queries.buffer_occludes(Vec3::new(125.0, 116.0, 0.0), 0.5),
@@ -2358,5 +2486,77 @@ mod tests {
         );
         assert!(queries.occludes(Vec3::new(160.0, 116.0, 0.0), 0.5));
         assert!(!queries.occludes(Vec3::new(125.0, 116.0, 0.0), 0.5));
+    }
+
+    /// The buffer's chunk walk (`0x7c3e70` at the blocks `0x7d6ccc` keeps) visits only the chunks
+    /// in the frustum: a chunk behind the camera is not gathered and raises nothing.
+    #[test]
+    fn a_chunk_the_chunk_walk_does_not_reach_does_not_raise_the_buffer() {
+        let frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let low = Vec3::new(160.0, 116.0, 0.0);
+        let mut both = FacetMap::new(false, |_, _| true);
+        both.insert_tile(
+            31,
+            31,
+            &[high_chunk(0), high_chunk_at(0, 12, 15)],
+            &[],
+            &[],
+            None,
+            &NoHull,
+        );
+        let mut queries = OcclusionQueries::default();
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&both), None, true);
+        assert_eq!(
+            queries.chunks_walked(),
+            1,
+            "only the chunk ahead of the camera enters the walk"
+        );
+        assert_eq!(queries.chunk_clips(), 2, "only its two edge strips clip");
+        assert!(queries.buffer_occludes(low, 0.5));
+        let mut behind_only = FacetMap::new(false, |_, _| true);
+        behind_only.insert_tile(31, 31, &[high_chunk_at(0, 12, 15)], &[], &[], None, &NoHull);
+        let mut empty = OcclusionQueries::default();
+        empty_tables(&mut empty);
+        empty.build(&frame, Some(&behind_only), None, true);
+        assert_eq!(empty.chunks_walked(), 0);
+        assert_eq!(empty.chunk_clips(), 0);
+        assert!(!empty.buffer_occludes(low, 0.5));
+    }
+
+    /// Snapshotting a bucket's heights (`0x79a806` before `0x79a836`) happens only for the
+    /// object buckets the cull queries: the mask keeps the copies to those buckets.
+    #[test]
+    fn only_the_object_buckets_are_snapshotted() {
+        let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let map = high_map(0);
+        let low = Vec3::new(60.0, 116.0, 0.0);
+        let mut queries = OcclusionQueries::default();
+        empty_tables(&mut queries);
+        // A full first frame fills every snapshot, so a stale bucket would show on the next.
+        queries.build(&frame, Some(&map), None, true);
+        assert!(
+            queries.buffer_occludes_in_bucket(low, 0.5, 7),
+            "the full frame snapshots bucket 7 after the ridge fills"
+        );
+        queries.set_object_buckets((1 << 3) | (1 << 6));
+        queries.build(&frame, Some(&map), None, true);
+        assert_eq!(
+            queries.bucket_copies(),
+            2,
+            "two buckets queried, two copies"
+        );
+        assert!(
+            !queries.buffer_occludes_in_bucket(low, 0.5, 3),
+            "bucket 3 reads the buffer before the ridge's bucket 5 fills"
+        );
+        assert!(
+            queries.buffer_occludes_in_bucket(low, 0.5, 6),
+            "bucket 6 reads the filled buffer"
+        );
+        assert!(
+            !queries.buffer_occludes_in_bucket(low, 0.5, 7),
+            "an unmasked bucket has no snapshot, not even last frame's"
+        );
     }
 }

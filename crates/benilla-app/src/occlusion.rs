@@ -10,31 +10,13 @@ use bevy::prelude::*;
 use benilla_assets::WmoModel;
 use benilla_world::occlusion::{
     def_walk_queues_occluders, wmo_occluder_world_point, OcclusionFrame, OcclusionQueries,
-    StaticOcclusion, WorldCulling, DEF_PREPARED,
+    WorldCulling, DEF_PREPARED,
 };
-use benilla_world::scene_list::{SceneRooms, SortView};
+use benilla_world::scene_list::{placed_bucket, Placed, SceneRooms, SortView};
 use benilla_world::schedule::{WorldLive, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{SortPortalView, WmoPortalInstance};
 use benilla_world::world_map::CurrentMap;
-
-/// Fills the static occlusion tables from the install's executable once the world starts.
-fn load_static_occlusion(mut statics: ResMut<StaticOcclusion>) {
-    if statics.is_loaded() {
-        return;
-    }
-    match StaticOcclusion::from_install() {
-        Ok(loaded) => *statics = loaded,
-        Err(e) => {
-            error!("occlusion: static occlusion geometry unavailable, occluder volumes and world occluders cull nothing: {e}");
-            eprintln!(
-                "benilla: occlusion: static occlusion geometry unavailable, occluder volumes and \
-                 world occluders cull nothing — {e}"
-            );
-            *statics = StaticOcclusion::new(Vec::new(), Vec::new());
-        }
-    }
-}
 
 /// Builds this frame's occlusion volumes and occlusion buffer ahead of the scene cull.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
@@ -46,10 +28,12 @@ pub(crate) fn build_occlusion_queries(
     rooms: SceneRooms,
     culling: Res<WorldCulling>,
     placed: crate::pass_now::PlacedNow,
-    statics: Res<StaticOcclusion>,
     sort_portal: Res<SortPortalView>,
     wmos: Res<Assets<WmoModel>>,
     instances: Query<&WmoPortalInstance>,
+    gos: Query<crate::scene_keys::CulledObject, crate::scene_keys::GoObjectFilter>,
+    units: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnitObjectFilter>,
+    unkeyed: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnkeyedFilter>,
     mut queries: ResMut<OcclusionQueries>,
 ) {
     // Only the world render runs the scene cull (`0x79a790` at `0x79aa56`/`0x79ab22`): a glue
@@ -81,8 +65,19 @@ pub(crate) fn build_occlusion_queries(
         // chunk-lane ties read them.
         let sort_view = SortView::of_camera(&camera_tf);
         let areas = rooms.area_order(&sort_view);
+        // The buckets that hold an object the cull queries: only their heights are snapshotted
+        // (`0x79a806` reads the buffer before `0x79a836` fills the bucket).
+        let mut mask = 0u64;
+        for (entity, bounds, world) in gos.iter().chain(units.iter()).chain(unkeyed.iter()) {
+            let world = placed.global(entity).unwrap_or(*world);
+            let at = Placed::of(bounds, &world);
+            if let Some(b) = placed_bucket(&sort_view, &at) {
+                mask |= 1u64 << b;
+            }
+        }
+        queries.set_object_buckets(mask);
         let t0 = Instant::now();
-        queries.build_volumes(&statics, &frame);
+        queries.build_volumes(&frame);
         volume_us = t0.elapsed().as_secs_f64() * 1e6;
         let t1 = Instant::now();
         // The map obj def walk `0x7b6110` runs in the render's scene-add pass (`0x7b63d5`) once a
@@ -112,7 +107,6 @@ pub(crate) fn build_occlusion_queries(
             })
         });
         queries.build_buffer_with_occluders(
-            &statics,
             &frame,
             rooms.map(),
             Some(&areas),
@@ -125,12 +119,14 @@ pub(crate) fn build_occlusion_queries(
         bevy::log::tracing::Level::TRACE
     ));
     trace!(
-        "occlusion: volumes {} ({} planes) {:.1} us, buffer {} chunks {} occluders {:.1} us",
+        "occlusion: volumes {} ({} planes) {:.1} us, buffer {} walked {} chunks {} occluders {} snapshots {:.1} us",
         queries.volume_count(),
         queries.plane_count(),
         volume_us,
+        queries.chunks_walked(),
         queries.chunk_clips(),
         queries.occluder_clips(),
+        queries.bucket_copies(),
         buffer_us,
     );
 }
@@ -157,9 +153,7 @@ impl Plugin for OcclusionPlugin {
         use crate::console::ConsoleCommandApp;
         app.init_resource::<WorldCulling>()
             .init_resource::<OcclusionQueries>()
-            .init_resource::<StaticOcclusion>()
             .init_resource::<SortPortalView>()
-            .add_systems(Startup, load_static_occlusion)
             .add_systems(
                 PostUpdate,
                 build_occlusion_queries
@@ -312,12 +306,14 @@ mod tests {
         });
         app.insert_resource(CurrentMap(map_id));
         app.insert_resource(WorldLive(true));
-        app.insert_resource(StaticOcclusion::new(Vec::new(), Vec::new()));
         if let Some(facets) = facets {
             app.insert_resource(facets);
         }
         app.add_message::<crate::creature_anim::AnimSoundEvent>();
         app.add_plugins(OcclusionPlugin);
+        app.world_mut()
+            .resource_mut::<OcclusionQueries>()
+            .set_tables(&[], &[]);
         crate::scene_keys::plugin(&mut app);
         let looking =
             Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y);
@@ -364,20 +360,28 @@ mod tests {
     }
 
     /// A synthetic vertical quad wall at `x`, spanning y and z in [-10, 10], on `map_id`.
-    fn wall_statics(map_id: u32) -> StaticOcclusion {
-        StaticOcclusion::new(
+    fn wall_tables(app: &mut App, map_id: u32, x: f32) {
+        let verts: &'static [[f32; 3]] = Box::leak(
+            [
+                [x, -10.0, -10.0],
+                [x, -10.0, 10.0],
+                [x, 10.0, 10.0],
+                [x, 10.0, -10.0],
+            ]
+            .to_vec()
+            .into_boxed_slice(),
+        );
+        let volumes: &'static [VolumeDef] = Box::leak(
             vec![VolumeDef {
                 map_id,
                 flags: 0,
-                verts: vec![
-                    [10.0, -10.0, -10.0],
-                    [10.0, -10.0, 10.0],
-                    [10.0, 10.0, 10.0],
-                    [10.0, 10.0, -10.0],
-                ],
-            }],
-            Vec::new(),
-        )
+                verts,
+            }]
+            .into_boxed_slice(),
+        );
+        app.world_mut()
+            .resource_mut::<OcclusionQueries>()
+            .set_tables(volumes, &[]);
     }
 
     /// The volume builder runs ahead of the cull through the real systems: a sphere inside the
@@ -387,7 +391,7 @@ mod tests {
     #[test]
     fn the_volume_builder_leaves_an_occluded_object_out_ahead_of_the_cull() {
         let (mut app, camera) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
-        app.insert_resource(wall_statics(571));
+        wall_tables(&mut app, 571, 10.0);
         let near = spawn_object(&mut app, [20.0, 0.0, 0.0], 0.5);
         let far = spawn_object(&mut app, [70.0, 0.0, 0.0], 0.5);
         app.update();
@@ -454,6 +458,11 @@ mod tests {
             queries.buffer_occludes(Vec3::new(60.0, 116.0, 0.0), 0.5),
             "the finished buffer holds the ridge in front of the object"
         );
+        assert_eq!(
+            queries.bucket_copies(),
+            1,
+            "only the object's bucket 3 is snapshotted"
+        );
         assert!(
             linked(&app, front),
             "the object's bucket is culled before the ridge's bucket fills"
@@ -466,7 +475,7 @@ mod tests {
     #[test]
     fn no_live_world_clears_the_occlusion_queries() {
         let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
-        app.insert_resource(wall_statics(571));
+        wall_tables(&mut app, 571, 10.0);
         app.update();
         assert_eq!(
             app.world().resource::<OcclusionQueries>().volume_count(),
@@ -565,19 +574,7 @@ mod tests {
     fn the_cull_reads_the_volumes_built_in_its_own_frame() {
         let (mut app, camera) = app_at(off_wall(80.0), wall_dir(-1.0), 0, None);
         // Re-anchor the synthetic wall at x = 0 for these frames.
-        app.insert_resource(StaticOcclusion::new(
-            vec![VolumeDef {
-                map_id: 0,
-                flags: 0,
-                verts: vec![
-                    [0.0, -10.0, -10.0],
-                    [0.0, -10.0, 10.0],
-                    [0.0, 10.0, 10.0],
-                    [0.0, 10.0, -10.0],
-                ],
-            }],
-            Vec::new(),
-        ));
+        wall_tables(&mut app, 0, 0.0);
         let object = spawn_object(&mut app, off_wall(40.0), 1.0);
         app.update();
         assert!(linked(&app, object), "seen from its own side: set");
@@ -599,19 +596,7 @@ mod tests {
     #[test]
     fn an_occluded_object_is_set_within_33_yards_and_stopped_beyond() {
         let (mut app, _) = app_at(off_wall(-20.0), wall_dir(1.0), 0, None);
-        app.insert_resource(StaticOcclusion::new(
-            vec![VolumeDef {
-                map_id: 0,
-                flags: 0,
-                verts: vec![
-                    [0.0, -10.0, -10.0],
-                    [0.0, -10.0, 10.0],
-                    [0.0, 10.0, 10.0],
-                    [0.0, 10.0, -10.0],
-                ],
-            }],
-            Vec::new(),
-        ));
+        wall_tables(&mut app, 0, 0.0);
         let near = spawn_object(&mut app, off_wall(10.0), 1.0);
         let far = spawn_object(&mut app, off_wall(40.0), 1.0);
         app.update();
@@ -696,7 +681,7 @@ mod tests {
     #[test]
     fn the_sort_portal_depth_clips_the_volumes() {
         let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
-        app.insert_resource(wall_statics(571));
+        wall_tables(&mut app, 571, 10.0);
         app.update();
         assert_eq!(
             app.world().resource::<OcclusionQueries>().volume_count(),

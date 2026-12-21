@@ -3,7 +3,7 @@
 //! doodads, and the tiles' flight bounds, in `benilla-movement`'s types. A tile joins once its
 //! ADT and every model it places are read; until then it answers as a tile still loading.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use benilla_assets::{m2_url, wmo_url, AdtTile, LiquidTables, M2Model, WdtIndex, WmoModel};
@@ -102,7 +102,7 @@ pub struct FacetMap {
     tiles: Vec<Option<Box<FacetTile>>>,
     /// Tiles whose models are still settling: their chunks' terrain boxes (`0x7c5220`, before any
     /// listed doodad raises the top at `0x7b4fb5`), by tile `(tile_x, tile_y)`, `row * 16 + col`.
-    pending: BTreeMap<(u32, u32), PendingTile>,
+    pending: HashMap<(u32, u32), PendingTile>,
     /// One doodad per unique id (`0x7becd0`), with the tiles holding it and its MCRF chunks.
     doodads: HashMap<u32, HeldDoodad>,
     /// The MCRF references of tiles still settling, by doodad unique id.
@@ -125,7 +125,7 @@ impl Default for FacetMap {
             building_pending: false,
             exists: vec![true; 64 * 64],
             tiles: (0..64 * 64).map(|_| None).collect(),
-            pending: BTreeMap::new(),
+            pending: HashMap::new(),
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
             defs: Vec::new(),

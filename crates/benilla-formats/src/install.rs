@@ -168,7 +168,7 @@ fn install_from(install_dir: Option<PathBuf>, data: Option<PathBuf>) -> Option<P
 
 /// The install's reference executable, or `None` when the install root has none or only the
 /// running executable under that name (a drop-in binary renamed over the original): the file the
-/// Warden memory checks and the static occlusion tables read, never written and never run.
+/// Warden memory checks read, never written and never run.
 pub fn wow_exe() -> Option<PathBuf> {
     let root = wow_install()?;
     let running = std::env::current_exe().ok();

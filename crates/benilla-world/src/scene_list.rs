@@ -712,6 +712,11 @@ pub fn bucket(distance: f32) -> Option<u8> {
     (b < BUCKETS).then(|| b.max(0) as u8)
 }
 
+/// The object's distance bucket (`0x792e60`): its world box's nearest corner on the facing plane.
+pub fn placed_bucket(view: &SortView, at: &Placed) -> Option<u8> {
+    bucket(view.nearest(at.world_box.0, at.world_box.1))
+}
+
 /// Whether a sphere centred at `centre` is within the sorted-models pass's reach of the camera at
 /// `eye`, both in one space's axes (`0x793510`): a model there is set animating whatever the culls
 /// say.
@@ -1262,8 +1267,7 @@ pub fn object_step(
     if !cull.sort_cull {
         return ModelStep::NotReached;
     }
-    let (min, max) = at.world_box;
-    let Some(b) = bucket(view.nearest(min, max)) else {
+    let Some(b) = placed_bucket(view, at) else {
         return ModelStep::NotReached;
     };
     // The frustum first (`0x79310e`), then the occlusion volumes (`0x79311c`) and the occlusion
@@ -3623,21 +3627,27 @@ mod tests {
         });
         let frame = crate::occlusion::OcclusionFrame::new(&camera, &proj, 1000.0, 571)
             .expect("a perspective frame");
-        let statics = crate::occlusion::StaticOcclusion::new(
+        let verts: &'static [[f32; 3]] = Box::leak(
+            [
+                [20.0, -10.0, -10.0],
+                [20.0, -10.0, 10.0],
+                [20.0, 10.0, 10.0],
+                [20.0, 10.0, -10.0],
+            ]
+            .to_vec()
+            .into_boxed_slice(),
+        );
+        let volumes: &'static [crate::occlusion::VolumeDef] = Box::leak(
             vec![crate::occlusion::VolumeDef {
                 map_id: 571,
                 flags: 0,
-                verts: vec![
-                    [20.0, -10.0, -10.0],
-                    [20.0, -10.0, 10.0],
-                    [20.0, 10.0, 10.0],
-                    [20.0, 10.0, -10.0],
-                ],
-            }],
-            Vec::new(),
+                verts,
+            }]
+            .into_boxed_slice(),
         );
         let mut queries = crate::occlusion::OcclusionQueries::default();
-        queries.build(&statics, &frame, None, None, true);
+        queries.set_tables(volumes, &[]);
+        queries.build(&frame, None, None, true);
         assert!(queries.volume_count() > 0);
         let view = SortView::of_camera(&camera);
         let cull = SceneCull::new(&camera, &frustum, 1000.0);

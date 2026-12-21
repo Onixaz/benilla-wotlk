@@ -907,9 +907,10 @@ impl Flood<'_> {
                     if let Some(stamp) = self.portal_pushed.get_mut(r.portal as usize) {
                         if !*stamp {
                             *stamp = true;
-                            // `0x7a8f20` clamps one rect from the clipped portal vertices and hands
+                            // `0x7a8f20` bounds one rect from the clipped portal vertices and hands
                             // it to the window (`0x795d00`), the world rect (`0x790ab0`) and the
-                            // sort-table frustum rect (`0x790ad0`).
+                            // sort-table frustum rect (`0x790ad0`); the push stays gated on
+                            // `0x10008` (open #1955).
                             if opens_a_window(nav, neighbour) {
                                 self.windows.push(inter);
                                 self.sort_views.push((r.portal, inter));
@@ -2724,7 +2725,7 @@ mod tests {
     }
 
     /// The sort-portal view's rect is the doorway's clipped window rect, not its own wider screen
-    /// projection: `0x7a8f20` clamps one rect from the clipped portal vertices (`0x7a9019`-
+    /// projection: `0x7a8f20` bounds one rect from the clipped portal vertices (`0x7a9019`-
     /// `0x7a9049`) and hands it to `0x795d00`, `0x790ab0` and, under `0x10008`, `0x790ad0`.
     #[test]
     fn the_sort_portal_view_rect_is_the_clipped_doorway_window() {
