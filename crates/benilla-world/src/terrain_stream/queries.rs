@@ -3,7 +3,7 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{AdtTile, MapCatalogRes, WmoModel};
-use benilla_formats::{mcsh_shadowed_at, world_to_tile, ChunkMesh};
+use benilla_formats::{chunk_tile_of, mcsh_shadowed_at, terrain_tile_of, ChunkMesh};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -41,7 +41,7 @@ pub fn doodad_ground_shade(
     bevy_pos: Vec3,
 ) -> ShadeResolve {
     let wow = bevy_to_wow(bevy_pos);
-    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    let (tx, ty) = chunk_tile_of(wow);
     match streamer.tiles.get(&(tx as i32, ty as i32)) {
         None => ShadeResolve::Ready(false),
         Some(ts) => match adt_tiles.get(&ts.handle) {
@@ -59,7 +59,7 @@ pub fn area_id_under(
     bevy_pos: Vec3,
 ) -> Option<u32> {
     let wow = bevy_to_wow(bevy_pos);
-    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    let (tx, ty) = chunk_tile_of(wow);
     let ts = streamer.tiles.get(&(tx as i32, ty as i32))?;
     let adt = adt_tiles.get(&ts.handle)?;
     benilla_formats::area_id_at(&adt.chunks, wow).filter(|&id| id != 0)
@@ -72,7 +72,7 @@ pub fn ground_effect_under(
     bevy_pos: Vec3,
 ) -> Option<u32> {
     let wow = bevy_to_wow(bevy_pos);
-    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    let (tx, ty) = terrain_tile_of(wow);
     let ts = streamer.tiles.get(&(tx as i32, ty as i32))?;
     let adt = adt_tiles.get(&ts.handle)?;
     benilla_formats::ground_effect_at(&adt.chunks, wow)
@@ -98,7 +98,7 @@ pub fn terrain_height_under_cached<'a>(
     cache: &mut Option<((i32, i32), &'a AdtTile)>,
 ) -> Option<f32> {
     let wow = bevy_to_wow(bevy_pos);
-    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    let (tx, ty) = terrain_tile_of(wow);
     let key = (tx as i32, ty as i32);
     let adt = match cache {
         Some((k, adt)) if *k == key => *adt,
@@ -387,7 +387,7 @@ pub fn seed_test_area(
     wow: [f32; 3],
     area: u32,
 ) {
-    let (tx, ty) = world_to_tile(wow[0], wow[1]);
+    let (tx, ty) = chunk_tile_of(wow);
     let half = benilla_formats::CHUNK_SIZE * 0.5;
     let chunk = ChunkMesh {
         positions: vec![[wow[0] + half, wow[1] + half, wow[2]]],
@@ -485,7 +485,7 @@ pub(super) fn update_current_area(
             .filter(|&id| id != 0)
     });
     let found = map_area.or(interior_area).or_else(|| {
-        let (tx, ty) = world_to_tile(wow[0], wow[1]);
+        let (tx, ty) = chunk_tile_of(wow);
         streamer
             .tiles
             .get(&(tx as i32, ty as i32))
@@ -941,6 +941,63 @@ mod tests {
             .nearest
             .expect("the upward retry claims the overhead floor");
         assert!(nearest.exterior);
+    }
+
+    /// `0x7c1660` + `0x7a0490`: at the north edge of tile 31_21 the 0.24 and 0.03 indices land
+    /// in tile 31_20, and the world queries read that neighbour's chunk (its hole and its area),
+    /// as the reference's area table does, not tile 31_21's clamped edge chunk.
+    #[test]
+    fn a_tile_edge_column_reads_the_neighbour_tile_the_index_names() {
+        let mut w = area_world();
+        seed_flat_tile(&mut w, 31, 20, 149.03);
+        seed_flat_tile(&mut w, 31, 21, 149.03);
+        let h20 = w.resource::<TerrainStreamer>().tiles[&(31, 20)]
+            .handle
+            .clone();
+        let h21 = w.resource::<TerrainStreamer>().tiles[&(31, 21)]
+            .handle
+            .clone();
+        let nw_x = w
+            .resource::<Assets<AdtTile>>()
+            .get(&h21)
+            .expect("tile")
+            .chunks[0]
+            .positions[0][0];
+        let wow = [nw_x, 450.0, 149.03];
+        assert_eq!(
+            benilla_formats::world_to_tile(wow[0], wow[1]),
+            (31, 21),
+            "the geometric tile owns the point"
+        );
+        assert_eq!(benilla_formats::terrain_tile_of(wow), (31, 20));
+        assert_eq!(benilla_formats::chunk_tile_of(wow), (31, 20));
+        {
+            let mut tiles = w.resource_mut::<Assets<AdtTile>>();
+            let north = tiles.get_mut(&h20).expect("north tile");
+            north.chunks[15 * 16 + 2].area_id = 777;
+            let south = tiles.get_mut(&h21).expect("south tile");
+            south.chunks[2].area_id = 999;
+        }
+        let pos = benilla_assets::coords::wow_to_bevy(wow);
+        {
+            let streamer = w.resource::<TerrainStreamer>();
+            let tiles = w.resource::<Assets<AdtTile>>();
+            assert_eq!(area_id_under(streamer, tiles, pos), Some(777));
+            assert_eq!(terrain_height_under(streamer, tiles, pos), Some(149.03));
+        }
+        {
+            let mut tiles = w.resource_mut::<Assets<AdtTile>>();
+            // `0x7ad3b0`: cell (7, 3) of the neighbour chunk, hole bit 3 * 4 + 1.
+            tiles.get_mut(&h20).expect("north tile").chunks[15 * 16 + 2].holes |= 1 << 13;
+        }
+        let streamer = w.resource::<TerrainStreamer>();
+        let tiles = w.resource::<Assets<AdtTile>>();
+        assert_eq!(
+            terrain_height_under(streamer, tiles, pos),
+            None,
+            "the neighbour chunk's hole is the reference answer"
+        );
+        assert_eq!(area_id_under(streamer, tiles, pos), Some(777));
     }
 
     /// Place `model` at the identity transform with `name_set`.

@@ -28,15 +28,15 @@ pub(crate) const UNIT_SIZE: f32 = CHUNK_SIZE / 8.0;
 /// World (x, y) of Stormwind, from `TaxiNodes.dbc`.
 pub const STORMWIND_XY: (f32, f32) = (-8840.56, 489.7);
 
-/// World coordinate of the map's centre on each axis, the reference's shift before scaling a
-/// column (`0x9e2acc`).
-const HALF_WORLD: f64 = 17066.666;
-/// Unit cells per yard along one axis (`0xa4030c`: `0.24`).
-const UNITS_PER_YARD: f64 = 0.24;
-/// Shadow texels per yard along one axis (`0x7a06a0`, `0xa3fd74`: `1.92`).
-const SHADOW_TEXELS_PER_YARD: f64 = 1.92;
-/// Unit cells along one tile edge: 16 chunks of 8 cells.
-const CELLS_PER_TILE: i32 = 128;
+/// World coordinate of the map's centre on each axis, the f32 the reference shifts a column by
+/// (`0x9e2acc`: `17066.666f`).
+const HALF_WORLD: f32 = 17066.666;
+/// Unit cells per yard along one axis (`0xa4030c`, `0xa3fd6c`: `0.24f`).
+const UNITS_PER_YARD: f32 = 0.24;
+/// Chunks per yard along one axis, the area and shadow chunk index (`0xa3fd70`: `0.03f`).
+const CHUNKS_PER_YARD: f32 = 0.03;
+/// Shadow texels per yard along one axis (`0xa3fd74`: `1.92f`).
+const SHADOW_TEXELS_PER_YARD: f32 = 1.92;
 
 /// Ground-texture repeats per chunk, one per cell: the reference's fixed 8, not a setting.
 pub const TERRAIN_LAYER_TILES: f32 = 8.0;
@@ -235,19 +235,64 @@ fn plane_z_at(tri: &[[f32; 3]; 3], x: f32, y: f32) -> Option<f32> {
     Some(l1 * a[2] + l2 * b[2] + l3 * c[2])
 }
 
-/// One axis's integer cell index for a raw WoW coordinate (`0x7c1660`): the reference's
-/// `fint((17066.666 - c) * 0.24 - 0.5)`, the floor of the column's unit coordinate; the
-/// reference's x87 runs at 53-bit precision, so the index is computed in f64.
-fn unit_index(coord: f32) -> i32 {
-    ((HALF_WORLD - f64::from(coord)) * UNITS_PER_YARD - 0.5).round_ties_even() as i32
+/// One axis's scaled index (`0x7c1660`, `0x7a0490`, `0x7a0530`, `0x7a06a0`): the reference
+/// computes `(17066.666f - coord) * scale` on the x87 stack, stores the product to an f32, then
+/// subtracts 0.5 and rounds to the nearest even integer (`fistp`). The x87 difference is exact
+/// for f32 coordinates in the map range, so f64 holds it before the f32 store.
+fn scaled_index(coord: f32, scale: f32) -> i32 {
+    let product = ((f64::from(HALF_WORLD) - f64::from(coord)) * f64::from(scale)) as f32;
+    (f64::from(product) - 0.5).round_ties_even() as i32
 }
 
-/// The chunk and cell of a full 256-chunk tile holding a raw WoW column, from the reference's
-/// integer unit index (`0x7c1660`): tile `u>>7`, chunk `(u>>3)&0xf` and cell `u&7` on each axis,
-/// in MCIN order (chunk row from x, column from y, chunk 0 the tile's north-west corner). A column
-/// on a tile's outer edge that rounds into the neighbour's last cell clamps to this tile's shared
-/// edge cell. `None` when the column is off the tile or the slice is not a full tile.
-fn tile_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<(&ChunkMesh, u32, u32)> {
+/// One axis's 0.24 unit index (`0x7c1660`, `0x7a0530`): chunk of 8 cells along the axis.
+fn unit_index(coord: f32) -> i32 {
+    scaled_index(coord, UNITS_PER_YARD)
+}
+
+/// One axis's 0.03 chunk index (`0x7a0490`, `0x7a06a0`): one row per chunk in the map table.
+fn chunk_index(coord: f32) -> i32 {
+    scaled_index(coord, CHUNKS_PER_YARD)
+}
+
+/// The map tile `(tile_x, tile_y)` the reference's terrain leg reads at `wow` (`0x7c1660`,
+/// `0x7a0530`): `u >> 7` on each axis of the 0.24 unit index, tile row from x and column from y.
+pub fn terrain_tile_of(wow: [f32; 3]) -> (u32, u32) {
+    (
+        ((unit_index(wow[1]) >> 7) & 0x3f) as u32,
+        ((unit_index(wow[0]) >> 7) & 0x3f) as u32,
+    )
+}
+
+/// The map tile `(tile_x, tile_y)` the reference's area and shadow legs read at `wow`
+/// (`0x7a0490`, `0x7a06a0`): `u >> 4` on each axis of the 0.03 chunk index.
+pub fn chunk_tile_of(wow: [f32; 3]) -> (u32, u32) {
+    (
+        ((chunk_index(wow[1]) >> 4) & 0x3f) as u32,
+        ((chunk_index(wow[0]) >> 4) & 0x3f) as u32,
+    )
+}
+
+/// The tile row (along x) and column (along y) of a full tile slice, from its north-west corner.
+fn tile_axes(nw: [f32; 3]) -> [i32; 2] {
+    let of = |c: f32| -> i32 {
+        ((32.0_f64 * 1600.0 / 3.0 - f64::from(c)) / (1600.0_f64 / 3.0)).round_ties_even() as i32
+    };
+    [of(nw[0]), of(nw[1])]
+}
+
+/// The chunk and cell of a full 256-chunk tile a reference lookup names from one scaled index
+/// per axis (`0x7c1660`, `0x7a0490`, `0x7a0530`, `0x7a06a0`): tile `u >> tile_shift`, chunk
+/// `(u >> chunk_shift) & 0xf`, cell `u & 7`, in MCIN order (row from x, column from y). A column
+/// on the slice tile's outer edge whose index lands in a neighbouring tile clamps to this tile's
+/// shared edge cell: a one-tile slice holds no neighbour (`0xce48d0` area table); the world
+/// queries resolve the reference's tile there. `None` off the tile or without a full tile.
+fn tile_chunk(
+    chunks: &[ChunkMesh],
+    wow: [f32; 3],
+    index: [i32; 2],
+    tile_shift: u32,
+    chunk_shift: u32,
+) -> Option<(&ChunkMesh, u32, u32)> {
     if chunks.len() != 256 {
         return None;
     }
@@ -259,19 +304,14 @@ fn tile_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<(&ChunkMesh, u32, u3
     if !(-EDGE..=1.0 + EDGE).contains(&dx) || !(-EDGE..=1.0 + EDGE).contains(&dy) {
         return None;
     }
-    let (ux, uy) = (unit_index(wow[0]), unit_index(wow[1]));
-    let max = CELLS_PER_TILE * 64;
-    if !(-1..=max).contains(&ux) || !(-1..=max).contains(&uy) {
-        return None;
-    }
-    let tile_of = |c: f32| -> i32 {
-        ((HALF_WORLD - f64::from(c)) / f64::from(TILE_SIZE)).round_ties_even() as i32
-    };
-    let this_tile = [tile_of(nw[0]), tile_of(nw[1])];
-    let derived = [ux >> 7, uy >> 7];
+    let this_tile = tile_axes(nw);
+    let derived = [index[0] >> tile_shift, index[1] >> tile_shift];
     let edge = [dx, dy];
-    let mut chunk = [((ux >> 3) & 0xf) as u32, ((uy >> 3) & 0xf) as u32];
-    let mut cell = [(ux & 7) as u32, (uy & 7) as u32];
+    let mut chunk = [
+        ((index[0] >> chunk_shift) & 0xf) as u32,
+        ((index[1] >> chunk_shift) & 0xf) as u32,
+    ];
+    let mut cell = [(index[0] & 7) as u32, (index[1] & 7) as u32];
     for axis in 0..2 {
         match derived[axis] - this_tile[axis] {
             0 => {}
@@ -288,6 +328,24 @@ fn tile_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<(&ChunkMesh, u32, u3
     }
     let index = (chunk[0] * 16 + chunk[1]) as usize;
     chunks.get(index).map(|c| (c, cell[0], cell[1]))
+}
+
+/// The chunk and cell of a full tile for the 0.24 unit index (`0x7c1660`, `0x7a0530`).
+fn tile_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<(&ChunkMesh, u32, u32)> {
+    tile_chunk(chunks, wow, [unit_index(wow[0]), unit_index(wow[1])], 7, 3)
+}
+
+/// The chunk of a full tile for the 0.03 chunk index (`0x7a0490`, `0x7a06a0`): tile `u >> 4`,
+/// chunk `u & 0xf`.
+fn chunk_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<&ChunkMesh> {
+    tile_chunk(
+        chunks,
+        wow,
+        [chunk_index(wow[0]), chunk_index(wow[1])],
+        4,
+        0,
+    )
+    .map(|(chunk, _, _)| chunk)
 }
 
 /// A chunk and geometric cell of a partial or multi-tile slice covering `wow`: the footprint test
@@ -308,10 +366,10 @@ fn walk_cell(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<(&ChunkMesh, u32, u3
 }
 
 /// The `AreaTable` id under a raw WoW position, from one tile's chunks; `None` off the tile. A
-/// full tile picks the chunk by the reference's integer unit index (`0x7a0490`).
+/// full tile picks the chunk by the reference's 0.03 chunk index (`0x7a0490`).
 pub fn area_id_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<u32> {
     let chunk = if chunks.len() == 256 {
-        tile_cell(chunks, wow)?.0
+        chunk_cell(chunks, wow)?
     } else {
         walk_cell(chunks, wow)?.0
     };
@@ -330,7 +388,7 @@ pub fn impassable_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<bool> {
 }
 
 /// The `GroundEffectTexture` id under a raw WoW position, from one tile's chunks (`0x7a0530`: the
-/// cell from the integer unit index, `None` in a hole).
+/// cell from the 0.24 unit index, `None` in a hole).
 pub fn ground_effect_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<u32> {
     let (chunk, row, col) = if chunks.len() == 256 {
         tile_cell(chunks, wow)?
@@ -357,14 +415,12 @@ pub fn terrain_height_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<f32> {
 /// 0.5 shadowed; the 2.5 lit value belongs to an entity's light node.
 pub fn mcsh_shadowed_at(chunks: &[ChunkMesh], wow: [f32; 3]) -> Option<bool> {
     if chunks.len() == 256 {
-        let (chunk, _, _) = tile_cell(chunks, wow)?;
-        // `0x7a06a0`: the shadow texel inside the chunk, 64 texels along each axis.
-        let texel = |coord: f32| -> usize {
-            ((((HALF_WORLD - f64::from(coord)) * SHADOW_TEXELS_PER_YARD - 0.5).round_ties_even()
-                as i64)
-                & 0x3f) as usize
-        };
-        return Some(chunk.mcsh_shadowed_texel(texel(wow[0]), texel(wow[1])));
+        let chunk = chunk_cell(chunks, wow)?;
+        // `0x7a06a0`: the texel row comes from x and the column from y, each the 1.92 scale
+        // index masked to 0x3f; a reduced map's texels are already expanded through the shift.
+        let row = (scaled_index(wow[0], SHADOW_TEXELS_PER_YARD) & 0x3f) as usize;
+        let col = (scaled_index(wow[1], SHADOW_TEXELS_PER_YARD) & 0x3f) as usize;
+        return Some(chunk.mcsh_shadowed_texel(row, col));
     }
     chunks.iter().find_map(|c| c.mcsh_shadowed_at(wow))
 }
@@ -610,10 +666,21 @@ pub fn adt_to_tile_mesh(
                 .to_vec()
         });
 
-        let shadow = mcnk
-            .shadow
-            .as_ref()
-            .map(|sh| shadow_texels(|x, y| sh.is_shadowed(x, y), fix_alpha));
+        // `0x7a06a0`: the header's byte `0x30` lowers the MCSH resolution; a full 64×64 texel
+        // reads the reduced texel at `(x >> shift, y >> shift)` in its packed row-major bits.
+        let shadow_shift = root.shadow_shift.min(6);
+        let shadow_size = (SHADOW_MAP_SIZE as usize >> shadow_shift).max(1);
+        let shadow = mcnk.shadow.as_ref().map(|sh| {
+            shadow_texels(
+                |x, y| {
+                    let bit = y * shadow_size + x;
+                    let byte = sh.shadow_map.get(bit >> 3).copied().unwrap_or(0);
+                    (byte >> (bit & 7)) & 1 != 0
+                },
+                fix_alpha,
+                shadow_shift,
+            )
+        });
 
         // predominantTexture (`0x40..0x4F`) is the header's `pred_tex` then `no_effect_doodad`,
         // and noEffectDoodad (`0x50..0x57`) its `unknown_8bytes`: 2 and 1 bits per cell, LSB first.
@@ -947,17 +1014,23 @@ pub fn load_tiles_around(
 }
 
 /// An MCSH map as a byte per texel (255 shadowed). Without `0x8000` (`fix`) the last row and
-/// column repeat 62, as the unfixed unpack does at both mips (`0x7b85a0`, `0x7b8620`, through
-/// `0x7b84a0`); a `0x8000` chunk keeps its own texel 63.
-fn shadow_texels(shadowed: impl Fn(usize, usize) -> bool, fix: bool) -> Vec<u8> {
+/// column repeat the one before, as the unfixed unpack does at both mips (`0x7b85a0`,
+/// `0x7b8620`, through `0x7b84a0`); a `0x8000` chunk keeps its own last texel. A reduced map
+/// (`0x7a06a0`'s header byte `0x30`, `shift`) has `64 >> shift` texels a row.
+fn shadow_texels(shadowed: impl Fn(usize, usize) -> bool, fix: bool, shift: u8) -> Vec<u8> {
     let n = SHADOW_MAP_SIZE as usize;
+    let size = (n >> shift).max(1);
     let mut out = vec![0u8; n * n];
     for y in 0..n {
         for x in 0..n {
+            let (rx, ry) = (x >> shift, y >> shift);
             let (sx, sy) = if fix {
-                (x.min(n - 2), y.min(n - 2))
+                (
+                    rx.min(size.saturating_sub(2)),
+                    ry.min(size.saturating_sub(2)),
+                )
             } else {
-                (x, y)
+                (rx.min(size - 1), ry.min(size - 1))
             };
             if shadowed(sx, sy) {
                 out[y * n + x] = 255;
@@ -1013,8 +1086,8 @@ mod tests {
         let n = SHADOW_MAP_SIZE as usize;
         // Shadowed exactly on row 62 and column 62; texel 63 is lit in the source.
         let lines = |x: usize, y: usize| x == 62 || y == 62;
-        let fixed = shadow_texels(lines, true);
-        let raw = shadow_texels(lines, false);
+        let fixed = shadow_texels(lines, true, 0);
+        let raw = shadow_texels(lines, false, 0);
         for i in 0..n {
             assert_eq!(
                 fixed[63 * n + i],
@@ -1038,6 +1111,20 @@ mod tests {
         }
         assert_eq!(raw[63 * n + 63], 0, "a 0x8000 chunk keeps its own texel 63");
         assert_eq!(raw[63 * n + 10], 0, "and its own row 63");
+    }
+
+    /// `0x7a06a0` + the header byte `0x30`: a map reduced by one reads its 32×32 bitmap at
+    /// `(x >> 1, y >> 1)`, so reduced texel (5, 7) shadows full texels x 10..=11, y 14..=15.
+    #[test]
+    fn a_reduced_shadow_map_reads_the_shifted_texel() {
+        let n = SHADOW_MAP_SIZE as usize;
+        let reduced = shadow_texels(|x, y| x == 5 && y == 7, true, 1);
+        for y in 0..n {
+            for x in 0..n {
+                let want = (10..=11).contains(&x) && (14..=15).contains(&y);
+                assert_eq!(reduced[y * n + x] == 255, want, "reduced texel ({x}, {y})");
+            }
+        }
     }
 
     /// A chunk with only `positions` and `indices` set.
@@ -1319,7 +1406,7 @@ mod tests {
     /// corner; the geometric footprint test misses columns on seam lines.
     #[test]
     fn every_seam_and_corner_of_a_flat_tile_answers() {
-        let tile = flat_tile(31, 21, 12.0);
+        let mut tile = flat_tile(31, 21, 12.0);
         let map_center = 32.0_f64 * 1600.0 / 3.0;
         let unit = (1600.0_f64 / 3.0) / 128.0;
         let coord = |idx: usize| (map_center - idx as f64 * unit) as f32;
@@ -1349,6 +1436,51 @@ mod tests {
                 );
             }
         }
+
+        // `0x7a0530` + `0x7ad3b0`: a hole in the named cell misses ground effect and height.
+        let mut holed = tile.clone();
+        holed[0].holes |= hole_bit(0, 0);
+        let corner = [coord(21 * 128), coord(31 * 128), 0.0];
+        assert_eq!(
+            ground_effect_at(&holed, corner),
+            None,
+            "a hole misses the ground effect"
+        );
+        assert_eq!(terrain_height_at(&holed, corner), None, "and the height");
+        assert_eq!(area_id_at(&holed, corner), Some(12), "area ignores holes");
+        assert_eq!(impassable_at(&holed, corner), Some(false));
+
+        // `0x7a06a0`: at (5600, 450) the 1.92 texel index names row 63, column 31.
+        let n = SHADOW_MAP_SIZE as usize;
+        for ch in &mut tile {
+            ch.shadow = Some(vec![0; n * n]);
+        }
+        tile[7 * 16 + 2].shadow.as_mut().unwrap()[63 * n + 31] = 255;
+        let seam = [coord(21 * 128 + 64), coord(31 * 128 + 20), 0.0];
+        assert_eq!(mcsh_shadowed_at(&tile, seam), Some(true), "texel (63, 31)");
+
+        // `0x7a0490`: at (5600, 450) the 0.03 chunk index names chunk (7, 2), while the strict
+        // geometric footprint reads chunk (8, 2).
+        for ch in &mut tile {
+            ch.area_id = ch.index_x * 100 + ch.index_y;
+        }
+        assert_eq!(area_id_at(&tile, seam), Some(702), "0x7a0490 chunk (7, 2)");
+
+        // `0x7ad3b0`: the named cell's plane answers one f32 step past a seam line, with no
+        // containment reject.
+        let plane = |x: f32, y: f32| 0.25 * (x - 5600.0) - 0.4 * (y - 450.0) + 150.0;
+        let sloped = seam_tile(21, 31, plane);
+        for (x, y) in [
+            (seam[0].next_down(), seam[1]),
+            (seam[0], seam[1].next_down()),
+        ] {
+            let z = terrain_height_at(&sloped, [x, y, 0.0]);
+            assert!(
+                z.is_some_and(|z| (z - plane(x, y)).abs() < 0.01),
+                "plane past a seam at ({x}, {y}): {z:?} vs {}",
+                plane(x, y)
+            );
+        }
     }
 
     /// `0x7c1660` + `0x7ad3b0`: Northrend tile 31_21 alone answers ~149.03 yd on the Crystalsong
@@ -1364,9 +1496,27 @@ mod tests {
             (z - 149.03).abs() < 0.05,
             "Crystalsong Forest floor under Dalaran: {z}"
         );
-        assert!(
-            area_id_at(&tile.chunks, [5600.0, 450.0, 0.0]).is_some_and(|id| id != 0),
-            "the seam chunk's area answers too (`0x7a0490`)"
+        assert_eq!(
+            area_id_at(&tile.chunks, [5600.0, 450.0, 0.0]),
+            Some(tile.chunks[7 * 16 + 2].area_id),
+            "the seam chunk's area (`0x7a0490`)"
+        );
+        // `0x7a0490`: at an interior seam the 0.03 chunk index names chunk (4, 0), where the
+        // strict geometric footprint names chunk (5, 0) with a different area.
+        let interior = [
+            seam_line(21.0 * 128.0 + 40.0),
+            seam_line(31.0 * 128.0 + 1.0),
+            0.0,
+        ];
+        assert_ne!(
+            tile.chunks[4 * 16].area_id,
+            tile.chunks[5 * 16].area_id,
+            "the two chunks carry different areas"
+        );
+        assert_eq!(
+            area_id_at(&tile.chunks, interior),
+            Some(tile.chunks[4 * 16].area_id),
+            "0x7a0490 names chunk (4, 0)"
         );
     }
 
@@ -1585,5 +1735,54 @@ mod tests {
             let z = at(x, y).expect("terrain beside the seam");
             assert!((z - seam).abs() < 0.05, "({x}, {y}): {z} vs {seam}");
         }
+    }
+
+    /// `0x7c1660` stores `(17066.666 - x) * 0.24` as f32 before `- 0.5` and the round: on the
+    /// chunk seam x = -8866.667 that store rounds up to 6224, chunk row 10 cell 0.
+    #[test]
+    fn the_unit_index_rounds_through_the_f32_store() {
+        let x = seam_line(6224.0);
+        let wow = [x, 450.0, 0.0];
+        let mut tile = seam_tile(48, 31, |_, _| 1.0);
+        assert_eq!(
+            area_id_at(&tile, wow),
+            Some(1002),
+            "chunk row 10 (`0x7a0490`)"
+        );
+        tile[10 * 16 + 2].holes |= hole_bit(0, 3);
+        assert_eq!(
+            terrain_height_at(&tile, wow),
+            None,
+            "cell (0, 3) of chunk row 10"
+        );
+    }
+
+    /// `0x7a0490`: the area chunk comes from its own 0.03 chunk index; at x = -1033.3334 that
+    /// names chunk row 14 of tile 33, where the 0.24 unit index and the geometric footprint read
+    /// row 15.
+    #[test]
+    fn area_reads_the_chunk_its_003_index_names() {
+        let wow = [seam_line(4344.0), 450.0, 0.0];
+        let tile = seam_tile(33, 31, |_, _| 0.0);
+        assert_eq!(area_id_at(&tile, wow), Some(1402), "chunk row 14, column 2");
+    }
+
+    /// `0x7a06a0`: the shadow chunk comes from the 0.03 index and the texel from the 1.92 index;
+    /// at x = -1033.3334 that is chunk row 14 and texel row 0.
+    #[test]
+    fn mcsh_reads_the_chunk_and_texel_its_indices_name() {
+        let wow = [seam_line(4344.0), 450.0, 0.0];
+        let n = SHADOW_MAP_SIZE as usize;
+        let mut tile = seam_tile(33, 31, |_, _| 0.0);
+        for ch in &mut tile {
+            ch.shadow = Some(vec![0; n * n]);
+        }
+        // x = seam_line(4344): 1.92 index (17066.666 - x) * 1.92 - 0.5 -> 34752, & 0x3f = 0;
+        // y = 450: 31903, & 0x3f = 31.
+        tile[14 * 16 + 2].shadow.as_mut().unwrap()[31] = 255;
+        assert_eq!(mcsh_shadowed_at(&tile, wow), Some(true), "chunk row 14");
+        tile[14 * 16 + 2].shadow.as_mut().unwrap()[31] = 0;
+        tile[15 * 16 + 2].shadow.as_mut().unwrap()[31] = 255;
+        assert_eq!(mcsh_shadowed_at(&tile, wow), Some(false), "not row 15");
     }
 }
