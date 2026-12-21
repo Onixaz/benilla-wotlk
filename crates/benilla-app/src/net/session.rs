@@ -348,6 +348,9 @@ pub(crate) fn control_flag_half(
     } else {
         ui.clear_cursor();
         ui.world(|world| {
+            // `0x809ac0` cancels every cast of ours, our own spell's targeting cursor first, as
+            // the transfer's control clear does (`0x5194c0`).
+            crate::spell::targeting::stop_own_spell_cursor_in_world(world);
             if world.contains_resource::<crate::spell::PendingCast>()
                 && world.contains_resource::<crate::spell::ActiveChannel>()
             {

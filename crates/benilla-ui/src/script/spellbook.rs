@@ -517,7 +517,7 @@ pub fn resolve_spell_by_name_with_pet(
         })
         .enumerate()
         .max_by_key(|(i, s)| (rank_number(s.rank.as_deref()), *i))
-        .map(|(_, s)| (s.spell_id & 0xffff, true))
+        .map(|(_, s)| (s.spell_id, true))
 }
 
 /// `Name(Subtext)` or `Name (Subtext)` to `("Name", Some("Subtext"))`; without a closing

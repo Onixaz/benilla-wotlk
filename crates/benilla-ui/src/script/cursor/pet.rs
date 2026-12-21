@@ -116,6 +116,13 @@ fn pickup_pet_action(lua: &Lua, read: &mut BarRead, slot: u32) -> bool {
     if let Some(held) = held {
         return place_pet_action(lua, read, slot, held);
     }
+    // The pickup's setter refuses without player control (`0x520a80`, `0x520a89`); the clear and
+    // a held action's drop above still run. Deviates: 12340 still empties a spell slot after the
+    // refused set (`0x5d66c4`-`0x5d66d5`), losing the action with nothing on the cursor; benilla
+    // leaves the slot.
+    if !crate::script::live::has_control() {
+        return false;
+    }
     let Some(index) = slot_index(read, slot) else {
         return false;
     };
@@ -247,10 +254,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "PickupPetAction",
         lua.create_function(|lua, slot: u32| {
-            // `0x520a89`: refuses without player control (`0xbcfb8c`).
-            if !crate::script::live::has_control() {
-                return Ok(false);
-            }
             let mut read = bar_read(lua);
             Ok(pickup_pet_action(lua, &mut read, slot))
         })?,

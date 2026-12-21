@@ -110,38 +110,29 @@ fn slot_spell(
 /// spell (`0x5650c0`, `0x5aabdc`) and clears the slot (`0x5aaa90`), sending `CMSG_SET_ACTION_BUTTON`
 /// with 0 and firing `ACTIONBAR_SLOT_CHANGED`. A locked bar (`0x5aaac2`) leaves every slot alone.
 pub(crate) fn remove_spell(world: &mut World, spell_id: u32) {
-    let mut matching: Vec<(u8, Option<u32>)> = {
-        let Some(bar) = world.get_resource::<ActionSlots>() else {
-            return;
+    // Each slot is read as the walk reaches it (`0x5aaba5`), after an earlier slot's macro moved.
+    for slot in 0u8..144 {
+        let macro_id = {
+            let Some(bar) = world.get_resource::<ActionSlots>() else {
+                return;
+            };
+            let Some(button) = bar.buttons.get(&slot) else {
+                continue;
+            };
+            let bound = world.get_resource::<crate::ui_macro::MacroBoundSpells>();
+            if slot_spell(button, bound) != Some(spell_id) {
+                continue;
+            }
+            (button.kind == ACTION_KIND_MACRO).then_some(button.action)
         };
-        let bound = world.get_resource::<crate::ui_macro::MacroBoundSpells>();
-        (0u8..144)
-            .filter_map(|slot| {
-                let button = bar.buttons.get(&slot)?;
-                (slot_spell(button, bound) == Some(spell_id)).then_some((
-                    slot,
-                    (button.kind == ACTION_KIND_MACRO).then_some(button.action),
-                ))
-            })
-            .collect()
-    };
-    if matching.is_empty() {
-        return;
-    }
-    matching.sort_unstable_by_key(|&(slot, _)| slot);
-    for (slot, macro_id) in matching {
         if let Some(index) = macro_id {
             crate::ui_macro::find_one(world, index);
         }
-        let cleared = if world.contains_resource::<ActionSlots>() {
-            world.resource_scope(|world, mut bar: Mut<ActionSlots>| {
-                world
-                    .get_resource::<NetCommands>()
-                    .is_some_and(|net| bar.write_slot(slot, 0, net))
-            })
-        } else {
-            false
-        };
+        let cleared = world.resource_scope(|world, mut bar: Mut<ActionSlots>| {
+            world
+                .get_resource::<NetCommands>()
+                .is_some_and(|net| bar.write_slot(slot, 0, net))
+        });
         if cleared {
             slot_changed(world, slot);
         }

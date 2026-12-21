@@ -990,8 +990,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SplitContainerItem",
         lua.create_function(|lua, (bag, slot, count): (i64, u32, i64)| {
-            // `0x5d8556`: refuses without player control (`0xbcfb8c`).
-            if !crate::script::live::has_control() {
+            // `0x5d8556`: refuses without player control (`0xbcfb8c`) off a taxi flight.
+            if !crate::script::live::has_item_control() {
                 return Ok(false);
             }
             let mut model = crate::script::model_mut_of(lua);
