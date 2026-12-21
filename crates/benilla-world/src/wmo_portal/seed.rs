@@ -25,8 +25,8 @@ use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel, WmoPortalInfo, WmoPort
 pub use benilla_formats::triangle_z_at as floor_z_at;
 
 use super::{
-    point_in_poly_2d, portal_poly, EXTERIOR, MAX_FLOOR_DROP, NEAREST_TIE_EPS, PORTAL_NEAR_PARALLEL,
-    PORTAL_PLANE_SNAP,
+    point_in_poly_2d, portal_poly, EXTERIOR, LINK_GROUP_SKIP, MAX_FLOOR_DROP, NEAREST_TIE_EPS,
+    PORTAL_NEAR_PARALLEL, PORTAL_PLANE_SNAP,
 };
 
 /// The down-ray's verdict: the camera's group and, when the nearest crossing was a portal, the
@@ -290,22 +290,23 @@ impl LinkPortals<'_> {
 /// query's `portal_t - face_t < 0.0001` (`0x7c1dc0`), in fractions of the 1000 yd cast.
 const LINK_PORTAL_TIE: f32 = 1.0e-4 * ZONE_RAY_LEN;
 
-/// One link cast on a placement, before the terrain race: the nearest interior-class hit, else the
-/// nearest ground-only hit (`0x7c2700`), cast down, or up for the link step's retry (`0x7c28f0`).
+/// One link cast on a placement, before the terrain race, split by face class (`0x7c2700`): the
+/// face-interior hit the link prefers (render/collision faces or a portal crossing) and the
+/// ground-only (detail) hit it takes only with no interior-class hit anywhere.
 ///
 /// The interior slot also takes portal crossings: each interior group the cast admits intersects
 /// its own portals with the segment (`0x7af520`), and a crossing no further than
 /// [`LINK_PORTAL_TIE`] past the interior face hit links the group on the cast start's side of the
 /// plane (`0x7c1dc0`). A body standing on a floor-hole portal links into the room it stands in
 /// even when the floor face under it belongs to the group below, whose box does not hold it.
-pub(crate) fn link_ray(
+pub(crate) fn link_legs(
     links: &WmoLinkFaces,
     nav: &[WmoGroupNav],
     portals: LinkPortals<'_>,
     eye: [f32; 3],
     mid: [f32; 3],
     up: bool,
-) -> Option<LinkHit> {
+) -> LinkLegs {
     let cast = |tris: &[Vec<[[f32; 3]; 3]>], bounds: &[_], grids: &[_]| {
         ray_claim(tris, bounds, grids, nav, eye, None, EXTERIOR, up, Some(mid))
     };
@@ -315,22 +316,48 @@ pub(crate) fn link_ray(
         &links.interior_grids,
     );
     let face_depth = interior.map_or(f32::INFINITY, |c| c.depth);
-    if let Some((group, depth)) = link_portal_crossing(nav, portals, eye, mid, up)
+    let face = match link_portal_crossing(nav, portals, eye, mid, up)
         .filter(|&(_, depth)| depth - face_depth < LINK_PORTAL_TIE)
     {
-        return Some(LinkHit {
+        Some((group, depth)) => Some(LinkHit {
             group,
             depth,
             interior: nav.get(group).is_none_or(|g| g.flags & EXTERIOR == 0),
-        });
-    }
-    let claim =
-        interior.or_else(|| cast(&links.ground, &links.ground_bounds, &links.ground_grids))?;
-    Some(LinkHit {
-        group: claim.group,
-        depth: claim.depth,
-        interior: !claim.outdoor,
-    })
+        }),
+        None => interior.map(|c| LinkHit {
+            group: c.group,
+            depth: c.depth,
+            interior: !c.outdoor,
+        }),
+    };
+    let ground = cast(&links.ground, &links.ground_bounds, &links.ground_grids).map(|c| LinkHit {
+        group: c.group,
+        depth: c.depth,
+        interior: !c.outdoor,
+    });
+    LinkLegs { face, ground }
+}
+
+/// A placement's link hit before the terrain race: the face-interior leg, else the ground leg.
+#[cfg(test)]
+pub(crate) fn link_ray(
+    links: &WmoLinkFaces,
+    nav: &[WmoGroupNav],
+    portals: LinkPortals<'_>,
+    eye: [f32; 3],
+    mid: [f32; 3],
+    up: bool,
+) -> Option<LinkHit> {
+    let legs = link_legs(links, nav, portals, eye, mid, up);
+    legs.face.or(legs.ground)
+}
+
+/// A placement's two link-cast classes ([`link_legs`]): the face-interior hit first, the
+/// ground-only hit behind it (`0x7c2700`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LinkLegs {
+    pub(crate) face: Option<LinkHit>,
+    pub(crate) ground: Option<LinkHit>,
 }
 
 /// The link cast's portal leg (`0x7af520` per group, `0x7c1dc0`): the nearest crossing of an
@@ -358,7 +385,7 @@ fn link_portal_crossing(
             && eye[1] <= g.bbox_max[1]
             && g.bbox_min[2] <= hi
             && g.bbox_max[2] >= lo;
-        if g.flags & EXTERIOR != 0 || !spans || !admits_link(Some(g), mid) {
+        if g.flags & (EXTERIOR | LINK_GROUP_SKIP) != 0 || !spans || !admits_link(Some(g), mid) {
             continue;
         }
         let start = g.ref_start as usize;
@@ -519,7 +546,13 @@ fn ray_claim(
     let mut best_z = if up { f32::INFINITY } else { f32::NEG_INFINITY };
     let mut best: Option<usize> = None;
     for (gi, group_tris) in tris.iter().enumerate() {
-        if !column_owned(gi) || link_mid.is_some_and(|m| !admits_link(nav.get(gi), m)) {
+        // The object link skips `0x410080` groups (`0x7c2664`) and admits an interior group only
+        // when its box holds the cast's own point (`0x7c26a1`); the position casts do neither.
+        let link_skip = link_mid.is_some_and(|m| {
+            nav.get(gi).is_some_and(|g| g.flags & LINK_GROUP_SKIP != 0)
+                || !admits_link(nav.get(gi), m)
+        });
+        if !column_owned(gi) || link_skip {
             continue;
         }
         // Narrow phase: the column index, else every face. The index keeps ascending order, so an
@@ -1023,6 +1056,28 @@ mod tests {
         assert_eq!(area_ray(&tris, &navs, [2.5, 0.0, 5.0], None), None);
         // Over a group but below its faces.
         assert_eq!(area_ray(&tris, &navs, [10.0, 0.0, 1.0], None), None);
+    }
+
+    /// `0x7c2664`: a link skips a group flagged `0x410080`; the position cast has no such skip.
+    #[test]
+    fn a_link_skips_a_group_flagged_410080() {
+        let tris = [quad(0.0, 10.0)];
+        let links = WmoLinkFaces::new(tris.to_vec(), vec![Vec::new()]);
+        let eye = [0.0, 0.0, 1.0];
+        let flagged = nav(0x80, [-10.0, -10.0, 0.0], [10.0, 10.0, 10.0], 0, 0);
+        assert_eq!(link_down_ray(&links, &[flagged], eye, eye, None), None);
+        assert_eq!(
+            link_ray(&links, &[flagged], LinkPortals::NONE, eye, eye, false),
+            None
+        );
+        let open = nav(0, [-10.0, -10.0, 0.0], [10.0, 10.0, 10.0], 0, 0);
+        assert_eq!(link_down_ray(&links, &[open], eye, eye, None), Some(0));
+        // A position cast still claims the same flagged group's face.
+        let (bounds, _) = benilla_assets::collision_tri_bounds(&tris);
+        assert_eq!(
+            area_down_ray(&tris, &bounds, &[], &[flagged], eye, None, EXTERIOR),
+            Some(0)
+        );
     }
 
     #[test]

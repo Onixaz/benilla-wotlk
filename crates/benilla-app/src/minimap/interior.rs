@@ -272,6 +272,7 @@ mod tests {
         };
         let model = WmoModel {
             wmo_id: 1,
+            hash: 0,
             root_bbox: None,
             convex_volume: Vec::new(),
             submeshes: Vec::new(),
@@ -362,6 +363,7 @@ mod tests {
         // The connecting portal sits at z ≈ -300, far below the box floor (player.z - 1.5·25).
         let model = WmoModel {
             wmo_id: 1,
+            hash: 0,
             root_bbox: None,
             convex_volume: Vec::new(),
             submeshes: Vec::new(),

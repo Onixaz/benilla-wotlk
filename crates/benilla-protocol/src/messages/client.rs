@@ -240,6 +240,11 @@ pub fn query_time() -> Vec<u8> {
     Vec::new()
 }
 
+/// `CMSG_ZONEUPDATE` body (`0x78ee64`-`0x78ee68`): the zone id as one `u32`.
+pub fn zone_update(zone_id: u32) -> Vec<u8> {
+    zone_id.to_le_bytes().to_vec()
+}
+
 /// `MSG_RANDOM_ROLL` request body (`Server/Packets/Group.cpp:39-43`); the server silently drops
 /// one outside `minimum <= maximum <= 10000`.
 pub fn random_roll(min: u32, max: u32) -> Vec<u8> {
@@ -425,6 +430,15 @@ mod tests {
             0xDD, 0xCC, 0xBB, 0xAA, // splineId
         ];
         assert_eq!(body, want, "CMSG_MOVE_SPLINE_DONE body");
+    }
+
+    /// `CMSG_ZONEUPDATE` (`0x78ee30`): opcode `0x1f4` (`0x78ee3d`) and one `u32` zone id
+    /// (`0x78ee64`-`0x78ee68`).
+    #[test]
+    fn zone_update_body_is_one_u32_zone_id() {
+        assert_eq!(crate::messages::opcode::CMSG_ZONEUPDATE, 0x01F4);
+        assert_eq!(zone_update(12), 12u32.to_le_bytes());
+        assert_eq!(zone_update(1519), 1519u32.to_le_bytes());
     }
 
     /// An ack's guid comes once, before its counter: the info that follows carries none.

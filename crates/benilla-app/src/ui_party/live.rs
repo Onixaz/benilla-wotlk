@@ -284,6 +284,15 @@ impl PartyLive<'_, '_> {
         group.stats.get(&guid)?.level
     }
 
+    /// A group member's remote stats record at the call (`0x513c30`, the party's or the raid's),
+    /// `None` for no record.
+    pub(crate) fn stats(
+        &self,
+        guid: u64,
+    ) -> Option<&benilla_protocol::messages::PartyMemberStatsInfo> {
+        self.group.as_deref()?.stats.get(&guid)
+    }
+
     pub(crate) fn raid_targets(&self) -> [u64; 8] {
         self.group.as_deref().map_or([0; 8], |g| g.raid_targets)
     }

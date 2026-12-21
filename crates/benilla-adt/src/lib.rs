@@ -302,6 +302,9 @@ pub struct RootAdt {
     /// MFBO, the flight bounds: nine heights of the ceiling, then nine of the floor, on a 3×3
     /// grid over the tile; `None` without the chunk.
     pub flight_bounds: Option<[[i16; 9]; 2]>,
+    /// MHDR byte `0x30`: the MCSH shadow reduction exponent the reference shifts the shadow
+    /// texel index and row stride right by (`0x7a06a0`).
+    pub shadow_shift: u8,
 }
 
 impl RootAdt {
@@ -361,19 +364,21 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
     let mut mcnk_chunks = Vec::new();
     let mut mh2o = Vec::new();
     let mut flight_bounds = None;
+    let mut shadow_shift = 0u8;
 
     for (magic, data) in chunks(b) {
         match &magic {
-            b"XETM" => textures = split_strings(data),       // MTEX
-            b"XDMM" => mmdx = data.to_vec(),                 // MMDX (blob)
-            b"DIMM" => mmid = read_u32_list(data, "MMID")?,  // MMID (offsets)
-            b"OMWM" => mwmo = data.to_vec(),                 // MWMO (blob)
-            b"DIWM" => mwid = read_u32_list(data, "MWID")?,  // MWID (offsets)
-            b"FDDM" => doodad_placements = read_mddf(data)?, // MDDF
-            b"FDOM" => wmo_placements = read_modf(data)?,    // MODF
-            b"KNCM" => mcnk_chunks.push(read_mcnk(data)?),   // MCNK
-            b"O2HM" => mh2o = read_mh2o(data),               // MH2O
-            b"OBFM" => flight_bounds = read_mfbo(data),      // MFBO
+            b"RDHM" => shadow_shift = data.u8_at(0x30).unwrap_or(0), // MHDR
+            b"XETM" => textures = split_strings(data),               // MTEX
+            b"XDMM" => mmdx = data.to_vec(),                         // MMDX (blob)
+            b"DIMM" => mmid = read_u32_list(data, "MMID")?,          // MMID (offsets)
+            b"OMWM" => mwmo = data.to_vec(),                         // MWMO (blob)
+            b"DIWM" => mwid = read_u32_list(data, "MWID")?,          // MWID (offsets)
+            b"FDDM" => doodad_placements = read_mddf(data)?,         // MDDF
+            b"FDOM" => wmo_placements = read_modf(data)?,            // MODF
+            b"KNCM" => mcnk_chunks.push(read_mcnk(data)?),           // MCNK
+            b"O2HM" => mh2o = read_mh2o(data),                       // MH2O
+            b"OBFM" => flight_bounds = read_mfbo(data),              // MFBO
             _ => {}
         }
     }
@@ -397,6 +402,7 @@ pub fn parse_adt(cursor: &mut Cursor<&[u8]>) -> Result<ParsedAdt> {
         mcnk_chunks,
         mh2o,
         flight_bounds,
+        shadow_shift,
     })))
 }
 
@@ -782,6 +788,22 @@ mod tests {
 
     fn parse(bytes: &[u8]) -> Result<ParsedAdt> {
         parse_adt(&mut Cursor::new(bytes))
+    }
+
+    /// MHDR byte `0x30` (`0x7a06a0`): the shadow reduction exponent, 0 without the chunk or byte.
+    #[test]
+    fn mhdr_byte_30_is_the_shadow_shift() {
+        let mut mhdr = vec![0u8; 0x40];
+        mhdr[0x30] = 2;
+        let ParsedAdt::Root(root) = parse(&chunk(b"RDHM", &mhdr)).expect("parses");
+        assert_eq!(root.shadow_shift, 2);
+        let ParsedAdt::Root(short) = parse(&chunk(b"RDHM", &[0u8; 0x30])).expect("parses");
+        assert_eq!(
+            short.shadow_shift, 0,
+            "a truncated header has no shift byte"
+        );
+        let ParsedAdt::Root(none) = parse(&chunk(b"KNCM", &mcnk_with_mcvt())).expect("parses");
+        assert_eq!(none.shadow_shift, 0, "no header is no shift");
     }
 
     /// MCCV at the header's `0x74`: 145 colours, D3DCOLOR bytes turned to RGBA.

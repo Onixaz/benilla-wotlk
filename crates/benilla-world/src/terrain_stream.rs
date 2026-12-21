@@ -58,8 +58,9 @@ pub use facets::{
 };
 use queries::update_current_area;
 pub use queries::{
-    area_id_under, doodad_ground_shade, ground_effect_under, terrain_height_under,
-    terrain_height_under_cached, AreaAuthoritySet, CurrentArea, ShadeResolve,
+    area_id_under, doodad_ground_shade, ground_effect_under, seed_test_area,
+    seed_test_wmo_only_map, terrain_height_under, terrain_height_under_cached, AreaAtPosition,
+    AreaAuthoritySet, AreaSample, CurrentArea, ShadeResolve, WmoGroupAt,
 };
 
 /// Wall-clock per frame for spawning streamed tiles and placements before the rest waits a frame;
@@ -131,6 +132,11 @@ impl TerrainStreamer {
         let spawned = self.tiles.values().filter(|t| t.furnished).count();
         (spawned, self.tiles.len())
     }
+
+    /// The map is one global WMO with no terrain (`0xcf08f4`): its WDT's header flags bit 0.
+    pub fn is_wmo_only_map(&self) -> bool {
+        self.global_wmo
+    }
 }
 
 /// One loaded tile and everything it owns.
@@ -159,7 +165,7 @@ struct TileState {
 
 /// Doodad and WMO placements, spawned once and refcounted across the tiles that list them.
 #[derive(Resource, Default)]
-pub(crate) struct Placements {
+pub struct Placements {
     /// By MDDF/MODF uniqueId.
     by_id: HashMap<u32, Placement>,
     /// The material dedup, so submeshes sharing a look share one handle and batch.
@@ -183,6 +189,17 @@ impl Placements {
             .flat_map(|p| p.entities.iter().copied())
             .collect()
     }
+
+    /// The placement spawn/handoff/release epoch: moves wherever a placement spawns or leaves.
+    pub fn spawn_epoch(&self) -> u64 {
+        self.spawn_epoch
+    }
+}
+
+/// Bump the placement epoch for a headless rig that spawns or despawns a placement entity by
+/// hand, as a streamed spawn or a release does.
+pub fn seed_test_placement_change(placements: &mut Placements) {
+    placements.spawn_epoch = placements.spawn_epoch.wrapping_add(1);
 }
 
 /// A shared placement: its model, transform and spawned entities.
@@ -354,10 +371,11 @@ impl ViewFocus {
         self.body
     }
 
-    /// A body stands in a settled world: the area authority's gate. Through entry, a teleport and
-    /// a world swap the area under the body is a stale tile's, and publishing it would announce,
-    /// play and join the channels of zones the player was never in.
-    pub(crate) fn body_settled(&self) -> bool {
+    /// A body stands in a settled world: the area authority's and the zone step's live query gate.
+    /// Through entry, a teleport and a world swap the area under the body is a stale tile's and
+    /// its covering placements may still be pending, and publishing it would announce, play and
+    /// join the channels of zones the player was never in.
+    pub fn body_settled(&self) -> bool {
         self.body.is_some() && self.paced
     }
 }

@@ -47,6 +47,30 @@ pub(crate) use surface::{
     spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, LiquidSurface,
 };
 
+/// Spawn a flat wet 10 yd square centred on raw WoW `wow` with `liquid_type`, an ADT-chunk
+/// surface carrying the sound source the water sounds read: a headless rig's stand-in for a
+/// streamed liquid surface, for dependent-crate tests.
+pub fn spawn_test_liquid_sound(world: &mut World, wow: [f32; 3], liquid_type: u32) -> Entity {
+    let half = 5.0;
+    let [x, y, z] = wow;
+    let positions = vec![
+        [x - half, y - half, z],
+        [x + half, y - half, z],
+        [x - half, y + half, z],
+        [x + half, y + half, z],
+    ];
+    let info = WaterChunkInfo::new(
+        LiquidSource::AdtChunk,
+        benilla_formats::LiquidKind::Still,
+        [2, 2],
+        positions,
+        vec![true],
+    );
+    world
+        .spawn((info, surface::LiquidSoundSource { liquid_type }))
+        .id()
+}
+
 /// `WOW_FORCE_SUB=<frames>`: hold the camera-eye verdict submerged for the first `<frames>` frames,
 /// then release it, so the wet-to-dry crossing lands on a known frame with no water or server.
 fn forced_submersion_frames() -> u32 {
