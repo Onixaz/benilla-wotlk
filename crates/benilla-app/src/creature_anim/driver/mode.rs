@@ -697,8 +697,8 @@ pub(super) fn run(
 
 /// A direct base play from the stand-state edge (`0x73f112`, `0x73f18d`, `0x73f199`): the request
 /// through the live override (`0x7385c0`, `0x71e400`) and the unit's tier (`0x73876f`), armed as
-/// the Gait target so a one-shot holds to its end. The base-animation lock's early return
-/// (`0x7385c3`) leaves the mode untouched.
+/// the Gait target so a one-shot holds to its end. The base-animation lock's refusals
+/// (`0x7386a1`-`0x7386cd`) leave the mode untouched.
 #[allow(clippy::too_many_arguments)]
 fn play_direct_base(
     drv: &mut AnimDriver,
