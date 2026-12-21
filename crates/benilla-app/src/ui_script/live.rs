@@ -700,6 +700,10 @@ impl LiveState for LiveView<'_, '_> {
         self.minimap.set_mask(path)
     }
 
+    fn set_minimap_blips(&mut self, path: &str) {
+        self.minimap.set_blips(path);
+    }
+
     fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
         self.gm.categories()
     }
