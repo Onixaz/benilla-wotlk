@@ -3687,7 +3687,7 @@ pub(crate) fn arm_aura_state_fx(
         // The removal core clears a stored slot before any add (`0x72f5d0`); its mount reset runs
         // before the stored-slot check, for every slot that leaves (`0x71e930`, `0x71eb0f`).
         // Each entry is `(stored spell, leaving spell)`: the stored one keys the effect clear
-        // (`0x71ebda`) and the leaving one the state-done kit (`0x71eb11`).
+        // (`0x71ebda`) and the leaving one the state-done kit (`0x71ebe2`-`0x71ebe3`).
         let mut vanished: Vec<u32> = Vec::new();
         let mut removed: Vec<(u32, u32)> = Vec::new();
         for p in prev.iter().filter(|p| leaves(p)) {
@@ -3718,10 +3718,14 @@ pub(crate) fn arm_aura_state_fx(
             // The stored slot is cleared by a removal (`0x71e930`), else kept across frames.
             let mut stored = if left || hidden { 0 } else { old_stored };
             // `0x72f8e4`-`0x72f97d`: the reader adds a touched slot turning active with a new
-            // spell, and an `ALL` packet re-adds every live slot; `0x727a70` re-adds a slot whose
-            // mask gained vision, active or not.
-            let reader_add =
-                active && (all_applied || !old.is_some_and(|p| p.spell_id == spell_id && p.active));
+            // spell, and an `ALL` packet re-adds every live slot whose spell has a Spell.dbc row
+            // (`0x72f919`-`0x72f939`); `0x727a70` re-adds a slot whose mask gained vision.
+            let reader_add = active
+                && if all_applied {
+                    spells.catalog.get(spell_id).is_some()
+                } else {
+                    !old.is_some_and(|p| p.spell_id == spell_id && p.active)
+                };
             let vision_add = mask & vision_changed != 0 && shown;
             if (reader_add || vision_add) && store_gate(stored, spell_id) {
                 // `0x72499a` stores the spell; the mount arm and kit play follow the store.
@@ -3765,7 +3769,7 @@ pub(crate) fn arm_aura_state_fx(
                 entity,
                 stored,
             );
-            // Then the state-done kit (`0x71eb11`) from the leaving spell's row.
+            // Then the state-done kit (`0x71ebe2`-`0x71ebe3`) from the leaving spell's row.
             done.write(StateDoneKit {
                 entity,
                 spell_id: leaving,

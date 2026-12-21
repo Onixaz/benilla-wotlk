@@ -4211,6 +4211,58 @@ fn an_all_aura_packet_re_adds_every_live_slot_through_the_applied_core() {
     );
 }
 
+/// `0x72f919`-`0x72f939`: an `ALL` packet skips the applied core for a spell with no Spell.dbc
+/// row, so the slot stays unstored and its later removal clears nothing (`0x71eb11`).
+#[test]
+fn an_all_aura_packet_does_not_store_a_spell_without_a_row() {
+    const A: u64 = 0xF130_0000_0000_00A1;
+    const NO_ROW: u32 = 999_999;
+    let mut app = aura_arm_app();
+    let holder = aura_holder(&mut app, &[(2, AURA_BEAM_SPELL, A)]);
+    app.update();
+    assert_eq!(beam_plays(&mut app).len(), 1, "the first add plays");
+    let mut table = app
+        .world()
+        .entity(holder)
+        .get::<crate::unit_auras::UnitAuras>()
+        .cloned()
+        .unwrap();
+    table.apply(
+        &benilla_protocol::messages::AuraUpdate {
+            unit: 0,
+            all: true,
+            slots: vec![(
+                2,
+                Some(benilla_protocol::messages::AuraRecord {
+                    spell_id: NO_ROW,
+                    flags: 1,
+                    level: 80,
+                    stacks: 1,
+                    caster: Some(A),
+                    duration_ms: None,
+                }),
+            )],
+        },
+        0.0,
+    );
+    app.world_mut().entity_mut(holder).insert(table);
+    app.update();
+    let (clears, _) = clears_and_done(&mut app);
+    assert!(
+        !clears.is_empty(),
+        "the beam spell leaving its slot is cleared"
+    );
+    app.world_mut()
+        .entity_mut(holder)
+        .insert(crate::unit_auras::UnitAuras::of_casters(&[]));
+    app.update();
+    assert_eq!(
+        clears_and_done(&mut app),
+        (Vec::new(), Vec::new()),
+        "the rowless spell was never stored, so its removal clears nothing"
+    );
+}
+
 /// The channel poll reports the spell a unit's channel leaves, to a new channel or to none
 /// (`0x73eb50`), and nothing on a rising edge.
 #[test]
