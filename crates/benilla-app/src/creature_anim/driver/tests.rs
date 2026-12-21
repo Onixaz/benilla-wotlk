@@ -9734,3 +9734,204 @@ mod mount_anim_pins {
         }
     }
 }
+
+/// The hold bits of the animation-state word `[unit+0xa38]` a unit carries.
+fn hold_bits(app: &App, unit: Entity) -> u32 {
+    app.world()
+        .entity(unit)
+        .get::<AnimDriver>()
+        .unwrap()
+        .arm
+        .hold
+        .bits()
+}
+
+/// Whether `unit` plays `node`.
+fn plays_node(app: &App, unit: Entity, node: AnimationNodeIndex) -> bool {
+    app.world()
+        .entity(unit)
+        .get::<AnimationPlayer>()
+        .unwrap()
+        .is_playing_animation(node)
+}
+
+/// A base one-shot that sets no hold bit, Emerge (224) played on leaving stand state 9
+/// (`0x73f194`), runs through idle frames untouched since no event re-picks (`0x73ac30` runs only
+/// from its callers), and its end re-picks Stand (`0x73b510`, `0x73ba72`).
+#[test]
+fn an_unheld_one_shot_runs_through_idle_frames_and_its_end_re_picks() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224));
+    assert_eq!(
+        hold_bits(&app, unit) & 0x40_0008,
+        0,
+        "Emerge sets no hold bit"
+    );
+    for frame in 0..20 {
+        advance(&mut app, 100);
+        assert_eq!(gait_of(&app, unit), Some(224), "idle frame {frame}");
+        assert!(plays_node(&app, unit, nodes[&224]));
+    }
+    advance(&mut app, 600);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the end re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// A Birth (127) the chooser picks on leaving stand state 9 for a pose without Emerge
+/// (`0x71e053`) arms bit `0x8` (`0x7380ad`); a move event mid-clip re-picks, the submerge stage
+/// claims it with no id (`0x71dffc`) and Birth plays on; its end clears `0x8` and re-picks
+/// (`0x73b971`).
+#[test]
+fn a_chosen_birth_holds_through_a_move_event_until_its_end() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerge_unit(&mut app, true, false, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 2);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(127), "the chooser's Birth");
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        stand_state: 2,
+        ..Default::default()
+    });
+    advance(&mut app, 300);
+    assert_eq!(gait_of(&app, unit), Some(127), "the move event is claimed");
+    assert!(plays_node(&app, unit, nodes[&127]));
+    advance(&mut app, 300);
+    assert!(plays_node(&app, unit, nodes[&127]), "still Birth at 600 ms");
+    advance(&mut app, 600);
+    app.update();
+    let after = gait_of(&app, unit);
+    assert!(
+        after.is_some_and(|g| g != 127),
+        "the end re-picked: {after:?}"
+    );
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the end cleared 0x8");
+}
+
+/// Leaving stand state 9 for 0 plays Birth (127), or Emerge (224) on a model without it, directly
+/// (`0x73f17a`-`0x73f199`), so a held Submerge (`0x400000`, `0x7380e7`) is cut at once and its bit
+/// cleared by the interrupt (`0x73be6d`); a re-pick there would have been claimed (`0x71dffc`).
+#[test]
+fn leaving_stand_state_9_plays_its_anim_over_a_held_submerge() {
+    for (has_birth, want) in [(true, 127u16), (false, 224)] {
+        let mut app = app();
+        let (unit, nodes) = spawn_submerger(&mut app, has_birth, true);
+        app.update();
+        set_stand_state(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201));
+        assert_eq!(
+            hold_bits(&app, unit) & 0x40_0000,
+            0x40_0000,
+            "Submerge arms"
+        );
+        advance(&mut app, 500);
+        assert!(plays_node(&app, unit, nodes[&201]), "Submerge mid-clip");
+        set_stand_state(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(want), "birth {has_birth}");
+        assert!(plays_node(&app, unit, nodes[&want]));
+        assert!(!plays_node(&app, unit, nodes[&201]), "Submerge cut");
+        let bits = hold_bits(&app, unit);
+        assert_eq!(bits & 0x40_0000, 0, "the cut cleared 0x400000");
+        assert_eq!(bits & 0x8, if want == 127 { 0x8 } else { 0 });
+    }
+}
+
+/// Entering stand state 9 plays Submerge (201) directly (`0x73f112`), cutting a fresh spawn's held
+/// Birth (`0x8`, `0x7380ad`) that a re-pick would leave playing (`0x71dffc`).
+#[test]
+fn entering_stand_state_9_plays_submerge_over_a_held_birth() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, true, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::FreshSpawn);
+    app.update();
+    assert!(plays_node(&app, unit, nodes[&127]), "streamed in on Birth");
+    advance(&mut app, 200);
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    assert!(plays_node(&app, unit, nodes[&201]));
+    assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+}
+
+/// A stand change that is neither into nor out of 9 (here 0 to the low chair, 4) sets `0x40` and
+/// re-picks (`0x73f1a0`) with no other input changing: the chair loop (102) is picked at once.
+#[test]
+fn a_chair_stand_change_re_picks_on_its_own() {
+    let mut app = app();
+    let (unit, nodes) = spawn_on_clips(
+        &mut app,
+        fallback_catalog(&[(0, 0, 0), (102, 0, 0)]),
+        &[(0, true), (102, true)],
+    );
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+    set_stand_state(&mut app, unit, 4);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(102), "the stand change re-picks");
+    assert!(plays_node(&app, unit, nodes[&102]));
+}
+
+/// A state kit arriving on a standing unit re-picks the base (`0x73b34b`), which plays the kit's
+/// anim; between events it holds; its effect leaving re-picks again (`0x6f8839`).
+#[test]
+fn a_kit_arriving_and_leaving_each_re_pick_the_base() {
+    let mut app = app();
+    let (unit, nodes) = spawn_anim_probe(&mut app, 0);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0));
+    app.world_mut().entity_mut(unit).insert(state_kit(14, 0));
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(14), "the kit play re-picks");
+    assert!(plays_node(&app, unit, nodes[&14]));
+    for _ in 0..3 {
+        advance(&mut app, 100);
+        assert_eq!(gait_of(&app, unit), Some(14));
+    }
+    app.world_mut()
+        .entity_mut(unit)
+        .remove::<super::super::AnimKitEffects>();
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the effect leaving re-picks");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// The death play interrupts a held Birth: the interrupted end clears `0x8` with no re-pick
+/// (`0x73be5d`), and the life change re-picks (`0x73d56a`), so life picks Stand unclaimed.
+#[test]
+fn a_death_over_a_held_birth_clears_its_bit() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, true, false);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::FreshSpawn);
+    app.update();
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth held");
+    kill(&mut app, unit);
+    app.update();
+    assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the death arm cleared 0x8");
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "life re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
