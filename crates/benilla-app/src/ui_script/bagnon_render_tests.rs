@@ -1,11 +1,12 @@
-//! Bagnon against the addon corpus, driven as a player drives it: every live bag slot must be
-//! drawn (an empty window raises nothing), and every gesture must run without raising.
+//! Bagnon 2.13.3 (3.3.5a) against the addon corpus, driven as a player drives it: every live bag
+//! slot must be drawn (an empty window raises nothing), and every gesture must run without raising.
 
 use std::path::Path;
 
 use benilla_formats::addon_corpus_or_skip as corpus_or_skip;
-use benilla_ui::script::{AddOnInfo, ContainerSlot, ContainerState, QuadContent, UiScript};
-use benilla_ui::toc::Toc;
+use benilla_ui::script::{ContainerSlot, ContainerState, QuadContent, UiScript};
+
+use super::corpus_seat::{centre_of, click, item_link, roster};
 
 /// The corpus and a client install, for tests of a stock global sourced off the player's chain
 /// ([`super::reference_ui`]), which is nil without an install.
@@ -16,209 +17,94 @@ macro_rules! corpus_and_install_or_skip {
     }};
 }
 
-fn read_toc(root: &Path, name: &str) -> Toc {
-    let path = root.join(name).join(format!("{name}.toc"));
-    Toc::parse(&benilla_ui::source::decode(
-        &std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
-    ))
-}
-
-/// One addon's `.toc` files as the loader runs them: `.lua` as a chunk, anything else as FrameXML.
-fn load_addon_files(script: &UiScript, root: &Path, name: &str) -> Vec<String> {
-    let toc = read_toc(root, name);
-    let provider = |req: &str| -> Option<Vec<u8>> { std::fs::read(root.join(req)).ok() };
-    let mut errors = Vec::new();
-    for file in &toc.files {
-        let path = benilla_ui::loader::join_ref(name, file);
-        let Ok(bytes) = std::fs::read(root.join(&path)) else {
-            errors.push(format!("{file}: not found"));
-            continue;
-        };
-        if file.to_ascii_lowercase().ends_with(".lua") {
-            // Named as the client names it: the corpus parses its own tracebacks.
-            if let Err(e) =
-                script.run_chunk_named(&bytes, &benilla_ui::script::addon_chunk_name(name, file))
-            {
-                errors.push(format!("{file}: {e}"));
-            }
-            continue;
-        }
-        match benilla_ui::framexml::parse(&benilla_ui::source::decode(&bytes)) {
-            Ok(doc) => {
-                let report = benilla_ui::loader::load_in(script, &doc, &path, &provider);
-                errors.extend(report.errors.into_iter().map(|e| format!("{file}: {e}")));
-            }
-            Err(e) => errors.push(format!("{file}: {e}")),
-        }
-    }
-    errors
-}
-
-/// The installed set. Bagnon and Bagnon_Options are `LoadOnDemand`: the startup walk skips them and
+/// The installed set: the Bagnon package as it ships, and OmniCC. `Bagnon_Config`,
+/// `Bagnon_GuildBank` and `OmniCC_Config` are `LoadOnDemand`: the startup walk skips them and
 /// `LoadAddOn` loads them, which is why the registry carries a real root.
 const INSTALLED: &[&str] = &[
-    "!OmniCC",
     "Bagnon",
-    "Bagnon_Core",
+    "Bagnon_Config",
     "Bagnon_Forever",
-    "Bagnon_Options",
-    "MapCoords",
+    "Bagnon_GuildBank",
+    "Bagnon_Tooltips",
+    "OmniCC",
+    "OmniCC_Config",
 ];
 
-/// Whether the VM has its `"player"` ([`super::seat_from_roster`]) before the addons load.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Seat {
-    /// The app's order: the roster row goes in ahead of `load_ingame_ui`.
-    BeforeAddons,
-    /// Nothing seats `"player"` until the self descriptor exists.
-    AfterAddons,
-}
-
-/// A roster with a pending pick, for [`super::seat_from_roster`] itself to seat.
-fn roster() -> crate::char_select::Roster {
-    let row = benilla_protocol::Character {
-        guid: 7,
-        name: "Harness".into(),
-        race: 1,  // Human → Alliance
-        class: 1, // Warrior
-        gender: 0,
-        level: 60,
-        skin: 0,
-        face: 0,
-        hair_style: 0,
-        hair_color: 0,
-        facial_hair: 0,
-        zone: 0,
-        map: 0,
-        position: benilla_protocol::wire::Vector3d {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-        },
-        flags: 0,
-        customize_flags: 0,
-        equipment: [benilla_protocol::CharEnumItem::default(); 19],
-        bags: [benilla_protocol::CharEnumItem::default(); 4],
-        pet_display_id: 0,
-        pet_level: 0,
-        pet_family: 0,
-    };
-    crate::char_select::Roster::with_pending_pick(vec![row], 7)
-}
-
-/// The `"player"` snapshot the self descriptor builds: the
-/// roster seat plus what only the descriptor says (the unit exists, its level, health, a live
-/// object). The seat leaves those nil and 0, as the reference answers before the object exists.
-fn descriptor_snapshot(seat: &benilla_ui::script::UnitState) -> benilla_ui::script::UnitState {
-    benilla_ui::script::UnitState {
-        exists: true,
-        has_object: true,
-        is_connected: true,
-        guid: 7,
-        level: 60,
-        health: 4_000,
-        max_health: 4_000,
-        power_type: 1, // a Warrior's rage
-        max_power: 1_000,
-        ..seat.clone()
-    }
-}
-
-/// A session's VM: the whole interface, `INSTALLED` walked in dependency order, a real backpack.
-fn seat(root: &Path, seat: Seat) -> UiScript {
-    let mut s = UiScript::new().expect("VM");
-    s.set_screen_size(1024.0, 768.0);
-
-    let mut registry: Vec<AddOnInfo> = INSTALLED
-        .iter()
-        .map(|n| super::addons::info_from_toc(n, &read_toc(root, n)))
-        .collect();
-    s.register_addons(registry.clone(), Some(root.to_path_buf()), None, None);
-    s.set_realm_name("Harness");
-    let player = super::seat_from_roster(&roster()).expect("a pending pick seats a player");
-    if seat == Seat::BeforeAddons {
-        // A `"player"` push with a name also seeds the player record, as the entry load does, so
-        // `UnitName("player")` answers at addon file scope and Bagnon reads the live bags.
-        s.set_unit("player", Some(player.clone()));
-    }
-    let failures = super::load_default_ui(&s);
+/// A session's VM with `INSTALLED` loaded over a 16-slot backpack holding one item, carrying an id
+/// and a link: `GameTooltip:SetBagItem` and `PickupContainerItem` need both, and an icon alone
+/// makes every hover and click a no-op.
+fn seat(root: &Path) -> UiScript {
+    let (s, load_errors) = super::corpus_seat::seat(root, INSTALLED, |s| {
+        s.set_container(0, Some(backpack(1)));
+    });
     assert!(
-        failures.is_empty(),
-        "our own FrameXML failed to load: {failures:#?}"
+        load_errors.is_empty(),
+        "the Bagnon set must load clean: {load_errors:#?}"
     );
+    s
+}
 
-    // A 16-slot backpack with one item, carrying an id and a link: `GameTooltip:SetBagItem` and
-    // `PickupContainerItem` need both, and an icon alone makes every hover and click a no-op.
+/// The backpack: 16 slots, slot 1 holding a stack of `count` Small Brown Pouches.
+fn backpack(count: u32) -> ContainerState {
     let mut slots = std::collections::HashMap::new();
     slots.insert(
         1,
         ContainerSlot {
             texture: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
-            count: 1,
+            count,
             item_id: 4496,
             quality: Some(1),
-            link: Some("|cffffffff|Hitem:4496:0:0:0|h[Small Brown Pouch]|h|r".into()),
+            link: Some(item_link("ffffffff", 4496, "Small Brown Pouch")),
             ..Default::default()
         },
     );
-    s.set_container(
-        0,
-        Some(ContainerState {
-            bag_family: 0,
-            name: Some("Backpack".into()),
-            num_slots: 16,
-            slots,
-        }),
-    );
-
-    // The startup walk: dependencies first, LoadOnDemand skipped, one `ADDON_LOADED` each.
-    let mut done: Vec<String> = Vec::new();
-    for name in INSTALLED {
-        walk(&mut s, root, name, &mut done, &mut registry);
+    ContainerState {
+        bag_family: 0,
+        name: Some("Backpack".into()),
+        num_slots: 16,
+        slots,
     }
-    // Re-registered with the startup set marked loaded, so `LoadAddOn` finds its dependencies met.
-    s.register_addons(registry, Some(root.to_path_buf()), None, None);
-    for event in ["VARIABLES_LOADED", "PLAYER_LOGIN"] {
-        s.fire_event(event, Vec::new());
-    }
-    // The self descriptor lands in both arms: stock `GetKeyRingSize` reads `UnitLevel("player")`
-    // (`ContainerFrame.lua:773-786`), 12 slots at level 60 and 4 before the object exists.
-    s.set_unit("player", Some(descriptor_snapshot(&player)));
-    s.fire_event("PLAYER_ENTERING_WORLD", Vec::new());
-    for _ in 0..10 {
-        s.tick(0.1);
-    }
-    s
 }
 
-fn walk(s: &mut UiScript, root: &Path, name: &str, done: &mut Vec<String>, reg: &mut [AddOnInfo]) {
-    if done.iter().any(|d| d.eq_ignore_ascii_case(name)) {
-        return;
-    }
-    let toc = read_toc(root, name);
-    if toc.load_on_demand() {
-        return; // the reference loads only records whose LoadOnDemand byte is 0
-    }
-    done.push(name.to_string());
-    for dep in toc.dependencies() {
-        if INSTALLED.iter().any(|n| n.eq_ignore_ascii_case(dep)) {
-            walk(s, root, dep, done, reg);
-        }
-    }
-    load_addon_files(s, root, name);
-    if let Some(i) = reg.iter().position(|a| a.name.eq_ignore_ascii_case(name)) {
-        reg[i].loaded = true;
-    }
-    s.fire_event(
-        "ADDON_LOADED",
-        vec![benilla_ui::script::ScriptValue::Str(name.to_string())],
-    );
+/// Bagnon's visible item slots in its inventory window, by name. It reuses the stock
+/// `ContainerFrame<n>Item<m>` buttons while every one of its frames is enabled, else makes
+/// `BagnonItemSlot<n>` (`Bagnon/components/item.lua:74-92`), and parents each to a per-bag
+/// dummy frame inside the window, so a slot is found by ancestry, never by its name alone: the
+/// stock container frames own the same names.
+fn bagnon_slots(s: &UiScript) -> Vec<String> {
+    let mut slots: Vec<String> = s
+        .eval(
+            r#"local win, out = BagnonFrameinventory, {}
+               local function under(f)
+                   local p = f:GetParent()
+                   while p do
+                       if p == win then return true end
+                       p = p:GetParent()
+                   end
+               end
+               if win then
+                   for name, f in pairs(_G) do
+                       if type(name) == "string" and type(f) == "table" and f.IsVisible
+                          and (name:match("^ContainerFrame%d+Item%d+$")
+                               or name:match("^BagnonItemSlot%d+$"))
+                          and f:IsVisible() and under(f) then
+                           out[#out + 1] = name
+                       end
+                   end
+               end
+               return out"#,
+        )
+        .expect("the slot scan");
+    slots.sort();
+    slots
 }
 
-/// The item-slot quads Bagnon's own buttons drew: the `UI-Quickslot2` ring, which even an empty
-/// slot paints. Stock item and action buttons paint it too, so each quad is charged to its nearest
-/// named frame ([`UiScript::target_owner_name`]) and only `BagnonItem*` counts.
+/// The item-slot quads Bagnon's slots drew: the `UI-Quickslot2` ring (`ItemButtonTemplate.xml`),
+/// which even an empty slot paints. Stock action buttons and Bagnon's own player selector paint
+/// it too, so each quad is charged to its nearest named frame ([`UiScript::target_owner_name`])
+/// and only a slot of the window counts.
 fn bagnon_slot_quads(s: &mut UiScript) -> usize {
+    let slots = bagnon_slots(s);
     s.resolve();
     s.extract()
         .iter()
@@ -228,99 +114,76 @@ fn bagnon_slot_quads(s: &mut UiScript) -> usize {
         })
         .filter(|q| {
             s.target_owner_name(q.target)
-                .is_some_and(|n| n.starts_with("BagnonItem"))
+                .is_some_and(|n| slots.contains(&n))
         })
         .count()
 }
 
-/// Bagnon's window open over the fixture's backpack; its `ToggleBackpack` demand-loads the addon.
+/// Whether Bagnon's inventory window is on screen.
+fn bagnon_shown(s: &UiScript) -> bool {
+    s.eval::<bool>("return BagnonFrameinventory and BagnonFrameinventory:IsVisible() or false")
+        .unwrap()
+}
+
+/// Bagnon's window open over the fixture's backpack: its `ToggleBackpack` override
+/// (`Bagnon/main.lua:169-176`) toggles the inventory window in place of the stock bags.
 fn open_bagnon(root: &Path) -> UiScript {
-    let mut s = seat(root, Seat::BeforeAddons);
+    let mut s = seat(root);
     s.run("ToggleBackpack()").expect("ToggleBackpack");
     for _ in 0..3 {
         s.tick(0.1);
     }
     assert!(
-        s.eval::<bool>("return Bagnon and Bagnon:IsVisible() or false")
-            .unwrap(),
+        bagnon_shown(&s),
         "the window must be on screen before anything is clicked"
     );
     s.resolve();
     s
 }
 
-/// A named frame's centre, in the y-up UI space the mouse calls take.
-fn centre_of(s: &mut UiScript, name: &str) -> (f32, f32) {
-    s.resolve();
-    let r: Vec<f32> = s
-        .eval(&format!(
-            "local f = getglobal(\"{name}\") \
-             return {{ f:GetLeft(), f:GetBottom(), f:GetWidth(), f:GetHeight() }}"
-        ))
-        .unwrap_or_else(|e| panic!("{name}: no resolved rect: {e}"));
-    assert_eq!(r.len(), 4, "{name}: unresolved rect {r:?}");
-    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
-}
-
-/// The Bagnon item button showing `bag`/`slot`, found by ID: Bagnon orders its buttons itself.
+/// The Bagnon slot showing `bag`/`slot`, found by ID: Bagnon orders its buttons itself.
 fn bagnon_button_for_slot(s: &UiScript, bag: i64, slot: u32) -> String {
-    s.eval::<String>(&format!(
-        "for i = 1, 36 do \
-           local b = getglobal(\"BagnonItem\"..i) \
-           if b and b:GetID() == {slot} and b:GetParent():GetID() == {bag} then \
-             return \"BagnonItem\"..i \
-           end \
-         end \
-         return \"\""
-    ))
-    .inspect(|n| assert!(!n.is_empty(), "no BagnonItem* is bag {bag} slot {slot}"))
-    .expect("the item-button scan")
-}
-
-/// Press and release `button` over `name` through the engine's whole mouse path, as a player does.
-fn click(s: &mut UiScript, name: &str, button: &str) {
-    let (x, y) = centre_of(s, name);
-    s.mouse_move(x, y);
-    s.mouse_button(x, y, button, true);
-    s.mouse_button(x, y, button, false);
+    bagnon_slots(s)
+        .into_iter()
+        .find(|name| {
+            s.eval::<bool>(&format!(
+                "local b = getglobal(\"{name}\") \
+                 return b:GetID() == {slot} and b:GetParent():GetID() == {bag}"
+            ))
+            .unwrap_or(false)
+        })
+        .unwrap_or_else(|| panic!("no Bagnon slot is bag {bag} slot {slot}"))
 }
 
 /// Opening the bags with Bagnon installed draws every live slot. The count is the check: a window
 /// with no slots raises nothing.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn bagnon_draws_a_slot_for_every_bag_slot() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
-    let mut s = seat(&root, Seat::BeforeAddons);
+    let mut s = seat(&root);
 
-    // Bagnon's `ToggleBackpack` demand-loads the `Bagnon` addon on its first call.
     s.run("ToggleBackpack()").expect("ToggleBackpack");
     for _ in 0..3 {
         s.tick(0.1);
     }
 
-    assert!(
-        s.eval::<bool>("return Bagnon and Bagnon:IsVisible() or false")
-            .unwrap(),
-        "the window must be on screen"
-    );
-    // 28: the backpack's 16 and the keyring's 12. Bagnon's bag set includes the keyring
-    // (`Bagnon.lua:25`), sized by stock `GetKeyRingSize` (`ContainerFrame.lua:773-786`): 4, 8 at
-    // 40, 12 at 50, 16 only above 60. The four bag slots are empty.
+    assert!(bagnon_shown(&s), "the window must be on screen");
+    // 16: the backpack's. The inventory window's bag set holds the keyring hidden by default
+    // (`Bagnon/components/savedFrameSettings.lua:405-414`), which has a window of its own, and the
+    // four bag slots are empty.
     assert_eq!(
-        s.eval::<i64>("return Bagnon.size").unwrap(),
-        28,
-        "Bagnon must size itself off the LIVE bags (GetContainerNumSlots(0) == 16 plus \
-         GetKeyRingSize() == 12 at level 60), not off Bagnon_Forever's empty offline cache — nil \
-         UnitName('player') is what sent it there"
+        bagnon_slots(&s).len(),
+        16,
+        "Bagnon must size itself off the LIVE backpack (GetContainerNumSlots(0) == 16), not off \
+         Bagnon_Forever's empty offline cache — nil UnitName('player') at load is what sends it \
+         there"
     );
     assert_eq!(
         bagnon_slot_quads(&mut s),
-        28,
-        "every live slot must actually be DRAWN (16 backpack + 12 keyring) — broken, it drew a \
-         title and a gold line and nothing else, while every column of the addon survey called \
-         this addon fine"
+        16,
+        "every live slot must actually be DRAWN — a window with a title, a gold line and no slot \
+         is the failure every column of the addon survey calls fine"
     );
     assert!(
         s.errors().is_empty(),
@@ -329,57 +192,15 @@ fn bagnon_draws_a_slot_for_every_bag_slot() {
     );
 }
 
-/// The control: seated after the addons load, Bagnon shows its title and money but no slot, and
-/// raises nothing. If this starts drawing slots, the test above has lost its subject.
-#[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn without_a_player_at_addon_load_bagnon_draws_an_empty_window() {
-    benilla_formats::wow_data_or_skip!();
-    let root = corpus_or_skip!();
-    let mut s = seat(&root, Seat::AfterAddons);
-    s.run("ToggleBackpack()").expect("ToggleBackpack");
-    for _ in 0..3 {
-        s.tick(0.1);
-    }
-
-    assert!(
-        s.eval::<bool>("return Bagnon:IsVisible()").unwrap(),
-        "the window is up"
-    );
-    assert_eq!(
-        s.eval::<String>("return BagnonTitle:GetText()").unwrap(),
-        "Harness's Inventory",
-        "…with its header"
-    );
-    assert_eq!(
-        bagnon_slot_quads(&mut s),
-        0,
-        "no slot is drawn — this is the report, reproduced"
-    );
-    assert!(
-        s.eval::<String>("return tostring(BagnonItem1)").unwrap() == "nil",
-        "not one item button was even created"
-    );
-}
-
 /// The stock `SetItemButton*` family (`ItemButtonTemplate.lua`), which ends every Bagnon slot
-/// update: a raise there aborts `BagnonFrame_AddBag`'s slot loop and the window never shows.
+/// update: a raise there aborts the slot update and the slot never paints.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn the_item_button_helpers_paint_a_slots_icon_and_count() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().expect("VM");
     s.set_screen_size(1024.0, 768.0);
     // The in-game UI loads at world entry, so a player exists before the manifest loads.
-    s.set_unit(
-        "player",
-        Some(benilla_ui::script::UnitState {
-            exists: true,
-            name: Some("Probefour".into()),
-            level: 60,
-            ..Default::default()
-        }),
-    );
+    super::test_ui::seat_login(&mut s);
     let failures = super::load_default_ui(&s);
     assert!(failures.is_empty(), "our own FrameXML: {failures:#?}");
 
@@ -433,7 +254,7 @@ fn the_item_button_helpers_paint_a_slots_icon_and_count() {
         "a locked item keeps the caller's 0.5 grey (ref: with a shader, r, g, b stay as passed)"
     );
 
-    // A count of 1 hides the label again (`ItemButtonTemplate.lua:12`).
+    // A count of 1 hides the label again (`ItemButtonTemplate.lua:11`).
     s.run("SetItemButtonCount(ProbeItemButton, 1)").unwrap();
     s.resolve();
     assert!(
@@ -558,9 +379,9 @@ fn the_player_record_answers_faction_group_without_resolving_a_unit() {
 
 // ── Interaction: hover, click and drag through the engine's mouse path ──
 
-/// `Bagnon_Core/core/Item.lua:136` ends a hover in stock `ContainerFrameItemButton_OnEnter`.
+/// Bagnon's slot `OnEnter` (`Bagnon/components/item.lua:239`) ends a hover in stock
+/// `ContainerFrameItemButton_OnEnter`.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn hovering_a_bagnon_slot_shows_the_items_tooltip() {
     let root = corpus_and_install_or_skip!();
     let mut s = open_bagnon(&root);
@@ -593,10 +414,10 @@ fn hovering_a_bagnon_slot_shows_the_items_tooltip() {
     assert!(s.errors().is_empty(), "…without raising: {:#?}", s.errors());
 }
 
-/// `Item.lua:105` routes a plain click to the stock `ContainerFrameItemButton_OnClick`, whose left
-/// arm is `PickupContainerItem(this:GetParent():GetID(), this:GetID())`.
+/// Bagnon keeps the template's `OnClick` (`ContainerFrame.xml:32-46`), so a plain click reaches the
+/// stock `ContainerFrameItemButton_OnClick`, whose left arm is
+/// `PickupContainerItem(self:GetParent():GetID(), self:GetID())` (`ContainerFrame.lua:716`).
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn left_clicking_a_bagnon_slot_picks_the_item_up() {
     let root = corpus_and_install_or_skip!();
     let mut s = open_bagnon(&root);
@@ -634,9 +455,9 @@ fn left_clicking_a_bagnon_slot_picks_the_item_up() {
     assert!(s.errors().is_empty(), "…nor the place: {:#?}", s.errors());
 }
 
-/// With no merchant open, the stock right-click arm is `UseContainerItem(bag, slot)`.
+/// With no merchant open, the stock right-click arm is `UseContainerItem(bag, slot)`
+/// (`ContainerFrame.lua:733`).
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn right_clicking_a_bagnon_slot_uses_the_item() {
     let root = corpus_and_install_or_skip!();
     let mut s = open_bagnon(&root);
@@ -656,10 +477,9 @@ fn right_clicking_a_bagnon_slot_uses_the_item() {
     );
 }
 
-/// Bagnon routes `OnDragStart` and `OnReceiveDrag` to `ContainerFrameItemButton_OnClick`'s
-/// `ignoreModifiers` arm; driven as press, move past the threshold, release.
+/// The template's `OnDragStart` and `OnReceiveDrag` (`ContainerFrame.xml:62-67`) both call
+/// `ContainerFrameItemButton_OnDrag`; driven as press, move past the threshold, release.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn dragging_a_bagnon_slot_picks_the_item_up() {
     let root = corpus_and_install_or_skip!();
     let mut s = open_bagnon(&root);
@@ -692,51 +512,20 @@ fn dragging_a_bagnon_slot_picks_the_item_up() {
     );
 }
 
-/// Bagnon calls the backpack button's captured `OnEnter` back with no arguments
-/// (`Bagnon.lua:87`): an XML script body reads its frame off `this`, never an argument.
+/// `Button:GetTextWidth` and `GetTextHeight` answer the button's label's natural extent; stock
+/// `UIPanelButtonTemplate` gives the label (`<ButtonText name="$parentText"/>`).
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn the_backpack_button_still_hovers_with_bagnon_holding_its_script() {
-    benilla_formats::wow_data_or_skip!();
-    let root = corpus_or_skip!();
-    let mut s = open_bagnon(&root);
-
-    // Bagnon must hold the script, or this proves nothing.
-    assert!(
-        s.eval::<bool>(
-            "return MainMenuBarBackpackButton:GetScript(\"OnEnter\") == BagnonBlizMainBag_OnEnter"
-        )
-        .unwrap(),
-        "Bagnon_AddBagHooks must have replaced the backpack button's OnEnter"
-    );
-
-    let (x, y) = centre_of(&mut s, "MainMenuBarBackpackButton");
-    s.mouse_move(x, y);
-
-    assert!(
-        s.errors().is_empty(),
-        "the hooked hover must not raise: {:#?}",
-        s.errors()
-    );
-    assert!(
-        s.eval::<bool>("return GameTooltip:IsOwned(MainMenuBarBackpackButton)")
-            .unwrap(),
-        "our own tooltip still opens, owned by the button"
-    );
-}
-
-/// `Bagnon_Forever/database/ui.lua:61` calls `GetTextWidth` on a CheckButton, a 1.12 Button method;
-/// Button has no `GetStringWidth`.
-#[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn a_button_reports_its_own_label_width() {
     benilla_formats::wow_data_or_skip!();
-    let root = corpus_or_skip!();
-    let mut s = open_bagnon(&root);
+    let mut s = UiScript::new().expect("VM");
+    s.set_screen_size(1024.0, 768.0);
+    super::test_ui::seat_login(&mut s);
+    let failures = super::load_default_ui(&s);
+    assert!(failures.is_empty(), "our own FrameXML: {failures:#?}");
 
     s.run(
         r#"
-        local b = CreateFrame("CheckButton", "ProbeWidthButton", UIParent, "BagnonDBUINameBox")
+        local b = CreateFrame("Button", "ProbeWidthButton", UIParent, "UIPanelButtonTemplate")
         b:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
         b:SetText("ProbeLabelText")
     "#,
@@ -773,19 +562,12 @@ fn a_button_reports_its_own_label_width() {
             .unwrap(),
         0.0
     );
-
-    s.run("BagnonDBUI_ShowCharacterList(Bagnon)")
-        .expect("BagnonDBUI_ShowCharacterList");
-    assert!(
-        s.errors().is_empty(),
-        "the character list must not raise: {:#?}",
-        s.errors()
-    );
+    assert!(s.errors().is_empty(), "{:#?}", s.errors());
 }
 
-/// `Bagnon_Core/core/Item.xml:35` gives every item button a stock `CooldownFrameTemplate` child.
+/// Every Bagnon slot carries the template's stock `CooldownFrameTemplate` child
+/// (`ContainerFrame.xml:29`).
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn the_reference_cooldown_template_resolves() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
@@ -804,75 +586,76 @@ fn the_reference_cooldown_template_resolves() {
     assert!(s.errors().is_empty(), "{:#?}", s.errors());
 }
 
+/// The centres of every visible, mouse-enabled frame inside Bagnon's window that is not a slot,
+/// named or not: the title, the bag and search toggles, the player selector, the options toggle,
+/// the money frame's click layer and, while the bag row shows, the bag buttons. The close button
+/// is left out, for the caller to press last.
+fn bagnon_furniture(s: &mut UiScript) -> Vec<(f32, f32)> {
+    s.resolve();
+    let flat: Vec<f32> = s
+        .eval(
+            r#"local win, out = BagnonFrameinventory, {}
+               local function walk(f)
+                   for _, c in ipairs({ f:GetChildren() }) do
+                       local name = c:GetName() or ""
+                       local slot = name:match("^ContainerFrame%d+Item%d+$")
+                           or name:match("^BagnonItemSlot%d+$")
+                       if c:IsVisible() and not slot and name ~= "BagnonFrameinventoryCloseButton" then
+                           if c:IsMouseEnabled() and c:GetLeft() then
+                               out[#out + 1] = c:GetLeft() + c:GetWidth() / 2
+                               out[#out + 1] = c:GetBottom() + c:GetHeight() / 2
+                           end
+                           walk(c)
+                       end
+                   end
+               end
+               walk(win)
+               return out"#,
+        )
+        .expect("the furniture scan");
+    flat.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[x, y]| (x, y))
+        .collect()
+}
+
 /// Every gesture a player makes in Bagnon's window, in one VM, with no error at the end: a scan
 /// finds only what it knows to look for, this finds whatever is missing.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn the_whole_bagnon_window_survives_being_used() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
 
     // 1 · Every slot, occupied and empty, hovered and left: OnEnter, OnUpdate and OnLeave.
-    let size = s.eval::<i64>("return Bagnon.size").expect("Bagnon.size");
-    for i in 1..=size {
-        let name = format!("BagnonItem{i}");
-        if s.eval::<bool>(&format!("return getglobal(\"{name}\") ~= nil"))
-            .unwrap_or(false)
-        {
-            let (x, y) = centre_of(&mut s, &name);
-            s.mouse_move(x, y);
-            s.tick(0.4); // Bagnon's own 0.3s OnUpdate tooltip refresh
-            s.mouse_move(x, y + 400.0);
-        }
-    }
-
-    // 2 · The window's own furniture: the title (a tooltip), the bag row toggle, the close button.
-    for name in ["BagnonTitle", "BagnonShowBags", "BagnonCloseButton"] {
-        if s.eval::<bool>(&format!("return getglobal(\"{name}\") ~= nil"))
-            .unwrap_or(false)
-        {
-            let (x, y) = centre_of(&mut s, name);
-            s.mouse_move(x, y);
-        }
-    }
-    click(&mut s, "BagnonShowBags", "LeftButton"); // show the bag row
-
-    // 3 · Bagnon's own bag buttons, `BagnonBags0..4` and the keyring's `BagnonBags-2`: hover,
-    //     click and drag each (`PutItemInBackpack`, `PutItemInBag`, `PickupBagFromSlot`).
-    for id in ["0", "1", "2", "3", "4", "-2"] {
-        let name = format!("BagnonBags{id}");
-        if !s
-            .eval::<bool>(&format!(
-                "local b = getglobal(\"{name}\") return b ~= nil and b:IsVisible()"
-            ))
-            .unwrap_or(false)
-        {
-            continue;
-        }
+    for name in bagnon_slots(&s) {
         let (x, y) = centre_of(&mut s, &name);
         s.mouse_move(x, y);
-        s.mouse_button(x, y, "LeftButton", true);
-        s.mouse_button(x, y, "LeftButton", false);
-        s.mouse_button(x, y, "LeftButton", true);
-        s.mouse_move(x + 12.0, y + 12.0);
-        s.mouse_button(x + 12.0, y + 12.0, "LeftButton", false);
+        s.tick(0.4);
+        s.mouse_move(x, y + 400.0);
     }
 
-    // 4 · The three coin buttons: `BagnonFrameMoney_OnClick` (`Frame.lua:537-543`) calls
-    //     `OpenCoinPickupFrame` unguarded, as the stock `MoneyFrame.xml` coin buttons do.
-    for coin in ["Gold", "Silver", "Copper"] {
-        let name = format!("BagnonMoneyFrame{coin}Button");
-        if s.eval::<bool>(&format!(
-            "local b = getglobal(\"{name}\") return b ~= nil and b:IsVisible()"
-        ))
-        .unwrap_or(false)
-        {
-            click(&mut s, &name, "LeftButton");
+    // 2 · The window's furniture, twice: the first pass's bag toggle shows the bag row, whose
+    //     buttons (`PutItemInBackpack`, `PutItemInBag`, `PickupBagFromSlot`) the second pass
+    //     reaches. Each is hovered, left- and right-clicked, then left.
+    for _ in 0..2 {
+        for (x, y) in bagnon_furniture(&mut s) {
+            s.mouse_move(x, y);
+            for button in ["LeftButton", "RightButton"] {
+                s.mouse_button(x, y, button, true);
+                s.mouse_button(x, y, button, false);
+            }
+            s.tick(0.1);
+            s.mouse_move(x, y + 400.0);
         }
+        // A dropdown or options panel a click opened is closed before the next pass aims.
+        s.run("CloseDropDownMenus() if InterfaceOptionsFrame:IsShown() then InterfaceOptionsFrame:Hide() end")
+            .expect("close what the pass opened");
     }
 
-    // 5 · The bag-bar buttons Bagnon hooks, and the keyring button: hover and click each.
+    // 3 · The bag-bar buttons Bagnon's overrides answer, and the keyring button: hover and click
+    //     each.
     for name in [
         "MainMenuBarBackpackButton",
         "CharacterBag0Slot",
@@ -892,6 +675,12 @@ fn the_whole_bagnon_window_survives_being_used() {
         s.mouse_button(x, y, "LeftButton", true);
         s.mouse_button(x, y, "LeftButton", false);
         s.mouse_move(x, y + 400.0);
+    }
+
+    // 4 · The close button, last.
+    if bagnon_shown(&s) {
+        click(&mut s, "BagnonFrameinventoryCloseButton", "LeftButton");
+        assert!(!bagnon_shown(&s), "the close button closes the window");
     }
 
     // A closed list of known gaps, `(name, where)`: an unlisted error fails, and so does a listed
@@ -920,28 +709,8 @@ fn the_whole_bagnon_window_survives_being_used() {
 
 /// Bagnon's window over a stack of 200: `SetItemButtonCount` paints only above 1.
 fn open_bagnon_stacked(root: &Path) -> UiScript {
-    let mut s = seat(root, Seat::BeforeAddons);
-    let mut slots = std::collections::HashMap::new();
-    slots.insert(
-        1,
-        ContainerSlot {
-            texture: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
-            count: 200,
-            item_id: 4496,
-            quality: Some(1),
-            link: Some("|cffffffff|Hitem:4496:0:0:0|h[Small Brown Pouch]|h|r".into()),
-            ..Default::default()
-        },
-    );
-    s.set_container(
-        0,
-        Some(ContainerState {
-            bag_family: 0,
-            name: Some("Backpack".into()),
-            num_slots: 16,
-            slots,
-        }),
-    );
+    let mut s = seat(root);
+    s.set_container(0, Some(backpack(200)));
     s.run("ToggleBackpack()").expect("ToggleBackpack");
     for _ in 0..3 {
         s.tick(0.1);
@@ -963,15 +732,16 @@ fn text_quad(s: &mut UiScript, owner: &str) -> QuadContent {
         .unwrap_or_else(|| panic!("no text quad owned by {owner}"))
 }
 
-/// A FontString's `font=` (`Bagnon_Core/core/Item.xml:14`) names a font object before a file: the
-/// reference asks the registry first. A stack count's dark edge is `NumberFontNormal`'s outline; it
-/// has no `<Shadow>` (`Fonts.xml:150`).
+/// A slot's stack count is the template's `$parentCount`, which inherits `NumberFontNormal`
+/// (`ItemButtonTemplate.xml:11`): that font object inherits `NumberFont_Outline_Med`
+/// (`FontStyles.xml:130`), Arial Narrow 14 with `outline="NORMAL"` and no `<Shadow>`
+/// (`Fonts.xml:198-202`), coloured white.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn a_stack_count_wears_the_font_object_its_font_attr_names() {
+fn a_stack_count_wears_number_font_normal() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon_stacked(&root);
+    let occupied = bagnon_button_for_slot(&s, 0, 1);
 
     let QuadContent::Text {
         text,
@@ -981,23 +751,22 @@ fn a_stack_count_wears_the_font_object_its_font_attr_names() {
         shadow,
         color,
         ..
-    } = text_quad(&mut s, "BagnonItem1")
+    } = text_quad(&mut s, &occupied)
     else {
         unreachable!("filtered to Text above")
     };
 
     assert_eq!(text.as_deref(), Some("200"), "the stack count is on screen");
-    // The face proves the registry was consulted; the outline is the part that shows.
     assert_eq!(
         font.as_deref(),
         Some("Fonts\\ARIALN.TTF"),
-        "`font=\"NumberFontNormal\"` must resolve the font OBJECT, not become a font path"
+        "`inherits=\"NumberFontNormal\"` must resolve through the font object chain"
     );
-    assert_eq!(font_height, Some(14.0), "NumberFontNormal's height");
+    assert_eq!(font_height, Some(14.0), "NumberFont_Outline_Med's height");
     assert_eq!(
         outline,
         benilla_ui::script::Outline::Normal,
-        "the black ring around a stack count IS `outline=\"NORMAL\"` — this is the reported symptom"
+        "the black ring around a stack count IS `outline=\"NORMAL\"`"
     );
     assert_eq!(
         color,
@@ -1006,60 +775,20 @@ fn a_stack_count_wears_the_font_object_its_font_attr_names() {
     );
     assert_eq!(
         shadow, None,
-        "and NO drop shadow: NumberFontNormal has no <Shadow> in 1.12 either (Fonts.xml:150). \
-         The readability is the outline; adding a shadow here would be a divergence"
+        "and NO drop shadow: NumberFont_Outline_Med has no <Shadow>. The readability is the \
+         outline; adding a shadow here would be a divergence"
     );
 }
 
-/// `BagnonPopupFrame` (`Bagnon_Core/core/Frame.xml:23-36`) tints white `ChatFrameBackground` art
-/// with a `<Gradient>`; untinted, the dropdown is a white box. A `<Gradient>` survives beside
-/// `file=` where `<Color>` does not: it writes the vertex colours (`+0xb8`), `<Color>` the texture
-/// (`+0xcc`).
+/// Stock `MoneyFrame_Update` sets each coin's text, then its width from `GetTextWidth()` plus the
+/// icon (`MoneyFrame.lua:325-331`); the font measurer answers inside that call, so the first open's
+/// digits are not cramped. Bagnon's money frame is a stock `SmallMoneyFrameTemplate`
+/// (`Bagnon/components/moneyFrame.lua:23`).
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn a_texture_gradient_tints_the_art_it_sits_on() {
-    benilla_formats::wow_data_or_skip!();
-    let root = corpus_or_skip!();
-    let mut s = open_bagnon_stacked(&root);
-    s.run("BagnonDBUI_ShowCharacterList(Bagnon)")
-        .expect("BagnonDBUI_ShowCharacterList");
-    for _ in 0..3 {
-        s.tick(0.1);
-    }
-    s.resolve();
-
-    let bg = s
-        .extract()
-        .iter()
-        .find(|q| {
-            matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
-                     if p.contains("ChatFrameBackground"))
-                && s.target_owner_name(q.target).as_deref() == Some("BagnonDBUICharacterList")
-        })
-        .map(|q| q.content.clone())
-        .expect("the popup's background art reaches the render list");
-
-    let QuadContent::Texture { color, .. } = bg else {
-        unreachable!("filtered to Texture above")
-    };
-    // The stops are (0,0,0,0.9) and (0.2,0.2,0.2,0.9). A quad carries one tint, so the paint shows
-    // their midpoint, 0.1 grey; the reference shades per vertex.
-    assert_eq!(
-        color,
-        Some([0.1, 0.1, 0.1, 0.9]),
-        "the <Gradient> must tint the art; untinted this is the reported white box"
-    );
-}
-
-/// Stock `MoneyFrame_Update` sets each coin's text, then its width from `GetTextWidth()`
-/// (`MoneyFrame.lua:201-208`); the font measurer answers inside that call, so the first open's
-/// digits are not cramped.
-#[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn a_money_frame_is_the_right_width_on_the_first_open() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
-    let mut s = seat(&root, Seat::BeforeAddons);
+    let mut s = seat(&root);
 
     // 12345g 67s 89c: three digit counts, so a width that ignores the digits cannot pass.
     s.set_money(123_456_789);
@@ -1076,7 +805,7 @@ fn a_money_frame_is_the_right_width_on_the_first_open() {
         .eval(
             "local o = {} \
              for _, n in ipairs({\"Gold\", \"Silver\", \"Copper\"}) do \
-               local b = getglobal(\"BagnonMoneyFrame\" .. n .. \"Button\") \
+               local b = getglobal(\"BagnonMoneyFrame1\" .. n .. \"Button\") \
                table.insert(o, b and b:GetWidth() or -1) \
              end \
              return o",
@@ -1108,13 +837,14 @@ fn resolved_font(s: &UiScript, lua_expr: &str) -> (String, String) {
 
 /// The FontString XML load reads `<FontHeight>`, `outline=` and `monochrome=` only on the leg where
 /// `font=` names a file; with no `font=` it skips all three. Stock `AutoFollowStatusText`
-/// (`ZoneText.xml:172-183`) inherits `GameFontNormal` (12px) beside a dead `<FontHeight val="20">`.
+/// (`ZoneText.xml:81-92`) inherits `GameFontNormal` (12px) beside a dead `<FontHeight val="20">`.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn a_fontheight_with_no_font_attr_beside_it_is_never_read() {
     benilla_formats::wow_data_or_skip!();
-    let root = corpus_or_skip!();
-    let s = open_bagnon_stacked(&root);
+    let mut s = UiScript::new().expect("VM");
+    super::test_ui::seat_login(&mut s);
+    let failures = super::load_default_ui(&s);
+    assert!(failures.is_empty(), "our own FrameXML: {failures:#?}");
     assert_eq!(
         resolved_font(&s, "AutoFollowStatusText"),
         ("Fonts\\FRIZQT__.TTF".into(), "12".into()),
@@ -1136,71 +866,74 @@ impl benilla_ui::script::TextMeasure for BlockFont {
     }
 }
 
-/// `Bagnon_Forever/database/ui.lua:56-62` sets each row's text and reads `GetTextWidth() + 40` back
-/// in the same tick; a measure that answers a tick late leaves the list 40px wide.
+/// Bagnon's player selector opens Bagnon_Forever's character list (`Bagnon_Forever/ui.lua:96`), a
+/// stock dropdown: `UIDropDownMenu_AddButton` sizes each row as its text width + 40, + 10 with an
+/// arrow (`UIDropDownMenu.lua:273-277`), and the list's `OnShow` sets its width to the widest
+/// row's plus 25 (`UIDropDownMenuTemplates.xml:248`). A measure that answers a tick late leaves the
+/// list 65px wide.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn the_character_dropdown_is_as_wide_as_the_names_in_it() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
     s.set_text_measurer(Box::new(BlockFont));
-    // Three saved characters on this realm, the longest 10 letters, in Bagnon_Forever's store.
+    // Two more characters on this realm in Bagnon_Forever's store; the longest name has 10 letters.
     s.run(
         "local realm = GetRealmName() \
-         BagnonForeverData[realm][\"Onewarrior\"] = { g = 100 } \
-         BagnonForeverData[realm][\"Onerogue\"] = { g = 200 }",
+         BagnonForeverDB[realm][\"Onewarrior\"] = { g = 100 } \
+         BagnonForeverDB[realm][\"Onerogue\"] = { g = 200 }",
     )
     .expect("seed the character store");
-    s.run("BagnonDBUI_ShowCharacterList(Bagnon)")
-        .expect("BagnonDBUI_ShowCharacterList");
+    // The selector is an anonymous button the window keeps (`Bagnon/components/frame.lua:750-757`).
+    s.resolve();
+    let at: Vec<f32> = s
+        .eval(
+            "local b = BagnonFrameinventory.playerSelector \
+             return { b:GetLeft() + b:GetWidth() / 2, b:GetBottom() + b:GetHeight() / 2 }",
+        )
+        .expect("the player selector is up");
+    s.mouse_move(at[0], at[1]);
+    s.mouse_button(at[0], at[1], "LeftButton", true);
+    s.mouse_button(at[0], at[1], "LeftButton", false);
     for _ in 0..3 {
         s.tick(0.1);
     }
     s.resolve();
 
-    let widest = "Onewarrior".len() as f32 * PER_CHAR + 40.0;
-    assert_eq!(
-        s.eval::<f32>("return BagnonDBUICharacterList:GetWidth()")
-            .unwrap(),
-        widest,
-        "the list sizes itself from its rows' own text width, read in the tick that set it"
-    );
-    // A row's label starts 24px in (`Bagnon_Forever/database/ui.xml:36`) and must end inside.
-    let (list_r, row_r): (f32, f32) = s
-        .eval::<Vec<f32>>(
-            "local l = BagnonDBUICharacterList \
-             return { l:GetLeft() + l:GetWidth(), BagnonDBUICharacterList1:GetLeft() + \
-             BagnonDBUICharacterList1:GetTextWidth() + 24 }",
-        )
-        .map(|v| (v[0], v[1]))
-        .unwrap();
     assert!(
-        row_r <= list_r,
-        "a row's text must end inside the list: text right edge {row_r} > list right edge {list_r}"
+        s.eval::<bool>("return DropDownList1:IsShown()").unwrap(),
+        "the character list is open"
     );
+    // A character other than the current one carries the arrow to its Remove submenu
+    // (`Bagnon_Forever/ui.lua:70`).
+    let widest = "Onewarrior".len() as f32 * PER_CHAR + 40.0 + 10.0;
+    assert_eq!(
+        s.eval::<f32>("return DropDownList1:GetWidth()").unwrap(),
+        widest + 25.0,
+        "the list sizes itself from its rows' own text width, read in the call that set it"
+    );
+    assert!(s.errors().is_empty(), "{:#?}", s.errors());
 }
 
-/// Bagnon_Forever scans every bag only at a character's first login, then trusts `BAG_UPDATE`, and
-/// `SaveBagData` deletes a bag's record when `GetContainerNumSlots` reads 0: the logout despawn
-/// frame, with no self store, must not erase the records before the saved-variables write.
+/// Bagnon_Forever scans the backpack and keyring at `PLAYER_LOGIN`, then trusts `BAG_UPDATE`, and
+/// `SaveBag` deletes a bag's record when its size reads 0 (`Bagnon_Forever/db.lua:386-406`): the
+/// logout despawn frame, with no self store, must not erase the records before the
+/// saved-variables write.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn bagnon_forevers_records_survive_the_logout_boundary() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
-    let mut s = seat(&root, Seat::BeforeAddons);
+    let mut s = seat(&root);
 
-    // The first-login scan (PLAYER_LOGIN, in `seat`) recorded the backpack. The 1 in `16,1,` is the
-    // reference's: `ContainerIDToInventoryID(0)` gives slot 19, the tabard's, and
-    // `GetInventoryItemCount` answers 1 for it, empty or worn.
-    let record = "local r = BagnonForeverData[GetRealmName()][UnitName('player')] \
-                  return tostring(r[0] and r[0].s), tostring(r[0] and r[0][1])";
+    // The login scan (PLAYER_LOGIN, in `seat`) recorded the backpack: its size row at index 0
+    // (`bag * 100`) and the occupied slot's short link at index 1 (`bag * 100 + slot`).
+    let record = "local r = BagnonForeverDB[GetRealmName()][UnitName('player')] \
+                  return tostring(r[0]), tostring(r[1])";
     let (size, item) = s
         .eval::<(String, String)>(record)
         .expect("the record reads");
-    assert_eq!(
-        size, "16,1,",
+    assert_ne!(
+        size, "nil",
         "the login scan records the backpack's size row"
     );
     assert_eq!(
@@ -1208,14 +941,16 @@ fn bagnon_forevers_records_survive_the_logout_boundary() {
         "the login scan records the occupied slot's short link"
     );
 
-    // An equipped bag: the inventory slot (20) first, then the container and its `BAG_UPDATE`. The size row reads the bag item's own count and link, so the other order records the bag without its link.
+    // An equipped bag: the inventory slot (20) first, then the container and its `BAG_UPDATE`. The
+    // size row reads the bag item's own link and count, so the other order records the bag
+    // without its link.
     let mut inv: benilla_ui::script::InventorySlots = Default::default();
     inv[20] = Some(benilla_ui::script::InvSlotView {
         item_id: 4497,
         count: 1,
         quality: 1,
         name: Some("Small Green Pouch".into()),
-        link: Some("|cffffffff|Hitem:4497:0:0:0|h[Small Green Pouch]|h|r".into()),
+        link: Some(item_link("ffffffff", 4497, "Small Green Pouch")),
         ..Default::default()
     });
     s.set_inventory_slots(inv);
@@ -1230,48 +965,61 @@ fn bagnon_forevers_records_survive_the_logout_boundary() {
     );
     s.fire_event("BAG_UPDATE", vec![benilla_ui::script::ScriptValue::Int(1)]);
     let bag_row = s
-        .eval::<String>(
-            "return tostring(BagnonForeverData[GetRealmName()][UnitName('player')][1].s)",
-        )
+        .eval::<String>("return tostring(BagnonForeverDB[GetRealmName()][UnitName('player')][100])")
         .expect("the bag row reads");
     assert_eq!(
-        bag_row, "6,1,4497",
-        "an equipped bag's size row carries its own count and short link"
+        bag_row, "6,4497,1",
+        "an equipped bag's size row is `size,link,count` (`Bagnon_Forever/db.lua:399-400`)"
     );
 
     // The logout boundary: the despawn fires no bag event, then the shutdown events.
     s.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
     s.fire_event("PLAYER_LOGOUT", Vec::new());
-    let (size, item) = s
+    let (after_size, after_item) = s
         .eval::<(String, String)>(record)
         .expect("the record reads");
     assert_eq!(
-        size, "16,1,",
+        after_size, size,
         "the logout boundary must not erase the size row"
     );
-    assert_eq!(item, "4496", "the logout boundary must not erase the slot");
+    assert_eq!(
+        after_item, "4496",
+        "the logout boundary must not erase the slot"
+    );
+    assert!(s.errors().is_empty(), "{:#?}", s.errors());
 }
 
-/// Bagnon overrides the global `ToggleBag` (`Bagnon_Core/core/Overrides.lua`) and wraps each bag
-/// slot's `OnClick`, calling the original back. Stock `BagSlotButton_OnClick`
-/// (`MainMenuBarBagButtons.lua:3-21`) calls the global `ToggleBag`, then lights the button only for
-/// a shown native container frame, so with Bagnon a slot click toggles Bagnon and stays unlit.
+/// Bagnon overrides the global `ToggleBag` (`Bagnon/main.lua:179-187`). Stock
+/// `BagSlotButton_OnClick` (`MainMenuBarBagButtons.lua:15-23`) calls the global `ToggleBag`, then
+/// lights the button only for a shown native container frame, so with Bagnon a slot click toggles
+/// Bagnon and stays unlit.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn a_bag_slot_click_toggles_bagnon_not_the_native_window() {
-    // The install too: stock `IsBagOpen` (`ContainerFrame.lua:177`) answers whether a native
+    // The install too: stock `IsBagOpen` (`ContainerFrame.lua:212`) answers whether a native
     // window shows; the windows are recycled, so none can be named.
     let root = corpus_and_install_or_skip!();
     let mut s = open_bagnon(&root);
 
-    // An equipped bag behind `CharacterBag1Slot` (bag 2, inventory slot 21), item then container.
+    // An equipped bag behind `CharacterBag1Slot` (bag 2, inventory slot 21): its record (held, as
+    // for anything worn; Bagnon colours the bag's slots off `GetItemFamily`,
+    // `Bagnon/utility/bagSlotInfo.lua:133-135`), then the item, then the container.
+    s.set_item_template(
+        4497,
+        benilla_ui::script::ItemTemplateView {
+            name: "Small Green Pouch".into(),
+            quality: 1,
+            inventory_type: 18,
+            bag_family: 0,
+            ..Default::default()
+        },
+    );
     let mut inv: benilla_ui::script::InventorySlots = Default::default();
     inv[21] = Some(benilla_ui::script::InvSlotView {
         item_id: 4497,
         count: 1,
         quality: 1,
         name: Some("Small Green Pouch".into()),
-        link: Some("|cffffffff|Hitem:4497:0:0:0|h[Small Green Pouch]|h|r".into()),
+        link: Some(item_link("ffffffff", 4497, "Small Green Pouch")),
         icon: Some("Interface\\Icons\\INV_Misc_Bag_10_Green".into()),
         ..Default::default()
     });
@@ -1288,20 +1036,14 @@ fn a_bag_slot_click_toggles_bagnon_not_the_native_window() {
     s.fire_event("BAG_UPDATE", vec![benilla_ui::script::ScriptValue::Int(2)]);
     s.resolve();
 
-    // Bagnon is open. A click must close it through both layers: the `OnClick` wrap, calling the
-    // captured original back with no arguments, and the `ToggleBag` override the original calls.
-    assert!(
-        s.eval::<bool>("return CharacterBag1Slot:GetScript('OnClick') == BagnonBlizBag_OnClick")
-            .unwrap_or(false),
-        "Bagnon's SetScript OnClick wrap must be in place on the slot button"
-    );
+    // Bagnon is open. A click must close it through the `ToggleBag` override the stock handler
+    // calls.
     let (x, y) = centre_of(&mut s, "CharacterBag1Slot");
     s.mouse_move(x, y);
     s.mouse_button(x, y, "LeftButton", true);
     s.mouse_button(x, y, "LeftButton", false);
     assert!(
-        !s.eval::<bool>("return Bagnon:IsVisible() or false")
-            .unwrap(),
+        !bagnon_shown(&s),
         "the slot click must reach Bagnon's ToggleBag override and close its window"
     );
     assert!(
@@ -1315,8 +1057,7 @@ fn a_bag_slot_click_toggles_bagnon_not_the_native_window() {
         s.tick(0.1);
     }
     assert!(
-        s.eval::<bool>("return Bagnon:IsVisible() or false")
-            .unwrap(),
+        bagnon_shown(&s),
         "the second click re-opens Bagnon through the same override"
     );
     assert!(
@@ -1335,22 +1076,23 @@ fn a_bag_slot_click_toggles_bagnon_not_the_native_window() {
     );
 }
 
-/// Bagnon lights `MainMenuBarBackpackButton` from its OnShow and OnHide (`Bagnon.lua:33`, `:39`),
-/// and OnShow runs synchronously, so the last write wins. The `B` binding's bare `ToggleBackpack()`
-/// ends lit; a click ends unlit either way, because stock `BackpackButton_OnClick`
-/// (`MainMenuBarBagButtons.lua:55-68`) rescans the native frames last.
+/// Bagnon 2 never lights `MainMenuBarBackpackButton`, and stock `BackpackButton_OnClick`
+/// (`MainMenuBarBagButtons.lua:51-56`) ends in `BackpackButton_UpdateChecked`, which scans only the
+/// native container frames: with Bagnon holding the bags, the button stays unlit on the `B`
+/// binding's bare `ToggleBackpack()` and on every click.
 #[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn the_backpack_button_lit_state_with_bagnon_holding_the_bags() {
     benilla_formats::wow_data_or_skip!();
     let root = corpus_or_skip!();
     let mut s = open_bagnon(&root);
-
-    // The fixture opened Bagnon through the bare global, so OnShow's `SetChecked(1)` stands.
-    assert!(
+    let lit = |s: &UiScript| {
         s.eval::<bool>("return MainMenuBarBackpackButton:GetChecked() and true or false")
-            .unwrap(),
-        "the bare ToggleBackpack() path (the B binding) must leave the button lit"
+            .unwrap()
+    };
+
+    assert!(
+        !lit(&s),
+        "the bare ToggleBackpack() path (the B binding) lights nothing"
     );
 
     let (x, y) = centre_of(&mut s, "MainMenuBarBackpackButton");
@@ -1358,27 +1100,18 @@ fn the_backpack_button_lit_state_with_bagnon_holding_the_bags() {
     s.mouse_button(x, y, "LeftButton", true);
     s.mouse_button(x, y, "LeftButton", false);
     assert!(
-        !s.eval::<bool>("return Bagnon:IsVisible() or false")
-            .unwrap(),
+        !bagnon_shown(&s),
         "the click must toggle Bagnon closed through its override"
     );
-    assert!(
-        !s.eval::<bool>("return MainMenuBarBackpackButton:GetChecked() and true or false")
-            .unwrap(),
-        "closed ⇒ unlit (Bagnon's OnHide write is the last word)"
-    );
+    assert!(!lit(&s), "closed ⇒ unlit");
 
     s.mouse_button(x, y, "LeftButton", true);
     s.mouse_button(x, y, "LeftButton", false);
+    assert!(bagnon_shown(&s), "the second click re-opens Bagnon");
     assert!(
-        s.eval::<bool>("return Bagnon:IsVisible() or false")
-            .unwrap(),
-        "the second click re-opens Bagnon"
-    );
-    assert!(
-        !s.eval::<bool>("return MainMenuBarBackpackButton:GetChecked() and true or false")
-            .unwrap(),
+        !lit(&s),
         "open by click ⇒ unlit: the stock BackpackButton_OnClick tail's native scan is the last \
          word, as on the reference, since the bag bar is the stock file"
     );
+    assert!(s.errors().is_empty(), "{:#?}", s.errors());
 }

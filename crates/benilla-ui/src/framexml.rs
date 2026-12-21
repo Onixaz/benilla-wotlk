@@ -15,9 +15,20 @@ pub struct Element {
     /// The node's own direct text (the reference node's body text at `+0xc`): a handler or
     /// `<Script>` body.
     pub body: String,
+    /// Execution taint of the XML file/template that authored this node (`0x813be0` stores
+    /// `0xd4139c`, `0x48f400` switches taint per inherited template). `0` means secure.
+    pub taint: u8,
 }
 
 impl Element {
+    /// Stamp `taint` onto this element and every descendant (called once when a parsed XML
+    /// template or instance enters the loader, before `inherits=` expansion merges templates).
+    pub fn stamp_taint(&mut self, taint: u8) {
+        self.taint = taint;
+        for child in &mut self.children {
+            child.stamp_taint(taint);
+        }
+    }
     /// Case-insensitive attribute lookup.
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
@@ -318,6 +329,7 @@ fn element_from_node(node: roxmltree::Node) -> Element {
             .map(element_from_node)
             .collect(),
         body: direct_text(node),
+        taint: 0,
     }
 }
 
@@ -525,6 +537,7 @@ fn merge(base: &Element, over: &Element) -> Element {
         } else {
             over.body.clone()
         },
+        taint: over.taint,
     }
 }
 
@@ -537,6 +550,7 @@ pub fn inherits_node(tag: &str, inherits: &str) -> Element {
         attrs: vec![("inherits".to_string(), inherits.to_string())],
         children: Vec::new(),
         body: String::new(),
+        taint: 0,
     }
 }
 

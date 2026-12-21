@@ -277,23 +277,29 @@ impl Spells {
     }
 }
 
-/// The 5875 spell data; `None` skips where the install is absent.
+impl Spells {
+    /// Every spell table off `chain`, the set the startup load reads; `Err` on the first that fails.
+    pub(crate) fn load(chain: &mut benilla_formats::Chain) -> anyhow::Result<Self> {
+        Ok(Spells {
+            catalog: benilla_formats::load_spell_catalog(chain)?,
+            forms: benilla_formats::load_shapeshift_forms(chain)?,
+            ranges: benilla_formats::load_spell_ranges(chain)?,
+            cast_times: benilla_formats::load_spell_cast_times(chain)?,
+            power_displays: benilla_formats::load_power_displays(chain)?,
+            difficulties: benilla_formats::load_spell_difficulties(chain)?,
+            instance_difficulty: Default::default(),
+            durations: benilla_formats::load_spell_durations(chain)?,
+            radii: benilla_formats::load_spell_radii(chain)?,
+        })
+    }
+}
+
+/// The 12340 spell data; `None` skips where the install is absent.
 #[cfg(test)]
 pub(crate) fn real_spells() -> Option<Spells> {
     let data = benilla_formats::wow_data_or_skip!(None);
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    Some(Spells {
-        catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
-        forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("forms"),
-        ranges: benilla_formats::load_spell_ranges(&mut chain).expect("ranges"),
-        cast_times: benilla_formats::load_spell_cast_times(&mut chain).expect("cast times"),
-        power_displays: benilla_formats::load_power_displays(&mut chain).expect("power displays"),
-        difficulties: benilla_formats::load_spell_difficulties(&mut chain)
-            .expect("spell difficulties"),
-        instance_difficulty: Default::default(),
-        durations: benilla_formats::load_spell_durations(&mut chain).expect("durations"),
-        radii: benilla_formats::load_spell_radii(&mut chain).expect("radii"),
-    })
+    Some(Spells::load(&mut chain).expect("the spell tables"))
 }
 
 /// The reference's learned-ability latches: at learn time the spell book's learn hook (`0x542030`)
