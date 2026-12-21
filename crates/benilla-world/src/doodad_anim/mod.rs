@@ -408,6 +408,18 @@ impl DoodadAnimHost {
         self
     }
 
+    /// The placed model's cull sphere in Bevy space and its radius, the `[rec+0x68]` sphere the
+    /// doodad culls test (`0x7987a0`, `0x799980`).
+    pub fn cull_sphere(&self) -> (Vec3, f32) {
+        (self.fade.center, self.fade.radius)
+    }
+
+    /// The WMO placement whose room walk carries this prop and the groups naming it (`0x7bf740`);
+    /// `None` for an ADT map doodad.
+    pub fn placement(&self) -> Option<(Entity, &[u16])> {
+        self.fade.room.as_ref().map(|r| (r.instance, &r.groups[..]))
+    }
+
     /// Sets the map doodad flag `0x800` (MDDF flag `0x1`, `0x7beda0`/`0x7beda6`), which skips
     /// the scene add's feather at alpha 1.0 up to its fade level's far edge (`0x791d65`/`0x791d6a`,
     /// `0x791d5a`), for dependent-crate tests.

@@ -248,20 +248,21 @@ pub(crate) fn cull_scene_anim_list(
     for (entity, mut host, order, object) in &mut doodads {
         // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its chunks' MCRF lists name.
         let map_id = object.map(|o| o.id);
-        let linked_now =
-            match scene_list::doodad_step(&host, order, map_id, &view, &cull, &areas, &rooms) {
-                // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only
-                // the set at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
-                scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
-                    list.linked.push((step, entity, Model::Doodad));
-                    true
-                }
-                scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
-                    _ = list.last.remove(&entity);
-                    stopped += 1;
-                    false
-                }
-            };
+        let linked_now = match scene_list::doodad_step(
+            &host, order, map_id, &view, &cull, &areas, &rooms, &occlusion,
+        ) {
+            // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only
+            // the set at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
+            scene_list::ModelStep::Set(step) | scene_list::ModelStep::SetAfterStop(step) => {
+                list.linked.push((step, entity, Model::Doodad));
+                true
+            }
+            scene_list::ModelStep::Stop | scene_list::ModelStep::NotReached => {
+                _ = list.last.remove(&entity);
+                stopped += 1;
+                false
+            }
+        };
         if host.linked != linked_now {
             host.linked = linked_now;
         }
@@ -321,7 +322,6 @@ pub(crate) fn cull_scene_anim_list(
     }
     // The culls set in set order; this frame's models head-link in the reverse of the walk
     // order, so the last set sits at the head (`0x823f10` links each at the head).
-    let sort_start = std::time::Instant::now();
     walk_order(&mut list.linked);
     let linked = list.linked.len();
     let objects = list
@@ -329,20 +329,18 @@ pub(crate) fn cull_scene_anim_list(
         .iter()
         .filter(|&&(_, _, m)| m == Model::Object)
         .count();
-    let cost = occlusion.query_cost();
+    let (queries, volume_hits, buffer_hits) = occlusion.query_counts();
     trace!(
-        "scene keys: {} models walked, {} objects, {} linked, {} stopped, first {:?}, last {:?}, sort {:.1} us, occlusion queries {:.1} us ({} calls, {} volume, {} buffer)",
+        "scene keys: {} models walked, {} objects, {} linked, {} stopped, first {:?}, last {:?}, occlusion queries {} calls, {} volume, {} buffer",
         linked,
         objects,
         linked,
         stopped,
         list.linked.first().map(|m| m.0),
         list.linked.last().map(|m| m.0),
-        sort_start.elapsed().as_secs_f64() * 1e6,
-        cost.volume_us + cost.buffer_us,
-        cost.queries,
-        cost.volume_hits,
-        cost.buffer_hits,
+        queries,
+        volume_hits,
+        buffer_hits,
     );
 }
 
@@ -587,7 +585,7 @@ pub(crate) fn plugin(app: &mut App) {
         cull_scene_anim_list
             .in_set(WorldWork::Scene)
             .after(SceneModels)
-            .after(crate::creature_anim::UnitPreAnimate)
+            .before(crate::creature_anim::UnitPreAnimate)
             .before(AnimationSystems)
             .before(crate::go_anim::AnimKeyFire)
             .before(DoodadGateSet),
@@ -598,6 +596,7 @@ pub(crate) fn plugin(app: &mut App) {
         PostUpdate,
         gate_attached_children
             .in_set(WorldWork::Scene)
+            .after(crate::creature_anim::UnitPreAnimate)
             .after(DoodadGateSet)
             .before(AnimationSystems),
     );
@@ -925,6 +924,9 @@ mod tests {
         app.init_resource::<ViewDistance>();
         app.init_resource::<AnimateList>();
         app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+        app.init_resource::<benilla_world::occlusion::WorldCulling>();
+        app.init_resource::<benilla_world::schedule::WorldLive>();
+        app.insert_resource(benilla_world::world_map::CurrentMap(0));
         app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
         app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
         app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
@@ -933,6 +935,14 @@ mod tests {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(200),
         ));
+        app.world_mut()
+            .resource_mut::<benilla_world::schedule::WorldLive>()
+            .0 = true;
+        // The frame's occlusion queries are built ahead of the scene cull, as in the client.
+        app.add_systems(
+            PostUpdate,
+            crate::occlusion::build_occlusion_queries.before(cull_scene_anim_list),
+        );
         app.add_systems(
             PostUpdate,
             cull_scene_anim_list.before(benilla_world::doodad_anim::DoodadGateSet),

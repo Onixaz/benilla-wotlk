@@ -43,6 +43,7 @@ pub use query::{
     Underwater, WaterChunkInfo, WmoPool,
 };
 pub(crate) use spatial::{maintain_water_index, WaterIndex};
+pub use surface::LiquidBounds;
 pub(crate) use surface::{
     spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, LiquidSurface,
 };
@@ -99,8 +100,19 @@ impl Plugin for LiquidPlugin {
                         .in_set(SubmersionVerdict),
                 ),
             )
+            // The sort-table cull's ADT liquid layers (`0x7935a0`), after the frame's queries are
+            // built and the exterior window gate, before the visibility propagation reads them.
+            .add_systems(
+                PostUpdate,
+                surface::cull_liquid_surfaces
+                    .in_set(crate::schedule::WorldWork::Scene)
+                    .after(crate::schedule::SceneQueries)
+                    .after(crate::exterior_cull::ExteriorCullSet)
+                    .before(surface::hide_liquid_surfaces)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            )
             // The `WOW_NO_LIQUID` override: after both per-frame `Visibility` owners of a surface
-            // (the exterior cull, the model-visibility authority) and before Bevy reads it.
+            // (the liquid cull, the model-visibility authority) and before Bevy reads it.
             .add_systems(
                 PostUpdate,
                 surface::hide_liquid_surfaces

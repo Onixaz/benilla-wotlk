@@ -16,8 +16,7 @@ mod data;
 
 pub use data::{VolumeDef, WorldOccluderDef};
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy::camera::primitives::Frustum;
 use bevy::camera::Projection;
@@ -817,6 +816,23 @@ struct BufferStats {
     bucket_copies: u32,
 }
 
+/// One map chunk the frame's chunk cull put in the render-chunk list (`0x799e80`-`0x799ee2`):
+/// its chunk box, stored terrain box and sphere and both buffer queries kept it, and it has holes
+/// left (`holes != 0xffff`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderChunk {
+    pub chunk_x: u32,
+    pub chunk_y: u32,
+}
+
+/// The per-chunk terrain box and sphere the chunk cull (`0x799d40`) and the fill (`0x793760`)
+/// read from the facet map's stored values (`0x7c5220`).
+struct StoredChunk {
+    box_: (Vec3, Vec3),
+    center: Vec3,
+    radius: f32,
+}
+
 /// One resident chunk queued in a distance bucket.
 #[derive(Clone, Copy)]
 struct BufferedChunk {
@@ -832,12 +848,12 @@ struct BufferedChunk {
 /// projection reads (`0xadf460`, `0xadf628`).
 pub struct OcclusionBuffer {
     heights: [f32; COLUMNS],
-    /// The heights each distance bucket's object cull reads: the buffer after the buckets below
-    /// it filled (`0x79a806` culls a bucket's objects before `0x79a836` fills it), snapshotted only
-    /// for the buckets `bucket_mask` marks.
+    /// The heights each distance bucket's cull reads: the buffer after the buckets below it filled
+    /// (`0x79a806` culls a bucket's objects before `0x79a836` fills it), snapshotted only for the
+    /// buckets `bucket_mask` marks.
     bucket_heights: Vec<[f32; COLUMNS]>,
-    /// The distance buckets that hold an object the cull queries (`bit b`), so only their heights
-    /// are snapshotted.
+    /// The distance buckets the frame's cull queries (`bit b`), so only their heights are
+    /// snapshotted.
     bucket_mask: u64,
     mask: [u8; COLUMNS],
     clip_matrix: ClipMatrix,
@@ -852,6 +868,13 @@ pub struct OcclusionBuffer {
     /// Holed chunks kept in the bucket being culled, filled in that bucket's own update.
     holed_kept: Vec<BufferedChunk>,
     occluder_buckets: [Vec<(Vec3, Vec3)>; 64],
+    /// Each chunk the cull kept past its first three tests, with the bucket it was culled in
+    /// (`bit` value bucket + 1), indexed by `chunk_y * 1024 + chunk_x`; `0` when not kept.
+    kept_chunks: Vec<u8>,
+    /// The `kept_chunks` entries set this frame, to clear without a whole-array fill.
+    touched_kept: Vec<u32>,
+    /// The chunks linked into this frame's render-chunk list (`0x799ee2`).
+    render_chunks: Vec<RenderChunk>,
     stats: BufferStats,
 }
 
@@ -872,6 +895,9 @@ impl Default for OcclusionBuffer {
             free_fills: std::array::from_fn(|_| Vec::new()),
             holed_kept: Vec::new(),
             occluder_buckets: std::array::from_fn(|_| Vec::new()),
+            kept_chunks: Vec::new(),
+            touched_kept: Vec::new(),
+            render_chunks: Vec::new(),
             stats: BufferStats::default(),
         }
     }
@@ -893,30 +919,18 @@ fn chunk_block_base(block: u32) -> (u32, u32) {
     ((x0 << 3) | (x1 << 2), (y0 << 3) | (y1 << 2))
 }
 
-/// A chunk's terrain-only box at `+0x8c`: its grid square from its lowest to its highest height,
-/// without any doodad raised top.
-fn terrain_box(chunk: &Chunk) -> (Vec3, Vec3) {
-    let size = f64::from(benilla_movement::terrain::CHUNK_SIZE);
-    let origin = f64::from(benilla_movement::terrain::MAP_ORIGIN);
-    let (row, col) = (f64::from(chunk.row), f64::from(chunk.col));
-    let (mut lo, mut hi) = (f32::MAX, -f32::MAX);
-    for &h in &chunk.heights {
-        if lo > h {
-            lo = h;
-        }
-        if hi < h {
-            hi = h;
-        }
-    }
-    let z = f64::from(chunk.z);
-    let x_min = (-((row + 1.0) * size) + origin) as f32;
-    let y_min = (-((col + 1.0) * size) + origin) as f32;
-    let x_max = (-(row * size) + origin) as f32;
-    let y_max = (-(col * size) + origin) as f32;
-    (
-        Vec3::new(x_min, y_min, (z + f64::from(lo)) as f32),
-        Vec3::new(x_max, y_max, (z + f64::from(hi)) as f32),
-    )
+/// The chunk's stored terrain box (`+0x8c`) and sphere (`+0x3c`/`+0x48`), built with the chunk
+/// (`0x7c5220`) from the facet map; the box is before any listed doodad raises `+0x4c`.
+fn stored_chunk(map: &FacetMap, chunk_x: u32, chunk_y: u32) -> Option<StoredChunk> {
+    let b = map.chunk_terrain_box(chunk_x, chunk_y)?;
+    let center = map.chunk_sphere(chunk_x, chunk_y)?;
+    let radius = map.chunk_sphere_radius(chunk_x, chunk_y)?;
+    let vec = |v: benilla_movement::math::Vec3| Vec3::new(v.x, v.y, v.z);
+    Some(StoredChunk {
+        box_: (vec(b.min), vec(b.max)),
+        center: vec(center),
+        radius,
+    })
 }
 
 fn occluder_bounds(def: &WorldOccluderDef) -> (Vec3, Vec3) {
@@ -948,7 +962,7 @@ fn occluder_bounds(def: &WorldOccluderDef) -> (Vec3, Vec3) {
 }
 
 impl OcclusionBuffer {
-    /// Clears the buffer and its mask and resets the bucket scratch.
+    /// Clears the buffer and its mask and resets the bucket scratch and the chunk cull's verdicts.
     fn reset(&mut self) {
         self.heights.fill(EMPTY);
         self.mask.fill(0);
@@ -966,6 +980,12 @@ impl OcclusionBuffer {
         for b in &mut self.occluder_buckets {
             b.clear();
         }
+        for idx in self.touched_kept.drain(..) {
+            if let Some(slot) = self.kept_chunks.get_mut(idx as usize) {
+                *slot = 0;
+            }
+        }
+        self.render_chunks.clear();
         self.stats = BufferStats::default();
     }
 
@@ -994,7 +1014,23 @@ impl OcclusionBuffer {
         self.stats.bucket_copies
     }
 
-    /// Sets which object buckets the cull queries; only those buckets' heights are snapshotted.
+    /// The bucket the chunk cull kept map chunk `(chunk_x, chunk_y)` in this frame: its box
+    /// (`0x799df5`), stored sphere (`0x799e06`) and box buffer query (`0x799e18`) all passed.
+    pub fn kept_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
+        if chunk_x >= 1024 || chunk_y >= 1024 || self.kept_chunks.is_empty() {
+            return None;
+        }
+        let slot = self.kept_chunks[(chunk_y * 1024 + chunk_x) as usize];
+        (slot != 0).then(|| slot - 1)
+    }
+
+    /// The map chunks in this frame's render-chunk list (`0x799ee2`).
+    pub fn render_chunks(&self) -> &[RenderChunk] {
+        &self.render_chunks
+    }
+
+    /// Sets which distance buckets the frame's cull queries; only those buckets' heights are
+    /// snapshotted.
     pub fn set_bucket_mask(&mut self, mask: u64) {
         self.bucket_mask = mask;
     }
@@ -1019,9 +1055,6 @@ impl OcclusionBuffer {
         self.proj_matrix = frame.proj;
         self.cam_vec = frame.cam_vec;
         self.culling = culling;
-        if !culling {
-            return;
-        }
         let dir = frame.dir_xy;
         let eye = frame.eye;
         let mut dist = 0.0f32;
@@ -1052,7 +1085,21 @@ impl OcclusionBuffer {
                 }
             }
         }
-        self.fill_buckets(frame, volumes, facets);
+        for bucket in 0..64usize {
+            // The cull of this bucket's drawables (`0x79a7f0`-`0x79a830`) runs before this
+            // bucket's fill (`0x793760` at `0x79a836`); a query reads the heights before its fill.
+            if self.bucket_mask & (1u64 << bucket) != 0 {
+                self.bucket_heights[bucket] = self.heights;
+                self.stats.bucket_copies += 1;
+            }
+            self.cull_chunks(bucket, frame, volumes, facets);
+            if culling {
+                self.fill_bucket(bucket, frame, facets);
+            } else {
+                self.free_fills[bucket].clear();
+                self.holed_kept.clear();
+            }
+        }
     }
 
     fn add_world_occluders(
@@ -1152,97 +1199,117 @@ impl OcclusionBuffer {
         }
     }
 
-    fn fill_buckets(
+    /// Records the chunk cull's keep of map chunk `(chunk_x, chunk_y)` at `bucket`: the terrain
+    /// chunk cull (`0x799d40`) walks the gathered bucket lists, and its keep is what the
+    /// exterior-doodad cull (`0x799980`) reads.
+    fn mark_kept(&mut self, bucket: u8, chunk_x: u32, chunk_y: u32) {
+        if chunk_x >= 1024 || chunk_y >= 1024 {
+            return;
+        }
+        if self.kept_chunks.is_empty() {
+            self.kept_chunks = vec![0; 1024 * 1024];
+        }
+        let idx = chunk_y * 1024 + chunk_x;
+        if self.kept_chunks[idx as usize] == 0 {
+            self.touched_kept.push(idx);
+        }
+        self.kept_chunks[idx as usize] = bucket + 1;
+    }
+
+    /// The terrain chunk cull (`0x799d40`) of the bucket's map chunks: the chunk box against the
+    /// sort-table frustum (`0x799df5`), the stored terrain sphere against the volumes (`0x799e06`)
+    /// and the chunk box against the buffer (`0x799e18`); then the stored terrain box against the
+    /// frustum (`0x799e60`) and buffer (`0x799e70`); a kept chunk with holes left links into the
+    /// render-chunk list (`0x799e80`-`0x799ee2`), and with culling on and a bucket before the last
+    /// (`0x799d5a`-`0x799d65`) into the bucket's fill lists (`0x799ef3`-`0x799f5e`).
+    fn cull_chunks(
         &mut self,
+        bucket: usize,
         frame: &OcclusionFrame,
         volumes: &OcclusionVolumes,
         facets: Option<&FacetMap>,
     ) {
+        let Some(map) = facets else {
+            return;
+        };
+        let occlude = self.culling && bucket < 63;
+        let count = self.chunk_buckets[bucket].len();
+        for idx in 0..count {
+            let key = self.chunk_buckets[bucket][idx];
+            let Some(bbox) = map.chunk_box(key.chunk_x, key.chunk_y) else {
+                continue;
+            };
+            let (lo, hi) = (wow(bbox.min), wow(bbox.max));
+            if !frame.sort_keeps_box(lo, hi) {
+                continue;
+            }
+            let Some(terrain) = stored_chunk(map, key.chunk_x, key.chunk_y) else {
+                continue;
+            };
+            if volumes.query(terrain.center, terrain.radius) {
+                continue;
+            }
+            if self.query_box(lo, hi, 0) {
+                continue;
+            }
+            self.mark_kept(bucket as u8, key.chunk_x, key.chunk_y);
+            let (lo2, hi2) = terrain.box_;
+            if !frame.sort_keeps_box(lo2, hi2) {
+                continue;
+            }
+            if self.query_box(lo2, hi2, 0) {
+                continue;
+            }
+            let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                continue;
+            };
+            if chunk.holes != 0xffff {
+                self.render_chunks.push(RenderChunk {
+                    chunk_x: key.chunk_x,
+                    chunk_y: key.chunk_y,
+                });
+            }
+            if occlude {
+                if chunk.holes != 0 {
+                    self.holed_kept.push(key);
+                } else if let Some(fill) = key.free_fill {
+                    self.free_fills[fill as usize].push(key);
+                }
+            }
+        }
+    }
+
+    /// The occlusion update (`0x793760`) of one bucket: its hole-free chunks linked by an earlier
+    /// or this bucket's chunk cull, clipped only inside the occlusion depth band with this frame's
+    /// near bound (`0x793800` reads `0x00cd8780`); its holed chunks, clipped unconditionally; then
+    /// its occluder segments (`0x0078f900`).
+    fn fill_bucket(&mut self, bucket: usize, frame: &OcclusionFrame, facets: Option<&FacetMap>) {
         // `0x79a8e0`-`0x79a8ec` sets the far occlusion depth to farclip - 33.333332.
         let far_depth = frame.farclip - BUCKET_YARDS;
-        for bucket in 0..64usize {
-            // The cull of this bucket's objects (`0x793060` at `0x79a806`) runs before this
-            // bucket's fill (`0x793760` at `0x79a836`).
-            if self.bucket_mask & (1u64 << bucket) != 0 {
-                self.bucket_heights[bucket] = self.heights;
-                self.stats.bucket_copies += 1;
-            }
-            if bucket < 63 {
-                if let Some(map) = facets {
-                    let count = self.chunk_buckets[bucket].len();
-                    for idx in 0..count {
-                        let key = self.chunk_buckets[bucket][idx];
-                        let Some(bbox) = map.chunk_box(key.chunk_x, key.chunk_y) else {
-                            continue;
-                        };
-                        let (lo, hi) = (wow(bbox.min), wow(bbox.max));
-                        // `0x799df5` tests the chunk box against the sort-table cull's frustum.
-                        if !frame.sort_keeps_box(lo, hi) {
-                            continue;
-                        }
-                        let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
-                            continue;
-                        };
-                        let (lo2, hi2) = terrain_box(chunk);
-                        // `0x799e02` passes the chunk's stored sphere at +0x3c/+0x48, which
-                        // `0x7c5220` builds from the terrain box (`0x7c53c3`-`0x7c5434`): doodads
-                        // raise the chunk box (`0x7b4fa0`) but not its sphere.
-                        let center = (lo2 + hi2) * 0.5;
-                        let radius = (hi2 - center).length();
-                        if volumes.query(center, radius) {
-                            continue;
-                        }
-                        if self.query_box(lo, hi, 0) {
-                            continue;
-                        }
-                        // `0x799e60` tests the terrain box against the same sort-table frustum.
-                        if !frame.sort_keeps_box(lo2, hi2) {
-                            continue;
-                        }
-                        if self.query_box(lo2, hi2, 0) {
-                            continue;
-                        }
-                        if chunk.holes == 0 {
-                            if let Some(fill) = key.free_fill {
-                                self.free_fills[fill as usize].push(key);
-                            }
-                        } else {
-                            self.holed_kept.push(key);
-                        }
-                    }
-                } else {
-                    self.holed_kept.clear();
-                }
-            }
-            // `0x793760`'s first loop: hole-free chunks whose fill was linked into this bucket,
-            // clipped only inside the occlusion depth band with this frame's near bound
-            // (`0x793800` reads `0x00cd8780`).
-            if let Some(map) = facets {
-                for i in 0..self.free_fills[bucket].len() {
-                    let key = self.free_fills[bucket][i];
-                    let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
-                        continue;
-                    };
-                    if far_depth > key.dist_to_camera && frame.near_depth < key.dist_to_camera {
-                        self.clip_chunk(frame, chunk);
-                    }
-                }
-                // `0x793760`'s second loop: the bucket's holed chunks, clipped unconditionally.
-                for i in 0..self.holed_kept.len() {
-                    let key = self.holed_kept[i];
-                    let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
-                        continue;
-                    };
+        if let Some(map) = facets {
+            for i in 0..self.free_fills[bucket].len() {
+                let key = self.free_fills[bucket][i];
+                let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                    continue;
+                };
+                if far_depth > key.dist_to_camera && frame.near_depth < key.dist_to_camera {
                     self.clip_chunk(frame, chunk);
                 }
             }
-            self.free_fills[bucket].clear();
-            self.holed_kept.clear();
-            let count = self.occluder_buckets[bucket].len();
-            for i in 0..count {
-                let (a, b) = self.occluder_buckets[bucket][i];
-                self.update_buffer(&[a, b], 1);
+            for i in 0..self.holed_kept.len() {
+                let key = self.holed_kept[i];
+                let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+                    continue;
+                };
+                self.clip_chunk(frame, chunk);
             }
+        }
+        self.free_fills[bucket].clear();
+        self.holed_kept.clear();
+        let count = self.occluder_buckets[bucket].len();
+        for i in 0..count {
+            let (a, b) = self.occluder_buckets[bucket][i];
+            self.update_buffer(&[a, b], 1);
         }
     }
 
@@ -1448,6 +1515,25 @@ impl OcclusionBuffer {
     /// The box buffer query (`0x0078fdc0`): true when the box's projected column span lies at or
     /// below every buffer height.
     pub fn query_box(&self, lo: Vec3, hi: Vec3, flags: u8) -> bool {
+        self.query_box_with_heights(lo, hi, flags, &self.heights)
+    }
+
+    /// The box buffer query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads: the
+    /// buckets below it filled (`0x79a806` before `0x79a836`).
+    pub fn query_box_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
+        if self.bucket_mask & (1u64 << bucket) == 0 {
+            return false;
+        }
+        self.query_box_with_heights(lo, hi, flags, &self.bucket_heights[bucket as usize])
+    }
+
+    fn query_box_with_heights(
+        &self,
+        lo: Vec3,
+        hi: Vec3,
+        flags: u8,
+        heights: &[f32; COLUMNS],
+    ) -> bool {
         if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
             return false;
         }
@@ -1488,7 +1574,7 @@ impl OcclusionBuffer {
             return true;
         }
         for i in first..=last {
-            if max_y > self.heights[i as usize] {
+            if max_y > heights[i as usize] {
                 return false;
             }
         }
@@ -1620,9 +1706,6 @@ pub struct OcclusionQueries {
     /// The static tables the builds read: 12340's data-section lists by default.
     volumes_table: &'static [VolumeDef],
     world_table: &'static [WorldOccluderDef],
-    timing: bool,
-    volume_ns: AtomicU64,
-    buffer_ns: AtomicU64,
     queries: AtomicU32,
     volume_hits: AtomicU32,
     buffer_hits: AtomicU32,
@@ -1635,24 +1718,11 @@ impl Default for OcclusionQueries {
             buffer: OcclusionBuffer::default(),
             volumes_table: &data::VOLUMES,
             world_table: &data::WORLD_OCCLUDERS,
-            timing: false,
-            volume_ns: AtomicU64::new(0),
-            buffer_ns: AtomicU64::new(0),
             queries: AtomicU32::new(0),
             volume_hits: AtomicU32::new(0),
             buffer_hits: AtomicU32::new(0),
         }
     }
-}
-
-/// The query timing of the frame's last cull, in microseconds and calls.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct QueryCost {
-    pub volume_us: f64,
-    pub buffer_us: f64,
-    pub queries: u32,
-    pub volume_hits: u32,
-    pub buffer_hits: u32,
 }
 
 impl OcclusionQueries {
@@ -1672,8 +1742,9 @@ impl OcclusionQueries {
         self.world_table = world_occluders;
     }
 
-    /// Limits height snapshots to the object buckets in `mask` (`bit b`); all buckets by default.
-    pub fn set_object_buckets(&mut self, mask: u64) {
+    /// Limits height snapshots to the distance buckets in `mask` (`bit b`); all buckets by
+    /// default. The scene cull fills it with every bucket any drawable kind queries this frame.
+    pub fn set_query_buckets(&mut self, mask: u64) {
         self.buffer.set_bucket_mask(mask);
     }
 
@@ -1766,6 +1837,17 @@ impl OcclusionQueries {
         self.buffer.bucket_copies()
     }
 
+    /// The bucket the terrain chunk cull kept map chunk `(chunk_x, chunk_y)` in this frame, if
+    /// any (`0x799df5`, `0x799e06`, `0x799e18`): what the exterior-doodad cull (`0x799980`) reads.
+    pub fn chunk_kept_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
+        self.buffer.kept_chunk_bucket(chunk_x, chunk_y)
+    }
+
+    /// The map chunks in this frame's render-chunk list (`0x799ee2`).
+    pub fn render_chunks(&self) -> &[RenderChunk] {
+        self.buffer.render_chunks()
+    }
+
     /// The volume query (`0x007cce00`) on a WoW-space sphere.
     pub fn volumes_occlude(&self, center: Vec3, radius: f32) -> bool {
         self.volumes.query(center, radius)
@@ -1781,9 +1863,14 @@ impl OcclusionQueries {
         self.buffer.query_in_bucket(center, radius, 0, bucket)
     }
 
-    /// The buffer box query (`0x0078fdc0`) on a WoW-space box.
-    pub fn buffer_box_occludes(&self, lo: Vec3, hi: Vec3) -> bool {
-        self.buffer.query_box(lo, hi, 0)
+    /// The buffer box query (`0x0078fdc0`) on the finishing buffer.
+    pub fn buffer_box_occludes(&self, lo: Vec3, hi: Vec3, flags: u8) -> bool {
+        self.buffer.query_box(lo, hi, flags)
+    }
+
+    /// The buffer box query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads.
+    pub fn buffer_box_occludes_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
+        self.buffer.query_box_in_bucket(lo, hi, flags, bucket)
     }
 
     /// Whether a WoW-space sphere is occluded: the volumes query then the buffer query
@@ -1801,50 +1888,65 @@ impl OcclusionQueries {
         })
     }
 
-    fn occludes_by(&self, center: Vec3, radius: f32, buffer_query: impl FnOnce() -> bool) -> bool {
-        if self.timing {
-            let t = Instant::now();
-            let hit = self.volumes.query(center, radius);
-            self.volume_ns
-                .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            if hit {
-                self.queries.fetch_add(1, Ordering::Relaxed);
-                self.volume_hits.fetch_add(1, Ordering::Relaxed);
-                return true;
-            }
-            let t = Instant::now();
-            let hit = buffer_query();
-            self.buffer_ns
-                .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            self.queries.fetch_add(1, Ordering::Relaxed);
-            if hit {
-                self.buffer_hits.fetch_add(1, Ordering::Relaxed);
-            }
-            hit
-        } else {
-            self.volumes.query(center, radius) || buffer_query()
+    /// Whether a WoW-space sphere is occluded by the buffer alone at distance `bucket` with
+    /// `flags` (`0x799a18`, `0x7988a1` pass `0x10`): the exterior doodads skip the volumes query.
+    pub fn buffer_sphere_occludes_in_bucket(
+        &self,
+        center: Vec3,
+        radius: f32,
+        flags: u8,
+        bucket: u8,
+    ) -> bool {
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        let hit = self.buffer.query_in_bucket(center, radius, flags, bucket);
+        if hit {
+            self.buffer_hits.fetch_add(1, Ordering::Relaxed);
         }
+        hit
     }
 
-    /// Turns the query timing on or off and resets its counters.
-    pub fn set_timing(&mut self, on: bool) {
-        self.timing = on;
-        self.volume_ns.store(0, Ordering::Relaxed);
-        self.buffer_ns.store(0, Ordering::Relaxed);
+    /// Whether a WoW-space sphere is occluded by the volumes query and then the buffer query
+    /// with `flags` (`0x798888`, `0x7988a1`) at distance `bucket`.
+    pub fn occludes_with_flags_in_bucket(
+        &self,
+        center: Vec3,
+        radius: f32,
+        flags: u8,
+        bucket: u8,
+    ) -> bool {
+        self.occludes_by(center, radius, || {
+            self.buffer.query_in_bucket(center, radius, flags, bucket)
+        })
+    }
+
+    fn occludes_by(&self, center: Vec3, radius: f32, buffer_query: impl FnOnce() -> bool) -> bool {
+        self.queries.fetch_add(1, Ordering::Relaxed);
+        if self.volumes.query(center, radius) {
+            self.volume_hits.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        if buffer_query() {
+            self.buffer_hits.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
+    /// The query work counts since the frame's build started: `(queries, volume hits, buffer
+    /// hits)`.
+    pub fn query_counts(&self) -> (u32, u32, u32) {
+        (
+            self.queries.load(Ordering::Relaxed),
+            self.volume_hits.load(Ordering::Relaxed),
+            self.buffer_hits.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Resets the query work counters at the frame's build.
+    pub fn reset_counts(&mut self) {
         self.queries.store(0, Ordering::Relaxed);
         self.volume_hits.store(0, Ordering::Relaxed);
         self.buffer_hits.store(0, Ordering::Relaxed);
-    }
-
-    /// The timing collected since [`Self::set_timing`].
-    pub fn query_cost(&self) -> QueryCost {
-        QueryCost {
-            volume_us: self.volume_ns.load(Ordering::Relaxed) as f64 / 1000.0,
-            buffer_us: self.buffer_ns.load(Ordering::Relaxed) as f64 / 1000.0,
-            queries: self.queries.load(Ordering::Relaxed),
-            volume_hits: self.volume_hits.load(Ordering::Relaxed),
-            buffer_hits: self.buffer_hits.load(Ordering::Relaxed),
-        }
     }
 }
 
@@ -2299,8 +2401,8 @@ mod tests {
         let high = Vec3::new(70.0, 0.0, 20.0);
         assert!(queries.buffer_occludes(low, 0.5));
         assert!(!queries.buffer_occludes(high, 0.5));
-        assert!(queries.buffer_box_occludes(low - Vec3::splat(0.5), low + Vec3::splat(0.5)));
-        assert!(!queries.buffer_box_occludes(high - Vec3::splat(0.5), high + Vec3::splat(0.5)));
+        assert!(queries.buffer_box_occludes(low - Vec3::splat(0.5), low + Vec3::splat(0.5), 0));
+        assert!(!queries.buffer_box_occludes(high - Vec3::splat(0.5), high + Vec3::splat(0.5), 0));
     }
 
     /// The object cull of distance bucket k reads the buffer before bucket k's fill (`0x793060`
@@ -2403,10 +2505,14 @@ mod tests {
     fn the_chunk_volume_cull_uses_the_terrain_sphere() {
         let frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
         let map = tall_map();
-        let chunk = map.chunk_geometry(508, 508).expect("the chunk geometry");
-        let (lo, hi) = terrain_box(chunk);
-        let terrain_center = (lo + hi) * 0.5;
-        let terrain_radius = (hi - terrain_center).length();
+        assert!(
+            map.chunk_terrain_box(508, 508).is_some(),
+            "the terrain box is stored with the chunk"
+        );
+        let terrain_center = wow(map.chunk_sphere(508, 508).expect("the stored sphere"));
+        let terrain_radius = map
+            .chunk_sphere_radius(508, 508)
+            .expect("the stored sphere radius");
         let raised = map.chunk_box(508, 508).expect("the raised chunk box");
         let (rlo, rhi) = (wow(raised.min), wow(raised.max));
         let raised_center = (rlo + rhi) * 0.5;
@@ -2605,7 +2711,7 @@ mod tests {
             queries.buffer_occludes_in_bucket(low, 0.5, 7),
             "the full frame snapshots bucket 7 after the ridge fills"
         );
-        queries.set_object_buckets((1 << 3) | (1 << 6));
+        queries.set_query_buckets((1 << 3) | (1 << 6));
         queries.build(&frame, Some(&map), None, true);
         assert_eq!(
             queries.bucket_copies(),
@@ -2624,5 +2730,122 @@ mod tests {
             !queries.buffer_occludes_in_bucket(low, 0.5, 7),
             "an unmasked bucket has no snapshot, not even last frame's"
         );
+    }
+
+    /// The terrain chunk cull (`0x799d40`) keeps the chunk past its box frustum (`0x799df5`), its
+    /// stored sphere against the volumes (`0x799e06`) and its box against the buffer (`0x799e18`),
+    /// lists it in the render-chunk list (`0x799e80`-`0x799ee2`) and links it into the fill lists
+    /// (`0x799ef3`-`0x799f5e`); the buffer fill (`0x793760`) reads only those links.
+    #[test]
+    fn the_chunk_cull_lists_render_chunks_and_feeds_the_fill_only_from_its_kept_links() {
+        let frame = frame_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let map = high_map(0);
+        let mut queries = OcclusionQueries::default();
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&map), None, true);
+        assert_eq!(
+            queries.chunk_kept_bucket(508, 508),
+            Some(1),
+            "the chunk is kept in bucket 1"
+        );
+        assert!(
+            queries.render_chunks().contains(&RenderChunk {
+                chunk_x: 508,
+                chunk_y: 508
+            }),
+            "the kept chunk with holes left enters the render-chunk list"
+        );
+        assert!(queries.chunk_clips() > 0, "the kept chunk fills the buffer");
+        // A chunk the first triple rejects is not kept and the fill never sees it.
+        let mut rejected = OcclusionQueries::default();
+        set_tables(
+            &mut rejected,
+            vec![VolumeDef {
+                map_id: 571,
+                flags: 0,
+                verts: leak_verts(&[
+                    [90.0, -200.0, -300.0],
+                    [90.0, 432.0, -300.0],
+                    [90.0, 432.0, 300.0],
+                    [90.0, -200.0, 300.0],
+                ]),
+            }],
+            Vec::new(),
+        );
+        rejected.build(&frame, Some(&tall_map()), None, true);
+        assert_eq!(
+            rejected.chunk_kept_bucket(508, 508),
+            None,
+            "the volume query rejects the chunk"
+        );
+        assert!(
+            rejected.render_chunks().is_empty(),
+            "a chunk the volumes reject is not in the render-chunk list"
+        );
+        assert_eq!(rejected.chunk_clips(), 0, "and the fill skips it");
+        // A far flat chunk behind the ridge is rejected by the box buffer query (`0x799e18`) in
+        // its own bucket's heights: not kept, not listed, and it fills nothing.
+        let mut both = FacetMap::new(false, |_, _| true);
+        let ridge = high_chunk_at(0, 12, 12);
+        let mut far = high_chunk_at(0, 12, 10);
+        far.mcvt = vec![0.0; 145];
+        both.insert_tile(31, 31, &[ridge, far], &[], &[], None, &NoHull);
+        let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let mut occluded = OcclusionQueries::default();
+        empty_tables(&mut occluded);
+        occluded.build(&frame, Some(&both), None, true);
+        assert!(
+            occluded.chunk_kept_bucket(508, 508).is_some(),
+            "the near ridge is kept"
+        );
+        assert_eq!(
+            occluded.chunk_kept_bucket(508, 506),
+            None,
+            "the far chunk behind the ridge is rejected by the box buffer query"
+        );
+        assert!(
+            !occluded.render_chunks().iter().any(|c| c.chunk_y == 506),
+            "the rejected far chunk is not in the render list"
+        );
+    }
+
+    /// The chunk's stored terrain box (`chunk+0x8c`) and sphere (`chunk+0x3c`/`+0x48`) are built
+    /// once with the chunk (`0x7c5220`) for both a loaded and a pending tile, the sphere from the
+    /// terrain box before any doodad raises the chunk box.
+    #[test]
+    fn the_chunk_terrain_box_and_sphere_are_stored_at_build() {
+        let mut chunk = high_chunk(0);
+        chunk.mcvt = vec![0.0; 145];
+        chunk.mcvt[0] = 2.0;
+        chunk.mcvt[1] = 10.0;
+        chunk.base_z = 5.0;
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk.clone()], &[], &[], None, &NoHull);
+        let geometry = map.chunk_geometry(508, 508).expect("the chunk geometry");
+        let expected_box = benilla_movement::terrain::chunk_terrain_bounds(geometry);
+        let (expected_center, expected_radius) = benilla_movement::terrain::chunk_sphere(geometry);
+        let stored = map.chunk_terrain_box(508, 508).expect("stored terrain box");
+        assert_eq!(stored.min.z, expected_box.min.z);
+        assert_eq!(stored.max.z, expected_box.max.z);
+        assert_eq!(
+            stored.max.z, 15.0,
+            "the top is base z plus the highest height"
+        );
+        let center = map.chunk_sphere(508, 508).expect("stored sphere centre");
+        assert_eq!(
+            (center.x, center.y, center.z),
+            (expected_center.x, expected_center.y, expected_center.z)
+        );
+        assert_eq!(map.chunk_sphere_radius(508, 508), Some(expected_radius));
+        let mut pending = FacetMap::new(false, |_, _| true);
+        pending.set_pending_boxes(31, 31, &[chunk]);
+        assert_eq!(
+            pending
+                .chunk_terrain_box(508, 508)
+                .map(|b| (b.min.z, b.max.z)),
+            Some((5.0, 15.0)),
+            "a pending tile stores the same terrain box"
+        );
+        assert!(pending.chunk_sphere(508, 508).is_some());
     }
 }

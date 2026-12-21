@@ -12,8 +12,9 @@
 //! (`0x7987a0`) and the entity cull (`0x793060`). A body in a WMO room rides its building's group
 //! walk instead (the interior entity cull, `0x793270`), drawn when its room, or one a portal hop
 //! away (our doorway-straddle guard), is in the PVS and its sphere is in view.
-//! `WOW_NO_DRAW_ELECTION=1` keeps only the window leg. The occlusion buffer and volumes are not
-//! built.
+//! `WOW_NO_DRAW_ELECTION=1` keeps only the window leg. The sort-table cull's occlusion buffer and
+//! volumes compose their own hides in the owners beside this gate (the liquid layer cull
+//! `0x7935a0`, the model-visibility authority).
 //!
 //! The rect is a scale and offset on clip space, and [`Frustum::from_clip_from_world`] extracts
 //! the same planes the reference bilerps from its corner rays.

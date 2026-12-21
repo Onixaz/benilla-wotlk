@@ -74,6 +74,11 @@ pub enum WorldWork {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SceneModels;
 
+/// The frame's occlusion volumes and buffer built (`0x7cd850` at `0x79a7a5`, `0x79a94b`-`0x79a974`),
+/// ahead of every drawable kind the sort-table cull and the room walk test.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SceneQueries;
+
 /// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`] and
 /// [`WorldWork::Scene`], in 12340's order:
 /// the scene render's animate (`0x821a20` at `0x79ac13`) poses each model's bones (`0x82f0f0` at

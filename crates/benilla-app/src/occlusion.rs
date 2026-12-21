@@ -2,17 +2,18 @@
 //! reference's scene render does: the occluder volumes (`0x007cd850` at `0x0079a7a5`) and the
 //! occlusion buffer (`0x0079a94b`-`0x0079a974`, filled per bucket at `0x00793760`).
 
-use std::time::Instant;
-
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use benilla_assets::WmoModel;
+use benilla_world::doodad_anim::DoodadAnimHost;
+use benilla_world::interact::WorldObject;
+use benilla_world::liquid::LiquidBounds;
 use benilla_world::occlusion::{
     def_walk_queues_occluders, wmo_occluder_world_point, OcclusionFrame, OcclusionQueries,
     WorldCulling, DEF_PREPARED,
 };
-use benilla_world::scene_list::{placed_bucket, Placed, SceneRooms, SortView};
+use benilla_world::scene_list::{bucket, placed_bucket, Placed, SceneRooms, SortView};
 use benilla_world::schedule::{WorldLive, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::{SortPortalView, WmoPortalInstance};
@@ -30,10 +31,12 @@ pub(crate) fn build_occlusion_queries(
     placed: crate::pass_now::PlacedNow,
     sort_portal: Res<SortPortalView>,
     wmos: Res<Assets<WmoModel>>,
-    instances: Query<&WmoPortalInstance>,
+    instances: Query<(Entity, &WmoPortalInstance)>,
     gos: Query<crate::scene_keys::CulledObject, crate::scene_keys::GoObjectFilter>,
     units: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnitObjectFilter>,
     unkeyed: Query<crate::scene_keys::CulledObject, crate::scene_keys::UnkeyedFilter>,
+    doodads: Query<(&DoodadAnimHost, Option<&WorldObject>)>,
+    liquids: Query<&LiquidBounds>,
     mut queries: ResMut<OcclusionQueries>,
 ) {
     // Only the world render runs the scene cull (`0x79a790` at `0x79aa56`/`0x79ab22`): a glue
@@ -42,8 +45,6 @@ pub(crate) fn build_occlusion_queries(
         queries.clear();
         return;
     }
-    let mut volume_us = 0.0;
-    let mut buffer_us = 0.0;
     if !sort_portal.cull_runs() {
         // Indoors with no exterior portal view the render clears the sort table (`0x79aa67`)
         // and never builds the volumes or fills the buffer.
@@ -65,8 +66,9 @@ pub(crate) fn build_occlusion_queries(
         // chunk-lane ties read them.
         let sort_view = SortView::of_camera(&camera_tf);
         let areas = rooms.area_order(&sort_view);
-        // The buckets that hold an object the cull queries: only their heights are snapshotted
-        // (`0x79a806` reads the buffer before `0x79a836` fills the bucket).
+        // The buckets the frame's cull queries: only their heights are snapshotted (`0x79a806`
+        // reads the buffer before `0x79a836` fills the bucket). Objects, then map and WMO
+        // doodads, exterior groups and ADT liquid layers.
         let mut mask = 0u64;
         for (entity, bounds, world) in gos.iter().chain(units.iter()).chain(unkeyed.iter()) {
             let world = placed.global(entity).unwrap_or(*world);
@@ -75,15 +77,42 @@ pub(crate) fn build_occlusion_queries(
                 mask |= 1u64 << b;
             }
         }
-        queries.set_object_buckets(mask);
-        let t0 = Instant::now();
+        for (host, object) in &doodads {
+            match host.placement() {
+                None => {
+                    if let (Some(map), Some(id)) = (rooms.map(), object.map(|o| o.id)) {
+                        for r in map.doodad_chunks(id) {
+                            if let Some(b) = sort_view.chunk_bucket(map, r.chunk_x, r.chunk_y) {
+                                mask |= 1u64 << b;
+                            }
+                        }
+                    }
+                }
+                Some((instance, _)) => {
+                    let (center, radius) = host.cull_sphere();
+                    let centre_w = Vec3::from(benilla_assets::coords::bevy_to_wow(center));
+                    if let Some(b) = sort_view.sphere_near_bucket(centre_w, radius) {
+                        mask |= 1u64 << b;
+                    }
+                    mask |= rooms.group_query_mask(&sort_view, instance);
+                }
+            }
+        }
+        for (entity, _) in &instances {
+            mask |= rooms.group_query_mask(&sort_view, entity);
+        }
+        for bounds in &liquids {
+            if let Some(b) = bucket(sort_view.far_corner_distance(bounds.lo, bounds.hi)) {
+                mask |= 1u64 << b;
+            }
+        }
+        queries.set_query_buckets(mask);
+        queries.reset_counts();
         queries.build_volumes(&frame);
-        volume_us = t0.elapsed().as_secs_f64() * 1e6;
-        let t1 = Instant::now();
         // The map obj def walk `0x7b6110` runs in the render's scene-add pass (`0x7b63d5`) once a
         // def is prepared (`0x7b63e5`, its root read at `0x7b5d13`) and its group loaded
         // (`0x7b63ed`, `0x7d8411`); a static placement's def is never disabled (`0x7b63f6`).
-        let wmo_segments = instances.iter().flat_map(|inst| {
+        let wmo_segments = instances.iter().flat_map(|(_, inst)| {
             let model = wmos.get(&inst.handle);
             let def_flags = if model.is_some() { DEF_PREPARED } else { 0 };
             let matrix = inst.world_from_local;
@@ -113,21 +142,15 @@ pub(crate) fn build_occlusion_queries(
             culling.0,
             wmo_segments,
         );
-        buffer_us = t1.elapsed().as_secs_f64() * 1e6;
     }
-    queries.set_timing(bevy::log::tracing::enabled!(
-        bevy::log::tracing::Level::TRACE
-    ));
     trace!(
-        "occlusion: volumes {} ({} planes) {:.1} us, buffer {} walked {} chunks {} occluders {} snapshots {:.1} us",
+        "occlusion: volumes {} ({} planes), {} chunks walked, {} chunk clips, {} occluder clips, {} snapshots",
         queries.volume_count(),
         queries.plane_count(),
-        volume_us,
         queries.chunks_walked(),
         queries.chunk_clips(),
         queries.occluder_clips(),
         queries.bucket_copies(),
-        buffer_us,
     );
 }
 
@@ -158,8 +181,8 @@ impl Plugin for OcclusionPlugin {
                 PostUpdate,
                 build_occlusion_queries
                     .in_set(WorldWork::Scene)
+                    .in_set(benilla_world::schedule::SceneQueries)
                     .after(benilla_world::schedule::SceneModels)
-                    .after(crate::creature_anim::UnitPreAnimate)
                     .before(bevy::app::AnimationSystems)
                     .before(crate::go_anim::AnimKeyFire)
                     .before(benilla_world::doodad_anim::DoodadGateSet)
@@ -867,5 +890,354 @@ mod tests {
             "an unprepared def (model not read) queues nothing"
         );
         assert!(!queries.buffer_occludes(Vec3::new(70.0, 0.0, 0.0), 0.5));
+    }
+
+    fn map_doodad_host(app: &mut App, uid: u32, at: [f32; 3], radius: f32) -> Entity {
+        let center = wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                DoodadAnimHost::staged_map(radius, center, None, 0.0, true).with_box_size(20.0),
+                GlobalTransform::from_translation(center),
+                WorldObject {
+                    kind: benilla_world::model_render::ModelKind::Doodad,
+                    label: String::new(),
+                    id: uid,
+                    detail: String::new(),
+                },
+            ))
+            .id()
+    }
+
+    fn doodad_linked(app: &App, entity: Entity) -> bool {
+        app.world()
+            .entity(entity)
+            .get::<DoodadAnimHost>()
+            .expect("the doodad host")
+            .linked
+    }
+
+    fn doodad_chunk(mcvt: Vec<f32>, doodad_refs: Vec<u32>) -> benilla_formats::ChunkMesh {
+        benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x: 12,
+            index_y: 12,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt,
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs,
+            wmo_refs: Vec::new(),
+        }
+    }
+
+    fn placed_doodad(uid: u32) -> benilla_formats::Doodad {
+        let origin = benilla_movement::terrain::MAP_ORIGIN;
+        benilla_formats::Doodad {
+            model: "d.m2".to_string(),
+            position: [116.0, 116.0, 0.0],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            unique_id: uid,
+            flags: 0,
+            raw_scale: 1024,
+            raw_position: [origin - 116.0, 0.0, origin - 116.0],
+        }
+    }
+
+    fn big_wall(map_id: u32, x: f32) -> VolumeDef {
+        let verts: &'static [[f32; 3]] = Box::leak(
+            [
+                [x, -200.0, -300.0],
+                [x, 432.0, -300.0],
+                [x, 432.0, 300.0],
+                [x, -200.0, 300.0],
+            ]
+            .to_vec()
+            .into_boxed_slice(),
+        );
+        VolumeDef {
+            map_id,
+            flags: 0,
+            verts,
+        }
+    }
+
+    fn small_wall(map_id: u32, x: f32) -> VolumeDef {
+        let verts: &'static [[f32; 3]] = Box::leak(
+            [
+                [x, -10.0, -10.0],
+                [x, -10.0, 10.0],
+                [x, 10.0, 10.0],
+                [x, 10.0, -10.0],
+            ]
+            .to_vec()
+            .into_boxed_slice(),
+        );
+        VolumeDef {
+            map_id,
+            flags: 0,
+            verts,
+        }
+    }
+
+    fn set_tables(
+        app: &mut App,
+        volumes: Vec<VolumeDef>,
+        occluders: Vec<benilla_world::occlusion::WorldOccluderDef>,
+    ) {
+        app.world_mut()
+            .resource_mut::<OcclusionQueries>()
+            .set_tables(
+                Box::leak(volumes.into_boxed_slice()),
+                Box::leak(occluders.into_boxed_slice()),
+            );
+    }
+
+    /// The exterior-doodad cull (`0x799980`) asks the buffer with flags `0x10` (`0x799a18`) in the
+    /// bucket of the chunk that lists the doodad, and never the volumes query: a map doodad behind
+    /// a terrain ridge is left out, while one behind a wall volume stays set.
+    #[test]
+    fn the_exterior_doodad_cull_asks_the_buffer_not_the_volumes() {
+        // A ridge chunk at (508, 508) fills the buffer at its far corner's bucket 5, and a flat
+        // listing chunk at (502, 506) (bucket 6, its columns clear of the ridge) lists uid 9.
+        let ridge = doodad_chunk(vec![50.0; 145], Vec::new());
+        let mut listing = doodad_chunk(vec![0.0; 145], vec![9]);
+        listing.index_x = 6;
+        listing.index_y = 10;
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(
+            31,
+            31,
+            &[ridge, listing],
+            &[placed_doodad(9)],
+            &[],
+            None,
+            &NoHull,
+        );
+        let (mut app, _) = app_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(map));
+        let host = map_doodad_host(&mut app, 9, [160.0, 116.0, 0.0], 0.5);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.chunk_kept_bucket(508, 508).is_some(),
+            "the ridge chunk is kept and fills"
+        );
+        assert!(
+            queries.chunk_kept_bucket(502, 506).is_some(),
+            "the listing chunk is kept"
+        );
+        assert!(
+            queries.buffer_occludes_in_bucket(Vec3::new(160.0, 116.0, 0.0), 0.5, 6),
+            "bucket 6 reads the ridge filled at bucket 5"
+        );
+        assert!(
+            !doodad_linked(&app, host),
+            "the map doodad behind the ridge is left out by the buffer query"
+        );
+
+        // The same map doodad behind a wall volume of a flat chunk: the exterior doodad cull has
+        // no volumes query, so it stays set (the chunk sphere crosses the cap and is kept).
+        let mut flat = doodad_chunk(vec![40.0; 145], vec![9]);
+        flat.mcvt[0] = 0.0;
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[flat], &[placed_doodad(9)], &[], None, &NoHull);
+        let (mut app, _) = app_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(map));
+        set_tables(&mut app, vec![big_wall(571, 90.0)], Vec::new());
+        let host = map_doodad_host(&mut app, 9, [110.0, 116.0, 45.0], 0.5);
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.volumes_occlude(Vec3::new(110.0, 116.0, 45.0), 0.5),
+            "the doodad's sphere is behind the wall volume"
+        );
+        assert!(
+            queries.chunk_kept_bucket(508, 508).is_some(),
+            "the chunk sphere crosses the volume cap and is kept"
+        );
+        assert!(
+            doodad_linked(&app, host),
+            "0x799980 asks only the buffer, so the volume does not reject the map doodad"
+        );
+    }
+
+    fn group_app(group: ([f32; 3], [f32; 3]), doodad_at: [f32; 3], radius: f32) -> (App, Entity) {
+        let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+        let model = WmoModel {
+            wmo_id: 1,
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0x8,
+                bbox_min: group.0,
+                bbox_max: group.1,
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        let instance = app
+            .world_mut()
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let center = wow_to_bevy(doodad_at);
+        let host = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost::staged(radius, center, instance, &[0], None, 0.0, true)
+                    .with_box_size(20.0),
+                GlobalTransform::from_translation(center),
+            ))
+            .id();
+        (app, host)
+    }
+
+    /// The exterior group cull (`0x79a160`) asks the volumes on the group sphere (`0x79a212`) and
+    /// the buffer box with flag 1 (`0x79a221`, repeated at `0x7b3a76`); the group doodad cull
+    /// (`0x7987a0`) asks the volumes (`0x798888`) and the buffer with flags `0x10` (`0x7988a1`).
+    #[test]
+    fn the_wmo_group_cull_asks_both_queries_at_its_own_and_its_doodads_calls() {
+        // Empty volumes: a small group and its doodad are kept.
+        let (mut app, host) =
+            group_app(([80.0, -3.0, 0.0], [90.0, 3.0, 6.0]), [85.0, 0.0, 3.0], 1.0);
+        app.update();
+        assert!(doodad_linked(&app, host), "no occluders: the doodad is set");
+
+        // The group sphere (`0x79a212`): the small group sphere lies wholly inside the wall
+        // volume's pyramid, while the doodad's sphere is outside its side planes.
+        let (mut app, host) = group_app(
+            ([80.0, -3.0, 0.0], [90.0, 3.0, 6.0]),
+            [90.0, 0.0, 60.0],
+            1.0,
+        );
+        set_tables(&mut app, vec![small_wall(571, 70.0)], Vec::new());
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.volumes_occlude(
+                Vec3::new(85.0, 0.0, 3.0),
+                (5.0f32 * 5.0 + 3.0 * 3.0 + 3.0 * 3.0).sqrt()
+            ),
+            "the group sphere is inside the volume"
+        );
+        assert!(
+            !queries.volumes_occlude(Vec3::new(90.0, 0.0, 60.0), 1.0),
+            "the doodad sphere is outside the volume"
+        );
+        assert!(
+            !doodad_linked(&app, host),
+            "the group is rejected by the volumes query"
+        );
+
+        // The group's buffer box (`0x79a221` / `0x7b3a76`): a tall group box below the ridge
+        // height is rejected while a doodad above it would pass its own buffer query.
+        let (mut app, host) = group_app(
+            ([80.0, -3.0, 0.0], [90.0, 3.0, 50.0]),
+            [90.0, 0.0, 60.0],
+            1.0,
+        );
+        set_tables(
+            &mut app,
+            Vec::new(),
+            vec![benilla_world::occlusion::WorldOccluderDef {
+                map_id: 571,
+                depth: 0.0,
+                verts: {
+                    let verts: &'static [[f32; 3]] = Box::leak(
+                        vec![[60.0, -100.0, 39.0], [60.0, 100.0, 39.0]].into_boxed_slice(),
+                    );
+                    verts
+                },
+            }],
+        );
+        app.update();
+        let queries = app.world().resource::<OcclusionQueries>();
+        assert!(
+            queries.buffer_box_occludes_in_bucket(
+                Vec3::new(80.0, -3.0, 0.0),
+                Vec3::new(90.0, 3.0, 50.0),
+                1,
+                2
+            ),
+            "the group box lies at or below the buffer at bucket 2"
+        );
+        assert!(
+            !queries.buffer_sphere_occludes_in_bucket(Vec3::new(90.0, 0.0, 60.0), 1.0, 0x10, 2),
+            "the doodad above the ridge clears it"
+        );
+        assert!(
+            !doodad_linked(&app, host),
+            "the group is rejected by the buffer box query"
+        );
+
+        // The group doodad's volumes query (`0x798888`): a wide group sphere crosses the volume's
+        // side planes while its doodad sphere sits wholly inside the pyramid.
+        let (mut app, host) = group_app(
+            ([80.0, -50.0, 0.0], [90.0, 50.0, 6.0]),
+            [85.0, 0.0, 3.0],
+            1.0,
+        );
+        set_tables(&mut app, vec![small_wall(571, 70.0)], Vec::new());
+        app.update();
+        assert!(
+            !doodad_linked(&app, host),
+            "the group doodad is rejected by the volumes query"
+        );
+
+        // The group doodad's buffer query (`0x7988a1`): the group box reaches above the ridge, the
+        // low doodad lies below it.
+        let (mut app, host) = group_app(
+            ([80.0, -3.0, 0.0], [90.0, 3.0, 50.0]),
+            [90.0, 0.0, 0.0],
+            1.0,
+        );
+        set_tables(
+            &mut app,
+            Vec::new(),
+            vec![benilla_world::occlusion::WorldOccluderDef {
+                map_id: 571,
+                depth: 0.0,
+                verts: {
+                    let verts: &'static [[f32; 3]] = Box::leak(
+                        vec![[60.0, -100.0, 33.0], [60.0, 100.0, 33.0]].into_boxed_slice(),
+                    );
+                    verts
+                },
+            }],
+        );
+        app.update();
+        assert!(
+            !doodad_linked(&app, host),
+            "the group doodad is rejected by the buffer query"
+        );
     }
 }

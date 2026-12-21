@@ -216,7 +216,84 @@ impl LiquidAssets {
 
 /// Marks a spawned liquid surface: one per MCNK liquid layer or WMO group pool.
 #[derive(Component)]
-pub(crate) struct LiquidSurface;
+pub struct LiquidSurface;
+
+/// An ADT liquid layer's cull box and sphere in WoW axes (`0x7cde80`, `0x7ce520`): the owner
+/// chunk's square in x/y, the layer's lowest and highest liquid height in z.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct LiquidBounds {
+    pub lo: Vec3,
+    pub hi: Vec3,
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+impl LiquidBounds {
+    /// `0x7cde80`'s box over the owner chunk square `[min_x, min_y, max_x, max_y]` and the layer's
+    /// height range, with the sphere `0x7ce520` takes from the same box.
+    fn of(square: [f32; 4], lq: &LiquidMesh) -> Self {
+        let (mut zlo, mut zhi) = (f32::MAX, -f32::MAX);
+        for p in &lq.positions {
+            zlo = zlo.min(p[2]);
+            zhi = zhi.max(p[2]);
+        }
+        let lo = Vec3::new(square[0], square[1], zlo);
+        let hi = Vec3::new(square[2], square[3], zhi);
+        let center = (lo + hi) * 0.5;
+        let radius = (hi - center).length();
+        Self {
+            lo,
+            hi,
+            center,
+            radius,
+        }
+    }
+}
+
+/// The sort-table cull of the ADT liquid layers (`0x7935a0`): a layer passes its box against the
+/// sort frustum (`0x7936f8`), the box buffer query with flags 0 (`0x793707`), then the volume
+/// query on its sphere (`0x79371b`), read at the heights of the bucket it was placed in
+/// (`0x7c5b20` -> `0x792df0`); a sealed sort table (`0x79aa67`) draws none.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(super) fn cull_liquid_surfaces(
+    camera: Query<(&GlobalTransform, &Projection), With<crate::view::WorldCamera>>,
+    distance: Res<crate::view::ViewDistance>,
+    sort_portal: Res<crate::wmo_portal::SortPortalView>,
+    occlusion: Res<crate::occlusion::OcclusionQueries>,
+    mut surfaces: Query<
+        (&LiquidBounds, &mut Visibility),
+        (
+            With<LiquidSurface>,
+            Without<crate::billboard::BillboardCard>,
+            Without<crate::particles::ChildDraw>,
+        ),
+    >,
+) {
+    let Ok((cam, proj)) = camera.single() else {
+        return;
+    };
+    let cull = crate::scene_list::SceneCull::of_camera_with_sort(
+        cam,
+        proj,
+        distance.farclip,
+        &sort_portal,
+    );
+    let view = crate::scene_list::SortView::of_camera(cam);
+    for (bounds, mut vis) in &mut surfaces {
+        let admitted = cull.sort_cull_runs()
+            && cull.sort_keeps_box(bounds.lo, bounds.hi)
+            && crate::scene_list::bucket(view.far_corner_distance(bounds.lo, bounds.hi))
+                .is_some_and(|bucket| {
+                    !occlusion.buffer_box_occludes_in_bucket(bounds.lo, bounds.hi, 0, bucket)
+                        && !occlusion.volumes_occlude(bounds.center, bounds.radius)
+                });
+        vis.set_if_neq(if admitted {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
 
 /// `WOW_NO_LIQUID`: hide every liquid surface and only the surface, since the swim grid, foam and
 /// sound ride sibling components. An override run after both per-frame `Visibility` owners (the
@@ -247,10 +324,11 @@ pub(crate) struct LiquidSoundSource {
     pub(crate) liquid_type: u32,
 }
 
-/// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile.
+/// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile. Each layer comes
+/// with its owner chunk's x/y square `[min_x, min_y, max_x, max_y]` (its cull box, `0x7cde80`).
 pub(crate) fn spawn_liquids<'a>(
     commands: &mut Commands,
-    liquids: impl Iterator<Item = &'a LiquidMesh>,
+    liquids: impl Iterator<Item = (&'a LiquidMesh, [f32; 4])>,
     liquid_assets: Option<&LiquidAssets>,
     meshes: &mut Assets<Mesh>,
     entities: &mut Vec<Entity>,
@@ -258,7 +336,7 @@ pub(crate) fn spawn_liquids<'a>(
     let Some(liquid) = liquid_assets else {
         return;
     };
-    for lq in liquids {
+    for (lq, square) in liquids {
         // The scene fog (the ADT passes submit none and draw under the scene submit), and never a
         // scroll, though ADT magma is nibble 6: its kernel zeroes the v-translate.
         let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt, false)
@@ -282,9 +360,9 @@ pub(crate) fn spawn_liquids<'a>(
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
                     LiquidSurface,
+                    LiquidBounds::of(square, lq),
                     // Exterior scene: the ADT liquid producer is called only from the per-window
-                    // populate, like ADT terrain and doodads, one entity per MCNK layer. The
-                    // exterior cull is its only `Visibility` writer.
+                    // populate, like ADT terrain and doodads, one entity per MCNK layer.
                     crate::exterior_cull::ExteriorScene,
                     info,
                     LiquidSoundSource {
@@ -739,6 +817,216 @@ mod tests {
         }
     }
 
+    /// The sort-table cull's ADT liquid layers (`0x7935a0`) on one surface through the real
+    /// system: `eye` and `look` in WoW axes, the query tables, and the portal view state.
+    fn cull_one(
+        eye: [f32; 3],
+        look: [f32; 3],
+        bounds: LiquidBounds,
+        volumes: Vec<crate::occlusion::VolumeDef>,
+        occluders: Vec<crate::occlusion::WorldOccluderDef>,
+        portal: crate::wmo_portal::SortPortalView,
+    ) -> Visibility {
+        use bevy::camera::PerspectiveProjection;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.insert_resource(crate::view::ViewDistance {
+            farclip: 1000.0,
+            setting: 1000.0,
+            nearclip: 0.1,
+            horizon_scale: 3.0,
+        });
+        app.insert_resource(portal);
+        let t =
+            Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y);
+        let gt = GlobalTransform::from(t);
+        let proj = Projection::Perspective(PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let mut frame = crate::occlusion::OcclusionFrame::new(&gt, &proj, 1000.0, 0)
+            .expect("a perspective frame");
+        frame.set_sort_portal(&portal);
+        let mut queries = crate::occlusion::OcclusionQueries::default();
+        queries.set_tables(
+            Box::leak(volumes.into_boxed_slice()),
+            Box::leak(occluders.into_boxed_slice()),
+        );
+        queries.build(&frame, None, None, true);
+        app.insert_resource(queries);
+        let surface = app
+            .world_mut()
+            .spawn((LiquidSurface, bounds, Visibility::Inherited))
+            .id();
+        app.world_mut().spawn((crate::view::WorldCamera, gt, proj));
+        app.world_mut()
+            .run_system_once(cull_liquid_surfaces)
+            .expect("the liquid cull runs");
+        *app.world()
+            .entity(surface)
+            .get::<Visibility>()
+            .expect("visibility")
+    }
+
+    fn liquid_box(x: f32, z: f32) -> LiquidBounds {
+        let lo = Vec3::new(x, -10.0, z);
+        let hi = Vec3::new(x + 10.0, 10.0, z + 10.0);
+        let center = (lo + hi) * 0.5;
+        LiquidBounds {
+            lo,
+            hi,
+            center,
+            radius: (hi - center).length(),
+        }
+    }
+
+    fn big_box_wall(x: f32) -> crate::occlusion::VolumeDef {
+        let verts: &'static [[f32; 3]] = Box::leak(
+            [
+                [x, -200.0, -300.0],
+                [x, 432.0, -300.0],
+                [x, 432.0, 300.0],
+                [x, -200.0, 300.0],
+            ]
+            .to_vec()
+            .into_boxed_slice(),
+        );
+        crate::occlusion::VolumeDef {
+            map_id: 0,
+            flags: 0,
+            verts,
+        }
+    }
+
+    fn side_wall(x: f32, top_z: f32) -> crate::occlusion::WorldOccluderDef {
+        let verts: &'static [[f32; 3]] =
+            Box::leak(vec![[x, -100.0, top_z], [x, 100.0, top_z]].into_boxed_slice());
+        crate::occlusion::WorldOccluderDef {
+            map_id: 0,
+            depth: 0.0,
+            verts,
+        }
+    }
+
+    /// The sort-table cull of an ADT liquid layer (`0x7935a0`): its box against the frustum
+    /// (`0x7936f8`), the buffer box query (`0x793707`) and the volumes query on its sphere
+    /// (`0x79371b`); a sealed sort table (`0x79aa67`) draws none, an empty volume list occludes
+    /// nothing.
+    #[test]
+    fn the_liquid_cull_tests_the_frustum_the_buffer_box_and_the_volumes() {
+        let default_portal = crate::wmo_portal::SortPortalView::default();
+        let open = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 0.0),
+            Vec::new(),
+            Vec::new(),
+            default_portal,
+        );
+        assert_eq!(
+            open,
+            Visibility::Inherited,
+            "empty volumes and buffer: drawn"
+        );
+
+        let behind = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(-80.0, 0.0),
+            Vec::new(),
+            Vec::new(),
+            default_portal,
+        );
+        assert_eq!(
+            behind,
+            Visibility::Hidden,
+            "behind the camera: frustum rejects"
+        );
+
+        let buffered = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 0.0),
+            Vec::new(),
+            vec![side_wall(60.0, 50.0)],
+            default_portal,
+        );
+        assert_eq!(
+            buffered,
+            Visibility::Hidden,
+            "a low layer behind a ridge: buffer rejects"
+        );
+
+        let high = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 60.0),
+            Vec::new(),
+            vec![side_wall(60.0, 50.0)],
+            default_portal,
+        );
+        assert_eq!(
+            high,
+            Visibility::Inherited,
+            "a layer above the ridge clears it"
+        );
+
+        let occluded = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 0.0),
+            vec![big_box_wall(60.0)],
+            Vec::new(),
+            default_portal,
+        );
+        assert_eq!(
+            occluded,
+            Visibility::Hidden,
+            "a layer behind a volume: volumes reject"
+        );
+
+        let sealed = crate::wmo_portal::SortPortalView {
+            inside: true,
+            view_depth: -1.0,
+            rect: [0.0; 4],
+        };
+        let none = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 0.0),
+            Vec::new(),
+            Vec::new(),
+            sealed,
+        );
+        assert_eq!(
+            none,
+            Visibility::Hidden,
+            "a cleared sort table draws no liquid"
+        );
+
+        let doorway = crate::wmo_portal::SortPortalView {
+            inside: true,
+            view_depth: 0.0,
+            rect: [0.25, 0.25, 0.75, 0.75],
+        };
+        let outside = cull_one(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            liquid_box(70.0, 60.0),
+            Vec::new(),
+            Vec::new(),
+            doorway,
+        );
+        assert_eq!(
+            outside,
+            Visibility::Hidden,
+            "outside the portal view rect: the narrowed frustum rejects"
+        );
+    }
+
     /// The smallest MCLQ sheet `spawn_liquids` builds: 2×2 vertices at `at`.
     fn one_sheet(at: [f32; 3]) -> LiquidMesh {
         let [x, y, z] = at;
@@ -891,7 +1179,7 @@ mod tests {
                     let mut ents = Vec::new();
                     spawn_liquids(
                         &mut commands,
-                        sheets.iter(),
+                        sheets.iter().map(|lq| (lq, [0.0, 0.0, 33.333, 33.333])),
                         Some(&assets),
                         &mut meshes,
                         &mut ents,

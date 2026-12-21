@@ -2586,6 +2586,7 @@ mod tests {
                         &cull,
                         &rooms.area_order(&view),
                         &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
                     )),
                     set(doodad_step(
                         &tap,
@@ -2595,6 +2596,7 @@ mod tests {
                         &cull,
                         &rooms.area_order(&view),
                         &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
                     )),
                 )
             })

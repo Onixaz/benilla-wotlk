@@ -29,6 +29,28 @@ mod tests;
 pub use object_wmos::{FacetWmoObject, FacetWmoObjects};
 pub use objects::{FacetObject, FacetObjects};
 
+/// One chunk's stored terrain-only box (`chunk+0x8c`, `0x7c5220`) and sphere (`+0x3c`/`+0x48`),
+/// built once with the chunk before any listed doodad raises the chunk box (`0x7b4fb5`).
+#[derive(Clone, Copy)]
+struct ChunkTerrain {
+    bounds: benilla_movement::math::Bounds,
+    center: benilla_movement::math::Vec3,
+    radius: f32,
+}
+
+impl ChunkTerrain {
+    /// `0x7c5220`'s bounds and sphere from the chunk `c`.
+    fn of(c: &Chunk) -> Self {
+        let bounds = benilla_movement::terrain::chunk_terrain_bounds(c);
+        let (center, radius) = benilla_movement::terrain::chunk_sphere(c);
+        Self {
+            bounds,
+            center,
+            radius,
+        }
+    }
+}
+
 /// One tile's chunks as the query reads them (`tile+0xbc`), and the placements it holds.
 pub struct FacetTile {
     /// By `row * 16 + col` within the tile.
@@ -36,6 +58,8 @@ pub struct FacetTile {
     /// Each chunk's box (`0x7c5220`: its grid square from the lowest to the highest height,
     /// raised to each listed doodad's top at `0x7b4fb5`), by `row * 16 + col`.
     boxes: Vec<Option<benilla_movement::math::Bounds>>,
+    /// Each chunk's stored terrain box and sphere (`0x7c5220`), by `row * 16 + col`.
+    terrain: Vec<Option<ChunkTerrain>>,
     flight_bounds: Option<[[i16; 9]; 2]>,
     /// The doodads and WMOs this tile holds a reference on, by unique id.
     doodads: Vec<u32>,
@@ -64,9 +88,11 @@ struct HeldDoodad {
     refs: Vec<DoodadChunkRef>,
 }
 
-/// A tile waiting on its models: each chunk's terrain box (`0x7c5220`) and geometry.
+/// A tile waiting on its models: each chunk's terrain box (`0x7c5220`), its stored terrain box
+/// and sphere, and its geometry.
 struct PendingTile {
     boxes: Vec<Option<benilla_movement::math::Bounds>>,
+    terrain: Vec<Option<ChunkTerrain>>,
     chunks: Vec<Option<Chunk>>,
 }
 
@@ -320,6 +346,7 @@ impl FacetMap {
         let mut tile = FacetTile {
             chunks: (0..256).map(|_| None).collect(),
             boxes: vec![None; 256],
+            terrain: vec![None; 256],
             flight_bounds,
             doodads: Vec::new(),
             wmos: Vec::new(),
@@ -389,9 +416,11 @@ impl FacetMap {
                 .iter()
                 .map(|l| chunk_liquid(&chunk, l))
                 .collect();
+            let terrain = ChunkTerrain::of(&chunk);
             let bounds = benilla_movement::terrain::chunk_bounds(&chunk);
             tile.chunks[slot_index] = Some(chunk);
             tile.boxes[slot_index] = Some(bounds);
+            tile.terrain[slot_index] = Some(terrain);
         }
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
     }
@@ -495,11 +524,30 @@ impl FacetMap {
             .map(|g| g.bounds)
     }
 
+    /// The world sphere of the placed WMO `unique_id`'s group `group` (`group+0x3c`, from the MOGI
+    /// box through the def matrix, `0x7ae670`), before any doodad grows the group box; `None`
+    /// before the placement or the group is in the map.
+    pub fn wmo_group_sphere(
+        &self,
+        unique_id: u32,
+        group: u16,
+    ) -> Option<benilla_movement::math::Vec3> {
+        let def = self.defs.iter().find(|d| d.unique_id == unique_id)?;
+        def.group_sphere(usize::from(group)).map(|(c, _)| c)
+    }
+
+    /// The radius of the placed WMO `unique_id`'s group sphere (`0x7ae670`).
+    pub fn wmo_group_sphere_radius(&self, unique_id: u32, group: u16) -> Option<f32> {
+        let def = self.defs.iter().find(|d| d.unique_id == unique_id)?;
+        def.group_sphere(usize::from(group)).map(|(_, r)| r)
+    }
+
     /// Records the terrain-only chunk boxes of tile `(tile_x, tile_y)` while its models settle;
     /// the chunk box `[chunk+0x4c]` is built with the chunk (`0x7c5220`) before its doodads load.
     pub fn set_pending_boxes(&mut self, tile_x: u32, tile_y: u32, chunks: &[ChunkMesh]) {
         self.remove_pending_refs(tile_x, tile_y);
         let mut boxes = vec![None; 256];
+        let mut terrain = vec![None; 256];
         let mut geometry: Vec<Option<Chunk>> = (0..256).map(|_| None).collect();
         for c in chunks {
             if c.index_x >= 16 || c.index_y >= 16 {
@@ -520,6 +568,7 @@ impl FacetMap {
                 liquids: Vec::new(),
             };
             boxes[slot_index] = Some(benilla_movement::terrain::chunk_bounds(&chunk));
+            terrain[slot_index] = Some(ChunkTerrain::of(&chunk));
             geometry[slot_index] = Some(chunk);
             let (chunk_x, chunk_y) = (tile_x * 16 + c.index_x, tile_y * 16 + c.index_y);
             let order = chunk_add_order(c.index_x, c.index_y);
@@ -539,6 +588,7 @@ impl FacetMap {
             (tile_x, tile_y),
             PendingTile {
                 boxes,
+                terrain,
                 chunks: geometry,
             },
         );
@@ -565,6 +615,48 @@ impl FacetMap {
         self.pending
             .get(&(tile_x, tile_y))?
             .boxes
+            .get(i)
+            .copied()
+            .flatten()
+    }
+
+    /// The chunk's stored terrain-only box (`chunk+0x8c`, `0x7c5220`), before any listed doodad
+    /// raises the chunk box (`0x7b4fb5`); `None` when the chunk is in neither store.
+    pub fn chunk_terrain_box(
+        &self,
+        chunk_x: u32,
+        chunk_y: u32,
+    ) -> Option<benilla_movement::math::Bounds> {
+        self.chunk_terrain(chunk_x, chunk_y).map(|t| t.bounds)
+    }
+
+    /// The chunk's stored sphere (`chunk+0x3c`/`chunk+0x48`, `0x7c5220`), its terrain box's centre
+    /// and half-diagonal; `None` when the chunk is in neither store.
+    pub fn chunk_sphere(&self, chunk_x: u32, chunk_y: u32) -> Option<benilla_movement::math::Vec3> {
+        self.chunk_terrain(chunk_x, chunk_y).map(|t| t.center)
+    }
+
+    /// The chunk's stored sphere radius (`chunk+0x48`, `0x7c5220`).
+    pub fn chunk_sphere_radius(&self, chunk_x: u32, chunk_y: u32) -> Option<f32> {
+        self.chunk_terrain(chunk_x, chunk_y).map(|t| t.radius)
+    }
+
+    fn chunk_terrain(&self, chunk_x: u32, chunk_y: u32) -> Option<ChunkTerrain> {
+        if chunk_x >= 1024 || chunk_y >= 1024 {
+            return None;
+        }
+        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
+        let i = ((chunk_y & 0xf) * 16 + (chunk_x & 0xf)) as usize;
+        if let Some(tile) = self
+            .tiles
+            .get((tile_y * 64 + tile_x) as usize)
+            .and_then(|t| t.as_deref())
+        {
+            return tile.terrain.get(i).copied().flatten();
+        }
+        self.pending
+            .get(&(tile_x, tile_y))?
+            .terrain
             .get(i)
             .copied()
             .flatten()

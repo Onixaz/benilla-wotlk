@@ -853,7 +853,18 @@ fn stream_terrain(
         let mut liquid_ents = Vec::new();
         spawn_liquids(
             &mut commands,
-            adt.chunks.iter().flat_map(|c| c.liquids.iter()),
+            adt.chunks.iter().flat_map(|c| {
+                let (mut lo_x, mut lo_y) = (f32::MAX, f32::MAX);
+                let (mut hi_x, mut hi_y) = (f32::MIN, f32::MIN);
+                for p in &c.positions {
+                    lo_x = lo_x.min(p[0]);
+                    lo_y = lo_y.min(p[1]);
+                    hi_x = hi_x.max(p[0]);
+                    hi_y = hi_y.max(p[1]);
+                }
+                let square = [lo_x, lo_y, hi_x, hi_y];
+                c.liquids.iter().map(move |lq| (lq, square))
+            }),
             liquid_assets.as_deref(),
             &mut meshes,
             &mut liquid_ents,

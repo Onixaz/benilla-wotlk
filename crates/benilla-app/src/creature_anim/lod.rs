@@ -27,7 +27,7 @@ use benilla_world::wmo_portal::{room_pvs_visible, UnitWmoRoom, WmoPortalInstance
 
 use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::{AnimParked, RigPose};
-use benilla_world::scene_list::{self, DetachedModel, Placed, SceneBounds};
+use benilla_world::scene_list::{self, DetachedModel, Placed, SceneAnimLinked, SceneBounds};
 
 use crate::portrait::StageRig;
 
@@ -59,6 +59,7 @@ pub(super) fn gate_rig_animation(
             Option<&MountBody>,
             Option<&UnitWmoRoom>,
             Option<&SceneBounds>,
+            Option<&SceneAnimLinked>,
         ),
         // Every rig, driver or not: a GameObject rig's looping player is its whole animation.
         // Doodads and booth stages are left out: their own gates own their `AnimParked`, and two
@@ -95,7 +96,7 @@ pub(super) fn gate_rig_animation(
     };
     let eye = eye.map(GlobalTransform::translation);
     let now = time.elapsed_secs();
-    for (entity, tf, radius, parked, is_self, mount, room, bounds) in &rigs {
+    for (entity, tf, radius, parked, is_self, mount, room, bounds, link) in &rigs {
         // A model within 33.3 yd of the camera is set animating whatever the culls say
         // (`0x793450`, `0x793510`), so its rig never parks.
         let near =
@@ -104,27 +105,34 @@ pub(super) fn gate_rig_animation(
             || near
             || is_self
             || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
+        // The cull's per-model animate verdict (`0x823f10` from `0x793060`, `0x793270`,
+        // `0x793450`) is the LOD choice: a model no cull sets animating is parked.
         let visible = exempt
-            || !park_all && {
-                let scale = tf.to_scale_rotation_translation().0.max_element();
-                let r = radius.map_or(FALLBACK_RADIUS, |r| r.0 * scale * RADIUS_SCALE + RADIUS_PAD);
-                let sphere_in = frustum.intersects_sphere(
-                    &CullSphere {
-                        center: tf.translation().into(),
-                        radius: r,
-                    },
-                    false,
-                );
-                // The room leg: only a rig the frustum leg kept can be room-parked.
-                let room_in = !sphere_in || (no_room && !cost_on) || {
-                    let ok = room_pvs_visible(room, &instances, &wmos);
-                    if !ok {
-                        room_out += 1;
+            || !park_all
+                && match link {
+                    Some(link) => link.0,
+                    None => {
+                        let scale = tf.to_scale_rotation_translation().0.max_element();
+                        let r = radius
+                            .map_or(FALLBACK_RADIUS, |r| r.0 * scale * RADIUS_SCALE + RADIUS_PAD);
+                        let sphere_in = frustum.intersects_sphere(
+                            &CullSphere {
+                                center: tf.translation().into(),
+                                radius: r,
+                            },
+                            false,
+                        );
+                        // The room leg: only a rig the frustum leg kept can be room-parked.
+                        let room_in = !sphere_in || (no_room && !cost_on) || {
+                            let ok = room_pvs_visible(room, &instances, &wmos);
+                            if !ok {
+                                room_out += 1;
+                            }
+                            ok || no_room
+                        };
+                        sphere_in && room_in
                     }
-                    ok || no_room
                 };
-                sphere_in && room_in
-            };
         if cost_on {
             n_rigs += 1;
             n_parked += u32::from(parked);
@@ -151,10 +159,15 @@ pub(super) fn gate_rig_animation(
 
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
-    // The sorted models' update (`0x823f10` at `0x793551`): which models animate this frame.
+    // The cull's per-model verdict (`0x823f10` at `0x793551`) chooses the animation LOD, ahead of
+    // the units' pre-animate (`0x71fa90` at `0x73dadc`) and the time advance.
     app.add_systems(
         PostUpdate,
-        gate_rig_animation.in_set(benilla_world::schedule::SceneModels),
+        gate_rig_animation
+            .in_set(benilla_world::schedule::WorldWork::Scene)
+            .after(crate::scene_keys::cull_scene_anim_list)
+            .before(crate::creature_anim::UnitPreAnimate)
+            .before(bevy::app::AnimationSystems),
     );
 }
 
@@ -777,5 +790,89 @@ mod tests {
         let before = bone(&app, behind_joint);
         advance(&mut app, DUR * 0.35, 2);
         assert_ne!(before, bone(&app, behind_joint), "its joints stay live");
+    }
+
+    /// The LOD gate reads the cull's per-model verdict (`SceneAnimLinked`, set by `0x823f10`): a
+    /// rig inside the frustum behind an occluder volume is left out by `0x793126` and stopped
+    /// beyond 33.3 yd (`0x793551`), so the gate parks it; with an empty volume list the cull sets
+    /// it and the gate keeps it live.
+    #[test]
+    fn the_lod_gate_follows_the_culls_occlusion_verdict() {
+        fn scene_with_wall(with_wall: bool) -> (App, Entity) {
+            let mut app = scene_app();
+            spawn_placed_camera(&mut app);
+            app.init_resource::<benilla_world::occlusion::WorldCulling>();
+            app.init_resource::<benilla_world::schedule::WorldLive>();
+            app.insert_resource(benilla_world::world_map::CurrentMap(0));
+            app.world_mut()
+                .resource_mut::<benilla_world::schedule::WorldLive>()
+                .0 = true;
+            app.insert_resource(benilla_world::view::ViewDistance {
+                farclip: 1000.0,
+                setting: 1000.0,
+                nearclip: 0.1,
+                horizon_scale: 3.0,
+            });
+            app.world_mut()
+                .resource_mut::<benilla_world::occlusion::OcclusionQueries>()
+                .set_tables(&[], &[]);
+            if with_wall {
+                let verts: &'static [[f32; 3]] = Box::leak(
+                    [
+                        [20.0, -200.0, -300.0],
+                        [20.0, 432.0, -300.0],
+                        [20.0, 432.0, 300.0],
+                        [20.0, -200.0, 300.0],
+                    ]
+                    .to_vec()
+                    .into_boxed_slice(),
+                );
+                let vols: &'static [benilla_world::occlusion::VolumeDef] = Box::leak(
+                    vec![benilla_world::occlusion::VolumeDef {
+                        map_id: 0,
+                        flags: 0,
+                        verts,
+                    }]
+                    .into_boxed_slice(),
+                );
+                app.world_mut()
+                    .resource_mut::<benilla_world::occlusion::OcclusionQueries>()
+                    .set_tables(vols, &[]);
+            }
+            app.add_systems(
+                PostUpdate,
+                crate::occlusion::build_occlusion_queries
+                    .after(benilla_world::schedule::SceneModels)
+                    .before(crate::scene_keys::cull_scene_anim_list),
+            );
+            app.add_systems(
+                PostUpdate,
+                gate_rig_animation
+                    .in_set(benilla_world::schedule::WorldWork::Scene)
+                    .after(crate::scene_keys::cull_scene_anim_list)
+                    .before(bevy::app::AnimationSystems),
+            );
+            // 45 yd ahead of the camera: inside the frustum, beyond the 33.3 yd reach.
+            let (rig, _) = spawn_rig(&mut app, -Vec3::Z * 45.0);
+            (app, rig)
+        }
+        let (mut app, rig) = scene_with_wall(false);
+        advance(&mut app, PARK_AFTER_SECS + 0.4, 6);
+        assert!(
+            !app.world().entity(rig).contains::<AnimParked>(),
+            "empty volume list: the cull sets the rig and the gate keeps it live"
+        );
+        let (mut app, rig) = scene_with_wall(true);
+        advance(&mut app, PARK_AFTER_SECS + 0.4, 6);
+        let link = app.world().entity(rig).get::<SceneAnimLinked>().copied();
+        assert_eq!(
+            link,
+            Some(SceneAnimLinked(false)),
+            "the cull leaves the occluded rig out of the animate list"
+        );
+        assert!(
+            app.world().entity(rig).contains::<AnimParked>(),
+            "the LOD gate parks the rig the cull left out"
+        );
     }
 }
