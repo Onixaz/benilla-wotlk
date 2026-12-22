@@ -231,6 +231,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         })
     })?;
     let texture_lookup_table = u16s(b, h264::TEXTURE_LOOKUP)?;
+    let (_, texture_lookup_ofs) = arr(b, h264::TEXTURE_LOOKUP)?;
     let texture_unit_lookup = u16s(b, h264::TEXTURE_UNIT_LOOKUP)?;
     // The word the file holds just past the texture-unit lookup, which the client reads for a
     // two-stage batch on the table's last entry: it indexes the loaded file unchecked (`0x836a5e`,
@@ -368,6 +369,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         transparency_lookup,
         texture_unit_lookup,
         texture_unit_past,
+        texture_lookup_ofs,
         texture_transforms,
         texture_transform_lookup,
         global_sequences,

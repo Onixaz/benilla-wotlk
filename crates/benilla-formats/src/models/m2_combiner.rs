@@ -41,7 +41,6 @@ struct Work {
 /// Every batch's effect, in skin order.
 pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<BatchEffect> {
     let lookup = |table: &[u16], i: usize| table.get(i).copied().unwrap_or(0xffff);
-    let textures = &model.raw_data.texture_lookup_table;
     let mut work: Vec<Work> = batches
         .iter()
         .map(|b| {
@@ -56,8 +55,12 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                 count: b.texture_count.min(2),
                 shader: b.shader_id,
                 tex: [
-                    lookup(textures, t),
-                    if two { lookup(textures, t + 1) } else { 0xffff },
+                    model.texture_index(t).unwrap_or(0xffff),
+                    if two {
+                        model.texture_index(t + 1).unwrap_or(0xffff)
+                    } else {
+                        0xffff
+                    },
                 ],
                 // Read as the client reads the table, one past it included.
                 coord: [

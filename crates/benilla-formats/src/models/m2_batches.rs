@@ -312,10 +312,8 @@ pub fn parse_m2_render_submeshes(
             continue;
         }
         let tex_record = model
-            .raw_data
-            .texture_lookup_table
-            .get(batch.texture_combo_index as usize)
-            .and_then(|&ti| model.textures.get(ti as usize));
+            .texture_index(batch.texture_combo_index as usize)
+            .and_then(|ti| model.textures.get(ti as usize));
         // The record's address mode (`flags & 0x1/0x2`); repeat without a record.
         let (wrap_x, wrap_y) = tex_record.map_or((true, true), |t| (t.wrap_x, t.wrap_y));
         let (texture, skin_slot, char_slot, icon_slot) = tex_record
@@ -738,10 +736,8 @@ pub fn m2_sequence_visible_textures(model: &M2Model, anim_id: u16) -> Option<Vec
             continue;
         }
         let Some(tex) = model
-            .raw_data
-            .texture_lookup_table
-            .get(b.texture_combo_index as usize)
-            .and_then(|&t| model.textures.get(t as usize))
+            .texture_index(b.texture_combo_index as usize)
+            .and_then(|t| model.textures.get(t as usize))
         else {
             continue;
         };
