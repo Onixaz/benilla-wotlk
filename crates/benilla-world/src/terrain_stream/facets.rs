@@ -133,6 +133,9 @@ pub struct FacetMap {
     doodads: HashMap<u32, HeldDoodad>,
     /// The MCRF references of tiles still settling, by doodad unique id.
     pending_refs: HashMap<u32, Vec<DoodadChunkRef>>,
+    /// Which chunk lists these are: a new number whenever a tile changes them, never one another
+    /// map had.
+    list_revision: u64,
     /// The placed WMOs in the order they were created, and the tiles holding each.
     defs: Vec<Arc<PlacedWmo>>,
     /// Each def's place in [`Self::defs`], by unique id.
@@ -156,6 +159,7 @@ impl Default for FacetMap {
             pending: HashMap::new(),
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
+            list_revision: next_list_revision(),
             defs: Vec::new(),
             def_slots: HashMap::new(),
             def_refs: HashMap::new(),
@@ -164,6 +168,11 @@ impl Default for FacetMap {
             object_wmos: object_wmos::ObjectWmos::default(),
         }
     }
+}
+
+fn next_list_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The unique id the map-global WMO's def is kept by.
@@ -422,6 +431,7 @@ impl FacetMap {
             tile.terrain[slot_index] = Some(terrain);
         }
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
+        self.list_revision = next_list_revision();
     }
 
     /// Lets go of tile `(tile_x, tile_y)` and of every doodad and WMO no other tile holds.
@@ -432,6 +442,7 @@ impl FacetMap {
             return;
         };
         self.objects.mark_stale();
+        self.list_revision = next_list_revision();
         for uid in tile.doodads {
             let Some(e) = self.doodads.get_mut(&uid) else {
                 continue;
@@ -450,6 +461,7 @@ impl FacetMap {
 
     /// Drops the MCRF references of pending tile `(tile_x, tile_y)`.
     fn remove_pending_refs(&mut self, tile_x: u32, tile_y: u32) {
+        self.list_revision = next_list_revision();
         self.pending_refs.retain(|_, refs| {
             refs.retain(|r| (r.chunk_x >> 4, r.chunk_y >> 4) != (tile_x, tile_y));
             !refs.is_empty()
@@ -706,6 +718,12 @@ impl FacetMap {
             .get(&unique_id)
             .map_or(&[][..], |r| r.as_slice());
         loaded.iter().copied().chain(pending.iter().copied())
+    }
+
+    /// The revision of the chunks' doodad lists ([`Self::doodad_chunks`]): it moves when a tile
+    /// changes them.
+    pub fn list_revision(&self) -> u64 {
+        self.list_revision
     }
 
     /// The box of the map chunk under the WoW point `at`, as [`Self::chunk_box`].

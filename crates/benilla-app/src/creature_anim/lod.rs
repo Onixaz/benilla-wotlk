@@ -286,6 +286,8 @@ mod tests {
         let mut app = bare_app();
         app.init_resource::<crate::scene_keys::AnimateList>();
         app.init_resource::<benilla_world::scene_list::GroupCulls>();
+        app.init_resource::<benilla_world::scene_doodads::SceneDoodads>();
+        app.init_resource::<benilla_world::ext_shadow::EntityCasts>();
         app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
         app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
         app.add_systems(

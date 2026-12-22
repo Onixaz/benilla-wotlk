@@ -2061,6 +2061,12 @@ impl OcclusionQueries {
         self.buffer.kept_chunk_bucket(chunk_x, chunk_y)
     }
 
+    /// The map chunks the terrain chunk cull kept this frame, as `y * 1024 + x`: the ones whose
+    /// MCRF lists the exterior-doodad cull walks (`0x799e3f`).
+    pub fn kept_chunks(&self) -> &[u32] {
+        &self.buffer.touched_kept
+    }
+
     /// The map chunks in this frame's render-chunk list (`0x799ee2`).
     pub fn render_chunks(&self) -> &[RenderChunk] {
         self.buffer.render_chunks()

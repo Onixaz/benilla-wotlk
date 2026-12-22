@@ -2115,6 +2115,8 @@ mod map_link_walk_tests {
             .init_resource::<MapLinkQueue>()
             .init_resource::<crate::scene_keys::AnimateList>()
             .init_resource::<benilla_world::scene_list::GroupCulls>()
+            .init_resource::<benilla_world::scene_doodads::SceneDoodads>()
+            .init_resource::<benilla_world::ext_shadow::EntityCasts>()
             .init_resource::<benilla_world::occlusion::OcclusionQueries>()
             .init_resource::<benilla_world::wmo_portal::SortPortalView>()
             .add_message::<AnimSoundEvent>()

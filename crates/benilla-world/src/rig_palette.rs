@@ -860,27 +860,27 @@ pub struct RigPart(pub Entity);
 fn compute_rig_palettes(
     changed: Query<&RigJoint, Changed<GlobalTransform>>,
     rigs: Query<&RigSkin>,
-    shown: crate::scene_draw::Shown,
+    scene: crate::scene_draw::SceneShown,
     mut gone: RemovedComponents<RigSkin>,
     worlds: Query<Ref<GlobalTransform>>,
     ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<RigPalettes>,
-    // Rigs that moved while hidden: written on the frame they show, from that frame's joints.
+    // Rigs that moved undrawn: written on the frame they draw, from that frame's joints.
     mut stale: Local<bevy::ecs::entity::EntityHashSet>,
 ) {
     for root in gone.read() {
         stale.remove(&root);
     }
     let mut dirty_rigs: HashSet<Entity> = changed.iter().map(|j| j.0).collect();
-    dirty_rigs.extend(stale.iter().filter(|&&e| shown.get(e)));
+    dirty_rigs.extend(stale.iter().filter(|&&e| scene.poses(e)));
     for root in dirty_rigs {
         let Ok(rig) = rigs.get(root) else {
             continue; // allocation failed at spawn (bind-pose fallback) or already torn down
         };
-        // A hidden rig's palette feeds no draw: a crowd's walking bodies out of view would
-        // rewrite and upload every attachment each frame. A holder outside the visibility tree
-        // (a booth's) counts as shown.
-        if !shown.get(root) {
+        // The palette of a rig hidden, or left out by this frame's cull and out of the shadow maps'
+        // reach, feeds no draw: 12340 poses what its culls linked (`0x821a20`). A holder outside the
+        // scene (a booth's) counts as drawn.
+        if !scene.poses(root) {
             stale.insert(root);
             continue;
         }
@@ -1439,6 +1439,59 @@ mod tests {
             (row_x(&app) - 5.0).abs() < 1e-3,
             "shown: written at this frame's pose"
         );
+    }
+
+    /// A body the scene cull left out (`0x793205`) writes no rows, and one kept again is written
+    /// that frame at its live pose.
+    #[test]
+    fn a_culled_rigs_rows_wait_for_the_frame_its_cull_keeps_it() {
+        use crate::scene_list::SceneKept;
+        let mut app = App::new();
+        app.init_resource::<RigPalettes>()
+            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .add_systems(Update, compute_rig_palettes);
+        let ibp = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let joint = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
+        let skin = {
+            let mut p = app.world_mut().resource_mut::<RigPalettes>();
+            RigSkin::allocate(&mut p, vec![joint], ibp).unwrap()
+        };
+        let slot = skin.slot;
+        // The rig under the body's root, as a mounted or tilted body carries it.
+        let root = app
+            .world_mut()
+            .spawn((Visibility::Inherited, SceneKept(false)))
+            .id();
+        let holder = app
+            .world_mut()
+            .spawn((
+                skin,
+                GlobalTransform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(root),
+            ))
+            .id();
+        app.world_mut().entity_mut(joint).insert(RigJoint(holder));
+        app.update();
+        app.world_mut().resource_mut::<RigPalettes>().dirty.clear();
+        *app.world_mut().get_mut::<GlobalTransform>(joint).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(3.0, 0.0, 0.0));
+        app.update();
+        assert!(
+            app.world().resource::<RigPalettes>().dirty.is_empty(),
+            "culled: a moving joint writes nothing"
+        );
+        app.world_mut().entity_mut(root).insert(SceneKept(true));
+        app.update();
+        let row = app
+            .world()
+            .resource::<RigPalettes>()
+            .world_palette(slot, 1)
+            .unwrap()[0];
+        assert!((row.w_axis.x - 3.0).abs() < 1e-3, "kept: written");
     }
 
     #[test]

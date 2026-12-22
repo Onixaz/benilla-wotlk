@@ -1025,6 +1025,7 @@ pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
 pub fn plugin(app: &mut App) {
     sort::plugin(app);
     app.init_resource::<crate::scene_draw::ShownParts>();
+    app.init_resource::<crate::ext_shadow::EntityCasts>();
     // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
     // its pick sees this frame's side, after the fade resolve, and after the batch's sampled
     // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`).
@@ -1089,16 +1090,19 @@ pub fn plugin(app: &mut App) {
             .before(bevy::asset::AssetEventSystems)
             .before(crate::scene_draw::ViewFill),
     );
-    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's hides (the authority
-    // runs in the scene animate's `PostUpdate`, after this world update).
+    // A long-hidden streamed part puts its `Mesh3d` down, and one its body's cull keeps again takes
+    // it up for this frame's walk and draw.
     if park::enabled() {
         app.add_systems(
-            Update,
+            PostUpdate,
             park::park_hidden_parts
-                // The pooled rigs' upkeep settles ahead of the part's mesh being put down.
-                .after(crate::doodad_anim::reap_parked_rigs)
-                // The world at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update),
+                // Between the scene's culls, which the time advance follows, and the animate's
+                // batch walk (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
+                .in_set(crate::schedule::WorldWork::Scene)
+                .after(crate::schedule::SceneModels)
+                .after(bevy::app::AnimationSystems)
+                .before(crate::schedule::ModelAlphaSet)
+                .before(crate::doodad_anim::sample_mat_anim),
         );
     }
 }

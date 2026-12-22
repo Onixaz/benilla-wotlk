@@ -32,7 +32,9 @@ use bevy::utils::Parallel;
 use crate::billboard::BillboardCard;
 use crate::model_render::{ModelKind, ModelPart};
 use crate::occlusion::OcclusionQueries;
-use crate::scene_list::{GroupCull, GroupCulls, SceneCull, SceneKept, SceneRooms, SortView};
+use crate::scene_list::{
+    GroupCull, GroupCulls, SceneCast, SceneCull, SceneKept, SceneRooms, SortView,
+};
 use crate::view::{ViewDistance, WorldCamera};
 use crate::wmo_portal::{CameraInteriorClaim, SortPortalView, WmoGroupVis};
 
@@ -76,31 +78,97 @@ pub struct SceneShown<'w, 's> {
             Option<&'static Visibility>,
             Option<&'static ChildOf>,
             Option<&'static SceneKept>,
+            Option<&'static SceneCast>,
         ),
         Or<(With<Visibility>, With<SceneKept>)>,
     >,
 }
 
+/// What stands over an entity: whether its hierarchy shows it, and whether the frame's culls kept
+/// it, or left it to the shadow maps alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SceneVerdict {
+    pub shown: bool,
+    pub kept: bool,
+    /// Kept, or left out but reaching a shadow map ([`SceneCast`]).
+    pub taken: bool,
+}
+
+impl SceneVerdict {
+    const OPEN: Self = Self {
+        shown: true,
+        kept: true,
+        taken: true,
+    };
+
+    /// Folds in one node of the chain; whether the climb goes on.
+    fn fold(
+        &mut self,
+        own: Option<&Visibility>,
+        kept: Option<&SceneKept>,
+        cast: Option<&SceneCast>,
+    ) -> bool {
+        let kept = kept.is_none_or(|k| k.0);
+        self.kept &= kept;
+        self.taken &= kept || cast.is_some_and(|c| c.0);
+        self.shown = own != Some(&Visibility::Hidden);
+        own == Some(&Visibility::Inherited)
+    }
+}
+
 impl SceneShown<'_, '_> {
     /// Whether the scene draws `entity`.
     pub fn get(&self, entity: Entity) -> bool {
-        self.judge(entity) == (true, true)
+        let v = self.judge(entity);
+        v.shown && v.kept
     }
 
-    /// Whether `entity` is shown, and whether the culls kept it.
-    fn judge(&self, entity: Entity) -> (bool, bool) {
-        let (mut at, mut kept) = (entity, true);
-        loop {
-            let Ok((own, parent, k)) = self.nodes.get(at) else {
-                return (true, kept);
-            };
-            kept &= k.is_none_or(|k| k.0);
-            match (own, parent) {
-                (Some(Visibility::Hidden), _) => return (false, kept),
-                (Some(Visibility::Inherited), Some(parent)) => at = parent.parent(),
-                _ => return (true, kept),
-            }
+    /// Whether a view or a shadow map draws `entity`, so its bones are worth posing.
+    pub(crate) fn poses(&self, entity: Entity) -> bool {
+        let v = self.judge(entity);
+        v.shown && v.taken
+    }
+
+    /// The verdict on `entity`.
+    pub(crate) fn judge(&self, entity: Entity) -> SceneVerdict {
+        let mut verdict = SceneVerdict::OPEN;
+        let mut at = Some(entity);
+        while let Some(Ok((own, parent, kept, cast))) = at.map(|e| self.nodes.get(e)) {
+            let on = verdict.fold(own, kept, cast);
+            at = parent.filter(|_| on).map(ChildOf::parent);
         }
+        verdict
+    }
+}
+
+/// [`SceneShown`] on the nodes over a batch, for the model walk that writes the batches' own
+/// [`Visibility`]. A node it leaves out hides nothing.
+#[derive(SystemParam)]
+pub(crate) struct SceneAbove<'w, 's> {
+    #[allow(clippy::type_complexity)]
+    nodes: Query<
+        'w,
+        's,
+        (
+            Option<&'static Visibility>,
+            Option<&'static ChildOf>,
+            Option<&'static SceneKept>,
+            Option<&'static SceneCast>,
+        ),
+        (Without<ModelPart>, Without<WmoGroupVis>),
+    >,
+}
+
+impl SceneAbove<'_, '_> {
+    /// The verdict on `node`; one with nothing over it is open.
+    pub(crate) fn judge(&self, node: Option<Entity>) -> SceneVerdict {
+        let mut verdict = SceneVerdict::OPEN;
+        let mut at = node;
+        while let Some(Ok((own, parent, kept, cast))) = at.map(|e| self.nodes.get(e)) {
+            let on = verdict.fold(own, kept, cast);
+            at = parent.filter(|_| on).map(ChildOf::parent);
+        }
+        verdict
     }
 }
 
@@ -151,7 +219,8 @@ fn cell_goes(mut world: DeferredWorld, ctx: HookContext) {
     }
 }
 
-/// The model batches the model walk left shown this frame, with the ones spawned since it ran.
+/// The model batches the model walk left to the frame's draws: the shown ones of the models the
+/// culls kept, those of the ones a shadow map alone takes, and the ones spawned since it ran.
 #[derive(Resource, Default)]
 pub struct ShownParts {
     walked: Parallel<Vec<Entity>>,
@@ -171,9 +240,17 @@ impl ShownParts {
         }
     }
 
-    /// The model walk left `part` shown.
+    /// A view or a shadow map may draw `part`.
     pub(crate) fn push(&self, part: Entity) {
         self.walked.borrow_local_mut().push(part);
+    }
+}
+
+#[cfg(test)]
+impl ShownParts {
+    /// What the model walk left to the draws, for tests.
+    pub(crate) fn walked_now(&mut self) -> Vec<Entity> {
+        self.walked.iter_mut().flat_map(|q| q.to_vec()).collect()
     }
 }
 
@@ -189,7 +266,7 @@ fn slot(entity: Entity) -> usize {
 }
 
 /// Marks `entity` in a per-index table for `frame`; whether it was not marked yet.
-fn mark(table: &mut Vec<u32>, entity: Entity, frame: u32) -> bool {
+pub(crate) fn mark(table: &mut Vec<u32>, entity: Entity, frame: u32) -> bool {
     let at = slot(entity);
     if table.len() <= at {
         table.resize((at + 1).next_power_of_two(), 0);
@@ -206,8 +283,11 @@ struct Drawn {
     stamps: Vec<u32>,
     now: Vec<Entity>,
     last: Vec<Entity>,
-    /// What the scene shows this frame, kept by the culls or not: the cascades' candidates.
+    /// The cascades' candidates, while a light casts: what the scene draws, and the models left out
+    /// that a map takes.
     casters: Vec<Entity>,
+    /// Per candidate, the maps of one view it meets; the buffer is kept between frames.
+    meets: Vec<u32>,
     /// How many entities the fill judged.
     judged: usize,
 }
@@ -315,6 +395,7 @@ struct Judged {
     entity: Entity,
     views: u32,
     building: bool,
+    caster: bool,
 }
 
 /// How many batches one task judges.
@@ -332,18 +413,19 @@ fn fill_world_views(
             &ModelPart,
             Has<WmoGroupVis>,
             Option<&BillboardCard>,
+            Has<NotShadowCaster>,
         ),
         (With<Mesh3d>, Without<RenderLayers>),
     >,
     buildings: Query<&WmoGroupVis>,
     chunks: Query<(Entity, &VisibilityClass, &GlobalTransform, Option<&Aabb>), With<TerrainCell>>,
-    others: Query<Drawable, OtherKinds>,
+    others: Query<(Drawable, Has<Mesh3d>, Has<NotShadowCaster>), OtherKinds>,
     classes: Query<&VisibilityClass>,
     by_chunk: Res<TerrainCells>,
     mut shown_parts: ResMut<ShownParts>,
     mut groups: ResMut<GroupCulls>,
     mut drawn: ResMut<Drawn>,
-    lights: Query<(), With<DirectionalLight>>,
+    lights: Query<(&DirectionalLight, Option<&RenderLayers>)>,
     mut flags: Query<&mut ViewVisibility>,
 ) {
     let drawn = &mut *drawn;
@@ -352,7 +434,7 @@ fn fill_world_views(
     drawn.now.clear();
     drawn.casters.clear();
     drawn.judged = 0;
-    let shadows = !lights.is_empty();
+    let shadows = lights.iter().any(|(light, on)| casts_on_world(light, on));
 
     let mut lists: Vec<(&Frustum, Mut<VisibleEntities>)> = views.iter_mut().collect();
     for (_, list) in &mut lists {
@@ -404,7 +486,7 @@ fn fill_world_views(
         }
     }
 
-    // The model batches the model walk left shown.
+    // The model batches the model walk left to the draws.
     for queue in walked.iter_mut() {
         all.append(queue);
     }
@@ -413,16 +495,17 @@ fn fill_world_views(
     judged.clear();
     judged.resize(all.len(), None);
     let judge_part = |e: Entity| {
-        let ((entity, _, global, aabb, uncut), part, building, card) = parts.get(e).ok()?;
-        let (visible, mut kept) = shown.judge(entity);
+        let ((entity, _, global, aabb, uncut), part, building, card, muted) = parts.get(e).ok()?;
+        let verdict = shown.judge(entity);
+        let mut kept = verdict.kept;
         // A card is a world root: its model's verdict is its owner's.
         if let Some(owner) = card
-            .filter(|_| visible && kept)
+            .filter(|_| verdict.shown && kept)
             .and_then(BillboardCard::follows)
         {
-            kept = shown.judge(owner).1;
+            kept = shown.judge(owner).kept;
         }
-        visible.then(|| Judged {
+        verdict.shown.then(|| Judged {
             entity,
             views: if kept {
                 views_of(global, aabb, uncut)
@@ -430,6 +513,7 @@ fn fill_world_views(
                 0
             },
             building: building && part.kind == ModelKind::Wmo,
+            caster: shadows && !muted,
         })
     };
     ComputeTaskPool::get().scope(|scope| {
@@ -455,7 +539,7 @@ fn fill_world_views(
                 }
             }
         }
-        if shadows {
+        if judged.caster {
             drawn.casters.push(entity);
         }
         if let Ok(class) = classes.get(entity) {
@@ -464,12 +548,12 @@ fn fill_world_views(
     }
 
     // The kinds outside the sort table.
-    for (entity, class, global, aabb, uncut) in &others {
+    for ((entity, class, global, aabb, uncut), mesh, muted) in &others {
         drawn.judged += 1;
         if !shown.get(entity) {
             continue;
         }
-        if shadows {
+        if shadows && mesh && !muted {
             drawn.casters.push(entity);
         }
         draw(
@@ -521,9 +605,14 @@ fn raise_flags(now: &[Entity], flags: &mut Query<&mut ViewVisibility>) {
     }
 }
 
-/// Fills each cascade's casters from what the scene shows: the listed map chunks and the shown
-/// batches, on screen or not, whose box meets the cascade's frustum with its near side open, as a
-/// caster may stand before it.
+/// Whether a light throws the world's shadows: one switched to cast, on the world's own layer.
+fn casts_on_world(light: &DirectionalLight, on: Option<&RenderLayers>) -> bool {
+    light.shadows_enabled && on.is_none_or(|l| l.intersects(&RenderLayers::default()))
+}
+
+/// Fills each cascade's casters from the frame's candidates, on screen or not: those whose box
+/// meets the cascade's frustum with its near side open, as a caster may stand before it. The
+/// candidates are tested in parallel, as Bevy's own check does.
 #[allow(clippy::type_complexity)]
 fn fill_cascade_casters(
     mut lights: Query<(
@@ -544,7 +633,6 @@ fn fill_cascade_casters(
     let casters_of = std::mem::take(&mut drawn.casters);
     let from = drawn.now.len();
     for (light, frusta, mut visible, seen, layers) in &mut lights {
-        let layered = layers.is_some_and(|l| !l.intersects(&RenderLayers::default()));
         visible
             .entities
             .retain(|view, _| frusta.frusta.contains_key(view));
@@ -555,30 +643,51 @@ fn fill_cascade_casters(
                 list.entities.clear();
             }
         }
-        if !light.shadows_enabled || !seen.get() || layered {
+        if !seen.get() || !casts_on_world(light, layers) {
             continue;
         }
         for (view, maps) in &frusta.frusta {
             let Some(lists) = visible.entities.get_mut(view) else {
                 continue;
             };
-            for &entity in &casters_of {
+            let meets_of = |entity: Entity| {
                 let Ok((global, aabb, uncut)) = casters.get(entity) else {
-                    continue;
+                    return 0;
                 };
-                let mut any = false;
-                for (map, list) in maps.iter().zip(lists.iter_mut()) {
-                    let meets = aabb
-                        .filter(|_| !uncut)
-                        .is_none_or(|aabb| map.intersects_obb(aabb, &global.affine(), false, true));
-                    if meets {
-                        any = true;
+                let world_from_local = global.affine();
+                maps.iter()
+                    .take(32)
+                    .enumerate()
+                    .filter(|(_, map)| {
+                        aabb.filter(|_| !uncut).is_none_or(|aabb| {
+                            map.intersects_obb(aabb, &world_from_local, false, true)
+                        })
+                    })
+                    .fold(0u32, |mask, (i, _)| mask | 1 << i)
+            };
+            drawn.meets.clear();
+            drawn.meets.resize(casters_of.len(), 0);
+            ComputeTaskPool::get().scope(|scope| {
+                for (batch, out) in casters_of.chunks(BATCH).zip(drawn.meets.chunks_mut(BATCH)) {
+                    let meets_of = &meets_of;
+                    scope.spawn(async move {
+                        for (&e, out) in batch.iter().zip(out) {
+                            *out = meets_of(e);
+                        }
+                    });
+                }
+            });
+            for (at, &entity) in casters_of.iter().enumerate() {
+                let meets = drawn.meets[at];
+                if meets == 0 {
+                    continue;
+                }
+                for (i, list) in lists.iter_mut().enumerate().take(32) {
+                    if meets & 1 << i != 0 {
                         list.entities.push(entity);
                     }
                 }
-                if any {
-                    drawn.add(entity);
-                }
+                drawn.add(entity);
             }
         }
     }
@@ -971,6 +1080,34 @@ mod tests {
             !listed(&app, dark, subject),
             "a view switched off fills no list"
         );
+    }
+
+    /// No candidate is gathered while no light casts on the world: a light that does not cast, or
+    /// one on a model frame's own layer, asks for none.
+    #[test]
+    fn casters_are_gathered_only_for_a_light_that_casts_on_the_world() {
+        let (mut app, _) = scene();
+        let unit = part(ModelKind::Creature);
+        app.world_mut().spawn((cube(), at(AHEAD), unit));
+        let light = app.world_mut().spawn(DirectionalLight::default()).id();
+        let candidates = |app: &mut App| {
+            app.update();
+            app.world().resource::<Drawn>().casters.len()
+        };
+        assert_eq!(candidates(&mut app), 0, "it lights alone");
+        let casting = DirectionalLight {
+            shadows_enabled: true,
+            ..default()
+        };
+        app.world_mut()
+            .entity_mut(light)
+            .insert((casting, RenderLayers::layer(5)));
+        assert_eq!(candidates(&mut app), 0, "a frame's own");
+        app.world_mut().entity_mut(light).remove::<RenderLayers>();
+        let muted = (cube(), at(AHEAD), unit, NotShadowCaster);
+        app.world_mut().spawn(muted);
+        app.world_mut().spawn((cube(), at(AHEAD), unit));
+        assert_eq!(candidates(&mut app), 2, "both units, not the muted one");
     }
 
     /// A cascade's casters are the scene's shown batches that meet its frustum, whether the culls

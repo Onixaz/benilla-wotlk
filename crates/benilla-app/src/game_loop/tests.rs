@@ -544,6 +544,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_world::ext_shadow::aim_shadow_light",
         "Post/WorldUpdate",
     ),
+    (
+        "benilla_world::ext_shadow::place_entity_casts",
+        "Post/WorldUpdate",
+    ),
     // The world render's inputs (`0x4f8ea0`): the shadow, the lights, the static pass, the plates'
     // and marks' seats.
     ("benilla_app::blob_shadow::", "Render/World"),

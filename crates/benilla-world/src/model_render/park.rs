@@ -1,10 +1,12 @@
-//! Parking hidden world submeshes: a model part hidden for [`PARK_AFTER_FRAMES`] puts its `Mesh3d`
-//! down, leaving every Bevy per-`Mesh3d` sweep, and picks it up once its root is shown again.
-//! This runs in `Update` on last frame's verdict, so a re-shown part draws a frame after its
-//! election but its `Mesh3d` is back before specialization and the views' fill: inserted
-//! after the fill on a visible entity, it trips Bevy's `specialize_material_meshes`
-//! tick unwrap. Parts on a render layer of their own (a portrait booth's, whose bake window is
-//! four frames) never park.
+//! Parking hidden world submeshes: a model part hidden, or on a body the scene cull left out, for
+//! [`PARK_AFTER_FRAMES`] puts its `Mesh3d` down, leaving every Bevy per-`Mesh3d` sweep, and picks it
+//! up once it is drawn again. This runs after the scene's culls and before the model walk, so a
+//! body the cull keeps again draws on that frame; a part its own [`Visibility`] hid is judged on
+//! the last walk's and draws a frame after. The `Mesh3d` is back before specialization and the
+//! views' fill: inserted after the fill on a visible entity, it trips Bevy's
+//! `specialize_material_meshes` tick unwrap. A placed doodad's own cull parks nothing: it moves
+//! with every turn of the camera, and the model walk lists only the kept ones. Parts on a render
+//! layer of their own (a portrait booth's, whose bake window is four frames) never park.
 
 use std::any::TypeId;
 
@@ -13,10 +15,11 @@ use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
 use super::ModelPart;
+use crate::scene_list::{SceneCast, SceneKept};
 
 /// Consecutive hidden frames before a part parks, half a second at 60 Hz, so a glance costs
 /// nothing. Performance deviation: 12340 keeps a culled model's batches in place, as its culls and
-/// draws walk only what they list.
+/// draws walk only what they list (`0x821c7f`).
 const PARK_AFTER_FRAMES: u16 = 30;
 
 /// The mesh a parked part put down, restored verbatim on unpark.
@@ -31,8 +34,8 @@ pub struct ParkedMesh(pub Handle<Mesh>);
 pub struct HiddenSince(pub u32);
 
 /// Parks the long-hidden and unparks the shown. Only flips are read (a city holds ~25k parts): a
-/// part whose own [`Visibility`] moved, or that hangs under a node whose did, is judged up its
-/// live chain; a hide stamps its run and queues the deadline, which parks the part if it is still
+/// part whose own [`Visibility`] moved, or that hangs under a node whose did or whose cull's
+/// verdict did, is judged up its live chain; a hide stamps its run and queues the deadline, which parks the part if it is still
 /// hidden under that stamp. A part despawned before these commands apply has nothing to park, so
 /// they skip it.
 #[allow(clippy::type_complexity)]
@@ -48,9 +51,16 @@ pub(super) fn park_hidden_parts(
             Or<(Changed<Visibility>, Added<ModelPart>, Changed<ChildOf>)>,
         ),
     >,
-    nodes: Query<(Entity, &Children), (Without<ModelPart>, Changed<Visibility>)>,
+    nodes: Query<
+        (Entity, &Children),
+        (
+            Without<ModelPart>,
+            Or<(Changed<Visibility>, Changed<SceneKept>, Changed<SceneCast>)>,
+        ),
+    >,
     children: Query<&Children>,
-    shown: crate::scene_draw::Shown,
+    scene: crate::scene_draw::SceneShown,
+    own: Query<(&Visibility, Option<&ChildOf>), With<ModelPart>>,
     mut parts: Query<
         (
             Option<&mut HiddenSince>,
@@ -65,6 +75,11 @@ pub(super) fn park_hidden_parts(
 ) {
     *run += 1;
     let now = *run;
+    let shown = |part: Entity| match own.get(part) {
+        Ok((Visibility::Hidden, _)) => false,
+        Ok((Visibility::Inherited, Some(parent))) => scene.poses(parent.parent()),
+        Ok(_) | Err(_) => true,
+    };
     flipped.clear();
     flipped.extend(&moved);
     for (node, _) in &nodes {
@@ -76,7 +91,7 @@ pub(super) fn park_hidden_parts(
         let Ok((since, parked, _)) = parts.get_mut(entity) else {
             continue; // a joint or an effect, no part
         };
-        if shown.get(entity) {
+        if shown(entity) {
             if let Some(parked) = parked {
                 commands
                     .entity(entity)
@@ -108,7 +123,7 @@ pub(super) fn park_hidden_parts(
         let Ok((Some(since), _, mesh)) = parts.get(entity) else {
             continue; // despawned, or shown since
         };
-        if since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at || shown.get(entity) {
+        if since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at || shown(entity) {
             continue; // re-hidden under a later stamp, or shown since
         }
         if let Some(mesh) = mesh {
@@ -268,6 +283,38 @@ mod tests {
             1,
             "the re-added Mesh3d's hook pushed a second class entry — the part draws twice"
         );
+    }
+
+    /// A body the scene cull leaves out (`0x793205`) parks its batches after the same hysteresis,
+    /// and the cull keeping it again gives them back on that run.
+    #[test]
+    fn a_culled_bodys_batches_park_and_come_back_with_its_cull() {
+        use crate::scene_list::SceneKept;
+        let (mut w, e) = world();
+        let root = w.spawn((Visibility::Inherited, SceneKept(false))).id();
+        w.entity_mut(e)
+            .insert((Visibility::Inherited, ChildOf(root)));
+        let mut p = Parker::new(&mut w);
+        p.run(&mut w, PARK_AFTER_FRAMES as usize - 1);
+        assert!(w.entity(e).contains::<Mesh3d>(), "not yet");
+        p.run(&mut w, 1);
+        assert!(!w.entity(e).contains::<Mesh3d>(), "parked");
+        w.entity_mut(root).insert(SceneKept(true));
+        p.run(&mut w, 1);
+        assert!(w.entity(e).contains::<Mesh3d>(), "kept: back that run");
+    }
+
+    /// A placed doodad's cull (`0x799980`) leaves its batches in place: its own verdict is on them,
+    /// and they park by the draw's hides alone.
+    #[test]
+    fn a_placed_doodads_cull_alone_parks_nothing() {
+        use crate::scene_list::SceneKept;
+        let (mut w, e) = world();
+        w.entity_mut(e)
+            .insert((Visibility::Inherited, SceneKept(false)));
+        let mut p = Parker::new(&mut w);
+        p.run(&mut w, PARK_AFTER_FRAMES as usize + 5);
+        assert!(w.entity(e).contains::<Mesh3d>());
     }
 
     #[test]

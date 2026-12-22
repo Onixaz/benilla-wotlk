@@ -48,7 +48,7 @@ pub struct RigRider {
 /// `$BWR`), writes row `b` as `F × own.model[b] × ibp[b]`, every frame.
 pub(crate) fn write_rig_riders(
     riders: Query<(Entity, &RigRider)>,
-    shown: crate::scene_draw::Shown,
+    scene: crate::scene_draw::SceneShown,
     poses: Query<&RigPose>,
     skins: Query<&RigSkin>,
     frames: Query<&GlobalTransform>,
@@ -58,9 +58,9 @@ pub(crate) fn write_rig_riders(
     mut palettes: ResMut<RigPalettes>,
 ) {
     for (entity, rider) in &riders {
-        // A hidden rider draws nothing; every frame rewrites it whole, so the frame it shows
-        // writes it current.
-        if !shown.get(entity) {
+        // A rider hidden, or on a body this frame's cull left out of the draw and the shadow maps,
+        // draws nothing; every frame rewrites it whole, so the frame it draws writes it current.
+        if !scene.poses(entity) {
             continue;
         }
         let Ok(pose) = poses.get(rider.host) else {
@@ -247,6 +247,55 @@ mod tests {
             row1.abs_diff_eq(Vec3::new(0.0, 1.4, 0.0) + MUZZLE, 1.0e-4),
             "row 1 is that frame composed with the prop's bone: {row1:?}"
         );
+    }
+
+    /// The gear of a body the scene cull left out (`0x793205`) writes no row, and does on the frame
+    /// the cull keeps the body.
+    #[test]
+    fn a_culled_bodys_rider_waits_for_the_frame_its_cull_keeps_it() {
+        use crate::scene_list::SceneKept;
+        let mut app = App::new();
+        app.init_resource::<RigPalettes>();
+        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+        let unit = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                Visibility::Inherited,
+                SceneKept(false),
+            ))
+            .id();
+        let mut pose = crate::testing::test_rig_pose(unit, &[Vec3::new(0.0, 1.4, 0.0)]);
+        pose.compose();
+        let body = {
+            let mut palettes = app.world_mut().resource_mut::<RigPalettes>();
+            RigSkin::allocate_body(&mut palettes, 1, 8, Handle::default()).unwrap()
+        };
+        let slot = body.slot;
+        app.world_mut().entity_mut(unit).insert((pose, body));
+        app.world_mut().spawn((
+            Visibility::Inherited,
+            ChildOf(unit),
+            RigRider {
+                host: unit,
+                bone: 0,
+                local: Vec3::ZERO,
+                slot,
+                row: Some(2),
+            },
+        ));
+        app.add_systems(Update, write_rig_riders);
+        let row = |app: &App| {
+            app.world()
+                .resource::<RigPalettes>()
+                .rider_row_placement(slot, 2)
+                .map(|(_, t)| t.y)
+        };
+        app.update();
+        assert_eq!(row(&app).unwrap_or(0.0), 0.0, "culled: not written");
+        app.world_mut().entity_mut(unit).insert(SceneKept(true));
+        app.update();
+        assert!((row(&app).unwrap() - 1.4).abs() < 1.0e-5, "kept: written");
     }
 
     /// A rigid rider takes no slot: it writes its rider row of the wearer's slot, measured from the

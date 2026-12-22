@@ -193,6 +193,68 @@ pub(crate) fn inside_map(clip_from_world: &Mat4, center: Vec3, half: Vec3) -> bo
     c.x.abs() + reach(0) <= 1.0 && c.y.abs() + reach(1) <= 1.0
 }
 
+/// Where this frame's maps take a map entity from (`0x7bb9d0`): no map at mode 0, the dynamic one
+/// alone while the bands leave map entities out (query flags 8), the bands too at mode 5. The scene
+/// cull reads it, ahead of the maps' placing ([`place_cascades`]), so it reaches as far as a map's
+/// centre may still snap.
+#[derive(Resource, Clone, Copy, Default, PartialEq, Debug)]
+pub struct EntityCasts {
+    mode: u8,
+    dir: Vec3,
+    /// The viewer the maps are about; without one, the camera.
+    at: Option<Vec3>,
+}
+
+impl EntityCasts {
+    /// The casts of `mode` under the shadow sun `dir`, about `at`.
+    pub fn new(mode: u8, dir: Vec3, at: Option<Vec3>) -> Self {
+        Self { mode, dir, at }
+    }
+
+    /// Whether any map draws.
+    pub(crate) fn any(&self) -> bool {
+        self.mode > 0
+    }
+
+    /// Whether the bands draw, which gather the doodads and the map objects.
+    pub(crate) fn bands(&self) -> bool {
+        has_bands(self.mode)
+    }
+
+    /// Whether a map entity's sphere reaches a map's box across the light, past its radius floor;
+    /// `eye` is the camera.
+    pub fn takes(&self, eye: Vec3, centre: Vec3, radius: f32) -> bool {
+        if !self.any() {
+            return false;
+        }
+        let off = centre - self.at.unwrap_or(eye);
+        let across = (off - self.dir * off.dot(self.dir)).length();
+        // The box is square, turned about the light: its corners bound it.
+        let reaches = |half: f32, snap: f32, floor: f32| {
+            radius >= floor && across <= std::f32::consts::SQRT_2 * half + radius + snap
+        };
+        reaches(DYN_RADIUS, 1.0, DYN_MIN_RADIUS)
+            || (self.mode >= SHADOW_MODE_MAX
+                && (0..3).any(|b| {
+                    let snap = BAND_CELL[b] * 3f32.sqrt();
+                    reaches(BAND_RADIUS[b], snap, BAND_MIN_RADIUS[b])
+                }))
+    }
+}
+
+/// Sets where the maps take map entities from, for the scene cull.
+fn place_entity_casts(
+    quality: Res<ExtShadowQuality>,
+    lighting: Res<crate::lighting::WowLighting>,
+    viewer: Res<Viewer>,
+    mut casts: ResMut<EntityCasts>,
+) {
+    casts.set_if_neq(match quality.0.min(SHADOW_MODE_MAX) {
+        0 => EntityCasts::default(),
+        mode => EntityCasts::new(mode, shadow_light_dir(lighting.sun_dir), viewer.at),
+    });
+}
+
 /// The light carrying the maps, while a mode past 0 is set.
 #[derive(Component)]
 struct ShadowLight;
@@ -239,6 +301,7 @@ impl ShadowPlan {
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<ExtShadowQuality>()
+        .init_resource::<EntityCasts>()
         .init_resource::<HeldBands>()
         .init_resource::<ShadowPlan>()
         .add_plugins(ExtractResourcePlugin::<ShadowPlan>::default())
@@ -249,6 +312,7 @@ pub(crate) fn plugin(app: &mut App) {
                 mute_blended_parts,
                 mute_world_casters.run_if(caster_set_due),
                 aim_shadow_light.run_if(light_exists),
+                place_entity_casts,
             )
                 .chain()
                 // The shadow's light aimed along day and night's sun (`0x7816f0` at `0x783394`), in

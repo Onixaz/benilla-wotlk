@@ -20,7 +20,7 @@ use crate::vis_chain::VisChainOnly;
 
 mod lazy;
 mod mat_anim;
-pub(crate) use lazy::{reap_parked_rigs, LazyRig, SkinnedTwin};
+pub(crate) use lazy::{LazyRig, SkinnedTwin};
 use mat_anim::tick_anim_materials;
 pub use mat_anim::{
     playing_seq, register_entity_uv, register_fx_uv, register_tint, sample_mat_anim, AnimMatPart,
@@ -269,6 +269,7 @@ pub fn spawn_anim_host(
 /// emitters or ribbons gets one too, so every map doodad takes the scene culls' verdict
 /// (`0x799a79` -> `0x799aab`/`0x799a8c`).
 #[derive(Component)]
+#[component(on_add = crate::scene_doodads::host_lands, on_remove = crate::scene_doodads::host_goes)]
 pub struct DoodadAnimHost {
     /// The placement's skinned submeshes; the draw set admits the host on them.
     pub(crate) meshes: Vec<Entity>,

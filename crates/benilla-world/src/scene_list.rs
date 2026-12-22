@@ -163,6 +163,12 @@ impl Default for SceneKept {
     }
 }
 
+/// Whether a unit's or GameObject's sphere reaches a shadow map this frame
+/// ([`crate::ext_shadow::EntityCasts`]): the maps gather map entities by their own boxes, reading
+/// no cull's answer (`0x7bb9d0`), so one the culls left out still casts.
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SceneCast(pub bool);
+
 /// A model's attachment visibility tracks baked per sequence slot: the parent's animate samples
 /// each into its per-attachment record byte (`0x82e550` at `0x830956`, `0x82b270` at `0x82e5b8`)
 /// at the record's own bone state (`0x82e5a1`-`0x82e5ab`), which the child walk reads at
@@ -770,7 +776,7 @@ pub fn world_box(world: &GlobalTransform, min: Vec3, max: Vec3) -> (Vec3, Vec3) 
 /// object update (`0x780240`) places as the scene entity's box and sphere, the sphere centred on
 /// the box (`0x4f5e80`). Absent before the model resolves, which places a point at the origin.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-#[require(SceneKept)]
+#[require(SceneKept, SceneCast)]
 pub struct SceneBounds {
     /// The header box `[min, max]`.
     pub bbox: [Vec3; 2],
@@ -1201,7 +1207,7 @@ impl SceneRooms<'_, '_> {
 
     /// Whether the room walk reaches a group: the portal walk's list holds it (`0x799310`, tail
     /// link `0x799366`); a placement no flood has narrowed takes its visible groups.
-    fn visited(&self, instance: Entity, group: u16) -> bool {
+    pub(crate) fn visited(&self, instance: Entity, group: u16) -> bool {
         let Some(p) = self.portal(instance) else {
             return true;
         };

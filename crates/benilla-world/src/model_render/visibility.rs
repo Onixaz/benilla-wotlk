@@ -42,6 +42,7 @@ type PartRow = (
         Option<&'static FadeMaterials>,
         Option<&'static RenderFade>,
         Option<&'static PendingAppearFade>,
+        Option<&'static crate::scene_list::SceneKept>,
     ),
 );
 
@@ -61,6 +62,7 @@ pub(super) struct VisInputs<'w> {
     claim: Res<'w, crate::wmo_portal::CameraInteriorClaim>,
     // `projectedTextures`, and the effect roots that draw their projected batches regardless.
     projected: Res<'w, crate::view::ProjectedTextures>,
+    casts: Res<'w, crate::ext_shadow::EntityCasts>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -70,10 +72,11 @@ pub(super) fn apply_model_visibility(
     instances: Query<&WmoPortalInstance>,
     // Read-only: this system owns the `DoodadFade` handle pick, and the far side composes into it.
     far_twins: Res<super::FarSideTwins>,
-    // Billboard card owners (a model root or a rig joint): a card is a world root, so nothing
-    // else carries its owner's hide to it. And what the walk leaves shown, for the view fill.
-    (card_owners, mut shown): (
-        crate::scene_draw::Shown<(Without<ModelPart>, Without<WmoGroupVis>)>,
+    // The verdict over a batch, and over a billboard card's owner (a model root or a rig joint): a
+    // card is a world root, so nothing else carries its owner's. And what the walk leaves to the
+    // draws, for their fills.
+    (above, mut shown): (
+        crate::scene_draw::SceneAbove,
         ResMut<crate::scene_draw::ShownParts>,
     ),
     forced_roots: Query<(), With<super::ForcedProjection>>,
@@ -184,7 +187,7 @@ pub(super) fn apply_model_visibility(
         exterior,
         far_side,
         card,
-        (batch_sort, parent, fade_mats, render_fade, pending_appear),
+        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>| {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
         // and material twin swaps on the ~20k hidden/parked parts in a city.
@@ -232,11 +235,9 @@ pub(super) fn apply_model_visibility(
         // A billboard card draws only while its model does.
         // Entity-lane cards only: a placement's card is `ExteriorScene` and gated below. An
         // unreadable owner fails open, as that is `face_billboards`' despawn case.
-        if !exterior
-            && card
-                .and_then(crate::billboard::BillboardCard::follows)
-                .is_some_and(|o| !card_owners.get(o))
-        {
+        let owner = card.and_then(crate::billboard::BillboardCard::follows);
+        let over = above.judge(owner.or(parent.map(ChildOf::parent)));
+        if !exterior && owner.is_some() && !over.shown {
             hide(&mut vis);
             return;
         }
@@ -306,6 +307,18 @@ pub(super) fn apply_model_visibility(
         // `Inherited`, not `Visible`, so a hidden parent root still hides its children.
         if *vis != Visibility::Inherited {
             *vis = Visibility::Inherited;
+        }
+        // The draw walks the models the culls linked (`0x821c7f`), and a shadow map gathers its own:
+        // a map entity by its box (`0x7bb9d0`), a doodad or a map object into the bands. The rest is
+        // judged on the frame a cull keeps it.
+        let kept = kept.is_none_or(|k| k.0) && over.kept;
+        let cast = if distance_culled {
+            inputs.casts.bands()
+        } else {
+            over.taken
+        };
+        if !over.shown || !(kept || cast) {
+            return;
         }
         shown.push(entity);
 
@@ -558,6 +571,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         let owner = app.world_mut().spawn(Visibility::Inherited).id();
@@ -612,6 +626,55 @@ mod tests {
         );
     }
 
+    /// The draw walks the models the culls linked (`0x821c7f`): a batch of one they left out is
+    /// not handed to the fills, but to a shadow map that takes its model (`0x7bb9d0`), the bands
+    /// for a doodad.
+    #[test]
+    fn a_left_out_models_batches_go_to_the_shadow_maps_alone() {
+        use crate::ext_shadow::EntityCasts;
+        use crate::scene_list::{SceneCast, SceneKept};
+        let mut app = visibility_app();
+        let part = |kind| {
+            let blend = ModelBlend::Opaque;
+            (
+                ModelPart { kind, blend },
+                GlobalTransform::IDENTITY,
+                Visibility::Inherited,
+            )
+        };
+        let world = app.world_mut();
+        let mut batch_of = |kept: bool, cast: bool| {
+            let root = world
+                .spawn((Visibility::Inherited, SceneKept(kept), SceneCast(cast)))
+                .id();
+            let mount = world.spawn((Visibility::Inherited, ChildOf(root))).id();
+            world
+                .spawn((part(ModelKind::Creature), ChildOf(mount)))
+                .id()
+        };
+        let kept = batch_of(true, false);
+        let caster = batch_of(false, true);
+        let out = batch_of(false, false);
+        let doodad = world
+            .spawn((part(ModelKind::Doodad), SceneKept(false)))
+            .id();
+        let mut handed = |mode: u8| {
+            app.insert_resource(EntityCasts::new(mode, Vec3::NEG_Y, None));
+            app.update();
+            let mut parts = app
+                .world_mut()
+                .resource_mut::<crate::scene_draw::ShownParts>();
+            parts.walked_now()
+        };
+        let one_map = handed(2);
+        assert!(one_map.contains(&kept) && one_map.contains(&caster));
+        assert!(!one_map.contains(&out) && !one_map.contains(&doodad));
+        assert_eq!(one_map.len(), 2);
+        let bands = handed(3);
+        assert!(bands.contains(&doodad) && !bands.contains(&out));
+        assert_eq!(handed(0).len(), 2, "the maps' reach is on the root already");
+    }
+
     /// A doodad's range is its position, so a step across the far wall flips it.
     #[test]
     fn a_doodad_is_judged_where_it_stands() {
@@ -623,6 +686,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         app.world_mut().spawn((
@@ -663,6 +727,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         app.world_mut().spawn((
@@ -738,6 +803,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         app.world_mut().spawn((
@@ -790,6 +856,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         // No camera: the distance fade stays at 1, so only the batch alpha is in play.
@@ -868,6 +935,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         let cutout: Handle<WowModelMaterial> =
@@ -926,6 +994,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         // A portal-less prop's pool: its instance has no latch, so `portal_ok` fails open and the
@@ -1002,6 +1071,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::ext_shadow::EntityCasts>()
             .init_resource::<crate::scene_draw::ShownParts>();
         app
     }
