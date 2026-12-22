@@ -394,16 +394,16 @@ fn unit_has_health(store: &ObjectStore) -> bool {
 fn posed_parts<'a>(
     kids: &Children,
     parts: &'a PosedParts,
+    shown: &benilla_world::scene_draw::SceneShown,
     is_self: bool,
 ) -> Vec<(&'a Mesh3d, &'a benilla_world::rig_palette::RigPart)> {
     kids.iter()
+        .filter(|&c| !is_self || shown.get(c))
         .filter_map(|c| parts.get(c).ok())
-        .filter(|(_, _, drawn, pick_mesh, mat_anim)| {
-            (!is_self || drawn.is_none_or(|v| v.get()))
-                && pick_mesh.is_none_or(|pm| !pm.0.hit_skip)
-                && mat_anim.is_none_or(|m| m.current > 0.0)
+        .filter(|(_, _, pick_mesh, mat_anim)| {
+            pick_mesh.is_none_or(|pm| !pm.0.hit_skip) && mat_anim.is_none_or(|m| m.current > 0.0)
         })
-        .map(|(mesh, part, _, _, _)| (mesh, part))
+        .map(|(mesh, part, _, _)| (mesh, part))
         .collect()
 }
 
@@ -420,7 +420,6 @@ type UnitRoots<'w, 's> = Query<
         Option<&'static ObjectStore>,
         Option<&'static Children>,
         Option<&'static crate::entities::mount::MountChild>,
-        Option<&'static InheritedVisibility>,
         Option<&'static HeldAttached>,
         Option<&'static benilla_world::model_render::UnitModelHidden>,
     ),
@@ -437,7 +436,6 @@ type ModelBoundsQuery<'w, 's> = Query<
         Option<&'static AnimDriver>,
         Option<&'static AnimationTransitions>,
         Option<&'static crate::entities::IdleSeqBounds>,
-        Option<&'static InheritedVisibility>,
     ),
 >;
 
@@ -449,7 +447,6 @@ type PosedParts<'w, 's> = Query<
     (
         &'static Mesh3d,
         &'static benilla_world::rig_palette::RigPart,
-        Option<&'static InheritedVisibility>,
         Option<&'static benilla_world::interact::PickMesh>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
     ),
@@ -477,10 +474,10 @@ type BoxParts<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
         &'static ChildOf,
         &'static Aabb,
         &'static GlobalTransform,
-        Option<&'static InheritedVisibility>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
     ),
     With<CreaturePickPart>,
@@ -501,6 +498,8 @@ pub(super) struct HitUnits<'w, 's> {
     parts: PosedParts<'w, 's>,
     /// The box fallback: every `CreaturePickPart`, the fallback cube included.
     boxes: BoxParts<'w, 's>,
+    /// What the scene drew last frame.
+    shown: benilla_world::scene_draw::SceneShown<'w, 's>,
     /// A unit model's billboard batches, world roots that follow a joint or anchor under it, with
     /// their animated material alpha.
     #[allow(clippy::type_complexity)]
@@ -634,15 +633,13 @@ impl HitUnits<'_, '_> {
                 }
             }
         }
-        for (entity, is_self, gt, net, store, children, mount_child, drawn, held, hidden) in
-            &self.roots
-        {
+        for (entity, is_self, gt, net, store, children, mount_child, held, hidden) in &self.roots {
             if !state.is_candidate(entity, net.kind, is_self, store) {
                 continue;
             }
             // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out
             // by this rule, not by its exclusion from the box fallback.
-            if !drawn.is_none_or(|v| v.get()) {
+            if !self.shown.get(entity) {
                 continue;
             }
             // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): the hit test never sees it.
@@ -689,11 +686,11 @@ impl HitUnits<'_, '_> {
             // clickable through its mount or rider and a partless trigger creature through its
             // held weapon.
             for root in pick_model_roots(entity, worn, mount_child.map(|mc| mc.0)) {
-                let bounds_row = self.model_bounds.get(root).ok();
-                if bounds_row.is_some_and(|(_, _, _, _, vis)| vis.is_some_and(|v| !v.get())) {
+                if !self.shown.get(root) {
                     continue;
                 }
-                let seq_bounds = bounds_row.and_then(|(anims, drv, tr, idle, _)| {
+                let bounds_row = self.model_bounds.get(root).ok();
+                let seq_bounds = bounds_row.and_then(|(anims, drv, tr, idle)| {
                     anims
                         .and_then(|a| {
                             drv.and_then(|d| d.active_anim())
@@ -722,7 +719,7 @@ impl HitUnits<'_, '_> {
                 let Ok(kids) = self.child_sets.get(root) else {
                     continue;
                 };
-                let sk = posed_parts(kids, &self.parts, is_self);
+                let sk = posed_parts(kids, &self.parts, &self.shown, is_self);
                 // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
                 // A model whose every skinned batch is at alpha 0 stays in the list with none: its
                 // billboard batches may still be drawn (a dead ghost's hood, `Ghost.m2`).
@@ -786,9 +783,9 @@ impl HitUnits<'_, '_> {
     ) -> (Option<BoxHit>, Option<BoxHit>) {
         let mut best_primary: Option<(f32, Entity)> = None;
         let mut best_low: Option<(f32, Entity)> = None;
-        for (child_of, aabb, gt, drawn, mat_anim) in &self.boxes {
+        for (part, child_of, aabb, gt, mat_anim) in &self.boxes {
             // Not drawn or zero animated alpha: not clickable (`0x81daf0`).
-            if !drawn.is_none_or(|v| v.get()) || mat_anim.is_some_and(|m| m.current <= 0.0) {
+            if !self.shown.get(part) || mat_anim.is_some_and(|m| m.current <= 0.0) {
                 continue;
             }
             let parent = child_of.parent();
@@ -802,7 +799,7 @@ impl HitUnits<'_, '_> {
             // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): no box pick either.
             if root
                 .as_ref()
-                .is_some_and(|root| root.9.is_some_and(|h| h.hidden))
+                .is_some_and(|root| root.8.is_some_and(|h| h.hidden))
             {
                 continue;
             }
@@ -813,7 +810,7 @@ impl HitUnits<'_, '_> {
                 continue;
             }
             // If the unrigged model carries sequence bounds, enforce `0x81cff0` here too.
-            if let Ok((anims, drv, tr, idle, _)) = self.model_bounds.get(parent) {
+            if let Ok((anims, drv, tr, idle)) = self.model_bounds.get(parent) {
                 let seq_bounds = anims
                     .and_then(|a| {
                         drv.and_then(|d| d.active_anim())
@@ -1733,11 +1730,13 @@ mod tests {
                 ))
                 .id()
         };
-        let shown = part(&mut world, InheritedVisibility::VISIBLE);
-        part(&mut world, InheritedVisibility::HIDDEN);
+        let shown = part(&mut world, Visibility::Inherited);
+        part(&mut world, Visibility::Hidden);
         let count = move |is_self: bool| {
-            move |kids: Query<&Children>, parts: PosedParts| {
-                posed_parts(kids.get(root).expect("the parts"), &parts, is_self).len()
+            move |kids: Query<&Children>,
+                  parts: PosedParts,
+                  shown: benilla_world::scene_draw::SceneShown| {
+                posed_parts(kids.get(root).expect("the parts"), &parts, &shown, is_self).len()
             }
         };
         assert_eq!(world.run_system_once(count(false)).unwrap(), 2);
@@ -1746,7 +1745,7 @@ mod tests {
             1,
             "ours: only the drawn part"
         );
-        world.entity_mut(shown).insert(InheritedVisibility::HIDDEN);
+        world.entity_mut(shown).insert(Visibility::Hidden);
         assert_eq!(
             world.run_system_once(count(true)).unwrap(),
             0,
@@ -1913,7 +1912,7 @@ mod tests {
                     scale: 1.0,
                 },
                 GlobalTransform::from_translation(root),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 foe(),
                 anims,
                 AnimDriver::playing_gait(0),
@@ -1939,7 +1938,7 @@ mod tests {
             ChildOf(unit),
             Mesh3d(mesh),
             benilla_world::rig_palette::RigPart(unit),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         // The palette is written from the joints' globals, as each frame's compose leaves them.
         app.update();
@@ -2082,7 +2081,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             GlobalTransform::default(),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
     }
 
@@ -2102,7 +2101,7 @@ mod tests {
                     scale: 1.0,
                 },
                 GlobalTransform::default(),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
             ))
             .id();
         pick_box(&mut world, me);
@@ -2148,7 +2147,7 @@ mod tests {
                     scale: 1.0,
                 },
                 at,
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 store(0x2),
             ))
             .id();
@@ -2164,7 +2163,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             at,
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         let pick = |app: &mut App| {
             app.world_mut()
@@ -2300,7 +2299,7 @@ mod tests {
                     scale: 1.0,
                 },
                 at,
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 store(0x2),
             ))
             .id();
@@ -2316,7 +2315,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             at,
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         let mount = app.world_mut().spawn(ChildOf(unit)).id();
         app.world_mut()
@@ -2427,7 +2426,7 @@ mod tests {
                         scale: 1.0,
                     },
                     GlobalTransform::default(),
-                    InheritedVisibility::VISIBLE,
+                    Visibility::Inherited,
                     corpse,
                 ))
                 .id();
@@ -2502,7 +2501,7 @@ mod tests {
                     scale: 1.0,
                 },
                 at,
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 store,
             ))
             .id();
@@ -2511,7 +2510,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             at,
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         body
     }
@@ -3571,7 +3570,7 @@ mod tests {
                     scale: 1.0,
                 },
                 GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0)),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 fx::corpse(fx::HUMAN, true),
             ))
             .id();
@@ -3580,7 +3579,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0)),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         let chest = object_at(&mut world, 20, Vec3::ZERO);
         assert_eq!(

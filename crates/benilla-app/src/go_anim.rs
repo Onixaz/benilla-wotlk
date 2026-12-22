@@ -23,7 +23,7 @@ use bevy::animation::RepeatAnimation;
 use bevy::prelude::*;
 use std::time::Duration;
 
-use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent};
+use crate::creature_anim::{advance_track, scan_events};
 use crate::net::{GuidIndex, ObjectStore};
 use benilla_protocol::field::gameobject_state_of;
 use benilla_world::schedule::WorldStage;
@@ -965,7 +965,7 @@ pub(crate) fn fire_go_keys(
     player: &AnimationPlayer,
     frame: &crate::creature_anim::EventFrame<'_>,
     last: &mut crate::creature_anim::TrackMemory,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl crate::creature_anim::events::KeyOut,
 ) {
     let playing = anims
         .clips

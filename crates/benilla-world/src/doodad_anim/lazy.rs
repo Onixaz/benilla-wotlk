@@ -209,6 +209,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    kept: true,
                     linked: false,
                     active: false,
                     drawn: false,

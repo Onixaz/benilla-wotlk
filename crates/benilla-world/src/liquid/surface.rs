@@ -1604,8 +1604,8 @@ mod tests {
         );
     }
 
-    /// An ADT surface carries `ExteriorScene` and none of the components `UnownedSceneFilter`
-    /// excludes, so the exterior cull reaches it.
+    /// An ADT surface is exterior scene and none of the kinds another cull owns, so the liquid cull
+    /// is its one `Visibility` writer.
     #[test]
     fn an_adt_liquid_surface_is_tagged_exterior_scene() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1638,15 +1638,13 @@ mod tests {
         let e = app.world().entity(spawned[0]);
         assert!(
             e.contains::<crate::exterior_cull::ExteriorScene>(),
-            "an open-world liquid surface is exterior scene — untagged, the window cull never \
-             queries it and the lake draws through a sealed ceiling"
+            "an open-world liquid surface is exterior scene"
         );
         assert!(
             e.contains::<LiquidSurface>(),
-            "…and is still a liquid surface, its own cull's one Visibility writer (the exterior \
-             walk excludes it)"
+            "and a liquid surface, whose cull hides it"
         );
-        // The other exclusions in `UnownedSceneFilter`.
+        // The kinds another cull owns.
         assert!(!e.contains::<crate::model_render::ModelPart>());
         assert!(!e.contains::<crate::wmo_portal::WmoGroupVis>());
         assert!(!e.contains::<crate::world_unit::WorldUnit>());

@@ -482,6 +482,7 @@ impl Plugin for TerrainPlugin {
                 merge::log_blob_vis
                     // An instrument with no 12340 counterpart, with the render that reads the cull.
                     .in_set(crate::schedule::WorldWork::Render)
+                    .before(crate::scene_draw::ViewFill)
                     .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )

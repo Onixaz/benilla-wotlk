@@ -169,7 +169,6 @@ fn assert_freezes_with_parent(app: &mut App, parent: Entity, link: Entity) {
             Transform::default(),
             GlobalTransform::default(),
             Visibility::default(),
-            InheritedVisibility::VISIBLE,
         ))
         .id();
     attach_fx(
@@ -317,7 +316,7 @@ fn a_planted_world_effect_keeps_ticking_when_its_caster_unlinks() {
     // The minimal app runs no visibility propagation; the grown tree reports the plant visible.
     app.world_mut()
         .entity_mut(plant)
-        .insert(InheritedVisibility::VISIBLE);
+        .insert(Visibility::Inherited);
     for _ in 0..4 {
         app.update();
     }
@@ -636,7 +635,6 @@ fn an_attachment_track_hiding_the_slot_freezes_the_effects_until_shown() {
             Transform::default(),
             GlobalTransform::default(),
             Visibility::default(),
-            InheritedVisibility::VISIBLE,
         ))
         .id();
     attach_fx(

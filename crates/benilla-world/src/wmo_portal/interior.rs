@@ -99,8 +99,8 @@ impl UnitWmoRoom {
         self.room
     }
 
-    /// The other groups of the room's placement the body is linked into: the draw election's
-    /// further rooms ([`super::room_pvs_visible`]).
+    /// The other groups of the room's placement the body is linked into: the room
+    /// walk's further rooms (`0x793270`).
     pub fn also_linked(&self) -> &[u16] {
         &self.also
     }
@@ -1845,22 +1845,6 @@ mod tests {
         assert!(
             unit_claim.also_linked().is_empty(),
             "a unit links into one room"
-        );
-
-        let drawn = |e: Entity| {
-            move |rooms: Query<&UnitWmoRoom>,
-                  instances: Query<&WmoPortalInstance>,
-                  wmos: Res<Assets<WmoModel>>| {
-                super::super::room_pvs_visible(rooms.get(e).ok(), &instances, &wmos)
-            }
-        };
-        assert!(
-            world.run_system_once(drawn(object)).unwrap(),
-            "room 0 is dark, room 1 is lit: the object draws with room 1"
-        );
-        assert!(
-            !world.run_system_once(drawn(body)).unwrap(),
-            "the unit's one room is dark"
         );
     }
 

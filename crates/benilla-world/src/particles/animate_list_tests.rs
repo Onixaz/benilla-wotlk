@@ -5,7 +5,6 @@
 use super::*;
 use crate::doodad_anim::DoodadAnimHost;
 use bevy::camera::primitives::Frustum;
-use bevy::camera::visibility::InheritedVisibility;
 use bevy::camera::{Camera, PerspectiveProjection, Projection};
 use bevy::ecs::system::RunSystemOnce;
 use bevy::time::TimeUpdateStrategy;
@@ -63,6 +62,7 @@ fn spawn_host(app: &mut App, at: [f32; 3], linked: bool) -> Entity {
         window_hi: f32::NEG_INFINITY,
         anim_id: None,
         linked,
+        kept: true,
         active: false,
         drawn: false,
         parked_at: 0.0,
@@ -274,7 +274,7 @@ fn a_hidden_attached_models_emitter_freezes_until_shown() {
         .world_mut()
         .spawn((
             GlobalTransform::from_translation(center),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ))
         .id();
     let e = spawn_framed(
@@ -294,9 +294,7 @@ fn a_hidden_attached_models_emitter_freezes_until_shown() {
     }
     let (live, age) = pool(&app, e);
     assert!(live > 0 && age > 0.0, "shown it emits ({live}, {age})");
-    app.world_mut()
-        .entity_mut(child)
-        .insert(InheritedVisibility::HIDDEN);
+    app.world_mut().entity_mut(child).insert(Visibility::Hidden);
     for _ in 0..4 {
         app.update();
     }
@@ -307,7 +305,7 @@ fn a_hidden_attached_models_emitter_freezes_until_shown() {
     );
     app.world_mut()
         .entity_mut(child)
-        .insert(InheritedVisibility::VISIBLE);
+        .insert(Visibility::Inherited);
     app.update();
     let (_, resumed) = pool(&app, e);
     assert!(
@@ -376,7 +374,7 @@ fn an_attachment_visibility_track_freezes_the_childs_emitter_until_shown() {
         .world_mut()
         .spawn((
             GlobalTransform::from_translation(center),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
             crate::model_fade::ParentModel(parent),
             crate::scene_list::AttachedSlot(0),
         ))
@@ -431,25 +429,20 @@ fn an_attachment_visibility_track_freezes_the_childs_emitter_until_shown() {
     assert!(pool(&app, e).0 > live, "an id with no hiding track shows");
 }
 
-/// The scene gate hides and shows a child root in PostUpdate before `VisibilityPropagate`: the
+/// The scene gate hides and shows a child root ahead of the frame's draw: the
 /// emitters' visibility check reads this frame's `Visibility` writes, not the previous frame's
 /// propagated flag, so a just-shown child emits on that frame.
 #[test]
-fn a_just_shown_child_root_is_visible_before_visibility_propagates() {
+fn a_just_shown_child_root_is_visible_this_frame() {
     use bevy::camera::visibility::Visibility;
 
     let mut app = App::new();
     app.add_plugins(bevy::MinimalPlugins);
-    let parent = app
-        .world_mut()
-        .spawn((Visibility::Inherited, InheritedVisibility::VISIBLE))
-        .id();
+    let parent = app.world_mut().spawn(Visibility::Inherited).id();
     let child = app
         .world_mut()
         .spawn((
             Visibility::Inherited,
-            // The previous frame's verdict, when the gate hid the root.
-            InheritedVisibility::HIDDEN,
             crate::model_fade::ParentModel(parent),
             crate::scene_list::AttachedSlot(0),
             ChildOf(parent),
@@ -459,13 +452,8 @@ fn a_just_shown_child_root_is_visible_before_visibility_propagates() {
         .world_mut()
         .run_system_once(move |links: crate::scene_list::ModelLinks| links.shown(child, 0.0))
         .expect("the links system runs");
-    assert!(
-        seen,
-        "the gate's live Inherited write shows the child before propagation"
-    );
-    app.world_mut()
-        .entity_mut(child)
-        .insert((Visibility::Hidden, InheritedVisibility::VISIBLE));
+    assert!(seen, "the gate's live Inherited write shows the child");
+    app.world_mut().entity_mut(child).insert(Visibility::Hidden);
     let seen = app
         .world_mut()
         .run_system_once(move |links: crate::scene_list::ModelLinks| links.shown(child, 0.0))
@@ -547,7 +535,7 @@ fn an_attachment_visibility_track_samples_the_record_bones_overlay_sequence() {
     let parent = world.spawn((track(true, false), player, anims)).id();
     let child = world
         .spawn((
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
             crate::model_fade::ParentModel(parent),
             crate::scene_list::AttachedSlot(0),
         ))

@@ -152,13 +152,8 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
             // The placement's own identity: the pick names it alike whichever lane draws it.
             (*f.object).clone(),
         ));
-        if admitted {
-            e.insert(bevy::camera::visibility::InheritedVisibility::VISIBLE);
-        } else {
-            e.insert((
-                Visibility::Hidden,
-                bevy::camera::visibility::InheritedVisibility::HIDDEN,
-            ));
+        if !admitted {
+            e.insert(Visibility::Hidden);
         }
         if let Some(aabb) = b.aabb {
             e.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -474,8 +469,8 @@ pub(super) fn cull_cells(
                 continue;
             }
             // ADT doodads are exterior scene: from inside a WMO they draw only through a window.
-            // Deviation: the whole baked cell on its box, where the reference tests each
-            // placement's sphere; the admitted cell holds every placement the window reaches.
+            // Performance deviation: the whole baked 133 yd cell on its box, as one draw, where
+            // 12340 tests each placement's sphere (`0x799980`); no placement it keeps is lost.
             if !gate.admits(
                 &GlobalTransform::from_translation(draw.origin),
                 Some(&draw.aabb),

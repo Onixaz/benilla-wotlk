@@ -262,7 +262,7 @@ fn birth_age(is_burst: bool, dt: f32, rng: &mut u32) -> f32 {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Owners<'w, 's> {
     transforms: Query<'w, 's, &'static GlobalTransform, crate::particles::NoEffect>,
-    visibility: Query<'w, 's, &'static InheritedVisibility>,
+    visibility: crate::scene_draw::Shown<'w, 's, crate::scene_list::OwnVisFilter>,
     /// The transport the owner's model rides, if any: world-mode particles' stored frame.
     rides: crate::ride_frame::RideFrames<'w, 's>,
     /// The model roots' scene animate list membership written by the frame's culls.
@@ -283,9 +283,9 @@ impl Owners<'_, '_> {
         self.transforms.get(owner).ok().map(|gt| gt.translation())
     }
 
-    /// Is the owner's model undrawn (last propagate's verdict)? An unreadable owner is not hidden.
+    /// Is the owner's model hidden in its hierarchy? An unreadable owner is not hidden.
     fn hidden(&self, owner: Entity) -> bool {
-        matches!(self.visibility.get(owner), Ok(v) if !v.get())
+        !self.visibility.get(owner)
     }
 
     /// Is the model's particle-list bit clear (`0x730fd3`, `0x731027`-`0x731082`)?

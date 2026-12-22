@@ -1024,6 +1024,7 @@ pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
 /// The model-render lane's registrations.
 pub fn plugin(app: &mut App) {
     sort::plugin(app);
+    app.init_resource::<crate::scene_draw::ShownParts>();
     // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
     // its pick sees this frame's side, after the fade resolve, and after the batch's sampled
     // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`).
@@ -1063,7 +1064,8 @@ pub fn plugin(app: &mut App) {
         PostUpdate,
         visibility::trace_model_visibility
             // An instrument with no 12340 counterpart, with the render that reads the cull.
-            .in_set(crate::schedule::WorldWork::Render),
+            .in_set(crate::schedule::WorldWork::Render)
+            .before(crate::scene_draw::ViewFill),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(
@@ -1075,7 +1077,7 @@ pub fn plugin(app: &mut App) {
     );
     // A material becomes an asset the frame something visible binds it, after the scene animate's
     // batch-alpha writers that can move a part onto its blend twin (`ModelAlphaSet`): before the
-    // store publishes its queued `Added` event and before `VisibilityPropagate` clears what it
+    // store publishes its queued `Added` event and before the views' fill moves what it
     // reads, so a twin first bound in the animate draws on that frame.
     app.add_systems(
         PostUpdate,
@@ -1085,10 +1087,10 @@ pub fn plugin(app: &mut App) {
             .in_set(crate::schedule::WorldWork::Scene)
             .after(crate::schedule::ModelAlphaSet)
             .before(bevy::asset::AssetEventSystems)
-            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            .before(crate::scene_draw::ViewFill),
     );
-    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's propagated verdict (the
-    // authority runs in the scene animate's `PostUpdate`, after this world update).
+    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's hides (the authority
+    // runs in the scene animate's `PostUpdate`, after this world update).
     if park::enabled() {
         app.add_systems(
             Update,
@@ -1160,6 +1162,8 @@ pub struct ForcedProjection;
 
 /// A spawned model submesh's subsystem and blend layer, which the panel toggles on.
 #[derive(Component, Clone, Copy)]
+#[require(crate::scene_list::SceneKept)]
+#[component(on_add = crate::scene_draw::part_lands)]
 pub struct ModelPart {
     pub kind: ModelKind,
     pub blend: ModelBlend,

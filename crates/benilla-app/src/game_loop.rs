@@ -648,11 +648,10 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain(),
         );
-        // The scene's shows and hides land ahead of Bevy's visibility pass, which the render reads.
+        // The scene's culls, shows and hides land ahead of the views' fill, which the render reads.
         app.configure_sets(
             PostUpdate,
-            PostPaint::Scene
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            PostPaint::Scene.before(benilla_world::scene_draw::ViewFill),
         );
         app.configure_sets(
             PostUpdate,
@@ -665,6 +664,14 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain()
                 .in_set(PostPaint::Render),
+        );
+        // The model frames', booths' and minimap's views list what the steps above built.
+        app.configure_sets(
+            PostUpdate,
+            benilla_world::scene_draw::LayerFill
+                .in_set(PostPaint::Render)
+                .after(RenderStep::Layers)
+                .before(RenderStep::Read),
         );
         app.add_systems(
             Update,

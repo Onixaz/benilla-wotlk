@@ -286,6 +286,7 @@ fn effects_app() -> App {
     app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
     app.init_resource::<ViewDistance>();
     app.init_resource::<AnimateList>();
+    app.init_resource::<benilla_world::scene_list::GroupCulls>();
     app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
     app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
     app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();

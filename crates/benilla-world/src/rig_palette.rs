@@ -859,8 +859,8 @@ pub struct RigPart(pub Entity);
 /// every rig with a joint whose `GlobalTransform` changed.
 fn compute_rig_palettes(
     changed: Query<&RigJoint, Changed<GlobalTransform>>,
-    rigs: Query<(&RigSkin, Option<&InheritedVisibility>)>,
-    revealed: Query<Entity, (With<RigSkin>, Changed<InheritedVisibility>)>,
+    rigs: Query<&RigSkin>,
+    shown: crate::scene_draw::Shown,
     mut gone: RemovedComponents<RigSkin>,
     worlds: Query<Ref<GlobalTransform>>,
     ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
@@ -872,15 +872,15 @@ fn compute_rig_palettes(
         stale.remove(&root);
     }
     let mut dirty_rigs: HashSet<Entity> = changed.iter().map(|j| j.0).collect();
-    dirty_rigs.extend(revealed.iter().filter(|e| stale.contains(e)));
+    dirty_rigs.extend(stale.iter().filter(|&&e| shown.get(e)));
     for root in dirty_rigs {
-        let Ok((rig, shown)) = rigs.get(root) else {
+        let Ok(rig) = rigs.get(root) else {
             continue; // allocation failed at spawn (bind-pose fallback) or already torn down
         };
         // A hidden rig's palette feeds no draw: a crowd's walking bodies out of view would
         // rewrite and upload every attachment each frame. A holder outside the visibility tree
         // (a booth's) counts as shown.
-        if shown.is_some_and(|v| !v.get()) {
+        if !shown.get(root) {
             stale.insert(root);
             continue;
         }
@@ -1257,12 +1257,11 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 // The world render's slot (`0x4f8ea0` at `0x4fb03d`), which draws the world's M2
                 // scene (`0x823cb0` at `0x4f911d`).
-                .in_set(crate::schedule::WorldWork::Render)
-                // After the last joint-world writer, the billboard joint pass in the world update
-                // (`WorldWork::Update` runs first), which rewrites joint `GlobalTransform`s in
-                // place. After this frame's inherited visibility too, so a rig revealed this frame
-                // is written before it draws.
-                .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                .in_set(crate::schedule::WorldWork::Render),
+            // After the last joint-world writer, the billboard joint pass in the world update
+            // (`WorldWork::Update` runs first), which rewrites joint `GlobalTransform`s in
+            // place. The scene's shows and hides are in too
+            // (`WorldWork::Scene`), so a rig revealed this frame is written before it draws.
         );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
@@ -1408,7 +1407,7 @@ mod tests {
         let slot = skin.slot;
         let holder = app
             .world_mut()
-            .spawn((skin, GlobalTransform::IDENTITY, InheritedVisibility::HIDDEN))
+            .spawn((skin, GlobalTransform::IDENTITY, Visibility::Hidden))
             .id();
         app.world_mut().entity_mut(joint).insert(RigJoint(holder));
         let at = |x: f32| GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0));
@@ -1434,7 +1433,7 @@ mod tests {
         app.update();
         app.world_mut()
             .entity_mut(holder)
-            .insert(InheritedVisibility::VISIBLE);
+            .insert(Visibility::Inherited);
         app.update();
         assert!(
             (row_x(&app) - 5.0).abs() < 1e-3,

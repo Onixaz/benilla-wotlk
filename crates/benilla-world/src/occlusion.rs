@@ -1920,6 +1920,8 @@ pub struct OcclusionQueries {
     queries: AtomicU32,
     volume_hits: AtomicU32,
     buffer_hits: AtomicU32,
+    /// The chunk walk ran since the last [`Self::clear`].
+    walked: bool,
 }
 
 impl Default for OcclusionQueries {
@@ -1932,6 +1934,7 @@ impl Default for OcclusionQueries {
             queries: AtomicU32::new(0),
             volume_hits: AtomicU32::new(0),
             buffer_hits: AtomicU32::new(0),
+            walked: false,
         }
     }
 }
@@ -1943,6 +1946,12 @@ impl OcclusionQueries {
         self.volumes.clear();
         self.buffer.clear();
         self.reset_counts();
+        self.walked = false;
+    }
+
+    /// Whether this frame's chunk walk built the render-chunk list (`0x799d40`).
+    pub fn walked(&self) -> bool {
+        self.walked
     }
 
     /// Selects the static tables the builds read; the 12340 data-section tables stay the default.
@@ -1981,6 +1990,7 @@ impl OcclusionQueries {
         areas: Option<&AreaOrder>,
         culling: bool,
     ) {
+        self.walked = true;
         self.buffer.build_with_world(
             frame,
             &self.volumes,
@@ -2003,6 +2013,7 @@ impl OcclusionQueries {
         culling: bool,
         wmo_occluders: impl IntoIterator<Item = (Vec3, Vec3)>,
     ) {
+        self.walked = true;
         self.buffer.build_with_world(
             frame,
             &self.volumes,

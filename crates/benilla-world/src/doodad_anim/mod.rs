@@ -291,6 +291,8 @@ pub struct DoodadAnimHost {
     /// each frame: the animate drains the list at the frame's end (`0x821c09`-`0x821c28`), so a
     /// host no cull sets is unlinked.
     pub linked: bool,
+    /// The [`crate::scene_list::SceneKept`] last left on the batches; they are born kept.
+    pub kept: bool,
     /// Whether the host's animation is ticking: the animate list's verdict, or the draw set for a
     /// prop riding a mover. The gate applies [`Self::linked`] as an edge to it.
     pub active: bool,
@@ -349,7 +351,7 @@ fn apply_host_sequence(
 /// bakes no world point, so its [`DoodadAnimHost::fade`] is only host-relative there.
 #[derive(Component, Clone, Copy, Debug)]
 #[component(storage = "SparseSet")]
-pub(crate) struct MoverGate {
+pub struct MoverGate {
     /// The model-space bound centre the fade sphere is built around.
     pub(crate) center: Vec3,
     /// The model-space sphere radius, before any placement scale.
@@ -368,6 +370,11 @@ impl MoverGate {
 }
 
 impl DoodadAnimHost {
+    /// The placement's batches.
+    pub fn batches(&self) -> &[Entity] {
+        &self.meshes
+    }
+
     /// A synthetic host with its rooms and clip set directly, for dependent-crate tests.
     #[cfg(feature = "test-support")]
     pub fn staged(
@@ -393,6 +400,7 @@ impl DoodadAnimHost {
             window_hi: f32::NEG_INFINITY,
             anim_id: None,
             linked: false,
+            kept: true,
             active,
             drawn: active,
             parked_at: 0.0,
@@ -446,6 +454,7 @@ impl DoodadAnimHost {
             window_hi: f32::NEG_INFINITY,
             anim_id: None,
             linked: false,
+            kept: true,
             active,
             drawn: active,
             parked_at: 0.0,
@@ -1097,6 +1106,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    kept: true,
                     linked: false,
                     active: false,
                     drawn: false,
@@ -1247,6 +1257,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::NEG_INFINITY,
                     anim_id: Some(0),
+                    kept: true,
                     linked: false,
                     active: true,
                     drawn: true,
@@ -1286,6 +1297,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::NEG_INFINITY,
                     anim_id: None,
+                    kept: true,
                     linked: false,
                     active: true,
                     drawn: true,
@@ -1367,6 +1379,7 @@ mod tests {
                     // A gseq-only host: never armed until a sequence is asked for.
                     window_hi: f32::NEG_INFINITY,
                     anim_id: None,
+                    kept: true,
                     linked: false,
                     active: true,
                     drawn: true,
@@ -1481,6 +1494,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::NEG_INFINITY,
                     anim_id: None,
+                    kept: true,
                     linked: false,
                     active: true,
                     drawn: true,
@@ -1583,6 +1597,7 @@ mod tests {
                     // Far future: no window may expire and change the armed clip mid-test.
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    kept: true,
                     linked: true,
                     active: false,
                     drawn: false,
@@ -1718,6 +1733,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    kept: true,
                     linked: false,
                     active: false,
                     drawn: false,
@@ -1793,6 +1809,7 @@ mod tests {
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
                     linked,
+                    kept: true,
                     active,
                     drawn: false,
                     parked_at: 0.0,
@@ -1899,6 +1916,7 @@ mod tests {
                         armed_at: 0.0,
                         window_hi: f32::INFINITY,
                         anim_id: Some(0),
+                        kept: true,
                         linked: false,
                         active: true,
                         drawn: true,
@@ -1971,6 +1989,7 @@ mod tests {
                         armed_at: 0.0,
                         window_hi: f32::INFINITY,
                         anim_id: Some(0),
+                        kept: true,
                         linked: false,
                         active,
                         drawn,
@@ -2037,6 +2056,7 @@ mod tests {
             anim_id: Some(0),
             // Parked, and the clock still answers: honouring the animate set is the caller's job.
             linked: false,
+            kept: true,
             active: false,
             drawn: false,
             parked_at: 0.0,
@@ -2103,6 +2123,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    kept: true,
                     linked: false,
                     active: false,
                     drawn: false,

@@ -1959,7 +1959,6 @@ mod tests {
                 Transform::default(),
                 GlobalTransform::default(),
                 Visibility::default(),
-                InheritedVisibility::VISIBLE,
             ))
             .id();
         app.world_mut()
@@ -2264,7 +2263,6 @@ mod tests {
                 Transform::default(),
                 GlobalTransform::default(),
                 Visibility::default(),
-                InheritedVisibility::VISIBLE,
             ))
             .id();
         app.world_mut()
@@ -2798,7 +2796,7 @@ mod tests {
         // Shown, as the visibility pass this app omits propagates it.
         app.world_mut()
             .entity_mut(prop)
-            .insert(bevy::camera::visibility::InheritedVisibility::VISIBLE);
+            .insert(Visibility::Inherited);
         let trail = app
             .world_mut()
             .query_filtered::<Entity, With<benilla_world::ribbons::RibbonTrail>>()

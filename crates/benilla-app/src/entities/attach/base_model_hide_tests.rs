@@ -171,9 +171,7 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
             .get::<benilla_world::billboard::BillboardCard>(card)
             .and_then(|c| c.follows())
             .expect("the card follows its anchor");
-        world
-            .entity_mut(owner)
-            .insert(bevy::camera::visibility::InheritedVisibility::VISIBLE);
+        world.entity_mut(owner).insert(Visibility::Inherited);
         card
     } else {
         let parts: Vec<Entity> = world

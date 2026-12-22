@@ -149,6 +149,20 @@ pub struct DoodadOrder {
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SceneAnimLinked(pub bool);
 
+/// Whether this frame's culls kept a model for the scene to draw. A model they set animating only
+/// by its distance (the left-out pass within 33.3 yd, `0x793510`; the doodad culls' 10 yd rule,
+/// `0x799a79`, `0x7988fc`, `0x799c18`) is not kept. On a unit's or GameObject's root it covers the
+/// batches under it; a placed doodad's is on each of its batches. Kept until a cull says
+/// otherwise.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SceneKept(pub bool);
+
+impl Default for SceneKept {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
 /// A model's attachment visibility tracks baked per sequence slot: the parent's animate samples
 /// each into its per-attachment record byte (`0x82e550` at `0x830956`, `0x82b270` at `0x82e5b8`)
 /// at the record's own bone state (`0x82e5a1`-`0x82e5ab`), which the child walk reads at
@@ -168,9 +182,6 @@ pub struct AttachedSlot(pub u16);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DetachedModel;
 
-/// Guard on the Bevy parent chain walked for a live visibility verdict.
-const MAX_VIS_CHAIN: usize = 32;
-
 /// A parent model's attachment visibility tracks and its live clip state for sampling them.
 type AttachmentClock = (
     &'static AttachmentVisibility,
@@ -183,10 +194,10 @@ type AttachmentClock = (
     Option<&'static crate::rig_anim::RigPose>,
 );
 
-/// The `Visibility` reads [`ModelLinks::own_vis`] stays disjoint on from the scene's other
+/// The `Visibility` reads [`ModelLinks`] stays disjoint on from the scene's other
 /// `Visibility` writers: the particle sim's child-draws, the liquid dev override's surfaces and
 /// the far horizon's tiles.
-type OwnVisFilter = (
+pub(crate) type OwnVisFilter = (
     Without<crate::particles::ChildDraw>,
     Without<crate::liquid::LiquidSurface>,
     Without<crate::wdl::WdlTile>,
@@ -205,9 +216,7 @@ pub(crate) struct ModelLinks<'w, 's> {
     slots: Query<'w, 's, &'static AttachedSlot>,
     detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
-    visibility: Query<'w, 's, &'static InheritedVisibility>,
-    own_vis: Query<'w, 's, &'static Visibility, OwnVisFilter>,
-    hierarchy: Query<'w, 's, &'static ChildOf>,
+    visibility: crate::scene_draw::Shown<'w, 's, OwnVisFilter>,
 }
 
 impl ModelLinks<'_, '_> {
@@ -233,42 +242,13 @@ impl ModelLinks<'_, '_> {
         true
     }
 
-    /// Whether `model` is visible this frame: the propagated flag is the common path, while a
-    /// root the scene gate just hid or showed is judged by the live `Visibility` writes up its
-    /// ancestors, so a just-shown child does not wait a frame for `InheritedVisibility`.
-    fn live_visible(&self, model: Entity) -> bool {
-        match self.own_vis.get(model) {
-            Ok(Visibility::Hidden) => return false,
-            Ok(Visibility::Visible) => return true,
-            Ok(Visibility::Inherited) => {}
-            // A root without the component is judged by the propagated flag alone, as before.
-            Err(_) => return self.visibility.get(model).is_ok_and(|v| v.get()),
-        }
-        if self.visibility.get(model).is_ok_and(|v| v.get()) {
-            return true;
-        }
-        let mut at = model;
-        for _ in 0..MAX_VIS_CHAIN {
-            match self.own_vis.get(at) {
-                Ok(Visibility::Hidden) => return false,
-                Ok(Visibility::Visible) => return true,
-                Ok(Visibility::Inherited) => match self.hierarchy.get(at) {
-                    Ok(parent) => at = parent.parent(),
-                    Err(_) => return true,
-                },
-                Err(_) => return self.visibility.get(at).is_ok_and(|v| v.get()),
-            }
-        }
-        true
-    }
-
     /// Whether an attached child model `model` is shown: each [`AttachedSlot`] up its parent chain
     /// samples the parent's attachment visibility track (`0x828f50`/`0x828f57` read the byte
     /// `0x82e550` writes at `0x82e5b8`), and the child root's visibility hides it too (benilla's
     /// own hide, not the slot byte: a nocked ammo root, an off-map prop). `shared_now` is the
     /// scene clock in seconds.
     pub(crate) fn shown(&self, model: Entity, shared_now: f64) -> bool {
-        if !self.live_visible(model) {
+        if !self.visibility.holds(model) || !self.visibility.get(model) {
             return false;
         }
         let mut at = model;
@@ -638,11 +618,58 @@ pub enum ModelStep {
     /// Stopped then set animating (`0x799c2f` with 0, then `0x791e33` with 1): unlinks and
     /// head-links anew at this step.
     SetAfterStop(SetStep),
+    /// Set animating at this step by a doodad cull's 10 yd rule alone (`0x799a79`, `0x7988fc`,
+    /// `0x799c18`): the scene does not draw it.
+    SetNear(SetStep),
     /// Stop animating: unlinks from the animate list.
     Stop,
     /// Neither set nor stopped this frame: no cull reaches it or the scene add returns past its
     /// fade (`0x791e8b`/`0x791e98`/`0x791e9c`), so it is not linked and does not animate or fire.
     NotReached,
+}
+
+impl ModelStep {
+    /// The step the model is set animating at.
+    pub fn set(self) -> Option<SetStep> {
+        match self {
+            Self::Set(step) | Self::SetAfterStop(step) | Self::SetNear(step) => Some(step),
+            Self::Stop | Self::NotReached => None,
+        }
+    }
+
+    /// Whether the culls keep the model for the scene to draw: the left-out pass (`0x793450`) and
+    /// the 10 yd rule only set it animating.
+    pub fn kept(self) -> bool {
+        match self {
+            Self::Set(step) | Self::SetAfterStop(step) => !matches!(step, SetStep::LeftOut(..)),
+            Self::SetNear(_) | Self::Stop | Self::NotReached => false,
+        }
+    }
+}
+
+/// Whether any cull can set a placed doodad animating or keep it this frame, before the walk that
+/// finds which: a rejected one past 10 yd is stopped (`0x799a8c`, `0x79890f`, `0x799c2f`), a kept
+/// one whose distance fade is out is not set (`0x791e8b`), and a map one is kept by the sort
+/// table's frustum alone (`0x799980`).
+pub fn doodad_in_reach(host: &DoodadAnimHost, cull: &SceneCull) -> bool {
+    let fade = &host.fade;
+    cull.within_doodad_reach(fade.center)
+        || (fade.distance_alpha(cull.eye) > 0.0
+            && (fade.instance.is_some()
+                || (cull.sort_cull && cull.keeps(&cull.sort_frustum, fade.center, fade.radius))))
+}
+
+/// Whether a cull lane reaches a placed doodad at all: a map one some resident chunk lists, a
+/// building's one some group lists. One with none is judged by its box alone.
+pub fn doodad_has_lane(host: &DoodadAnimHost, map_id: Option<u32>, rooms: &SceneRooms) -> bool {
+    if host.fade.instance.is_some() {
+        return host
+            .fade
+            .room
+            .as_ref()
+            .is_some_and(|r| !r.groups.is_empty());
+    }
+    !rooms.has_map() || map_id.is_some_and(|uid| rooms.doodad_chunks(uid).next().is_some())
 }
 
 /// The camera's horizontal facing plane (`0x795400`): the camera position and the facing's
@@ -743,6 +770,7 @@ pub fn world_box(world: &GlobalTransform, min: Vec3, max: Vec3) -> (Vec3, Vec3) 
 /// object update (`0x780240`) places as the scene entity's box and sphere, the sphere centred on
 /// the box (`0x4f5e80`). Absent before the model resolves, which places a point at the origin.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+#[require(SceneKept)]
 pub struct SceneBounds {
     /// The header box `[min, max]`.
     pub bbox: [Vec3; 2],
@@ -945,7 +973,7 @@ pub enum GroupCull {
 /// The frame's exterior-group cull verdicts: `0x79a160` tests a group once and its doodads read
 /// the answer, so each group's verdict is computed on its first ask and reused until the next
 /// [`Self::begin`]. The storage outlives the frame.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct GroupCulls {
     frame: u32,
     /// Per placement, by group: the frame its verdict is of.
@@ -1382,7 +1410,7 @@ pub fn doodad_step(
                 ModelStep::NotReached
             }
         } else if cull.within_doodad_reach(fade.center) {
-            ModelStep::Set(step)
+            ModelStep::SetNear(step)
         } else {
             ModelStep::Stop
         }
@@ -1500,10 +1528,15 @@ pub fn doodad_step(
         // beyond it stopped; a kept view then calls the scene add (`0x799ca8` -> `0x791e33`),
         // which sets it again only while its distance fade is above zero, so a kept prop beyond
         // 10 yd unlinks and relinks at the head, or stays stopped when faded out.
+        let drawn = kept_by_view && fade.distance_alpha(cull.eye) > 0.0;
         if cull.within_doodad_reach(fade.center) {
-            return ModelStep::Set(step);
+            return if drawn {
+                ModelStep::Set(step)
+            } else {
+                ModelStep::SetNear(step)
+            };
         }
-        if kept_by_view && fade.distance_alpha(cull.eye) > 0.0 {
+        if drawn {
             return ModelStep::SetAfterStop(step);
         }
         return ModelStep::Stop;
@@ -1543,15 +1576,13 @@ pub fn doodad_step(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The set step of a verdict, panicking on stop or not reached.
     fn as_set(step: ModelStep) -> SetStep {
-        match step {
-            ModelStep::Set(s) | ModelStep::SetAfterStop(s) => s,
-            other => panic!("expected a set step, got {other:?}"),
-        }
+        step.set()
+            .unwrap_or_else(|| panic!("expected a set step, got {step:?}"))
     }
 
     /// A camera at the WoW origin looking along WoW +X.
@@ -1561,7 +1592,7 @@ mod tests {
 
     /// A world camera at a WoW point facing WoW +X with a square 90° view, so its side planes run
     /// at 45°: its frame, its frustum and its clip matrix.
-    fn camera_at(eye: [f32; 3]) -> (GlobalTransform, Frustum, Mat4) {
+    pub(crate) fn camera_at(eye: [f32; 3]) -> (GlobalTransform, Frustum, Mat4) {
         use bevy::camera::{CameraProjection, PerspectiveProjection};
         let t = Transform::from_translation(wow_to_bevy(eye))
             .looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
@@ -1582,7 +1613,7 @@ mod tests {
 
     /// The frame's occlusion queries built for `camera` and `map` through the real build: empty
     /// tables, so the chunk cull's frustum, volumes (none) and buffer tests decide the kept chunks.
-    fn built_queries(
+    pub(crate) fn built_queries(
         camera: &GlobalTransform,
         farclip: f32,
         map: &FacetMap,
@@ -1876,6 +1907,7 @@ mod tests {
             window_hi: f32::NEG_INFINITY,
             anim_id: None,
             linked: false,
+            kept: true,
             active: true,
             drawn: true,
             parked_at: 0.0,
@@ -2407,8 +2439,8 @@ mod tests {
             })
             .expect("the step system runs");
         assert!(
-            matches!(results[0], ModelStep::Set(_)),
-            "8.9 yd: set within 10 yd"
+            matches!(results[0], ModelStep::SetNear(_)) && !results[0].kept(),
+            "8.9 yd: set within 10 yd, not drawn"
         );
         assert_eq!(results[1], ModelStep::Stop, "14.6 yd: stopped");
         assert_eq!(
@@ -2592,8 +2624,81 @@ mod tests {
         );
     }
 
+    /// The reach test answers for the whole walk: a doodad it leaves out, whatever its place and
+    /// building, is one no cull sets or keeps.
+    #[test]
+    fn a_doodad_out_of_reach_is_one_no_cull_sets() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let model = WmoModel {
+            group_nav: vec![benilla_assets::WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [-400.0; 3],
+                bbox_max: [400.0; 3],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let (camera, frustum, _) = camera_at([10.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let (out, set) = world
+            .run_system_once(move |rooms: SceneRooms| {
+                let (mut out, mut set) = (0, 0);
+                for cleared in [false, true] {
+                    let mut cull = SceneCull::new(&camera, &frustum, 1000.0);
+                    cull.sort_cull = !cleared;
+                    for x in -12..60 {
+                        for y in -12..12 {
+                            for of in [None, Some((building, &[0u16][..]))] {
+                                let at = [x as f32 * 8.0, y as f32 * 8.0, 0.0];
+                                let host = host(at, of);
+                                let step = doodad_step(
+                                    &host,
+                                    None,
+                                    None,
+                                    &view,
+                                    &cull,
+                                    &rooms.area_order(&view),
+                                    &rooms,
+                                    &crate::occlusion::OcclusionQueries::default(),
+                                    &mut GroupCulls::default(),
+                                );
+                                if doodad_in_reach(&host, &cull) {
+                                    set += usize::from(step.set().is_some());
+                                } else {
+                                    out += 1;
+                                    assert!(step.set().is_none() && !step.kept(), "{at:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+                (out, set)
+            })
+            .expect("the step system runs");
+        assert!(out > 1000 && set > 100, "both sides are met: {out} {set}");
+    }
+
     /// One map chunk of tile (31, 31) with 0..2 yd terrain and no placed doodads.
-    fn terrain_chunk(index_x: u32, index_y: u32) -> benilla_formats::ChunkMesh {
+    pub(crate) fn terrain_chunk(index_x: u32, index_y: u32) -> benilla_formats::ChunkMesh {
         let mut mcvt = vec![0.0f32; 145];
         mcvt[0] = 2.0;
         benilla_formats::ChunkMesh {

@@ -24,7 +24,7 @@
 //!   The reference's `shadowLOD` toggle is not built: always on.
 //! - Mode: drawn only at `extShadowQuality` 0 (`0x7e4a17`); modes 1 to 5 are the shadow maps
 //!   (`benilla_world::ext_shadow`).
-//! - Deviation: the shadow is gated on `InheritedVisibility`, though the reference draws one under
+//! - Deviation: the shadow is gated on its body being drawn, though the reference draws one under
 //!   an undrawn body, because benilla's exterior-scene election hides units the reference never
 //!   loads, and their shadows would stay on the floor below.
 //!
@@ -191,11 +191,10 @@ fn update_shadows(
             Ref<ModelAnimations>,
             Has<Embodied>,
             Option<&crate::entities::mount::MountChild>,
-            // The exterior-scene election's verdict on the root, after propagation.
-            Option<&InheritedVisibility>,
         ),
         Without<BlobShadow>,
     >,
+    drawn: benilla_world::scene_draw::SceneShown,
     // Mounted, the shadow reads the mount's Stand box at the mount's scale; which box the
     // reference uses for a mounted unit is untraced.
     mount_anims: Query<(&NetEntity, &ModelAnimations), With<crate::entities::mount::MountBody>>,
@@ -217,14 +216,14 @@ fn update_shadows(
     let mut jobs: Vec<ShadowJob> = Vec::new();
     for (shadow, mut key, mut verts) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, is_self, mount_child, drawn)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, is_self, mount_child)) = owners.get(shadow.owner) else {
             // `sync_shadows` despawns it next frame.
             hide(&mut key, &mut verts);
             n_no_owner += 1;
             continue;
         };
         // The visibility deviation (module docs): an undrawn owner casts nothing.
-        if !drawn.is_none_or(|v| v.get()) {
+        if !drawn.get(shadow.owner) {
             hide(&mut key, &mut verts);
             n_undrawn += 1;
             continue;

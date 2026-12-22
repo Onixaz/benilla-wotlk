@@ -1309,8 +1309,7 @@ pub(super) fn pillarbox_glue_scene(
             },
         ),
     };
-    let BoothCams { cams, subjects } = &mut cams;
-    for (booth, _, mut lens, global, mut cam, mut frustum, (layers, mut seen)) in cams.iter_mut() {
+    for (booth, _, mut lens, global, mut cam, mut frustum) in &mut cams {
         if booth.0 != GLUE_SLOT {
             continue;
         }
@@ -1330,17 +1329,8 @@ pub(super) fn pillarbox_glue_scene(
         if !same {
             cam.viewport = viewport;
             // The model frame draws in this paint (`0x4a8720`), after Bevy's passes: the lens fits
-            // the new box, and the frustum and seen set follow, here.
-            crate::model_frame::settle_view(
-                &mut cam,
-                &mut lens,
-                &global,
-                &mut frustum,
-                layers,
-                &mut seen,
-                subjects,
-                None,
-            );
+            // the new box, and the frustum follows, here.
+            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, None);
         }
     }
 }

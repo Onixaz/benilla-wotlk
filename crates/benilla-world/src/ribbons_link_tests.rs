@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::doodad_anim::DoodadAnimHost;
-use bevy::camera::visibility::InheritedVisibility;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::time::TimeUpdateStrategy;
 
@@ -92,6 +91,7 @@ fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
                 window_hi: f32::NEG_INFINITY,
                 anim_id: None,
                 linked: true,
+                kept: true,
                 active: false,
                 drawn: false,
                 parked_at: 0.0,
@@ -104,7 +104,7 @@ fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
         .world_mut()
         .spawn((
             GlobalTransform::from_translation(center),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
             crate::scene_list::SceneAnimLinked(true),
         ))
         .id();
@@ -220,9 +220,7 @@ fn a_hidden_attached_models_trail_freezes_until_shown() {
     }
     let held = edges(&app, trail);
     assert!(held >= 2, "visible it commits edges ({held})");
-    app.world_mut()
-        .entity_mut(model)
-        .insert(InheritedVisibility::HIDDEN);
+    app.world_mut().entity_mut(model).insert(Visibility::Hidden);
     for _ in 0..5 {
         app.update();
         assert_eq!(
@@ -233,7 +231,7 @@ fn a_hidden_attached_models_trail_freezes_until_shown() {
     }
     app.world_mut()
         .entity_mut(model)
-        .insert(InheritedVisibility::VISIBLE);
+        .insert(Visibility::Inherited);
     app.update();
     assert!(
         edges(&app, trail) >= held,
@@ -274,7 +272,7 @@ fn an_attachment_visibility_track_freezes_the_childs_trail_until_shown() {
         .world_mut()
         .spawn((
             GlobalTransform::from_translation(center),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
             crate::model_fade::ParentModel(parent),
             crate::scene_list::AttachedSlot(0),
         ))

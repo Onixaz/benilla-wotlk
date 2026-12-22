@@ -359,8 +359,8 @@ pub(super) fn spawn_part(
     }
     if dress.rigged && part.skinned_mesh.is_some() {
         // The reference elects one sphere per object each frame, never one per batch, so the root's
-        // election owns the view cull (`exterior_cull`) and `NoFrustumCulling` keeps Bevy's
-        // per-part test away. The `Aabb` then serves only the picker: the idle's authored CAaBox,
+        // verdict owns the view cull (`0x793060`) and `NoFrustumCulling` keeps the view fill's
+        // box test away. The `Aabb` then serves only the picker: the idle's authored CAaBox,
         // else the build-time bind box, which `calculate_bounds` leaves alone on a
         // `NoFrustumCulling` entity.
         let picker_aabb = dress.idle_aabb.or(part.aabb);

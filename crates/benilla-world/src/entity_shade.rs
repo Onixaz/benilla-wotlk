@@ -225,7 +225,7 @@ impl Plugin for EntityShadePlugin {
         // world-object update samples its shade (`0x7a06a0` at `0x7a1e44`, inside `0x780240` at
         // `0x7804e9`) ahead of the scene render (`0x79a870`), the sorted models (`0x793450` at
         // `0x79ab2f`) and the time advance (`0x81c9c0` at `0x79ac08`), reading the root's last
-        // visibility election (`crate::exterior_cull::apply_exterior_cull`).
+        // cull (`crate::scene_list::SceneKept`).
         app.init_resource::<ShadeDirtyRoots>().add_systems(
             Update,
             (

@@ -242,6 +242,19 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
   `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
+## Performance gates
+
+Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
+12340 would show on screen, and none stops a rig 12340's culls set animating.
+
+| Where | 12340 | benilla |
+|---|---|---|
+| Static doodads (`crates/benilla-world/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
+| Terrain (`crates/benilla-world/src/scene_draw.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
+| A kept model's batches (`crates/benilla-world/src/scene_draw.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
+| A culled rig (`crates/benilla-app/src/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
+| A hidden batch (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place | puts its mesh down after 30 hidden frames, which takes it out of every per-mesh pass |
+
 ## Bugs in 12340
 
 Where 12340's code does something other than what it is written to do, benilla does what the code

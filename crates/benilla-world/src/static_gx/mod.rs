@@ -717,10 +717,10 @@ impl Plugin for StaticGxPlugin {
         info!("static-gx: ARMED (default; WOW_STATIC_GX=0 opts out) — retained static-world pass");
         app.init_resource::<StaticGx>().add_systems(
             PostUpdate,
-            // Bake, scene walk, publish; after `CheckVisibility`, which is load-bearing. A spawned
+            // Bake, scene walk, publish; after the views' fill, which is load-bearing. A spawned
             // exile flushed by an earlier sync point would be visible before bevy_pbr ticked its
             // specialization, a render panic (`bevy_pbr-0.18.1/material.rs:1061`); after it, the
-            // exile shows the next frame, ticked. The shadow-map casters' check (`ext_shadow`) is
+            // exile shows the next frame, ticked. The shadow-map casters' fill (`ext_shadow`) is
             // the same trap (`light.rs:1856`), so after it too. `chain_ignore_deferred` adds no
             // sync points.
             (
@@ -732,7 +732,7 @@ impl Plugin for StaticGxPlugin {
                 // The render's static world pass (`0x4f8ea0`).
                 .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                .after(crate::scene_draw::ViewFill)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         );
         render::build(app);

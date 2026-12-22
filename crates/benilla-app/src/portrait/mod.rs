@@ -1626,7 +1626,7 @@ fn sync_portraits(
                         *target = RenderTarget::Image(fresh.clone().into());
                         // The camera takes the fresh target's size for this frame's bake.
                         let info = crate::pass_now::target_info(&target, &party.images);
-                        settle_cam(&mut cams, token, info);
+                        fit_cam(&mut cams, token, info);
                     }
                 }
                 if let BoothTarget::Image(face) =
@@ -2338,7 +2338,7 @@ fn sync_body_booth(
             )
             // The pose lands after Bevy's transform and palette passes, so it takes its
             // propagated root, rig rows and anchor seats here for this paint (`0x82f0f0`).
-            .queue(crate::model_frame::settle_scene);
+            .queue(crate::model_frame::pose_scene);
         *last_pose = Some((yaw, model_scale));
         booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
     }
@@ -2404,10 +2404,7 @@ fn gate_booth_cameras(
     let screen = raster.map(|r| (r.scale_factor, r.physical));
     let window_target_info =
         crate::model_frame::window_target(pass.as_deref(), windows.single().ok());
-    let BoothCams { cams, subjects } = &mut cams;
-    for (BoothCam(token), _, mut lens, global, mut cam, mut frustum, (layers, mut seen)) in
-        cams.iter_mut()
-    {
+    for (BoothCam(token), _, mut lens, global, mut cam, mut frustum) in &mut cams {
         let Some(booth) = booths.0.get_mut(token.as_str()) else {
             continue;
         };
@@ -2503,24 +2500,14 @@ fn gate_booth_cameras(
             }
         };
         // A model frame draws in this paint (`0x4a8720`), after Bevy's passes: a camera switched
-        // on, moved or over a scene still landing takes its lens, frustum and seen set here. It
-        // keeps the target size Bevy's camera pass gave the UI camera it draws inside.
-        if active && (turned_on || moved || booth.wake > 0) {
+        // on or moved takes its lens and frustum here. It keeps the target size Bevy's camera pass gave the UI camera it draws inside.
+        if active && (turned_on || moved) {
             let target = if booth.in_place() {
                 window_target_info.clone()
             } else {
                 None
             };
-            crate::model_frame::settle_view(
-                &mut cam,
-                &mut lens,
-                &global,
-                &mut frustum,
-                layers,
-                &mut seen,
-                subjects,
-                target,
-            );
+            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, target);
         }
         // Park the scene with its camera; a woken rig takes its pose for the wake window's first
         // render at the sync point that unparks it.
@@ -2529,7 +2516,7 @@ fn gate_booth_cameras(
                 commands
                     .entity(booth.root)
                     .remove::<benilla_world::rig_anim::AnimParked>()
-                    .queue(crate::model_frame::settle_scene);
+                    .queue(crate::model_frame::pose_scene);
             } else {
                 commands
                     .entity(booth.root)
@@ -2671,38 +2658,25 @@ fn pet_temporary_portrait() -> String {
 
 /// Set the named slot's camera transform and projection to `rig`.
 fn aim(cams: &mut BoothCams, token: &str, rig: &(Transform, Projection)) {
-    let BoothCams { cams, subjects } = cams;
-    for (cam, mut t, mut p, mut g, mut c, mut f, (layers, mut seen)) in cams.iter_mut() {
+    for (cam, mut t, mut p, mut g, mut c, mut f) in cams.iter_mut() {
         if cam.0 != token || (*t == rig.0 && same_lens(&p, &rig.1)) {
             continue;
         }
         *t = rig.0;
         *p = rig.1.clone();
         // A model frame draws in this paint (`0x4a8720`), after Bevy's passes: the camera takes
-        // its propagated pose, fitted lens, frustum and seen set here.
+        // its propagated pose, fitted lens and frustum here.
         *g = crate::pass_now::propagated(None, &t);
-        crate::model_frame::settle_view(
-            &mut c, &mut p, &g, &mut f, layers, &mut seen, subjects, None,
-        );
+        crate::model_frame::fit_view(&mut c, &mut p, &g, &mut f, None);
     }
 }
 
-/// Settle the named slot's camera after the paint moved its viewport, target or switch: its lens,
-/// frustum and seen set ([`crate::model_frame::settle_view`]).
-pub(super) fn settle_cam(cams: &mut BoothCams, token: &str, target: Option<RenderTargetInfo>) {
-    let BoothCams { cams, subjects } = cams;
-    for (cam, _, mut p, g, mut c, mut f, (layers, mut seen)) in cams.iter_mut() {
+/// Fit the named slot's camera after the paint moved its viewport, target or switch
+/// ([`crate::model_frame::fit_view`]).
+pub(super) fn fit_cam(cams: &mut BoothCams, token: &str, target: Option<RenderTargetInfo>) {
+    for (cam, _, mut p, g, mut c, mut f) in cams.iter_mut() {
         if cam.0 == token {
-            crate::model_frame::settle_view(
-                &mut c,
-                &mut p,
-                &g,
-                &mut f,
-                layers,
-                &mut seen,
-                subjects,
-                target.clone(),
-            );
+            crate::model_frame::fit_view(&mut c, &mut p, &g, &mut f, target.clone());
         }
     }
 }
@@ -2720,30 +2694,20 @@ fn same_lens(a: &Projection, b: &Projection) -> bool {
     }
 }
 
-/// A booth camera's pose and lens, with what Bevy's transform, camera, frustum and visibility
-/// passes derive from them, and the booth subjects its seen set is drawn from.
-#[allow(clippy::type_complexity)] // a view's pose, lens and what its passes derive
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct BoothCams<'w, 's> {
-    pub(super) cams: Query<
-        'w,
-        's,
-        (
-            &'static BoothCam,
-            &'static mut Transform,
-            &'static mut Projection,
-            &'static mut GlobalTransform,
-            &'static mut Camera,
-            &'static mut bevy::camera::primitives::Frustum,
-            (
-                Option<&'static RenderLayers>,
-                &'static mut bevy::camera::visibility::VisibleEntities,
-            ),
-        ),
-    >,
-    pub(super) subjects:
-        Query<'w, 's, crate::model_frame::SceneSubject, (With<RenderLayers>, Without<Camera>)>,
-}
+/// A booth camera's pose and lens, with what Bevy's transform, camera and frustum passes derive
+/// from them.
+pub(super) type BoothCams<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static BoothCam,
+        &'static mut Transform,
+        &'static mut Projection,
+        &'static mut GlobalTransform,
+        &'static mut Camera,
+        &'static mut bevy::camera::primitives::Frustum,
+    ),
+>;
 
 #[cfg(test)]
 mod tests {

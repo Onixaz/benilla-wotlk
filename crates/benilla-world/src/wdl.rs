@@ -52,15 +52,18 @@ impl Plugin for WdlPlugin {
             )
             .init_resource::<crate::occlusion::OcclusionQueries>()
             .init_resource::<crate::occlusion::WorldLowDetail>()
-            // The horizon's area cull (`0x791980` at `0x79a84b`), after the sort table's buckets
-            // and the frame's exterior window gate, before the visibility propagation reads it.
+            // The horizon's area cull (`0x791980` at `0x79a84b`), after the sort table's buckets,
+            // before the views' fill reads it.
             .add_systems(
                 PostUpdate,
                 cull_horizon_areas
                     .in_set(crate::schedule::WorldWork::Scene)
                     .after(crate::schedule::SceneQueries)
-                    .after(crate::exterior_cull::ExteriorCullSet)
-                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                    // The camera's propagated frame, which the pose's hides come ahead of too.
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    // The scene's draws (`0x821a20` at `0x79ac13`) come after its culls.
+                    .before(crate::billboard::BillboardPlace)
+                    .before(crate::scene_draw::ViewFill),
             );
     }
 }

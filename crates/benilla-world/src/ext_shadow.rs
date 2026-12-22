@@ -36,7 +36,7 @@
 //! reference waits for its chunk rect to move.
 
 use bevy::camera::primitives::{Aabb, CascadesFrusta, Frustum, HalfSpace};
-use bevy::camera::visibility::{CascadesVisibleEntities, RenderLayers, SetViewVisibility};
+use bevy::camera::visibility::{CascadesVisibleEntities, RenderLayers};
 use bevy::light::cascade::{build_directional_light_cascades, Cascade};
 use bevy::light::{
     CascadeShadowConfig, Cascades, DirectionalLightShadowMap, NotShadowCaster,
@@ -268,13 +268,6 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            see_shadow_light
-                .in_set(crate::schedule::WorldWork::Render)
-                .run_if(light_exists)
-                .in_set(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        )
-        .add_systems(
-            PostUpdate,
             narrow_cascade_frusta
                 .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
@@ -495,32 +488,6 @@ fn drop_gone_view(
     }
 }
 
-/// The world camera sees the light switched off too, as Bevy's visibility check finds it once on:
-/// the check counts a view only while it is on, and the camera comes on after the light passes, so
-/// unseen there the light would reach the draw with no frusta or casters for it.
-fn see_shadow_light(
-    cams: Query<Option<&RenderLayers>, With<WorldCamera>>,
-    mut lights: Query<
-        (
-            &mut ViewVisibility,
-            &InheritedVisibility,
-            Option<&RenderLayers>,
-        ),
-        With<ShadowLight>,
-    >,
-) {
-    for (mut seen, flag, layers) in &mut lights {
-        let layers = layers.cloned().unwrap_or_default();
-        if flag.get()
-            && cams
-                .iter()
-                .any(|cam| cam.cloned().unwrap_or_default().intersects(&layers))
-        {
-            seen.set_visible();
-        }
-    }
-}
-
 /// Which held bands draw this frame at modes 3 and 4: every band not yet drawn, and at most one
 /// more, the innermost whose viewer moved past its update distance (`0x874890`) or whose sun
 /// turned, else the innermost due its refresh.
@@ -626,7 +593,7 @@ fn narrowed_cull(
 /// Drop from each band the casters the reference's gather leaves out of it (`0x7bb9d0`): every one
 /// in a held band; a map entity's part under the band's radius floor (the dynamic map's too) or,
 /// at modes 3 and 4, any; at mode 5 one wholly inside the next-inner map's box. A skinned part
-/// carries no `Aabb` (`NoFrustumCulling`), and Bevy admits it to every cascade, so the owner test
+/// carries no `Aabb` (`NoFrustumCulling`), and the caster fill admits it to every cascade, so the owner test
 /// must not need one: a held band would otherwise keep the body where it stood when drawn.
 #[allow(clippy::type_complexity)]
 fn trim_band_casters(
@@ -925,6 +892,14 @@ mod tests {
         }
     }
 
+    /// The scene's view fills in the places of Bevy's passes, as the client runs them.
+    fn fill_views(app: &mut App) {
+        app.init_asset::<benilla_assets::WmoModel>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        crate::scene_draw::plugin(app);
+        crate::scene_draw::drop_bevy_passes(app);
+    }
+
     /// The draw's light prepare unwraps a shadow light's cascades and frusta for every active
     /// view: a world camera switched on after the light passes finds its maps there, and the
     /// caster under the viewer in its dynamic map.
@@ -954,6 +929,7 @@ mod tests {
             switch_on_late.after(SimulationLightSystems::CheckLightVisibility),
         );
         plugin(&mut app);
+        fill_views(&mut app);
         let cam = app
             .world_mut()
             .spawn((
@@ -1020,6 +996,7 @@ mod tests {
             ..default()
         });
         plugin(&mut app);
+        fill_views(&mut app);
         let cam = app
             .world_mut()
             .spawn((
@@ -1102,6 +1079,7 @@ mod tests {
             ..default()
         });
         plugin(&mut app);
+        fill_views(&mut app);
         let world_cam = app
             .world_mut()
             .spawn((

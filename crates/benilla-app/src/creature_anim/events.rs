@@ -7,8 +7,6 @@ use benilla_world::wmo_portal::UnitWmoRoom;
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::prelude::*;
 
-#[cfg(test)]
-use super::AnimData;
 use super::{resolved_id, AnimDriver};
 
 /// A model event keyframe (an M2 `$xxx` tag) crossed during playback this frame.
@@ -126,11 +124,22 @@ impl UnitTracks {
         self.base.remove(&entity);
         self.overlay.remove(&entity);
     }
+}
 
-    /// Keeps only units `keep` admits, pruning a despawned unit's memories in place.
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(Entity) -> bool) {
-        self.base.retain(|entity, _| keep(*entity));
-        self.overlay.retain(|entity, _| keep(*entity));
+/// Where a scan's fired keys go: the event stream, or a list its caller puts in order first.
+pub(crate) trait KeyOut {
+    fn fire(&mut self, key: AnimSoundEvent);
+}
+
+impl KeyOut for MessageWriter<'_, AnimSoundEvent> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        self.write(key);
+    }
+}
+
+impl KeyOut for Vec<AnimSoundEvent> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        self.push(key);
     }
 }
 
@@ -148,7 +157,7 @@ pub(crate) fn fire_unit_keys(
     placed: &crate::pass_now::PlacedNow,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl KeyOut,
 ) {
     // The keys resolve in this frame's world matrix (`0x7197d0` at `0x71fed0`), set ahead of the
     // time advance, through the bones the last animate posed.
@@ -201,27 +210,6 @@ pub(crate) fn fire_unit_keys(
     }
 }
 
-/// Every unit's keys in entity order, for a rig harness with no scene walk: a unit fires while its
-/// park lets it animate.
-#[cfg(test)]
-pub(super) fn fire_anim_events(
-    units: Query<ScannedUnit>,
-    placed: crate::pass_now::PlacedNow,
-    mut tracks: Local<UnitTracks>,
-    mut out: MessageWriter<AnimSoundEvent>,
-    anim_data: Option<Res<AnimData>>,
-) {
-    let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, anims, player, drv, parked, world, pose, _) in &units {
-        if parked {
-            tracks.forget(entity);
-            continue;
-        }
-        let unit = (entity, anims, player, drv, world, pose);
-        fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
-    }
-}
-
 /// Advance a track's memory, keyed by graph node, and return the seek to scan from, or `None` on an
 /// arm frame. The reference's arm stamps the window start at now, so the walker skips that frame
 /// and opens the next at the stamp, lower-inclusive: `t = 0` keys fire only for a clip still armed
@@ -259,7 +247,7 @@ pub(crate) fn scan_events(
     prev: f32,
     cur: f32,
     frame: &EventFrame<'_>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl KeyOut,
 ) {
     if clip.events.is_empty() || cur == prev {
         return;
@@ -286,7 +274,7 @@ pub(crate) fn fire_clip_event(
     entity: Entity,
     e: &benilla_assets::ClipEvent,
     frame: &EventFrame<'_>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl KeyOut,
 ) {
     let pos = frame.point(e);
     if benilla_assets::trace::enabled_for("aev") {
@@ -310,7 +298,7 @@ pub(crate) fn fire_clip_event(
             ),
         );
     }
-    out.write(AnimSoundEvent {
+    out.fire(AnimSoundEvent {
         entity,
         ident: e.ident,
         data: e.data,

@@ -38,7 +38,8 @@ const SAG: f32 = 0.5;
 
 /// Draws every visible fisher's line from this frame's prop frame.
 fn draw_fishing_lines(
-    poles: Query<(&FishingPoleTip, &GlobalTransform, &InheritedVisibility)>,
+    poles: Query<(Entity, &FishingPoleTip, &GlobalTransform)>,
+    shown: benilla_world::scene_draw::SceneShown,
     owners: Query<&ObjectStore>,
     index: Res<GuidIndex>,
     bobbers: Query<(
@@ -50,8 +51,8 @@ fn draw_fishing_lines(
     lighting: Option<Res<benilla_world::lighting::WowLighting>>,
     mut gizmos: Gizmos,
 ) {
-    for (pole, prop, vis) in &poles {
-        if !vis.get() {
+    for (prop_entity, pole, prop) in &poles {
+        if !shown.get(prop_entity) {
             continue;
         }
         // The create conditions: a channel spell aimed at a streamed FISHINGNODE.

@@ -35,6 +35,10 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("Render/UiBatches", RenderStep::UiBatches.intern()),
         ("Render/UiRender", RenderStep::UiRender.intern()),
         ("Render/Layers", RenderStep::Layers.intern()),
+        (
+            "Render/LayerFill",
+            benilla_world::scene_draw::LayerFill.intern(),
+        ),
         ("Render/Read", RenderStep::Read.intern()),
         ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
         ("Post/Scene", PostPaint::Scene.intern()),
@@ -477,7 +481,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
     ("benilla_app::quest_markers::", "Post/Scene"),
-    ("benilla_world::exterior_cull::", "Post/Scene"),
     ("benilla_world::liquid::", "Post/Scene"),
     ("benilla_world::wdl::cull_horizon_areas", "Post/Scene"),
     ("benilla_world::rig_anim::", "Post/Scene"),
@@ -558,6 +561,12 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::lighting::", "Render/World"),
     ("benilla_world::liquid::drift::", "Render/World"),
     ("benilla_world::rig_rider::", "Render/World"),
+    // What each view draws, off the culls' answers.
+    ("benilla_world::scene_draw::", "Render/World"),
+    (
+        "benilla_world::scene_draw::fill_layer_views",
+        "Render/LayerFill",
+    ),
     ("benilla_world::straddle::", "Render/World"),
     ("benilla_world::weather::", "Render/World"),
     ("benilla_world::zfill::", "Render/World"),
@@ -1869,10 +1878,6 @@ fn the_scene_runs_in_its_render_order() {
             "::billboard::billboard_joint_palette",
         ),
         (
-            "::exterior_cull::apply_exterior_cull",
-            "::billboard::billboard_joint_palette",
-        ),
-        (
             "::model_fade::publish_model_alpha",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
@@ -2260,6 +2265,39 @@ fn the_scene_cull_is_the_only_visibility_pass() {
     }
 }
 
+/// What the world's views draw is settled when they are filled: a system that shows or hides an
+/// entity after that works on a layer view's subjects, which fill later, or on none drawn there.
+#[test]
+fn nothing_shows_or_hides_a_world_subject_after_the_views_fill() {
+    let mut app = census_client();
+    let shown = app.world_mut().register_component::<Visibility>();
+    let order = post_run_order(&mut app);
+    if !order.iter().any(|(name, ..)| name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let fill = order
+        .iter()
+        .position(|(name, ..)| name.ends_with("::scene_draw::fill_world_views"))
+        .expect("the world views' fill runs");
+    let late: Vec<&str> = order[fill..]
+        .iter()
+        .filter(|(name, _, access, exclusive)| {
+            !exclusive
+                && name.starts_with("benilla")
+                && writes_of(access).is_none_or(|w| w.contains(&shown))
+        })
+        .map(|(name, ..)| name.as_str())
+        .collect();
+    assert_eq!(
+        late, LATE_SHOWS,
+        "each shows or hides after the world's fill"
+    );
+}
+
+/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
+const LATE_SHOWS: &[&str] = &["benilla_app::portrait::booth::push_booth_mat_alpha"];
+
 /// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
 /// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
 /// hierarchies', so no frame picks the order.
@@ -2478,10 +2516,10 @@ fn no_render_system_reads_the_world_update_a_frame_old() {
 
 /// The render's writers of what Bevy's own passes draw, each run after a pass that reads it, as
 /// `(system, input, pass)`: such a write reaches the draw a frame late. A writer that also sets
-/// every value the pass derives from it (the propagated transform for a `Transform`, the inherited
-/// flag for a `Visibility`, the camera's lens and frustum for a `Projection`, its target size for a
-/// `RenderTarget`, its seen set for a `Camera`, the rig's pose for an `AnimationPlayer`) lands this
-/// frame, and so does not count.
+/// every value the pass derives from it (the propagated transform for a `Transform`, the camera's
+/// lens and frustum for a `Projection`, its target size for a `RenderTarget`, the rig's pose for an
+/// `AnimationPlayer`) lands this frame, and so does not count. What a view draws is no pass of
+/// Bevy's: a layer view's list is filled after every render step that writes one.
 fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)> {
     use bevy::ecs::component::ComponentId;
     use bevy::ecs::query::ComponentAccessKind;
@@ -2490,16 +2528,8 @@ fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)
         // Each input Bevy's passes read, with the values its pass derives from it.
         let inputs: Vec<(ComponentId, Vec<ComponentId>)> = vec![
             (
-                world.register_component::<Visibility>(),
-                vec![world.register_component::<InheritedVisibility>()],
-            ),
-            (
                 world.register_component::<Transform>(),
                 vec![world.register_component::<GlobalTransform>()],
-            ),
-            (
-                world.register_component::<Camera>(),
-                vec![world.register_component::<bevy::camera::visibility::VisibleEntities>()],
             ),
             (
                 world.register_component::<Projection>(),
@@ -2639,8 +2669,8 @@ const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     "::ui_script::extract::paint_script",
     // The minimap's draw (`0x581e80`) into its own images, and its zoom event (`0x7f5d53`).
     "::minimap::draw_minimap",
-    // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees settled and their cameras
-    // refreshed after the placement (`model_frame::settle_scene_in`).
+    // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees posed and their cameras
+    // fitted after the placement (`model_frame::pose_scene_in`).
     "::ui_models::sync_tiles",
     // The cinematic's begin edges (`0x5ed429`), raised to Lua.
     "::cinematic::feed_ui",

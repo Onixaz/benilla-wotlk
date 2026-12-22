@@ -23,7 +23,6 @@ use std::sync::Arc;
 mod fog;
 mod interior;
 mod probe;
-mod room_vis;
 mod seed;
 
 use fog::select_wmo_fog;
@@ -44,7 +43,6 @@ pub use interior::{
 };
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
-pub use room_vis::room_pvs_visible;
 use seed::dominant_axes;
 pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
@@ -2540,6 +2538,7 @@ mod tests {
             window_hi: f32::NEG_INFINITY,
             anim_id: None,
             linked: false,
+            kept: true,
             active: true,
             drawn: true,
             parked_at: 0.0,
@@ -2580,10 +2579,9 @@ mod tests {
         let (stair_step, tap_step): (SetStep, SetStep) = world
             .run_system_once(move |rooms: SceneRooms| {
                 let cull = crate::scene_list::SceneCull::new(&camera, &frustum, 1000.0);
-                let set = |step: crate::scene_list::ModelStep| match step {
-                    crate::scene_list::ModelStep::Set(s)
-                    | crate::scene_list::ModelStep::SetAfterStop(s) => s,
-                    other => panic!("expected a set step, got {other:?}"),
+                let set = |step: crate::scene_list::ModelStep| {
+                    step.set()
+                        .unwrap_or_else(|| panic!("expected a set step, got {step:?}"))
                 };
                 (
                     set(doodad_step(

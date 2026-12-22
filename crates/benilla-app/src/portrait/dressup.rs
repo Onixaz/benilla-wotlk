@@ -305,7 +305,7 @@ pub(super) fn sync_dressup_booth(
     commands
         .entity(booth.root)
         .insert(Transform::from_rotation(Quat::from_rotation_y(preview.yaw)))
-        .queue(crate::model_frame::settle_scene);
+        .queue(crate::model_frame::pose_scene);
     booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
     *last = Some((bake.revision, preview.yaw));
 }

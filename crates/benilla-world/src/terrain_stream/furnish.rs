@@ -102,16 +102,18 @@ pub(super) fn furnish_tile_cells(
             };
             let handle = meshes.add(mesh);
             commands.entity(root).with_children(|cells| {
-                let mut cell = cells.spawn((
+                let mut spawned = cells.spawn((
                     Mesh3d(handle),
                     MeshMaterial3d(material.clone()),
                     Transform::IDENTITY, // cell meshes are in absolute world coords
-                    // Exterior scene: from inside a WMO a cell draws only through a portal window
-                    // (fed only by the per-window walk).
-                    crate::exterior_cull::ExteriorScene,
+                    // Drawn while the frame's render-chunk list names one of its chunks.
+                    crate::scene_draw::TerrainCell::of_chunk(
+                        (key.0 as usize * 16 + cell % (16 / CELL_SPAN) * CELL_SPAN) as u32,
+                        (key.1 as usize * 16 + cell / (16 / CELL_SPAN) * CELL_SPAN) as u32,
+                    ),
                 ));
                 if let Some(aabb) = aabb {
-                    cell.insert(aabb);
+                    spawned.insert(aabb);
                 }
             });
             built += 1;

@@ -9,8 +9,8 @@
 //! `AssetEvent::Added`, which `Assets::asset_events` publishes in `PostUpdate`, and an asset
 //! realized after that is not drawn that frame (a material swap blinks). So the sweep runs in the
 //! scene animate, after `ModelAlphaSet` (the batch-alpha writers that can move a part onto a blend
-//! twin) and before `AssetEventSystems` and `VisibilityPropagate` resets the bits, and reads last
-//! frame's visibility; a fresh binding draws on its second frame.
+//! twin) and before `AssetEventSystems` and the views' fill, and reads last frame's
+//! visibility; a fresh binding draws on its second frame.
 //!
 //! The parked table is a process-wide mutex beside the store; main world only.
 
@@ -194,7 +194,7 @@ type BoundMoved = (
     Without<super::park::ParkedMesh>,
 );
 
-/// After the scene animate's `ModelAlphaSet`, before `AssetEventSystems` and `VisibilityPropagate`:
+/// After the scene animate's `ModelAlphaSet`, before `AssetEventSystems` and the views' fill:
 /// realizes the material of every bound entity visible last frame and purges every handle
 /// reported unused.
 pub(super) fn realize_bound(
@@ -273,7 +273,6 @@ mod tests {
     #[test]
     fn the_sweep_publishes_its_added_in_the_frame_it_realizes() {
         use bevy::asset::{AssetEvent, AssetEventSystems, AssetPlugin};
-        use bevy::camera::visibility::VisibilitySystems;
 
         #[derive(Resource)]
         struct Table(Parked<Stub>);
@@ -346,7 +345,7 @@ mod tests {
                     PostUpdate,
                     realize_reserved
                         .before(AssetEventSystems)
-                        .before(VisibilitySystems::VisibilityPropagate),
+                        .before(crate::scene_draw::ViewFill),
                 );
             }),
             vec![1],

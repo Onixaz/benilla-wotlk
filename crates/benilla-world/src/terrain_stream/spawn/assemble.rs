@@ -841,6 +841,7 @@ pub fn spawn_model_entities(
             anim_id: h.anim_id,
             // Born unlinked and undrawn: this frame's culls and draw gate decide the state.
             linked: false,
+            kept: true,
             active: false,
             drawn: false,
             parked_at: now,
@@ -880,6 +881,7 @@ pub fn spawn_model_entities(
             window_hi: f32::NEG_INFINITY,
             anim_id: None,
             linked: false,
+            kept: true,
             active: false,
             drawn: false,
             parked_at: 0.0,

@@ -22,6 +22,7 @@ use benilla_assets::materials::WowModelMaterial;
 /// per-pixel wall. Writes only on a flip.
 /// One part's row for [`apply_model_visibility`].
 type PartRow = (
+    Entity,
     &'static ModelPart,
     &'static GlobalTransform,
     &'static mut Visibility,
@@ -70,8 +71,11 @@ pub(super) fn apply_model_visibility(
     // Read-only: this system owns the `DoodadFade` handle pick, and the far side composes into it.
     far_twins: Res<super::FarSideTwins>,
     // Billboard card owners (a model root or a rig joint): a card is a world root, so nothing
-    // else carries its owner's hide to it.
-    card_owners: Query<&InheritedVisibility>,
+    // else carries its owner's hide to it. And what the walk leaves shown, for the view fill.
+    (card_owners, mut shown): (
+        crate::scene_draw::Shown<(Without<ModelPart>, Without<WmoGroupVis>)>,
+        ResMut<crate::scene_draw::ShownParts>,
+    ),
     forced_roots: Query<(), With<super::ForcedProjection>>,
     // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` / `RenderFade`
     // state) are judged every frame: the reference reads the model alpha every frame
@@ -163,7 +167,10 @@ pub(super) fn apply_model_visibility(
     // The placement the camera stands in, exempt from its own window gate.
     let own_instance = inputs.claim.0.map(|c| c.room.instance);
     // Parallel over the resident model submeshes (~29k in a city); every write is change-gated.
+    shown.begin();
+    let shown = &*shown;
     let judge = |(
+        entity,
         part,
         xf,
         mut vis,
@@ -222,13 +229,13 @@ pub(super) fn apply_model_visibility(
             hide(&mut vis);
             return;
         }
-        // A billboard card draws only while its model does, by the owner's last-frame verdict.
+        // A billboard card draws only while its model does.
         // Entity-lane cards only: a placement's card is `ExteriorScene` and gated below. An
         // unreadable owner fails open, as that is `face_billboards`' despawn case.
         if !exterior
             && card
                 .and_then(crate::billboard::BillboardCard::follows)
-                .is_some_and(|o| matches!(card_owners.get(o), Ok(v) if !v.get()))
+                .is_some_and(|o| !card_owners.get(o))
         {
             hide(&mut vis);
             return;
@@ -300,6 +307,7 @@ pub(super) fn apply_model_visibility(
         if *vis != Visibility::Inherited {
             *vis = Visibility::Inherited;
         }
+        shown.push(entity);
 
         // The same flood picks the fog: the group drawer and the group-doodad drawer push the
         // interior triple only under the per-group. `None` off-WMO leaves the bit to the entity
@@ -439,8 +447,8 @@ pub fn is_partial_alpha(alpha: f32) -> bool {
 ///
 /// - `vis=Hidden`: [`apply_model_visibility`] said no.
 /// - `vis=Inherited inh=false`: an ancestor said no (the exterior-scene election, a transport).
-/// - `vis=Inherited inh=true view=false`: Bevy's frustum cull dropped it, so its `Aabb` does not
-///   describe what it draws.
+/// - `vis=Inherited inh=true view=false`: the view fill ([`crate::scene_draw`]) left it out, by its box
+///   or its model's cull.
 #[derive(Resource)]
 pub struct VisTrace {
     needle: String,
@@ -472,7 +480,6 @@ type TracedModels<'w, 's> = Query<
         &'static crate::interact::WorldObject,
         &'static GlobalTransform,
         &'static Visibility,
-        &'static InheritedVisibility,
         // A chain-only node (an anim host root) has no `ViewVisibility` but still traces.
         Option<&'static ViewVisibility>,
         Option<&'static Aabb>,
@@ -487,6 +494,7 @@ pub(super) fn trace_model_visibility(
     trace: Option<ResMut<VisTrace>>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     q: TracedModels,
+    shown: crate::scene_draw::Shown,
 ) {
     let Some(mut trace) = trace else { return };
     let now = time.elapsed_secs();
@@ -498,11 +506,11 @@ pub(super) fn trace_model_visibility(
     let (cam_pos, cam_fwd) = cam_t.map_or((Vec3::ZERO, Vec3::Z), |t| {
         (t.translation(), Vec3::from(t.forward()))
     });
-    for (e, object, xf, vis, inherited, view, aabb, card) in &q {
+    for (e, object, xf, vis, view, aabb, card) in &q {
         if !object.label.to_ascii_lowercase().contains(&trace.needle) {
             continue;
         }
-        // The world-space bound Bevy's cull tests.
+        // The world-space bound the view fill tests.
         let (centre, radius) = match aabb {
             Some(a) => (
                 xf.transform_point(Vec3::from(a.center)),
@@ -517,7 +525,7 @@ pub(super) fn trace_model_visibility(
              bound=[{cx:.1},{cy:.1},{cz:.1}] r={radius:.1} depth={depth:.1} \
              cam=[{px:.1},{py:.1},{pz:.1}]",
             label = object.label,
-            inh = inherited.get(),
+            inh = shown.get(e),
             // "-": a chain-only node, never drawn.
             view = view.map_or("-".into(), |v| v.get().to_string()),
             ox = xf.translation().x,
@@ -550,8 +558,9 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
-        let owner = app.world_mut().spawn(InheritedVisibility::VISIBLE).id();
+        let owner = app.world_mut().spawn(Visibility::Inherited).id();
         let info = BillboardInfo {
             bone: 0,
             pivot: Vec3::ZERO,
@@ -577,9 +586,7 @@ mod tests {
             Visibility::Inherited,
             "a visible owner leaves its card drawing"
         );
-        app.world_mut()
-            .entity_mut(owner)
-            .insert(InheritedVisibility::HIDDEN);
+        app.world_mut().entity_mut(owner).insert(Visibility::Hidden);
         app.update();
         assert_eq!(
             *app.world().entity(card).get::<Visibility>().unwrap(),
@@ -588,7 +595,7 @@ mod tests {
         );
         app.world_mut()
             .entity_mut(owner)
-            .insert(InheritedVisibility::VISIBLE);
+            .insert(Visibility::Inherited);
         app.update();
         assert_eq!(
             *app.world().entity(card).get::<Visibility>().unwrap(),
@@ -616,6 +623,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         app.world_mut().spawn((
             WorldCamera,
@@ -655,6 +663,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         app.world_mut().spawn((
             WorldCamera,
@@ -729,6 +738,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         app.world_mut().spawn((
             WorldCamera,
@@ -780,6 +790,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         // No camera: the distance fade stays at 1, so only the batch alpha is in play.
         let cutout: Handle<WowModelMaterial> =
@@ -857,6 +868,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         let cutout: Handle<WowModelMaterial> =
             bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000b1");
@@ -914,6 +926,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
             .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>()
             .add_systems(Update, apply_model_visibility);
         // A portal-less prop's pool: its instance has no latch, so `portal_ok` fails open and the
         // toggle is the only term in play.
@@ -988,7 +1001,8 @@ mod tests {
             .init_resource::<crate::view::ProjectedTextures>()
             .init_resource::<crate::wmo_portal::ExteriorWindows>()
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
-            .init_resource::<super::super::FarSideTwins>();
+            .init_resource::<super::super::FarSideTwins>()
+            .init_resource::<crate::scene_draw::ShownParts>();
         app
     }
 

@@ -1,8 +1,8 @@
 //! Parking hidden world submeshes: a model part hidden for [`PARK_AFTER_FRAMES`] puts its `Mesh3d`
 //! down, leaving every Bevy per-`Mesh3d` sweep, and picks it up once its root is shown again.
 //! This runs in `Update` on last frame's verdict, so a re-shown part draws a frame after its
-//! election but its `Mesh3d` is back before specialization and the visibility check: inserted
-//! after the visibility check on a visible entity, it trips Bevy's `specialize_material_meshes`
+//! election but its `Mesh3d` is back before specialization and the views' fill: inserted
+//! after the fill on a visible entity, it trips Bevy's `specialize_material_meshes`
 //! tick unwrap. Parts on a render layer of their own (a portrait booth's, whose bake window is
 //! four frames) never park.
 
@@ -15,7 +15,8 @@ use bevy::prelude::*;
 use super::ModelPart;
 
 /// Consecutive hidden frames before a part parks, half a second at 60 Hz, so a glance costs
-/// nothing.
+/// nothing. Performance deviation: 12340 keeps a culled model's batches in place, as its culls and
+/// draws walk only what they list.
 const PARK_AFTER_FRAMES: u16 = 30;
 
 /// The mesh a parked part put down, restored verbatim on unpark.
@@ -29,74 +30,86 @@ pub struct ParkedMesh(pub Handle<Mesh>);
 #[derive(Component)]
 pub struct HiddenSince(pub u32);
 
-/// Parks the long-hidden and unparks the shown, by last `PostUpdate`'s propagated
-/// `InheritedVisibility`. Only flips are read (a city holds ~25k parts): a hide stamps its run
-/// and queues the deadline, which parks the part if it is still hidden under that stamp.
-/// A part despawned before these commands apply has nothing to park, so they skip it.
+/// Parks the long-hidden and unparks the shown. Only flips are read (a city holds ~25k parts): a
+/// part whose own [`Visibility`] moved, or that hangs under a node whose did, is judged up its
+/// live chain; a hide stamps its run and queues the deadline, which parks the part if it is still
+/// hidden under that stamp. A part despawned before these commands apply has nothing to park, so
+/// they skip it.
 #[allow(clippy::type_complexity)]
 pub(super) fn park_hidden_parts(
     mut commands: Commands,
     mut run: Local<u32>,
     mut due: Local<std::collections::VecDeque<(Entity, u32)>>,
-    mut parts: ParamSet<(
-        Query<
-            (
-                Entity,
-                &InheritedVisibility,
-                Option<&mut HiddenSince>,
-                Option<&ParkedMesh>,
-            ),
-            (
-                With<ModelPart>,
-                Without<bevy::camera::visibility::RenderLayers>,
-                Or<(Changed<InheritedVisibility>, Added<ModelPart>)>,
-            ),
-        >,
-        Query<
-            (&InheritedVisibility, &HiddenSince, Option<&Mesh3d>),
-            (
-                With<ModelPart>,
-                Without<bevy::camera::visibility::RenderLayers>,
-            ),
-        >,
-    )>,
+    mut flipped: Local<Vec<Entity>>,
+    moved: Query<
+        Entity,
+        (
+            With<ModelPart>,
+            Or<(Changed<Visibility>, Added<ModelPart>, Changed<ChildOf>)>,
+        ),
+    >,
+    nodes: Query<(Entity, &Children), (Without<ModelPart>, Changed<Visibility>)>,
+    children: Query<&Children>,
+    shown: crate::scene_draw::Shown,
+    mut parts: Query<
+        (
+            Option<&mut HiddenSince>,
+            Option<&ParkedMesh>,
+            Option<&Mesh3d>,
+        ),
+        (
+            With<ModelPart>,
+            Without<bevy::camera::visibility::RenderLayers>,
+        ),
+    >,
 ) {
     *run += 1;
     let now = *run;
-    for (entity, inherited, since, parked) in &mut parts.p0() {
-        if inherited.get() {
+    flipped.clear();
+    flipped.extend(&moved);
+    for (node, _) in &nodes {
+        flipped.extend(children.iter_descendants(node));
+    }
+    flipped.sort_unstable();
+    flipped.dedup();
+    for &entity in flipped.iter() {
+        let Ok((since, parked, _)) = parts.get_mut(entity) else {
+            continue; // a joint or an effect, no part
+        };
+        if shown.get(entity) {
             if let Some(parked) = parked {
                 commands
                     .entity(entity)
                     .try_insert(Mesh3d(parked.0.clone()))
                     .try_remove::<ParkedMesh>()
                     // Bevy's `Mesh3d` add hook pushes a `VisibilityClass` entry on every re-add
-                    // and `check_visibility` queues an entity once per entry, so each cycle would
+                    // and a view lists an entity once per entry, so each cycle would
                     // draw the part once more; dedup after the hook has run.
                     .queue_silenced(dedup_visibility_class);
             }
+            // Its count starts again at the next hide.
+            if since.is_some() {
+                commands.entity(entity).try_remove::<HiddenSince>();
+            }
             continue;
         }
-        // In place where it exists, so a stale deadline below already reads the new stamp.
-        match since {
-            Some(mut s) => s.0 = now,
-            None => {
-                commands.entity(entity).try_insert(HiddenSince(now));
-            }
+        // Hidden already: another node of its chain moved.
+        if since.is_some() {
+            continue;
         }
+        commands.entity(entity).try_insert(HiddenSince(now));
         due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
     }
-    let waiting = parts.p1();
     while let Some(&(entity, at)) = due.front() {
         if at > now {
             break;
         }
         due.pop_front();
-        let Ok((inherited, since, mesh)) = waiting.get(entity) else {
-            continue; // despawned
+        let Ok((Some(since), _, mesh)) = parts.get(entity) else {
+            continue; // despawned, or shown since
         };
-        if inherited.get() || since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at {
-            continue; // shown since, or re-hidden under a later stamp
+        if since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at || shown.get(entity) {
+            continue; // re-hidden under a later stamp, or shown since
         }
         if let Some(mesh) = mesh {
             commands
@@ -140,7 +153,7 @@ mod tests {
                     blend: benilla_formats::ModelBlend::Opaque,
                 },
                 Mesh3d(Handle::default()),
-                InheritedVisibility::HIDDEN,
+                Visibility::Hidden,
             ))
             .id();
         (w, e)
@@ -188,7 +201,7 @@ mod tests {
         let mut p = Parker::new(&mut w);
         p.run(&mut w, PARK_AFTER_FRAMES as usize);
         assert!(w.entity(e).contains::<ParkedMesh>(), "parked");
-        w.entity_mut(e).insert(InheritedVisibility::VISIBLE);
+        w.entity_mut(e).insert(Visibility::Inherited);
         p.run_then_despawn(&mut w, e);
     }
 
@@ -201,7 +214,7 @@ mod tests {
         p.run(&mut w, 1);
         assert!(!w.entity(e).contains::<Mesh3d>(), "parked");
         assert!(w.entity(e).contains::<ParkedMesh>());
-        w.entity_mut(e).insert(InheritedVisibility::VISIBLE);
+        w.entity_mut(e).insert(Visibility::Inherited);
         p.run(&mut w, 1);
         assert!(
             w.entity(e).contains::<Mesh3d>(),
@@ -240,14 +253,14 @@ mod tests {
                     blend: benilla_formats::ModelBlend::Blend,
                 },
                 Mesh3d(Handle::default()),
-                InheritedVisibility::HIDDEN,
+                Visibility::Hidden,
             ))
             .id();
         assert_eq!(w.entity(e).get::<VisibilityClass>().unwrap().len(), 1);
         let mut p = Parker::new(&mut w);
         p.run(&mut w, PARK_AFTER_FRAMES as usize);
         assert!(!w.entity(e).contains::<Mesh3d>(), "parked");
-        w.entity_mut(e).insert(InheritedVisibility::VISIBLE);
+        w.entity_mut(e).insert(Visibility::Inherited);
         p.run(&mut w, 1);
         assert!(w.entity(e).contains::<Mesh3d>(), "unparked");
         assert_eq!(
@@ -262,9 +275,9 @@ mod tests {
         let (mut w, e) = world();
         let mut p = Parker::new(&mut w);
         p.run(&mut w, 10);
-        w.entity_mut(e).insert(InheritedVisibility::VISIBLE);
+        w.entity_mut(e).insert(Visibility::Inherited);
         p.run(&mut w, 1);
-        w.entity_mut(e).insert(InheritedVisibility::HIDDEN);
+        w.entity_mut(e).insert(Visibility::Hidden);
         p.run(&mut w, 10);
         assert!(w.entity(e).contains::<Mesh3d>(), "the count restarted");
     }
