@@ -710,6 +710,7 @@ fn spawn_slot(
                 alpha: Some(root),
                 // The wearer's light node, aliased into each attached model.
                 light_node: Some(entity),
+                sort_group: Some(root.to_bits()),
             },
             // A resting item's emitters run its loader-idle sequence; a flexing prop's the one it
             // plays, since a gun's blast is keyed only in BowRelease.
@@ -736,6 +737,10 @@ fn spawn_slot(
             Some(root),
             // No fade sphere: a carried item follows its wearer's residency.
             None,
+            Some((
+                root.to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(root),
+            )),
         );
     }
     // Last, so every `anchor_for` above is already registered in it.

@@ -204,6 +204,7 @@ pub(crate) fn update_ground_fx_decals(
                 lighting: super::particles::buffer::EffectLighting::None,
                 anchor: decal.center,
                 bias: crate::sky_order::Rung::GROUND_FX,
+                sort: None,
                 // The projector's coplanarity margin, not the `GROUND_FX` sort rung.
                 raster_bias: crate::sky_order::Rung::DECAL_RASTER,
                 raster_slope: 0.0,

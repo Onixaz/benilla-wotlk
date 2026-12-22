@@ -65,6 +65,9 @@ fn value_track<V: TrackValue>(t: M2Track<V>, default: V, band: (u32, u32)) -> Va
 #[derive(Debug, Clone)]
 pub struct RibbonEmitterDef {
     pub bone: u16,
+    /// The priority plane (+0xac, `0x822705`), as
+    /// [`ParticleEmitterDef::priority_plane`](crate::ParticleEmitterDef::priority_plane).
+    pub priority_plane: i16,
     /// The origin in the host bone's frame, times the bone matrix every frame.
     pub position: [f32; 3],
     /// `textureIndices[0]`'s path; `None` if unresolved, and the ribbon is skipped.
@@ -230,6 +233,7 @@ pub fn parse_m2_ribbon_emitters(model: &M2Model) -> Result<Vec<RibbonEmitterDef>
         let vis = tracks.byte(e + 0x98, 1).unwrap_or_default();
         out.push(RibbonEmitterDef {
             bone: le_u16(bytes, e + 0x04),
+            priority_plane: le_u16(bytes, e + 0xac) as i16,
             position: [
                 le_f32(bytes, e + 0x08),
                 le_f32(bytes, e + 0x0c),

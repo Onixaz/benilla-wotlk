@@ -392,6 +392,7 @@ pub(crate) fn attach_effect_visuals(
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
                 light_node: None,
+                sort_group: Some(root.to_bits()),
             },
             // Rate and enable windows follow the current sequence, as the animate kernel samples
             // it; global sequences run on the instance's own age.
@@ -419,6 +420,10 @@ pub(crate) fn attach_effect_visuals(
             Some(root),
             // No fade sphere: an effect instance is not a placed model.
             None,
+            Some((
+                root.to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(root),
+            )),
         );
     }
     // Insert `RigPose` last so every `anchor_for` above is already registered in it.

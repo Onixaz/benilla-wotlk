@@ -411,6 +411,7 @@ fn push_precip(
         lighting: crate::particles::buffer::EffectLighting::None,
         anchor: cam_pos,
         bias: 0.0,
+        sort: None,
         raster_bias: 0,
         raster_slope: 0.0,
         // Absolute verts suit centimetre-scale geometry; the flakes override this.

@@ -433,6 +433,7 @@ fn push_drift(
                 lighting: EffectLighting::None,
                 anchor: eye,
                 bias: Rung::DRIFT_CLOUD,
+                sort: None,
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: true,

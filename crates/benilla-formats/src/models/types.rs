@@ -308,6 +308,9 @@ pub struct BatchSort {
     pub priority_plane: i8,
     /// The section's sort centre (`+0x20`), model space, carried by its centre bone.
     pub center: [f32; 3],
+    /// The pivot [`Self::center`] turns about with the view, on a spherical billboard bone: its
+    /// model X then points at the eye, so a centre ahead of the pivot sorts nearer from anywhere.
+    pub billboard_pivot: Option<[f32; 3]>,
     /// The section's sort radius (`+0x2c`), the push along the view ray.
     pub radius: f32,
     /// Batch flags `& 3`: 1 pushes the centre toward the eye, 2 away, 0 not at all.

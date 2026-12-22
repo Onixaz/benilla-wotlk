@@ -228,6 +228,7 @@ pub(super) fn spawn_loaded_placements(
                             }
                             let SpawnedModel {
                                 entities: mut ents,
+                                sort_group,
                                 host,
                                 ..
                             } = spawn_model_entities(
@@ -265,6 +266,7 @@ pub(super) fn spawn_loaded_placements(
                                 host.as_ref(),
                                 m,
                                 p.transform,
+                                sort_group,
                                 &s.fade,
                                 &SceneTag::Exterior,
                                 &s.object,
@@ -304,6 +306,7 @@ pub(super) fn spawn_loaded_placements(
                         }
                         let SpawnedModel {
                             entities: mut ents,
+                            sort_group,
                             host,
                             ..
                         } = spawn_model_entities(
@@ -341,6 +344,7 @@ pub(super) fn spawn_loaded_placements(
                             host.as_ref(),
                             m,
                             d.transform,
+                            sort_group,
                             &s.fade,
                             &prop_tag(portal_instance, &d.groups),
                             &s.object,
@@ -415,6 +419,7 @@ pub(super) fn spawn_loaded_placements(
                     };
                     let SpawnedModel {
                         entities: mut ents,
+                        sort_group,
                         by_batch,
                         host,
                         entity_batches,
@@ -460,6 +465,7 @@ pub(super) fn spawn_loaded_placements(
                             host.as_ref(),
                             m,
                             p.transform,
+                            sort_group,
                             &fade,
                             &SceneTag::Exterior,
                             &object,
@@ -909,6 +915,7 @@ pub(super) fn spawn_loaded_placements(
             };
             let SpawnedModel {
                 entities: mut ents,
+                sort_group,
                 host,
                 entity_batches,
                 ..
@@ -987,6 +994,7 @@ pub(super) fn spawn_loaded_placements(
                     host.as_ref(),
                     m,
                     d.transform,
+                    sort_group,
                     &fade,
                     &tag,
                     &object,

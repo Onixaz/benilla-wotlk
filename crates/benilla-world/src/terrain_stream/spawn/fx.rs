@@ -148,6 +148,7 @@ pub(super) fn spawn_emitters_for(
     commands: &mut Commands,
     emitters: &[ModelEmitter],
     transform: Transform,
+    sort_group: u64,
     host: Option<&super::assemble::PlacementHost>,
     fade: &particles::EmitterFade,
     out: &mut Vec<Entity>,
@@ -167,6 +168,7 @@ pub(super) fn spawn_emitters_for(
                 // An animated doodad's rig goes only when its placement unloads, the model's end,
                 // so the pool is freed rather than left draining at the old spot.
                 on_owner_loss: particles::OwnerLoss::Free,
+                sort_group: Some(sort_group),
                 ..default()
             },
             // A placed doodad re-rolls its variation every play window, so its emitters read the
@@ -189,6 +191,7 @@ pub(super) fn spawn_ribbons_for(
     commands: &mut Commands,
     ribbons: &[benilla_assets::ModelRibbon],
     transform: Transform,
+    sort_group: u64,
     host: Option<&super::assemble::PlacementHost>,
     fallback_owner: Option<Entity>,
     // The emitters' gate, carried because a joint or submesh owner states no fade sphere or rooms.
@@ -218,6 +221,10 @@ pub(super) fn spawn_ribbons_for(
             // No model-alpha source: a placed prop / effect instance is always drawn.
             None,
             Some(fade.clone()),
+            Some((
+                sort_group,
+                crate::model_render::SortOrigin::Fixed(transform.translation),
+            )),
         );
     }
 }

@@ -234,6 +234,8 @@ pub struct ParticleEmitter {
     /// The owner's reach in world yards, the draw-order rung ([`owner_last_bias`]) of this cloud
     /// and its children, which draw at the parent's anchor and so must clear the parent's owner.
     owner_reach: f32,
+    /// [`EmitterFrames::sort_group`].
+    sort_group: Option<u64>,
     /// The owner's model-local bound sphere, for the water-plane classification.
     water_bound: (Vec3, f32),
     /// No quads until it is resident, or the engine fallback flashes through the additive blend.
@@ -341,6 +343,9 @@ pub struct EmitterFrames {
     pub light_node: Option<Entity>,
     /// What losing `owner` means ([`OwnerLoss`]).
     pub on_owner_loss: OwnerLoss,
+    /// The model instance ([`crate::model_render::M2BatchSort::group`]) among whose transparent
+    /// batches the cloud sorts; `None`, for a model whose batches carry no key, draws it after them.
+    pub sort_group: Option<u64>,
 }
 
 impl ParticleEmitter {
@@ -684,6 +689,7 @@ pub fn spawn_emitter(
             seq,
             rng,
             owner_reach,
+            sort_group: frames.sort_group,
             water_bound: emitter.water_bound,
             texture,
             gated: false,
@@ -714,11 +720,10 @@ pub fn spawn_emitter(
 #[derive(Component)]
 pub(crate) struct GeometryEmitter;
 
-/// The depth bias that draws a model's effects after its own transparent batches, as the reference
-/// brackets a model's emitters after its batches. Sort keys are view z plus bias, ascending
+/// The depth bias that draws an effect after its model's transparent batches where it has no place
+/// in their order: a batch with no sort key, or a geometry particle. Sort keys are view z plus bias, ascending
 /// ([`crate::sky_order`]); every batch centre lies within `reach` world yards of the origin and
-/// view z is 1-Lipschitz, so a rung above `reach` clears them. All of a model's effects take one
-/// rung, as the reference draws them in file order within the one bracket;
+/// view z is 1-Lipschitz, so a rung above `reach` clears them;
 /// [`benilla_formats::owner_last_rung`] rounds it.
 pub(crate) fn owner_last_bias(reach: f32) -> f32 {
     benilla_formats::owner_last_rung(reach)

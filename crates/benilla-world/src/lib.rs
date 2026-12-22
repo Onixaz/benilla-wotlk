@@ -34,6 +34,7 @@ pub mod testing {
     pub fn particle_def(shape: ParticleShape) -> ParticleEmitterDef {
         ParticleEmitterDef {
             color_index: 0,
+            priority_plane: 0,
             // Head quads (file flag 0x20000).
             flags: 0x20000,
             position: [1.0, 2.0, 3.0],

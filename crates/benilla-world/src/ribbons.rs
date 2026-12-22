@@ -13,6 +13,7 @@ use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
+use crate::model_render::{EffectKind, EffectSort, SortOrigin};
 use crate::particles::buffer::{EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
 use crate::view::WorldCamera;
 
@@ -78,8 +79,10 @@ pub struct RibbonTrail {
     /// its clip start (a persistent trail's tracks are constant).
     age: f32,
     texture: Handle<Image>,
-    /// The owner-last draw-order rung its model's quad clouds take, added to the sort key.
+    /// The owner-last draw-order rung, added to the sort key; 0 with a [`Self::sort`].
     bias: f32,
+    /// The owning model instance and its origin: the trail's place among the model's batches.
+    sort: Option<(u64, SortOrigin)>,
     /// The owner model's bound sphere: the water-plane side is the model's, never the head's.
     water_bound: (Vec3, f32),
 }
@@ -125,8 +128,8 @@ pub enum RibbonSeq {
 
 /// Spawns a trail for one [`ModelRibbon`] riding `owner`: a host-bone joint (`use_pivot` rebases
 /// by the def's baked pivot) or a model or item root. `owner_scale`, the placement's largest scale,
-/// takes [`ModelRibbon::owner_reach`] to world yards for the draw-order rung. `None` without a
-/// texture or with degenerate emission. A gated trail still spawns: its gate is sampled live.
+/// takes [`ModelRibbon::owner_reach`] to world yards for the draw-order rung a trail with no `sort`
+/// (its model instance and origin) takes. `None` without a texture or with degenerate emission. A gated trail still spawns: its gate is sampled live.
 pub fn spawn_ribbon(
     commands: &mut Commands,
     ribbon: &ModelRibbon,
@@ -136,6 +139,7 @@ pub fn spawn_ribbon(
     seq: RibbonSeq,
     alpha_src: Option<Entity>,
     fade: Option<crate::particles::EmitterFade>,
+    sort: Option<(u64, SortOrigin)>,
 ) -> Option<Entity> {
     // `WOW_NO_PARTICLES` turns ribbons off too.
     if std::env::var_os("WOW_NO_PARTICLES").is_some() {
@@ -176,8 +180,12 @@ pub fn spawn_ribbon(
                     accumulator: 0.0,
                     age: 0.0,
                     texture,
-                    // A model's emitters draw after its batches: the quad clouds' rung and reach.
-                    bias: crate::particles::owner_last_bias(ribbon.owner_reach * owner_scale),
+                    bias: if sort.is_some() {
+                        0.0
+                    } else {
+                        crate::particles::owner_last_bias(ribbon.owner_reach * owner_scale)
+                    },
+                    sort,
                     water_bound: ribbon.water_bound,
                 },
             ))
@@ -239,6 +247,7 @@ pub(crate) fn simulate_ribbons(
             age,
             texture,
             bias,
+            sort,
             water_bound,
         } = &mut *trail;
 
@@ -487,6 +496,23 @@ pub(crate) fn simulate_ribbons(
                     } else {
                         0.0
                     },
+                sort: sort.map(|(group, origin)| {
+                    // Both depths are the model's (`0x822712`).
+                    let origin = match origin {
+                        SortOrigin::Fixed(at) => at,
+                        SortOrigin::Entity(e) => transforms
+                            .get(e)
+                            .map_or(anchor, GlobalTransform::translation),
+                        SortOrigin::Part => anchor,
+                    };
+                    EffectSort {
+                        group,
+                        origin,
+                        center: origin,
+                        plane: def.priority_plane,
+                        kind: EffectKind::Ribbon,
+                    }
+                }),
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,

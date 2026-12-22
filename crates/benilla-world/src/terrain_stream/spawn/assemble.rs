@@ -67,6 +67,8 @@ pub struct SpawnedModel {
     /// Index-parallel with `submeshes`: the batches the entity phase spawns (cards included),
     /// whether or not this call spawned them.
     pub entity_batches: Vec<bool>,
+    /// The transparent group its batches rank in, for its effects to join.
+    pub sort_group: u64,
 }
 
 /// Spawns a model's submeshes at `transform`. A transport's props pass a doodad-local `transform`
@@ -847,6 +849,7 @@ pub fn spawn_model_entities(
         by_batch,
         host: placement_host,
         entity_batches,
+        sort_group,
     }
 }
 

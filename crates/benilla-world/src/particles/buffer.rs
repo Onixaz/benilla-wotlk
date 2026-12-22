@@ -267,6 +267,8 @@ pub struct EffectDraw {
     pub(crate) anchor: Vec3,
     /// The rung added to the view-space sort distance (`sky_order`: positive draws later).
     pub(crate) bias: f32,
+    /// The place in the owning model's transparent order, which then decides over [`Self::anchor`].
+    pub(crate) sort: Option<crate::model_render::EffectSort>,
     /// The rasterizer depth-bias constant, nonzero only for coplanar draws, which then skip the
     /// rebase for the world meshes' own `clip_from_world`, so the tie it settles is like for like.
     pub(crate) raster_bias: i32,
@@ -324,6 +326,8 @@ pub struct EffectDrawSpec {
     pub lighting: EffectLighting,
     pub anchor: Vec3,
     pub bias: f32,
+    /// The place in the owning model's transparent order; `None` sorts at the anchor.
+    pub sort: Option<crate::model_render::EffectSort>,
     pub raster_bias: i32,
     /// The rasterizer depth-bias slope scale. The reference uses none: its one slope term
     /// (`glPolygonOffset` factor `0xc0800000` = −4.0) is in the GL arm, never built.
@@ -450,6 +454,7 @@ impl EffectQuads {
             lit: spec.lighting == EffectLighting::Scene,
             anchor: spec.anchor,
             bias: spec.bias,
+            sort: spec.sort,
             raster_bias: spec.raster_bias,
             raster_slope: spec.raster_slope,
             cam_relative: spec.cam_relative,
@@ -575,6 +580,7 @@ mod tests {
                     lighting: EffectLighting::None,
                     anchor: Vec3::ZERO,
                     bias: 0.0,
+                    sort: None,
                     raster_bias: 0,
                     raster_slope: 0.0,
                     cam_relative: false,
@@ -665,6 +671,7 @@ impl<'w> WorldEffectDraw<'w> {
                 lighting: EffectLighting::None,
                 anchor: Vec3::ZERO,
                 bias: 0.0,
+                sort: None,
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
