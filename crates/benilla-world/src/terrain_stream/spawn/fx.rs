@@ -30,8 +30,8 @@ fn spawn_point_light(
     world: Vec3,
     color: [f32; 3],
     intensity_scale: f32,
-    // The light's rooms inside a building, `None` outdoors: a torch prop in a culled room is not
-    // in the reference's scene that frame, so it lights nothing.
+    // A MOLT fixture's rooms inside a building, `None` for any other light: a culled room's
+    // fixture lights nothing ([`crate::lighting::LightRooms`]).
     room: Option<crate::wmo_portal::WmoGroupVis>,
     out: &mut Vec<Entity>,
 ) {
@@ -46,15 +46,16 @@ fn spawn_point_light(
 }
 
 /// Spawns a light for each M2 point light (`type == 1`) that some sequence shows, at its rest
-/// position, since a placed prop never animates its light bone; `room` comes off the placement's
-/// [`emitter_fade`]. An animated light samples slot 0 on its spawn clock, where 12340 reads the
-/// light bone's armed variation (`0x82b0a6`): the placement's lights outlive its anim host, which
-/// sleeps with the entity phase.
+/// position, since a placed prop never animates its light bone; `owner` is the placement's
+/// [`emitter_fade`], which admits the light to the scene while the model is drawn
+/// ([`crate::lighting::LightOwner`]). An animated light samples slot 0 on its spawn clock, where
+/// 12340 reads the light bone's armed variation (`0x82b0a6`): the placement's lights outlive its
+/// anim host, which sleeps with the entity phase.
 pub(super) fn spawn_lights_for(
     commands: &mut Commands,
     lights: &[ModelLight],
     transform: Transform,
-    room: Option<&crate::wmo_portal::WmoGroupVis>,
+    owner: &particles::EmitterFade,
     out: &mut Vec<Entity>,
 ) {
     for light in lights {
@@ -68,13 +69,16 @@ pub(super) fn spawn_lights_for(
             world,
             l.diffuse_color,
             l.diffuse_intensity,
-            room.cloned(),
+            None,
             out,
         );
+        let Some(&e) = out.last() else {
+            continue;
+        };
+        commands
+            .entity(e)
+            .insert(crate::lighting::LightOwner::placed(owner.clone()));
         if let Some(anim) = &light.anim {
-            let Some(&e) = out.last() else {
-                continue;
-            };
             commands
                 .entity(e)
                 .insert(crate::doodad_anim::LightAnimClock::new(anim.clone(), None));

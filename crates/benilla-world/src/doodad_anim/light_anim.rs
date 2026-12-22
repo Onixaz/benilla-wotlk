@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use benilla_formats::LightAnim;
 
 use super::mat_anim::{instance_clock, HostClocks};
-use crate::lighting::WorldPointLight;
+use crate::lighting::{LightDrawn, LightOwner, WorldPointLight};
 
 /// An animated point light's clock: the host whose sequence it follows, or slot 0 when pinned. The
 /// light is in the scene in the frames its visibility shows it (`0x828aa8`). Its colour ×
@@ -62,17 +62,26 @@ impl LightAnimClock {
 /// Samples every animated light: its visibility each frame, and its [`WorldPointLight`] as colour ×
 /// intensity × model alpha while [`LightAnimClock`] re-samples it, written where it moved.
 ///
-/// The model alpha is the one its emitters take (`0x830c05`): the host's render alpha. Every model
-/// counts as drawn.
+/// The model alpha is the one its emitters take (`0x830c05`): the host's render alpha, and a placed
+/// model's distance fade through its [`LightOwner`]. The drawn verdict ([`LightDrawn`]) is the one
+/// the last frame's light pack marked; a light with none counts as drawn.
+#[allow(clippy::type_complexity)]
 pub fn sample_light_anims(
     time: Res<Time>,
     hosts: HostClocks,
     alphas: crate::model_fade::ModelAlphas,
-    mut q: Query<(&mut LightAnimClock, &mut WorldPointLight)>,
+    cam: Query<&GlobalTransform, With<crate::view::WorldCamera>>,
+    mut q: Query<(
+        &mut LightAnimClock,
+        &mut WorldPointLight,
+        Option<&LightOwner>,
+        Option<&LightDrawn>,
+    )>,
 ) {
     let now = time.elapsed_secs();
     let shared = time.elapsed_secs_f64();
-    for (mut c, mut light) in &mut q {
+    let cam_pos = cam.single().ok().map(|t| t.translation());
+    for (mut c, mut light, owner, drawn) in &mut q {
         let spawned_at = *c.spawned_at.get_or_insert(now);
         let attach = *c.gseq_attach.get_or_insert(shared);
         // A placed doodad's light samples slot 0 on its spawn clock (see `spawn_lights_for`), so
@@ -83,8 +92,13 @@ pub fn sample_light_anims(
         if c.visible != s.visible {
             c.visible = s.visible;
         }
-        let alpha =
-            crate::particles::emitter_alpha(c.host.map_or(1.0, |h| alphas.get(h)), 1.0, 1.0);
+        let alpha = crate::particles::emitter_alpha(
+            c.host.map_or(1.0, |h| alphas.get(h)),
+            owner
+                .zip(cam_pos)
+                .map_or(1.0, |(o, p)| o.fade.distance_alpha(p)),
+            1.0,
+        );
         if !c.settled || c.anim.color_follows() {
             let k = s.diffuse_intensity * alpha;
             let next = crate::terrain_stream::point_light(s.diffuse_color.map(|v| v * k), 1.0);
@@ -92,7 +106,7 @@ pub fn sample_light_anims(
                 *light = next;
             }
         }
-        if !c.settled && alpha >= 1.0 {
+        if !c.settled && alpha >= 1.0 && drawn.is_none_or(|d| d.0) {
             c.settled = true;
         }
     }
@@ -171,7 +185,7 @@ mod tests {
         assert!(near(color_of(&app, e), [0.4, 0.3, 0.2]));
     }
 
-    /// The product follows the model's fade until a frame at full alpha, then holds;
+    /// The product follows the model's fade until a frame it is drawn at full alpha, then holds;
     /// a re-sampled colour track keeps following.
     #[test]
     fn a_light_settles_once_drawn_at_full_alpha() {
@@ -191,11 +205,26 @@ mod tests {
                 .spawn((
                     crate::terrain_stream::point_light([1.0; 3], 1.0),
                     LightAnimClock::new(Arc::new(anim), Some(host)),
+                    LightDrawn(false),
                 ))
                 .id();
             app.update();
             assert!(near(color_of(&app, e), [0.4, 0.3, 0.2]), "fading in");
-            // At full alpha: settled on that frame's product.
+            // Full alpha but not drawn: still unsettled.
+            app.world_mut()
+                .entity_mut(host)
+                .insert(crate::model_fade::ModelAlpha(1.0));
+            app.update();
+            app.world_mut()
+                .entity_mut(host)
+                .insert(crate::model_fade::ModelAlpha(0.5));
+            app.update();
+            assert!(
+                near(color_of(&app, e), [0.4, 0.3, 0.2]),
+                "undrawn, it follows"
+            );
+            // Drawn at full alpha: settled on that frame's product.
+            app.world_mut().entity_mut(e).insert(LightDrawn(true));
             app.world_mut()
                 .entity_mut(host)
                 .insert(crate::model_fade::ModelAlpha(1.0));
