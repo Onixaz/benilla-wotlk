@@ -2052,15 +2052,15 @@ mod tests {
     #[test]
     fn mouse_buttons_bind_only_over_the_world_and_the_wheel_respects_ui() {
         let mut app = harness();
-        // BUTTON4 (winit Forward) is TOGGLEAUTORUN's second default.
-        mouse(&mut app, MouseButton::Forward, ButtonState::Pressed);
+        // BUTTON4 (winit Back, the rear thumb button) is TOGGLEAUTORUN's second default.
+        mouse(&mut app, MouseButton::Back, ButtonState::Pressed);
         app.update();
         assert!(fired(&app, "ToggleAutoRun"));
         // Over a UI frame the press belongs to the frame.
-        mouse(&mut app, MouseButton::Forward, ButtonState::Released);
+        mouse(&mut app, MouseButton::Back, ButtonState::Released);
         app.update();
         app.world_mut().resource_mut::<PlayerUiHover>().0 = Some(7);
-        mouse(&mut app, MouseButton::Forward, ButtonState::Pressed);
+        mouse(&mut app, MouseButton::Back, ButtonState::Pressed);
         app.update();
         assert!(!fired(&app, "ToggleAutoRun"));
         // MOVEANDSTEER (BUTTON3): its body holds both mouse bits, the both-button run, until the
