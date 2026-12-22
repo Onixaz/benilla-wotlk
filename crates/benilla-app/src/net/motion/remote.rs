@@ -37,8 +37,11 @@ pub(crate) struct RemoteMotion {
     pub(crate) flags: MoveFlags,
     /// The swim pitch, radians up, `0.0` unless `SWIMMING`.
     pub(crate) pitch: f32,
-    /// The speed along the move's direction, yd/s, which picks and rate-scales the gait.
+    /// The speed along the move's direction, yd/s (`[movement+0x8c]`).
     pub(crate) speed: f32,
+    /// The speed the flags move it at (`0x987570`), which picks and rates the gait; `None` before
+    /// its first update.
+    pub(crate) base_speed: Option<f32>,
     /// Yd/s, +Z up, while falling; `0` otherwise.
     pub(crate) vertical_velocity: f32,
     /// The fall's `(cos, sin) * xyspeed`; `[0; 2]` otherwise.
@@ -62,6 +65,7 @@ impl RemoteMotion {
             flags: MoveFlags::empty(),
             pitch: 0.0,
             speed: 0.0,
+            base_speed: None,
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
@@ -80,6 +84,7 @@ impl RemoteMotion {
             flags: MoveFlags::empty(),
             pitch,
             speed,
+            base_speed: None,
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
@@ -763,6 +768,7 @@ pub(in crate::net) fn move_remote_units(
         rm.flags = MoveFlags::from_bits(b.flags & !mf::ON_TRANSPORT)
             | (rm.flags & move_flags::ON_TRANSPORT);
         rm.speed = if travels { b.current_speed } else { 0.0 };
+        rm.base_speed = Some(b.move_speed(false) as f32);
         rm.vertical_velocity = if falling {
             -(benilla_movement::fall::fall_speed(b) as f32)
         } else {

@@ -260,6 +260,7 @@ fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBo
     );
     if let Some(mut motion) = motion {
         motion.speed = b.move_speed(false) as f32;
+        motion.base_speed = None;
         motion.vertical_speed = p.vel_y;
         motion.landed = false;
         motion.flags = p.move_flags;

@@ -367,7 +367,8 @@ pub(super) fn run(
                     special,
                     moving,
                     relaxed,
-                    mv.flags,
+                    &mv,
+                    walk,
                     tr,
                     player,
                     anims,
@@ -403,7 +404,8 @@ pub(super) fn run(
                     special,
                     moving,
                     relaxed,
-                    mv.flags,
+                    &mv,
+                    walk,
                     tr,
                     player,
                     anims,
@@ -480,7 +482,7 @@ pub(super) fn run(
                 let incoming_locomotion = match (under, special) {
                     (_, Some(next)) => select::is_locomotion(next.enter()),
                     (Some(select::Special::Jump | select::Special::Fall), None) => {
-                        select::jump_land_pick(mv.flags).is_some_and(select::is_locomotion)
+                        select::jump_land_pick(&mv, walk).is_some_and(select::is_locomotion)
                     }
                     _ => false,
                 };
@@ -494,7 +496,8 @@ pub(super) fn run(
                         special,
                         moving,
                         relaxed,
-                        mv.flags,
+                        &mv,
+                        walk,
                         tr,
                         player,
                         anims,
@@ -825,7 +828,7 @@ pub(super) fn run(
                                     "{subject}PLAY gait {} (was {:?}) rate {:.2}",
                                     c.anim_id,
                                     drv.gait,
-                                    playback_rate(c, mv.speed, model_scale)
+                                    playback_rate(c, mv.rated_speed(), model_scale)
                                 ),
                             );
                         }
@@ -845,7 +848,7 @@ pub(super) fn run(
                             drv.loop_window = Some((c.node, budget));
                             bevy::animation::RepeatAnimation::Forever
                         };
-                        drv.gait_rate = playback_rate(c, mv.speed, model_scale);
+                        drv.gait_rate = playback_rate(c, mv.rated_speed(), model_scale);
                         let rate = drv.gait_rate;
                         if play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog) {
                             apply_direction(player, c, dir, rate);

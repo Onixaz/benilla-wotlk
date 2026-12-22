@@ -271,6 +271,7 @@ mod tests {
             flags,
             pitch: 0.0,
             speed: 0.0,
+            base_speed: None,
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,

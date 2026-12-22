@@ -55,13 +55,14 @@ pub(super) fn drive(
             move_flags_now.intersects(crate::creature_anim::move_flags::SWIMMING),
         );
         if let Some(mut motion) = motion {
-            // A swimmer strokes at the flag-scalar speed whatever its pitch; ground gaits take the
-            // achieved horizontal speed, already directional (run-back while backpedaling).
+            // A swimmer's speed is the flag-scalar one whatever its pitch, a body's on the ground its
+            // achieved horizontal one, already directional (run-back while backpedaling).
             motion.speed = if swimming {
                 player.swim_stroke_speed
             } else {
                 player.horiz_vel.length()
             };
+            motion.base_speed = Some(player.driven.block.move_speed(false) as f32);
             motion.vertical_speed = player.vel_y;
             motion.landed = player.landed;
             motion.flags = anim_flags;
@@ -106,4 +107,50 @@ fn twist_gap_override() -> Option<f32> {
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::creature_anim::{move_flags, MovementState};
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A runner a slope stops keeps its base speed (`0x987570`), and the frame's move event reaches
+    /// its body once.
+    #[test]
+    fn a_blocked_runner_keeps_its_base_speed_and_its_event_is_stamped_once() {
+        let mut app = App::new();
+        app.add_message::<crate::creature_anim::HardLanding>();
+        let world = app.world_mut();
+        let mut player = Player::default();
+        player.driven.block.flags = move_flags::FORWARD.bits();
+        player.driven.block.run_speed = 7.0;
+        player.driven.repick = true;
+        world.insert_resource(player);
+        let me = world
+            .spawn((
+                crate::net::Embodied,
+                Transform::default(),
+                MovementState::default(),
+            ))
+            .id();
+        let frame = |world: &mut World| {
+            world
+                .run_system_once(
+                    |mut player: ResMut<Player>,
+                     mut body: BodyQuery,
+                     mut landing: MessageWriter<crate::creature_anim::HardLanding>| {
+                        let f = move_flags::FORWARD;
+                        drive(&mut player, &mut body, &mut landing, false, f, f, None, 0);
+                    },
+                )
+                .unwrap();
+            world.get::<MoveEventCue>(me).unwrap().0
+        };
+        let first = frame(world);
+        assert_ne!(first, 0, "the event");
+        assert_eq!(frame(world), first, "and no other");
+        let motion = world.get::<MovementState>(me).unwrap();
+        assert_eq!((motion.speed, motion.base_speed), (0.0, Some(7.0)));
+    }
 }

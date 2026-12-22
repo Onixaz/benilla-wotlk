@@ -1922,16 +1922,16 @@ fn drive_unit(
     // The base slot's playback rate, written over whatever the mode machine settled on: the rate
     // write sits outside the selector. JumpLandRun 187 resolves to Run 5 on creature models, so a
     // mount's landing is rate-scaled like any locomotion.
-    // 12340 rates by the unit's base speed (`0x7388ee`), never 0: a gait a stop left playing, with no
-    // event behind the stop (`0x6e9a43`), runs on to its end.
-    if moving || mv.speed != 0.0 {
+    // 12340 rates by the unit's base speed (`0x7388ee`) and only while it moves (`0x7388d6`): a gait a
+    // stop left playing, with no event behind the stop (`0x6e9a43`), runs on to its end.
+    if let Some(speed) = mv.rated_speed() {
         play::sync_base_rate(
             &mut drv,
             &tr,
             &mut player,
             anims,
             catalog,
-            mv.speed,
+            speed,
             model_scale,
         );
     }
@@ -2076,12 +2076,13 @@ fn drive_unit(
             .map_or_else(|| "?".to_string(), |c| c.anim_id.to_string());
         let state = format!(
             "{subject}mode={:?} gait={:?} base={base} special={:?} flags={:08x} \
-             speed={:.2} scale={:.2} rate={:.2} upper={:?}{}",
+             speed={:.2} base_speed={:.2} scale={:.2} rate={:.2} upper={:?}{}",
             drv.mode,
             drv.gait,
             special,
             mv.flags,
             mv.speed,
+            mv.base_speed(),
             model_scale,
             drv.gait_rate,
             drv.overlay.map(|ov| ov.id),

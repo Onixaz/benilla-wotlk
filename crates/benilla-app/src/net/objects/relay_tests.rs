@@ -198,6 +198,36 @@ fn a_queued_move_stamps_at_its_fire_as_its_event_says() {
     assert!(taken(RelayVerb::Heartbeat, -5.0, 100), "a due heartbeat");
 }
 
+/// The update mirrors the speed a watched unit's flags move it at (`0x987570`) beside its current
+/// one.
+#[test]
+fn the_update_mirrors_a_watched_units_base_speed() {
+    use crate::net::motion::{move_remote_units, RemoteBody};
+    use bevy::ecs::system::RunSystemOnce;
+    let (mut app, _, mob) = world();
+    let world = app.world_mut();
+    world.entity_mut(mob).insert((
+        Transform::default(),
+        crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            walk: 2.5,
+            run: 7.0,
+            run_back: 4.5,
+            ..Default::default()
+        }),
+    ));
+    crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Pose)]);
+    for (flags, want) in [
+        (crate::creature_anim::move_flags::FORWARD, 7.0),
+        (crate::creature_anim::move_flags::BACKWARD, 4.5),
+        (MoveFlags::empty(), 0.0),
+    ] {
+        world.get_mut::<RemoteBody>(mob).unwrap().block.flags = flags.bits();
+        world.run_system_once(move_remote_units).unwrap();
+        let motion = world.get::<RemoteMotion>(mob).unwrap();
+        assert_eq!(motion.base_speed, Some(want), "{flags:?}");
+    }
+}
+
 /// A move speed's packet stamps nothing on the active mover (`0x7406da`-`0x740731`), and a watched
 /// unit's only as its relay is applied; a spline speed's stamps any unit at receipt (`0x740b73`).
 #[test]

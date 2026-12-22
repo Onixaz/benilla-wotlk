@@ -354,3 +354,109 @@ fn a_stop_with_no_event_leaves_the_gait_running() {
         .speed();
     assert_eq!(speed, 1.0);
 }
+
+/// Writes a mover's word, its achieved speed and its base speed, and raises its event.
+fn paces(app: &mut App, host: Entity, flags: MoveFlags, speed: f32, base: f32) {
+    moves(app, host, flags, speed);
+    let mut e = app.world_mut().entity_mut(host);
+    if let Some(mut m) = e.get_mut::<MovementState>() {
+        m.base_speed = Some(base);
+    }
+    if let Some(mut r) = e.get_mut::<RemoteMotion>() {
+        r.base_speed = Some(base);
+    }
+}
+
+/// A runner a slope stops keeps its Run at its run speed's rate (`0x717150`, `0x7388ee`), whatever
+/// event re-picks it.
+#[test]
+fn a_blocked_runner_keeps_running() {
+    for kind in BODIES {
+        let (mut app, host, anim) = body(kind);
+        app.world_mut()
+            .entity_mut(anim)
+            .get_mut::<ModelAnimations>()
+            .unwrap()
+            .clips[1]
+            .move_speed = 3.5;
+        for speed in [7.0, 0.0] {
+            paces(&mut app, host, move_flags::FORWARD, speed, 7.0);
+            raise(&mut app, host);
+            app.update();
+            assert_eq!(gait_of(&app, anim), Some(5), "{kind:?} at {speed}");
+            let run = app.world().entity(anim).get::<AnimationPlayer>().unwrap();
+            let run = run.animation(AnimationNodeIndex::new(2)).expect("runs");
+            assert_eq!(run.speed(), 2.0, "{kind:?} at {speed}");
+        }
+    }
+}
+
+/// A landing at a walking pace (`0x716fa0`: twice the walk speed is not below the base speed)
+/// re-picks the gait, and a faster one plays JumpLandRun (`0x73d39f`-`0x73d3c1`).
+#[test]
+fn a_runner_slowed_to_a_walking_pace_lands_without_a_landing_run() {
+    for kind in BODIES {
+        for (base, landing) in [(5.0, false), (3.5, false), (5.1, true), (7.0, true)] {
+            let (mut app, host, anim) = body(kind);
+            let speeds = crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                walk: 2.5,
+                ..Default::default()
+            });
+            app.world_mut().entity_mut(host).insert(speeds);
+            for (flags, vz, landed) in [
+                (move_flags::FALLING | move_flags::FORWARD, 7.96, false),
+                (move_flags::FORWARD, 0.0, true),
+            ] {
+                // The achieved speed says the other thing.
+                paces(&mut app, host, flags, if landing { 0.0 } else { 9.0 }, base);
+                let mut e = app.world_mut().entity_mut(host);
+                if let Some(mut m) = e.get_mut::<MovementState>() {
+                    (m.vertical_speed, m.landed) = (vz, landed);
+                }
+                if let Some(mut r) = e.get_mut::<RemoteMotion>() {
+                    r.vertical_velocity = vz;
+                }
+                app.update();
+            }
+            let lands = matches!(mode(&app, anim), Mode::Land { id: 187, .. });
+            assert_eq!(lands, landing, "{kind:?} at {base}: {:?}", mode(&app, anim));
+            if !landing {
+                app.update();
+                assert_eq!(gait_of(&app, anim), Some(4), "{kind:?} at {base}");
+            }
+        }
+    }
+}
+
+/// A watched unit on a path picks its gait by the path's length over its time (`0x9875b9`).
+#[test]
+fn a_unit_on_a_path_picks_by_the_paths_speed() {
+    for (length, gait) in [(5.0, 4), (5.2, 5), (11.5, 143)] {
+        let mut app = app();
+        app.insert_resource(Mover(false));
+        let unit = jumper(&mut app);
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<MovementState>()
+            .get_mut::<ModelAnimations>()
+            .unwrap()
+            .clips
+            .push(clip(143, 12, true));
+        app.world_mut().entity_mut(unit).insert(crate::net::Spline {
+            points: vec![[0.0; 3], [length * 100.0, 0.0, 0.0]],
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(100),
+            id: 1,
+            grounded: true,
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: None,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            cycle: None,
+        });
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(gait), "{length} yd/s");
+    }
+}

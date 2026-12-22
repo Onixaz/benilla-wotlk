@@ -1560,6 +1560,7 @@ mod server_moved_players {
             flags: crate::creature_anim::move_flags::FORWARD,
             pitch: 0.0,
             speed: 7.0,
+            base_speed: None,
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,

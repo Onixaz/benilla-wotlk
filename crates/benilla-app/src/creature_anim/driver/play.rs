@@ -686,7 +686,8 @@ pub(super) fn leave_special(
     special: Option<Special>,
     moving: bool,
     relaxed: bool,
-    flags: select::move_flags::MoveFlags,
+    mv: &select::MovementState,
+    walk: f32,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     anims: &ModelAnimations,
@@ -740,9 +741,9 @@ pub(super) fn leave_special(
             override_raw,
         )
     } else if matches!(sp, Special::Jump | Special::Fall) {
-        // The land pick from the flags at touchdown, freely overwritten: any flag change re-picks.
-        // A backpedal or walk landing picks none and the gait starts at once.
-        match jump_land_pick(flags) {
+        // The land pick at touchdown, freely overwritten by any re-pick. A backpedal, a walk or a
+        // walking pace picks none and the gait starts at once.
+        match jump_land_pick(mv, walk) {
             Some(id) => {
                 play_requested(
                     lock,
@@ -759,7 +760,10 @@ pub(super) fn leave_special(
                     override_id,
                     override_raw,
                 );
-                Mode::Land { id, flags }
+                Mode::Land {
+                    id,
+                    flags: mv.flags,
+                }
             }
             None => Mode::Gait,
         }

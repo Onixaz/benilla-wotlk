@@ -2345,6 +2345,7 @@ fn spline_move_mode(
             use crate::creature_anim::move_flags;
             rm.flags &= ROOT_APPLY_WIPE & !(move_flags::FALLING | move_flags::FALLING_FAR);
             rm.speed = 0.0;
+            rm.base_speed = None;
             rm.vertical_velocity = 0.0;
             rm.jump_xy_vel = [0.0; 2];
             rm.fall_start_z = None;
@@ -4791,6 +4792,7 @@ mod tests {
                 flags: crate::creature_anim::move_flags::FORWARD,
                 pitch: 0.0,
                 speed: 7.0,
+                base_speed: None,
                 vertical_velocity: 0.0,
                 jump_xy_vel: [0.0; 2],
                 fall_start_z: None,

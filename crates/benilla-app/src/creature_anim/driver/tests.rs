@@ -181,16 +181,19 @@ impl Default for Mover {
     }
 }
 
+/// A body with its movement word, its own or relayed, and its event stamp.
+type Moved = (
+    Entity,
+    Option<&'static MovementState>,
+    Option<&'static crate::net::RemoteMotion>,
+    Option<&'static mut crate::net::MoveEventCue>,
+);
+
 /// The mover's side of a flag change a test writes: the event 12340 raises for it (`0x73ed10`).
 fn raise_move_events(
     mover: Res<Mover>,
     mut last: Local<bevy::platform::collections::HashMap<Entity, MoveFlags>>,
-    mut q: Query<(
-        Entity,
-        Option<&MovementState>,
-        Option<&crate::net::RemoteMotion>,
-        Option<&mut crate::net::MoveEventCue>,
-    )>,
+    mut q: Query<Moved>,
     mut commands: Commands,
 ) {
     // Both the start and the stop of these are events; of a root only the start is (`0x73ef06`).

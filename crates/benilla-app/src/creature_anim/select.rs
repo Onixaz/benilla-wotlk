@@ -324,6 +324,9 @@ pub(crate) fn ease_swim_roll(
 pub(crate) struct MovementState {
     /// Live directional speed (yd/s); for a swimmer the flag-scalar swim speed whatever its pitch.
     pub(crate) speed: f32,
+    /// The speed the flags move the unit at (`0x987570`), what the gait picks and rates by; `None`
+    /// where `speed` is already that.
+    pub(crate) base_speed: Option<f32>,
     /// Vertical speed (yd/s, up); its sign on the first airborne frame tells a jump from a fall.
     pub(crate) vertical_speed: f32,
     /// `MOVEMENTFLAGS` ([`move_flags`]).
@@ -341,6 +344,30 @@ pub(crate) struct MovementState {
     /// A path walk's or a watched creature's own moves and swim, which no packet announces: a change
     /// is its start, its end (`0x6eb1f5`) or the swim's (`0x73ede4`, `0x73ef06`); `None` off one.
     pub(crate) path: Option<MoveFlags>,
+}
+
+/// The flags with a base speed (`0x98757c`): the directions, the ascent and the descent.
+const BASE_MOVING: MoveFlags = MoveFlags::from_bits(0x00c0_000f);
+
+impl MovementState {
+    /// The base speed (`0x987570`): the flags' speed slot or the path's speed, never what a slope or a
+    /// wall leaves of it.
+    pub(super) fn base_speed(&self) -> f32 {
+        self.base_speed.unwrap_or(self.speed)
+    }
+
+    /// The base speed a locomotion play is rated by, `None` with no moving bit (`0x7388d6`).
+    pub(super) fn rated_speed(&self) -> Option<f32> {
+        self.flags
+            .intersects(BASE_MOVING)
+            .then(|| self.base_speed())
+    }
+
+    /// Whether the unit moves at a walking pace (`0x716fa0`): twice its `walk` speed is not below
+    /// its base speed, an unordered compare counting as below.
+    pub(super) fn walk_paced(&self, walk: f32) -> bool {
+        2.0 * walk >= self.base_speed()
+    }
 }
 
 /// A bracketed animation state: an enter one-shot, a loop, an exit one-shot.
@@ -395,17 +422,18 @@ impl Special {
     }
 }
 
-/// The landing one-shot from the flags at touchdown: JumpEnd 39 stopped, none swimming,
-/// backpedaling or walking, else JumpLandRun 187. A rooted arc end is no landing: a root stops the
-/// fall in mid-air and the reference sends no land packet (gating opcode `0xc9`), the packet this
-/// dispatcher runs on.
-pub(super) fn jump_land_pick(flags: MoveFlags) -> Option<u16> {
+/// The landing one-shot at touchdown (`0x73d358`-`0x73d3c1`): JumpEnd 39 stopped, none swimming,
+/// flying, backpedaling, walking or at a walking pace, else JumpLandRun 187. A rooted arc end is no
+/// landing: a root stops the fall in mid-air and the reference sends no land packet (gating opcode
+/// `0xc9`), the packet this dispatcher runs on.
+pub(super) fn jump_land_pick(state: &MovementState, walk: f32) -> Option<u16> {
     use move_flags::*;
-    if flags.intersects(SWIMMING | ROOT) {
+    let flags = state.flags;
+    if flags.intersects(SWIMMING | FLYING | ROOT) {
         None
     } else if !flags.intersects(ANY_MOVE) {
         Some(39)
-    } else if !flags.intersects(BACKWARD | WALKING) {
+    } else if !flags.intersects(BACKWARD | WALKING) && !state.walk_paced(walk) {
         Some(187)
     } else {
         None
@@ -539,11 +567,9 @@ fn claimed_candidates(
     // A flyer is a swimmer to every arm here (`0x717050`); a flying mount's flight cycles sit in
     // the swim slots.
     let swimming = f.intersects(SWIMMING | FLYING);
-    // Swimming locomotion: turn, then strafe, then backward, then forward.
+    // Swimming locomotion: strafe, then backward, then forward, whatever the turn (`0x7170ab`).
     if swimming && f.intersects(ANY_MOVE) {
-        return Some(if f.intersects(LEFT | RIGHT) {
-            &[41, 0]
-        } else if f.intersects(STRAFE_LEFT) {
+        return Some(if f.intersects(STRAFE_LEFT) {
             &[43, 42, 41, 0]
         } else if f.intersects(STRAFE_RIGHT) {
             &[44, 42, 41, 0]
@@ -565,10 +591,10 @@ fn claimed_candidates(
     if state.stealthed && f.intersects(ANY_MOVE) {
         return Some(&[STEALTH_WALK, 4, 0]);
     }
-    // Ground gaits by live speed: Sprint at 11 and above, Run above twice walk, else Walk. Strafe
-    // takes these too: the reference has no ground strafe branch.
+    // Ground gaits by the base speed (`0x717150`-`0x717187`): Sprint at 11 and above, Run above twice
+    // walk, else Walk. Strafe takes these too: the reference has no ground strafe branch.
     if f.intersects(ANY_MOVE) {
-        let s = state.speed;
+        let s = state.base_speed();
         return Some(if s >= FAST_RUN_SPEED {
             &[143, 5, 4, 0]
         } else if s > 2.0 * walk_speed {
@@ -1107,8 +1133,10 @@ pub(super) fn route_oneshot(id: u16, behavior: u16, state: &SplitState) -> OneSh
     }
 }
 
-/// The ids whose rate the client scales by speed, also its LOCOMOTION set.
-const RATE_SCALED: &[u16] = &[4, 5, 11, 12, 13, 37, 38, 39, 42, 43, 44, 45, 135, 143, 187];
+/// The ids whose rate the client scales by speed, also its LOCOMOTION set (`0x714e80`).
+const RATE_SCALED: &[u16] = &[
+    4, 5, 11, 12, 13, 37, 38, 39, 42, 43, 44, 45, 119, 135, 143, 187, 223,
+];
 
 /// Whether a requested clip is locomotion to the transplant tests. Fall (40) and SwimIdle (41) are
 /// not: a FALLING_FAR latch mid-cast replaces the cast on bone 0.
@@ -1125,20 +1153,23 @@ pub(super) fn gait_is_locomotion(state: &MovementState, walk_speed: f32) -> bool
         .is_some_and(|id| is_locomotion(*id))
 }
 
-/// A clip's rate, the reference's `speed / (moveSpeed · ‖row0‖)`, 1× unless the divisor is positive
-/// and the id rate-scaled. `‖row0‖` is the rendered scale of the model playing it (`unit+0x90`,
-/// `OBJECT_FIELD_SCALE_X`, times a mount's display scale `+0x9c`), the mount's model when mounted;
-/// the spell-visual factor `+0x94` (`[0.75, 2.0]`) has no producer yet and must join here.
-pub(super) fn playback_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> f32 {
-    scaled_rate(clip, speed, model_scale).unwrap_or(1.0)
+/// A clip's rate, the reference's `speed / |moveSpeed · ‖row0‖|` (`0x7388f3`-`0x738902`), 1× with no
+/// moving bit ([`MovementState::rated_speed`]), a zero divisor (`0x7388c1`) or an id off the scaled
+/// set. `‖row0‖` is the rendered scale of the model playing it (`unit+0x90`, `OBJECT_FIELD_SCALE_X`,
+/// times a mount's display scale `+0x9c`), the mount's model when mounted; the spell-visual factor
+/// `+0x94` (`[0.75, 2.0]`) has no producer yet and must join here.
+pub(super) fn playback_rate(clip: &AnimClip, speed: Option<f32>, model_scale: f32) -> f32 {
+    speed
+        .and_then(|s| scaled_rate(clip, s, model_scale))
+        .unwrap_or(1.0)
 }
 
 /// [`playback_rate`], `Some` only where both guards pass, so the per-frame write spares clips
-/// other producers own (the combat 2×, the whiff 0.5×, an airborne 0×). Only the scale takes
-/// `abs()`: `moveSpeed` is signed, and a backwards gait (-2.5) must stay at 1×.
+/// other producers own (the combat 2×, the whiff 0.5×, an airborne 0×). An authored backwards gait
+/// has a negative `moveSpeed`, whose size alone rates it (`0x738900`).
 pub(super) fn scaled_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> Option<f32> {
-    let divisor = clip.move_speed * model_scale.abs();
-    (divisor > 0.0 && RATE_SCALED.contains(&clip.anim_id)).then(|| speed / divisor)
+    let divisor = (clip.move_speed * model_scale).abs();
+    (divisor != 0.0 && RATE_SCALED.contains(&clip.anim_id)).then(|| speed / divisor)
 }
 
 /// The unified movement view, first present winning: the controller's [`MovementState`], a
@@ -1164,6 +1195,7 @@ pub(crate) fn unify(
     if let Some(r) = remote {
         return MovementState {
             speed: r.speed,
+            base_speed: r.base_speed,
             flags: r.flags | granted,
             vertical_speed: r.vertical_velocity,
             flying,
