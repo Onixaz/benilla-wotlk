@@ -511,6 +511,19 @@ impl OcclusionFrame {
         i
     }
 
+    /// The distance bucket of a chunk corner vertex `vertex` offset from `origin`, at height `z`:
+    /// the horizontal facing plane `0x795400` builds (`0xcd8f90`, its z component 0 at `0x795616`)
+    /// and `0x792d80` / `0x792df0` bucket the chunk and its liquids with (`0x7c3f1a`, `0x7c5c28`).
+    fn corner_bucket(&self, origin: Vec3, vertex: usize, z: f32) -> Option<u8> {
+        let (dx, dy) = grid(vertex);
+        let point = Vec3::new(origin.x + dx, origin.y + dy, z);
+        let distance = point.y * self.dir_xy.y
+            + point.z * self.dir_xy.z
+            + point.x * self.dir_xy.x
+            + self.cam_plane_xy_w;
+        bucket(distance)
+    }
+
     /// The nearest corner of a WoW box to the camera plane (`0x00790650`).
     fn nearest_corner(&self, lo: Vec3, hi: Vec3) -> Vec3 {
         Vec3::new(
@@ -813,7 +826,6 @@ struct BufferStats {
     chunks_walked: u32,
     chunk_clips: u32,
     occluder_clips: u32,
-    bucket_copies: u32,
 }
 
 /// One map chunk the frame's chunk cull put in the render-chunk list (`0x799e80`-`0x799ee2`):
@@ -848,13 +860,15 @@ struct BufferedChunk {
 /// projection reads (`0xadf460`, `0xadf628`).
 pub struct OcclusionBuffer {
     heights: [f32; COLUMNS],
-    /// The heights each distance bucket's cull reads: the buffer after the buckets below it filled
-    /// (`0x79a806` culls a bucket's objects before `0x79a836` fills it), snapshotted only for the
-    /// buckets `bucket_mask` marks.
-    bucket_heights: Vec<[f32; COLUMNS]>,
-    /// The distance buckets the frame's cull queries (`bit b`), so only their heights are
-    /// snapshotted.
-    bucket_mask: u64,
+    /// The distinct height snapshots this frame: a bucket's cull reads the heights after the
+    /// buckets below it filled (`0x79a806` culls a bucket's objects before `0x79a836` fills it), so
+    /// a new snapshot is pushed only when a fill changed the heights since the last one.
+    snapshots: Vec<[f32; COLUMNS]>,
+    /// Each distance bucket's index into `snapshots`: buckets with no fill between them share the
+    /// previous snapshot.
+    bucket_snapshot: [u8; 64],
+    /// Whether a fill changed the heights since the last snapshot.
+    heights_dirty: bool,
     mask: [u8; COLUMNS],
     clip_matrix: ClipMatrix,
     proj_matrix: ClipMatrix,
@@ -878,6 +892,11 @@ pub struct OcclusionBuffer {
     gathered_chunks: Vec<u8>,
     /// The `gathered_chunks` entries set this frame, to clear without a whole-array fill.
     touched_gathered: Vec<u32>,
+    /// Each chunk whose ADT liquid layers `0x7c5b20` bucketed this frame (`0x792df0`), bucket + 1,
+    /// indexed by `chunk_y * 1024 + chunk_x`; `0` when not bucketed.
+    liquid_chunks: Vec<u8>,
+    /// The `liquid_chunks` entries set this frame, to clear without a whole-array fill.
+    touched_liquid: Vec<u32>,
     /// The chunks linked into this frame's render-chunk list (`0x799ee2`).
     render_chunks: Vec<RenderChunk>,
     stats: BufferStats,
@@ -887,8 +906,9 @@ impl Default for OcclusionBuffer {
     fn default() -> Self {
         Self {
             heights: [EMPTY; COLUMNS],
-            bucket_heights: vec![[EMPTY; COLUMNS]; 64],
-            bucket_mask: u64::MAX,
+            snapshots: Vec::new(),
+            bucket_snapshot: [0; 64],
+            heights_dirty: false,
             mask: [0; COLUMNS],
             clip_matrix: ClipMatrix::identity(),
             proj_matrix: ClipMatrix::identity(),
@@ -904,6 +924,8 @@ impl Default for OcclusionBuffer {
             touched_kept: Vec::new(),
             gathered_chunks: Vec::new(),
             touched_gathered: Vec::new(),
+            liquid_chunks: Vec::new(),
+            touched_liquid: Vec::new(),
             render_chunks: Vec::new(),
             stats: BufferStats::default(),
         }
@@ -972,6 +994,9 @@ impl OcclusionBuffer {
     /// Clears the buffer and its mask and resets the bucket scratch and the chunk cull's verdicts.
     fn reset(&mut self) {
         self.heights.fill(EMPTY);
+        self.snapshots.clear();
+        self.bucket_snapshot = [0; 64];
+        self.heights_dirty = false;
         self.mask.fill(0);
         self.clip_matrix = ClipMatrix::identity();
         self.proj_matrix = ClipMatrix::identity();
@@ -994,6 +1019,11 @@ impl OcclusionBuffer {
         }
         for idx in self.touched_gathered.drain(..) {
             if let Some(slot) = self.gathered_chunks.get_mut(idx as usize) {
+                *slot = 0;
+            }
+        }
+        for idx in self.touched_liquid.drain(..) {
+            if let Some(slot) = self.liquid_chunks.get_mut(idx as usize) {
                 *slot = 0;
             }
         }
@@ -1021,9 +1051,9 @@ impl OcclusionBuffer {
         self.stats.occluder_clips
     }
 
-    /// How many buckets' heights were snapshotted this frame.
-    pub fn bucket_copies(&self) -> u32 {
-        self.stats.bucket_copies
+    /// How many distinct height snapshots the frame took.
+    pub fn snapshot_count(&self) -> u32 {
+        self.snapshots.len() as u32
     }
 
     /// The bucket the chunk cull kept map chunk `(chunk_x, chunk_y)` in this frame: its box
@@ -1036,9 +1066,10 @@ impl OcclusionBuffer {
         (slot != 0).then(|| slot - 1)
     }
 
-    /// The bucket the gather walk placed map chunk `(chunk_x, chunk_y)` in this frame, if any
-    /// (`0x7c3e70` -> `0x792d80`): the bucket the chunk's liquid layers are bucketed into
-    /// (`0x7c5b20` -> `0x792df0`).
+    /// The bucket the chunk walk's terrain gather placed map chunk `(chunk_x, chunk_y)` in this
+    /// frame, if any (`0x7c3e70` -> `0x792d80`): the terrain box passed `0x7c3e7e` and the chunk
+    /// was linked into that bucket's chunk list (`0x792de6`); a chunk whose terrain box was
+    /// frustum-culled has none even when its liquid was bucketed (`0x7c5b20`).
     pub fn gathered_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
         if chunk_x >= 1024 || chunk_y >= 1024 || self.gathered_chunks.is_empty() {
             return None;
@@ -1047,15 +1078,21 @@ impl OcclusionBuffer {
         (slot != 0).then(|| slot - 1)
     }
 
+    /// The bucket `0x7c5b20` (`0x7d6ce1`) put map chunk `(chunk_x, chunk_y)`'s ADT liquids in this
+    /// frame, if any (`0x792df0`): the layer passed the layer-box frustum test (`0x7c5bdf`) and
+    /// was linked into that bucket's liquid list (`0x792e56`); `None` when the chunk has no
+    /// liquid, its liquid bounds failed `0x7c5b3d`, or every layer box failed.
+    pub fn liquid_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
+        if chunk_x >= 1024 || chunk_y >= 1024 || self.liquid_chunks.is_empty() {
+            return None;
+        }
+        let slot = self.liquid_chunks[(chunk_y * 1024 + chunk_x) as usize];
+        (slot != 0).then(|| slot - 1)
+    }
+
     /// The map chunks in this frame's render-chunk list (`0x799ee2`).
     pub fn render_chunks(&self) -> &[RenderChunk] {
         &self.render_chunks
-    }
-
-    /// Sets which distance buckets the frame's cull queries; only those buckets' heights are
-    /// snapshotted.
-    pub fn set_bucket_mask(&mut self, mask: u64) {
-        self.bucket_mask = mask;
     }
 
     /// Builds the frame's buffer: clears the heights and mask, queues the antiportal group
@@ -1108,21 +1145,16 @@ impl OcclusionBuffer {
                 }
             }
         }
-        // A map doodad's exterior cull reads the heights of the bucket the chunk cull kept its
-        // chunk in (`0x799e3f` -> `0x799a18`) and an ADT liquid layer reads its owner chunk's
-        // gather bucket (`0x7c5b20` at `0x7d6ce1`), so the buckets the gather filled are queried.
-        for (bucket, list) in self.chunk_buckets.iter().enumerate() {
-            if !list.is_empty() {
-                self.bucket_mask |= 1u64 << bucket;
-            }
-        }
         for bucket in 0..64usize {
             // The cull of this bucket's drawables (`0x79a7f0`-`0x79a830`) runs before this
-            // bucket's fill (`0x793760` at `0x79a836`); a query reads the heights before its fill.
-            if self.bucket_mask & (1u64 << bucket) != 0 {
-                self.bucket_heights[bucket] = self.heights;
-                self.stats.bucket_copies += 1;
+            // bucket's fill (`0x793760` at `0x79a836`); a query reads the heights as of before its
+            // fill. A fill that changed the heights starts a new snapshot; a bucket with no fill
+            // shares the previous one.
+            if self.snapshots.is_empty() || self.heights_dirty {
+                self.snapshots.push(self.heights);
+                self.heights_dirty = false;
             }
+            self.bucket_snapshot[bucket] = (self.snapshots.len() - 1) as u8;
             self.cull_chunks(bucket, frame, volumes, facets);
             if culling {
                 self.fill_bucket(bucket, frame, facets);
@@ -1170,10 +1202,18 @@ impl OcclusionBuffer {
             for leaf in 0..16u32 {
                 let cx = base_x + bx + (leaf & 3);
                 let cy = base_y + by + (leaf >> 2);
-                let Some(bbox) = map.chunk_box(cx, cy) else {
+                let Some(terrain_box) = map.chunk_terrain_box(cx, cy) else {
                     continue;
                 };
                 let Some(chunk) = map.chunk_geometry(cx, cy) else {
+                    continue;
+                };
+                // Both calls of the area chunk walk (`0x7d6cda`, `0x7d6ce1`) run on every chunk
+                // that passed the frustum rect (`0x7d6ccc` -> `0x7d6690`): `0x7c5b20` buckets the
+                // liquids from their own frustum tests, whatever `0x7c3e70` answers for the
+                // terrain box (`0x7c3e7e`).
+                self.bucket_liquids(frame, chunk, terrain_box, near_vertex, cx, cy);
+                let Some(bbox) = map.chunk_box(cx, cy) else {
                     continue;
                 };
                 let (lo, hi) = (
@@ -1189,34 +1229,16 @@ impl OcclusionBuffer {
                     + frame.cam_vec.y * nearest.y
                     + frame.cam_vec.x * nearest.x
                     + frame.cam_plane_d;
-                let origin = chunk_origin(chunk);
-                let (dx, dy) = grid(near_vertex);
-                let point = Vec3::new(
-                    origin.x + dx,
-                    origin.y + dy,
-                    chunk.z + chunk.heights[near_vertex],
-                );
-                let distance = point.y * frame.dir_xy.y
-                    + point.z * frame.dir_xy.z
-                    + point.x * frame.dir_xy.x
-                    + frame.cam_plane_xy_w;
-                let Some(chunk_bucket) = bucket(distance) else {
+                let origin = wow(chunk_origin(chunk));
+                let Some(chunk_bucket) =
+                    frame.corner_bucket(origin, near_vertex, chunk.z + chunk.heights[near_vertex])
+                else {
                     continue;
                 };
                 // A hole-free chunk links its occlusion fill to its opposite corner's bucket
                 // (`0x799eff`-`0x799f5e`); 64 or more is not linked (`0x799f4c`).
                 let free_fill = if chunk.holes == 0 {
-                    let (dx, dy) = grid(far_vertex);
-                    let far = Vec3::new(
-                        origin.x + dx,
-                        origin.y + dy,
-                        chunk.z + chunk.heights[far_vertex],
-                    );
-                    let far_distance = far.y * frame.dir_xy.y
-                        + far.z * frame.dir_xy.z
-                        + far.x * frame.dir_xy.x
-                        + frame.cam_plane_xy_w;
-                    bucket(far_distance)
+                    frame.corner_bucket(origin, far_vertex, chunk.z + chunk.heights[far_vertex])
                 } else {
                     None
                 };
@@ -1231,9 +1253,61 @@ impl OcclusionBuffer {
         }
     }
 
-    /// Records the gather walk's bucket of map chunk `(chunk_x, chunk_y)` (`0x7c3e70` popped the
-    /// chunk into the bucket list at `0x792de6`): `0x7c5b20` at `0x7d6ce1` buckets its liquids
-    /// into the same bucket from the same corner `0xcd8f38`.
+    /// The liquid bucketing of `0x7c5b20` (`0x7d6ce1`): returns on empty liquid bounds
+    /// (`0x7c5b29`-`0x7c5b36`) or when the chunk's liquid bounds (`+0x64`, the terrain box joined
+    /// with every layer box) fail the frustum (`0x7c5b3d`), then frustum-tests each layer box
+    /// (`0x7c5bdf`, `0x7cde80`) and links the layer into its bucket (`0x792df0` at `0x7c5c28`)
+    /// from the near-corner vertex `0xcd8f38` (`0x7c5b4d`) with the camera height clamped to the
+    /// layer's height range (`0x7c5bec`-`0x7c5c23`).
+    fn bucket_liquids(
+        &mut self,
+        frame: &OcclusionFrame,
+        chunk: &Chunk,
+        terrain_box: benilla_movement::math::Bounds,
+        near_vertex: usize,
+        chunk_x: u32,
+        chunk_y: u32,
+    ) {
+        if chunk.liquids.is_empty() {
+            return;
+        }
+        let (mut zlo, mut zhi) = (f32::MAX, -f32::MAX);
+        for l in &chunk.liquids {
+            zlo = zlo.min(l.min_height);
+            zhi = zhi.max(l.max_height);
+        }
+        let (min, max) = (terrain_box.min, terrain_box.max);
+        let bounds_lo = Vec3::new(min.x, min.y, zlo);
+        let bounds_hi = Vec3::new(max.x, max.y, zhi);
+        if frame.frustum.culls_box(bounds_lo, bounds_hi) {
+            return;
+        }
+        let origin = wow(chunk_origin(chunk));
+        let cam_z = frame.eye.z;
+        for l in &chunk.liquids {
+            let lo = Vec3::new(min.x, min.y, l.min_height);
+            let hi = Vec3::new(max.x, max.y, l.max_height);
+            if frame.frustum.culls_box(lo, hi) {
+                continue;
+            }
+            let z = if cam_z < l.min_height {
+                l.min_height
+            } else if cam_z > l.max_height {
+                l.max_height
+            } else {
+                cam_z
+            };
+            let Some(bucket) = frame.corner_bucket(origin, near_vertex, z) else {
+                continue;
+            };
+            self.mark_liquid(bucket, chunk_x, chunk_y);
+        }
+    }
+
+    /// Records the bucket `0x7c3e70` placed map chunk `(chunk_x, chunk_y)` in via `0x792d80`:
+    /// `0x792de6` links the chunk to the bucket list's tail and nothing is popped. `0x7c5b20`
+    /// buckets the chunk's liquids separately (`0x792df0`, tail link `0x792e56`) from the same
+    /// near-corner vertex (`0xcd8f38`), whatever this terrain-box frustum test answered.
     fn mark_gathered(&mut self, bucket: u8, chunk_x: u32, chunk_y: u32) {
         if chunk_x >= 1024 || chunk_y >= 1024 {
             return;
@@ -1246,6 +1320,23 @@ impl OcclusionBuffer {
             self.touched_gathered.push(idx);
         }
         self.gathered_chunks[idx as usize] = bucket + 1;
+    }
+
+    /// Records the bucket `0x7c5b20` linked map chunk `(chunk_x, chunk_y)`'s liquid layers into
+    /// (`0x792df0` at `0x7c5c28`): its tail link `0x792e56` leaves every layer in that bucket's
+    /// list.
+    fn mark_liquid(&mut self, bucket: u8, chunk_x: u32, chunk_y: u32) {
+        if chunk_x >= 1024 || chunk_y >= 1024 {
+            return;
+        }
+        if self.liquid_chunks.is_empty() {
+            self.liquid_chunks = vec![0; 1024 * 1024];
+        }
+        let idx = chunk_y * 1024 + chunk_x;
+        if self.liquid_chunks[idx as usize] == 0 {
+            self.touched_liquid.push(idx);
+        }
+        self.liquid_chunks[idx as usize] = bucket + 1;
     }
 
     /// Records the chunk cull's keep of map chunk `(chunk_x, chunk_y)` at `bucket`: the terrain
@@ -1405,8 +1496,9 @@ impl OcclusionBuffer {
                 }
                 let mut x = x0;
                 while x <= x1 {
-                    if self.mask[x as usize] & 1 == 0 {
+                    if self.mask[x as usize] & 1 == 0 && self.heights[x as usize] != HOLE_EMPTY {
                         self.heights[x as usize] = HOLE_EMPTY;
+                        self.heights_dirty = true;
                     }
                     x += 1;
                 }
@@ -1434,6 +1526,7 @@ impl OcclusionBuffer {
             while x <= x1 {
                 if height > self.heights[x as usize] {
                     self.heights[x as usize] = height;
+                    self.heights_dirty = true;
                 }
                 x += 1;
             }
@@ -1487,6 +1580,7 @@ impl OcclusionBuffer {
                     while x <= x1 {
                         if height > self.heights[x as usize] {
                             self.heights[x as usize] = height;
+                            self.heights_dirty = true;
                         }
                         x += 1;
                     }
@@ -1496,6 +1590,7 @@ impl OcclusionBuffer {
                 while x <= x1 {
                     if height > self.heights[x as usize] {
                         self.heights[x as usize] = height;
+                        self.heights_dirty = true;
                     }
                     x += 1;
                 }
@@ -1513,10 +1608,13 @@ impl OcclusionBuffer {
     /// The sphere buffer query (`0x0078fc40`) on the heights the buffer held when distance
     /// `bucket`'s object cull ran: the buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_in_bucket(&self, center: Vec3, radius: f32, flags: u8, bucket: u8) -> bool {
-        if self.bucket_mask & (1u64 << bucket) == 0 {
+        let Some(&index) = self.bucket_snapshot.get(bucket as usize) else {
             return false;
-        }
-        self.query_with_heights(center, radius, flags, &self.bucket_heights[bucket as usize])
+        };
+        let Some(heights) = self.snapshots.get(usize::from(index)) else {
+            return false;
+        };
+        self.query_with_heights(center, radius, flags, heights)
     }
 
     fn query_with_heights(
@@ -1570,10 +1668,13 @@ impl OcclusionBuffer {
     /// The box buffer query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads: the
     /// buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_box_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
-        if self.bucket_mask & (1u64 << bucket) == 0 {
+        let Some(&index) = self.bucket_snapshot.get(bucket as usize) else {
             return false;
-        }
-        self.query_box_with_heights(lo, hi, flags, &self.bucket_heights[bucket as usize])
+        };
+        let Some(heights) = self.snapshots.get(usize::from(index)) else {
+            return false;
+        };
+        self.query_box_with_heights(lo, hi, flags, heights)
     }
 
     fn query_box_with_heights(
@@ -1805,12 +1906,6 @@ impl OcclusionQueries {
         self.world_table = world_occluders;
     }
 
-    /// Limits height snapshots to the distance buckets in `mask` (`bit b`); all buckets by
-    /// default. The scene cull fills it with every bucket any drawable kind queries this frame.
-    pub fn set_query_buckets(&mut self, mask: u64) {
-        self.buffer.set_bucket_mask(mask);
-    }
-
     /// Builds this frame's volumes (`0x007cd850`) and buffer (`0x0079a94b`-`0x0079a974`,
     /// `0x007cfb10`, `0x00793760`).
     pub fn build(
@@ -1895,9 +1990,9 @@ impl OcclusionQueries {
         self.buffer.chunks_walked()
     }
 
-    /// How many buckets' heights were snapshotted this frame.
-    pub fn bucket_copies(&self) -> u32 {
-        self.buffer.bucket_copies()
+    /// How many distinct height snapshots the frame took.
+    pub fn snapshot_count(&self) -> u32 {
+        self.buffer.snapshot_count()
     }
 
     /// The bucket the terrain chunk cull kept map chunk `(chunk_x, chunk_y)` in this frame, if
@@ -1911,11 +2006,17 @@ impl OcclusionQueries {
         self.buffer.render_chunks()
     }
 
-    /// The distance bucket the gather walk (`0x7c3e70` -> `0x792d80`) placed map chunk
-    /// `(chunk_x, chunk_y)` in this frame, if any: its ADT liquid layers are bucketed with their
-    /// owner chunk (`0x7c5b20` -> `0x792df0`).
+    /// The distance bucket the chunk walk's terrain gather (`0x7c3e70` -> `0x792d80`) placed map
+    /// chunk `(chunk_x, chunk_y)` in this frame, if any; `0x7c5b20` buckets the chunk's liquids
+    /// separately (`liquid_chunk_bucket`).
     pub fn gathered_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
         self.buffer.gathered_chunk_bucket(chunk_x, chunk_y)
+    }
+
+    /// The distance bucket `0x7c5b20` put map chunk `(chunk_x, chunk_y)`'s ADT liquid layers in
+    /// this frame, if any (`0x792df0`): the liquid cull reads the heights of that bucket.
+    pub fn liquid_chunk_bucket(&self, chunk_x: u32, chunk_y: u32) -> Option<u8> {
+        self.buffer.liquid_chunk_bucket(chunk_x, chunk_y)
     }
 
     /// The volume query (`0x007cce00`) on a WoW-space sphere.
@@ -2776,41 +2877,107 @@ mod tests {
         assert!(!empty.buffer_occludes(low, 0.5));
     }
 
-    /// Snapshotting a bucket's heights (`0x79a806` before `0x79a836`) happens only for the
-    /// buckets the cull queries: the mask's buckets and the gathered chunks' buckets, since the
-    /// chunk cull's exterior-doodad cull (`0x799e3f` -> `0x799a18`) reads the chunk's own bucket.
+    /// A bucket's snapshot is taken before its fill (`0x79a806` before `0x79a836`) and shared with
+    /// every bucket whose preceding fills changed no height: the ridge fills at bucket 5, so
+    /// buckets 0..=5 share the empty snapshot, buckets 6..=63 share the raised one, and a frame
+    /// whose fills change nothing takes a single snapshot.
     #[test]
-    fn only_the_object_buckets_are_snapshotted() {
+    fn a_bucket_with_no_new_fill_shares_the_previous_snapshot() {
         let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
         let map = high_map(0);
-        let low = Vec3::new(60.0, 116.0, 0.0);
         let mut queries = OcclusionQueries::default();
         empty_tables(&mut queries);
-        // A full first frame fills every snapshot, so a stale bucket would show on the next.
         queries.build(&frame, Some(&map), None, true);
-        assert!(
-            queries.buffer_occludes_in_bucket(low, 0.5, 7),
-            "the full frame snapshots bucket 7 after the ridge fills"
-        );
-        queries.set_query_buckets((1 << 3) | (1 << 6));
-        queries.build(&frame, Some(&map), None, true);
+        let buffer = &queries.buffer;
         assert_eq!(
-            queries.bucket_copies(),
-            3,
-            "the two queried buckets and the ridge chunk's bucket 5, three copies"
+            queries.snapshot_count(),
+            2,
+            "the empty and the raised heights"
         );
+        for b in 1..=5u8 {
+            assert_eq!(
+                buffer.bucket_snapshot[b as usize], buffer.bucket_snapshot[0],
+                "bucket {b} has no fill before it: it shares the empty snapshot"
+            );
+        }
+        for b in 7..64u8 {
+            assert_eq!(
+                buffer.bucket_snapshot[b as usize], buffer.bucket_snapshot[6],
+                "bucket {b} has no fill between it and bucket 6: it shares the raised snapshot"
+            );
+        }
+        assert_ne!(
+            buffer.bucket_snapshot[5], buffer.bucket_snapshot[6],
+            "the ridge's fill at bucket 5 starts a new snapshot for bucket 6"
+        );
+        // No terrain and no occluders: nothing changed any column, so every bucket shares one.
+        queries.build(&frame, None, None, true);
+        assert_eq!(queries.snapshot_count(), 1, "no fill: one snapshot");
+        assert!(queries
+            .buffer
+            .bucket_snapshot
+            .iter()
+            .all(|&i| i == queries.buffer.bucket_snapshot[0]));
+    }
+
+    /// A query at bucket `b` reads exactly the fills of buckets `< b`: two occluder segments fill
+    /// buckets 3 and 5 (`0x7927e0`), the low wall at 3 and the high wall at 5; a sphere at z 10
+    /// is clear of the low wall and occluded only from bucket 6 on, once the high wall's fill is
+    /// in its snapshot.
+    #[test]
+    fn a_query_at_a_bucket_sees_exactly_the_fills_of_buckets_below_it() {
+        let frame = frame_at([-50.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let mut queries = OcclusionQueries::default();
+        set_tables(
+            &mut queries,
+            Vec::new(),
+            vec![
+                WorldOccluderDef {
+                    map_id: 571,
+                    depth: 0.0,
+                    verts: leak_verts(&[[60.0, -100.0, 2.0], [60.0, 100.0, 2.0]]),
+                },
+                WorldOccluderDef {
+                    map_id: 571,
+                    depth: 0.0,
+                    verts: leak_verts(&[[120.0, -100.0, 50.0], [120.0, 100.0, 50.0]]),
+                },
+            ],
+        );
+        queries.build(&frame, None, None, true);
+        assert_eq!(queries.occluder_clips(), 2, "both segments fill the buffer");
+        let sphere = Vec3::new(160.0, 0.0, 10.0);
         assert!(
-            !queries.buffer_occludes_in_bucket(low, 0.5, 3),
-            "bucket 3 reads the buffer before the ridge's bucket 5 fills"
+            queries.buffer_occludes(sphere, 0.5),
+            "the finished buffer holds the high wall"
         );
-        assert!(
-            queries.buffer_occludes_in_bucket(low, 0.5, 6),
-            "bucket 6 reads the filled buffer"
+        for b in 0..=5u8 {
+            assert!(
+                !queries.buffer_occludes_in_bucket(sphere, 0.5, b),
+                "bucket {b} is culled before the high wall's fill at bucket 5"
+            );
+        }
+        for b in 6..=10u8 {
+            assert!(
+                queries.buffer_occludes_in_bucket(sphere, 0.5, b),
+                "bucket {b} reads the high wall's fill at bucket 5"
+            );
+        }
+        let idx = |b: usize| queries.buffer.bucket_snapshot[b];
+        assert_eq!(idx(0), idx(3), "buckets 0..=3 share the empty snapshot");
+        assert_eq!(
+            idx(4),
+            idx(5),
+            "buckets 4..=5 share the low wall's snapshot"
         );
-        assert!(
-            !queries.buffer_occludes_in_bucket(low, 0.5, 7),
-            "an unmasked bucket has no snapshot, not even last frame's"
+        assert_eq!(
+            idx(6),
+            idx(63),
+            "buckets 6..=63 share the high wall's snapshot"
         );
+        assert_ne!(idx(3), idx(4));
+        assert_ne!(idx(5), idx(6));
+        assert_eq!(queries.snapshot_count(), 3, "empty, low wall, high wall");
     }
 
     /// The terrain chunk cull (`0x799d40`) keeps the chunk past its box frustum (`0x799df5`), its
@@ -2933,7 +3100,8 @@ mod tests {
     /// The gather walk (`0x7c3e70` -> `0x792d80`) buckets each chunk by the facing-near corner
     /// vertex `0xcd8f38` indexes (`0x7c3ed4`) on the horizontal facing plane: the chunk at
     /// x 66.7..100 and y 0..33.3 is gathered in bucket 2, and a chunk behind the camera has none;
-    /// `0x7c5b20` at `0x7d6ce1` buckets the chunk's liquid layers the same way.
+    /// `0x7c5b20` at `0x7d6ce1` buckets a chunk's liquid layers on their own liquid-bounds and
+    /// layer-box tests, so a chunk with no liquid has no liquid bucket.
     #[test]
     fn the_gather_walk_reports_each_chunks_bucket_for_its_liquid_layers() {
         let frame = frame_at([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571);
@@ -2948,6 +3116,11 @@ mod tests {
             queries.gathered_chunk_bucket(511, 509),
             Some(2),
             "the chunk ahead at x 66.7..100 is gathered in bucket 2"
+        );
+        assert_eq!(
+            queries.liquid_chunk_bucket(511, 509),
+            None,
+            "no liquid layers: 0x7c5b20 exits on the empty liquid bounds"
         );
         let mut behind = FacetMap::new(false, |_, _| true);
         behind.insert_tile(31, 32, &[high_chunk_at(0, 15, 1)], &[], &[], None, &NoHull);

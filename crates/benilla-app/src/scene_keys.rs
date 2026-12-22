@@ -109,20 +109,6 @@ type CullDoodad = (
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
-/// One object the scene cull places: its entity, optional model box and world frame.
-pub(crate) type CulledObject = (
-    Entity,
-    Option<&'static SceneBounds>,
-    &'static GlobalTransform,
-);
-/// The keyed GameObject entities the object cull reads: `ScannedGo`'s required components.
-pub(crate) type GoObjectFilter = (With<ModelAnimations>, With<AnimationPlayer>, KeyedGo);
-/// The unit entities the object cull reads: `ScannedUnit`'s required components.
-pub(crate) type UnitObjectFilter = (
-    With<ModelAnimations>,
-    With<AnimationPlayer>,
-    With<AnimDriver>,
-);
 /// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
 /// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (

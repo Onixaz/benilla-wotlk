@@ -1024,30 +1024,6 @@ impl SceneRooms<'_, '_> {
         Some((nav.flags, lo, hi))
     }
 
-    /// Every sorted exterior group of the placement's model, bucketed by its box's nearest corner
-    /// (`0x792ad0`, `0x790650`): the bits of the distance buckets the group cull queries.
-    pub fn group_query_mask(&self, view: &SortView, instance: Entity) -> u64 {
-        let Some(p) = self.portal(instance) else {
-            return 0;
-        };
-        let Some(model) = self.wmos.get(&p.handle) else {
-            return 0;
-        };
-        let mut mask = 0u64;
-        for g in 0..model.group_nav.len() {
-            let Some((flags, lo, hi)) = self.group(instance, g as u16) else {
-                continue;
-            };
-            if flags & SORTED_GROUP == 0 {
-                continue;
-            }
-            if let Some(b) = view.nearest_bucket(lo, hi) {
-                mask |= 1u64 << b;
-            }
-        }
-        mask
-    }
-
     /// The group's sphere in WoW axes (`group+0x3c`, the MOGI box through the def matrix at
     /// `0x7ae670`), falling back to the box's own centre and half-diagonal outside a facet map.
     fn group_sphere(&self, instance: Entity, group: u16, lo: Vec3, hi: Vec3) -> (Vec3, f32) {

@@ -62,6 +62,25 @@ pub struct ChunkLiquid {
     /// The vertices in the chunk's frame (`+0x78`), a row of `end[1] − begin[1] + 1` after
     /// another, as `0x7cdf80` lays them out.
     pub vertices: Vec<Vec3>,
+    /// The layer's lowest and highest height (`+0x28`, `+0x2c`): its cull box z range (`0x7cde80`)
+    /// and the range the camera height is clamped to when the layer is bucketed (`0x7c5bec`).
+    pub min_height: f32,
+    pub max_height: f32,
+}
+
+/// The lowest and highest of `heights`, zero for none.
+fn height_range(heights: &[f32]) -> (f32, f32) {
+    let mut lo = f32::MAX;
+    let mut hi = -f32::MAX;
+    for &h in heights {
+        lo = lo.min(h);
+        hi = hi.max(h);
+    }
+    if heights.is_empty() {
+        (0.0, 0.0)
+    } else {
+        (lo, hi)
+    }
 }
 
 /// The LiquidType of an MCLQ block in slot `slot` (`0..4`, the MCNK header's liquid bit less 2)
@@ -80,6 +99,7 @@ impl ChunkLiquid {
     /// the type's LiquidMaterial vertex format is 0 or 1, else 0.
     pub fn mclq(chunk: &Chunk, kind: u32, heights: &[f32], cells: [u8; 64]) -> Self {
         let (begin, end) = ([0, 0], [MCLQ_TILES, MCLQ_TILES]);
+        let (min_height, max_height) = height_range(heights);
         Self {
             kind,
             begin,
@@ -87,6 +107,8 @@ impl ChunkLiquid {
             cells: Some(cells),
             exists: Vec::new(),
             vertices: vertex_grid(chunk, begin, end, heights),
+            min_height,
+            max_height,
         }
     }
 
@@ -107,11 +129,14 @@ impl ChunkLiquid {
     ) -> Self {
         let begin = [i32::from(y_offset), i32::from(x_offset)];
         let end = [begin[0] + i32::from(height), begin[1] + i32::from(width)];
+        let (min_height, max_height) = height_range(heights);
         Self {
             kind,
             begin,
             end,
             cells: None,
+            min_height,
+            max_height,
             exists,
             vertices: vertex_grid(chunk, begin, end, heights),
         }
