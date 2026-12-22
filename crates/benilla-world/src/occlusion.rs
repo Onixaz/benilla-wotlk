@@ -1656,6 +1656,13 @@ impl OcclusionBuffer {
     /// The sphere buffer query (`0x0078fc40`) on the heights the buffer held when distance
     /// `bucket`'s object cull ran: the buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_in_bucket(&self, center: Vec3, radius: f32, flags: u8, bucket: u8) -> bool {
+        if !self.culling
+            || radius.abs() < MIN_RADIUS
+            || self.cam_vec.z < -CAM_VEC_LIMIT
+            || self.cam_vec.z > CAM_VEC_LIMIT
+        {
+            return false;
+        }
         let Some(heights) = self.bucket_heights(bucket) else {
             return false;
         };
@@ -1713,6 +1720,9 @@ impl OcclusionBuffer {
     /// The box buffer query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads: the
     /// buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_box_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
+        if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
+            return false;
+        }
         let Some(heights) = self.bucket_heights(bucket) else {
             return false;
         };
@@ -2994,6 +3004,14 @@ mod tests {
             queries.snapshot_count(),
             2,
             "bucket 20 shares bucket 6's raised state: no second copy"
+        );
+        // Culling off (`showCull`): a bucket query rejects before it reads any heights.
+        queries.build(&frame, Some(&map), None, false);
+        assert!(!queries.buffer_occludes_in_bucket(low, 0.5, 20));
+        assert_eq!(
+            queries.snapshot_count(),
+            0,
+            "no heights were read: nothing materialized"
         );
     }
 
