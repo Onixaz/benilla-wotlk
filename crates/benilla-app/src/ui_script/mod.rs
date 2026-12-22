@@ -506,6 +506,8 @@ impl Plugin for UiScriptPlugin {
             // login's news and the screen state's arm, each raise with the `World` lent; the
             // status poll's screen move (`0x4dacd1`, `0x4dacf6`); then its world-entry leg, the login the last frame's load owes (`0x4db95a`), or the game
             // init with the UI load (`0x4db8f5`), one per call. Exclusive edges on the VM.
+            // The world-entry load runs a slice a frame, so the loading screen repaints over it.
+            .init_resource::<lifecycle::EntryLoadSlice>()
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
@@ -574,7 +576,7 @@ pub(crate) use lifecycle::{
     destroy_game_head, end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in,
     run_leave_world_sweep, run_pending_reload, setup_script, strings_vm, with_vm_out,
     AddOnIdentity, LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending,
-    WorldLeaveSweepMessage,
+    UiLoadProgress, WorldLeaveSweepMessage,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
 pub(crate) use lifecycle::shutdown_on_exit;
