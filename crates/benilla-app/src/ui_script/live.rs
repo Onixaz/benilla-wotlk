@@ -4555,9 +4555,10 @@ fn name_of(event: &UiEvent) -> &'static str {
 }
 
 /// What [`with_world_view`] lends: the view as a system lends it, owning what it may write.
-/// The cached parameter state [`with_world_view`] builds the view from.
+/// The cached parameter state [`with_world_view`] builds the view from. Boxed: it is about 39 KB,
+/// and every view takes it out of the `World` and puts it back, so each move is a pointer's.
 #[derive(Resource)]
-pub(super) struct LiveViewState(SystemState<LiveView<'static, 'static>>);
+pub(super) struct LiveViewState(Box<SystemState<LiveView<'static, 'static>>>);
 
 /// The view's state taken out of the world for a read, put back on return and on unwind.
 struct HeldState<'w> {
@@ -4597,7 +4598,7 @@ pub(crate) fn with_world_view<R>(world: &mut World, f: impl FnOnce(&mut LiveView
     VIEW_BUILDS.with(|n| n.set(n.get() + 1));
     let state = match world.remove_resource::<LiveViewState>() {
         Some(state) => state,
-        None => LiveViewState(SystemState::new(world)),
+        None => LiveViewState(Box::new(SystemState::new(world))),
     };
     let mut held = HeldState {
         world,
