@@ -472,7 +472,7 @@ fn quad_summary(q: Option<&UiQuad>) -> String {
 
 /// Hand the VM the host's font engine for `seam`, so `GetStringWidth` right after `SetText`
 /// measures, as the reference answers it inline. Also seated before the manifest loads
-/// ([`super::lifecycle::load_ingame_ui_on_world_entry`]), for every `<OnLoad>`.
+/// (at the in-game UI load's start), for every `<OnLoad>`.
 pub(crate) fn seat_text_measurer(script: &mut UiScript, atlas: &UiFontAtlas, seam: f32) {
     script.set_text_measurer(Box::new(crate::ui_text::AtlasMeasurer::new(
         atlas.engine(),

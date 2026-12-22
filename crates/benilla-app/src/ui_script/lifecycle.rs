@@ -10,7 +10,7 @@ use benilla_assets::LockRecover;
 use benilla_ui::script::UiScript;
 
 use super::manifest::silenced_ui_load;
-use super::{load_ingame_ui, PlayerUiHover, UiClock, UiKeyboardCapture};
+use super::{PlayerUiHover, UiClock, UiKeyboardCapture};
 use crate::ui_script::addons;
 
 pub(crate) fn setup_script(world: &mut World) {
@@ -517,6 +517,15 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     );
 }
 
+/// An in-game UI load begun ([`begin_ingame_ui_load`]): its VM, out of the world between its
+/// steps, and how far the load has got.
+pub(crate) struct EntryUiLoad {
+    script: UiScript,
+    load: super::manifest::UiLoad,
+    identity: Option<(String, String)>,
+    ui_scale: f32,
+}
+
 /// The game init's UI half ahead of the UI init (`0x4055f6` -> `0x52b550`), at each world entry
 /// and never on a `/reload`: the party's (`0x52b7d8`), the battlefield's (`0x54e720`) and the
 /// dungeon finder's (`0x52b85a`) inits,
@@ -580,17 +589,27 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
     super::extract::seat_text_measurer(script, atlas, s);
 }
 
-/// Load the in-game UI for this session onto a VM built for it, once per world entry. The reference
-/// builds the UI in the UI init (re-making the Lua state) and destroys it, so every login runs
-/// every addon's file scope afresh. Safe on the state edge because the initial transition runs
-/// after `PostStartup`: a capture booting straight into `InWorld` still loads after
-/// [`benilla_assets::AssetSet::Open`].
+/// The in-game UI load, at each world entry and `/reload`, whole in one call: begun, its files
+/// run one a step, then its tail.
 pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
+    if let Some(mut load) = begin_ingame_ui_load(world) {
+        advance_ingame_ui_load(world, &mut load);
+        finish_ingame_ui_load(world, load);
+    }
+}
+
+/// Load the in-game UI for this session onto a VM built for it, at each world entry and
+/// `/reload`, up to its first file: the VM minted and seeded, the load begun. `None` when no UI
+/// loads. The reference builds the UI in the UI init (re-making the Lua state) and destroys it, so
+/// every login runs every addon's file scope afresh. A capture booting straight into `InWorld`
+/// still loads after [`benilla_assets::AssetSet::Open`], since the initial transition runs after
+/// `PostStartup`.
+fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // The parked VM goes back into the world, where the CVar fold reads it; a reload has none
     // parked and uses the live one.
     unpark_boot_vm(world);
     if !ui_wanted(world) {
-        return;
+        return None;
     }
     mint_entry_vm(world);
     // The game CVars' registration (`0x52ab2d` -> `0x51d9b0`), after the guild's game init: it runs
@@ -600,7 +619,7 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     crate::ui_quest::set_trivial_tracking(world, false);
     let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
         warn!("ui_script: entering the world with no VM — the in-game UI will not load");
-        return;
+        return None;
     };
     // The character whose AddOn enable state gates which addons run.
     let identity = world
@@ -687,11 +706,46 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // `0x52a9e6`: arm the `PLAYER_LOGIN` one-shot before `FrameXML` and addons load, so
     // `IsLoggedIn()` (`0x60a450`) answers nil at file scope until world entry fires `PLAYER_LOGIN`.
     script.arm_player_login();
+    let load = silenced_ui_load(&mut script, |script| {
+        super::live::lend_world(world, script, |script| {
+            super::manifest::UiLoad::begin(
+                script,
+                identity.as_ref(),
+                &roster,
+                version_check,
+                super::manifest::layer_enabled(),
+            )
+        })
+    });
+    Some(EntryUiLoad {
+        script,
+        load,
+        identity,
+        ui_scale,
+    })
+}
+
+/// Run the load's files, one a step, until it is done.
+fn advance_ingame_ui_load(world: &mut World, load: &mut EntryUiLoad) {
+    let EntryUiLoad { script, load, .. } = load;
     // No sound during the load edge, as in the reference's UI init. Every call into Lua reads the
     // client through the lent `World`.
+    silenced_ui_load(script, |script| {
+        super::live::lend_world(world, script, |script| while load.step(script) {})
+    });
+}
+
+/// The in-game UI load after its last file: the load's tail, then the VM back in the world.
+fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
+    let EntryUiLoad {
+        mut script,
+        load,
+        identity,
+        ui_scale,
+    } = load;
+    let _ = load.into_failures();
     silenced_ui_load(&mut script, |script| {
         super::live::lend_world(world, script, |script| {
-            let _ = load_ingame_ui(script, identity.as_ref(), &roster, version_check);
             crate::ui_chat::commands::register_dev_commands(
                 script,
                 crate::run_mode::dev_affordances(),
