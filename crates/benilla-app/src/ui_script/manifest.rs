@@ -506,7 +506,8 @@ mod tests {
         }
     }
 
-    /// A patched chain's `Bindings.xml`, rows reordered, a body edited, and the loader's skips.
+    /// A patched chain's `Bindings.xml`, rows reordered, a body edited, the loader's skips and an
+    /// empty row, which it keeps.
     const PATCHED_BINDINGS: &[u8] = br#"<Bindings>
     <Binding name="TOGGLEBACKPACK" header="INTERFACE">Probe("bag")</Binding>
     <Binding name="JUMP" header="MOVEMENT">Probe("edited jump")</Binding>
@@ -518,9 +519,9 @@ mod tests {
 
     /// The core's commands are the chain's `Bindings.xml`, loaded after the toc's files (which see
     /// none) as the UI init does: its order, its headers and its bodies are what registers and
-    /// runs, the defaults are the chain's `DefaultBindings.wtf`, and a debug, an empty and a nested
-    /// row are no commands. The Mac row is a command on the Mac build alone, each build keeping
-    /// the rows of its own `platform` (`0x564470`, `0x602e82`).
+    /// runs, the defaults are the chain's `DefaultBindings.wtf`, a debug and a nested row are no
+    /// commands, and an empty row is one that runs nothing. The Mac row is a command on the Mac
+    /// build alone, each build keeping the rows of its own `platform` (`0x564470`, `0x602e82`).
     #[test]
     fn the_cores_commands_are_the_chain_bindings_xml() {
         const TOC_LUA: &[u8] =
@@ -555,6 +556,7 @@ mod tests {
                 row(&["TOGGLEBACKPACK", "B"]),
                 row(&["HEADER_MOVEMENT"]),
                 row(&["JUMP", "J"]),
+                row(&["EMPTYROW"]),
             ];
             if mac {
                 want.extend([row(&["HEADER_ITUNES_REMOTE"]), row(&["ITUNES_PLAYPAUSE"])]);
@@ -567,7 +569,11 @@ mod tests {
                 mac,
                 "{os:?}: the Mac row is a command on the Mac build alone"
             );
-            for skipped in ["TOGGLESTATS", "EMPTYROW", "NESTEDROW"] {
+            assert!(
+                s.execute_binding("EMPTYROW", true).unwrap(),
+                "{os:?}: the empty row is a command"
+            );
+            for skipped in ["TOGGLESTATS", "NESTEDROW"] {
                 assert!(
                     !s.execute_binding(skipped, true).unwrap(),
                     "{os:?}: {skipped} is no command"
