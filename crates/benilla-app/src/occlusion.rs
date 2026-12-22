@@ -94,6 +94,14 @@ pub(crate) fn build_occlusion_queries(
             wmo_segments,
         );
     }
+}
+
+/// Logs the frame's occlusion build counts after the scene cull: the snapshots counted are the
+/// height states the cull's queries materialized.
+fn trace_occlusion_stats(queries: Res<OcclusionQueries>, live: Res<WorldLive>) {
+    if !live.0 {
+        return;
+    }
     trace!(
         "occlusion: volumes {} ({} planes), {} chunks walked, {} chunk clips, {} occluder clips, {} snapshots",
         queries.volume_count(),
@@ -154,6 +162,7 @@ impl Plugin for OcclusionPlugin {
                     .before(benilla_world::doodad_anim::DoodadGateSet)
                     .before(crate::scene_keys::cull_scene_anim_list),
             )
+            .add_systems(PostUpdate, trace_occlusion_stats.in_set(WorldWork::Render))
             .console_command(
                 "showCull",
                 "Toggle terrain culling (the occlusion buffer).",
@@ -456,8 +465,8 @@ mod tests {
         );
         assert_eq!(
             queries.snapshot_count(),
-            2,
-            "two distinct snapshots: the empty buffer before the ridge's fill and the raised one after"
+            1,
+            "only the object's empty state is copied; the raised state no query reads is never copied"
         );
         assert!(
             linked(&app, front),

@@ -17,6 +17,7 @@ mod data;
 pub use data::{VolumeDef, WorldOccluderDef};
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use bevy::camera::primitives::Frustum;
 use bevy::camera::Projection;
@@ -852,15 +853,22 @@ struct BufferedChunk {
 /// projection reads (`0xadf460`, `0xadf628`).
 pub struct OcclusionBuffer {
     heights: [f32; COLUMNS],
-    /// The distinct height snapshots this frame: a bucket's cull reads the heights after the
-    /// buckets below it filled (`0x79a806` culls a bucket's objects before `0x79a836` fills it), so
-    /// a new snapshot is pushed only when a fill changed the heights since the last one.
-    snapshots: Vec<[f32; COLUMNS]>,
-    /// Each distance bucket's index into `snapshots`: buckets with no fill between them share the
-    /// previous snapshot.
+    /// The per-state height snapshots, materialized on the first query that reads the state: a
+    /// state holds the heights after the fills of buckets below its first bucket (`0x79a806`
+    /// culls a bucket's drawables before `0x79a836` fills it); buckets with no fill between them
+    /// share a state.
+    snapshots: Vec<OnceLock<[f32; COLUMNS]>>,
+    /// Each distance bucket's state index into `snapshots`: buckets with no fill between them
+    /// share the previous state.
     bucket_snapshot: [u8; 64],
-    /// Whether a fill changed the heights since the last snapshot.
-    heights_dirty: bool,
+    /// Each state's first bucket (`bucket_snapshot[b] == k` for buckets from here on).
+    state_first_bucket: [u8; 64],
+    /// How many states this frame's fills made.
+    state_count: u8,
+    /// Every column change a fill made, `(column, height)` in fill order.
+    changes: Vec<(u16, f32)>,
+    /// Where bucket `b`'s fill changes start in `changes` (`b = 64`: the end).
+    bucket_change_start: [u32; 65],
     mask: [u8; COLUMNS],
     clip_matrix: ClipMatrix,
     proj_matrix: ClipMatrix,
@@ -898,9 +906,12 @@ impl Default for OcclusionBuffer {
     fn default() -> Self {
         Self {
             heights: [EMPTY; COLUMNS],
-            snapshots: Vec::new(),
+            snapshots: (0..64).map(|_| OnceLock::new()).collect(),
             bucket_snapshot: [0; 64],
-            heights_dirty: false,
+            state_first_bucket: [0; 64],
+            state_count: 1,
+            changes: Vec::new(),
+            bucket_change_start: [0; 65],
             mask: [0; COLUMNS],
             clip_matrix: ClipMatrix::identity(),
             proj_matrix: ClipMatrix::identity(),
@@ -986,9 +997,14 @@ impl OcclusionBuffer {
     /// Clears the buffer and its mask and resets the bucket scratch and the chunk cull's verdicts.
     fn reset(&mut self) {
         self.heights.fill(EMPTY);
-        self.snapshots.clear();
+        for slot in &mut self.snapshots {
+            *slot = OnceLock::new();
+        }
         self.bucket_snapshot = [0; 64];
-        self.heights_dirty = false;
+        self.state_first_bucket = [0; 64];
+        self.state_count = 1;
+        self.changes.clear();
+        self.bucket_change_start = [0; 65];
         self.mask.fill(0);
         self.clip_matrix = ClipMatrix::identity();
         self.proj_matrix = ClipMatrix::identity();
@@ -1043,9 +1059,12 @@ impl OcclusionBuffer {
         self.stats.occluder_clips
     }
 
-    /// How many distinct height snapshots the frame took.
+    /// How many distinct height snapshots were materialized this frame.
     pub fn snapshot_count(&self) -> u32 {
-        self.snapshots.len() as u32
+        self.snapshots
+            .iter()
+            .filter(|slot| slot.get().is_some())
+            .count() as u32
     }
 
     /// The bucket the chunk cull kept map chunk `(chunk_x, chunk_y)` in this frame: its box
@@ -1137,16 +1156,14 @@ impl OcclusionBuffer {
                 }
             }
         }
+        // The cull of this bucket's drawables (`0x79a7f0`-`0x79a830`) runs before this bucket's
+        // fill (`0x793760` at `0x79a836`); a query reads the heights as of before its fill. Each
+        // fill that changes a column starts a new state; no heights are copied here, a state is
+        // materialized only when a query reads it.
+        let mut state = 0u8;
         for bucket in 0..64usize {
-            // The cull of this bucket's drawables (`0x79a7f0`-`0x79a830`) runs before this
-            // bucket's fill (`0x793760` at `0x79a836`); a query reads the heights as of before its
-            // fill. A fill that changed the heights starts a new snapshot; a bucket with no fill
-            // shares the previous one.
-            if self.snapshots.is_empty() || self.heights_dirty {
-                self.snapshots.push(self.heights);
-                self.heights_dirty = false;
-            }
-            self.bucket_snapshot[bucket] = (self.snapshots.len() - 1) as u8;
+            self.bucket_snapshot[bucket] = state;
+            self.bucket_change_start[bucket] = self.changes.len() as u32;
             self.cull_chunks(bucket, frame, volumes, facets);
             if culling {
                 self.fill_bucket(bucket, frame, facets);
@@ -1154,7 +1171,45 @@ impl OcclusionBuffer {
                 self.free_fills[bucket].clear();
                 self.holed_kept.clear();
             }
+            if self.changes.len() as u32 != self.bucket_change_start[bucket] && bucket + 1 < 64 {
+                state += 1;
+                self.state_first_bucket[usize::from(state)] = (bucket + 1) as u8;
+            }
         }
+        self.bucket_change_start[64] = self.changes.len() as u32;
+        self.state_count = state + 1;
+    }
+
+    /// The heights bucket `bucket`'s cull reads: its state's snapshot, built on first use by
+    /// copying the nearest materialized earlier state and applying the fills between them.
+    fn bucket_heights(&self, bucket: u8) -> Option<&[f32; COLUMNS]> {
+        let &state = self.bucket_snapshot.get(usize::from(bucket))?;
+        if state >= self.state_count {
+            return None;
+        }
+        let slot = self.snapshots.get(usize::from(state))?;
+        Some(slot.get_or_init(|| self.materialize_state(state)))
+    }
+
+    /// State `state`'s heights: the nearest earlier materialized state, or the empty buffer, with
+    /// every fill from that state's first bucket up to this state's applied.
+    fn materialize_state(&self, state: u8) -> [f32; COLUMNS] {
+        let mut heights = [EMPTY; COLUMNS];
+        let mut from = 0usize;
+        for j in (0..usize::from(state)).rev() {
+            if let Some(previous) = self.snapshots[j].get() {
+                heights = *previous;
+                from = usize::from(self.state_first_bucket[j]);
+                break;
+            }
+        }
+        let to = usize::from(self.state_first_bucket[usize::from(state)]);
+        let start = self.bucket_change_start[from] as usize;
+        let end = self.bucket_change_start[to] as usize;
+        for &(column, height) in &self.changes[start..end] {
+            heights[usize::from(column)] = height;
+        }
+        heights
     }
 
     fn add_world_occluders(
@@ -1491,7 +1546,7 @@ impl OcclusionBuffer {
                 while x <= x1 {
                     if self.mask[x as usize] & 1 == 0 && self.heights[x as usize] != HOLE_EMPTY {
                         self.heights[x as usize] = HOLE_EMPTY;
-                        self.heights_dirty = true;
+                        self.changes.push((x as u16, HOLE_EMPTY));
                     }
                     x += 1;
                 }
@@ -1519,7 +1574,7 @@ impl OcclusionBuffer {
             while x <= x1 {
                 if height > self.heights[x as usize] {
                     self.heights[x as usize] = height;
-                    self.heights_dirty = true;
+                    self.changes.push((x as u16, height));
                 }
                 x += 1;
             }
@@ -1573,7 +1628,7 @@ impl OcclusionBuffer {
                     while x <= x1 {
                         if height > self.heights[x as usize] {
                             self.heights[x as usize] = height;
-                            self.heights_dirty = true;
+                            self.changes.push((x as u16, height));
                         }
                         x += 1;
                     }
@@ -1583,7 +1638,7 @@ impl OcclusionBuffer {
                 while x <= x1 {
                     if height > self.heights[x as usize] {
                         self.heights[x as usize] = height;
-                        self.heights_dirty = true;
+                        self.changes.push((x as u16, height));
                     }
                     x += 1;
                 }
@@ -1601,10 +1656,7 @@ impl OcclusionBuffer {
     /// The sphere buffer query (`0x0078fc40`) on the heights the buffer held when distance
     /// `bucket`'s object cull ran: the buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_in_bucket(&self, center: Vec3, radius: f32, flags: u8, bucket: u8) -> bool {
-        let Some(&index) = self.bucket_snapshot.get(bucket as usize) else {
-            return false;
-        };
-        let Some(heights) = self.snapshots.get(usize::from(index)) else {
+        let Some(heights) = self.bucket_heights(bucket) else {
             return false;
         };
         self.query_with_heights(center, radius, flags, heights)
@@ -1661,10 +1713,7 @@ impl OcclusionBuffer {
     /// The box buffer query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads: the
     /// buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_box_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
-        let Some(&index) = self.bucket_snapshot.get(bucket as usize) else {
-            return false;
-        };
-        let Some(heights) = self.snapshots.get(usize::from(index)) else {
+        let Some(heights) = self.bucket_heights(bucket) else {
             return false;
         };
         self.query_box_with_heights(lo, hi, flags, heights)
@@ -1983,7 +2032,7 @@ impl OcclusionQueries {
         self.buffer.chunks_walked()
     }
 
-    /// How many distinct height snapshots the frame took.
+    /// How many distinct height snapshots were materialized this frame.
     pub fn snapshot_count(&self) -> u32 {
         self.buffer.snapshot_count()
     }
@@ -2948,10 +2997,10 @@ mod tests {
         );
     }
 
-    /// A bucket's snapshot is taken before its fill (`0x79a806` before `0x79a836`) and shared with
-    /// every bucket whose preceding fills changed no height: the ridge fills at bucket 5, so
-    /// buckets 0..=5 share the empty snapshot, buckets 6..=63 share the raised one, and a frame
-    /// whose fills change nothing takes a single snapshot.
+    /// A bucket's heights are the fills of the buckets below it (`0x79a806` before `0x79a836`),
+    /// shared by every bucket whose preceding fills changed no height: the ridge fills at bucket
+    /// 5, so buckets 0..=5 share the empty state and buckets 6..=63 the raised one, and each
+    /// state is copied only when a query reads it; a frame whose fills change nothing has one.
     #[test]
     fn a_bucket_with_no_new_fill_shares_the_previous_snapshot() {
         let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
@@ -2959,36 +3008,55 @@ mod tests {
         let mut queries = OcclusionQueries::default();
         empty_tables(&mut queries);
         queries.build(&frame, Some(&map), None, true);
-        let buffer = &queries.buffer;
+        {
+            let buffer = &queries.buffer;
+            for b in 1..=5u8 {
+                assert_eq!(
+                    buffer.bucket_snapshot[b as usize], buffer.bucket_snapshot[0],
+                    "bucket {b} has no fill before it: it shares the empty state"
+                );
+            }
+            for b in 7..64u8 {
+                assert_eq!(
+                    buffer.bucket_snapshot[b as usize], buffer.bucket_snapshot[6],
+                    "bucket {b} has no fill between it and bucket 6: it shares the raised state"
+                );
+            }
+            assert_ne!(
+                buffer.bucket_snapshot[5], buffer.bucket_snapshot[6],
+                "the ridge's fill at bucket 5 starts a new state for bucket 6"
+            );
+        }
+        assert_eq!(queries.snapshot_count(), 0, "nothing copied before a query");
+        let probe = Vec3::new(160.0, 116.0, 0.0);
+        assert!(!queries.buffer_occludes_in_bucket(probe, 0.5, 2));
+        assert!(queries.buffer_occludes_in_bucket(probe, 0.5, 8));
         assert_eq!(
             queries.snapshot_count(),
             2,
             "the empty and the raised heights"
         );
-        for b in 1..=5u8 {
-            assert_eq!(
-                buffer.bucket_snapshot[b as usize], buffer.bucket_snapshot[0],
-                "bucket {b} has no fill before it: it shares the empty snapshot"
-            );
-        }
-        for b in 7..64u8 {
-            assert_eq!(
-                buffer.bucket_snapshot[b as usize], buffer.bucket_snapshot[6],
-                "bucket {b} has no fill between it and bucket 6: it shares the raised snapshot"
-            );
-        }
-        assert_ne!(
-            buffer.bucket_snapshot[5], buffer.bucket_snapshot[6],
-            "the ridge's fill at bucket 5 starts a new snapshot for bucket 6"
+        assert!(!queries.buffer_occludes_in_bucket(probe, 0.5, 4));
+        assert!(queries.buffer_occludes_in_bucket(probe, 0.5, 63));
+        assert_eq!(
+            queries.snapshot_count(),
+            2,
+            "buckets sharing a state copy nothing more"
         );
         // No terrain and no occluders: nothing changed any column, so every bucket shares one.
         queries.build(&frame, None, None, true);
-        assert_eq!(queries.snapshot_count(), 1, "no fill: one snapshot");
         assert!(queries
             .buffer
             .bucket_snapshot
             .iter()
             .all(|&i| i == queries.buffer.bucket_snapshot[0]));
+        assert_eq!(
+            queries.snapshot_count(),
+            0,
+            "a new frame carries no snapshot from the last"
+        );
+        assert!(!queries.buffer_occludes_in_bucket(probe, 0.5, 20));
+        assert_eq!(queries.snapshot_count(), 1, "no fill: one shared state");
     }
 
     /// A query at bucket `b` reads exactly the fills of buckets `< b`: two occluder segments fill
