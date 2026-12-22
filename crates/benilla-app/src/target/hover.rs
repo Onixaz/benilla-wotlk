@@ -16,6 +16,7 @@ use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::CameraControl;
 use crate::ui_script::PointerOverUi;
 use benilla_world::billboard::BillboardCard;
+use benilla_world::camera_step::{pick_camera, window_info};
 use benilla_world::collision::PickOccluder;
 use benilla_world::interact::{
     ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickMesh,
@@ -33,7 +34,7 @@ use super::{Hovered, HoveredObject, PickOcclusion};
 /// traces GameObject hulls ([`super::ObjectGround`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_pick_occlusion(
-    camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
+    camera: Query<(&Camera, &Projection, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
     spatial: avian3d::prelude::SpatialQuery,
     occluders: Query<(), With<PickOccluder>>,
@@ -45,9 +46,11 @@ pub(super) fn update_pick_occlusion(
     mut occlusion: ResMut<PickOcclusion>,
 ) {
     *occlusion = PickOcclusion::default();
-    let (Ok((camera, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
+    let (Ok((camera, lens, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
+    // The lens set again to the frame's rect (`0x5fe880` at `0x4f9e76`).
+    let camera = &pick_camera(camera, lens, Some(window_info(window)));
     // The probe's aim for a cursorless window, stepped and published here, where the frame first
     // aims: the object pick reads the same point, so both cast one ray.
     let probe_aim = super::hover_probe::armed()
@@ -1027,7 +1030,7 @@ enum Pick {
 /// Inert while mouse-looking or over the UI.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_hover(
-    camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
+    camera: Query<(&Camera, &Projection, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
     // The world frame's relative-mode bit the track tests first (`0x4f8196`).
     relative: Res<super::WorldFrameRelative>,
@@ -1137,9 +1140,11 @@ pub(super) fn update_hover(
         *last_pick = None;
         return;
     }
-    let Some(((camera, cam_tf), window)) = view else {
+    let Some(((camera, lens, cam_tf), window)) = view else {
         return;
     };
+    // The lens set again to the frame's rect (`0x5fe880` at `0x4f9e76`).
+    let camera = &pick_camera(camera, lens, Some(window_info(window)));
     let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;
     };
@@ -1794,6 +1799,10 @@ mod tests {
         });
         world.spawn((
             camera,
+            Projection::from(PerspectiveProjection {
+                fov: 1.0,
+                ..default()
+            }),
             GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 10.0)),
             WorldCamera,
         ));
