@@ -2223,6 +2223,43 @@ fn the_render_runs_in_its_sub_order() {
     assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
 }
 
+/// The scene cull is the frame's only visibility pass: Bevy's hierarchy propagation, draw flag
+/// reset, per-view check, hidden sweep and light caster checks are out of the client's schedule,
+/// and the fills that read the cull's answers are in it.
+#[test]
+fn the_scene_cull_is_the_only_visibility_pass() {
+    let mut app = census_client();
+    let post = frame(&mut app, PostUpdate);
+    if !named(&post) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let runs = |path: &str| {
+        post.order
+            .iter()
+            .any(|k| post.names[&NodeId::System(*k)].split('<').next() == Some(path))
+    };
+    let left: Vec<_> = [
+        "bevy_camera::visibility::visibility_propagate_system",
+        "bevy_camera::visibility::reset_view_visibility",
+        "bevy_camera::visibility::check_visibility",
+        "bevy_camera::visibility::mark_newly_hidden_entities_invisible",
+        "bevy_light::check_dir_light_mesh_visibility",
+        "bevy_light::check_point_light_mesh_visibility",
+    ]
+    .into_iter()
+    .filter(|path| runs(path))
+    .collect();
+    assert!(left.is_empty(), "Bevy's passes still run: {left:?}");
+    for path in [
+        "benilla_world::scene_draw::fill_world_views",
+        "benilla_world::scene_draw::fill_cascade_casters",
+        "benilla_world::scene_draw::fill_layer_views",
+    ] {
+        assert!(runs(path), "{path} fills the views");
+    }
+}
+
 /// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
 /// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
 /// hierarchies', so no frame picks the order.
