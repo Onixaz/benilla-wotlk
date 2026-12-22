@@ -2444,6 +2444,8 @@ mod tests {
 
     fn high_chunk(holes: u16) -> benilla_formats::ChunkMesh {
         benilla_formats::ChunkMesh {
+            mcsh: None,
+            shadow_shift: 0,
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),

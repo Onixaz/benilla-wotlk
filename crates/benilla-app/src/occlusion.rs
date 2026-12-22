@@ -201,6 +201,8 @@ mod tests {
 
     fn high_map() -> FacetMap {
         let chunk = benilla_formats::ChunkMesh {
+            mcsh: None,
+            shadow_shift: 0,
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
@@ -252,6 +254,8 @@ mod tests {
     /// A ridge whose chunk box reaches z 90 through one doodad while its terrain box stops at 50.
     fn tall_map() -> FacetMap {
         let chunk = benilla_formats::ChunkMesh {
+            mcsh: None,
+            shadow_shift: 0,
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
@@ -964,6 +968,8 @@ mod tests {
 
     fn doodad_chunk(mcvt: Vec<f32>, doodad_refs: Vec<u32>) -> benilla_formats::ChunkMesh {
         benilla_formats::ChunkMesh {
+            mcsh: None,
+            shadow_shift: 0,
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),

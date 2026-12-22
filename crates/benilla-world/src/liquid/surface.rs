@@ -846,6 +846,8 @@ mod tests {
     /// The smallest chunk geometry: 145 heights in `mcvt`, no positions.
     fn chunk_mesh(index_x: u32, index_y: u32) -> benilla_formats::ChunkMesh {
         benilla_formats::ChunkMesh {
+            mcsh: None,
+            shadow_shift: 0,
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
