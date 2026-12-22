@@ -888,6 +888,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
                 &mut l.ui,
             );
         }
+        let controlled_pet = is_charmed_unit(caster, &l.self_guid, &l.index, &sc.stores);
         spell_start(
             caster,
             cast_count,
@@ -903,6 +904,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
             &sc.casting,
             &mut sc.cast_events,
             &l.self_guid,
+            controlled_pet,
             &mut l.ui,
             l.spells.as_deref(),
             sc.local_trajectory.as_deref(),
@@ -1128,8 +1130,11 @@ fn on_spell_failed(
             cast_count,
             reason,
         });
-        // Ours: the finish after the end's listeners (`0x809dc1` -> `0x8054f0`).
-        if l.self_guid.0 == Some(caster) {
+        // Ours or our controlled pet/vehicle: the finish after the end's listeners
+        // (`0x809dc1` / `0x806bbe` -> `0x8054f0`, checking `0x7fe8d0`).
+        if l.self_guid.0 == Some(caster)
+            || is_charmed_unit(caster, &l.self_guid, &l.index, &sc.stores)
+        {
             finish_ours(&mut l.ui, spell_id, cast_count, cast_count != 0);
         }
     }
@@ -1896,6 +1901,7 @@ fn spell_start(
     casting: &Query<&Casting>,
     cast_events: &mut MessageWriter<CastEvent>,
     self_guid: &SelfGuid,
+    controlled_pet: bool,
     ui: &mut crate::ui_script::live::UiEvents,
     spells: Option<&crate::ui_action::Spells>,
     local_trajectory: Option<&crate::vehicle::LocalTrajectoryGos>,
@@ -1955,8 +1961,9 @@ fn spell_start(
         immunities,
         hidden,
     });
-    // Our cast's start visuals end in the selection update (`0x806961`, `0x805330`).
-    if self_guid.0 == Some(caster) && cast_count != 0 && !hidden {
+    // Our cast's or controlled pet/vehicle's start visuals end in the selection update
+    // (`0x806961`, `0x805330` at `0x8054c0`-`0x8054e5`, checking `0x7fe8d0`).
+    if (self_guid.0 == Some(caster) || controlled_pet) && cast_count != 0 && !hidden {
         crate::ui_action::signals::selection(ui);
     }
     // The combat log's start entry, behind the start's visuals (`0x8069e0`).
@@ -2179,22 +2186,26 @@ fn spell_go(
     // A source or dest on a transport not here ends the GO at the pending cast's release: no
     // feed edge, cooldown, swing, latch or visual (`0x80e647`-`0x80e686`).
     let (cooldowns, spells, items, net_commands, pet_bar, spell_mods) = cooldown_ctx;
-    // Ours ends in the finish (chain, release, selection), a hidden go in the release alone (`0x80e650`-`0x80e686`, `0x80fe86`-`0x80fea9`).
+    // Ours or our controlled pet/vehicle (`0x7fe8d0`) ends in the finish (chain, release,
+    // selection), a hidden go in the release alone (`0x80e650`-`0x80e686`, `0x80fe86`-`0x80fea9`).
     let ours = self_guid.0 == Some(caster);
+    let owned = ours || is_charmed_unit(caster, self_guid, index, stores);
     let finish = |ui: &mut crate::ui_script::live::UiEvents,
                   pending: &mut PendingCast,
                   queued_melee: &mut QueuedMeleeSpell| {
-        if !ours {
+        if !owned {
         } else if cast_flags & 1 != 0 {
             pending.release(spell_id, cast_count);
-            queued_melee.clear_if(spell_id);
+            if ours {
+                queued_melee.clear_if(spell_id);
+            }
         } else {
             finish_ours(ui, spell_id, cast_count, cast_count != 0);
         }
     };
     if !transports_here {
         finish(ui, pending, queued_melee);
-        if pet_bar.has_bar() && pet_bar.spells.pet_guid == caster {
+        if !owned && pet_bar.has_bar() && pet_bar.spells.pet_guid == caster {
             pending.release(spell_id, cast_count);
         }
         // The caster's cast state stays; the next start or end clears it (`0x805330`, `0x7fecc0`).
@@ -2370,8 +2381,9 @@ fn spell_go(
             }
         }
     }
-    // The pet leg of the same insert: an independent `if`, not an else.
-    if pet_bar.has_bar() && pet_bar.spells.pet_guid == caster {
+    // The pet leg of the same insert: an independent `if`, not an else. Controlled units
+    // (`owned`) release inside `finish` at `0x80fe9d` after the end listeners.
+    if !owned && pet_bar.has_bar() && pet_bar.spells.pet_guid == caster {
         pending.release(spell_id, cast_count);
     }
     if let Some(d) = display.filter(|_| pet_go_cooldown(caster, self_guid, index, stores)) {
@@ -2572,6 +2584,25 @@ fn cancel_auto_repeat(
         crate::creature_anim::clear_auto_repeat(Some(e), auto_repeat, commands, sink);
     }
     crate::creature_anim::end_ranged_mode(e, commands);
+}
+
+/// Whether `caster` is the active player's currently controlled unit (`0x7fe8d0`:
+/// `UNIT_FIELD_CHARM` when non-zero, else `UNIT_FIELD_SUMMON`).
+fn is_charmed_unit(
+    caster: u64,
+    self_guid: &SelfGuid,
+    index: &GuidIndex,
+    stores: &Query<&mut ObjectStore>,
+) -> bool {
+    let Some(me) = self_guid.0 else {
+        return false;
+    };
+    index
+        .0
+        .get(&me)
+        .and_then(|&e| stores.get(e).ok())
+        .and_then(|s| s.0.unit_pet_guid())
+        == Some(caster)
 }
 
 /// Whether this `SMSG_SPELL_GO` arms the pet's cooldown bank. The GO handler inserts into two banks
@@ -3831,6 +3862,7 @@ mod tests {
                             &casting,
                             &mut cast_events,
                             &self_guid,
+                            false,
                             &mut cast_bar,
                             None,
                             None,
@@ -3926,6 +3958,7 @@ mod tests {
                             &casting,
                             &mut cast_events,
                             &self_guid,
+                            false,
                             &mut cast_bar,
                             None,
                             Some(&local),
@@ -4020,6 +4053,7 @@ mod tests {
                             &casting,
                             &mut cast_events,
                             &self_guid,
+                            false,
                             &mut cast_bar,
                             None,
                             None,
@@ -5589,6 +5623,7 @@ mod tests {
                                 &casting,
                                 &mut cast_events,
                                 &self_guid,
+                                false,
                                 &mut ui,
                                 Some(&spells),
                                 None,
@@ -5656,5 +5691,227 @@ mod tests {
         assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, 0x1b));
         assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x61));
         assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x57));
+    }
+
+    /// A controlled pet or vehicle's cast (`0x7fe8d0`: `UNIT_FIELD_CHARM` when non-zero, else
+    /// `UNIT_FIELD_SUMMON`) finishes through `0x8054f0` on `SMSG_SPELL_GO` (`0x80fe9d`) and
+    /// `SMSG_SPELL_FAILURE`/`SMSG_SPELL_FAILED_OTHER` (`0x809dc1`, `0x806bbe`), releasing its
+    /// pending record and signalling `ACTIONBAR_UPDATE_STATE` + `CURRENT_SPELL_CAST_CHANGED`
+    /// (`0x8055b5` -> `0x53b480`), and signals on non-hidden `SMSG_SPELL_START` (`0x8054c0`).
+    #[test]
+    fn a_controlled_units_casts_release_and_signal_selection() {
+        use bevy::ecs::system::RunSystemOnce;
+        const ME: u64 = 0x10;
+        const VEHICLE: u64 = 0xF150_0081_2604_0277;
+        const OTHER: u64 = 0xF150_0081_2604_0299;
+        const GRAB_PYRITE: u32 = 67372;
+
+        let setup = |field: u16, controlled: u64| {
+            let mut app = crate::game_plugins::schedule_tests::headless_client();
+            let world = app.world_mut();
+            let script = benilla_ui::script::UiScript::new().expect("VM");
+            script
+                .run(
+                    r#"SEEN = {}
+                    local f = CreateFrame("Frame")
+                    f:RegisterEvent("ACTIONBAR_UPDATE_STATE")
+                    f:RegisterEvent("CURRENT_SPELL_CAST_CHANGED")
+                    f:SetScript("OnEvent", function(_, e) SEEN[#SEEN + 1] = e end)"#,
+                )
+                .expect("lua");
+            world.insert_non_send_resource(script);
+            let me_e = world
+                .spawn((
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (field, controlled as u32),
+                        (field + 1, (controlled >> 32) as u32),
+                    ])),
+                    crate::net::SelfPlayer,
+                ))
+                .id();
+            let veh_e = world.spawn_empty().id();
+            let other_e = world.spawn_empty().id();
+            world.insert_resource(SelfGuid(Some(ME)));
+            let mut index = world.resource_mut::<GuidIndex>();
+            index.0.insert(ME, me_e);
+            index.0.insert(VEHICLE, veh_e);
+            index.0.insert(OTHER, other_e);
+            app
+        };
+        let seen = |world: &World| -> Vec<String> {
+            world
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .eval("return SEEN")
+                .expect("eval")
+        };
+
+        let spell_go_ev = |caster: u64, cast_count: u8, cast_flags: u32| SessionEvent::SpellGo {
+            caster,
+            cast_count,
+            spell_id: GRAB_PYRITE,
+            cast_flags,
+            server_time: 0,
+            hits: vec![],
+            misses: vec![],
+            reflects: vec![],
+            target: None,
+            go_target: None,
+            target_mask: 0,
+            src: None,
+            dest: None,
+            power: None,
+            ammo: None,
+            item_caster: None,
+            trajectory: None,
+            dest_counter: 0,
+            points: vec![],
+        };
+
+        // 1. Charmed/summoned vehicle SMSG_SPELL_GO (cast_count != 0, non-hidden): releases
+        // pending and fires ACTIONBAR_UPDATE_STATE + CURRENT_SPELL_CAST_CHANGED.
+        for field in [
+            benilla_protocol::field::FIELD_UNIT_CHARM,
+            benilla_protocol::field::FIELD_UNIT_SUMMON,
+        ] {
+            let mut app = setup(field, VEHICLE);
+            let world = app.world_mut();
+            world
+                .resource_mut::<PendingCast>()
+                .file(crate::spell::PendingRecord {
+                    pet: true,
+                    ..crate::spell::PendingRecord::player(GRAB_PYRITE, 4, VEHICLE)
+                });
+            world
+                .run_system_once_with(on_spell_go, spell_go_ev(VEHICLE, 4, 0x100))
+                .unwrap();
+            assert!(
+                world
+                    .resource::<PendingCast>()
+                    .find(GRAB_PYRITE, 4)
+                    .is_some(),
+                "record stays until finish step after cast listeners"
+            );
+            crate::ui_script::live::fire_handler_events(world);
+            assert!(world
+                .resource::<PendingCast>()
+                .find(GRAB_PYRITE, 4)
+                .is_none());
+            assert_eq!(
+                seen(world),
+                ["ACTIONBAR_UPDATE_STATE", "CURRENT_SPELL_CAST_CHANGED"],
+                "field {field}: expected selection update after vehicle GO"
+            );
+        }
+
+        // 2. Hidden GO (`cast_flags & 1 != 0`) releases pending without selection update (`0x80fe86`).
+        {
+            let mut app = setup(benilla_protocol::field::FIELD_UNIT_CHARM, VEHICLE);
+            let world = app.world_mut();
+            world
+                .resource_mut::<PendingCast>()
+                .file(crate::spell::PendingRecord {
+                    pet: true,
+                    ..crate::spell::PendingRecord::player(GRAB_PYRITE, 5, VEHICLE)
+                });
+            world
+                .run_system_once_with(on_spell_go, spell_go_ev(VEHICLE, 5, 0x1))
+                .unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+            assert!(world
+                .resource::<PendingCast>()
+                .find(GRAB_PYRITE, 5)
+                .is_none());
+            assert!(seen(world).is_empty(), "{:?}", seen(world));
+        }
+
+        // 3. `cast_count == 0` GO skips selection update (`0x8055ac`).
+        {
+            let mut app = setup(benilla_protocol::field::FIELD_UNIT_CHARM, VEHICLE);
+            let world = app.world_mut();
+            world
+                .run_system_once_with(on_spell_go, spell_go_ev(VEHICLE, 0, 0x100))
+                .unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+            assert!(seen(world).is_empty(), "{:?}", seen(world));
+        }
+
+        // 4. Uncontrolled unit GO skips selection update.
+        {
+            let mut app = setup(benilla_protocol::field::FIELD_UNIT_CHARM, VEHICLE);
+            let world = app.world_mut();
+            world
+                .run_system_once_with(on_spell_go, spell_go_ev(OTHER, 4, 0x100))
+                .unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+            assert!(seen(world).is_empty(), "{:?}", seen(world));
+        }
+
+        // 5. Controlled unit SMSG_SPELL_FAILURE / SMSG_SPELL_FAILED_OTHER releases pending and
+        // signals selection (`0x809dc1`, `0x806bbe` -> `0x8054f0`).
+        for other in [false, true] {
+            let mut app = setup(benilla_protocol::field::FIELD_UNIT_CHARM, VEHICLE);
+            let world = app.world_mut();
+            world
+                .resource_mut::<PendingCast>()
+                .file(crate::spell::PendingRecord {
+                    pet: true,
+                    ..crate::spell::PendingRecord::player(GRAB_PYRITE, 6, VEHICLE)
+                });
+            world
+                .run_system_once_with(
+                    on_spell_failed,
+                    SessionEvent::SpellFailed {
+                        other,
+                        caster: VEHICLE,
+                        cast_count: 6,
+                        spell_id: GRAB_PYRITE,
+                        reason: 0x0c,
+                        wire_reason: 0x0c,
+                    },
+                )
+                .unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+            assert!(world
+                .resource::<PendingCast>()
+                .find(GRAB_PYRITE, 6)
+                .is_none());
+            assert_eq!(
+                seen(world),
+                ["ACTIONBAR_UPDATE_STATE", "CURRENT_SPELL_CAST_CHANGED"],
+                "other={other}: expected selection update on vehicle failure"
+            );
+        }
+
+        // 6. Controlled unit SMSG_SPELL_START signals selection when non-hidden & cast_count != 0
+        // (`0x8054c0`-`0x8054e5`).
+        for (cast_flags, expect) in [(0u32, true), (0x1u32, false)] {
+            let mut app = setup(benilla_protocol::field::FIELD_UNIT_CHARM, VEHICLE);
+            let world = app.world_mut();
+            world
+                .run_system_once_with(
+                    on_spell_start,
+                    SessionEvent::SpellStart {
+                        caster: VEHICLE,
+                        cast_count: 7,
+                        spell_id: GRAB_PYRITE,
+                        cast_flags,
+                        cast_time_ms: 0,
+                        target: None,
+                        target_mask: 0,
+                        power: None,
+                        ammo_display_id: None,
+                        immunities: None,
+                    },
+                )
+                .unwrap();
+            crate::ui_script::live::fire_handler_events(world);
+            let got = seen(world);
+            let expected: &[&str] = if expect {
+                &["ACTIONBAR_UPDATE_STATE", "CURRENT_SPELL_CAST_CHANGED"]
+            } else {
+                &[]
+            };
+            assert_eq!(got, expected, "cast_flags={cast_flags:#x}");
+        }
     }
 }
