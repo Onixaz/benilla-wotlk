@@ -6282,3 +6282,51 @@ fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
         "the cast's end clears the precast kit's effect"
     );
 }
+
+/// `0x7fec68` tests the kit's raw columns 1 and 2, not the parsed anims: a precast kit whose
+/// columns are -1 (`rearms_base`) names no anim and inserts no [`CastHold`], yet its cast's end
+/// still re-picks the base (`0x7fec7a`).
+#[test]
+fn a_precast_kit_with_no_anim_but_nonzero_columns_still_rearms() {
+    let mut app = app();
+    let unit = app.world_mut().spawn_empty().id();
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(
+            VISUAL,
+            VisualStages {
+                precast: PRECAST_KIT,
+                ..Default::default()
+            },
+        )]),
+        HashMap::from([(
+            PRECAST_KIT,
+            VisualKit {
+                id: PRECAST_KIT,
+                start_anim: None,
+                anim_id: None,
+                raw_anim_id: Some(-1),
+                rearms_base: true,
+                ..Default::default()
+            },
+        )]),
+    )));
+    app.world_mut().write_message(cast_event(
+        unit,
+        SPELL,
+        CastEventKind::Start { visuals: true },
+    ));
+    app.world_mut().write_message(CastEvent {
+        seq: 1,
+        ..cast_event(unit, SPELL, CastEventKind::Go { ends_cast: true })
+    });
+    app.update();
+    assert!(
+        app.world().entity(unit).get::<CastHold>().is_none(),
+        "no anim and no start: no CastHold"
+    );
+    assert_eq!(
+        rearms(&mut app),
+        vec![(unit, 1)],
+        "the clear still re-picks"
+    );
+}

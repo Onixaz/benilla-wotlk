@@ -577,6 +577,29 @@ pub(super) fn run(
                 return;
             }
             let torso = drv.torso_anim(tr, anims);
+            // The move events play JumpStart (37) and Fall (40) directly through `0x7385c0`
+            // (`0x73ed7f`, `0x73edab`, `0x73eedd`), not the chooser: they cut a held Birth or
+            // Submerge and clear its bit (`0x73be5d`, `0x73be6d`), ahead of the `0x71dffc` claim.
+            if let Some(sp) =
+                special.filter(|sp| matches!(sp, select::Special::Jump | select::Special::Fall))
+            {
+                drv.mode = enter_special(
+                    &mut drv.arm,
+                    sp,
+                    relaxed,
+                    tr,
+                    player,
+                    anims,
+                    catalog,
+                    rng,
+                    &mut drv.loop_window,
+                    override_id,
+                    override_raw,
+                );
+                drv.gait = None;
+                drv.anim_stand_state = mv.stand_state;
+                return;
+            }
             // `0x71dff0`: the submerge stage runs after death, the special idle and the vehicle
             // and ahead of the rest of the chain; while a held Birth or Submerge plays it claims
             // the pick with no id (`0x71dffc`).

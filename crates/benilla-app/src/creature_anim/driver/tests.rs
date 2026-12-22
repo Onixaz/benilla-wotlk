@@ -10366,3 +10366,222 @@ fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
         assert!(plays_node(&app, unit, nodes[&0]));
     }
 }
+
+/// A living unit on real clips `rows` (id, duration, looping) with the authored-id table `owns`
+/// reads (`0x825ee0`), in `stand_state` (`UNIT_FIELD_BYTES_1` byte 0).
+fn spawn_lookup_unit(
+    app: &mut App,
+    rows: &[(u16, f32, bool)],
+    stand_state: u32,
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
+    let handles: Vec<_> = rows
+        .iter()
+        .map(|&(_, d, _)| {
+            let mut c = AnimationClip::default();
+            c.set_duration(d);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph_handle = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut animation_lookup = vec![0xffff; 512];
+    for (slot, &(id, _, _)) in rows.iter().enumerate() {
+        animation_lookup[id as usize] = slot as u16;
+    }
+    let anims = ModelAnimations {
+        graph: graph_handle.clone(),
+        clips: rows
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, d, looping))| AnimClip {
+                anim_id: id,
+                node: nodes[i],
+                duration: d,
+                blend_time: 0.0,
+                ..clip(id, 0, looping)
+            })
+            .collect(),
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup,
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: Default::default(),
+    };
+    let unit = app
+        .world_mut()
+        .spawn((
+            anims,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph_handle),
+            AnimDriver::default(),
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
+            ])),
+        ))
+        .id();
+    let by_id = rows.iter().map(|r| r.0).zip(nodes).collect();
+    (unit, by_id)
+}
+
+/// The move events play JumpStart (37) and Fall (40) directly through `0x7385c0`
+/// (`0x73ed7f`, `0x73edab`, `0x73eedd`), not the chooser: a jump or fall during a held Birth
+/// (`0x8`, `0x7380ad`) cuts it and clears the bit (`0x73be5d`), where the submerge stage's
+/// claim (`0x71dffc`) would keep it.
+#[test]
+fn a_jump_or_fall_during_a_held_birth_cuts_it_and_clears_0x8() {
+    use super::super::select::{Mode, Special};
+    let rows = [
+        (0u16, 4.0f32, true),
+        (127, 1.0, false),
+        (37, 1.0, false),
+        (38, 4.0, true),
+        (40, 4.0, true),
+    ];
+    // An upward launch enters JumpStart (37).
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::FreshSpawn);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FORWARD,
+            vertical_speed: 9.0,
+            speed: 4.7,
+            ..Default::default()
+        });
+        advance(&mut app, 100);
+        assert_eq!(
+            drv_of(&app, unit).mode,
+            Mode::Entering(Special::Jump),
+            "the jump enters JumpStart"
+        );
+        assert!(plays_node(&app, unit, nodes[&37]), "JumpStart plays");
+        assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the jump cleared 0x8");
+    }
+
+    // FALLING_FAR latches Fall (40).
+    {
+        let mut app = app();
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::FreshSpawn);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FALLING_FAR,
+            speed: 4.7,
+            ..Default::default()
+        });
+        advance(&mut app, 100);
+        assert!(plays_node(&app, unit, nodes[&40]), "Fall plays");
+        assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0, "the fall cleared 0x8");
+    }
+}
+
+/// The mount build plays the unit's mount animation directly (`0x73d7d5`, through `0x735820`),
+/// interrupting a held Birth or Submerge (`0x73be5d`, `0x73be6d`) before the mount edge's re-pick
+/// (`0x73d8f3`): both hand the base to Mount (91) and clear their bit.
+#[test]
+fn mounting_during_a_held_birth_or_submerge_interrupts_it() {
+    let mount_it = |app: &mut App, unit: Entity, state: u32| {
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
+                (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 2404),
+            ])));
+    };
+    // Birth (127) held on 0x8.
+    {
+        let mut app = app();
+        let rows = [(0u16, 4.0f32, true), (127, 1.0, false), (91, 4.0, true)];
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::FreshSpawn);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(127));
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth held");
+        mount_it(&mut app, unit, 0);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(91), "the mount build plays Mount");
+        assert!(plays_node(&app, unit, nodes[&91]));
+        assert!(!plays_node(&app, unit, nodes[&127]), "Birth cut");
+        assert_eq!(hold_bits(&app, unit) & 0x8, 0, "0x8 cleared");
+    }
+    // Submerge (201) held on 0x400000.
+    {
+        let mut app = app();
+        let rows = [(0u16, 4.0f32, true), (201, 2.0, false), (91, 4.0, true)];
+        let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(201), "entered Submerge");
+        assert_eq!(
+            hold_bits(&app, unit) & 0x40_0000,
+            0x40_0000,
+            "Submerge held"
+        );
+        mount_it(&mut app, unit, 9);
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(91), "the mount build plays Mount");
+        assert!(plays_node(&app, unit, nodes[&91]));
+        assert!(!plays_node(&app, unit, nodes[&201]), "Submerge cut");
+        assert_eq!(hold_bits(&app, unit) & 0x40_0000, 0, "0x400000 cleared");
+    }
+}
+
+/// The cast clear's re-pick (`0x7fec7a`) is an unconditional call to `0x73ac30` under the precast
+/// kit's columns (`0x7fec68`): a kit with `rearms_base` and no CastHold (its start -1 and no
+/// anim) still re-picks, cutting an unheld one-shot such as Emerge (224) to Stand.
+#[test]
+fn a_cast_clear_kit_with_no_casting_hold_re_picks_over_the_one_shot() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9 plays Emerge");
+    assert_eq!(hold_bits(&app, unit) & 0x40_0008, 0, "Emerge holds nothing");
+    assert!(
+        app.world().entity(unit).get::<CastHold>().is_none(),
+        "no cast hold"
+    );
+    app.world_mut().write_message(super::super::BaseRearm {
+        entity: unit,
+        seq: 1,
+    });
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(0),
+        "the cast clear re-picks Stand"
+    );
+    assert!(plays_node(&app, unit, nodes[&0]));
+    assert!(!plays_node(&app, unit, nodes[&224]), "Emerge cut");
+}

@@ -1143,6 +1143,10 @@ fn drive_unit(
         if matches!(drv.mode, Mode::Swing { .. }) {
             drv.mode = Mode::Gait;
         }
+        // The mount anim plays directly on bone 0 (`0x73d7d5`, through `0x735820`) before the
+        // re-pick (`0x73d8f3`): it interrupts a held Birth or Submerge (`0x73be5d`, `0x73be6d`),
+        // as the teardown's cut does.
+        drv.arm.hold.interrupt();
         if mounted {
             // Only the build blends, and a blended arm snapshots into the secondary, evicting a
             // full-body wound; the teardown skips that copy.
@@ -1152,8 +1156,6 @@ fn drive_unit(
         } else {
             // The teardown cuts to Stand: it pushes crossFade 0 where the build pushes 1. The gait
             // re-pick that follows, a base recompute with no id, blends normally, from Stand.
-            // The cut interrupts a held Birth or Submerge (`0x73be5d`, `0x73be6d`).
-            drv.arm.hold.interrupt();
             play::cut_loop(
                 &mut tr,
                 &mut player,
@@ -1370,6 +1372,9 @@ fn drive_unit(
                 if drv.arm.refuses() || (cast_outranks && drv.special_idle.is_some()) {
                     continue;
                 }
+                // The cast clear's re-pick (`0x7fec7a`) is an unconditional `0x73ac30` under the
+                // kit's columns (`0x7fec68`), so it forces the chooser whatever the key fields do.
+                drv.pick_key = None;
                 // A base arm clears the cache; mid-arc the airborne freeze keeps bone 0.
                 drv.deferred = None;
                 rearmed = true;
