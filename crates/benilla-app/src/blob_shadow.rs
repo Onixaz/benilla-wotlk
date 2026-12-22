@@ -75,8 +75,8 @@ struct ShadowKey {
 #[derive(Component, Default)]
 struct ShadowVerts(Vec<EffectVertex>);
 
-/// The shadow texture, kept so the census can report its load state: a missing texture
-/// silently withholds every draw.
+/// The shadow texture, kept so the census can report its load state: a missing texture draws the
+/// failed load's green ([`benilla_assets::FAILED_TEXTURE_RGBA`]).
 #[derive(Resource)]
 struct ShadowAssets {
     texture: Handle<Image>,

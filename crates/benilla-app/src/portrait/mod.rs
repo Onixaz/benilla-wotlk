@@ -54,8 +54,8 @@ pub(crate) use dressup::{DressUpBake, DressUpLook, DressUpPreview};
 mod glue_booth;
 pub(crate) use glue_booth::{
     CreateLook, GhostKit, GlueLook, GluePetBake, GluePreview, GluePreviewBake, GlueScene,
-    PaneLights, PetLook, PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider, SceneFog,
-    SelectLook, GLUE_SLOT,
+    PaneLights, PetLook, PreviewBillboard, PreviewEffects, PreviewLoops, PreviewPart, PreviewRider,
+    SceneFog, SelectLook, GLUE_SLOT,
 };
 mod light;
 pub(crate) use light::{material_variant, VariantLane};
@@ -1714,12 +1714,15 @@ fn sync_portraits(
                     bone: r.bone,
                     offset: r.offset,
                     twins: booth_light.studio.relight(&r.twins, &mut wow_mats),
+                    alpha_anim: None,
+                    mat_anim: false,
                 })
                 .collect();
             let booth_billboards: Vec<BoothBillboardSpec> = billboards
                 .iter()
                 .map(|b| BoothBillboardSpec {
                     sort: None,
+                    attached: false,
                     mesh: b.mesh.clone(),
                     material: booth_light.studio.variant(&b.material, &mut wow_mats),
                     bone: b.bone,
@@ -2232,12 +2235,15 @@ fn sync_body_booth(
                 bone: r.bone,
                 offset: r.offset,
                 twins: booth_light.pane.relight(&r.twins, wow_mats),
+                alpha_anim: None,
+                mat_anim: false,
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = billboards
             .iter()
             .map(|b| BoothBillboardSpec {
                 sort: None,
+                attached: false,
                 mesh: b.mesh.clone(),
                 material: booth_light.pane.variant(&b.material, wow_mats),
                 bone: b.bone,

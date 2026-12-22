@@ -129,13 +129,11 @@ impl Default for WeatherState {
 }
 
 impl WeatherState {
-    /// Applies one wire update as the weather setter does; `Fine` targets 0 whatever its grade.
+    /// Applies one wire update as the weather setter does. Every type, `Fine` included, ramps both
+    /// channels to its clamped grade, channel B to at most 0.25 (`0x7846a0`, `0x784814`): a graded
+    /// fine weather drops nothing (the effects check the type) but still blends the storm light in.
     fn apply(&mut self, kind: WeatherKind, grade: f32, instant: bool, now: f64) {
-        let target = if kind == WeatherKind::Fine {
-            0.0
-        } else {
-            grade.clamp(0.0, 1.0)
-        };
+        let target = grade.clamp(0.0, 1.0);
         // A type change cuts: `effect_kind` flips at once, so a rain-to-snow swap starts snow while
         // the old drops fall out.
         if kind != self.kind {
@@ -358,6 +356,29 @@ mod tests {
         );
         s.resolve(110.1);
         assert!(storm_blend(s.sky_density) < 0.01, "clear by ~10 s");
+    }
+
+    /// Fine weather keeps its grade for the storm blend, as 12340's does: grade 0.9 ramps it to 1
+    /// over 10 s, 0.2 settles at 0.8, and grade 0 clears it. Nothing falls whatever the grade.
+    #[test]
+    fn graded_fine_weather_blends_the_storm_light() {
+        let mut s = WeatherState::default();
+        s.apply(WeatherKind::Fine, 0.9, false, 0.0);
+        s.resolve(5.0);
+        assert!(
+            (storm_blend(s.sky_density) - 0.5).abs() < 0.02,
+            "half way at 5 s"
+        );
+        s.resolve(10.1);
+        assert!((storm_blend(s.sky_density) - 1.0).abs() < 1e-3);
+        assert_eq!(s.density_for(WeatherKind::Rain), 0.0);
+        assert_eq!(s.density_for(WeatherKind::Snow), 0.0);
+        s.apply(WeatherKind::Fine, 0.2, false, 20.0);
+        s.resolve(40.0);
+        assert!((storm_blend(s.sky_density) - 0.8).abs() < 1e-3);
+        s.apply(WeatherKind::Fine, 0.0, false, 50.0);
+        s.resolve(70.0);
+        assert!(storm_blend(s.sky_density) < 1e-3);
     }
 
     #[test]
