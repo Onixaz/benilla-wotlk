@@ -320,13 +320,23 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
     let size_root = root.clone();
     let font_chain = chain.clone();
     let font_root = root.clone();
+    // Memoised for the VM, as the size and font probes are, since the walk stats the loose-file
+    // root. Deviates: 12340 creates the texture by name (`0x4b9760`) on each new path, so a loose
+    // file added or removed mid-session counts there and here only from the next UI load.
+    let found: std::cell::RefCell<std::collections::HashMap<String, bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     script.set_texture_probe(Box::new(move |path| {
-        benilla_assets::sprite_candidates(path).iter().any(|c| {
+        if let Some(&cached) = found.borrow().get(path) {
+            return cached;
+        }
+        let exists = benilla_assets::sprite_candidates(path).iter().any(|c| {
             chain.lock_recover().contains(c)
                 || root
                     .as_deref()
                     .is_some_and(|r| benilla_assets::loose_addon_file(r, c).is_some())
-        })
+        });
+        found.borrow_mut().insert(path.to_string(), exists);
+        exists
     }));
     // Keyed by the path exactly as the region carries it, so a hit allocates nothing (this is
     // asked per zero-size textured region per layout pass); misses are cached too.
