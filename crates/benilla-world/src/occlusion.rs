@@ -998,7 +998,7 @@ impl OcclusionBuffer {
     fn reset(&mut self) {
         self.heights.fill(EMPTY);
         for slot in &mut self.snapshots {
-            *slot = OnceLock::new();
+            slot.take();
         }
         self.bucket_snapshot = [0; 64];
         self.state_first_bucket = [0; 64];
@@ -1585,7 +1585,7 @@ impl OcclusionBuffer {
     /// The segment update (`0x0078f900`): projects an occluder segment and raises its columns,
     /// marking the span `flags & 1`.
     fn update_buffer(&mut self, points: &[Vec3], flags: u8) {
-        if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
+        if self.skips_queries() {
             return;
         }
         if points.is_empty() {
@@ -1647,6 +1647,11 @@ impl OcclusionBuffer {
         self.stats.occluder_clips += 1;
     }
 
+    /// Culling off or the camera pitched past the limit: the segment update and both queries return at once (`0x78f900`, `0x78fc40`, `0x78fdc0`).
+    fn skips_queries(&self) -> bool {
+        !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT
+    }
+
     /// The sphere buffer query (`0x0078fc40`) on the frame's finished heights: true when the
     /// sphere's projected column span lies at or below every buffer height.
     pub fn query(&self, center: Vec3, radius: f32, flags: u8) -> bool {
@@ -1656,11 +1661,7 @@ impl OcclusionBuffer {
     /// The sphere buffer query (`0x0078fc40`) on the heights the buffer held when distance
     /// `bucket`'s object cull ran: the buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_in_bucket(&self, center: Vec3, radius: f32, flags: u8, bucket: u8) -> bool {
-        if !self.culling
-            || radius.abs() < MIN_RADIUS
-            || self.cam_vec.z < -CAM_VEC_LIMIT
-            || self.cam_vec.z > CAM_VEC_LIMIT
-        {
+        if self.skips_queries() || radius.abs() < MIN_RADIUS {
             return false;
         }
         let Some(heights) = self.bucket_heights(bucket) else {
@@ -1676,11 +1677,7 @@ impl OcclusionBuffer {
         flags: u8,
         heights: &[f32; COLUMNS],
     ) -> bool {
-        if !self.culling
-            || radius.abs() < MIN_RADIUS
-            || self.cam_vec.z < -CAM_VEC_LIMIT
-            || self.cam_vec.z > CAM_VEC_LIMIT
-        {
+        if self.skips_queries() || radius.abs() < MIN_RADIUS {
             return false;
         }
         let mut view = self.clip_matrix.transform(center);
@@ -1720,7 +1717,7 @@ impl OcclusionBuffer {
     /// The box buffer query (`0x0078fdc0`) on the heights distance `bucket`'s cull reads: the
     /// buckets below it filled (`0x79a806` before `0x79a836`).
     pub fn query_box_in_bucket(&self, lo: Vec3, hi: Vec3, flags: u8, bucket: u8) -> bool {
-        if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
+        if self.skips_queries() {
             return false;
         }
         let Some(heights) = self.bucket_heights(bucket) else {
@@ -1736,7 +1733,7 @@ impl OcclusionBuffer {
         flags: u8,
         heights: &[f32; COLUMNS],
     ) -> bool {
-        if !self.culling || self.cam_vec.z < -CAM_VEC_LIMIT || self.cam_vec.z > CAM_VEC_LIMIT {
+        if self.skips_queries() {
             return false;
         }
         let mut min_x = f32::MAX;
