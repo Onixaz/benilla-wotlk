@@ -1327,6 +1327,11 @@ pub(crate) struct AnimDriver {
     /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
     /// (`0x73ac30`); between events the pick holds.
     pick_key: Option<driver::mode::PickKey>,
+    /// Whether the local player's `ROOT` bit was set last pass: its rise is a re-pick event
+    /// (`0x73ede4`, `0x73ee14`) while the unroot ack and move-event unroot reach `0x73ef11`.
+    pick_rooted: bool,
+    /// Counts the local player's `ROOT` rises, the event token in `PickKey`.
+    pick_root_rises: u64,
     /// The committed sheath state `[unit+0xb5c]`: seeded from the descriptor, set by the setter.
     sheath_cur: Option<u8>,
     /// The state before it `[unit+0xb58]`, which a body clip's end restores after a queued emote.
@@ -1551,6 +1556,8 @@ impl Default for AnimDriver {
             interact_hold: false,
             arm: driver::play::BaseArm::default(),
             pick_key: None,
+            pick_rooted: false,
+            pick_root_rises: 0,
             sheath_cur: None,
             sheath_prev: 0,
             sheath_restore: false,

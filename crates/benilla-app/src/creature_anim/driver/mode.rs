@@ -84,8 +84,16 @@ pub(super) struct Frame<'a> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct PickKey {
     /// The movement flags and the derived turn bits: the move events (`0x740d30`, `0x73ed10`),
-    /// the fall landing (`0x73d2b0`) and the per-frame turn check (`0x73e3d1`).
+    /// the fall landing (`0x73d2b0`) and the per-frame turn check (`0x73e3d1`). For the local
+    /// player `0x73ed10` omits the pitch bits, gates `WALKING` on `0xc0100f` (`0x73edfb`-
+    /// `0x73ee08`) and has no unroot arm (`0x73ef11`).
     flags: move_flags::MoveFlags,
+    /// The local player's `WALKING` inside the moving half of `0xc0100f` (`0x73ee01`).
+    self_walk_moving: bool,
+    /// The local player's `WALKING` inside its falling bit; the landing's quiet filter drops it.
+    self_walk_falling: bool,
+    /// The local player's `ROOT` rises (`0x73ede4`, `0x73ee14`); its clear is no event.
+    self_root_rises: u64,
     /// The live speed and the walk speed, whose changes re-pick (`0x7406a0`, `0x740a60`).
     speed: u32,
     walk: u32,
@@ -139,8 +147,24 @@ impl PickKey {
             && drv
                 .gait
                 .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
+        let self_flags = f.is_self;
+        let (flags, self_walk_moving, self_walk_falling, self_root_rises) = if self_flags {
+            let raw = f.mv.flags;
+            let walking = raw.intersects(move_flags::WALKING);
+            (
+                raw.difference(move_flags::PITCHES | move_flags::ROOT | move_flags::WALKING),
+                walking && raw.intersects(move_flags::MoveFlags::from_bits(0x00c0_000f)),
+                walking && raw.intersects(move_flags::FALLING),
+                drv.pick_root_rises,
+            )
+        } else {
+            (f.mv.flags, false, false, 0)
+        };
         Self {
-            flags: f.mv.flags,
+            flags,
+            self_walk_moving,
+            self_walk_falling,
+            self_root_rises,
             speed: f.mv.speed.to_bits(),
             walk: f.walk.to_bits(),
             flying: f.mv.flying,
@@ -261,6 +285,13 @@ pub(super) fn run(
         _ => {}
     }
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
+    if is_self {
+        let rooted = mv.flags.intersects(move_flags::ROOT);
+        if rooted && !drv.pick_rooted {
+            drv.pick_root_rises += 1;
+        }
+        drv.pick_rooted = rooted;
+    }
     let key = PickKey::of(&f, drv, player);
     let prev_key = drv.pick_key;
     let event = prev_key != Some(key);
@@ -968,6 +999,7 @@ impl PickKey {
         let quiet = move_flags::FALLING.bits() | move_flags::SPLINE_ELEVATION.bits();
         Self {
             flags: move_flags::MoveFlags::from_bits(self.flags.bits() & !quiet),
+            self_walk_falling: false,
             airborne_frozen: false,
             ..self
         }

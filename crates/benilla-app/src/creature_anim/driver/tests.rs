@@ -1686,6 +1686,151 @@ fn jump_end_holds_through_flag_changes_as_the_hold_bit_approximation() {
     );
 }
 
+/// The local player's movement events follow `0x73ed10`: pitch start, stop and set reach
+/// `0x73ef11`, and a run/walk toggle re-picks only while `[movement+0x44] & 0xc0100f` is set
+/// (`0x73edfb`-`0x73ee08`), so neither cuts an unheld Emerge (224).
+#[test]
+fn the_local_players_pitch_and_standing_walk_toggles_hold_an_unheld_one_shot() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert((crate::net::SelfPlayer, MovementState::default()));
+    let state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        });
+    };
+    app.update();
+    state(&mut app, MoveFlags::empty(), 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9: Submerge");
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerged");
+    state(&mut app, MoveFlags::empty(), 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    for flags in [
+        move_flags::WALKING,
+        move_flags::WALKING | move_flags::PITCH_UP,
+        move_flags::PITCH_UP | move_flags::PITCH_DOWN,
+        MoveFlags::empty(),
+    ] {
+        state(&mut app, flags, 0);
+        app.update();
+        assert_eq!(
+            gait_of(&app, unit),
+            Some(224),
+            "flags {flags:?} are no local re-pick event"
+        );
+        assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+    }
+}
+
+/// The local player's `ROOT` rise re-picks (`0x73ede4`, `0x73ee14`), while clearing it is the
+/// unroot ack `0xeb` or move-event unroot `0xed` at `0x73ef11` and re-picks nothing.
+#[test]
+fn the_local_players_root_rise_cuts_an_unheld_one_shot_and_its_clear_does_not() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert((crate::net::SelfPlayer, MovementState::default()));
+    let state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        });
+    };
+    state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    state(&mut app, move_flags::ROOT, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9: Submerge");
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerged");
+    state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    state(&mut app, MoveFlags::empty(), 0);
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(224),
+        "the unroot is no re-pick event"
+    );
+    assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+    state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "a root rise re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+}
+
+/// The local player's landing follows `0x73ed10`: a pitch flag change is no event and holds
+/// JumpLandRun (187), while a walk-mode toggle with the direction bit set is a re-pick event
+/// (`0x73edfb`-`0x73ee08`) and cuts it to the gait.
+#[test]
+fn the_local_players_landing_cuts_on_a_walk_toggle_while_moving_not_on_a_pitch_change() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::SelfPlayer);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the forward landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD | move_flags::PITCH_UP,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "a pitch flag is no local re-pick event: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD | move_flags::PITCH_UP | move_flags::WALKING,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Gait,
+        "a walk toggle while moving re-picks and cuts JumpLandRun"
+    );
+}
+
 /// An applied `SMSG_MONSTER_MOVE` re-picks the base (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`):
 /// a flag-neutral move changes no flag, speed or flying bit and still cuts an unheld Emerge (224).
 #[test]
