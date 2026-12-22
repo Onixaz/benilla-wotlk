@@ -681,3 +681,70 @@ fn a_sequence_lookup_probes_quadratically_from_the_last_slot() {
     let full = [0u16; 7];
     assert_eq!(find_sequence_slot(&full, &s, 10), None);
 }
+
+/// A texture's filename is read to its NUL, not to its count, which only gates it: a count above 1
+/// is a name however short of its NUL, 0 or 1 is none (`0x83ce01`).
+#[test]
+fn a_texture_name_reads_to_its_nul_whatever_its_count() {
+    let mut m = empty();
+    let names: [(&[u8], usize); 4] = [
+        (b"sky\\full.blp\0", 13),
+        (b"sky\\short.blp\0", 12),
+        (b"sky\\none.blp\0", 0),
+        (b"sky\\one.blp\0", 1),
+    ];
+    let mut recs = Vec::new();
+    for (name, count) in names {
+        let ofs = m.data(name);
+        recs.extend_from_slice(&0u32.to_le_bytes());
+        recs.extend_from_slice(&3u32.to_le_bytes());
+        recs.extend_from_slice(&(count as u32).to_le_bytes());
+        recs.extend_from_slice(&ofs.to_le_bytes());
+    }
+    m.array(h::TEXTURES, 4, &recs);
+    let model = parse(&m).unwrap();
+    let got: Vec<String> = model
+        .textures
+        .iter()
+        .map(|t| t.filename.string.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(got, ["sky\\full.blp", "sky\\short.blp", "", ""]);
+}
+
+/// The load opens a BLP whatever the name's extension (`0x4b51c0`, `0x4b8be0`): bytes past the
+/// last dot go, as Project Reforged's `Environments\Stars\Fiord.m2` (patch-E.MPQ) ends
+/// `sky_horizont.blp` with `\r\n` before its NUL, and a name without an extension gains one.
+#[test]
+fn a_texture_name_opens_its_blp() {
+    let mut m = empty();
+    let names: [&[u8]; 4] = [
+        b"sky\\horizont.blp\r\n\0",
+        b"sky\\high.blp\r\0",
+        b"item\\quiver.tga\0",
+        b"dir.v2\\plain\0",
+    ];
+    let mut recs = Vec::new();
+    for name in names {
+        let ofs = m.data(name);
+        recs.extend_from_slice(&0u32.to_le_bytes());
+        recs.extend_from_slice(&3u32.to_le_bytes());
+        recs.extend_from_slice(&(name.len() as u32 - 1).to_le_bytes());
+        recs.extend_from_slice(&ofs.to_le_bytes());
+    }
+    m.array(h::TEXTURES, 4, &recs);
+    let model = parse(&m).unwrap();
+    let got: Vec<String> = model
+        .textures
+        .iter()
+        .map(|t| t.filename.string.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "sky\\horizont.blp",
+            "sky\\high.blp",
+            "item\\quiver.blp",
+            "dir.v2\\plain.blp"
+        ]
+    );
+}

@@ -69,6 +69,26 @@ fn u16s(b: &[u8], at: usize) -> Result<Vec<u16>> {
     records(b, at, 2, |o| u16_at(b, o))
 }
 
+/// The file an M2 texture's name opens: its extension, from the last `.` after the last
+/// backslash (or, with none, the last `/`), replaced by `.blp`, or `.blp` appended where it has
+/// none (`0x4b51c0`, `0x4b8be0`, which the M2 load reaches with load flag `0x08` clear at
+/// `0x83ce94`). Whatever follows the dot goes: a name that ends `.blp\r\n` before its NUL opens the
+/// `.blp`, and a `.tga` name opens its `.blp`. An empty name stays empty: it is no file.
+fn blp_file_name(name: &[u8]) -> Vec<u8> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let slash = name
+        .iter()
+        .rposition(|&c| c == b'\\')
+        .or_else(|| name.iter().rposition(|&c| c == b'/'));
+    let stem = match name.iter().rposition(|&c| c == b'.') {
+        Some(dot) if slash.is_none_or(|s| s < dot) => &name[..dot],
+        _ => name,
+    };
+    [stem, b".blp"].concat()
+}
+
 /// Parse the version-264 model `bytes` with its skin profile 0, `skin`, and the [`anim_paths`]
 /// files in `anims`; a sequence whose `.anim` is missing keeps no keys, which
 /// [`M2Model::dropped`] names.
@@ -171,17 +191,26 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
 
     // Textures: type, flags (`+0x04`, the address mode: bit 0 repeats U, bit 1 V, clear clamps to
     // edge), filename. Cutout cards put UVs outside `0..1` to clamp to their transparent edge.
+    //
+    // The filename is a C string at its offset, read to its NUL whatever its count says
+    // (`0x836b60`, `0x4b9760`): the count only gates it, above 1 a file, 0 or 1 none, which the
+    // client draws as a solid white texture (`0x83ce01`, `0x4b9550`). The load then always opens
+    // a BLP ([`blp_file_name`]).
     let textures = records(b, h264::TEXTURES, 16, |r| {
         let flags = u32_at(b, r + 4)?;
         let (count, ofs) = arr(b, r + 8)?;
-        let raw = b.bytes_at(ofs, count).unwrap_or(&[]);
+        let raw = if count <= 1 {
+            &[][..]
+        } else {
+            b.get(ofs..).unwrap_or(&[])
+        };
         let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
         Ok(M2Texture {
             texture_type: M2TextureType::from_u32(u32_at(b, r)?),
             wrap_x: flags & 0x1 != 0,
             wrap_y: flags & 0x2 != 0,
             filename: M2ArrayString {
-                string: CString::new(&raw[..end]).unwrap_or_default(),
+                string: CString::new(blp_file_name(&raw[..end])).unwrap_or_default(),
             },
         })
     })?;
