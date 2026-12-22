@@ -1328,7 +1328,7 @@ pub(crate) struct AnimDriver {
     /// (`0x73ac30`); between events the pick holds.
     pick_key: Option<driver::mode::PickKey>,
     /// Whether the local player's `ROOT` bit was set last pass: its rise is a re-pick event
-    /// (`0x73ede4`, `0x73ee14`) while the unroot ack and move-event unroot reach `0x73ef11`.
+    /// (`0x73ef06`) while the unroot ack and move-event unroot reach `0x73ef11`.
     pick_rooted: bool,
     /// Counts the local player's `ROOT` rises, the event token in `PickKey`.
     pick_root_rises: u64,

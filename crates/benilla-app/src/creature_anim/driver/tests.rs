@@ -1693,9 +1693,14 @@ fn jump_end_holds_through_flag_changes_as_the_hold_bit_approximation() {
 fn the_local_players_pitch_and_standing_walk_toggles_hold_an_unheld_one_shot() {
     let mut app = app();
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
-    app.world_mut()
-        .entity_mut(unit)
-        .insert((crate::net::SelfPlayer, MovementState::default()));
+    app.world_mut().entity_mut(unit).insert((
+        crate::net::SelfPlayer,
+        MovementState::default(),
+        crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            walk: 2.5,
+            ..Default::default()
+        }),
+    ));
     let state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
@@ -1728,9 +1733,22 @@ fn the_local_players_pitch_and_standing_walk_toggles_hold_an_unheld_one_shot() {
         );
         assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
     }
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            walk: 4.0,
+            ..Default::default()
+        }));
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(224),
+        "a standing walk-speed change is gated by 0xc0100f"
+    );
+    assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
 }
 
-/// The local player's `ROOT` rise re-picks (`0x73ede4`, `0x73ee14`), while clearing it is the
+/// The local player's `ROOT` rise re-picks (`0x73ef06`), while clearing it is the
 /// unroot ack `0xeb` or move-event unroot `0xed` at `0x73ef11` and re-picks nothing.
 #[test]
 fn the_local_players_root_rise_cuts_an_unheld_one_shot_and_its_clear_does_not() {
@@ -1865,6 +1883,49 @@ fn a_flag_neutral_monster_move_cuts_an_unheld_emerge() {
     );
     assert!(playing(&app, 0));
     assert!(!playing(&app, 224), "Emerge cut");
+}
+
+/// An applied relayed move packet re-picks the base (`0x740d30` reaches `0x73ac30` at
+/// `0x741096`): a flag-neutral heartbeat's cue cuts JumpLandRun (187), which sets no hold bit.
+#[test]
+fn an_applied_move_packet_cue_cuts_jump_land_run() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(matches!(
+        mode(&app),
+        super::super::select::Mode::Land { id: 187, .. }
+    ));
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "idle frames hold the landing"
+    );
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MoveEventCue::next());
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Gait,
+        "the applied move packet cuts JumpLandRun"
+    );
 }
 
 /// A cast id is in the upper set, so a jump in place splits it: the key bone plays it and the legs

@@ -8,7 +8,10 @@ use bevy::prelude::*;
 
 use super::{Player, ServerStandState};
 use crate::entities::CollisionHeight;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, SelfGuid, SelfPlayer};
+use crate::net::{
+    ActiveMover, ClientCommand, GuidIndex, MoveEventCue, NetCommands, NetHandlerApp, SelfGuid,
+    SelfPlayer,
+};
 
 /// Registers the handlers; called from [`super::PlayerPlugin`].
 pub(super) fn register(app: &mut App) {
@@ -113,7 +116,9 @@ fn on_set_collision_height(
 /// pose its relay carries (`0x74099f`, `0x6ee810`).
 fn on_collision_height_changed(
     In(ev): In<SessionEvent>,
+    self_guid: Res<SelfGuid>,
     index: Res<GuidIndex>,
+    active_movers: Query<(), With<ActiveMover>>,
     mut heights: Query<&mut CollisionHeight>,
     mut commands: Commands,
 ) {
@@ -129,6 +134,11 @@ fn on_collision_height_changed(
         Err(_) => {
             commands.entity(e).insert(CollisionHeight(height));
         }
+    }
+    // `MSG_MOVE_SET_COLLISION_HGT` rides the speed-change handler `0x7406a0`: a non-active unit
+    // re-picks at `0x7409e8`, the active mover only takes the height (`0x740833`).
+    if self_guid.0 != Some(guid) && !active_movers.contains(e) {
+        commands.entity(e).insert(MoveEventCue::next());
     }
 }
 

@@ -19,8 +19,8 @@ use bevy::prelude::*;
 
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
 use crate::net::{
-    ClientCommand, FacingStep, MonsterMoveCue, NetCommands, ObjectStore, RemoteMotion, SelfPlayer,
-    Spline, UnitSpeeds,
+    ClientCommand, FacingStep, MonsterMoveCue, MoveEventCue, NetCommands, ObjectStore,
+    RemoteMotion, SelfPlayer, Spline, UnitSpeeds,
 };
 use crate::sound::EmoteSounds;
 
@@ -320,6 +320,8 @@ type UnitData = (
             Option<&'static crate::entities::mount::MountAnim>,
             // The last applied `SMSG_MONSTER_MOVE`, whose handler re-picks the base (`0x73d28c`).
             Option<&'static MonsterMoveCue>,
+            // The last applied relayed move, speed or spline effect, each a re-pick.
+            Option<&'static MoveEventCue>,
         ),
     ),
 );
@@ -346,6 +348,8 @@ type HostData = (
     Option<&'static crate::net::UnitBody>,
     // The host's last applied monster move, whose re-pick is shared.
     Option<&'static MonsterMoveCue>,
+    // The host's last applied relayed move, speed or spline effect, shared too.
+    Option<&'static MoveEventCue>,
 );
 
 /// The per-unit animation state machine: death overrides; otherwise Specials as bracketed loops,
@@ -693,7 +697,15 @@ fn drive_unit(
             fresh_spawn,
             anim_effects,
             kit_fx,
-            (swap_replay, spline_tier, spline_drowns, body, mount_anim, monster_move_cue),
+            (
+                swap_replay,
+                spline_tier,
+                spline_drowns,
+                body,
+                mount_anim,
+                monster_move_cue,
+                move_event_cue,
+            ),
         ),
     ) = item;
     let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
@@ -720,6 +732,7 @@ fn drive_unit(
         anim_tier,
         body,
         monster_move,
+        move_event,
     ) = match mount_body {
         // The mount model resolves on the rider's tier, the unit's own (`0x7176f0`): a fly-tier
         // rider's drake asks for FlyStand. Deviation: the reference resolves the request on the
@@ -741,6 +754,7 @@ fn drive_unit(
                 host_tier,
                 host_body,
                 host_move,
+                host_move_event,
             )) => (
                 s,
                 r,
@@ -757,9 +771,10 @@ fn drive_unit(
                 ),
                 host_body,
                 host_move,
+                host_move_event,
             ),
             Err(_) => (
-                None, None, None, None, None, false, None, 1.0, false, 0, None, None,
+                None, None, None, None, None, false, None, 1.0, false, 0, None, None, None,
             ),
         },
         None => (
@@ -775,9 +790,11 @@ fn drive_unit(
             super::SplineTier::effective(spline_tier, store.map_or(0, |s| s.0.unit_anim_tier())),
             body,
             monster_move_cue,
+            move_event_cue,
         ),
     };
     let monster_move = monster_move.map_or(0, |c| c.0);
+    let move_event = move_event.map_or(0, |c| c.0);
     // The rate divisor's `|modelScale|`: a mount child's display column composes under the rider's
     // scale.
     let model_scale = transform.scale.x * host_scale;
@@ -1873,6 +1890,7 @@ fn drive_unit(
             traced,
             subject: &subject,
             monster_move,
+            move_event,
         },
         &mut drv,
         &mut tr,

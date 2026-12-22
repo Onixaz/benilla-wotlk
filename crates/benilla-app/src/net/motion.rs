@@ -41,7 +41,7 @@ pub(super) use spline::{
 };
 // Named by `NetEntity`'s `require`, which a streamed entity is born with.
 pub(super) use spline::SwimStamp;
-pub(crate) use spline::{CreatureSwimming, MonsterMoveCue, Spline, SplineStopped};
+pub(crate) use spline::{CreatureSwimming, MonsterMoveCue, MoveEventCue, Spline, SplineStopped};
 
 /// The Bevy rotation of a wire yaw (radians about WoW +Z): a Bevy +Y yaw with no 180° offset,
 /// unlike doodad and WMO placement.

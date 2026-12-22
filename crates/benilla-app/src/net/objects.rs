@@ -25,9 +25,9 @@ use super::motion::{
 };
 use super::parked::{self, ParkedObjects, ALLOC_EXPIRE, PARK_EXPIRE};
 use super::{
-    merge_store_fields, ActiveMover, FieldChanged, FreshSpawn, Guid, GuidIndex, NetCommands,
-    NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid, SpeedChangeMessage, Spline,
-    UnitMoveModes, UnitSpeeds,
+    merge_store_fields, ActiveMover, FieldChanged, FreshSpawn, Guid, GuidIndex, MoveEventCue,
+    NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid, SpeedChangeMessage,
+    Spline, UnitMoveModes, UnitSpeeds,
 };
 use benilla_protocol::{CreateSpline, MoverState, TransportPose};
 
@@ -1593,6 +1593,10 @@ fn on_flight_spline_sync(
 /// The observer movement-mode family: no ack.
 fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
     if let SessionEvent::SplineMoveMode { guid, mode, apply } = ev {
+        // `0x740ba0` ends in `0x73ac30` at `0x740cc5` for every valid effect on a known unit.
+        if let Some(&e) = sc.index.0.get(&guid) {
+            sc.commands.entity(e).insert(MoveEventCue::next());
+        }
         spline_move_mode(
             guid,
             mode,
@@ -1637,8 +1641,26 @@ fn on_speed(
             arrivals.next(),
             &mut sc.commands,
         ),
-        SessionEvent::SpeedChanged { guid, kind, speed } => {
-            speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds)
+        SessionEvent::SpeedChanged {
+            guid,
+            kind,
+            speed,
+            from_spline,
+        } => {
+            speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
+            // `0x7406a0` re-picks at `0x7409e8` for any non-active unit whatever the speed kind
+            // or value; `0x740a60` re-picks at `0x740b73` on every spline speed, active included.
+            let active = sc.self_guid.0 == Some(guid)
+                || sc
+                    .index
+                    .0
+                    .get(&guid)
+                    .is_some_and(|&e| sc.active_movers.contains(e));
+            if from_spline || !active {
+                if let Some(&e) = sc.index.0.get(&guid) {
+                    sc.commands.entity(e).insert(MoveEventCue::next());
+                }
+            }
         }
         _ => {}
     }
@@ -1867,6 +1889,11 @@ fn unit_move(
     // Our own guid: the server writing our pose (`SetAsServerSide`, `ctime = 0`), which the
     // reference applies with no mover gate; it goes to `player::wire_in`.
     if self_guid.0 == Some(guid) {
+        // A server-authored move for our own unit goes through `0x740d30` like any other
+        // (`0x741096` re-picks) and applies at arrival here.
+        if let Some(&e) = index.0.get(&guid) {
+            commands.entity(e).insert(MoveEventCue::next());
+        }
         trace_relay(
             guid,
             &mv,
@@ -1899,6 +1926,11 @@ fn unit_move(
         );
         return;
     };
+    // `0x740d30` re-picks the base at `0x741096` on every applied move packet, at receipt; a
+    // value relay is `0x7406a0`'s speed family, which re-picks from `on_speed`/height instead.
+    if !matches!(mv.verb, benilla_protocol::RelayVerb::Value) {
+        commands.entity(e).insert(MoveEventCue::next());
+    }
     // A relayed status drops the unit's spline only without spline-enabled (`0x6eda60`).
     if !mv
         .flags

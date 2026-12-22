@@ -76,6 +76,9 @@ pub(super) struct Frame<'a> {
     /// The stamp of the last applied `SMSG_MONSTER_MOVE`: the handler re-picks the base
     /// (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`).
     pub(super) monster_move: u64,
+    /// The stamp of the last applied relayed move, speed or spline effect: each handler
+    /// re-picks the base (`0x740d30`, `0x7406a0`, `0x740a60`, `0x740ba0`).
+    pub(super) move_event: u64,
 }
 
 /// The inputs of the base pick whose change is a re-pick event in 12340, each a caller of the
@@ -92,7 +95,7 @@ pub(crate) struct PickKey {
     self_walk_moving: bool,
     /// The local player's `WALKING` inside its falling bit; the landing's quiet filter drops it.
     self_walk_falling: bool,
-    /// The local player's `ROOT` rises (`0x73ede4`, `0x73ee14`); its clear is no event.
+    /// The local player's `ROOT` rises (`0x73ef06`); its clear is no event.
     self_root_rises: u64,
     /// The live speed and the walk speed, whose changes re-pick (`0x7406a0`, `0x740a60`).
     speed: u32,
@@ -101,6 +104,9 @@ pub(crate) struct PickKey {
     flying: bool,
     /// An applied `SMSG_MONSTER_MOVE`, which re-picks the base (`0x73d28c`).
     monster_move: u64,
+    /// An applied relayed move, speed packet or spline effect (`0x741096`, `0x7409e8`,
+    /// `0x740b73`, `0x740cc5`).
+    move_event: u64,
     /// The creep vis flag `0x2` (`0x73c856`).
     stealthed: bool,
     /// The Special the movement asks for and the airborne freeze, the move events' pick.
@@ -140,6 +146,12 @@ pub(crate) struct PickKey {
     base_done: bool,
 }
 
+/// `0x73ee01`'s `0xc0100f`: the flags that let a run/walk mode or speed-change ack re-pick the
+/// local player's base (directions, `FALLING`, `ASCENDING`, `DESCENDING`).
+const MOVE_MODE_BUSY: move_flags::MoveFlags = move_flags::MoveFlags::from_bits(0x00c0_100f);
+/// The same mask without `FALLING`, the part the landing's quiet filter keeps.
+const MOVE_MODE_MOVING: move_flags::MoveFlags = move_flags::MoveFlags::from_bits(0x00c0_000f);
+
 impl PickKey {
     /// The key of this frame's inputs; `base_done` reads whether the Gait one-shot has ended.
     fn of(f: &Frame<'_>, drv: &AnimDriver, player: &AnimationPlayer) -> Self {
@@ -148,27 +160,35 @@ impl PickKey {
                 .gait
                 .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
         let self_flags = f.is_self;
+        let busy = f.mv.flags.intersects(MOVE_MODE_BUSY);
         let (flags, self_walk_moving, self_walk_falling, self_root_rises) = if self_flags {
             let raw = f.mv.flags;
             let walking = raw.intersects(move_flags::WALKING);
             (
                 raw.difference(move_flags::PITCHES | move_flags::ROOT | move_flags::WALKING),
-                walking && raw.intersects(move_flags::MoveFlags::from_bits(0x00c0_000f)),
+                walking && raw.intersects(MOVE_MODE_MOVING),
                 walking && raw.intersects(move_flags::FALLING),
                 drv.pick_root_rises,
             )
         } else {
             (f.mv.flags, false, false, 0)
         };
+        // The local player's speed-change acks go through `0x73edfb`'s `0xc0100f` gate too.
+        let (speed, walk) = if self_flags && !busy {
+            (0, 0)
+        } else {
+            (f.mv.speed.to_bits(), f.walk.to_bits())
+        };
         Self {
             flags,
             self_walk_moving,
             self_walk_falling,
             self_root_rises,
-            speed: f.mv.speed.to_bits(),
-            walk: f.walk.to_bits(),
+            speed,
+            walk,
             flying: f.mv.flying,
             monster_move: f.monster_move,
+            move_event: f.move_event,
             stealthed: f.mv.stealthed,
             special: f.special,
             airborne_frozen: f.airborne_frozen,
@@ -254,6 +274,7 @@ pub(super) fn run(
         traced,
         subject,
         monster_move: _,
+        move_event: _,
     } = f;
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
     // (`0x71e4e1`), as any base play takes it (`0x7385c0` through `0x71e400`).
