@@ -69,17 +69,13 @@ fn on_world_states(
     } = ev
     {
         // `0x5269e5` writes the state, refreshes the map, fires `UPDATE_WORLD_STATES`, then calls
-        // the zone sound refresh (`0x526a1f` -> `0x4c6710`); the init arm does none of the last
-        // (`0x5269bd`-`0x5269e4`). The client idle runs the refresh before the zone sounds' idle.
+        // the zone sound refresh (`0x526a1f` -> `0x4c6710`) in the handler's own step; the init
+        // arm does none of the last (`0x5269bd`-`0x5269e4`).
         let update = scope.is_none();
         world_states(scope, pairs, &mut states, &mut ui);
         if update {
             ui.world(|world| {
-                if let Some(mut pending) =
-                    world.get_resource_mut::<crate::area::ZoneSoundRefreshPending>()
-                {
-                    pending.0 = true;
-                }
+                let _ = world.run_system_cached(crate::area::refresh_zone_sounds);
             });
         }
     }

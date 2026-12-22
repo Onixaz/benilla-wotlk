@@ -18,7 +18,8 @@ use benilla_formats::{
 
 use crate::world_state::WorldStates;
 
-/// The slot array length (`0x4c9bd7` selects `i = 10` down to `0`).
+/// The slot array length: the selectors walk `i = 10` down to `0` (`0x4c85a0`, `0x4c8785`,
+/// `0x4c8953` load `10`).
 pub(crate) const SLOT_COUNT: usize = 11;
 /// Slot 0: the area's own sound (`0x78e9a0`/`0x78eeb0`).
 pub(crate) const SLOT_AREA: usize = 0;
@@ -232,7 +233,7 @@ impl ZoneSoundSlots {
     }
 
     /// `0x4c8630`: store the underwater flag, write slot 9's underwater bed and report whether it
-    /// changed (`sm_bUnderwaterChanged`).
+    /// changed: the flag `0x4c865c` stores at `0xb4aa9c` is the one the ambience transition reads.
     pub(crate) fn set_underwater_status(&mut self, underwater: bool) -> bool {
         let changed = underwater != self.camera_underwater;
         self.camera_underwater = underwater;
@@ -482,10 +483,20 @@ impl ZoneSoundSlots {
         0
     }
 
+    /// `0x4c9330`: set the intro cooldown array's length to `len` (`SoundEntries` max id + 1) and
+    /// zero every per-kit entry (`0xb4acd8` at `0x4c9396`); the game init (`0x4055ec` from
+    /// `0x405540`) calls it at every world entry, so cooldowns never survive a relog.
+    pub(crate) fn init_zone_intros(&mut self, len: u32) {
+        self.intro_table_len = len;
+        self.intro_next_valid.clear();
+    }
+
     /// `0x4c8ab0`: a music track ended. If the selector still picks the ended kit, the next start
     /// waits the track's silence interval (in ms); otherwise it is due at once. An intro
     /// (`0x4c9080`) records its cooldown in minutes; slot 3 clears (`0x4c90c0`); other slots write
-    /// no timer.
+    /// no timer. `0x4c9b19` jumps through the callback table at `0x4c9bb0` (kinds above 7 and
+    /// kind 4 get no callback, freed at `0x4c9b95`): kinds 0-2 run `0x4c8ab0`, kind 3 `0x4c90c0`
+    /// and kinds 5-7 `0x4c9080`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn music_finished(
         &mut self,
@@ -934,6 +945,30 @@ mod tests {
         slots.next_music_time = 50.0;
         slots.set_music_id(Some(&cat), SLOT_AREA, -1, cx(0.0));
         assert_eq!(slots.next_music_time, 50.0, "id -1 leaves the delay alone");
+    }
+
+    #[test]
+    fn init_zone_intros_zeroes_every_per_kit_cooldown() {
+        // `0x4c9330` (`0x4055ec` from `0x405540`): the world entry sizes the cooldown array to
+        // `SoundEntries` max id + 1 and zeroes every entry (`0xb4acd8` at `0x4c9396`).
+        let mut slots = ZoneSoundSlots {
+            intro_next_valid: std::collections::HashMap::from([(310, 400.0), (311, 900.0)]),
+            intro_table_len: 1000,
+            ..Default::default()
+        };
+        assert!(!slots.intro_music_ok_to_play(310, 5, 399.0));
+        slots.init_zone_intros(12942);
+        assert_eq!(slots.intro_table_len, 12942);
+        assert!(slots.intro_next_valid.is_empty());
+        assert!(
+            slots.intro_music_ok_to_play(310, 5, 0.0),
+            "a zeroed cooldown lets the intro play at once"
+        );
+        slots.init_zone_intros(310);
+        assert!(
+            !slots.intro_music_ok_to_play(310, 5, 500.0),
+            "a kit at or above the array length never plays (`0x4c8891`)"
+        );
     }
 
     #[test]

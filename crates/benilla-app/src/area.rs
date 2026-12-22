@@ -331,14 +331,6 @@ fn unit_pose(tf: &Transform, body: Option<&benilla_world::world_unit::WorldUnit>
 /// event (`0x5206a6`), then the usable update (`0x5206d9`). 12340 runs it from the client idle
 /// (`0x403352`), after the game time's tick (`0x40334a`).
 fn feed_zone_events(world: &mut World) {
-    // `0x526a1f`: a world-state update asks for the zone sound refresh (`0x4c6710`); the client
-    // idle runs it before the zone sounds' idle reads the slots, every call, not only the tenth.
-    if world
-        .get_resource_mut::<ZoneSoundRefreshPending>()
-        .is_some_and(|mut pending| std::mem::take(&mut pending.0))
-    {
-        let _ = world.run_system_cached(refresh_zone_sounds);
-    }
     // `0x6d7bb5`-`0x6d7bb8`: every tenth call counts the counter down by ten; the rest return.
     {
         let mut counter = world.resource_mut::<ZoneUpdateCounter>();
@@ -945,11 +937,6 @@ pub(crate) struct ZoneSoundParams<'w> {
     movie: Option<Res<'w, crate::ui_movie::MoviePlaying>>,
 }
 
-/// Set by the `SMSG_UPDATE_WORLD_STATE` arm (`0x526a1f`), consumed by the client idle before the
-/// zone sounds' idle so the refresh runs in the same frame as the packet.
-#[derive(Resource, Default, Debug)]
-pub(crate) struct ZoneSoundRefreshPending(pub(crate) bool);
-
 /// `0x4c6710`: the zone sound refresh `SMSG_UPDATE_WORLD_STATE` runs after writing its value. The
 /// active mover, else the active player, gives the leaf area (`0x782560` -> the leaf `AreaTable`
 /// row), its parent zone (the leaf itself when it has none), the inside verdict (`0x77f090`) and
@@ -987,9 +974,9 @@ pub(crate) struct ForceZoneSounds<'w, 's> {
     >,
 }
 
-/// `refresh_zone_sounds` as a cached system: the client idle runs it when the world-state arm
-/// left [`ZoneSoundRefreshPending`] set.
-fn refresh_zone_sounds(mut force: ForceZoneSounds) {
+/// `0x4c6710` as a cached system: the `SMSG_UPDATE_WORLD_STATE` arm runs it in its own step after
+/// raising `UPDATE_WORLD_STATES` (`0x526a17` then `0x526a1f`).
+pub(crate) fn refresh_zone_sounds(mut force: ForceZoneSounds) {
     force.run();
 }
 
@@ -1068,7 +1055,6 @@ impl Plugin for AreaPlugin {
         app.init_resource::<PlayerPlace>()
             .init_resource::<PlayerLinkCast>()
             .init_resource::<ZoneIds>()
-            .init_resource::<ZoneSoundRefreshPending>()
             .init_resource::<crate::sound::zone_slots::ZoneSoundSlots>()
             .init_resource::<ZoneCache>()
             .init_resource::<ZoneTextState>()

@@ -58,7 +58,7 @@ pub struct SoundKitCatalog {
     kits: HashMap<u32, SoundKit>,
     /// Lowercased `Name` to id: the reference's name hash ignores case.
     by_name: HashMap<String, u32>,
-    /// The highest row id, the reference's `m_maxID`.
+    /// The highest row id (`0x4c9331` reads the table's max id for the intro cooldown array).
     max_id: u32,
 }
 
@@ -67,7 +67,7 @@ impl SoundKitCatalog {
         self.kits.get(&id)
     }
 
-    /// The highest row id (`g_soundEntriesDB.m_maxID`).
+    /// The highest row id; `0x4c9330` takes max id + 1 as the intro cooldown array's length.
     pub fn max_id(&self) -> u32 {
         self.max_id
     }

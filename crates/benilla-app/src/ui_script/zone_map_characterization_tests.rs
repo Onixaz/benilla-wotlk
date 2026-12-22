@@ -2323,6 +2323,67 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
     );
 }
 
+/// Two `SMSG_UPDATE_WORLD_STATE` packets in one frame each run the refresh (`0x526a1f`) in their
+/// handler's step: 3710 = 1 then 3710 = 0 leaves the first pass's `0x4c8d80` having reset the
+/// elapsed music delay (`0x4c8f87`) before the second clears slot 1. One refresh after both
+/// would only see 3710 = 0 and leave the delay untouched.
+#[test]
+fn two_world_state_updates_in_one_frame_refresh_twice() {
+    use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
+    let data = benilla_formats::wow_data_or_skip!();
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 4197);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        4197,
+        "standing in Wintergrasp"
+    );
+    let now = rig
+        .app
+        .world()
+        .resource::<bevy::time::Time>()
+        .elapsed_secs_f64();
+    let past = if now > 0.1 { now - 0.1 } else { -0.1 };
+    {
+        let mut slots = rig.app.world_mut().resource_mut::<ZoneSoundSlots>();
+        slots.slots[SLOT_WORLD_STATE].music = [-1, -1];
+        // Another kit's track is playing, so the first pass's 0x4c8d80 sees the desired kit move.
+        slots.music_playing = Some(0x7fff_ffff);
+        slots.next_music_time = past;
+    }
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(3710, 1)],
+    });
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(3710, 0)],
+    });
+    rig.run(1);
+    let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].music,
+        [-1, -1],
+        "the second update clears slot 1"
+    );
+    assert_eq!(
+        slots.next_music_time, 0.0,
+        "the first update reset the elapsed music delay before the second cleared the slot"
+    );
+    let _ = data;
+}
+
 /// The zone update runs in the client idle (`0x403352`), ahead of the paint's `OnUpdate`. After a
 /// fresh login the client idle (registered at `0x40566e`) runs ahead of the UI idle (registered at
 /// the UI init, `0x4055f6`), so the zone event leads the UI idle's unique signals (`0x52b247`); a
