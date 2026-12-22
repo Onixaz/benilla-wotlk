@@ -131,6 +131,21 @@ impl PendingCast {
         Some(self.records.remove(at))
     }
 
+    /// Release the record of `spell_id` and `count` cast by `caster` (`0x805180`'s three-key match, then
+    /// `0x805100`): an answer to a unit's cast releases that unit's record alone, never one filed for
+    /// the player without a guid.
+    pub(crate) fn release_of(
+        &mut self,
+        spell_id: u32,
+        count: u8,
+        caster: u64,
+    ) -> Option<PendingRecord> {
+        let at = self.records.iter().position(|r| {
+            caster != 0 && r.spell_id == spell_id && r.count == count && r.caster == caster
+        })?;
+        Some(self.records.remove(at))
+    }
+
     /// Release every record cast by `caster`, oldest first (`0x806390`'s walk); none for 0.
     pub(crate) fn release_caster(&mut self, caster: u64) -> Vec<PendingRecord> {
         if caster == 0 {
