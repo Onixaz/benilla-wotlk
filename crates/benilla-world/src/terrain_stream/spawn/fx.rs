@@ -45,8 +45,11 @@ fn spawn_point_light(
     out.push(e.id());
 }
 
-/// Spawns a light for each casting M2 point light (`type == 1`) at its rest position, since a
-/// placed prop never animates its light bone; `room` comes off the placement's [`emitter_fade`].
+/// Spawns a light for each M2 point light (`type == 1`) that some sequence shows, at its rest
+/// position, since a placed prop never animates its light bone; `room` comes off the placement's
+/// [`emitter_fade`]. An animated light samples slot 0 on its spawn clock, where 12340 reads the
+/// light bone's armed variation (`0x82b0a6`): the placement's lights outlive its anim host, which
+/// sleeps with the entity phase.
 pub(super) fn spawn_lights_for(
     commands: &mut Commands,
     lights: &[ModelLight],
@@ -54,10 +57,11 @@ pub(super) fn spawn_lights_for(
     room: Option<&crate::wmo_portal::WmoGroupVis>,
     out: &mut Vec<Entity>,
 ) {
-    for l in lights.iter().map(|l| &l.def) {
-        if !l.casts() {
-            continue; // directional lights feed the ambient; a static `0` visibility key is dark
+    for light in lights {
+        if !light.spawns() {
+            continue; // directional lights feed the ambient; a light no sequence shows is dark
         }
+        let l = &light.def;
         let world = transform.transform_point(wow_to_bevy(l.position));
         spawn_point_light(
             commands,
@@ -67,6 +71,14 @@ pub(super) fn spawn_lights_for(
             room.cloned(),
             out,
         );
+        if let Some(anim) = &light.anim {
+            let Some(&e) = out.last() else {
+                continue;
+            };
+            commands
+                .entity(e)
+                .insert(crate::doodad_anim::LightAnimClock::new(anim.clone(), None));
+        }
     }
 }
 

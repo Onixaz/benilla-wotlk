@@ -546,11 +546,13 @@ pub(super) fn spawn_wmo_gameobject_props(
                     }
                 }
                 // M2 point lights, children at the prop-local position, carried with the hull. A
-                // directional light feeds an ambient term, and a static 0 visibility key is dark.
-                for l in m.lights.iter().map(|l| &l.def) {
-                    if !l.casts() {
+                // directional light feeds an ambient term, and a light no sequence shows is dark;
+                // an animated one samples slot 0 on its spawn clock, as a placed doodad's does.
+                for light in &m.lights {
+                    if !light.spawns() {
                         continue;
                     }
+                    let l = &light.def;
                     let glow = commands
                         .spawn((
                             point_light(l.diffuse_color, l.diffuse_intensity),
@@ -560,6 +562,14 @@ pub(super) fn spawn_wmo_gameobject_props(
                             Visibility::default(),
                         ))
                         .id();
+                    if let Some(anim) = &light.anim {
+                        commands
+                            .entity(glow)
+                            .insert(benilla_world::doodad_anim::LightAnimClock::new(
+                                anim.clone(),
+                                None,
+                            ));
+                    }
                     commands.entity(entity).add_child(glow);
                     lights += 1;
                 }

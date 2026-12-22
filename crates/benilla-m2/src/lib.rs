@@ -327,7 +327,10 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
             diffuse_intensity: t.float(at(3), 0.0)?,
             attenuation_start: t.float(at(4), 0.0)?,
             attenuation_end: t.float(at(5), 0.0)?,
-            visibility: t.byte(at(6), 0)?,
+            // An empty array reads its track's default (`0x82b158`): black and intensity 0 above,
+            // visible here (`0x830448`).
+            visibility: t.byte(at(6), 1)?,
+            diffuse_color_resampled: resampled(b, at(2))?,
         })
     })?;
 
@@ -392,6 +395,13 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         bytes,
         anims,
     })
+}
+
+/// Whether 12340 re-samples track `at` on a model already updated at full alpha: more than one
+/// timestamp array, or one array with more than one key (`0x830572` for the diffuse colour).
+fn resampled(b: &[u8], at: usize) -> Result<bool> {
+    let (sets, ofs) = arr(b, at + 4)?;
+    Ok(sets > 1 || (sets == 1 && u32_at(b, ofs)? > 1))
 }
 
 #[cfg(test)]

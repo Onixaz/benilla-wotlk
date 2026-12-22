@@ -626,6 +626,42 @@ fn lights_read_their_seven_tracks() {
     assert!(l.ambient_color.keys.is_empty());
 }
 
+/// A light track's empty array reads its default, visible for the visibility (`0x830448`), and a
+/// one-array track reaches every sequence (`0x82b0bb`).
+#[test]
+fn a_light_tracks_empty_array_reads_its_default() {
+    let mut m = empty();
+    m.array(
+        h::SEQUENCES,
+        2,
+        &[sequence(0, 100, IN_FILE), sequence(1, 100, IN_FILE)].concat(),
+    );
+    let mut rec = 1u16.to_le_bytes().to_vec();
+    rec.extend_from_slice(&(-1i16).to_le_bytes());
+    rec.extend(floats(&[0.0; 3]));
+    let intensity = m.track(0, 0xffff, &[&[(0, floats(&[1.5]))]]);
+    let visible = m.track(0, 0xffff, &[&[(0, vec![0])], &[]]);
+    rec.extend(m.no_track());
+    rec.extend(m.no_track());
+    rec.extend(m.no_track());
+    rec.extend(intensity);
+    rec.extend(m.no_track());
+    rec.extend(m.no_track());
+    rec.extend(visible);
+    m.array(h::LIGHTS, 1, &rec);
+    let model = parse(&m).unwrap();
+    let l = &model.lights[0];
+    let (lo, hi) = l.visibility.ranges[1];
+    assert_eq!(lo, hi, "the empty array is one padded key");
+    assert_eq!(l.visibility.keys[lo as usize].1, 1.0);
+    let (lo, _) = l.diffuse_intensity.ranges[1];
+    assert_eq!(l.diffuse_intensity.keys[lo as usize].1, 1.5);
+    assert!(
+        l.diffuse_color.keys.is_empty(),
+        "a track with no arrays keeps no keys"
+    );
+}
+
 #[test]
 fn combiner_ops_are_read_under_flag_8_alone() {
     let mut m = empty();
