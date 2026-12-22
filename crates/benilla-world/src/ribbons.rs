@@ -9,8 +9,6 @@ use std::collections::VecDeque;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::ModelRibbon;
 use benilla_formats::ParticleBlend;
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
-use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use crate::particles::buffer::{EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
@@ -62,12 +60,9 @@ pub struct RibbonTrail {
     /// reference's ribbon leg drops the draw below a render-alpha threshold (alpha
     /// `block+0x3c × Model+0x19c`). Whether that alpha also scales the strip is untraced.
     alpha_src: Option<Entity>,
-    /// The placed model's [`crate::particles::EmitterFade`]: the reference draws a model's
-    /// emitters and ribbons in the effect pass of a linked model (`0x821bfd` -> `0x828a00`), so a
-    /// trail takes its quad clouds' draw-set gate. Held by value: as a component it would join the
-    /// particle sim's fade query and, by its `WmoGroupVis`, `apply_model_visibility`'s. `None`
-    /// for an entity-owned trail.
-    fade: Option<crate::particles::EmitterFade>,
+    /// It rides a placed doodad, whose own cull bounds its draw; an entity-owned trail's is bounded
+    /// by the far-clip wall.
+    placed: bool,
     /// The model root whose scene animate list membership gates the tick (`0x821bfd` ->
     /// `0x828a00` -> `0x980090` at `0x828e8a`): a placed doodad's
     /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
@@ -152,7 +147,7 @@ pub fn spawn_ribbon(
     owner_scale: f32,
     seq: RibbonSeq,
     alpha_src: Option<Entity>,
-    fade: Option<crate::particles::EmitterFade>,
+    placed: bool,
 ) -> Option<Entity> {
     spawn_ribbon_linked(
         commands,
@@ -162,7 +157,7 @@ pub fn spawn_ribbon(
         owner_scale,
         seq,
         alpha_src,
-        fade,
+        placed,
         None,
     )
 }
@@ -177,7 +172,7 @@ pub fn spawn_ribbon_linked(
     owner_scale: f32,
     seq: RibbonSeq,
     alpha_src: Option<Entity>,
-    fade: Option<crate::particles::EmitterFade>,
+    placed: bool,
     link_root: Option<Entity>,
 ) -> Option<Entity> {
     // `WOW_NO_PARTICLES` turns ribbons off too.
@@ -213,7 +208,7 @@ pub fn spawn_ribbon_linked(
                     owner: Some(owner),
                     seq,
                     alpha_src,
-                    fade,
+                    placed,
                     link_root,
                     ride: crate::ride_frame::StoredFrame::default(),
                     edges: VecDeque::new(),
@@ -241,10 +236,10 @@ pub(crate) fn simulate_ribbons(
     mut quads: ResMut<EffectQuads>,
     model_alphas: crate::model_fade::ModelAlphas,
     // World lane only: a booth-parked owner's strip is cut by the shader's far-clip wall.
-    world_cam: Query<(Entity, &GlobalTransform, &Frustum, &Projection), With<WorldCamera>>,
+    world_cam: Query<(Entity, &GlobalTransform), With<WorldCamera>>,
     interleave: crate::particles::WaterInterleave,
-    // The draw-set gate's scene inputs, the same bundle `simulate_particles` reads.
-    gates: crate::particles::sim::SceneGates,
+    // The far-clip wall bounds an entity-owned trail's draw.
+    view: Res<crate::view::ViewDistance>,
     // The model roots' scene animate list membership written by the frame's culls.
     links: crate::scene_list::ModelLinks,
     rides: crate::ride_frame::RideFrames,
@@ -262,13 +257,12 @@ pub(crate) fn simulate_ribbons(
     >,
 ) {
     *verdict = RibbonVerdict::default();
-    let Ok((cam, cam_tf, frustum, projection)) = world_cam.single() else {
+    let Ok((cam, cam_tf)) = world_cam.single() else {
         return;
     };
     let cam_pos = cam_tf.translation();
     // The owner mesh's far-clip axis, so a trail crosses the wall with its model.
     let cam_fwd = Vec3::from(cam_tf.forward());
-    let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
     let dt = time.delta_secs().min(0.1);
     let now = time.elapsed_secs();
     let shared_now = time.elapsed_secs_f64();
@@ -279,7 +273,7 @@ pub(crate) fn simulate_ribbons(
             owner,
             seq,
             alpha_src,
-            fade,
+            placed,
             link_root,
             ride,
             edges,
@@ -359,31 +353,22 @@ pub(crate) fn simulate_ribbons(
             }
             continue;
         }
-        // The draw-set gate: a linked trail still ticks outside the draw set, but draws nothing.
-        let drawn = match (head, fade.as_ref()) {
-            (Some(_), Some(f)) => f.in_draw_set(
-                cam_pos,
-                cam_fwd,
-                farclip,
-                // Lateral planes only: the depth bound is `in_draw_set`'s far-clip term.
-                frustum.intersects_sphere(
-                    &CullSphere {
-                        center: f.center.into(),
-                        radius: f.radius,
-                    },
-                    false,
-                ),
-                f.exterior_admitted(&exterior_gate, camera_instance),
-                gates.room_admits(f),
-            ),
-            // Entity-owned: server visibility bounds these, but vmangos streams transports
-            // map-wide, so the far-clip wall applies as to every world-lane emitter. Measured from
-            // the live node: a frozen trail's stale anchor would latch a moving owner out.
-            (Some((node, _)), None) => {
-                crate::view::within_farclip(farclip, cam_pos, cam_fwd, node, 0.0)
-            }
-            (None, _) => true,
-        };
+        // A linked trail ticks whether the culls kept its model or not, and one they left out draws
+        // nothing: the effect pass updates it (`0x828e8a`) and then tests the model's draw bits
+        // (`0x828eda`, `0x828f05`).
+        let drawn = head.is_none_or(|(node, _)| {
+            link_root
+                .or(*alpha_src)
+                .or(*owner)
+                .is_none_or(|r| links.drawn(r))
+                && (*placed
+                    // Entity-owned: server visibility bounds these, but vmangos streams transports
+                    // map-wide, so the far-clip wall applies as to every world-lane emitter.
+                    // Measured from the live node: a frozen trail's stale anchor would latch a
+                    // moving owner out.
+                    || (owner.is_none_or(|o| links.scene.drawn(o))
+                        && crate::view::within_farclip(view.farclip, cam_pos, cam_fwd, node, 0.0)))
+        });
 
         // The ribbon's tracks sample its own bone state (`0x830785`-`0x83078f`): the host bone's
         // slot and clip time for a Host trail, the fixed slot on the trail's age (wrapped by the

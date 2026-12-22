@@ -196,14 +196,7 @@ pub(super) fn entity_tail(
         }
     }
     spawn_emitters_for(commands, &m.emitters, transform, host, fade, ents);
-    spawn_ribbons_for(
-        commands,
-        &m.ribbons,
-        transform,
-        host,
-        ents.first().copied(),
-        fade,
-    );
+    spawn_ribbons_for(commands, &m.ribbons, transform, host, ents.first().copied());
     for &e in ents.iter() {
         commands.entity(e).insert((**object).clone());
     }

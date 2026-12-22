@@ -1004,8 +1004,8 @@ pub(super) fn attach_entity_visuals(
                         benilla_world::ribbons::RibbonSeq::Host(entity),
                         // The unit's own render alpha gates its trail.
                         Some(entity),
-                        // No fade sphere: server visibility bounds a unit's population.
-                        None,
+                        // Entity-owned, no placed doodad.
+                        false,
                         link_root,
                     );
                 }

@@ -147,6 +147,7 @@ pub(crate) fn reap_parked_rigs(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::visit_every_host;
     use super::super::{gate_doodad_anim, DoodadAnimHost};
     use super::*;
     use bevy::animation::graph::AnimationNodeIndex;
@@ -168,12 +169,16 @@ mod tests {
         app.init_resource::<RigPalettes>();
         app.init_asset::<SkinnedMeshInverseBindposes>();
         app.init_asset::<Mesh>();
-        app.add_systems(Update, (gate_doodad_anim, reap_parked_rigs).chain());
+        app.init_resource::<crate::scene_doodads::SceneDoodads>();
+        app.add_systems(
+            Update,
+            (visit_every_host, gate_doodad_anim, reap_parked_rigs).chain(),
+        );
         app
     }
 
-    /// A host with a one-bone [`LazyRig`] whose single [`SkinnedTwin`] part carries its visibility.
-    fn lazy_host(app: &mut App, visible: bool) -> (Entity, Entity) {
+    /// A host the culls keep or not, with a one-bone [`LazyRig`] on a single [`SkinnedTwin`] part.
+    fn lazy_host(app: &mut App, kept: bool) -> (Entity, Entity) {
         let stat = Handle::<Mesh>::default();
         let skinned = app
             .world_mut()
@@ -188,11 +193,7 @@ mod tests {
                     skinned,
                     stat: stat.clone(),
                 },
-                if visible {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                },
+                Visibility::Inherited,
             ))
             .id();
         let ibp = app
@@ -209,7 +210,7 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
-                    kept: true,
+                    kept,
                     linked: false,
                     active: false,
                     drawn: false,
@@ -239,6 +240,14 @@ mod tests {
         (host, part)
     }
 
+    /// The next cull's verdict on `host`.
+    fn set_kept(app: &mut App, host: Entity, kept: bool) {
+        app.world_mut()
+            .get_mut::<DoodadAnimHost>(host)
+            .unwrap()
+            .kept = kept;
+    }
+
     fn rig_slot(app: &App, host: Entity) -> Option<u16> {
         app.world().entity(host).get::<RigSkin>().map(|r| r.slot)
     }
@@ -256,17 +265,14 @@ mod tests {
         let mut app = app();
         let (host, part) = lazy_host(&mut app, false);
         app.update();
-        assert_eq!(rig_slot(&app, host), None, "hidden ⇒ no slot claimed");
+        assert_eq!(rig_slot(&app, host), None, "left out ⇒ no slot claimed");
         assert_eq!(
             app.world().resource::<RigPalettes>().occupancy().0,
             0,
             "the table is untouched while the host is parked"
         );
 
-        *app.world_mut()
-            .entity_mut(part)
-            .get_mut::<Visibility>()
-            .unwrap() = Visibility::Inherited;
+        set_kept(&mut app, host, true);
         app.update();
         assert_eq!(
             rig_slot(&app, host),
@@ -364,10 +370,7 @@ mod tests {
         assert!(rig_slot(&app, host).is_some(), "drawn ⇒ rigged");
 
         // Park and age past the hysteresis: with headroom, the slot stays.
-        *app.world_mut()
-            .entity_mut(part)
-            .get_mut::<Visibility>()
-            .unwrap() = Visibility::Hidden;
+        set_kept(&mut app, host, false);
         app.update();
         app.world_mut()
             .resource_mut::<Time>()
@@ -408,10 +411,7 @@ mod tests {
         assert_eq!(tag_rig, 0, "and its tag's rig field cleared");
 
         // Re-wake: the reaped slot is free again, and two drawn frames re-promote.
-        *app.world_mut()
-            .entity_mut(part)
-            .get_mut::<Visibility>()
-            .unwrap() = Visibility::Inherited;
+        set_kept(&mut app, host, true);
         app.update();
         app.update();
         assert!(rig_slot(&app, host).is_some(), "the next wake re-rigs");

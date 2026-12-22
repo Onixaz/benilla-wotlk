@@ -536,11 +536,8 @@ pub(super) fn spawn_wmo_gameobject_props(
                         benilla_world::ribbons::RibbonSeq::Host(entity),
                         // No model-alpha source: a placed prop is always drawn.
                         None,
-                        // No fade sphere, as for the emitters; `simulate_ribbons` still bounds a
-                        // fade-less trail at the far-clip wall. A trail reads its owner's render
-                        // alpha, not the `Visibility` the off-map hide writes, but no 1.12
-                        // transport prop authors a ribbon.
-                        None,
+                        // Entity-owned, no placed doodad.
+                        false,
                         Some(entity),
                     )
                     .is_some()

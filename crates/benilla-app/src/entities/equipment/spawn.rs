@@ -782,8 +782,8 @@ fn spawn_slot(
             ribbon_seq,
             // The item root, chained to the wearer, for its alpha.
             Some(root),
-            // No fade sphere: a carried item follows its wearer's residency.
-            None,
+            // Entity-owned, no placed doodad.
+            false,
             Some(entity),
         );
     }

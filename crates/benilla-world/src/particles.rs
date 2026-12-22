@@ -19,7 +19,7 @@ mod emitdump;
 mod model;
 mod quads;
 pub mod render;
-pub(crate) mod sim; // `SceneGates` is the ribbon sim's draw-set input too
+pub(crate) mod sim;
 
 use emit::{emit_local, next_u32, rand01, rand_s11};
 use sim::simulate_particles;
@@ -538,11 +538,11 @@ impl ParticleEmitter {
     }
 }
 
-/// A placed model's draw-set gate, shared with its ribbons ([`crate::ribbons`]): out of the draw
-/// set an emitter does not draw, though it still ticks while its model is linked in the animate
-/// list (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`, which a doodad rejected within
-/// 10 yd joins at `0x799a79` -> `0x799aab`); unlinked it freezes. Inside the set only emission
-/// LOD applies. Entity-owned emitters carry none: server visibility bounds them.
+/// A placed model's cull sphere, fade and rooms, on its host and on each emitter, which takes the
+/// distance fade from it. An emitter of a model the culls left out does not draw, though it still
+/// ticks while its model is linked in the animate list (`0x821bfd` -> `0x828a00` -> `0x8309c0` ->
+/// `0x97eb10`, which a doodad rejected within 10 yd joins at `0x799a79` -> `0x799aab`); unlinked it
+/// freezes. Entity-owned emitters carry none: server visibility bounds them.
 #[derive(Component, Clone)]
 pub struct EmitterFade {
     /// The owner doodad's world bounding-sphere radius, for the far-clip and window tests.
@@ -552,8 +552,8 @@ pub struct EmitterFade {
     pub size: f32,
     /// The owner's world bbox centre, which the fade measures to, not the emitter's position.
     pub center: Vec3,
-    /// The WMO placement whose doodad set holds the owner (`None` for an ADT doodad), for the
-    /// exterior-window exemption: a prop of the building the camera stands in keeps burning.
+    /// The WMO placement whose doodad set holds the owner (`None` for an ADT doodad), whose group
+    /// culls and room walk judge it.
     pub(crate) instance: Option<Entity>,
     /// The rooms of [`Self::instance`] naming the owner, built with it in `terrain_stream::spawn`:
     /// the reference admits a WMO prop to the frame's scene only for the groups its portal walk
@@ -605,15 +605,14 @@ impl EmitterFade {
         }
     }
 
-    /// Whether the owner is in the frame's draw set, so its emitters and ribbons draw. The
-    /// first four terms test the owner's fade sphere (`[rec+0x68]`):
+    /// Whether a prop riding a moving object, which no map cull visits, is in the frame's draw set.
+    /// The terms test its fade sphere (`[rec+0x68]`):
     /// 1. the size-levelled distance fade is above zero ([`crate::model_fade`]),
     /// 2. the sphere is inside the far-clip wall ([`crate::view::within_farclip`]), since term 1
     ///    admits a never-fading owner (a brazier) at any distance,
     /// 3. `lateral_in_frustum`, the side and near planes,
     /// 4. `exterior_admitted`: the reference draws a doodad admitted through the per-window
-    ///    populate walk, and an unlinked one draws nothing,
-    /// 5. `room_admitted`, the portal PVS of the owner's room ([`Self::room_admitted`]).
+    ///    populate walk, and an unlinked one draws nothing.
     pub fn in_draw_set(
         &self,
         cam_pos: Vec3,
@@ -621,30 +620,11 @@ impl EmitterFade {
         farclip: f32,
         lateral_in_frustum: bool,
         exterior_admitted: bool,
-        room_admitted: bool,
     ) -> bool {
         self.distance_alpha(cam_pos) > 0.0
             && crate::view::within_farclip(farclip, cam_pos, cam_fwd, self.center, self.radius)
             && lateral_in_frustum
             && exterior_admitted
-            && room_admitted
-    }
-
-    /// Term 5 ([`crate::wmo_portal::room_admits`], failing closed when the placement is gone).
-    pub fn room_admitted(&self, instance: Option<&crate::wmo_portal::WmoPortalInstance>) -> bool {
-        crate::wmo_portal::room_admits(self.room.as_ref(), instance)
-    }
-
-    /// Term 4, given the frame's gate and the placement the camera is inside.
-    pub fn exterior_admitted(
-        &self,
-        gate: &crate::exterior_cull::ExteriorGate,
-        camera_instance: Option<Entity>,
-    ) -> bool {
-        if self.instance.is_some() && self.instance == camera_instance {
-            return true; // a prop of the building the camera stands in is not exterior to it
-        }
-        gate.admits_sphere(self.center, self.radius)
     }
 }
 
@@ -1161,7 +1141,7 @@ pub(crate) mod tests {
             room: None,
             no_fade: false,
         }
-        .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, true, true, true)
+        .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, true, true)
     }
 
     /// The rung must clear the reach strictly, or a batch at the model's edge ties with the effect;
@@ -1220,7 +1200,7 @@ pub(crate) mod tests {
             1.0,
             "no feather inside the band"
         );
-        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
+        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true));
         f.no_fade = false;
         assert!(
             (f.distance_alpha(Vec3::ZERO) - 0.6).abs() < 1e-6,
@@ -1233,7 +1213,7 @@ pub(crate) mod tests {
             0.0,
             "culled past the 30 yd far edge"
         );
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true, true));
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true));
     }
 
     #[test]
@@ -1246,90 +1226,10 @@ pub(crate) mod tests {
             room: None,
             no_fade: false,
         };
-        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, true));
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, false, true, true));
+        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true));
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, false, true));
         // So is the exterior-window term.
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, false, true));
-        // And the room term: the window admits the building, the PVS the room.
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, false));
-    }
-
-    /// A building's props are not exterior to a camera inside it; an ADT doodad belongs to none.
-    #[test]
-    fn a_sealed_room_keeps_its_own_props_burning_and_stops_everything_else() {
-        use crate::exterior_cull::ExteriorGate;
-        let mut w = World::new();
-        let (here, elsewhere) = (w.spawn_empty().id(), w.spawn_empty().id());
-        let sealed = ExteriorGate::Window(None);
-        let fade = |instance| EmitterFade {
-            radius: 2.0,
-            size: 4.0,
-            center: Vec3::new(0.0, 0.0, -60.0),
-            instance,
-            room: None,
-            no_fade: false,
-        };
-
-        assert!(
-            fade(Some(here)).exterior_admitted(&sealed, Some(here)),
-            "a prop of the building the camera is in must keep emitting"
-        );
-        assert!(
-            !fade(Some(elsewhere)).exterior_admitted(&sealed, Some(here)),
-            "another building's prop is exterior scene, and the room is sealed"
-        );
-        assert!(
-            !fade(None).exterior_admitted(&sealed, Some(here)),
-            "an ADT map doodad belongs to no building — the reported mushroom"
-        );
-        // Outdoors the gate stands down.
-        for instance in [Some(here), Some(elsewhere), None] {
-            assert!(fade(instance).exterior_admitted(&ExteriorGate::Open, Some(here)));
-        }
-        // With no instance on either side, `None == None` is not the camera's own building.
-        assert!(!fade(None).exterior_admitted(&sealed, None));
-    }
-
-    /// All four arms of the room gate, including the one that fails closed.
-    #[test]
-    fn a_prop_in_a_culled_room_emits_nothing_and_an_orphan_refuses() {
-        use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance};
-        let cot = WmoPortalInstance {
-            handle: Handle::default(),
-            world_from_local: bevy::math::Affine3A::IDENTITY,
-            name_set: 0,
-            liquid_visited: vec![false; 3],
-            views: Vec::new(),
-            flooded: vec![None; 3],
-            visible: vec![true, false, false],
-            interior_fog: vec![false; 3],
-        };
-        let fade = |groups: Option<&[u16]>| EmitterFade {
-            radius: 2.0,
-            size: 4.0,
-            center: Vec3::new(0.0, 0.0, -60.0),
-            instance: None,
-            room: groups.map(|g| WmoGroupVis {
-                instance: Entity::PLACEHOLDER,
-                groups: g.into(),
-            }),
-            no_fade: false,
-        };
-
-        // Not a building's prop: never gated.
-        assert!(
-            fade(None).room_admitted(Some(&cot)),
-            "an unclaimed emitter is never gated"
-        );
-        assert!(fade(Some(&[0])).room_admitted(Some(&cot)));
-        assert!(!fade(Some(&[1, 2])).room_admitted(Some(&cot)));
-        // A prop several rooms name draws while any is visible, the submeshes' `drawn_by` law.
-        assert!(fade(Some(&[1, 0])).room_admitted(Some(&cot)));
-        // Unlike the rest of the cull, a despawned placement fails closed.
-        assert!(
-            !fade(Some(&[0])).room_admitted(None),
-            "an orphaned emitter draws nothing"
-        );
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, false));
     }
 
     /// Level-4 owners inside their 1200 yd band only: there the fade term is a constant 1, so the
@@ -1356,7 +1256,7 @@ pub(crate) mod tests {
                         room: None,
                         no_fade: false,
                     }
-                    .in_draw_set(cam, fwd, farclip, true, true, true);
+                    .in_draw_set(cam, fwd, farclip, true, true);
                     assert_eq!(
                         mesh_drawn, emitter_drawn,
                         "wall disagreement at farclip {farclip} depth {depth} radius {radius}"

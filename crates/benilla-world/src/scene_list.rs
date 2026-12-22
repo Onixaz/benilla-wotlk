@@ -222,30 +222,56 @@ pub(crate) struct ModelLinks<'w, 's> {
     slots: Query<'w, 's, &'static AttachedSlot>,
     detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
-    visibility: crate::scene_draw::SceneShown<'w, 's, OwnVisFilter>,
+    pub(crate) scene: crate::scene_draw::SceneShown<'w, 's, OwnVisFilter>,
+}
+
+/// The model whose cull verdict an effect follows.
+enum JudgedModel<'a> {
+    /// A placed doodad.
+    Doodad(&'a DoodadAnimHost),
+    /// A unit's or GameObject's root, or another attached visual's, and whether it is linked.
+    Object(Entity, bool),
 }
 
 impl ModelLinks<'_, '_> {
-    /// Whether `root` is in this frame's animate list, walking an attached child up to its
-    /// parent model unless it is detached (`+0x48` clear, `0x821bf5`).
-    pub(crate) fn linked(&self, root: Entity) -> bool {
+    /// The model the culls judged for `root`: itself, or for an attached child the parent model up
+    /// its chain, unless it is detached (`+0x48` clear, `0x821bf5`); `None` when none was.
+    fn judged(&self, root: Entity) -> Option<JudgedModel<'_>> {
         let mut at = root;
         for _ in 0..crate::model_fade::MAX_MODEL_CHAIN {
             if let Ok(host) = self.hosts.get(at) {
-                return host.linked;
+                return Some(JudgedModel::Doodad(host));
             }
             if let Ok(link) = self.models.get(at) {
-                return link.0;
+                return Some(JudgedModel::Object(at, link.0));
             }
             if self.detached.get(at).is_ok() {
-                return true;
+                return None;
             }
-            let Ok(parent) = self.parents.get(at) else {
-                return true;
-            };
-            at = parent.0;
+            at = self.parents.get(at).ok()?.0;
         }
-        true
+        None
+    }
+
+    /// Whether `root` is in this frame's animate list.
+    pub(crate) fn linked(&self, root: Entity) -> bool {
+        match self.judged(root) {
+            Some(JudgedModel::Doodad(host)) => host.linked,
+            Some(JudgedModel::Object(_, linked)) => linked,
+            None => true,
+        }
+    }
+
+    /// Whether this frame's culls kept `root` for the scene to draw. A model left out within its
+    /// lane's reach still ticks its effects and draws none: `0x793551` sets it animating with its
+    /// draw bits cleared (`0x793535`-`0x793546`), which its effect pass tests after the tick
+    /// (`0x828eda`, `0x828f05`).
+    pub(crate) fn drawn(&self, root: Entity) -> bool {
+        match self.judged(root) {
+            Some(JudgedModel::Doodad(host)) => host.kept,
+            Some(JudgedModel::Object(model, _)) => self.scene.drawn(model),
+            None => true,
+        }
     }
 
     /// Whether an attached child model `model` is shown: each [`AttachedSlot`] up its parent chain
@@ -254,7 +280,7 @@ impl ModelLinks<'_, '_> {
     /// own hide, not the slot byte: a nocked ammo root, an off-map prop). `shared_now` is the
     /// scene clock in seconds.
     pub(crate) fn shown(&self, model: Entity, shared_now: f64) -> bool {
-        if !self.visibility.holds(model) || !self.visibility.shown(model) {
+        if !self.scene.holds(model) || !self.scene.shown(model) {
             return false;
         }
         let mut at = model;

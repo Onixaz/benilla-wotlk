@@ -2,6 +2,7 @@
 //! `0x828a00` -> `0x980090` at `0x828e8a`) and draw by the draw set.
 
 use super::*;
+use bevy::camera::primitives::Frustum;
 
 /// A minimal app running the real ribbon sim over a camera at the origin facing WoW +X.
 fn ribbon_test_app() -> App {
@@ -102,7 +103,7 @@ fn spawn_test_ribbon(app: &mut App, owner: Entity) -> Entity {
                 1.0,
                 RibbonSeq::Fixed(0),
                 None,
-                None,
+                false,
             )
         })
         .unwrap()
@@ -243,7 +244,7 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
                 1.0,
                 RibbonSeq::Host(host),
                 None,
-                None,
+                false,
                 None,
             )
         })
@@ -343,7 +344,7 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
                 1.0,
                 RibbonSeq::Host(host),
                 None,
-                None,
+                false,
                 None,
             )
         })
@@ -437,7 +438,7 @@ fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
                 1.0,
                 RibbonSeq::Host(host),
                 None,
-                None,
+                false,
                 None,
             )
         })
@@ -537,7 +538,7 @@ fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
                 1.0,
                 RibbonSeq::Host(host),
                 None,
-                None,
+                false,
                 None,
             )
         })
@@ -587,7 +588,7 @@ fn a_fixed_slot_ribbon_samples_its_tracks_on_the_trails_age() {
                 1.0,
                 RibbonSeq::Fixed(0),
                 None,
-                None,
+                false,
             )
         })
         .unwrap()

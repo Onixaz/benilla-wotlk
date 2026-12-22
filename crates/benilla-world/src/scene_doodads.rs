@@ -244,6 +244,21 @@ impl SceneDoodads {
         &self.reached
     }
 
+    /// The doodads whose verdict this frame's culls may have moved: the ones they visited, then the
+    /// ones they stopped ([`Self::end`]). A resident one outside both is as the last frame left it,
+    /// neither linked nor kept.
+    pub fn judged(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.reached.iter().chain(&self.left).copied()
+    }
+
+    /// Stands in for a frame's culls over `hosts`, whose verdicts a test wrote by hand.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn stand_in(&mut self, hosts: impl IntoIterator<Item = Entity>) {
+        self.left.clear();
+        self.reached.clear();
+        self.reached.extend(hosts);
+    }
+
     /// How many doodads are resident.
     pub fn resident(&self) -> usize {
         self.lanes.len()

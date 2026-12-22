@@ -450,8 +450,8 @@ pub(crate) fn attach_effect_visuals(
             benilla_world::ribbons::RibbonSeq::Host(root),
             // This instance's model alpha, chained to its host.
             Some(root),
-            // No fade sphere: an effect instance is not a placed model.
-            None,
+            // Entity-owned, no placed doodad.
+            false,
             link_root,
         );
     }

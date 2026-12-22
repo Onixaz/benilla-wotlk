@@ -2151,7 +2151,7 @@ mod tests {
     fn a_prop_set_again_in_the_same_frame_is_never_stopped_or_reseeked() {
         let mut app = key_app();
         let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [40.0, 10.0, 5.0]);
-        // Closed exterior windows: the draw set rejects it, but the animate list keeps it.
+        // A sealed room's own prop: the room walk sets it, no exterior window open.
         app.insert_resource(benilla_world::wmo_portal::ExteriorWindows::Windows(
             Vec::new(),
         ));
@@ -2679,6 +2679,36 @@ mod tests {
         assert!(reached(&app).is_empty(), "the group's box is behind");
         let host = app.world().get::<DoodadAnimHost>(prop).unwrap();
         assert!(!host.linked && !host.kept);
+    }
+
+    /// A sealed room clears the sort table (`0x79aa67`), and only the room walk (`0x799b70`) goes
+    /// over doodads: the room's own prop is kept and drawn, and a map doodad in the same view is
+    /// neither, though its sphere is on screen.
+    #[test]
+    fn a_sealed_room_draws_its_own_props_and_no_map_doodad() {
+        use benilla_world::wmo_portal::{ExteriorWindows, SortPortalView};
+        let mut app = key_app();
+        place_camera(&mut app, [250.0, 250.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(8, 5, &[1])], &[1]));
+        let room = one_group_building(&mut app, 0, [240.0, 240.0, -5.0], [270.0, 260.0, 5.0]);
+        let prop = prop_at(&mut app, room, [265.0, 250.0, 0.5]);
+        let map = spawn_map_doodad(&mut app, 1, [350.0, 250.0, 0.5]);
+        let state = |app: &App, e: Entity| {
+            let host = app.world().get::<DoodadAnimHost>(e).unwrap();
+            (host.kept, host.drawn)
+        };
+        app.update();
+        assert_eq!(state(&app, prop), (true, true));
+        assert_eq!(state(&app, map), (true, true), "open: on screen");
+        app.insert_resource(SortPortalView {
+            inside: true,
+            view_depth: -1.0,
+            ..default()
+        });
+        app.insert_resource(ExteriorWindows::Windows(Vec::new()));
+        app.update();
+        assert_eq!(state(&app, prop), (true, true), "the room's own");
+        assert_eq!(state(&app, map), (false, false), "the cleared table's");
     }
 
     /// A body the culls left out is marked for the shadow maps when its sphere reaches one

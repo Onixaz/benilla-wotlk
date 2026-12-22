@@ -62,7 +62,8 @@ fn spawn_host(app: &mut App, at: [f32; 3], linked: bool) -> Entity {
         window_hi: f32::NEG_INFINITY,
         anim_id: None,
         linked,
-        kept: true,
+        // The culls keep what stands ahead of the camera.
+        kept: at[0] > 0.0,
         active: false,
         drawn: false,
         parked_at: 0.0,
@@ -1519,4 +1520,72 @@ fn a_wired_child_cloud_emits_with_its_enable_track_off_under_an_armed_host() {
         !children[0].particles.is_empty(),
         "the child emits at its built rate: its flag 0x1 stays set and no host hold reaches it"
     );
+}
+
+/// An emitter on a unit straight ahead that the culls linked but left out of the draw
+/// (`0x793551` after `0x793535`-`0x793546`): the effect pass updates it (`0x828eca`), and its
+/// model's cleared draw bits (`0x828eda`, `0x828f05`) keep it out of the draw.
+#[test]
+fn a_linked_units_emitter_ticks_and_draws_only_while_the_culls_keep_it() {
+    use crate::scene_list::{SceneAnimLinked, SceneKept};
+    let mut app = sim_app();
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let unit = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::from_translation(center),
+            Visibility::Inherited,
+            SceneAnimLinked(true),
+            SceneKept(false),
+        ))
+        .id();
+    let e = spawn_framed(
+        &mut app,
+        EmitterFrames {
+            owner: Some((unit, [0.0; 3])),
+            anchor: Some(unit),
+            link_root: Some(unit),
+            on_owner_loss: OwnerLoss::Free,
+            ..default()
+        },
+        center,
+        None,
+    );
+    for _ in 0..4 {
+        app.update();
+    }
+    let (live, age) = pool(&app, e);
+    assert!(live > 0 && age > 0.0, "left out it ticks ({live}, {age})");
+    assert!(!cloud(&app, e).drawn(), "and is not drawn");
+    assert_eq!(pushed(&app), 0, "nor pushed");
+    app.world_mut().entity_mut(unit).insert(SceneKept(true));
+    app.update();
+    assert!(cloud(&app, e).drawn(), "kept, it draws that frame");
+    assert!(pushed(&app) > 0);
+}
+
+/// A placed doodad's emitter draws by its model's cull, not by a test of its own: in full view on a
+/// doodad the culls linked by the 10 yd rule alone (`0x799aab`), it ticks undrawn.
+#[test]
+fn a_left_out_doodads_emitter_in_view_is_not_drawn() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    let keep = |app: &mut App, kept: bool| {
+        app.world_mut()
+            .get_mut::<DoodadAnimHost>(host)
+            .unwrap()
+            .kept = kept;
+        app.update();
+    };
+    keep(&mut app, false);
+    for _ in 0..4 {
+        app.update();
+    }
+    assert!(pool(&app, e).0 > 0, "left out it ticks");
+    assert!(!cloud(&app, e).drawn(), "and is not drawn");
+    assert_eq!(pushed(&app), 0);
+    keep(&mut app, true);
+    assert!(cloud(&app, e).drawn(), "kept, it draws that frame");
+    assert!(pushed(&app) > 0);
 }

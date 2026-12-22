@@ -177,8 +177,6 @@ pub(super) fn spawn_ribbons_for(
     transform: Transform,
     host: Option<&super::assemble::PlacementHost>,
     fallback_owner: Option<Entity>,
-    // The emitters' gate, carried because a joint or submesh owner states no fade sphere or rooms.
-    fade: &particles::EmitterFade,
 ) {
     let arm = host.and_then(|h| h.arm);
     for rb in ribbons {
@@ -203,7 +201,7 @@ pub(super) fn spawn_ribbons_for(
             ),
             // No model-alpha source: a placed prop / effect instance is always drawn.
             None,
-            Some(fade.clone()),
+            true,
             host.map(|h| h.root),
         );
     }
