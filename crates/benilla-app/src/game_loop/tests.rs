@@ -473,6 +473,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Post/Scene",
     ),
     ("benilla_world::model_fade::", "Post/Scene"),
+    (
+        "benilla_world::entity_shade::shade_kept_again",
+        "Post/Scene",
+    ),
     ("benilla_world::model_render::", "Post/Scene"),
     (
         "benilla_world::terrain_stream::rescatter_clutter",

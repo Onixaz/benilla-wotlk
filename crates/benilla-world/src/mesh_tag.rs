@@ -41,7 +41,8 @@
 //!    alpha through) and hands the material back to the law.
 //! 5. `entity_shade::update_ground_shade` owns the shade byte and the unit bit of entity parts and
 //!    runs after 2 to re-assert them over 2's exterior reset. Both share bits 6..=18 with the probe
-//!    slot, so it writes only through an [`ExteriorPayload`].
+//!    slot, so it writes only through an [`ExteriorPayload`]. `entity_shade::shade_kept_again` does
+//!    the same in `PostUpdate` for a body the frame's cull keeps again.
 //!
 //! A new payload writer claims reserved bits through a typed accessor here, never a whole-payload
 //! convention of its own. Bit 31's one writer, `target::highlight::apply_highlight`, runs in
