@@ -50,6 +50,8 @@ impl Plugin for WdlPlugin {
                     // A world left, released in the poll's turn (the game's destroy at `0x406510`).
                     .in_set(crate::schedule::WorldWork::Net),
             )
+            .init_resource::<crate::occlusion::OcclusionQueries>()
+            .init_resource::<crate::occlusion::WorldLowDetail>()
             // The horizon's area cull (`0x791980` at `0x79a84b`), after the sort table's buckets
             // and the frame's exterior window gate, before the visibility propagation reads it.
             .add_systems(

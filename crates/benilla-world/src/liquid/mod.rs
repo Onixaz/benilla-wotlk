@@ -124,6 +124,7 @@ impl Plugin for LiquidPlugin {
                         .in_set(SubmersionVerdict),
                 ),
             )
+            .init_resource::<crate::occlusion::OcclusionQueries>()
             // The sort-table cull's ADT liquid layers (`0x7935a0`), after the frame's queries are
             // built and the exterior window gate, before the visibility propagation reads them.
             .add_systems(
