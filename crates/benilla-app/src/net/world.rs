@@ -62,7 +62,6 @@ fn on_world_states(
     In(ev): In<SessionEvent>,
     mut states: ResMut<WorldStates>,
     mut ui: ResMut<UiEvents>,
-    pending: Option<ResMut<crate::area::ZoneSoundRefreshPending>>,
 ) {
     if let SessionEvent::WorldStates {
         scope,
@@ -75,9 +74,13 @@ fn on_world_states(
         let update = scope.is_none();
         world_states(scope, pairs, &mut states, &mut ui);
         if update {
-            if let Some(mut pending) = pending {
-                pending.0 = true;
-            }
+            ui.world(|world| {
+                if let Some(mut pending) =
+                    world.get_resource_mut::<crate::area::ZoneSoundRefreshPending>()
+                {
+                    pending.0 = true;
+                }
+            });
         }
     }
 }

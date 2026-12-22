@@ -1071,14 +1071,38 @@ mod tests {
         );
         slots.set_player_inside(true);
         assert_eq!(slots.desired_ambience_kit(true).kit, 0, "slot 8 hidden");
+        // Slot 1 (the world-state override) sits above slot 0 and below weather (8) and
+        // underwater (9).
+        slots.slots[SLOT_AREA].ambience = [4300, 4310];
+        slots.slots[SLOT_WORLD_STATE].ambience = [4000, 4100];
+        slots.set_player_inside(false);
+        assert_eq!(
+            slots.desired_ambience_kit(true),
+            DesiredAmbience {
+                kit: 4200,
+                kind: Some(8)
+            },
+            "slot 8 outranks slot 1"
+        );
+        slots.set_player_inside(true);
+        assert_eq!(
+            slots.desired_ambience_kit(true),
+            DesiredAmbience {
+                kit: 4000,
+                kind: Some(1)
+            },
+            "slot 1 outranks slot 0 and weather is hidden indoors"
+        );
         slots.set_underwater_status(true);
         assert_eq!(
             slots.desired_ambience_kit(true),
             DesiredAmbience {
                 kit: UNDERWATER_BED,
                 kind: Some(9)
-            }
+            },
+            "slot 9 outranks slot 1"
         );
+        slots.slots[SLOT_WORLD_STATE].ambience = [-1, -1];
         slots.slots[SLOT_SCREEN_EFFECT].ambience = [0, 0];
         assert_eq!(
             slots.desired_ambience_kit(true),
@@ -1274,6 +1298,21 @@ mod tests {
             cx(0.0),
         ));
         assert_eq!(s.slots[SLOT_WORLD_STATE].reverb, 82);
+        // An area row ends the unranked walk at once: a later matching zone row never lands.
+        let mut s = base.clone();
+        assert!(s.update_for_world_state(
+            &[area_row, zone_row],
+            Some(&ws),
+            Some(&cat),
+            ids(200, 100, 0, 0),
+            false,
+            cx(0.0),
+        ));
+        assert_eq!(
+            s.slots[SLOT_WORLD_STATE].reverb, 82,
+            "the area row's early return keeps the later zone row out"
+        );
+        assert_eq!(s.slots[SLOT_WORLD_STATE].music, [220, 221]);
         let mut s = base.clone();
         assert!(s.update_for_world_state(
             &[zone_row],
