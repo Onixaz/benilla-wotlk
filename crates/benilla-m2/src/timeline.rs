@@ -226,6 +226,10 @@ fn owner(seqs: &[Seq], i: usize) -> Option<usize> {
     None
 }
 
+/// Deviates: 12340 times each sequence on its own (`0x82f502`, `0x8284d0`); the one u32 timeline
+/// cuts a band at 2^24 ms (4.7 hours) so a junk length cannot wrap it, dropping keys past the cut.
+const MAX_BAND: u32 = 1 << 24;
+
 /// One sequence's band on the timeline.
 struct Band<'a> {
     start: u32,
@@ -297,12 +301,14 @@ impl<'a> Tracks264<'a> {
             };
             bands.push(Band {
                 start,
-                length: s.length,
+                length: s.length.min(MAX_BAND),
                 flags: s.flags,
                 keys,
             });
             // One empty millisecond between bands, so each band's end key stays its own.
-            start = start.saturating_add(s.length).saturating_add(1);
+            start = start
+                .saturating_add(s.length.min(MAX_BAND))
+                .saturating_add(1);
         }
         Ok(Self {
             src: m2,
@@ -502,11 +508,16 @@ impl<'a> Tracks264<'a> {
                     if t0 > 0 {
                         key(&mut times, band.start, Some(v0));
                     }
+                    // Saturating, so a timeline that runs out stays in order.
                     for &(t, v) in &kept {
-                        key(&mut times, band.start + t, Some(v));
+                        key(&mut times, band.start.saturating_add(t), Some(v));
                     }
                     if t_last < band.length {
-                        key(&mut times, band.start + band.length, Some(v_last));
+                        key(
+                            &mut times,
+                            band.start.saturating_add(band.length),
+                            Some(v_last),
+                        );
                     }
                 }
                 _ => key(&mut times, band.start, None),
@@ -539,7 +550,7 @@ impl<'a> Tracks264<'a> {
                             self.keys_past_end += 1;
                             continue;
                         }
-                        times.push(self.bands[s].start + t);
+                        times.push(self.bands[s].start.saturating_add(t));
                         n += 1;
                     }
                 }
