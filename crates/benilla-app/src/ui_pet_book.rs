@@ -56,6 +56,33 @@ pub(crate) fn book_live(
     book
 }
 
+/// The pet book's named slots (`0x53cad4`, `0x541f50`), for name-based macro resolution
+/// (`0x540200`) without needing cooldowns or the player's class token.
+pub(crate) fn named_slots(bar: &PetBar, spells: &Spells) -> PetBookState {
+    let mut slots: Vec<SpellSlotView> = bar
+        .spells
+        .spells
+        .iter()
+        .filter_map(|&entry| {
+            let id = entry.action();
+            let d = spells.catalog.get(id)?;
+            d.in_pet_book().then(|| SpellSlotView {
+                spell_id: id,
+                name: d.name.clone(),
+                rank: d.rank.clone(),
+                texture: d.icon.clone(),
+                passive: d.passive,
+                current: false,
+                cooldown: None,
+                autocast: None,
+                packed: entry.packed,
+            })
+        })
+        .collect();
+    slots.sort_by_key(|s| crate::ui_spellbook::spell_sort_key_of(&s.name, s.rank.as_deref()));
+    PetBookState { token: None, slots }
+}
+
 /// One book slot, fully resolved.
 fn slot_view(
     entry: PetActionEntry,

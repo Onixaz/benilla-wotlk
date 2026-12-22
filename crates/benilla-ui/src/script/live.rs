@@ -2849,6 +2849,15 @@ pub(crate) fn has_control() -> bool {
     read_live(|l| l.has_control()).unwrap_or(true)
 }
 
+/// The item verbs' control gate (`0x5d8046`, `0x5d8556`, `0x5d8a7f`, `0x5e85ff`): the control flag,
+/// or our unit's taxi flight bit (`UNIT_FIELD_FLAGS & 0x100000`), so a flight keeps the bags.
+pub(crate) fn has_item_control() -> bool {
+    has_control()
+        || read_live(|l| l.active_player().and_then(|me| l.unit_flags(me)))
+            .flatten()
+            .is_some_and(|f| f & 0x0010_0000 != 0)
+}
+
 /// Queue `event` with the frame's unique signals (`0x615020`), which fire once each after the frame's packets (`0x614760`); with no queue lent, the model's deferred events take it.
 pub(crate) fn unique_signal(model: &mut super::model::Model, event: &'static str) {
     if write_live(|l| l.unique_signal(event)) != Some(true) {
@@ -2930,8 +2939,8 @@ pub(crate) struct TestView {
     pub carry_asks: std::cell::RefCell<Vec<(u32, u32)>>,
     /// Each held unit's `(flags, health)`.
     pub units: std::collections::HashMap<u64, (u32, u32)>,
-    /// The control flag; the default view has lost control.
-    pub control: bool,
+    /// The control flag cleared; the default view has control, as a game start sets it (`0x52b8a0`).
+    pub control_lost: bool,
     /// The sound engine's cached output devices; `None` with no engine.
     pub sound_drivers: Option<Vec<String>>,
     /// Whether the view looks through a far-sight subject.
@@ -4132,7 +4141,7 @@ impl LiveState for TestView {
     }
 
     fn has_control(&self) -> bool {
-        self.control
+        !self.control_lost
     }
 
     fn far_sight(&self) -> bool {
@@ -4601,6 +4610,39 @@ mod tests {
         assert_eq!(read_live(|l| l.unit_flags(1)), None);
     }
 
+    /// Without control the item verbs pass only on a taxi flight (`0x5d8046`: `UNIT_FIELD_FLAGS &
+    /// 0x100000`).
+    #[test]
+    fn the_item_gate_passes_a_taxi_flight_without_control() {
+        struct Lost(u32);
+        impl LiveState for Lost {
+            fn unit_flags(&self, guid: u64) -> Option<u32> {
+                (guid == 1).then_some(self.0)
+            }
+            fn unit_health(&self, _: u64) -> Option<u32> {
+                Some(1)
+            }
+            fn active_player(&self) -> Option<u64> {
+                Some(1)
+            }
+            fn has_control(&self) -> bool {
+                false
+            }
+            fn far_sight(&self) -> bool {
+                false
+            }
+        }
+        let mut s = UiScript::new().unwrap();
+        let gate = |s: &mut UiScript, flags: u32| {
+            let mut view = Lost(flags);
+            let mut out = (true, true);
+            s.with_live(&mut view, |_| out = (has_control(), has_item_control()));
+            out
+        };
+        assert_eq!(gate(&mut s, 0x0004_0000), (false, false), "a stun refuses");
+        assert_eq!(gate(&mut s, 0x0010_0000), (false, true), "a flight passes");
+    }
+
     /// A Lua function reaches the view lent around the call that runs it, and nothing outside one.
     #[test]
     fn a_lua_function_reads_the_view_lent_around_its_call() {
@@ -4663,10 +4705,10 @@ mod tests {
             .unwrap()
         };
         assert_eq!(s.eval::<i64>("return HasFullControl()").unwrap(), 1);
-        let alive = |control| TestView {
+        let alive = |control: bool| TestView {
             player: Some(1),
             units: [(1, (0, 100))].into(),
-            control,
+            control_lost: !control,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut alive(true)), "1");
@@ -4679,18 +4721,15 @@ mod tests {
         let mut dead = TestView {
             player: Some(1),
             units: [(1, (0, 0))].into(),
-            control: true,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut dead), "nil");
         let mut nobody = TestView {
-            control: true,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut nobody), "nil");
         let mut unheld = TestView {
             player: Some(1),
-            control: true,
             ..Default::default()
         };
         assert_eq!(ask(&mut s, &mut unheld), "nil");

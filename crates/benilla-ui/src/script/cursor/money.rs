@@ -322,7 +322,10 @@ mod tests {
             250,
             "a numeric string"
         );
-        let mut lost = crate::script::live::TestView::default();
+        let mut lost = crate::script::live::TestView {
+            control_lost: true,
+            ..Default::default()
+        };
         s.with_live(&mut lost, |s| s.run("DropCursorMoney()"))
             .unwrap();
         assert_eq!(

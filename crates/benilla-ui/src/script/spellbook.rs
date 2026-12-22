@@ -488,6 +488,38 @@ pub fn resolve_spell_by_name<'a>(
         .map(|(_, s)| s)
 }
 
+/// Resolve `query` against the player's spellbook first, then the pet's (`0x540200` -> `0x53f5e0`).
+/// Returns `(spell_id, pet_book)`: `false` for the player's book (`0`), `true` for the pet's
+/// (`1`, `[rec+0x56c]`).
+pub fn resolve_spell_by_name_with_pet(
+    book: &SpellBookState,
+    pet: Option<&PetBookState>,
+    query: &str,
+) -> Option<(u32, bool)> {
+    if let Some(slot) = resolve_spell_by_name(book, query) {
+        return Some((slot.spell_id, false));
+    }
+    let pet = pet?;
+    let query = query.strip_prefix('!').unwrap_or(query);
+    let (name, subtext) = split_subtext(query);
+    if name.is_empty() {
+        return None;
+    }
+    pet.slots
+        .iter()
+        .filter(|s| !s.passive && s.name.eq_ignore_ascii_case(name))
+        .filter(|s| match subtext {
+            Some(want) => s
+                .rank
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case(want)),
+            None => true,
+        })
+        .enumerate()
+        .max_by_key(|(i, s)| (rank_number(s.rank.as_deref()), *i))
+        .map(|(_, s)| (s.spell_id, true))
+}
+
 /// `Name(Subtext)` or `Name (Subtext)` to `("Name", Some("Subtext"))`; without a closing
 /// parenthesis after the opening one, the whole string is the name.
 fn split_subtext(query: &str) -> (&str, Option<&str>) {

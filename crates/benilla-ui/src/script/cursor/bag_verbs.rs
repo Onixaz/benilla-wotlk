@@ -222,6 +222,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PutItemInBag",
         lua.create_function(|lua, live: Value| {
+            // `0x5e8d5c`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return consumed(false);
+            }
             let Some(live) = super::doll::live_id(lua, &live)? else {
                 return consumed(false);
             };
@@ -235,6 +239,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PutItemInBackpack",
         lua.create_function(|lua, ()| {
+            // `0x5e8d5c`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return consumed(false);
+            }
             let yes = {
                 let mut model = crate::script::model_mut_of(lua);
                 put_item_in_backpack(&mut model)
@@ -245,6 +253,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PickupBagFromSlot",
         lua.create_function(|lua, live: Value| {
+            // `0x5e8c5f`: refuses without player control (`0xbcfb8c`).
+            if !crate::script::live::has_control() {
+                return Ok(());
+            }
             let Some(live) = super::doll::live_id(lua, &live)? else {
                 return Ok(());
             };

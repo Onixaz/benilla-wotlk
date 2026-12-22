@@ -9,8 +9,8 @@ use bevy::prelude::*;
 use benilla_protocol::messages::ACTION_KIND_MACRO;
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{
-    resolve_spell_by_name, MacroChange, MacroState, SpellBookState, UiScript, MAX_ACCOUNT_MACROS,
-    MAX_MACRO_INDEX,
+    resolve_spell_by_name_with_pet, MacroChange, MacroState, PetBookState, SpellBookState,
+    UiScript, MAX_ACCOUNT_MACROS, MAX_MACRO_INDEX,
 };
 
 use crate::items::{Items, RandomProperties};
@@ -183,6 +183,7 @@ impl Held<'_> {
 struct Lookups<'a> {
     names: &'a ItemByName,
     book: &'a SpellBookState,
+    pet: Option<&'a PetBookState>,
     held: Option<&'a Held<'a>>,
 }
 
@@ -200,8 +201,8 @@ impl MacroLookups for Lookups<'_> {
         self.names.find(name, self.held)
     }
 
-    fn spell_by_name(&mut self, name: &str) -> Option<u32> {
-        resolve_spell_by_name(self.book, name).map(|s| s.spell_id)
+    fn spell_by_name(&mut self, name: &str) -> Option<(u32, bool)> {
+        resolve_spell_by_name_with_pet(self.book, self.pet, name)
     }
 
     fn item_at(&mut self, at: ItemAt) -> Option<u32> {
@@ -217,6 +218,7 @@ impl MacroBoundSpells {
         index: u32,
         answer: Option<&str>,
         book: &SpellBookState,
+        pet: Option<&PetBookState>,
         held: Option<&Held>,
     ) -> bool {
         let Some(program) = self.1.programs.get(&index) else {
@@ -225,6 +227,7 @@ impl MacroBoundSpells {
         let mut lookups = Lookups {
             names: &self.1.item_names,
             book,
+            pet,
             held,
         };
         let now = run::resolve(program, answer, &mut lookups);
@@ -279,14 +282,13 @@ impl MacroBoundSpells {
         spell: &str,
         target: u64,
         book: &SpellBookState,
+        pet: Option<&PetBookState>,
     ) -> (bool, bool) {
-        let spell_id = resolve_spell_by_name(book, spell)
-            .map(|s| s.spell_id)
-            .unwrap_or(0);
-        let next = if spell_id > 0 {
-            BoundSpell::Spell(spell_id)
-        } else {
-            BoundSpell::Unresolved
+        let resolved = resolve_spell_by_name_with_pet(book, pet, spell);
+        let next = match resolved {
+            Some((id, true)) if id > 0 => BoundSpell::PetSpell(id),
+            Some((id, false)) if id > 0 => BoundSpell::Spell(id),
+            _ => BoundSpell::Unresolved,
         };
         let prev = self.0.get(&index).copied().unwrap_or_default();
         let prev_target = self.1.targets.get(&index).copied().unwrap_or(0);
@@ -298,7 +300,7 @@ impl MacroBoundSpells {
         if let Some(program) = self.1.programs.get_mut(&index) {
             program.dynamic = false;
         }
-        (changed, spell_id > 0)
+        (changed, !matches!(next, BoundSpell::Unresolved))
     }
 
     /// Parse macro `index`'s body into its record (`0x565c40`), unresolved.
@@ -322,6 +324,7 @@ pub(crate) fn apply_change(
     table: &SlashCommands,
     macros: &MacroState,
     book: &SpellBookState,
+    pet: Option<&PetBookState>,
     held: Option<&Held>,
     bound: &mut MacroBoundSpells,
     change: MacroChange,
@@ -331,7 +334,7 @@ pub(crate) fn apply_change(
             Some(m) => {
                 bound.parse(table, index, &m.body);
                 if bound.sequence(index).is_none() {
-                    bound.find(index, None, book, held);
+                    bound.find(index, None, book, pet, held);
                 }
             }
             None => {
@@ -380,6 +383,10 @@ fn find(world: &mut World, script: &mut UiScript, index: u32) -> bool {
     };
     let moved = match world.get_resource::<crate::ui_spellbook::SpellBook>() {
         Some(book) => {
+            let pet = world
+                .get_resource::<crate::ui_pet::PetBar>()
+                .zip(world.get_resource::<crate::ui_action::Spells>())
+                .map(|(bar, spells)| crate::ui_pet_book::named_slots(bar, spells));
             let objects = crate::ui_items::WorldObjects(world);
             let me = world
                 .get_resource::<crate::net::SelfGuid>()
@@ -399,12 +406,29 @@ fn find(world: &mut World, script: &mut UiScript, index: u32) -> bool {
                 }),
                 _ => None,
             };
-            bound.find(index, answer.as_deref(), &book.live.book, held.as_ref())
+            bound.find(
+                index,
+                answer.as_deref(),
+                &book.live.book,
+                pet.as_ref(),
+                held.as_ref(),
+            )
         }
         None => false,
     };
     world.insert_resource(bound);
     moved
+}
+
+/// Re-resolve one macro record in place (`0x5650c0`), syncing the VM copy if its binding moved
+/// (`0x5aabdc` in `0x5aab90`).
+pub(crate) fn find_one(world: &mut World, index: u32) {
+    let Some(mut script) = vm(world) else {
+        return;
+    };
+    if find(world, &mut script, index) {
+        super::sync_vm_bindings(world);
+    }
 }
 
 /// The loaded table parsed and resolved, each record as its body is set (`0x567f2e`), and the VM's
