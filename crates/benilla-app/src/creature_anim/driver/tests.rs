@@ -1559,7 +1559,9 @@ fn a_landing_inside_the_frame_ends_the_jump() {
 }
 
 /// A slope's fall flicker leaves a playing landing alone: a fall start with no FALLING_FAR plays
-/// nothing (`0x73ad00`) and its landing re-picks only on a `0x40F` change (`0x73d2b0`).
+/// nothing (`0x73ad00`) and its landing re-picks only on a `0x40F` change (`0x73d2b0`,
+/// `0x73d33f`-`0x73d345`: the four directions and gravity off), so a change of any other bit
+/// (WALKING `0x100`, ROOT `0x800`) keeps it, while gravity off (`0x400`) re-picks.
 #[test]
 fn a_fall_flicker_does_not_cut_the_landing() {
     let mut app = app();
@@ -1588,6 +1590,8 @@ fn a_fall_flicker_does_not_cut_the_landing() {
         (move_flags::FALLING | move_flags::FORWARD, false),
         (move_flags::FORWARD, true),
         (move_flags::FORWARD | move_flags::SPLINE_ELEVATION, false),
+        (move_flags::FORWARD | move_flags::WALKING, true),
+        (move_flags::FORWARD | move_flags::ROOT, true),
     ] {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
@@ -1603,9 +1607,9 @@ fn a_fall_flicker_does_not_cut_the_landing() {
             mode(&app)
         );
     }
-    // A key change still re-picks at once.
+    // A key change inside the `0x40F` mask still re-picks at once: gravity off is not a direction.
     app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD | move_flags::STRAFE_LEFT,
+        flags: move_flags::FORWARD | move_flags::DISABLE_GRAVITY,
         speed: 7.0,
         ..Default::default()
     });

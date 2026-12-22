@@ -418,8 +418,8 @@ pub(super) enum Mode {
     Looping(Special),
     /// A pose's exit one-shot; back to Gait when done unless a Special or movement interrupts.
     Exiting(Special, u16),
-    /// The jump landing ([`jump_land_pick`]), re-picked the instant a movement flag changes; it
-    /// plays through to Gait only if they hold.
+    /// The jump landing ([`jump_land_pick`]), re-picked the instant a `0x40F` movement-flag bit
+    /// changes (`0x73d2b0`); it plays through to Gait only if they hold.
     Land { id: u16, flags: MoveFlags },
     /// An action one-shot full-body on bone 0 (standing, or a mid-air cast or emote); `under` is
     /// the Special it replaced. Airborne, a finished clip holds and only a Special edge exits (the
