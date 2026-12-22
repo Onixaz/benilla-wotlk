@@ -2,11 +2,12 @@
 //! step that makes or moves it, in place of Bevy's one pass over every camera.
 //!
 //! The world camera takes its lens and view in the world update, right behind its own update
-//! (`0x5fe880` at `0x4fa812`, after `0x607b00` at `0x4fa7bc`): [`set_world_camera`]. Its viewport is
-//! the world render's, ahead of the scene (`0x681f60` at `0x4f905a`, the scene `0x77eff0` at
-//! `0x4f909f`): the program that owns its target sets it in Bevy's [`CameraUpdateSystems`]. A camera
-//! over the whole window follows it there too ([`FullWindowView`]), a spawned one is whole on the
-//! frame it spawns ([`set_spawned_camera`]), and every other writer calls [`set_camera`].
+//! (`0x5fe880` at `0x4fa812`, after `0x607b00` at `0x4fa7bc`): [`set_world_camera`]. Its target's
+//! size follows where the world render sets its viewport, ahead of the scene (`0x681f60` at
+//! `0x4f905a`, the scene `0x77eff0` at `0x4f909f`): the program that owns the target sets it in
+//! Bevy's [`CameraUpdateSystems`]. A camera over the whole window follows it there too
+//! ([`FullWindowView`]), a spawned one is whole on the frame it spawns ([`set_spawned_camera`]),
+//! and every other writer calls [`set_camera`].
 
 use bevy::camera::primitives::Frustum;
 use bevy::camera::{Camera, CameraUpdateSystems, Projection, RenderTarget, RenderTargetInfo};
@@ -15,11 +16,12 @@ use bevy::window::PrimaryWindow;
 
 use crate::view::{CameraPoseSet, ViewDistance, WorldCamera};
 
-/// The world frame's rect (`[frame+0x320]`), which the lens takes its aspect from (`0x607cfe`-
-/// `0x607d17`): the size and scale the world draws at this frame, laid ahead of
-/// [`set_world_camera`]. `None`, the size of the camera's own target now.
+/// The size and scale the world draws at this frame, which the lens takes its aspect from
+/// (`0x607cfe`-`0x607d17`), set ahead of [`set_world_camera`]: the whole window's. The reference
+/// passes the world frame's own laid-out rect (`[frame+0x320]` at `0x4fa800`), which nothing here
+/// reads. `None`, the size of the camera's own target now.
 #[derive(Resource, Default, Clone, Debug)]
-pub struct WorldFrameRect(pub Option<RenderTargetInfo>);
+pub struct WorldViewSize(pub Option<RenderTargetInfo>);
 
 /// A camera drawn over the whole window: [`set_window_views`] keeps it at the window's size.
 #[derive(Component, Default, Clone, Copy, Debug)]
@@ -182,12 +184,12 @@ type CameraNode = (
 
 /// The world camera's lens and view (`0x607cb0`), behind the camera's own update: the live
 /// `nearclip` on it (`0x607b1f`; the far plane is not stamped, ours is [`crate::view::CAM_FAR`]),
-/// the lens fitted to the world frame's rect, its clip matrix, a root camera's pose (`0x607dbf`;
-/// a parented one keeps Bevy's propagated pose) and its frustum. Its target's size stays the
-/// render's to set.
+/// the lens fitted to the world's size ([`WorldViewSize`]), its clip matrix, a root camera's pose
+/// (`0x607dbf`; a parented one keeps Bevy's propagated pose) and its frustum. Its target's size
+/// stays the render's to set.
 pub fn set_world_camera(
     view: Res<ViewDistance>,
-    rect: Res<WorldFrameRect>,
+    size: Res<WorldViewSize>,
     windows: Query<&Window, With<PrimaryWindow>>,
     images: Res<Assets<Image>>,
     mut cams: Query<CameraNode, With<WorldCamera>>,
@@ -201,28 +203,28 @@ pub fn set_world_camera(
                 p.near = view.nearclip;
             }
         }
-        let rect = rect
+        let size = size
             .0
             .clone()
             .or_else(|| target_info(target, windows.single().ok(), &images));
-        let at_rect = refit(&camera, &mut lens, &global, &mut frustum, rect);
-        if camera.computed.clip_from_view != at_rect.computed.clip_from_view {
-            camera.computed.clip_from_view = at_rect.computed.clip_from_view;
+        let fitted = refit(&camera, &mut lens, &global, &mut frustum, size);
+        if camera.computed.clip_from_view != fitted.computed.clip_from_view {
+            camera.computed.clip_from_view = fitted.computed.clip_from_view;
         }
     }
 }
 
-/// The camera as a pick unprojects through it (`0x4f9da0`): its lens set again to the world
-/// frame's rect now (`0x5fe880` at `0x4f9e76`), so a pick ahead of the world update reads this
-/// frame's window and field of view. `rect`, `None` with no window, keeps the camera's own size.
-pub fn pick_camera(camera: &Camera, lens: &Projection, rect: Option<RenderTargetInfo>) -> Camera {
+/// The camera as a pick unprojects through it (`0x4f9da0`): its lens set again (`0x5fe880` at
+/// `0x4f9e76`) to `size`, the whole window's now, so a pick ahead of the world update reads this
+/// frame's window and field of view. `None`, with no window, keeps the camera's own size.
+pub fn pick_camera(camera: &Camera, lens: &Projection, size: Option<RenderTargetInfo>) -> Camera {
     let (mut camera, mut lens) = (camera.clone(), lens.clone());
     set_camera(
         &mut camera,
         &mut lens,
         &GlobalTransform::IDENTITY,
         &mut Frustum::default(),
-        rect,
+        size,
     );
     camera
 }
@@ -264,7 +266,7 @@ fn set_spawned_camera(
 
 /// Installs the world camera's step, the whole-window cameras' and the spawned cameras'.
 pub(crate) fn plugin(app: &mut App) {
-    app.init_resource::<WorldFrameRect>()
+    app.init_resource::<WorldViewSize>()
         .add_observer(set_spawned_camera)
         .add_systems(Update, set_world_camera.in_set(CameraPoseSet))
         .add_systems(PostUpdate, set_window_views.in_set(CameraUpdateSystems));

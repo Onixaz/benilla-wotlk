@@ -250,9 +250,10 @@ pub(crate) enum Probe {
 pub(crate) enum PostPaint {
     /// The world at the camera: the doodads' sequences and the shadow's aim.
     WorldUpdate,
-    /// The world render's viewport and target (`0x681f60` at `0x4f905a` in `0x4f8ea0` at
-    /// `0x4fb03d`), then its scene (`0x79a870` at `0x77effe`): the sorted models' update
-    /// (`0x793450` at `0x79ab2f`), which models animate, their fade, tilt and the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
+    /// The world's target, where the world render sets its viewport (`0x681f60` at `0x4f905a` in
+    /// `0x4f8ea0` at `0x4fb03d`), then its scene (`0x79a870` at `0x77effe`): the sorted models'
+    /// update (`0x793450` at `0x79ab2f`), which models animate, their fade, tilt and the units'
+    /// pre-animate (`0x71fa90` at `0x73dadc`), then the time
     /// advance (`0x81c9c0` at `0x79ac08`), its key walk and the units' key handlers, then the
     /// animate (`0x821a20` at `0x79ac13`) sampling, composing and culling the batch alpha and
     /// posing the bones, Bevy's transform propagation, the cull, the joints, the cards and

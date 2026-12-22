@@ -296,7 +296,7 @@ fn a_reader_after_the_pose_set_sees_this_frames_camera() {
         .add_systems(Update, read_the_camera.after(CameraPoseSet));
     world_camera(&mut app);
     app.world_mut().resource_mut::<ViewDistance>().nearclip = 0.25;
-    app.world_mut().resource_mut::<WorldFrameRect>().0 = Some(RenderTargetInfo {
+    app.world_mut().resource_mut::<WorldViewSize>().0 = Some(RenderTargetInfo {
         physical_size: UVec2::new(800, 200),
         scale_factor: 1.0,
     });
@@ -306,7 +306,7 @@ fn a_reader_after_the_pose_set_sees_this_frames_camera() {
     assert_eq!(
         seen.1,
         Mat4::perspective_infinite_reverse_rh(0.5, 4.0, 0.25),
-        "the lens at the rect"
+        "the lens at the world's size"
     );
 }
 
@@ -371,10 +371,10 @@ fn a_parented_cameras_pose_is_left_alone() {
     );
 }
 
-/// A pick ahead of the world update unprojects through this frame's lens and rect (`0x5fe880` at
+/// A pick ahead of the world update unprojects through this frame's lens and size (`0x5fe880` at
 /// `0x4f9e76`), not the ones the last frame drew at; with no window it keeps the camera's size.
 #[test]
-fn a_pick_reads_the_lens_at_this_frames_rect() {
+fn a_pick_reads_the_lens_at_this_frames_size() {
     let mut app = step_app();
     let cam = world_camera(&mut app);
     app.update();
@@ -383,12 +383,12 @@ fn a_pick_reads_the_lens_at_this_frames_rect() {
         p.fov = 0.3;
     }
     let info = window_info(&window(&mut app));
-    let pick = |app: &App, rect| {
+    let pick = |app: &App, size| {
         let world = app.world();
         pick_camera(
             world.get::<Camera>(cam).unwrap(),
             world.get::<Projection>(cam).unwrap(),
-            rect,
+            size,
         )
     };
     let kept = pick(&app, None);

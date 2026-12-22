@@ -49,7 +49,7 @@ pub(super) fn update_pick_occlusion(
     let (Ok((camera, lens, cam_tf)), Ok(window)) = (camera.single(), window.single()) else {
         return;
     };
-    // The lens set again to the frame's rect (`0x5fe880` at `0x4f9e76`).
+    // The lens set again for the pick (`0x5fe880` at `0x4f9e76`), at the whole window's size.
     let camera = &pick_camera(camera, lens, Some(window_info(window)));
     // The probe's aim for a cursorless window, stepped and published here, where the frame first
     // aims: the object pick reads the same point, so both cast one ray.
@@ -1143,7 +1143,7 @@ pub(super) fn update_hover(
     let Some(((camera, lens, cam_tf), window)) = view else {
         return;
     };
-    // The lens set again to the frame's rect (`0x5fe880` at `0x4f9e76`).
+    // The lens set again for the pick (`0x5fe880` at `0x4f9e76`), at the whole window's size.
     let camera = &pick_camera(camera, lens, Some(window_info(window)));
     let Some(cursor) = window.cursor_position().or(probe_aim) else {
         return;

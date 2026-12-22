@@ -374,7 +374,7 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
         "::player::controller::seat",
         "::camera_shake::apply_camera_shake",
         "::cinematic::drive",
-        "::world_backdrop::lay_world_rect",
+        "::world_backdrop::size_world_view",
     ] {
         assert!(
             before(&update, writer, "::camera_step::set_world_camera"),

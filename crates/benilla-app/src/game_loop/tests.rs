@@ -344,7 +344,7 @@ const CENSUS: &[(&str, &str)] = &[
         "World/Camera",
     ),
     (
-        "benilla_app::world_backdrop::lay_world_rect",
+        "benilla_app::world_backdrop::size_world_view",
         "World/Camera",
     ),
     // The sound listener (`0x4c5b20`).
@@ -462,8 +462,8 @@ const CENSUS: &[(&str, &str)] = &[
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
 /// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
-    // The world render's viewport and target, ahead of its scene (`0x681f60` at `0x4f905a`), and the
-    // UI layer's projection (`0x4bee60` at `0x495431`).
+    // The world's target, where the world render sets its viewport ahead of its scene (`0x681f60` at
+    // `0x4f905a`), and the UI layer's projection (`0x4bee60` at `0x495431`).
     ("benilla_app::world_backdrop::", "Post/Scene"),
     ("benilla_world::camera_step::set_window_views", "Post/Scene"),
     // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
