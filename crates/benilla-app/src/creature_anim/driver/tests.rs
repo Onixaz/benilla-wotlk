@@ -1559,39 +1559,43 @@ fn a_landing_inside_the_frame_ends_the_jump() {
 }
 
 /// A slope's fall flicker leaves a playing landing alone: a fall start with no FALLING_FAR plays
-/// nothing (`0x73ad00`) and its landing re-picks only on a `0x40F` change (`0x73d2b0`,
-/// `0x73d33f`-`0x73d345`: the four directions and gravity off), so a change of any other bit
-/// (WALKING `0x100`, ROOT `0x800`) keeps it, while gravity off (`0x400`) re-picks.
+/// nothing (`0x73ad00`) and its quiet landing re-picks only on a `0x40F` flag change (`0x73d2b0`),
+/// so a `FALLING` or `SPLINE_ELEVATION` flicker keeps JumpLandRun (187). JumpLandRun sets no hold
+/// bit, so any other re-pick event cuts it: a walk-mode toggle (`0x740e77` -> `0x741096`), a root
+/// (`0x740ec9` -> `0x741096`), gravity off or a direction bit.
 #[test]
 fn a_fall_flicker_does_not_cut_the_landing() {
     let mut app = app();
     let unit = jumper(&mut app);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FALLING | move_flags::FORWARD,
-        speed: 7.0,
-        vertical_speed: 7.96,
-        ..Default::default()
-    });
-    app.update();
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD,
-        speed: 7.0,
-        landed: true,
-        ..Default::default()
-    });
-    app.update();
-    assert!(matches!(
-        mode(&app),
-        super::super::select::Mode::Land { id: 187, .. }
-    ));
+    let land = |app: &mut App| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FORWARD,
+            speed: 7.0,
+            vertical_speed: 7.96,
+            ..Default::default()
+        });
+        app.update();
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD,
+            speed: 7.0,
+            vertical_speed: -0.5,
+            landed: true,
+            ..Default::default()
+        });
+        app.update();
+        assert!(
+            matches!(mode(app), super::super::select::Mode::Land { id: 187, .. }),
+            "the forward landing plays JumpLandRun: {:?}",
+            mode(app)
+        );
+    };
+    land(&mut app);
     for (flags, landed) in [
         (move_flags::FALLING | move_flags::FORWARD, false),
         (move_flags::FORWARD, true),
         (move_flags::FORWARD | move_flags::SPLINE_ELEVATION, false),
-        (move_flags::FORWARD | move_flags::WALKING, true),
-        (move_flags::FORWARD | move_flags::ROOT, true),
     ] {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
@@ -1607,14 +1611,115 @@ fn a_fall_flicker_does_not_cut_the_landing() {
             mode(&app)
         );
     }
-    // A key change inside the `0x40F` mask still re-picks at once: gravity off is not a direction.
+    for (flags, landed) in [
+        (move_flags::FORWARD | move_flags::WALKING, true),
+        (move_flags::FORWARD | move_flags::ROOT, true),
+        (move_flags::FORWARD | move_flags::DISABLE_GRAVITY, false),
+        (move_flags::FORWARD | move_flags::STRAFE_LEFT, true),
+    ] {
+        land(&mut app);
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            speed: 7.0,
+            vertical_speed: -0.5,
+            landed,
+            ..Default::default()
+        });
+        app.update();
+        assert_eq!(
+            mode(&app),
+            super::super::select::Mode::Gait,
+            "flags {flags:?} are a re-pick event that cuts JumpLandRun"
+        );
+    }
+}
+
+/// JumpEnd (39) survives flag changes outside `0x40F` as the approximation of its hold bit `0x4`
+/// (`0x7380c2`, `0x71e36a`, `0x71df13`; #2060): a walk-mode toggle or root alone picks an idle and
+/// leaves it playing, while a direction bit re-picks the gait over it.
+#[test]
+fn jump_end_holds_through_flag_changes_as_the_hold_bit_approximation() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    // A jump in place, then touchdown at rest: JumpEnd 39.
     app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD | move_flags::DISABLE_GRAVITY,
-        speed: 7.0,
+        flags: move_flags::FALLING,
+        vertical_speed: 7.96,
         ..Default::default()
     });
     app.update();
-    assert_eq!(mode(&app), super::super::select::Mode::Gait);
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: MoveFlags::empty(),
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(matches!(
+        mode(&app),
+        super::super::select::Mode::Land { id: 39, .. }
+    ));
+    for flags in [move_flags::WALKING, move_flags::ROOT] {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            landed: true,
+            ..Default::default()
+        });
+        app.update();
+        assert!(
+            matches!(mode(&app), super::super::select::Mode::Land { id: 39, .. }),
+            "flags {flags:?} keep JumpEnd (hold bit 0x4 approximation): {:?}",
+            mode(&app)
+        );
+    }
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        mode(&app),
+        super::super::select::Mode::Gait,
+        "a direction bit re-picks the locomotion over JumpEnd"
+    );
+}
+
+/// An applied `SMSG_MONSTER_MOVE` re-picks the base (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`):
+/// a flag-neutral move changes no flag, speed or flying bit and still cuts an unheld Emerge (224).
+#[test]
+fn a_flag_neutral_monster_move_cuts_an_unheld_emerge() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    let playing = |app: &App, id: u16| {
+        app.world()
+            .entity(unit)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .is_playing_animation(nodes[&id])
+    };
+    app.update();
+    set_stand_state(&mut app, unit, 9);
+    app.update();
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    set_stand_state(&mut app, unit, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    assert!(playing(&app, 224));
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MonsterMoveCue::next());
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(0),
+        "the monster move re-picks Stand"
+    );
+    assert!(playing(&app, 0));
+    assert!(!playing(&app, 224), "Emerge cut");
 }
 
 /// A cast id is in the upper set, so a jump in place splits it: the key bone plays it and the legs

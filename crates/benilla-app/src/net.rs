@@ -47,8 +47,8 @@ pub(crate) use motion::{
 };
 pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
-    jump_seed, CreatureSwimming, FacingStep, RemoteBody, RemoteMotion, Spline, SplineStopped,
-    SwimFlyTransition, UnitMoveModes,
+    jump_seed, CreatureSwimming, FacingStep, MonsterMoveCue, RemoteBody, RemoteMotion, Spline,
+    SplineStopped, SwimFlyTransition, UnitMoveModes,
 };
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.

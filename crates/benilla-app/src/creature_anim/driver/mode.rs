@@ -73,6 +73,9 @@ pub(super) struct Frame<'a> {
     /// Whether this body's plays go to the anim trace; `subject` labels them (rider or mount).
     pub(super) traced: bool,
     pub(super) subject: &'a str,
+    /// The stamp of the last applied `SMSG_MONSTER_MOVE`: the handler re-picks the base
+    /// (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`).
+    pub(super) monster_move: u64,
 }
 
 /// The inputs of the base pick whose change is a re-pick event in 12340, each a caller of the
@@ -88,6 +91,8 @@ pub(crate) struct PickKey {
     walk: u32,
     /// The flying spline (`0x740ba0`, `0x73c8e0`).
     flying: bool,
+    /// An applied `SMSG_MONSTER_MOVE`, which re-picks the base (`0x73d28c`).
+    monster_move: u64,
     /// The creep vis flag `0x2` (`0x73c856`).
     stealthed: bool,
     /// The Special the movement asks for and the airborne freeze, the move events' pick.
@@ -139,6 +144,7 @@ impl PickKey {
             speed: f.mv.speed.to_bits(),
             walk: f.walk.to_bits(),
             flying: f.mv.flying,
+            monster_move: f.monster_move,
             stealthed: f.mv.stealthed,
             special: f.special,
             airborne_frozen: f.airborne_frozen,
@@ -223,6 +229,7 @@ pub(super) fn run(
         net,
         traced,
         subject,
+        monster_move: _,
     } = f;
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
     // (`0x71e4e1`), as any base play takes it (`0x7385c0` through `0x71e400`).
@@ -255,7 +262,8 @@ pub(super) fn run(
     }
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
     let key = PickKey::of(&f, drv, player);
-    let event = drv.pick_key != Some(key);
+    let prev_key = drv.pick_key;
+    let event = prev_key != Some(key);
     drv.pick_key = Some(key);
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
     // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
@@ -429,9 +437,17 @@ pub(super) fn run(
                     override_id,
                     override_raw,
                 );
-            } else if landing_repicks(mv.flags, flags) {
-                // A re-picking movement-flag change (a direction or gravity off) re-picks from
-                // live state at once (`0x73d2b0`).
+            } else if id == 187
+                && prev_key.is_none_or(|p| p.landing_event_key() != key.landing_event_key())
+            {
+                // JumpLandRun sets no hold bit (`0x737ef0`), so any re-pick event (`0x73ac30`)
+                // arms the fresh pick over it; only a `FALLING`/`SPLINE_ELEVATION` flicker is no
+                // event (`0x73ad00` plays nothing; the quiet landing compares `0x40F`, `0x73d2b0`).
+                drv.mode = Mode::Gait;
+                drv.gait = None;
+            } else if id == 39 && landing_repicks(mv.flags, flags) {
+                // Approximation of JumpEnd's hold bit `0x4` (`0x7380c2`, `0x71e36a`; #2060): a
+                // direction or gravity-off flag change re-picks, other changes keep the clip.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             } else if oneshot_finished(player, anims, base(id), catalog) {
@@ -936,11 +952,24 @@ fn window_complete(drv: &AnimDriver, player: &AnimationPlayer) -> bool {
     })
 }
 
-/// Whether a flag change cuts the landing for the live pick. A fall that starts and lands again
-/// with no FALLING_FAR picks nothing (`0x73ad00` plays only on FALLING_FAR; `0x73d2b0` re-picks
-/// only when the `0x40F` bits — the four directions and gravity off — changed, `0x73d33f`,
-/// `0x73d345`), and a step-up's flag is no move event, so neither cuts it.
+/// Whether a flag change cuts JumpEnd 39 as an approximation of its hold bit `0x4` (`0x7380c2`,
+/// `0x71e36a`, `0x71df13`; #2060): a direction (`0x1`-`0x8`) or gravity-off (`0x400`) change
+/// re-picks, while a `FALLING`/`SPLINE_ELEVATION` flicker and other flag changes keep the clip.
 fn landing_repicks(now: move_flags::MoveFlags, at_landing: move_flags::MoveFlags) -> bool {
     let mask = move_flags::DIRECTIONS.bits() | move_flags::DISABLE_GRAVITY.bits();
     (now.bits() ^ at_landing.bits()) & mask != 0
+}
+
+impl PickKey {
+    /// This key with the fall-physics flicker ignored: a `FALLING`/`SPLINE_ELEVATION` change
+    /// and the airborne freeze it drives are no re-pick event (`0x73ad00` plays nothing without
+    /// `FALLING_FAR`; the quiet landing `0x73d2b0` re-picks only on a `0x40F` change).
+    fn landing_event_key(self) -> Self {
+        let quiet = move_flags::FALLING.bits() | move_flags::SPLINE_ELEVATION.bits();
+        Self {
+            flags: move_flags::MoveFlags::from_bits(self.flags.bits() & !quiet),
+            airborne_frozen: false,
+            ..self
+        }
+    }
 }

@@ -675,7 +675,7 @@ fn route_land_row8_picks_land_clip_from_touchdown_input() {
     assert_eq!(jump_land_pick(MoveFlags::empty()), Some(39));
     assert_eq!(jump_land_pick(move_flags::FORWARD), Some(187));
     assert_eq!(jump_land_pick(move_flags::BACKWARD), None);
-    // `Mode::Land` re-picks on any flag change.
+    // `Mode::Land` cuts on re-pick events (187) or a `0x40F` flag change for JumpEnd (39).
     assert!(!Special::Jump.interruptible_by_move());
 }
 

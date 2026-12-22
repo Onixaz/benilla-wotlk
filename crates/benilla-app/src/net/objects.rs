@@ -1229,6 +1229,13 @@ fn on_monster_move(
     } = ev
     {
         let entity = sc.index.0.get(&guid).copied();
+        if let Some(e) = entity {
+            // An applied monster move re-picks the base (`0x73c8e0` ends in `0x73ac30` at
+            // `0x73d28c`), path, snap or stop alike.
+            sc.commands
+                .entity(e)
+                .insert(crate::net::MonsterMoveCue::next());
+        }
         // The unit we drive builds the path on its own block, on the ground or on a deck; a seat's
         // path on a vehicle stays the rider's.
         let deck = |t: u64| sc.index.0.get(&t).is_some_and(|&te| sc.decks.contains(te));

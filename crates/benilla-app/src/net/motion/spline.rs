@@ -83,6 +83,20 @@ impl From<SplineCycle> for Cycle {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct SplineStopped(pub(crate) u32);
 
+/// One applied `SMSG_MONSTER_MOVE` or `_TRANSPORT`: the handler `0x73c8e0` re-picks the base at
+/// `0x73d28c` on every applied move, whether it starts a path, snaps or stops. Each receipt
+/// stamps a fresh sequence so a repeat still counts as a re-pick event.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MonsterMoveCue(pub(crate) u64);
+
+impl MonsterMoveCue {
+    /// A fresh stamp for one applied move.
+    pub(crate) fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 impl Spline {
     /// Average speed in yd/s (path length over duration); [`crate::creature_anim`] picks Walk or
     /// Run from it.
