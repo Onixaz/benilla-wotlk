@@ -62,6 +62,9 @@ bevy_light = { path = "third_party/bevy_light" }
 # bevy_asset 0.18.1, with the asset flush public so benilla runs it again after the render
 # (`third_party/bevy_asset/BENILLA.md`).
 bevy_asset = { path = "third_party/bevy_asset" }
+# mlua-sys 0.10.0, whose 5.1 traceback names a frame from its call site, with no search of the
+# globals for its function (`third_party/mlua-sys/BENILLA.md`).
+mlua-sys = { path = "third_party/mlua-sys" }
 
 # Two builds. `dev` (`cargo dev`): every run, probe, test and gate builds it, so they share one
 # set of compiled artifacts. `release` is built, never tested: to play (`cargo play`), to ship
