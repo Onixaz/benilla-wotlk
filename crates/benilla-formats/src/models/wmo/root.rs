@@ -251,6 +251,17 @@ pub struct WmoPortalInfo {
     pub plane: [f32; 4],
 }
 
+/// The root load's repair of a degenerate portal (`0x7d7582`-`0x7d75d2`): a plane whose distance is
+/// NaN becomes the level plane 800000 yd below (`0xa40570`), so every eye stands on its front side
+/// and the portal opens one way, where a NaN would pass the side test both ways.
+fn portal_plane(plane: [f32; 4]) -> [f32; 4] {
+    if plane[3].is_nan() {
+        [0.0, 0.0, 1.0, 800_000.0]
+    } else {
+        plane
+    }
+}
+
 /// One MOPR reference, 8 bytes: `portal` indexes [`WmoPortals::infos`], `group` is the neighbour
 /// behind it, and `side` (±1) is the half-space the camera must be in to enter.
 #[derive(Debug, Clone, Copy)]
@@ -285,7 +296,7 @@ pub fn parse_wmo_portals(bytes: &[u8]) -> WmoPortals {
                 .map(|r| WmoPortalInfo {
                     start_vertex: u16(r, 0),
                     count: u16(r, 2),
-                    plane: [f(r, 4), f(r, 8), f(r, 12), f(r, 16)],
+                    plane: portal_plane([f(r, 4), f(r, 8), f(r, 12), f(r, 16)]),
                 })
                 .collect()
         })
@@ -441,6 +452,22 @@ fn parse_wmo_doodads(bytes: &[u8]) -> (Vec<WmoDoodad>, Vec<WmoDoodadSet>) {
 mod tests {
     use super::super::test_bytes::{chunk, f3};
     use super::*;
+
+    /// A NaN distance takes the client's stand-in plane, normal and all; a sound plane is kept.
+    #[test]
+    fn a_nan_portal_plane_is_replaced() {
+        let mut mopt = Vec::new();
+        for plane in [[f32::NAN; 4], [1.0, 0.0, 0.0, -2.5]] {
+            mopt.extend_from_slice(&0u16.to_le_bytes());
+            mopt.extend_from_slice(&3u16.to_le_bytes());
+            for v in plane {
+                mopt.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let p = parse_wmo_portals(&chunk(b"TPOM", &mopt));
+        assert_eq!(p.infos[0].plane, [0.0, 0.0, 1.0, 800_000.0]);
+        assert_eq!(p.infos[1].plane, [1.0, 0.0, 0.0, -2.5]);
+    }
 
     #[test]
     fn parses_portal_vertices_infos_and_refs() {
