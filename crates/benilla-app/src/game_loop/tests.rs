@@ -513,6 +513,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     (
+        "benilla_app::occlusion::trace_occlusion_stats",
+        "Render/World",
+    ),
+    (
         "benilla_world::rig_anim::compose::finalize_rig_worlds",
         "Post/Scene",
     ),

@@ -157,6 +157,8 @@ impl Plugin for OcclusionPlugin {
                     .in_set(WorldWork::Scene)
                     .in_set(benilla_world::schedule::SceneQueries)
                     .after(benilla_world::schedule::SceneModels)
+                    // The world render sets the projection (`0x872c10` at `0x4f9086`) before the scene (`0x4f909f`).
+                    .after(bevy::camera::CameraUpdateSystems)
                     .before(bevy::app::AnimationSystems)
                     .before(crate::go_anim::AnimKeyFire)
                     .before(benilla_world::doodad_anim::DoodadGateSet)
