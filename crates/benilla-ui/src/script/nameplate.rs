@@ -880,7 +880,7 @@ impl Plate {
             f.disabled_layers |= 1 << DrawLayer::Highlight.index();
         }
         // The plate constructor (`0x98f790`) marks it explicitly protected, so `WorldFrame` is too.
-        model.protected_frames.insert(frame);
+        model.mark_protected(frame);
         let strata = model
             .arena
             .frame(world)

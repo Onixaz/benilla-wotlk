@@ -206,9 +206,14 @@ pub(crate) struct Model {
     /// Frames inside their XML load, from its start to their `<Frames>` (`+0x130`, set at
     /// `0x4903b2`, cleared at `0x490421`): their show, hide and enable scripts stay quiet.
     pub(crate) xml_loading: HandleSet<FrameHandle>,
-    /// Frames whose XML explicitly sets protection; dependencies are derived on demand.
+    /// Frames whose XML explicitly sets protection; dependencies are derived on demand. Written
+    /// through [`Self::mark_protected`], which moves `protection_epoch`.
     pub(crate) protected_frames: HandleSet<FrameHandle>,
     pub(crate) protection_cache: std::cell::RefCell<super::object::protection::Cache>,
+    /// Moves on every write that can change which ids are protected: an explicit mark, an anchor
+    /// retarget, a reparent, or a layout write that names nothing. Size, offset and show writes
+    /// leave it, so the protected gate in combat does not rebuild the set per layout call.
+    pub(crate) protection_epoch: u64,
     /// Per model file, a pane clock's sequences and bounds, read by the host off the `MD20`.
     pub(crate) model_facts: HashMap<String, std::sync::Arc<crate::widget::ModelFileFacts>>,
     /// Model files a pane named that are still loading: the host hands their facts over as each lands.
@@ -1379,6 +1384,7 @@ impl Model {
             xml_loading: HandleSet::default(),
             protected_frames: HandleSet::default(),
             protection_cache: Default::default(),
+            protection_epoch: 0,
             model_facts: HashMap::new(),
             model_files_loading: HashSet::new(),
             model_instances: 0,
@@ -1753,8 +1759,42 @@ impl Model {
         id
     }
 
+    /// Marks frame `h` explicitly protected.
+    pub(crate) fn mark_protected(&mut self, h: FrameHandle) {
+        if self.protected_frames.insert(h) {
+            self.touch_protection();
+        }
+    }
+
+    /// A write that may change which ids are protected: protection climbs parents and anchor
+    /// targets, so every retarget and reparent passes here, as does a layout write naming nothing.
+    pub(crate) fn touch_protection(&mut self) {
+        self.protection_epoch = self.protection_epoch.wrapping_add(1);
+    }
+
+    /// A write to node `id`'s own parent or anchor targets. Protection flows from a node to its
+    /// parent and targets, and a node's own comes only from its children and dependents, so moving
+    /// a node the current set holds unprotected changes no id's protection.
+    fn touch_protection_of(&mut self, id: Option<u32>) {
+        let unprotected = id.is_some_and(|id| {
+            self.protection_cache
+                .borrow()
+                .unprotected_at(self.protection_epoch, id)
+        });
+        if !unprotected {
+            self.touch_protection();
+        }
+    }
+
     /// A layout write that names no node; a missed call is caught by `WOW_LAYOUT_VERIFY`.
     pub(crate) fn touch_layout(&mut self) {
+        // It may be any write, an anchor's among them.
+        self.touch_protection();
+        self.touch_layout_unnamed();
+    }
+
+    /// [`Self::touch_layout`] for a write whose effect on protection its caller accounted for.
+    fn touch_layout_unnamed(&mut self) {
         // Naming nothing, the next resolve derives the graph in full: slow, never wrong.
         self.give_up_naming();
         self.bump_layout_epoch();
@@ -1792,6 +1832,7 @@ impl Model {
     /// A `SetParent` under `root`: only the subtree's scale moves, as anchor targets are ids fixed
     /// at `SetPoint`. Addon pools reparent hundreds of frames a redraw, so this stays precise.
     pub(crate) fn touch_layout_reparent(&mut self, root: FrameHandle) {
+        self.touch_protection_of(self.frame_to_id.get(&root).copied());
         let mut subtree = vec![root];
         let mut at = 0;
         while at < subtree.len() {
@@ -1814,6 +1855,7 @@ impl Model {
     /// A write changed frame `h`'s anchor targets; `old` and `new` are its full target lists, so
     /// the cached edges are re-pointed. Falls back to `touch_layout` when the scope refuses.
     pub(crate) fn touch_layout_retarget_frame(&mut self, h: FrameHandle, old: &[u32], new: &[u32]) {
+        self.touch_protection_of(self.frame_to_id.get(&h).copied());
         match self.frame_to_id.get(&h).copied() {
             // Not in the graph yet: adopting it takes its current anchors' edges whole.
             Some(id) if self.layout_touched.is_some() && !self.layout_scope.has_node(id) => {
@@ -1825,7 +1867,7 @@ impl Model {
             {
                 self.touch_layout_node(id);
             }
-            _ => self.touch_layout(),
+            _ => self.touch_layout_unnamed(),
         }
     }
 
@@ -1836,6 +1878,7 @@ impl Model {
         old: &[u32],
         new: &[u32],
     ) {
+        self.touch_protection_of(self.region_to_id.get(&rh).copied());
         match self.region_to_id.get(&rh).copied() {
             Some(id) if self.layout_touched.is_some() && !self.layout_scope.has_node(id) => {
                 self.touch_layout_node(id);
@@ -1845,7 +1888,7 @@ impl Model {
             {
                 self.touch_layout_node(id);
             }
-            _ => self.touch_layout(),
+            _ => self.touch_layout_unnamed(),
         }
     }
 
