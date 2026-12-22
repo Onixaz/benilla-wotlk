@@ -62,13 +62,23 @@ fn on_world_states(
     In(ev): In<SessionEvent>,
     mut states: ResMut<WorldStates>,
     mut ui: ResMut<UiEvents>,
+    pending: Option<ResMut<crate::area::ZoneSoundRefreshPending>>,
 ) {
     if let SessionEvent::WorldStates {
         scope,
         states: pairs,
     } = ev
     {
+        // `0x5269e5` writes the state, refreshes the map, fires `UPDATE_WORLD_STATES`, then calls
+        // the zone sound refresh (`0x526a1f` -> `0x4c6710`); the init arm does none of the last
+        // (`0x5269bd`-`0x5269e4`). The client idle runs the refresh before the zone sounds' idle.
+        let update = scope.is_none();
         world_states(scope, pairs, &mut states, &mut ui);
+        if update {
+            if let Some(mut pending) = pending {
+                pending.0 = true;
+            }
+        }
     }
 }
 
@@ -112,7 +122,7 @@ fn weather(
 
 /// `SMSG_INIT_WORLD_STATES` and `SMSG_UPDATE_WORLD_STATE` share one setter, as in the reference.
 /// An init first records `(map, zone, area)` as the UI's display filter, then writes its pairs
-/// (`0x526530`). The setter fires `ARENA_SEASON_WORLD_STATE` as the season moves (`0x5494db`); then an update refreshes the map and fires `UPDATE_WORLD_STATES` whatever it wrote (`0x526a17`), an init only when its filter or any pair moved (`0x5269bd`, `0x5269d1`).
+/// (`0x526530`). The setter fires `ARENA_SEASON_WORLD_STATE` as the season moves (`0x5494db`); then an update refreshes the map, fires `UPDATE_WORLD_STATES` whatever it wrote (`0x526a17`) and re-runs the zone sound refresh (`0x526a1f` -> `0x4c6710`), an init only when its filter or any pair moved (`0x5269bd`, `0x5269d1`) and never the sound refresh.
 fn world_states(
     scope: Option<(u32, u32, u32)>,
     states: Vec<(u32, u32)>,

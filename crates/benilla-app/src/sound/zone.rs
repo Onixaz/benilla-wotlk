@@ -1,20 +1,23 @@
-//! Zone music and ambience: the area-driven schedulers over the kit player.
+//! Zone music and ambience: the slot-driven schedulers over the kit player.
 //!
-//! The zone update's sound state (`0x78e9a0` at `0x78f15b`: each effective id from the step
-//! sample's inside verdict and exact group and whole-WMO `WMOAreaTable` rows, outdoors the leaf
-//! `AreaTable` row then its zone) → `ZoneMusic`/`SoundAmbience`/`ZoneIntroMusicTable` →
-//! SoundEntries kits → streamed MP3/WAV.
+//! The area sound steps (`0x78e9a0` at `0x78f15b` and `0x78eeb0`, and `0x4c6710` from a world-state
+//! update) write the zone sound slots (`crate::sound::zone_slots`): slot 0 the area's music,
+//! ambience and reverb, slot 5 its intro, slot 1/6 the `WorldStateZoneSounds` override, slot 8 the
+//! weather ambience, slot 9 the underwater bed and reverb, slot 10 the screen effect's ambience
+//! and music. Each idle the selectors `0x4c88b0` and `0x4c86f0` walk slots 10 down to 0 for the day
+//! and night (`0x4c9910`).
 //!
-//! Music: same-zone tracks are spaced by a random per-phase silence interval. A zone-music change
-//! or world entry arms the next start to −1, so the incoming track opens that tick at full volume:
-//! no fade-in primitive is called on a music slot. A start that plays nothing (no kit, a file
-//! missing from the archive, a failed open) leaves that deadline armed, so every tick retries with
-//! a fresh weighted pick: a missing file costs a tick, not the zone.
+//! Music: slots 0, 1 and 2 keep a track's silence interval (`0x4c87d0`, `0x4c8ab0`); the other
+//! slots have no delay. A zone-music change arms the start at once, so the incoming track opens
+//! that tick at full volume: no fade-in primitive is called on a music slot. A start that plays
+//! nothing (no kit, a file missing from the archive, a failed open) is retried every tick with a
+//! fresh weighted pick: a missing file costs a tick, not the zone.
 //!
-//! Server-pushed music (`SMSG_PLAY_MUSIC`) takes the same slot. The server re-pushes an event track
-//! to loop it (the Darkmoon Faire every 5 s, vmangos `go_scripts.cpp:318`), so a push for the kit
-//! already playing is a no-op, the reference's early-out. Any other push takes the slot as a
-//! zone-music change does; the reference's handler is untraced.
+//! Server-pushed music (`SMSG_PLAY_MUSIC`) writes slot 3 (`0x5267fc` -> `0x4c92b0`) and outranks
+//! the zone slots until its track finishes, when `0x4c90c0` clears it. The server re-pushes an
+//! event track to loop it (the Darkmoon Faire every 5 s, vmangos `go_scripts.cpp:318`): a push
+//! for the kit already playing leaves the selector on the playing kit (`0x4c9a0b`), so it is a
+//! no-op.
 //!
 //! Ambience: an area, interior, day/night or ghost change crossfades over 5.0 s; submerge/emerge is
 //! instant. Day is 05:30 ≤ t < 21:00 on the server-synced clock, a hard step with no fade. The bed
@@ -39,6 +42,7 @@ use benilla_world::lighting::GameClock;
 
 use super::kit::{play_kit_ext, KitRef, Latch, PlayExtras, SoundCategory, SoundKits, Volume};
 use super::mixer::{self, StreamingSoundHandle};
+use super::zone_slots::{self, DesiredMusic, ZoneSoundSlots};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The zone-to-audio catalog; absent when the client data did not load.
@@ -57,9 +61,6 @@ pub(crate) struct ScreenEffects(pub(crate) benilla_formats::ScreenEffectCatalog)
 /// Aura effect id `0x104` (`260`): `Spell.dbc` `EffectApplyAuraName` for a screen-effect aura
 /// (`0x4f88b0`).
 const AURA_SCREEN_EFFECT: u32 = 260;
-
-/// The underwater ambience kit `0x4c8630` writes into slot 9.
-const UNDERWATER_BED: u32 = 4209;
 
 /// `ScreenEffect.dbc` row for a ghost outside an arena (`0x4f88b0`).
 const SCREEN_EFFECT_GHOST: u32 = 1;
@@ -111,33 +112,16 @@ fn active_screen_effect_id(
     0
 }
 
-/// Slot-10 zone-sound override from `ScreenEffect.dbc` (`0x4f7020` -> `0x4c8fa0`):
-/// `(ambience_kit, zone_music_row)`.
-/// - `ambience_kit`: `Some(kit)` (including `Some(0)` silence) when `SoundAmbienceID` resolves
-///   in `SoundAmbience.dbc`; `None` otherwise so lower slots (underwater, weather, area) run.
-/// - `zone_music_row`: `ZoneMusicID` when it resolves in `ZoneMusic.dbc`; `0` otherwise.
-fn screen_effect_sound_override(
+/// `0x4f7020`'s sound leg: the screen effect row's `SoundAmbienceID` and `ZoneMusicID` (`+0x20`,
+/// `+0x24`), or `(0, 0)` when no row; `0x4c8fa0` writes them into slot 10.
+fn screen_effect_sound_ids(
     effects: Option<&benilla_formats::ScreenEffectCatalog>,
-    areas: &AreaSoundCatalog,
     effect_id: u32,
-    phase: usize,
-) -> (Option<u32>, u32) {
+) -> (i32, i32) {
     let Some(row) = effects.and_then(|e| e.get(effect_id)) else {
-        return (None, 0);
+        return (0, 0);
     };
-    let ambience = (row.sound_ambience_id != 0)
-        .then(|| {
-            areas
-                .ambience_row(row.sound_ambience_id)
-                .map(|a| a.kits[phase])
-        })
-        .flatten();
-    let music = if row.zone_music_id != 0 && areas.zone_music(row.zone_music_id).is_some() {
-        row.zone_music_id
-    } else {
-        0
-    };
-    (ambience, music)
+    (row.sound_ambience_id as i32, row.zone_music_id as i32)
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -176,18 +160,6 @@ fn phase(clock: &GameClock) -> usize {
         0
     } else {
         1
-    }
-}
-
-/// The selector's two forced ambience beds ahead of weather and zone (`0x4c86f0`): slot 10's
-/// `ScreenEffect` ambience (`0x4c8fa0` -> `0x4c8c90`), else slot 9's underwater bed (`0x4c8630`).
-fn forced_bed(override_ambience: Option<u32>, submerged: bool) -> Option<u32> {
-    if let Some(kit) = override_ambience {
-        Some(kit)
-    } else if submerged {
-        Some(UNDERWATER_BED)
-    } else {
-        None
     }
 }
 
@@ -246,13 +218,11 @@ fn fade_in_gain(fade: &mut Option<FadeIn>, now: f64) -> f32 {
 
 /// Scheduler state and the held stream handles; non-Send, as the handles are not `Sync`.
 pub(super) struct ZoneAudio {
-    /// The `ZoneMusic` row currently scheduled (0 = none).
+    /// The SoundEntries kit the music selector `0x4c88b0` last picked (0 = none), for the
+    /// zone-update tests.
     zone_music: u32,
-    /// The last slot-10 `ScreenEffect` `ZoneMusic` override acted on (0 = none).
-    override_music: u32,
-    /// Whether `zone_music` comes from slot 10 (`ScreenEffect`): no silence delay between plays
-    /// (`0x4c87d0`, `0x4c9910`).
-    music_is_override: bool,
+    /// The last slot-10 `ScreenEffect` row id written into slot 10 (`0x4f7020` -> `0x4c8fa0`).
+    screen_effect: Option<u32>,
     /// The music slot: a zone track, an intro, or a server-pushed event track.
     music: Option<StreamingSoundHandle<kira::sound::FromFileError>>,
     music_watch: mixer::StreamWatch,
@@ -260,6 +230,9 @@ pub(super) struct ZoneAudio {
     /// compared against.
     music_kit: u32,
     music_kit_vol: f32,
+    /// The silence interval the started track's finished callback uses (`0x4c8ab0`/`0x4c9080`).
+    music_silence_min: u32,
+    music_silence_max: u32,
     /// The Lua `PlayMusic` slot, as in the reference: a second music stream beside the zone
     /// track's, driven only by `PlayMusic`/`StopMusic`.
     lua_music: Option<StreamingSoundHandle<kira::sound::FromFileError>>,
@@ -267,9 +240,6 @@ pub(super) struct ZoneAudio {
     /// `SetLoopCount(-1)`, where this slot restarts it.
     lua_music_path: Option<String>,
     lua_music_watch: mixer::StreamWatch,
-    /// When the next zone track starts (`Time::elapsed_secs_f64`); `None` while one plays or the
-    /// zone has no music. A due start that plays nothing leaves it set, so the next frame retries.
-    next_track_at: Option<f64>,
     /// Music paths already warned about, so a retry every frame reports a bad file once.
     unplayable: std::collections::HashSet<String>,
     /// The camera shot last stopped for, as [`SoundConfig::cinematic_shot`]; a new one runs
@@ -287,13 +257,7 @@ pub(super) struct ZoneAudio {
     ambience_opening: Option<OpeningBed>,
     /// The playing bed's starvation meter: it reads from the archive as it plays.
     ambience_watch: mixer::StreamWatch,
-    /// Intro row id to last-played time (secs), against `MinDelayMinutes`.
-    intro_last: std::collections::HashMap<u32, f64>,
     area: Option<u32>,
-    /// The last sound state the zone step resolved (`0x78e9a0` at `0x78f15b`).
-    step: crate::area::ZoneSoundState,
-    /// Last submersion state; a flip makes the ambience swap instant.
-    was_underwater: bool,
     rng: u32,
 }
 
@@ -301,16 +265,16 @@ impl Default for ZoneAudio {
     fn default() -> Self {
         Self {
             zone_music: 0,
-            override_music: 0,
-            music_is_override: false,
+            screen_effect: None,
             music: None,
             music_watch: mixer::StreamWatch::new("zone music"),
             music_kit: 0,
             music_kit_vol: 1.0,
+            music_silence_min: 0,
+            music_silence_max: 0,
             lua_music: None,
             lua_music_path: None,
             lua_music_watch: mixer::StreamWatch::new("Lua music"),
-            next_track_at: None,
             unplayable: std::collections::HashSet::new(),
             cinematic_shot: None,
             ambience_kit: 0,
@@ -319,10 +283,7 @@ impl Default for ZoneAudio {
             ambience_fade_in: None,
             ambience_opening: None,
             ambience_watch: mixer::StreamWatch::new("ambience"),
-            intro_last: std::collections::HashMap::new(),
             area: None,
-            step: crate::area::ZoneSoundState::default(),
-            was_underwater: false,
             rng: 0x1234_5677,
         }
     }
@@ -342,15 +303,6 @@ impl ZoneAudio {
     /// it stays true across the loop's restart gap and a sound restart.
     fn lua_slot_live(&self) -> bool {
         self.lua_music_path.is_some()
-    }
-
-    /// Uniform silence interval (ms) in `[min, max]` for the phase.
-    fn silence_ms(&mut self, min: u32, max: u32) -> u32 {
-        if max > min {
-            min + self.rand() % (max - min + 1)
-        } else {
-            min
-        }
     }
 }
 
@@ -393,10 +345,24 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
         }
         Err(e) => warn!("sound: screen-effect catalog failed to load: {e:#}"),
     }
+    let loaded = {
+        let mut chain = assets.chain.lock_recover();
+        benilla_formats::load_world_state_zone_sounds(&mut chain)
+    };
+    match loaded {
+        Ok(cat) => {
+            info!(
+                "sound: {} rows in the world-state zone sound table",
+                cat.len()
+            );
+            commands.insert_resource(zone_slots::ZoneSoundOverrides::from_catalog(&cat));
+        }
+        Err(e) => warn!("sound: world-state zone sound table failed to load: {e:#}"),
+    }
 }
 
-/// The per-frame scheduler: area and phase changes, the silence timer, the next track, and the
-/// stream volumes.
+/// The per-frame scheduler: the screen effect, underwater and weather slots, the music and
+/// ambience selectors (`0x4c88b0`, `0x4c86f0`), the next track, and the stream volumes.
 pub(super) fn zone_audio(
     mut zone: NonSendMut<ZoneAudio>,
     mut out: NonSendMut<SoundOutput>,
@@ -409,11 +375,10 @@ pub(super) fn zone_audio(
     // The stream watch compares against wall time, not the paced virtual clock.
     real: Res<Time<bevy::time::Real>>,
     world: benilla_world::world_point::WorldPoint,
-    weather: Res<super::weather::WeatherAmbience>,
+    mut slots: ResMut<ZoneSoundSlots>,
     screen_effect: ScreenEffectInput,
     movie: Option<Res<crate::ui_movie::MoviePlaying>>,
     ids: Option<Res<crate::area::ZoneIds>>,
-    sound: Option<Res<crate::area::ZoneSoundState>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -421,132 +386,144 @@ pub(super) fn zone_audio(
     let now = time.elapsed_secs_f64();
     let phase = phase(&clock);
     let zone = &mut *zone;
+    let slots = &mut *slots;
     let in_movie = movie.as_deref().is_some_and(|m| m.is_playing());
     let music_on = config.music_on(in_movie);
+    let ambience_on = config.ambience_on(in_movie);
 
     // Each camera shot's music stop; ambience is untouched. Ahead of the cover's hold arm, which
     // returns, so the stop is not deferred to the reveal.
-    apply_cinematic_shot(zone, config.cinematic_shot, now);
+    apply_cinematic_shot(zone, slots, config.cinematic_shot, now);
 
     // The loading cover kills the world soundscape, as the reference's loading screen sits over
-    // a torn-down world; resetting `area`/`interior` makes the reveal a fresh zone entry.
+    // a torn-down world.
     if config.world_hold {
-        stop_world_soundscape(zone, "loading cover");
+        stop_world_soundscape(zone, slots, "loading cover");
         return;
     }
 
+    // The area the zone update resolved at its step (`ZoneIds.area`, `0x78f020`), never the
+    // per-frame world state.
+    zone.area = ids.as_deref().and_then(crate::area::ZoneIds::sound_area);
+
+    // `0x4c9910`: the idle writes the time of day before selecting; the intro cooldown array is
+    // `SoundEntries` max id + 1 (`0x4c9330`).
+    slots.time_of_day = phase;
+    slots.intro_table_len = kits.catalog().max_id().saturating_add(1);
+
+    // `0x4f88b0` -> `0x4f7020`: the screen effect's row writes slot 10 (`0x4c8fa0`).
     let effect_id = screen_effect.active_id();
-    let (override_ambience, override_music) = screen_effect_sound_override(
-        screen_effect.effects.as_deref().map(|e| &e.0),
-        &areas.0,
-        effect_id,
-        phase,
-    );
+    if zone.screen_effect != Some(effect_id) {
+        zone.screen_effect = Some(effect_id);
+        let (ambience_id, music_id) =
+            screen_effect_sound_ids(screen_effect.effects.as_deref().map(|e| &e.0), effect_id);
+        let cx = zone_slots::music_context(now, Some(&config), movie.as_deref());
+        slots.set_override_zone_sounds(Some(&areas.0), ambience_id, music_id, cx);
+    }
 
-    // ---- area, interior, or ScreenEffect music change (slot 10 > WMO > terrain chain) ----
-    // The area is the one the zone update resolved at its step (`ZoneIds.area`, `0x78f020`), and
-    // the sound state is what `0x78e9a0` wrote there (`0x78f15b`), never the per-frame world state.
-    let area = ids.as_deref().and_then(crate::area::ZoneIds::sound_area);
-    let step = sound.as_deref().copied().unwrap_or_default();
-    if area != zone.area || step != zone.step || override_music != zone.override_music {
-        zone.area = area;
-        zone.step = step;
-        zone.override_music = override_music;
-        let (music_row, intro, is_override) = if override_music != 0 {
-            (override_music, None, true)
-        } else {
-            // `0x78e9a0` passes the effective `ZoneMusic` and `ZoneIntroMusicTable` ids to
-            // `0x4c8d80` and `0x4c8cf0`; the intro row resolves by that id.
-            let intro = areas.0.intro(step.intro_sound);
-            (step.zone_music, intro, false)
-        };
+    // `0x5fe7c4` -> `0x4c8630`: the camera's underwater status writes slot 9's bed.
+    let underwater = world.submersion().is_water();
+    let underwater_changed = slots.set_underwater_status(underwater);
 
-        zone.music_is_override = is_override;
-        if music_row != zone.zone_music {
-            zone.zone_music = music_row;
-            // The fade finishes on the audio thread after the handle drops.
-            if let Some(mut h) = zone.music.take() {
-                h.stop(mixer::fade(MUSIC_FADE_OUT_MS));
+    // ---- music: reap a finished track (`0x4c8ab0`/`0x4c9080`/`0x4c90c0`), then the selector's
+    // pick and the zone update's transition (`0x4c9910`) ----
+    if zone
+        .music
+        .as_ref()
+        .is_some_and(|h| h.state() == kira::sound::PlaybackState::Stopped)
+    {
+        zone.music = None;
+        let ended_kit = zone.music_kit;
+        zone.music_kit = 0;
+        zone.music_kit_vol = 1.0;
+        zone.music_watch.reset();
+        slots.music_playing = None;
+        if ended_kit != 0 {
+            slots.music_finished(
+                slots.music_current_kind,
+                ended_kit,
+                zone.music_silence_min,
+                zone.music_silence_max,
+                music_on,
+                now,
+                config.zone_music_no_delay,
+                zone.rand(),
+            );
+        }
+    }
+    let desired = slots.desired_music_kit(music_on, now, config.zone_music_no_delay);
+    zone.zone_music = match desired {
+        DesiredMusic::Kit { kit, .. } => kit,
+        _ => 0,
+    };
+
+    // Under the Lua flag the zone update bails before the transition (`0x4c9a16`); under a
+    // cinematic it skips it (`0x4c9a5d`), and the next tick retries once the flag clears.
+    if !zone.lua_slot_live() && !config.music_suppressed {
+        match desired {
+            // `0x4c9a44`: a slot 0/1/2 track waits out its silence interval.
+            DesiredMusic::Delay => {}
+            DesiredMusic::Off | DesiredMusic::None => {
+                // Transition with type >= 11 stops the current sound and leaves kit 0.
+                if let Some(mut h) = zone.music.take() {
+                    h.stop(mixer::fade(MUSIC_FADE_OUT_MS));
+                    if music_on {
+                        info!("zone music: stopped, no slot carries music");
+                    } else {
+                        info!("zone music: faded out, music is off");
+                    }
+                    zone.music_watch.reset();
+                    zone.music_kit = 0;
+                    zone.music_kit_vol = 1.0;
+                }
+                slots.music_playing = None;
+                slots.music_current_kind = desired.kind();
             }
-            let kit = zone_music_row(&areas.0, music_row).map(|m| m.sounds[phase]);
-            begin_zone_music(zone, intro, kit, now, |zone, kit| {
-                music_on && start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit)
-            });
-        } else if is_override && zone.music.is_none() && music_row != 0 {
-            // Slot 10 (`0x4c87d0`) has no silence delay, so entering an override whose row matches
-            // the zone's cancels any pending silence interval (`0x4c8d80`).
-            zone.next_track_at = Some(now);
+            DesiredMusic::Kit {
+                kit,
+                kind,
+                silence_min,
+                silence_max,
+            } => {
+                // `0x4c9a3e`: the same kit still playing is left alone.
+                if !(slot_holds(zone.music_kit, kit, zone.music.as_ref().map(|h| h.state()))
+                    && slots.music_playing == Some(kit))
+                {
+                    // The outgoing stream fades over the music slot's 4.0 s while the new
+                    // one opens; a failed open retries next tick.
+                    if let Some(mut h) = zone.music.take() {
+                        h.stop(mixer::fade(MUSIC_FADE_OUT_MS));
+                    }
+                    zone.music_watch.reset();
+                    zone.music_kit = 0;
+                    zone.music_kit_vol = 1.0;
+                    slots.music_playing = None;
+                    if start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit) {
+                        zone.music_silence_min = silence_min;
+                        zone.music_silence_max = silence_max;
+                        slots.music_playing = Some(kit);
+                        slots.music_current_kind = kind;
+                    }
+                }
+            }
         }
     }
 
-    // ---- ambience: the reference's selector (`0x4c86f0`) ranks slot 10 ScreenEffect > slot 9
-    // submerged > slot 8 weather > interior/zone day/night; non-submersion swaps crossfade over
-    // 5.0 s ----
+    // ---- ambience: the selector (`0x4c86f0`) ranks the slots 10 down to 0; slot 8 is skipped
+    // indoors; a non-submersion swap crossfades over 5.0 s ----
     reap_stopped_bed(zone);
-    // The selector picks nothing while ambience is off (`0x4c86f0`), so the bed fades out.
-    let desired = if !config.ambience_on(in_movie) {
-        0
-    } else if let Some(bed) = forced_bed(override_ambience, world.submersion().is_water()) {
-        bed
-    } else if weather.0 != 0 && !step.inside {
-        // Slot 8 is skipped while the zone step's inside flag is set (`0x4c87a4` reads
-        // `0xb4aa94`, written by `0x78e9a0` at `0x4c8600`), and the swap crossfades.
-        weather.0
-    } else {
-        // `0x78e9a0` passes the effective `SoundAmbience` id to `0x4c8c90`.
-        areas
-            .0
-            .ambience_row(step.ambience)
-            .map(|a| a.kits[phase])
-            .unwrap_or(0)
-    };
+    let desired_bed = slots.desired_ambience_kit(ambience_on);
+    let desired = u32::try_from(desired_bed.kit).unwrap_or(0);
     if desired != zone.ambience_kit {
-        // Submerge/emerge takes the reference's no-fade branch.
-        let fade_ms = if world.submersion().is_water() != zone.was_underwater {
+        // Submerge/emerge takes the reference's no-fade branch (`sm_bUnderwaterChanged`).
+        let fade_ms = if underwater_changed {
             0
         } else {
             AMBIENCE_TRANSITION_FADE_MS
         };
         swap_ambience(zone, &out, &mut kits, &assets, desired, fade_ms);
     }
-    zone.was_underwater = world.submersion().is_water();
     land_ambience(zone, &mut out, &config, now);
-
-    // ---- music transport ---- Reap a finished track and schedule the next after a silence
-    // interval (or immediately for slot-10 ScreenEffect overrides, `0x4c87d0`/`0x4c9910`).
-    if let Some(h) = &zone.music {
-        if h.state() == kira::sound::PlaybackState::Stopped {
-            zone.music = None;
-            let zm = zone.zone_music;
-            zone.next_track_at = if zone.music_is_override {
-                (zm != 0).then_some(now)
-            } else {
-                next_track_time(zone, &areas.0, zm, phase, now, config.zone_music_no_delay)
-            };
-        }
-    }
-    // The deadline passed: start the next track. Under the Lua flag the reference's update bails
-    // before the music transition (`0x4c9a16`), and under a cinematic it skips it (`0x4c9a5d`); here
-    // the start is refused at the slot and the deadline stays armed, so the track starts once the
-    // flag clears or the cinematic ends, the same outcome.
-    if zone.next_track_at.is_some_and(|t| now >= t) && zone.music.is_none() {
-        let kit = zone_music_row(&areas.0, zone.zone_music).map(|m| m.sounds[phase]);
-        pump_zone_music(zone, kit, |zone, kit| {
-            music_on && start_music_stream(zone, &mut out, &mut kits, &assets, &config, kit)
-        });
-    }
-    // With music off the selector picks nothing (`0x4c88b0`) and the update moves the slot to
-    // silence with its own 4.0 s fade (`0x4c9910`), unless a Lua track holds it; the track's end
-    // leaves the next start due at once.
-    if !music_on && !zone.lua_slot_live() {
-        if let Some(mut h) = zone.music.take() {
-            h.stop(mixer::fade(MUSIC_FADE_OUT_MS));
-            info!("zone music: faded out, music is off");
-            zone.music_watch.reset();
-            zone.music_kit = 0;
-            zone.next_track_at = Some(now);
-        }
-    }
 
     // ---- per-frame volumes (sliders are live) ----
     if let Some(h) = &mut zone.music {
@@ -580,100 +557,26 @@ pub(super) fn zone_audio(
 /// shot at `0x527ff4` and for each next one at `0x52359f`), so a Lua track started mid-cinematic
 /// is stopped and its flag cleared at the next shot. The end writes no music deadline: the start
 /// stop-all-music left due fires once the cinematic flag stops refusing it (`0x4c9a5d`).
-fn apply_cinematic_shot(zone: &mut ZoneAudio, shot: Option<(u64, usize)>, now: f64) {
+fn apply_cinematic_shot(
+    zone: &mut ZoneAudio,
+    slots: &mut ZoneSoundSlots,
+    shot: Option<(u64, usize)>,
+    now: f64,
+) {
     if shot == zone.cinematic_shot {
         return;
     }
     zone.cinematic_shot = shot;
     if shot.is_some() {
-        stop_all_music(zone, now);
+        stop_all_music(zone, slots, now);
         info!("music: stopped for a cinematic shot");
     }
-}
-
-fn zone_music_row(cat: &AreaSoundCatalog, _id: u32) -> Option<&benilla_formats::ZoneMusicEntry> {
-    cat.zone_music(_id)
-}
-
-/// When the next track starts after this one ends, as the reference schedules it: `now` plus the
-/// row's random per-phase silence interval, or `now` under `SoundZoneMusicNoDelay`. That CVar
-/// removes only the same-zone gap; a zone change is immediate either way. Its
-/// `== 0 → now + 6000 ms` arm is not a cold start: world entry never reaches this function.
-fn next_track_time(
-    zone: &mut ZoneAudio,
-    cat: &AreaSoundCatalog,
-    music_row: u32,
-    phase: usize,
-    now: f64,
-    no_delay: bool,
-) -> Option<f64> {
-    if music_row == 0 {
-        return None;
-    }
-    if no_delay {
-        return Some(now);
-    }
-    let interval =
-        zone_music_row(cat, music_row).map(|m| (m.silence_min[phase], m.silence_max[phase]));
-    Some(match interval {
-        Some((min, max)) => now + zone.silence_ms(min, max) as f64 / 1000.0,
-        None => now + 6.0,
-    })
 }
 
 /// Whether the music slot is already running `kit_id`, the reference's early-out. A `Stopped`
 /// handle not yet reaped does not hold the slot.
 fn slot_holds(music_kit: u32, kit_id: u32, slot: Option<kira::sound::PlaybackState>) -> bool {
     music_kit == kit_id && slot.is_some_and(|s| s != kira::sound::PlaybackState::Stopped)
-}
-
-/// A zone-music change's start: the intro if off cooldown, else the zone track now, on a change and
-/// on world entry alike; the silence interval is same-zone spacing only. `kit` is the row's kit for
-/// the phase, `None` with no row. A start that plays nothing leaves the pump armed for the next
-/// frame, which is also how a phase with no kit waits for the other one.
-fn begin_zone_music(
-    zone: &mut ZoneAudio,
-    intro: Option<&benilla_formats::ZoneIntroEntry>,
-    kit: Option<u32>,
-    now: f64,
-    mut start: impl FnMut(&mut ZoneAudio, u32) -> bool,
-) {
-    zone.next_track_at = None;
-    if let Some(intro) = intro {
-        let ok_at = zone
-            .intro_last
-            .get(&intro.id)
-            .map(|t| t + intro.min_delay_minutes as f64 * 60.0);
-        if ok_at.is_none_or(|t| now >= t) && intro.sound_id != 0 && start(zone, intro.sound_id) {
-            zone.intro_last.insert(intro.id, now);
-            return;
-        }
-    }
-    let Some(kit) = kit else {
-        return;
-    };
-    if kit == 0 || !start(zone, kit) {
-        zone.next_track_at = Some(now);
-    }
-}
-
-/// The due start: the row's kit for the phase (`None` with no row) with a fresh weighted pick per
-/// attempt. The deadline is spent only by a stream that opened; a missing file, no kit or a refused
-/// slot leaves it armed.
-fn pump_zone_music(
-    zone: &mut ZoneAudio,
-    kit: Option<u32>,
-    mut start: impl FnMut(&mut ZoneAudio, u32) -> bool,
-) {
-    match kit {
-        None => zone.next_track_at = None,
-        Some(0) => {}
-        Some(kit) => {
-            if start(zone, kit) {
-                zone.next_track_at = None;
-            }
-        }
-    }
 }
 
 /// Whether `path` is newly unplayable: the reference retries a bad pick silently every tick, so
@@ -747,32 +650,40 @@ fn start_music_stream(
 /// plays sets the flag (`0x4c9278`) and stops the zone pair (`0x4c9282`). No zone deadline is
 /// written: the zone track's own end arms its silence interval, as any finished track does. `open`
 /// is [`open_lua_music`], which sets the flag only on a stream that opened.
-fn play_lua_music(zone: &mut ZoneAudio, open: impl FnOnce(&mut ZoneAudio) -> bool) {
+fn play_lua_music(
+    zone: &mut ZoneAudio,
+    slots: Option<&mut ZoneSoundSlots>,
+    open: impl FnOnce(&mut ZoneAudio) -> bool,
+) {
     if let Some(mut h) = zone.lua_music.take() {
         h.stop(mixer::declick());
         info!("Lua music: replaced");
     }
     zone.lua_music_watch.reset();
     if open(zone) {
-        stop_zone_pair_under_lua(zone);
+        stop_zone_pair_under_lua(zone, slots);
     }
 }
 
 /// The play's zone pair stop (`0x4c9282` -> `0x4c6450`): not immediate and with no fade of its own
 /// (`-1.0` at `0x9e2ef4`), so the track fades over its stored 4.0 s; the slot's kit is forgotten
-/// (`0x4c64a6`). The handle stays on the slot so its end is reaped like any track's, which arms
-/// the silence interval.
-fn stop_zone_pair_under_lua(zone: &mut ZoneAudio) {
+/// (`0x4c64a6`) and both pair sounds read type 13, kit 0. The handle stays on the slot so its end
+/// is reaped like any track's, which arms the silence interval.
+fn stop_zone_pair_under_lua(zone: &mut ZoneAudio, slots: Option<&mut ZoneSoundSlots>) {
     if let Some(h) = zone.music.as_mut() {
         h.stop(mixer::fade(MUSIC_FADE_OUT_MS));
         info!("zone music: faded out under a Lua PlayMusic");
     }
     zone.music_kit = 0;
+    if let Some(slots) = slots {
+        slots.music_playing = None;
+        slots.music_current_kind = 13;
+    }
 }
 
 /// `StopMusic` (`0x985a10` -> `0x4c8680`): the Lua slot fades over 0.5 s (`0x4c8693`) and the
-/// flag clears (`0x4c869b`); the zone pump's clock is not touched, so zone music returns when its
-/// own silence interval runs out (`0x4c9a16` falls through to the transition).
+/// flag clears (`0x4c869b`); the music delay is not touched, so zone music returns by the
+/// selector's own delay (`0x4c9a16` falls through to the transition).
 fn stop_lua_music(zone: &mut ZoneAudio) {
     if let Some(mut h) = zone.lua_music.take() {
         h.stop(mixer::fade(LUA_MUSIC_STOP_FADE_MS));
@@ -838,10 +749,11 @@ fn drop_lua_music(zone: &mut ZoneAudio) {
 }
 
 /// Stop-all-music (`0x4c93b0`), reached from the music enable (`0x4d15e4`) and a cinematic's start
-/// (`0x52648a`): the zone slot goes at once (`0x4c93b8`, immediate), its kit is forgotten and the
-/// next start is due now; the Lua slot fades over 0.5 s and its flag clears (`0x4c93d1`,
-/// `0x4c93dc`). The zone's own music row survives, so music coming back starts it at once.
-fn stop_all_music(zone: &mut ZoneAudio, now: f64) {
+/// (`0x52648a`): the zone pair goes at once (`0x4c93b8`, immediate) with its slot fields cleared
+/// (`0x4c6450`), slot 3's music, ambience and reverb clear, `sm_nextZoneMusicTime` is zeroed so
+/// the next start is due at once, and the Lua slot fades over 0.5 s with its flag cleared
+/// (`0x4c93d1`, `0x4c93dc`). The zone's own slot ids survive.
+fn stop_all_music(zone: &mut ZoneAudio, slots: &mut ZoneSoundSlots, _now: f64) {
     if let Some(mut h) = zone.music.take() {
         h.stop(mixer::declick());
         info!("zone music: stopped");
@@ -849,7 +761,10 @@ fn stop_all_music(zone: &mut ZoneAudio, now: f64) {
     zone.music_watch.reset();
     zone.music_kit = 0;
     zone.music_kit_vol = 1.0;
-    zone.next_track_at = Some(now);
+    slots.music_playing = None;
+    slots.music_current_kind = 13;
+    slots.next_music_time = 0.0;
+    slots.clear_ai_music();
     stop_lua_music(zone);
 }
 
@@ -873,6 +788,7 @@ fn stop_zone_ambience(zone: &mut ZoneAudio) {
 pub(super) fn on_enable_cvar(
     ev: On<crate::cvars::CvarChanged>,
     zone: Option<NonSendMut<ZoneAudio>>,
+    mut slots: Option<ResMut<ZoneSoundSlots>>,
     config: Res<SoundConfig>,
     movie: Option<Res<crate::ui_movie::MoviePlaying>>,
     time: Res<Time>,
@@ -890,7 +806,12 @@ pub(super) fn on_enable_cvar(
         return;
     }
     if music {
-        stop_all_music(&mut zone, time.elapsed_secs_f64());
+        let Some(slots) = slots.as_deref_mut() else {
+            return;
+        };
+        stop_all_music(&mut zone, slots, time.elapsed_secs_f64());
+        // `0x4d15e9` follows stop-all-music with the slot-3 clear (`0x4c92f0`).
+        slots.stop_ai_music();
     } else {
         stop_zone_ambience(&mut zone);
     }
@@ -1097,6 +1018,7 @@ fn play_music(
     assets: Option<Res<WorldAssets>>,
     config: Option<Res<SoundConfig>>,
     movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    mut slots: Option<ResMut<ZoneSoundSlots>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
         return;
@@ -1116,7 +1038,7 @@ fn play_music(
                 debug!("Lua music: {path} dropped — no assets, or the loading cover is up");
                 return;
             };
-            play_lua_music(&mut zone, |zone| {
+            play_lua_music(&mut zone, slots.as_deref_mut(), |zone| {
                 open_lua_music(zone, &mut out, assets, &config, &path)
             });
         }
@@ -1159,11 +1081,11 @@ fn lua_music(
 }
 
 /// Server-pushed sounds (`SMSG_PLAY_SOUND`/`PLAY_MUSIC`/`PLAY_OBJECT_SOUND`): kits go through
-/// the kit player, music takes the zone music slot until it ends.
+/// the kit player, music writes slot 3 (`0x4c92b0`) for the selector to play until it ends.
 fn server_sounds(
     mut msgs: MessageReader<ServerSoundMessage>,
-    mut zone: NonSendMut<ZoneAudio>,
     mut out: NonSendMut<SoundOutput>,
+    mut slots: ResMut<ZoneSoundSlots>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     config: Res<SoundConfig>,
@@ -1186,15 +1108,11 @@ fn server_sounds(
     for m in msgs.read() {
         match m.kind {
             ServerSoundKind::Music => {
-                // A push for the track already on the slot is a no-op.
-                if slot_holds(
-                    zone.music_kit,
-                    m.sound_id,
-                    zone.music.as_ref().map(|h| h.state()),
-                ) {
-                    continue;
-                }
-                start_music_stream(&mut zone, &mut out, &mut kits, &assets, &config, m.sound_id);
+                // `0x5267fc` -> `0x4c92b0`: the pushed kit goes into slot 3, which the music
+                // selector picks ahead of the zone slots until the track ends
+                // (`0x4c90c0` clears it). A repeated push writes the same slot and the selector
+                // sees the kit already playing (`0x4c9a0b`), so it is a no-op.
+                slots.play_ai_music(m.sound_id as i32);
             }
             ServerSoundKind::Sound2d | ServerSoundKind::ObjectSound => {
                 // At the source entity when it is streamed to us; otherwise flat. Our own
@@ -1247,17 +1165,20 @@ fn server_sounds(
 }
 
 /// `OnExit(InWorld)`: the world soundscape dies with the world. The reference destroys its world
-/// sound state outright; here the beds stop on a 250 ms declick, not the musical fades.
-/// `intro_last` and the RNG survive a relog, as process-global statics do in the reference.
-fn leave_world(mut zone: NonSendMut<ZoneAudio>) {
-    stop_world_soundscape(&mut zone, "left world");
+/// sound state outright; here the beds stop on a 250 ms declick, not the musical fades. The
+/// intro cooldowns and the RNG survive a relog, as process-global statics do in the reference.
+fn leave_world(mut zone: NonSendMut<ZoneAudio>, mut slots: ResMut<ZoneSoundSlots>) {
+    stop_world_soundscape(&mut zone, &mut slots, "left world");
     // The Lua slot only here: a loading cover leaves the caller's track playing.
     drop_lua_music(&mut zone);
+    // `0x403bb7` and `0x403be9` (world load): the screen effect and the weather kit clear.
+    slots.set_override_zone_sounds(None, 0, 0, zone_slots::music_context(0.0, None, None));
+    slots.set_weather_kit(-1);
 }
 
 /// Stop the beds and reset the scheduler to cold, on leaving the world or under the loading
 /// cover. Idempotent.
-fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
+fn stop_world_soundscape(zone: &mut ZoneAudio, slots: &mut ZoneSoundSlots, reason: &str) {
     // Fast enough to read as a cut, long enough not to pop.
     const WORLD_TEARDOWN_FADE_MS: u64 = 250;
     let had = zone.music.is_some() || zone.ambience.is_some();
@@ -1273,17 +1194,16 @@ fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
     zone.ambience_opening = None;
     zone.ambience_watch.reset();
     zone.zone_music = 0;
-    zone.override_music = 0;
-    zone.music_is_override = false;
+    zone.screen_effect = None;
     zone.music_kit = 0;
     zone.music_kit_vol = 1.0;
-    zone.next_track_at = None;
     zone.ambience_kit = 0;
     zone.ambience_kit_vol = 1.0;
     zone.ambience_fade_in = None;
     zone.area = None;
-    zone.step = crate::area::ZoneSoundState::default();
-    zone.was_underwater = false;
+    slots.music_playing = None;
+    slots.music_current_kind = 13;
+    slots.next_music_time = 0.0;
     if had {
         info!("sound: world soundscape stopped ({reason})");
     }
@@ -1294,10 +1214,14 @@ fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
 /// (`0xb4aaa4`) survives, so zone music stays off (`0x4c9a16`) until `StopMusic` (`0x4c869b`) or
 /// stop-all-music (`0x4c93dc`) clears it.
 pub(super) fn stop_for_restart(world: &mut World) {
-    if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
-        stop_world_soundscape(&mut zone, "sound restart");
-        stop_lua_stream_keep_flag(&mut zone);
+    let Some(mut zone) = world.remove_non_send_resource::<ZoneAudio>() else {
+        return;
+    };
+    if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
+        stop_world_soundscape(&mut zone, &mut slots, "sound restart");
     }
+    stop_lua_stream_keep_flag(&mut zone);
+    world.insert_non_send_resource(zone);
 }
 
 /// Stop the Lua stream and keep its path, the flag `0xb4aaa4`: the restart writes the flag nowhere
@@ -1362,8 +1286,8 @@ pub(crate) fn zone_sound_area(world: &World) -> Option<Option<u32>> {
         .map(|zone| zone.area)
 }
 
-/// The zone music row and ambience kit the zone audio scheduler last keyed on, for the
-/// zone-update tests.
+/// The zone music kit the selector picked and the ambience kit the scheduler last asked for, for
+/// the zone-update tests.
 #[cfg(test)]
 pub(crate) fn zone_sound_mix(world: &World) -> Option<(u32, u32)> {
     world
@@ -1374,173 +1298,18 @@ pub(crate) fn zone_sound_mix(world: &World) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        active_screen_effect_id, apply_cinematic_shot, begin_bed_open, begin_zone_music,
-        first_unplayable, forced_bed, open_bed, poll_bed_open, pump_zone_music, reap_stopped_bed,
-        screen_effect_sound_override, slot_holds, start_bed, stop_lua_music, stop_world_soundscape,
-        OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT, SCREEN_EFFECT_GHOST, SCREEN_EFFECT_INVIS_VISION,
+        active_screen_effect_id, apply_cinematic_shot, begin_bed_open, first_unplayable, open_bed,
+        poll_bed_open, reap_stopped_bed, screen_effect_sound_ids, slot_holds, start_bed,
+        stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT,
+        SCREEN_EFFECT_GHOST, SCREEN_EFFECT_INVIS_VISION,
     };
     use crate::sound::kit::SoundKits;
     use crate::sound::mixer;
+    use crate::sound::zone_slots::{DesiredMusic, ZoneSoundSlots};
     use kira::sound::streaming::StreamingSoundData;
     use kira::sound::{FromFileError, PlaybackState};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
-
-    /// A kit of `files`, of which only the `present` ones open, picked uniformly per attempt as
-    /// the reference's weighted pick does: every attempt is logged in `tried`.
-    struct Kit {
-        files: usize,
-        present: Vec<usize>,
-        tried: Vec<usize>,
-        /// Picks to make first, then the RNG's.
-        script: Vec<usize>,
-    }
-
-    impl Kit {
-        fn start(&mut self, zone: &mut ZoneAudio, _kit: u32) -> bool {
-            let pick = if self.script.is_empty() {
-                zone.rand() as usize % self.files
-            } else {
-                self.script.remove(0)
-            };
-            self.tried.push(pick);
-            self.present.contains(&pick)
-        }
-    }
-
-    /// The pump's frame loop, as `zone_audio` runs it: a track starts once the deadline passed.
-    fn frames(zone: &mut ZoneAudio, kit: &mut Kit, n: usize, mut playing: impl FnMut() -> bool) {
-        for f in 0..n {
-            let now = f as f64 / 60.0;
-            if zone.next_track_at.is_some_and(|t| now >= t) && !playing() {
-                pump_zone_music(zone, Some(7), |z, k| kit.start(z, k));
-            }
-        }
-    }
-
-    /// The Crossroads' shape: four tracks, one in the install.
-    #[test]
-    fn a_pick_that_lands_on_a_missing_file_is_retried_until_one_plays() {
-        let mut zone = ZoneAudio {
-            next_track_at: Some(0.0),
-            ..ZoneAudio::default()
-        };
-        let mut kit = Kit {
-            files: 4,
-            present: vec![2],
-            tried: vec![],
-            script: vec![0, 1],
-        };
-        frames(&mut zone, &mut kit, 600, || false);
-        assert_eq!(kit.tried.last(), Some(&2), "a later frame found the track");
-        assert!(kit.tried.len() > 1, "the seed's first pick is a miss");
-        assert_eq!(
-            zone.next_track_at, None,
-            "the deadline is spent by the start"
-        );
-        let n = kit.tried.len();
-        frames(&mut zone, &mut kit, 60, || false);
-        assert_eq!(kit.tried.len(), n, "nothing retries once a stream opened");
-    }
-
-    #[test]
-    fn a_zone_change_whose_start_fails_keeps_the_pump_armed() {
-        let mut zone = ZoneAudio::default();
-        let mut kit = Kit {
-            files: 4,
-            present: vec![],
-            tried: vec![],
-            script: vec![0],
-        };
-        begin_zone_music(&mut zone, None, Some(7), 5.0, |z, k| kit.start(z, k));
-        assert_eq!(kit.tried.len(), 1, "the change starts inline");
-        assert_eq!(zone.next_track_at, Some(5.0), "and arms the retry at once");
-
-        kit.present = vec![0, 1, 2, 3];
-        let mut now = 5.0;
-        while zone.next_track_at.is_some() {
-            pump_zone_music(&mut zone, Some(7), |z, k| kit.start(z, k));
-            now += 1.0 / 60.0;
-            assert!(now < 10.0);
-        }
-        assert_eq!(kit.tried.len(), 2, "the next frame's pick played");
-    }
-
-    #[test]
-    fn a_zone_change_that_starts_leaves_nothing_armed() {
-        let mut zone = ZoneAudio {
-            next_track_at: Some(1.0),
-            ..ZoneAudio::default()
-        };
-        let mut kit = Kit {
-            files: 1,
-            present: vec![0],
-            tried: vec![],
-            script: vec![],
-        };
-        begin_zone_music(&mut zone, None, Some(7), 5.0, |z, k| kit.start(z, k));
-        assert_eq!(zone.next_track_at, None);
-        // No row: no music, nothing to retry.
-        begin_zone_music(&mut zone, None, None, 5.0, |_, _| {
-            panic!("no row starts nothing")
-        });
-        assert_eq!(zone.next_track_at, None);
-    }
-
-    /// Everlook: a kit for one phase only. The pump waits for the phase that has one.
-    #[test]
-    fn a_phase_with_no_kit_stays_armed_until_the_other_phase_has_one() {
-        let mut zone = ZoneAudio::default();
-        begin_zone_music(&mut zone, None, Some(0), 3.0, |_, _| {
-            panic!("kit 0 opens nothing")
-        });
-        assert_eq!(zone.next_track_at, Some(3.0));
-        for _ in 0..100 {
-            pump_zone_music(&mut zone, Some(0), |_, _| panic!("kit 0 opens nothing"));
-        }
-        assert_eq!(zone.next_track_at, Some(3.0));
-
-        let mut started = vec![];
-        pump_zone_music(&mut zone, Some(9), |_, k| {
-            started.push(k);
-            true
-        });
-        assert_eq!(started, [9]);
-        assert_eq!(zone.next_track_at, None);
-    }
-
-    #[test]
-    fn a_zone_with_no_music_row_drops_the_deadline() {
-        let mut zone = ZoneAudio {
-            next_track_at: Some(0.0),
-            ..ZoneAudio::default()
-        };
-        pump_zone_music(&mut zone, None, |_, _| panic!("no row starts nothing"));
-        assert_eq!(zone.next_track_at, None);
-    }
-
-    /// The intro wins when it plays; one that fails falls through to the zone track.
-    #[test]
-    fn an_intro_that_fails_falls_through_to_the_zone_track() {
-        let intro = benilla_formats::ZoneIntroEntry {
-            id: 1,
-            sound_id: 11,
-            priority: 0,
-            min_delay_minutes: 10,
-        };
-        let mut zone = ZoneAudio::default();
-        let mut asked = vec![];
-        begin_zone_music(&mut zone, Some(&intro), Some(7), 0.0, |_, k| {
-            asked.push(k);
-            k == 7
-        });
-        assert_eq!(asked, [11, 7]);
-        assert_eq!(zone.next_track_at, None);
-        assert!(
-            !zone.intro_last.contains_key(&1),
-            "a failed intro is not stamped"
-        );
-    }
 
     #[test]
     fn a_missing_path_is_reported_once_across_retries() {
@@ -1554,45 +1323,48 @@ mod tests {
 
     /// A `PlayMusic` that opened: the flag is the path (`0x4c9278`).
     fn play(zone: &mut ZoneAudio) {
-        super::play_lua_music(zone, |z| {
+        super::play_lua_music(zone, None, |z| {
             z.lua_music_path = Some(r"Sound\Music\x.mp3".into());
             true
         });
     }
 
     /// Each camera shot's start runs stop-all-music (`0x52648a` in `0x526370`): the zone track is
-    /// cut and its next start falls due, which the cinematic flag holds (`0x4c9a5d`); the end
-    /// writes no deadline, so that start fires the frame the flag clears.
+    /// cut, its pair state cleared and `sm_nextZoneMusicTime` zeroed (`0x4c93b0`), which the
+    /// cinematic flag holds (`0x4c9a5d`); the end writes no deadline, so that start fires the frame
+    /// the flag clears.
     #[test]
     fn a_cinematic_shot_cuts_the_music_and_its_end_writes_no_deadline() {
         let mut zone = ZoneAudio {
             zone_music: 42,
             music_kit: 8440,
-            next_track_at: Some(100.0),
             ..ZoneAudio::default()
         };
-        apply_cinematic_shot(&mut zone, Some((1, 0)), 10.0);
+        let mut slots = ZoneSoundSlots {
+            next_music_time: 100.0,
+            music_playing: Some(8440),
+            music_current_kind: 0,
+            ..Default::default()
+        };
+        apply_cinematic_shot(&mut zone, &mut slots, Some((1, 0)), 10.0);
         assert_eq!(zone.music_kit, 0, "the zone track is cut");
-        assert_eq!(
-            zone.next_track_at,
-            Some(10.0),
-            "its start is due, held by the flag"
-        );
+        assert_eq!(slots.next_music_time, 0.0, "its start is due at once");
+        assert_eq!(slots.music_playing, None);
+        assert_eq!(slots.music_current_kind, 13);
 
-        apply_cinematic_shot(&mut zone, Some((1, 0)), 20.0);
+        slots.next_music_time = 10.0;
+        apply_cinematic_shot(&mut zone, &mut slots, Some((1, 0)), 20.0);
         assert_eq!(
-            zone.next_track_at,
-            Some(10.0),
+            slots.next_music_time, 10.0,
             "the same shot stops nothing again"
         );
 
-        apply_cinematic_shot(&mut zone, None, 112.5);
+        apply_cinematic_shot(&mut zone, &mut slots, None, 112.5);
         assert_eq!(
-            zone.next_track_at,
-            Some(10.0),
+            slots.next_music_time, 10.0,
             "the end arms nothing of its own"
         );
-        assert_eq!(zone.zone_music, 42, "the zone row is remembered");
+        assert_eq!(zone.zone_music, 42, "the zone pick is remembered");
     }
 
     /// A `PlayMusic` mid-cinematic plays (`0x4c9110` refuses only on a movie, `0x4c9151`, or music
@@ -1604,13 +1376,14 @@ mod tests {
             zone_music: 42,
             ..ZoneAudio::default()
         };
-        apply_cinematic_shot(&mut zone, Some((1, 0)), 10.0);
+        let mut slots = ZoneSoundSlots::default();
+        apply_cinematic_shot(&mut zone, &mut slots, Some((1, 0)), 10.0);
         play(&mut zone);
         assert!(zone.lua_slot_live(), "the play set the flag");
 
-        apply_cinematic_shot(&mut zone, Some((1, 1)), 20.0);
+        apply_cinematic_shot(&mut zone, &mut slots, Some((1, 1)), 20.0);
         assert!(!zone.lua_slot_live(), "the next shot cleared it");
-        assert_eq!(zone.next_track_at, Some(20.0));
+        assert_eq!(slots.next_music_time, 0.0);
     }
 
     /// Cinematic, a `PlayMusic` after its last shot, the end, then `StopMusic`: the flag held the
@@ -1620,21 +1393,24 @@ mod tests {
     fn zone_music_comes_due_after_a_mid_cinematic_lua_track_is_stopped() {
         let mut zone = ZoneAudio {
             zone_music: 42,
-            next_track_at: Some(100.0),
             ..ZoneAudio::default()
         };
-        apply_cinematic_shot(&mut zone, Some((1, 0)), 10.0);
-        play(&mut zone);
-        apply_cinematic_shot(&mut zone, None, 30.0);
-        assert!(zone.lua_slot_live(), "the end leaves the flag set");
-        let due = |z: &ZoneAudio, now: f64| {
-            z.next_track_at.is_some_and(|t| now >= t) && z.music.is_none() && !z.lua_slot_live()
+        let mut slots = ZoneSoundSlots {
+            next_music_time: 100.0,
+            ..Default::default()
         };
-        assert!(!due(&zone, 31.0), "the flag holds the zone start");
+        apply_cinematic_shot(&mut zone, &mut slots, Some((1, 0)), 10.0);
+        play(&mut zone);
+        apply_cinematic_shot(&mut zone, &mut slots, None, 30.0);
+        assert!(zone.lua_slot_live(), "the end leaves the flag set");
+        let due = |z: &ZoneAudio, slots: &ZoneSoundSlots, now: f64| {
+            now >= slots.next_music_time && z.music.is_none() && !z.lua_slot_live()
+        };
+        assert!(!due(&zone, &slots, 31.0), "the flag holds the zone start");
 
         stop_lua_music(&mut zone);
         assert!(
-            due(&zone, 40.0),
+            due(&zone, &slots, 40.0),
             "the zone start comes due once StopMusic clears the flag"
         );
     }
@@ -1645,13 +1421,16 @@ mod tests {
     fn a_cinematic_stops_a_lua_music_track_and_clears_its_flag() {
         let mut zone = ZoneAudio {
             zone_music: 42,
-            next_track_at: Some(100.0),
             lua_music_path: Some(r"Sound\Music\x.mp3".into()),
             ..ZoneAudio::default()
         };
-        apply_cinematic_shot(&mut zone, Some((7, 0)), 10.0);
+        let mut slots = ZoneSoundSlots {
+            next_music_time: 100.0,
+            ..Default::default()
+        };
+        apply_cinematic_shot(&mut zone, &mut slots, Some((7, 0)), 10.0);
         assert!(!zone.lua_slot_live(), "the first shot cleared the Lua flag");
-        assert_eq!(zone.next_track_at, Some(10.0));
+        assert_eq!(slots.next_music_time, 0.0);
     }
 
     /// `StopMusic` (`0x4c8680`) fades the Lua slot and clears the flag (`0x4c869b`), and writes no
@@ -1660,11 +1439,14 @@ mod tests {
     fn stop_music_clears_the_flag_and_leaves_the_zone_clock_alone() {
         let mut zone = ZoneAudio {
             zone_music: 42,
-            next_track_at: Some(10.0),
             ..ZoneAudio::default()
         };
+        let slots = ZoneSoundSlots {
+            next_music_time: 10.0,
+            ..Default::default()
+        };
         stop_lua_music(&mut zone);
-        assert_eq!(zone.next_track_at, Some(10.0), "a due start stays due");
+        assert_eq!(slots.next_music_time, 10.0, "a due start stays due");
 
         let mut zone = ZoneAudio {
             zone_music: 42,
@@ -1672,14 +1454,19 @@ mod tests {
             lua_music_path: Some(r"Sound\Music\x.mp3".into()),
             ..ZoneAudio::default()
         };
+        let slots = ZoneSoundSlots {
+            next_music_time: 0.0,
+            music_playing: Some(8440),
+            ..Default::default()
+        };
         stop_lua_music(&mut zone);
         assert!(!zone.lua_slot_live(), "the flag is clear");
-        assert_eq!(zone.next_track_at, None, "no deadline is written");
         assert_eq!(
             (zone.music_kit, zone.zone_music),
             (8440, 42),
             "zone music is not what this verb stops"
         );
+        assert_eq!(slots.music_playing, Some(8440), "neither is the pair");
     }
 
     /// 8440 is the Darkmoon Faire music the server re-pushes every 5 s.
@@ -1696,18 +1483,52 @@ mod tests {
     /// beds follow (`0x4c86f0`).
     #[test]
     fn screen_effect_ambience_outranks_the_water_bed() {
-        assert_eq!(forced_bed(Some(4160), false), Some(4160));
+        use crate::sound::zone_slots::{SLOT_AREA, SLOT_SCREEN_EFFECT};
+        let mut slots = ZoneSoundSlots::default();
+        slots.slots[SLOT_AREA].ambience = [4100, 4100];
+        slots.set_weather_kit(4120);
         assert_eq!(
-            forced_bed(Some(4160), true),
-            Some(4160),
+            slots.desired_ambience_kit(true).kit,
+            4120,
+            "weather over zone"
+        );
+        slots.set_underwater_status(true);
+        assert_eq!(
+            slots.desired_ambience_kit(true).kit,
+            4209,
+            "slot 9 water over slot 8 weather"
+        );
+        slots.set_player_inside(true);
+        assert_eq!(
+            slots.desired_ambience_kit(true).kit,
+            4209,
+            "water with weather hidden"
+        );
+        slots.set_underwater_status(false);
+        assert_eq!(
+            slots.desired_ambience_kit(true).kit,
+            4100,
+            "slot 8 skipped indoors, slot 0 follows"
+        );
+        slots.set_player_inside(false);
+        assert_eq!(slots.desired_ambience_kit(true).kit, 4120);
+        slots.slots[SLOT_SCREEN_EFFECT].ambience = [4160, 4160];
+        assert_eq!(
+            slots.desired_ambience_kit(true).kit,
+            4160,
             "slot 10 outranks water"
         );
-        assert_eq!(forced_bed(Some(0), true), Some(0), "slot 10 silence");
-        assert_eq!(forced_bed(None, true), Some(4209));
+        slots.set_underwater_status(true);
         assert_eq!(
-            forced_bed(None, false),
-            None,
-            "the weather and zone beds follow"
+            slots.desired_ambience_kit(true).kit,
+            4160,
+            "slot 10 outranks water"
+        );
+        slots.slots[SLOT_SCREEN_EFFECT].ambience = [0, 0];
+        assert_eq!(
+            slots.desired_ambience_kit(true).kit,
+            0,
+            "slot 10 silence is not a fall-through"
         );
     }
 
@@ -1791,19 +1612,37 @@ mod tests {
         let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
         let mut kits = SoundKits::new(catalog);
 
-        let (ghost_amb, ghost_zm) =
-            screen_effect_sound_override(Some(&effects), &areas, SCREEN_EFFECT_GHOST, 0);
-        assert_eq!(ghost_amb, Some(4160));
-        assert_ne!(ghost_zm, 0, "ghost ScreenEffect overrides zone music");
-        assert_eq!(forced_bed(ghost_amb, false), Some(4160));
-        assert_eq!(forced_bed(None, true), Some(4209));
+        let (ghost_amb_id, ghost_zm_id) =
+            screen_effect_sound_ids(Some(&effects), SCREEN_EFFECT_GHOST);
+        assert_ne!(ghost_amb_id, 0);
+        assert_ne!(ghost_zm_id, 0, "ghost ScreenEffect overrides zone music");
+        let mut slots = ZoneSoundSlots::default();
+        slots.set_override_zone_sounds(
+            Some(&areas),
+            ghost_amb_id,
+            ghost_zm_id,
+            crate::sound::zone_slots::music_context(0.0, None, None),
+        );
+        assert_eq!(slots.desired_ambience_kit(true).kit, 4160);
+        let music = slots.desired_music_kit(true, 0.0, false);
+        assert!(matches!(music, DesiredMusic::Kit { kind: 10, .. }));
+        slots.set_underwater_status(true);
+        slots.set_override_zone_sounds(
+            Some(&areas),
+            0,
+            0,
+            crate::sound::zone_slots::music_context(0.0, None, None),
+        );
+        assert_eq!(slots.desired_ambience_kit(true).kit, 4209);
 
         for (kit, file) in [(4160, "GhostState.wav"), (4209, "UndwaterLoop.wav")] {
             let (path, _) = kits.pick_stream(kit).expect("the kit has a bed");
             assert!(path.ends_with(file), "kit {kit} plays {path}");
             assert!(chain.contains(&path), "{path} is in the archives");
         }
-        let zm = areas.zone_music(ghost_zm).expect("ghost ZoneMusic row");
+        let zm = areas
+            .zone_music(ghost_zm_id as u32)
+            .expect("ghost ZoneMusic row");
         for kit in zm.sounds {
             let (path, _) = kits.pick_stream(kit).expect("ghost music kit has a stream");
             assert!(chain.contains(&path), "{path} is in the archives");
@@ -1910,7 +1749,8 @@ mod tests {
             5000,
             held(gate, Arc::default()),
         );
-        stop_world_soundscape(&mut zone, "test");
+        let mut slots = ZoneSoundSlots::default();
+        stop_world_soundscape(&mut zone, &mut slots, "test");
         let _ = release.send(());
         std::thread::sleep(Duration::from_millis(100));
         assert!(poll_bed_open(&mut zone).is_none());
@@ -2019,7 +1859,8 @@ mod tests {
             });
             let start = ms(t);
             assert!(zone.ambience.is_some(), "{path} plays");
-            stop_world_soundscape(&mut zone, "next");
+            let mut slots = ZoneSoundSlots::default();
+            stop_world_soundscape(&mut zone, &mut slots, "next");
 
             // Before: the whole bed read and decoded on the caller.
             let t = Instant::now();
@@ -2130,6 +1971,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(Time::<()>::default())
             .init_resource::<crate::sound::SoundConfig>()
+            .init_resource::<ZoneSoundSlots>()
             .insert_non_send_resource(zone)
             .add_observer(crate::sound::on_cvar)
             .add_observer(super::on_enable_cvar);
@@ -2171,8 +2013,11 @@ mod tests {
             "the Lua slot no longer holds the zone pump"
         );
         assert_eq!(z.music_kit, 0);
-        assert_eq!(z.next_track_at, Some(0.0), "the next start is due at once");
-        assert_eq!(z.zone_music, 3, "the zone's own row survives");
+        let slots = app.world().resource::<ZoneSoundSlots>();
+        assert_eq!(slots.next_music_time, 0.0, "the next start is due at once");
+        assert_eq!(slots.music_playing, None);
+        assert_eq!(slots.music_current_kind, 13);
+        assert_eq!(z.zone_music, 3, "the zone's own pick survives");
         assert!(z.ambience.is_some(), "the bed is not the music's");
     }
 
@@ -2205,14 +2050,21 @@ mod tests {
             lua_music_path: z.lua_music_path.clone(),
             ..ZoneAudio::default()
         };
-        super::stop_all_music(&mut off, 0.0);
+        let mut off_slots = ZoneSoundSlots {
+            next_music_time: 50.0,
+            ..Default::default()
+        };
+        super::stop_all_music(&mut off, &mut off_slots, 0.0);
         assert!(!off.lua_slot_live(), "stop-all-music clears the flag");
-        z.next_track_at = Some(40.0);
+        assert_eq!(off_slots.next_music_time, 0.0);
+        let slots = ZoneSoundSlots {
+            next_music_time: 40.0,
+            ..Default::default()
+        };
         stop_lua_music(&mut z);
         assert!(!z.lua_slot_live(), "StopMusic clears the flag");
         assert_eq!(
-            z.next_track_at,
-            Some(40.0),
+            slots.next_music_time, 40.0,
             "and writes no deadline: the start held by the flag is due at once"
         );
     }
@@ -2224,13 +2076,18 @@ mod tests {
     fn play_music_that_opens_nothing_cuts_the_old_track_and_keeps_the_flag() {
         let (_device, mut app) = enable_rig();
         let z = &mut *app.world_mut().non_send_resource_mut::<ZoneAudio>();
-        z.next_track_at = Some(7.0);
-        super::play_lua_music(z, |_| false);
+        let mut slots = ZoneSoundSlots {
+            next_music_time: 7.0,
+            music_playing: Some(7),
+            ..Default::default()
+        };
+        super::play_lua_music(z, Some(&mut slots), |_| false);
         assert!(z.lua_music.is_none(), "the old stream is cut");
         assert!(z.lua_slot_live(), "the flag stays set");
         assert!(z.music.is_some(), "the zone track is not stopped");
         assert_eq!(z.music_kit, 7);
-        assert_eq!(z.next_track_at, Some(7.0), "no deadline is written");
+        assert_eq!(slots.next_music_time, 7.0, "no deadline is written");
+        assert_eq!(slots.music_playing, Some(7), "the pair is not stopped");
     }
 
     /// A `PlayMusic` that plays stops the zone pair (`0x4c9282` -> `0x4c6450`): a fade over the
@@ -2241,14 +2098,22 @@ mod tests {
         let (_device, mut app) = enable_rig();
         let z = &mut *app.world_mut().non_send_resource_mut::<ZoneAudio>();
         z.lua_music_path = None;
-        super::play_lua_music(z, |z| {
+        let mut slots = ZoneSoundSlots {
+            next_music_time: 5.5,
+            music_playing: Some(7),
+            music_current_kind: 1,
+            ..Default::default()
+        };
+        super::play_lua_music(z, Some(&mut slots), |z| {
             z.lua_music_path = Some(r"Sound\Music\b.mp3".into());
             true
         });
         assert!(z.lua_slot_live(), "the flag is set");
         assert!(z.music.is_some(), "the fading zone track stays on its slot");
         assert_eq!(z.music_kit, 0, "the pair's kit is forgotten");
-        assert_eq!(z.next_track_at, None, "no deadline is written");
+        assert_eq!(slots.next_music_time, 5.5, "no deadline is written");
+        assert_eq!(slots.music_playing, None);
+        assert_eq!(slots.music_current_kind, 13);
     }
 
     /// The mute test reads all sound too (`0x4d15b6`-`0x4d15c9`): music turned on while all sound

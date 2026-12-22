@@ -1920,11 +1920,25 @@ fn the_zone_sounds_key_on_the_map_table_area_on_a_single_wmo_map() {
 /// not the terrain area's sound.
 #[test]
 fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
-    use crate::area::ZoneSoundState;
+    use crate::sound::zone_slots::{
+        ZoneSoundSlots, SLOT_AREA, SLOT_AREA_INTRO, SLOT_UNDERWATER, SLOT_WORLD_STATE,
+        SLOT_WORLD_STATE_INTRO,
+    };
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = benilla_formats::open_chain(&data).expect("chain");
     let wmo = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
     let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    let music_kits = |row: u32| {
+        sounds
+            .zone_music(row)
+            .map_or([-1, -1], |r| [r.sounds[0] as i32, r.sounds[1] as i32])
+    };
+    let ambience_kits = |row: u32| {
+        sounds
+            .ambience_row(row)
+            .map_or([-1, -1], |r| [r.kits[0] as i32, r.kits[1] as i32])
+    };
+    let intro_kit = |row: u32| sounds.intro(row).map_or(-1, |r| r.sound_id as i32);
     // The chapel (WMO 656, name set 0, group 478): cave reverb and ambience over the whole-WMO
     // underwater preset, no zone music in either row (`0x78e9b7`-`0x78ea4b`). The catalog's
     // overlay of the group row over the `-1` row is the inside rule.
@@ -1948,32 +1962,59 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
     assert_eq!(rig.app.world().resource::<crate::area::ZoneIds>().area, 12);
     let elwynn = sounds.area(12).expect("Elwynn audio row");
     assert_ne!(elwynn.zone_music, 0, "Elwynn has zone music");
-    let outdoor = ZoneSoundState {
-        inside: false,
-        sound_provider: [elwynn.sound_provider, elwynn.sound_provider_underwater],
-        ambience: elwynn.ambience,
-        zone_music: elwynn.zone_music,
-        intro_sound: elwynn.intro_sound,
-    };
+    let outdoor_slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert!(!outdoor_slots.player_inside);
     assert_eq!(
-        *rig.app.world().resource::<ZoneSoundState>(),
-        outdoor,
+        outdoor_slots.slots[SLOT_AREA].reverb, elwynn.sound_provider as i32,
         "outdoors the step keys on the leaf AreaTable row"
     );
-    let mix_outdoor = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
     assert_eq!(
-        mix_outdoor.0, elwynn.zone_music,
-        "the scheduler plays the step's zone music row"
+        outdoor_slots.slots[SLOT_UNDERWATER].reverb,
+        elwynn.sound_provider_underwater as i32
     );
-    // The chapel's building over the player: up to the tenth client idle call, both the sound
-    // state and what the scheduler keyed on stay on the step's outdoor state, though the per-frame
+    assert_eq!(
+        outdoor_slots.slots[SLOT_AREA].ambience,
+        ambience_kits(elwynn.ambience)
+    );
+    assert_eq!(
+        outdoor_slots.slots[SLOT_AREA].music,
+        music_kits(elwynn.zone_music)
+    );
+    assert_eq!(
+        outdoor_slots.slots[SLOT_AREA_INTRO].music,
+        [intro_kit(elwynn.intro_sound); 2]
+    );
+    assert_eq!(
+        outdoor_slots.slots[SLOT_WORLD_STATE].music,
+        [-1, -1],
+        "no world state override matches outdoors"
+    );
+    assert_eq!(outdoor_slots.slots[SLOT_WORLD_STATE].ambience, [-1, -1]);
+    assert_eq!(outdoor_slots.slots[SLOT_WORLD_STATE_INTRO].music, [-1, -1]);
+    let mix_outdoor = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    let phase = outdoor_slots.time_of_day;
+    let expected_music = if intro_kit(elwynn.intro_sound) >= 0 {
+        intro_kit(elwynn.intro_sound) as u32
+    } else {
+        music_kits(elwynn.zone_music)[phase] as u32
+    };
+    assert_eq!(
+        mix_outdoor.0, expected_music,
+        "the scheduler plays the step's pick (its intro, else its zone music)"
+    );
+    let amb = sounds
+        .ambience_row(elwynn.ambience)
+        .expect("Elwynn ambience row");
+    assert!(amb.kits.contains(&mix_outdoor.1));
+    // The chapel's building over the player: up to the tenth client idle call, both the slots
+    // and what the scheduler keyed on stay on the step's outdoor state, though the per-frame
     // world trackers now hold the interior.
     let here_bevy = benilla_assets::coords::wow_to_bevy(here);
     spawn_building(&mut rig, here_bevy, 656, 0, 478);
     rig.run(9);
     assert_eq!(
-        *rig.app.world().resource::<ZoneSoundState>(),
-        outdoor,
+        *rig.app.world().resource::<ZoneSoundSlots>(),
+        outdoor_slots,
         "no per-frame interior read before the zone update's call"
     );
     assert_eq!(
@@ -1986,26 +2027,47 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         .resource_mut::<crate::area::ZoneUpdateCounter>()
         .0 = 9;
     rig.run(1);
+    let chapel_slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert!(chapel_slots.player_inside);
     assert_eq!(
-        *rig.app.world().resource::<ZoneSoundState>(),
-        ZoneSoundState {
-            inside: true,
-            sound_provider: chapel.sound_provider,
-            ambience: chapel.ambience,
-            zone_music: chapel.zone_music,
-            intro_sound: chapel.intro_sound,
-        },
+        chapel_slots.slots[SLOT_AREA].reverb, chapel.sound_provider[0] as i32,
         "inside: the step's inside verdict and exact group and -1 rows"
     );
-    let mix_chapel = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
     assert_eq!(
-        mix_chapel.0, 0,
-        "a zero WMO music field inside is silence, not the terrain track"
+        chapel_slots.slots[SLOT_UNDERWATER].reverb,
+        chapel.sound_provider[1] as i32
     );
-    assert!(
-        sounds
-            .ambience_row(chapel.ambience)
-            .is_some_and(|row| row.kits.contains(&mix_chapel.1)),
+    assert_eq!(
+        chapel_slots.slots[SLOT_AREA].ambience,
+        ambience_kits(chapel.ambience)
+    );
+    assert_eq!(
+        chapel_slots.slots[SLOT_AREA].music,
+        [-1, -1],
+        "a zero WMO music field inside is no music row"
+    );
+    assert_eq!(
+        chapel_slots.slots[SLOT_AREA_INTRO].music,
+        [intro_kit(chapel.intro_sound); 2]
+    );
+    let mix_chapel = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    let chapel_phase = chapel_slots.time_of_day;
+    let expected_chapel_music = if intro_kit(chapel.intro_sound) >= 0 {
+        intro_kit(chapel.intro_sound) as u32
+    } else {
+        0
+    };
+    assert_eq!(
+        mix_chapel.0, expected_chapel_music,
+        "a zero WMO music field inside is not the terrain track"
+    );
+    assert_ne!(
+        mix_chapel.0,
+        music_kits(elwynn.zone_music)[chapel_phase] as u32
+    );
+    assert_eq!(
+        mix_chapel.1,
+        ambience_kits(chapel.ambience)[chapel_phase] as u32,
         "the chapel's own ambience kit"
     );
     // A name set with no exact rows: 12340 looks up only that name set's group and -1 rows
@@ -2017,7 +2079,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         wmo.resolve(656, no_rows, 478).is_some(),
         "name set 0 holds rows the fallback found"
     );
-    let chapel_state = *rig.app.world().resource::<ZoneSoundState>();
+    let chapel_state = rig.app.world().resource::<ZoneSoundSlots>().clone();
     {
         let world = rig.app.world_mut();
         let mut placements = world.query::<&mut benilla_world::wmo_portal::WmoPortalInstance>();
@@ -2031,7 +2093,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         .0 = 9;
     rig.run(1);
     assert_eq!(
-        *rig.app.world().resource::<ZoneSoundState>(),
+        *rig.app.world().resource::<ZoneSoundSlots>(),
         chapel_state,
         "an unchanged key returns zero and skips the sound write"
     );
@@ -2054,18 +2116,210 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         .resource_mut::<crate::area::ZoneUpdateCounter>()
         .0 = 9;
     rig.run(1);
+    let bare = rig.app.world().resource::<ZoneSoundSlots>();
+    assert!(bare.player_inside);
     assert_eq!(
-        *rig.app.world().resource::<ZoneSoundState>(),
-        ZoneSoundState {
-            inside: true,
-            ..ZoneSoundState::default()
-        },
+        bare.slots[SLOT_AREA].reverb, 0,
         "no name-set-0 fallback and no area fallback inside"
     );
+    assert_eq!(bare.slots[SLOT_UNDERWATER].reverb, 0);
+    assert_eq!(bare.slots[SLOT_AREA].music, music_kits(0));
+    assert_eq!(bare.slots[SLOT_AREA_INTRO].music, [intro_kit(0); 2]);
+    assert_eq!(bare.slots[SLOT_AREA].ambience, ambience_kits(0));
     assert_eq!(
         crate::sound::zone::zone_sound_mix(rig.app.world()),
         Some((0, 0)),
         "silence: neither the music nor an ambience kit"
+    );
+}
+
+/// `SMSG_UPDATE_WORLD_STATE` (`0x5269e5` -> `0x526a1f`) re-runs the zone sound refresh
+/// (`0x4c6710`) after writing its value, so standing in Wintergrasp (area 4197) it switches the
+/// zone music (`ZoneMusic` 445) and ambience (`SoundAmbience` 463) without an area change, and
+/// back when the state clears; `SMSG_INIT_WORLD_STATES` writes the table but does not re-pick.
+#[test]
+fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
+    use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
+    use crate::world_state::WorldStates;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    let overrides =
+        benilla_formats::load_world_state_zone_sounds(&mut chain).expect("WorldStateZoneSounds");
+    let row = overrides
+        .rows()
+        .iter()
+        .find(|r| r.area_id == 4197 && r.world_state_id == 3710 && r.world_state_value == 1)
+        .copied()
+        .expect("the Wintergrasp 3710 = 1 row");
+    assert_eq!(row.zone_intro_music_id, 0, "the row sets no intro");
+    let wg_music = sounds
+        .zone_music(row.zone_music_id as u32)
+        .expect("ZoneMusic 445");
+    let wg_amb = sounds
+        .ambience_row(row.sound_ambience_id as u32)
+        .expect("SoundAmbience 463");
+
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 4197);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        4197
+    );
+    let slots0 = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    let phase = slots0.time_of_day;
+    assert_eq!(
+        slots0.slots[0].music,
+        wg_music.sounds.map(|k| k as i32),
+        "the area row carries ZoneMusic 445"
+    );
+    assert_eq!(
+        slots0.slots[0].ambience,
+        wg_amb.kits.map(|k| k as i32),
+        "the area row carries SoundAmbience 463"
+    );
+    assert_eq!(slots0.slots[SLOT_WORLD_STATE].music, [-1, -1]);
+    let area_mix = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(area_mix.0, wg_music.sounds[phase]);
+    assert_eq!(area_mix.1, wg_amb.kits[phase]);
+
+    // An init writes 3710 = 1 but does not re-pick: no sound update runs.
+    rig.send(SessionEvent::WorldStates {
+        scope: Some((571, 4197, 4197)),
+        states: vec![(3710, 1)],
+    });
+    rig.run(2);
+    assert_eq!(rig.app.world().resource::<WorldStates>().get(3710), 1);
+    assert_eq!(
+        rig.app.world().resource::<ZoneSoundSlots>().slots[SLOT_WORLD_STATE].music,
+        [-1, -1],
+        "SMSG_INIT_WORLD_STATES does not re-pick"
+    );
+    assert_eq!(
+        crate::sound::zone::zone_sound_mix(rig.app.world()),
+        Some(area_mix),
+        "the scheduler stays on the area's own sound"
+    );
+
+    // The update arm re-runs 0x4c6710 -> 0x78e9a0 -> 0x4cbe70 at the player without an area
+    // change: slot 1 carries the row's music, ambience and reverb.
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(3710, 1)],
+    });
+    rig.run(2);
+    let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].music,
+        wg_music.sounds.map(|k| k as i32)
+    );
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].ambience,
+        wg_amb.kits.map(|k| k as i32)
+    );
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].reverb,
+        row.sound_provider_preferences_id
+    );
+    let mix_on = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(mix_on.0, wg_music.sounds[phase]);
+    assert_eq!(mix_on.1, wg_amb.kits[phase]);
+
+    // 3710 = 0 clears the override: slot 1 goes back to unset and the reverb selector falls to
+    // the area's 0, with no area change.
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(3710, 0)],
+    });
+    rig.run(2);
+    let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert_eq!(slots.slots[SLOT_WORLD_STATE].music, [-1, -1]);
+    assert_eq!(slots.slots[SLOT_WORLD_STATE].ambience, [-1, -1]);
+    assert_eq!(slots.slots[SLOT_WORLD_STATE].reverb, -1);
+    assert_eq!(slots.desired_reverb(false), 0);
+    assert_eq!(
+        crate::sound::zone::zone_sound_mix(rig.app.world()),
+        Some(area_mix)
+    );
+
+    // Ulduar (area 4273): its own row is ZoneMusic 522; world state 4096 = 1 picks the override
+    // row's ZoneMusic 527, and 4096 = 0 returns to 522 without an area change. The area has no
+    // intro slot to outrank slot 1.
+    let uld_area = sounds.area(4273).expect("Ulduar row");
+    assert_eq!(uld_area.intro_sound, 0, "no intro slot");
+    let uld_row = overrides
+        .rows()
+        .iter()
+        .find(|r| r.area_id == 4273 && r.world_state_id == 4096 && r.world_state_value == 1)
+        .copied()
+        .expect("the Ulduar 4096 = 1 row");
+    let uld_music = sounds
+        .zone_music(uld_area.zone_music)
+        .expect("ZoneMusic 522")
+        .sounds
+        .map(|k| k as i32);
+    let uld_override = sounds
+        .zone_music(uld_row.zone_music_id as u32)
+        .expect("ZoneMusic 527")
+        .sounds
+        .map(|k| k as i32);
+    let uld_amb = sounds
+        .ambience_row(uld_area.ambience)
+        .expect("Ulduar ambience")
+        .kits
+        .map(|k| k as i32);
+    ground_at(&mut rig, here, 4273);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        4273
+    );
+    let uld_mix = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(uld_mix.0, uld_music[phase] as u32);
+    assert_eq!(uld_mix.1, uld_amb[phase] as u32);
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(4096, 1)],
+    });
+    rig.run(2);
+    let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].music, uld_override,
+        "row 4096 writes ZoneMusic 527 into slot 1"
+    );
+    let mix_override = crate::sound::zone::zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(
+        mix_override.0, uld_override[phase] as u32,
+        "the scheduler switched to ZoneMusic 527's kit without an area change"
+    );
+    assert_eq!(
+        mix_override.1, uld_amb[phase] as u32,
+        "the row's zero ambience falls through to the area's"
+    );
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(4096, 0)],
+    });
+    rig.run(2);
+    assert_eq!(
+        crate::sound::zone::zone_sound_mix(rig.app.world()),
+        Some(uld_mix),
+        "4096 = 0 restores the area's ZoneMusic 522 kit"
     );
 }
 

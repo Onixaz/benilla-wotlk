@@ -46,6 +46,7 @@ mod vocal;
 mod water;
 mod weather;
 pub(crate) mod zone;
+pub(crate) mod zone_slots;
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {

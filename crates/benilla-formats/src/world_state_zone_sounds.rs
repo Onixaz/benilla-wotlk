@@ -107,14 +107,12 @@ mod tests {
         assert_eq!(wg[0].sound_ambience_id, 463);
         assert_eq!(wg[0].sound_provider_preferences_id, 84);
         assert!(
-            cat.rows().iter().any(|r| r.area_id == 4820
-                && (r.world_state_id == 4956 || r.world_state_id == 4957)),
+            cat.rows().iter().any(
+                |r| r.area_id == 4820 && (r.world_state_id == 4956 || r.world_state_id == 4957)
+            ),
             "Halls of Reflection rows"
         );
-        assert!(
-            cat.rows().iter().any(|r| r.area_id == 4273),
-            "Ulduar rows"
-        );
+        assert!(cat.rows().iter().any(|r| r.area_id == 4273), "Ulduar rows");
         assert!(
             cat.rows()
                 .iter()
