@@ -32,7 +32,7 @@ pub(crate) use input::{
     mouse_mode_normal, mouse_mode_relative, Filtered, UiInputParams, UiLocals, UiWalk,
 };
 #[cfg(test)]
-mod characterization_tests;
+pub(crate) mod characterization_tests;
 #[cfg(test)]
 mod feed_census_tests;
 #[cfg(test)]
@@ -878,8 +878,6 @@ mod enchant_confirm_tests;
 #[cfg(test)]
 mod friends_tests;
 
-#[cfg(test)]
-mod camera_characterization_tests;
 #[cfg(test)]
 mod chat_characterization_tests;
 #[cfg(test)]

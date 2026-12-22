@@ -46,6 +46,8 @@ mod auto_combat;
 mod bindings;
 mod blob_shadow;
 mod bowstring;
+#[cfg(test)]
+mod camera_characterization_tests;
 mod camera_shake;
 #[cfg(feature = "dev")]
 mod capture;

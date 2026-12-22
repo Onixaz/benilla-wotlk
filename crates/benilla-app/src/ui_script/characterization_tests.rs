@@ -423,7 +423,7 @@ end)
 
 /// One event as the observer saw it.
 #[derive(Debug, Clone)]
-pub(super) struct Seen {
+pub(crate) struct Seen {
     pub event: String,
     pub args: String,
     pub verbs: BTreeMap<String, String>,
@@ -501,7 +501,7 @@ fn run_in_child() {
 }
 
 /// The headless client logged in with the production UI and the observer, and the packet line.
-pub(super) struct Rig {
+pub(crate) struct Rig {
     pub app: App,
     tx: Sender<SessionEvent>,
     seen: Vec<Seen>,

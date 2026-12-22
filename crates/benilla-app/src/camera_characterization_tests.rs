@@ -10,10 +10,13 @@ use bevy::ecs::schedule::Schedules;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowResized, WindowScaleFactorChanged};
 
-use super::characterization_tests::{Rig, OBJECT_TYPE_PLAYER};
 use crate::game_loop::{PaintStep, PostPaint};
 use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+use crate::ui_script::characterization_tests::Rig;
 use benilla_world::view::WorldCamera;
+
+/// `OBJECT_FIELD_TYPE` as a server sends it for a player (object, unit, player).
+const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
 
 /// The world camera as one point of the frame reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,7 +192,7 @@ fn an_on_updates_nearclip_is_on_the_lens_in_its_frame() {
     let Some(mut rig) = watched() else {
         return;
     };
-    super::live::with_live_world(rig.app.world_mut(), |s| {
+    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(
             r#"local f = CreateFrame("Frame", "CharzNear", UIParent)
                f:SetScript("OnUpdate", function()
@@ -202,9 +205,11 @@ fn an_on_updates_nearclip_is_on_the_lens_in_its_frame() {
     .expect("the chunk runs");
     let rest = frame(&mut rig);
     assert_eq!(rest.0.near, 0.1);
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run(r#"CHARZ_NEAR = "0.3""#))
-        .expect("a VM")
-        .expect("the chunk runs");
+    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"CHARZ_NEAR = "0.3""#)
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
     let (updated, scene) = frame(&mut rig);
     assert_eq!(updated.near, 0.3, "{updated:?}");
     assert_set("the near plane", (updated, scene));
