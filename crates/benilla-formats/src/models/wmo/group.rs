@@ -793,7 +793,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
             // UNCULLED `0x04`: without it the reference back-face culls the batch. Two-sided cloth
             // is authored as the same faces twice with reversed winding, so drawing both sides
             // z-fights. A WMO has no skeleton: the skin is unused.
-            let (mut submesh, _globals) = remap_submesh(
+            let (mut submesh, globals) = remap_submesh(
                 global_indices.into_iter(),
                 vertex,
                 texture,
@@ -813,7 +813,29 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .and_then(|i| root.textures.get(i as usize))
                 .filter(|s| !s.is_empty())
                 .cloned();
-            let effect = material.and_then(|m| wmo_effect(m.shader, blend, texture2.is_some()));
+            let effect = material.and_then(|m| {
+                wmo_effect(
+                    m.shader,
+                    law.unified.is_some(),
+                    blend,
+                    texture2.is_some(),
+                    group.texture_coords2.len() == group.vertex_positions.len()
+                        && group.vertex_colors2.len() == group.vertex_positions.len(),
+                )
+            });
+            if effect == Some(WmoEffect::Composite) {
+                submesh.uvs2 = globals
+                    .iter()
+                    .map(|&g| {
+                        let t = &group.texture_coords2[g as usize];
+                        [t.u, t.v]
+                    })
+                    .collect();
+                submesh.layer_blend = globals
+                    .iter()
+                    .map(|&g| f32::from(group.vertex_colors2[g as usize].a) / 255.0)
+                    .collect();
+            }
             submesh.combiner = effect.map(|e| Combiner {
                 shader: CombinerShader::Wmo(e),
                 texture2: texture2.filter(|_| e != WmoEffect::Opaque),
@@ -857,14 +879,24 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
 /// (`0xd1c3f0`, at `0x7ac957`) or unified (`0xd1c3d4`, at `0x7a95a7`) table, unclamped.
 /// - 1, 2, 4: alpha from the primary colour alone, which shows only off an opaque blend.
 /// - 3, 5, 6 naming no texture 2: loaded as 4 (`0x7d776a`), so Opaque too.
-/// - 6 with texture 2, Composite, and an index past the table draw Diffuse here.
-fn wmo_effect(shader: u32, blend: ModelBlend, has_texture2: bool) -> Option<WmoEffect> {
+/// - 6 with texture 2: Composite under the unified drawer with the second MOTV and MOCV.
+///   Deviates: the classic table has no slot 6 (its draw dereferences null, `0x87307d`), and an
+///   index past the table or a Composite without the second sets has no stock effect; Benilla
+///   draws Diffuse.
+fn wmo_effect(
+    shader: u32,
+    unified: bool,
+    blend: ModelBlend,
+    has_texture2: bool,
+    has_layers: bool,
+) -> Option<WmoEffect> {
     let opaque = (blend != ModelBlend::Opaque).then_some(WmoEffect::Opaque);
     match shader {
         1 | 2 | 4 => opaque,
         3 if has_texture2 => Some(WmoEffect::Env),
         5 if has_texture2 => Some(WmoEffect::EnvMetal),
         3 | 5 | 6 if !has_texture2 => opaque,
+        6 if unified && has_texture2 && has_layers => Some(WmoEffect::Composite),
         _ => None,
     }
 }
@@ -896,24 +928,37 @@ mod tests {
         assert_eq!(rgba(&colors[3]), [50, 1, 127, 255], "alpha 0 only halves");
     }
 
-    /// The effect table by MOMT shader: Env only with texture 2, the alpha-dropping effects only
-    /// off an opaque blend.
+    /// The effect table by MOMT shader: Composite only under the unified drawer and with its
+    /// layers, Env only with texture 2, the alpha-dropping effects only off an opaque blend.
     #[test]
     fn momt_shaders_pick_their_effect() {
         use ModelBlend::{AlphaTest, Opaque};
-        assert_eq!(wmo_effect(0, AlphaTest, true), None, "Diffuse");
-        assert_eq!(wmo_effect(1, Opaque, false), None, "no alpha to drop");
-        assert_eq!(wmo_effect(2, AlphaTest, false), Some(WmoEffect::Opaque));
-        assert_eq!(wmo_effect(3, Opaque, true), Some(WmoEffect::Env));
-        assert_eq!(wmo_effect(5, Opaque, true), Some(WmoEffect::EnvMetal));
-        assert_eq!(wmo_effect(3, AlphaTest, false), Some(WmoEffect::Opaque));
+        let e = |shader, unified, blend, t2, layers| wmo_effect(shader, unified, blend, t2, layers);
+        assert_eq!(e(0, true, AlphaTest, true, true), None, "Diffuse");
+        assert_eq!(e(1, false, Opaque, false, false), None, "no alpha to drop");
         assert_eq!(
-            wmo_effect(6, AlphaTest, false),
+            e(2, false, AlphaTest, false, false),
+            Some(WmoEffect::Opaque)
+        );
+        assert_eq!(e(3, false, Opaque, true, false), Some(WmoEffect::Env));
+        assert_eq!(e(5, false, Opaque, true, false), Some(WmoEffect::EnvMetal));
+        assert_eq!(
+            e(3, false, AlphaTest, false, false),
+            Some(WmoEffect::Opaque)
+        );
+        assert_eq!(e(6, true, Opaque, true, true), Some(WmoEffect::Composite));
+        assert_eq!(
+            e(6, false, Opaque, true, true),
+            None,
+            "classic slot 6: no stock effect, Diffuse"
+        );
+        assert_eq!(
+            e(6, true, AlphaTest, false, true),
             Some(WmoEffect::Opaque),
             "no texture 2: loaded as 4"
         );
-        assert_eq!(wmo_effect(6, Opaque, true), None);
-        assert_eq!(wmo_effect(9, Opaque, true), None);
+        assert_eq!(e(6, true, Opaque, true, false), None, "no second MOTV/MOCV");
+        assert_eq!(e(9, true, Opaque, true, true), None);
     }
 
     /// Wyrmrest Temple's root carries `0xf`: unified, no fix-up, no doorway fade.

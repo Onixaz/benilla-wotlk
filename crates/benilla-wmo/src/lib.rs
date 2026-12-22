@@ -173,10 +173,12 @@ pub struct WmoGroup {
     pub vertex_positions: Vec<Vec3>,
     pub vertex_normals: Vec<Vec3>,
     pub texture_coords: Vec<Uv>,
-    /// The second MOTV (MOGP `0x0200_0000`, `0x7d7e6a`).
+    /// The second MOTV (MOGP `0x0200_0000`, `0x7d7e6a`): stage 1's coordinates under the
+    /// Composite effect.
     pub texture_coords2: Vec<Uv>,
     pub vertex_colors: Vec<Color>,
-    /// The second MOCV (MOGP `0x0100_0000`, `0x7d7e8d`).
+    /// The second MOCV (MOGP `0x0100_0000`, `0x7d7e8d`): its alpha is the Composite effect's blend
+    /// between the two textures (`MapObjUDiffuse_Comp` passes it as the secondary colour).
     pub vertex_colors2: Vec<Color>,
     pub vertex_indices: Vec<u16>,
     pub render_batches: Vec<Batch>,

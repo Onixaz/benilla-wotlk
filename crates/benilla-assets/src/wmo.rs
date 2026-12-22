@@ -729,7 +729,7 @@ impl AssetLoader for WmoModelLoader {
                         t.replace('\\', "/").to_ascii_lowercase()
                     ))
                 });
-                // Stage 1 of the Env and EnvMetal effects: MOMT texture 2.
+                // Stage 1 of the Env, EnvMetal and Composite effects: MOMT texture 2.
                 let texture2 = sub
                     .combiner
                     .as_ref()
