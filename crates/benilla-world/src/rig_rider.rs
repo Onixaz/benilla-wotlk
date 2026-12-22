@@ -60,7 +60,7 @@ pub(crate) fn write_rig_riders(
     for (entity, rider) in &riders {
         // A rider hidden, or on a body this frame's cull left out of the draw and the shadow maps,
         // draws nothing; every frame rewrites it whole, so the frame it draws writes it current.
-        if !scene.poses(entity) {
+        if !scene.posed(entity) {
             continue;
         }
         let Ok(pose) = poses.get(rider.host) else {

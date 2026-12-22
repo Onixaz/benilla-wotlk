@@ -222,7 +222,7 @@ pub(crate) struct ModelLinks<'w, 's> {
     slots: Query<'w, 's, &'static AttachedSlot>,
     detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
-    visibility: crate::scene_draw::Shown<'w, 's, OwnVisFilter>,
+    visibility: crate::scene_draw::SceneShown<'w, 's, OwnVisFilter>,
 }
 
 impl ModelLinks<'_, '_> {
@@ -254,7 +254,7 @@ impl ModelLinks<'_, '_> {
     /// own hide, not the slot byte: a nocked ammo root, an off-map prop). `shared_now` is the
     /// scene clock in seconds.
     pub(crate) fn shown(&self, model: Entity, shared_now: f64) -> bool {
-        if !self.visibility.holds(model) || !self.visibility.get(model) {
+        if !self.visibility.holds(model) || !self.visibility.shown(model) {
             return false;
         }
         let mut at = model;

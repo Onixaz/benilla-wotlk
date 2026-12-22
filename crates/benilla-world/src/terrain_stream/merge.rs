@@ -521,7 +521,7 @@ pub(crate) fn log_blob_vis(
         &Visibility,
         &ViewVisibility,
     )>,
-    shown: crate::scene_draw::Shown,
+    shown: crate::scene_draw::SceneShown,
 ) {
     static UIDS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
     let uids = UIDS.get_or_init(|| {
@@ -554,7 +554,7 @@ pub(crate) fn log_blob_vis(
             h.x,
             h.y,
             h.z,
-            shown.get(e),
+            shown.shown(e),
             view.get(),
         );
     }

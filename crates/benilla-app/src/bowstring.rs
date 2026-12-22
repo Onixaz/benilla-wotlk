@@ -45,7 +45,7 @@ fn draw_bowstrings(
     // Inferred: the reference's packed vertex color is not decoded.
     const STRING_COLOR: Color = Color::srgb(0.12, 0.10, 0.08);
     for (bow, bs, prop, flex) in &bows {
-        if !shown.get(bow) {
+        if !shown.drawn(bow) {
             continue;
         }
         // The prop's own pose when it flexes (`joints_root` is this entity); its rigid frame

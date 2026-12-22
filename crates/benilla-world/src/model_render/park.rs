@@ -4,8 +4,8 @@
 //! body the cull keeps again draws on that frame; a part its own [`Visibility`] hid is judged on
 //! the last walk's and draws a frame after. The `Mesh3d` is back before specialization and the
 //! views' fill: inserted after the fill on a visible entity, it trips Bevy's
-//! `specialize_material_meshes` tick unwrap. A placed doodad's own cull parks nothing: it moves
-//! with every turn of the camera, and the model walk lists only the kept ones. Parts on a render
+//! `specialize_material_meshes` tick unwrap. A placed doodad's own cull parks nothing, as it moves
+//! with every turn of the camera, but its keeping a parked one picks the mesh up. Parts on a render
 //! layer of their own (a portrait booth's, whose bake window is four frames) never park.
 
 use std::any::TypeId;
@@ -35,9 +35,9 @@ pub struct HiddenSince(pub u32);
 
 /// Parks the long-hidden and unparks the shown. Only flips are read (a city holds ~25k parts): a
 /// part whose own [`Visibility`] moved, or that hangs under a node whose did or whose cull's
-/// verdict did, is judged up its live chain; a hide stamps its run and queues the deadline, which parks the part if it is still
-/// hidden under that stamp. A part despawned before these commands apply has nothing to park, so
-/// they skip it.
+/// verdict did, is judged up its live chain; a hide stamps its run and queues the deadline, which
+/// parks the part if it is still hidden under that stamp. A part despawned before these commands
+/// apply has nothing to park, so they skip it.
 #[allow(clippy::type_complexity)]
 pub(super) fn park_hidden_parts(
     mut commands: Commands,
@@ -60,7 +60,8 @@ pub(super) fn park_hidden_parts(
     >,
     children: Query<&Children>,
     scene: crate::scene_draw::SceneShown,
-    own: Query<(&Visibility, Option<&ChildOf>), With<ModelPart>>,
+    // A parked batch whose own cull moved: a placed doodad's.
+    judged: Query<(Entity, &SceneKept), (With<ParkedMesh>, With<ModelPart>, Changed<SceneKept>)>,
     mut parts: Query<
         (
             Option<&mut HiddenSince>,
@@ -75,11 +76,6 @@ pub(super) fn park_hidden_parts(
 ) {
     *run += 1;
     let now = *run;
-    let shown = |part: Entity| match own.get(part) {
-        Ok((Visibility::Hidden, _)) => false,
-        Ok((Visibility::Inherited, Some(parent))) => scene.poses(parent.parent()),
-        Ok(_) | Err(_) => true,
-    };
     flipped.clear();
     flipped.extend(&moved);
     for (node, _) in &nodes {
@@ -91,7 +87,7 @@ pub(super) fn park_hidden_parts(
         let Ok((since, parked, _)) = parts.get_mut(entity) else {
             continue; // a joint or an effect, no part
         };
-        if shown(entity) {
+        if scene.batch_posed(entity) {
             if let Some(parked) = parked {
                 commands
                     .entity(entity)
@@ -115,6 +111,21 @@ pub(super) fn park_hidden_parts(
         commands.entity(entity).try_insert(HiddenSince(now));
         due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
     }
+    // A parked doodad the cull keeps is in range: it draws this frame, off the walk that follows.
+    // Its count starts anew, should the walk find another reason to hide it.
+    for (entity, kept) in &judged {
+        if !kept.0 || scene.batch_posed(entity) {
+            continue; // left out, or taken up above
+        }
+        if let Ok((_, Some(parked), _)) = parts.get_mut(entity) {
+            commands
+                .entity(entity)
+                .try_insert((Mesh3d(parked.0.clone()), HiddenSince(now)))
+                .try_remove::<ParkedMesh>()
+                .queue_silenced(dedup_visibility_class);
+            due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
+        }
+    }
     while let Some(&(entity, at)) = due.front() {
         if at > now {
             break;
@@ -123,7 +134,7 @@ pub(super) fn park_hidden_parts(
         let Ok((Some(since), _, mesh)) = parts.get(entity) else {
             continue; // despawned, or shown since
         };
-        if since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at || shown(entity) {
+        if since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at || scene.batch_posed(entity) {
             continue; // re-hidden under a later stamp, or shown since
         }
         if let Some(mesh) = mesh {
@@ -315,6 +326,26 @@ mod tests {
         let mut p = Parker::new(&mut w);
         p.run(&mut w, PARK_AFTER_FRAMES as usize + 5);
         assert!(w.entity(e).contains::<Mesh3d>());
+    }
+
+    /// A parked doodad its cull keeps again (`0x799980`) has its mesh that run, ahead of the walk
+    /// that shows it; one left out stays parked, and one the walk goes on hiding parks again.
+    #[test]
+    fn a_parked_doodad_the_cull_keeps_has_its_mesh_that_run() {
+        use crate::scene_list::SceneKept;
+        let (mut w, e) = world();
+        w.entity_mut(e).insert(SceneKept(false));
+        let mut p = Parker::new(&mut w);
+        p.run(&mut w, PARK_AFTER_FRAMES as usize);
+        assert!(!w.entity(e).contains::<Mesh3d>(), "parked");
+        w.entity_mut(e).insert(SceneKept(false));
+        p.run(&mut w, 1);
+        assert!(!w.entity(e).contains::<Mesh3d>(), "left out: parked still");
+        w.entity_mut(e).insert(SceneKept(true));
+        p.run(&mut w, 1);
+        assert!(w.entity(e).contains::<Mesh3d>(), "kept: back that run");
+        p.run(&mut w, PARK_AFTER_FRAMES as usize);
+        assert!(!w.entity(e).contains::<Mesh3d>(), "hidden still: parked");
     }
 
     #[test]

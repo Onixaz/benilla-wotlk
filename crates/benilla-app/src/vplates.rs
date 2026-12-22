@@ -805,7 +805,7 @@ fn gate_plates(
         }
         // The world-object visibility test (`0x72b060` -> `0x77f0b0`, `0x734512`): a unit whose
         // body is not drawn gets no plate.
-        if !world.shown.get(entity) {
+        if !world.shown.drawn(entity) {
             continue;
         }
         // The range leg, measured from the camera's unit, the player's body; skipped in arenas.

@@ -12,6 +12,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::doodad_anim::DoodadAnimHost;
+use crate::frame_marks::FrameMarks;
 use crate::occlusion::OcclusionQueries;
 use crate::scene_list::{GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
 
@@ -46,10 +47,9 @@ pub struct SceneDoodads {
     alone: Vec<Entity>,
     /// The facet map's list revision the chunk lanes were read at.
     revision: Option<u64>,
-    frame: u32,
-    /// By entity index, the frame that reached it: the first list naming a doodad visits it, the
-    /// others skip it (`0x7999dc`).
-    stamps: Vec<u32>,
+    /// The hosts this frame reached: the first list naming a doodad visits it, the others skip it
+    /// (`0x7999dc`).
+    marks: FrameMarks,
     reached: Vec<Entity>,
     /// The hosts listed since the last cull, born kept.
     born: Vec<Entity>,
@@ -196,21 +196,19 @@ impl SceneDoodads {
         groups_culled: &mut GroupCulls,
     ) {
         self.sync(rooms, place);
-        // Frame zero marks an entity never reached.
-        self.frame = self.frame.wrapping_add(1).max(1);
+        self.marks.begin();
         self.reached.clear();
         let Self {
             chunks,
             buildings,
             alone,
-            frame,
-            stamps,
+            marks,
             reached,
             ..
         } = self;
         let mut visit = |list: &[Entity]| {
             for &entity in list {
-                if crate::scene_draw::mark(stamps, entity, *frame) {
+                if marks.mark(entity) {
                     reached.push(entity);
                 }
             }
@@ -260,8 +258,7 @@ impl SceneDoodads {
     /// visit, for it to stop.
     pub fn end(&mut self) -> &[Entity] {
         let Self {
-            stamps,
-            frame,
+            marks,
             born,
             held,
             holds,
@@ -273,7 +270,7 @@ impl SceneDoodads {
         left.extend(
             born.drain(..)
                 .chain(held.drain(..))
-                .filter(|&e| crate::scene_draw::mark(stamps, e, *frame)),
+                .filter(|&e| marks.mark(e)),
         );
         std::mem::swap(held, holds);
         &self.left

@@ -52,7 +52,7 @@ fn draw_fishing_lines(
     mut gizmos: Gizmos,
 ) {
     for (prop_entity, pole, prop) in &poles {
-        if !shown.get(prop_entity) {
+        if !shown.drawn(prop_entity) {
             continue;
         }
         // The create conditions: a channel spell aimed at a streamed FISHINGNODE.

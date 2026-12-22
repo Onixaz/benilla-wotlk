@@ -229,7 +229,7 @@ pub(crate) struct TargetScan<'w, 's> {
     /// The setter's head, which the pick's commit reads.
     pub(super) setter: SetterInputs<'w, 's>,
     /// The last scene cull's verdict, which the directional walk's culled skip reads (`0x77f0b0`).
-    kept: Query<'w, 's, &'static benilla_world::scene_list::SceneKept>,
+    scene: benilla_world::scene_draw::SceneShown<'w, 's>,
     /// The current map's arena test, for the directional walk's commentator skip.
     arena: crate::ui_items::ArenaMap<'w>,
     /// The modal auto-ranged spell and its range inputs, for `0x6e49e3`'s mounted reach check.
@@ -1260,7 +1260,7 @@ pub(super) fn target_direction(
         }
         // A body the last scene cull left out: `0x519019` asks `0x77f0b0` for the byte the cull
         // sets at `0x7930ee` and clears on a kept one at `0x79314a`.
-        if scan.kept.get(entity).is_ok_and(|k| !k.0) {
+        if !scan.scene.kept(entity) {
             return;
         }
         // An uber commentator, or a commentator in an arena (`0x519039`, `0x6de980`): player flags

@@ -398,7 +398,7 @@ fn posed_parts<'a>(
     is_self: bool,
 ) -> Vec<(&'a Mesh3d, &'a benilla_world::rig_palette::RigPart)> {
     kids.iter()
-        .filter(|&c| !is_self || shown.get(c))
+        .filter(|&c| !is_self || shown.drawn(c))
         .filter_map(|c| parts.get(c).ok())
         .filter(|(_, _, pick_mesh, mat_anim)| {
             pick_mesh.is_none_or(|pm| !pm.0.hit_skip) && mat_anim.is_none_or(|m| m.current > 0.0)
@@ -639,7 +639,7 @@ impl HitUnits<'_, '_> {
             }
             // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out
             // by this rule, not by its exclusion from the box fallback.
-            if !self.shown.get(entity) {
+            if !self.shown.drawn(entity) {
                 continue;
             }
             // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): the hit test never sees it.
@@ -686,7 +686,7 @@ impl HitUnits<'_, '_> {
             // clickable through its mount or rider and a partless trigger creature through its
             // held weapon.
             for root in pick_model_roots(entity, worn, mount_child.map(|mc| mc.0)) {
-                if !self.shown.get(root) {
+                if !self.shown.drawn(root) {
                     continue;
                 }
                 let bounds_row = self.model_bounds.get(root).ok();
@@ -785,7 +785,7 @@ impl HitUnits<'_, '_> {
         let mut best_low: Option<(f32, Entity)> = None;
         for (part, child_of, aabb, gt, mat_anim) in &self.boxes {
             // Not drawn or zero animated alpha: not clickable (`0x81daf0`).
-            if !self.shown.get(part) || mat_anim.is_some_and(|m| m.current <= 0.0) {
+            if !self.shown.drawn(part) || mat_anim.is_some_and(|m| m.current <= 0.0) {
                 continue;
             }
             let parent = child_of.parent();

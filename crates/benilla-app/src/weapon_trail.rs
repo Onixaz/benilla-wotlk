@@ -319,7 +319,7 @@ fn draw_weapon_trails(
         };
         // The visibility gate is benilla's, not the reference's: a hidden prop has no blade on
         // screen. The swing keeps ageing so it does not resume mid-arc when shown.
-        if !shown.get(entity) || strip.len() < 2 {
+        if !shown.drawn(entity) || strip.len() < 2 {
             continue;
         }
         let anchor = {

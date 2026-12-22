@@ -185,9 +185,7 @@ impl WmoGroupVis {
 }
 
 /// Is a room-bound rider drawn this frame? [`WmoGroupVis::drawn_by`] for lanes that carry their
-/// rooms by value: a prop's particles and ribbons
-/// ([`crate::particles::EmitterFade::room_admitted`]) and a building's point lights
-/// ([`crate::lighting::LightRooms`]). The reference admits a WMO prop only in frames the portal
+/// rooms by value: a building's point lights ([`crate::lighting::LightRooms`]). The reference admits a WMO prop only in frames the portal
 /// walk visits its group, so a prop in a culled room is neither drawn, animated nor
 /// particle-ticked.
 ///

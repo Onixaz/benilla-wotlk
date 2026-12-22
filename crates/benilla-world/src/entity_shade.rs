@@ -299,17 +299,16 @@ fn shade_kept_again(
         (
             Entity,
             &mut GroundShade,
-            &crate::scene_list::SceneKept,
-            Option<&Visibility>,
             Option<&crate::world_unit::WorldUnit>,
         ),
-        Changed<crate::scene_list::SceneKept>,
+        Or<(Changed<crate::scene_list::SceneKept>, Changed<Visibility>)>,
     >,
+    scene: crate::scene_draw::SceneShown,
     children: Query<&Children>,
     mut parts: Query<ShadedPart, Without<crate::billboard::BillboardCard>>,
 ) {
-    for (root, mut shade, kept, vis, unit) in &mut roots {
-        if !kept.0 || !shade.sampled || vis == Some(&Visibility::Hidden) {
+    for (root, mut shade, unit) in &mut roots {
+        if !shade.sampled || !scene.drawn(root) {
             continue;
         }
         let stamp = (shade_byte(shade.t), unit.is_some_and(|u| u.character_light));
@@ -331,9 +330,6 @@ pub(crate) fn update_ground_shade(
         Ref<GlobalTransform>,
         &mut GroundShade,
         Option<&crate::world_unit::ViewerUnit>,
-        // Hidden, or left out by the last scene cull; `Option`s, since a fixed doodad's shade root
-        // has neither.
-        (Option<&Visibility>, Option<&crate::scene_list::SceneKept>),
         // A unit body's parts carry the unit bit, its ambient taking the character ambient.
         Option<&crate::world_unit::WorldUnit>,
     )>,
@@ -360,6 +356,7 @@ pub(crate) fn update_ground_shade(
     dirty_roots: Res<ShadeDirtyRoots>,
     shadow_quality: Option<Res<crate::ext_shadow::ExtShadowQuality>>,
     mut self_log: Local<f32>,
+    scene: crate::scene_draw::SceneShown,
     // A root spawned this frame, sampled where it stands ([`crate::interior::placed_now`]).
     placer: bevy::transform::helper::TransformHelper,
 ) {
@@ -371,8 +368,9 @@ pub(crate) fn update_ground_shade(
     let ambient_step = AMBIENT_RAMP_PER_SEC * time.delta_secs();
     // A root's byte moved (or first landed) this frame: every card re-resolves.
     let mut bytes_moved = false;
-    for (root, gt, mut shade, is_self, (vis, kept), unit) in &mut roots {
-        let hidden = vis == Some(&Visibility::Hidden) || kept.is_some_and(|k| !k.0);
+    for (root, gt, mut shade, is_self, unit) in &mut roots {
+        // Hidden, or left out by the last scene cull.
+        let hidden = !scene.drawn(root);
         let gt = crate::interior::placed_now(root, &gt, &placer);
         let is_unit = unit.is_some_and(|u| u.character_light);
         if shade.maps_lit != maps_lit {
@@ -761,6 +759,44 @@ mod tests {
         world.entity_mut(root).insert(SceneKept(true));
         sys.run((), &mut world).unwrap();
         assert_eq!(shade_of(world.get::<MeshTag>(part).unwrap().0, ext), want);
+    }
+
+    /// A rider under a mount the culls left out, or under a hidden one, is not drawn either: its
+    /// parts wait for the byte until both let it through.
+    #[test]
+    fn a_body_under_an_undrawn_one_waits_for_its_byte() {
+        use crate::scene_list::SceneKept;
+        let mut world = World::new();
+        let shade = GroundShade {
+            sampled: true,
+            ..GroundShade::default()
+        };
+        let want = shade_byte(shade.t);
+        let mount = world.spawn((Visibility::Inherited, SceneKept(false))).id();
+        let rider = world
+            .spawn((
+                Visibility::Inherited,
+                SceneKept(true),
+                shade,
+                ChildOf(mount),
+            ))
+            .id();
+        let part = world.spawn((MeshTag(0), ChildOf(rider))).id();
+        let mut sys = IntoSystem::into_system(shade_kept_again);
+        sys.initialize(&mut world);
+        let mut tag = |world: &mut World| {
+            world.entity_mut(rider).insert(SceneKept(true));
+            sys.run((), world).unwrap();
+            world.get::<MeshTag>(part).unwrap().0
+        };
+        assert_eq!(tag(&mut world), 0, "the mount is left out");
+        world
+            .entity_mut(mount)
+            .insert((SceneKept(true), Visibility::Hidden));
+        assert_eq!(tag(&mut world), 0, "the mount is hidden");
+        world.entity_mut(mount).insert(Visibility::Inherited);
+        let ext = exterior_payload(false, false).unwrap();
+        assert_eq!(shade_of(tag(&mut world), ext), want);
     }
 
     /// The frame a cull keeps a body again draws it under the byte its node reached meanwhile.

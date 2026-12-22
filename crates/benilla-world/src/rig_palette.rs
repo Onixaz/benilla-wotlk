@@ -872,7 +872,7 @@ fn compute_rig_palettes(
         stale.remove(&root);
     }
     let mut dirty_rigs: HashSet<Entity> = changed.iter().map(|j| j.0).collect();
-    dirty_rigs.extend(stale.iter().filter(|&&e| scene.poses(e)));
+    dirty_rigs.extend(stale.iter().filter(|&&e| scene.posed(e)));
     for root in dirty_rigs {
         let Ok(rig) = rigs.get(root) else {
             continue; // allocation failed at spawn (bind-pose fallback) or already torn down
@@ -880,7 +880,7 @@ fn compute_rig_palettes(
         // The palette of a rig hidden, or left out by this frame's cull and out of the shadow maps'
         // reach, feeds no draw: 12340 poses what its culls linked (`0x821a20`). A holder outside the
         // scene (a booth's) counts as drawn.
-        if !scene.poses(root) {
+        if !scene.posed(root) {
             stale.insert(root);
             continue;
         }

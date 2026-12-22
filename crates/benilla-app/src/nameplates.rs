@@ -945,7 +945,7 @@ pub(crate) fn drive_nameplates(
     let mut seen = bevy::ecs::entity::EntityHashSet::default();
     for (entity, net, guid, tf, store, (is_self, moved)) in &units {
         // A name needs a drawn body; this precedes the name-show ladder.
-        if !anchor_q.6.get(entity) {
+        if !anchor_q.6.drawn(entity) {
             continue;
         }
         if !matches!(net.kind, EntityKind::Player | EntityKind::Unit) {

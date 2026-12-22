@@ -572,7 +572,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // What each view draws, off the culls' answers.
     ("benilla_world::scene_draw::", "Render/World"),
     (
-        "benilla_world::scene_draw::fill_layer_views",
+        "benilla_world::scene_draw::layers::fill_layer_views",
         "Render/LayerFill",
     ),
     ("benilla_world::straddle::", "Render/World"),
@@ -2265,9 +2265,9 @@ fn the_scene_cull_is_the_only_visibility_pass() {
     .collect();
     assert!(left.is_empty(), "Bevy's passes still run: {left:?}");
     for path in [
-        "benilla_world::scene_draw::fill_world_views",
-        "benilla_world::scene_draw::fill_cascade_casters",
-        "benilla_world::scene_draw::fill_layer_views",
+        "benilla_world::scene_draw::world_view::fill_world_views",
+        "benilla_world::scene_draw::casters::fill_cascade_casters",
+        "benilla_world::scene_draw::layers::fill_layer_views",
     ] {
         assert!(runs(path), "{path} fills the views");
     }
@@ -2286,7 +2286,7 @@ fn nothing_shows_or_hides_a_world_subject_after_the_views_fill() {
     }
     let fill = order
         .iter()
-        .position(|(name, ..)| name.ends_with("::scene_draw::fill_world_views"))
+        .position(|(name, ..)| name.ends_with("::scene_draw::world_view::fill_world_views"))
         .expect("the world views' fill runs");
     let late: Vec<&str> = order[fill..]
         .iter()
@@ -2302,6 +2302,55 @@ fn nothing_shows_or_hides_a_world_subject_after_the_views_fill() {
         "each shows or hides after the world's fill"
     );
 }
+
+/// The views' fill takes the verdict the model walk read (`0x821c7f` tests the draw bits the culls
+/// set at `0x793188`), so nothing between the two shows or hides what stands over a batch.
+#[test]
+fn nothing_shows_or_hides_a_body_between_the_model_walk_and_the_views_fill() {
+    let mut app = census_client();
+    let shown = app.world_mut().register_component::<Visibility>();
+    let kept = app
+        .world_mut()
+        .register_component::<benilla_world::scene_list::SceneKept>();
+    let order = post_run_order(&mut app);
+    if !order.iter().any(|(name, ..)| name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        order
+            .iter()
+            .position(|(name, ..)| name.ends_with(path))
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let walk = at("::model_render::visibility::apply_model_visibility");
+    let fill = at("::scene_draw::world_view::fill_world_views");
+    assert!(walk < fill, "the walk leaves the fill its batches");
+    let between: BTreeSet<&str> = order[walk + 1..fill]
+        .iter()
+        .filter(|(_, _, access, exclusive)| {
+            !exclusive && writes_of(access).is_none_or(|w| w.contains(&shown) || w.contains(&kept))
+        })
+        .map(|(name, ..)| name.as_str())
+        .collect();
+    assert_eq!(
+        between,
+        BTreeSet::from(WALK_TO_FILL_SHOWS),
+        "each moves a verdict the fill holds"
+    );
+}
+
+/// The systems that write a `Visibility` between the model walk and the views' fill, each on
+/// entities no model batch is or hangs under: the liquid surfaces, the horizon areas, the particles'
+/// model instances and the pipeline warm-up's own meshes.
+const WALK_TO_FILL_SHOWS: [&str; 6] = [
+    "benilla_app::pipe_warm::run_warm_pass",
+    "benilla_world::liquid::surface::cull_liquid_surfaces",
+    "benilla_world::liquid::surface::hide_liquid_surfaces",
+    "benilla_world::particles::model::update_model_particles",
+    "benilla_world::particles::sim::simulate_particles",
+    "benilla_world::wdl::cull_horizon_areas",
+];
 
 /// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
 const LATE_SHOWS: &[&str] = &["benilla_app::portrait::booth::push_booth_mat_alpha"];

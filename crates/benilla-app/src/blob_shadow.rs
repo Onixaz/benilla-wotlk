@@ -223,7 +223,7 @@ fn update_shadows(
             continue;
         };
         // The visibility deviation (module docs): an undrawn owner casts nothing.
-        if !drawn.get(shadow.owner) {
+        if !drawn.drawn(shadow.owner) {
             hide(&mut key, &mut verts);
             n_undrawn += 1;
             continue;

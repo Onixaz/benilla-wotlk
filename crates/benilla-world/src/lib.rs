@@ -128,6 +128,7 @@ pub mod fanout;
 pub mod far_wall;
 pub mod ffx_glow;
 pub mod final_pass;
+mod frame_marks;
 pub mod frame_pace;
 pub mod ground_fx;
 pub mod held_state;

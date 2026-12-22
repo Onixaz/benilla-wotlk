@@ -12,14 +12,12 @@ use crate::dev_state::DebugState;
 use crate::model_fade::{
     doodad_fade_alpha, DoodadFade, FadeMaterials, PendingAppearFade, RenderFade,
 };
+use crate::scene_draw::Walked;
 use crate::view::ViewDistance;
 use crate::view::WorldCamera;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance};
 use benilla_assets::materials::WowModelMaterial;
 
-/// Shows or hides each model submesh. A doodad or WMO part is culled once its bound lies wholly
-/// past the far-clip wall ([`crate::view::within_farclip`]), so a straddler dissolves through the
-/// per-pixel wall. Writes only on a flip.
 /// One part's row for [`apply_model_visibility`].
 type PartRow = (
     Entity,
@@ -50,6 +48,11 @@ type PartRow = (
 /// `0x821ef0`-`0x821efd`); an equal value draws.
 const MIN_DRAW_ALPHA: f32 = 0.0001;
 
+/// How many walks a left-out doodad's batch waits for its turn to be judged for its parking, which
+/// waits half a second itself. A performance deviation: 12340 reaches no batch of a model its culls
+/// left out (`0x821a20` walks the linked ones).
+const LEFT_OUT_TURN: u32 = 32;
+
 /// The read-only inputs [`apply_model_visibility`] shares across its parallel part walk.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct VisInputs<'w> {
@@ -65,6 +68,9 @@ pub(super) struct VisInputs<'w> {
     casts: Res<'w, crate::ext_shadow::EntityCasts>,
 }
 
+/// Shows or hides each model submesh. A doodad or WMO part is culled once its bound lies wholly
+/// past the far-clip wall ([`crate::view::within_farclip`]), so a straddler dissolves through the
+/// per-pixel wall. Writes only on a flip.
 #[allow(clippy::type_complexity)]
 pub(super) fn apply_model_visibility(
     inputs: VisInputs,
@@ -72,11 +78,12 @@ pub(super) fn apply_model_visibility(
     instances: Query<&WmoPortalInstance>,
     // Read-only: this system owns the `DoodadFade` handle pick, and the far side composes into it.
     far_twins: Res<super::FarSideTwins>,
-    // The verdict over a batch, and over a billboard card's owner (a model root or a rig joint): a
-    // card is a world root, so nothing else carries its owner's. And what the walk leaves to the
+    // The verdict on the body over a batch, each read once a walk; and what the walk leaves to the
     // draws, for their fills.
-    (above, mut shown): (
-        crate::scene_draw::SceneAbove,
+    (scene, mut bodies, mut shown): (
+        // Off the batches and surfaces this system writes.
+        crate::scene_draw::SceneShown<(Without<ModelPart>, Without<WmoGroupVis>)>,
+        Local<crate::scene_draw::BodyVerdicts>,
         ResMut<crate::scene_draw::ShownParts>,
     ),
     forced_roots: Query<(), With<super::ForcedProjection>>,
@@ -171,7 +178,9 @@ pub(super) fn apply_model_visibility(
     let own_instance = inputs.claim.0.map(|c| c.room.instance);
     // Parallel over the resident model submeshes (~29k in a city); every write is change-gated.
     shown.begin();
-    let shown = &*shown;
+    bodies.begin();
+    let bodies = &*bodies;
+    let turn = bodies.walk();
     let judge = |(
         entity,
         part,
@@ -188,7 +197,8 @@ pub(super) fn apply_model_visibility(
         far_side,
         card,
         (batch_sort, parent, fade_mats, render_fade, pending_appear, kept),
-    ): bevy::ecs::query::QueryItem<'_, '_, PartRow>| {
+    ): bevy::ecs::query::QueryItem<'_, '_, PartRow>|
+     -> Walked {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
         // and material twin swaps on the ~20k hidden/parked parts in a city.
         let hide = |vis: &mut Mut<Visibility>| {
@@ -199,13 +209,42 @@ pub(super) fn apply_model_visibility(
 
         if !m.kind_visible[kind_index(part.kind)] || !m.blend_visible[blend_index(part.blend)] {
             hide(&mut vis);
-            return;
+            return Walked::Undrawn;
+        }
+        // The draw walks the models the culls linked (`0x821c7f`), and a shadow map gathers its own:
+        // a map entity by its box (`0x7bb9d0`), a doodad or a map object into the bands. A batch of
+        // none of those is judged on the frame a cull keeps it.
+        let body = crate::scene_draw::body_of(card, parent);
+        let over = body.map(|b| bodies.of(b, || scene.judge(b)));
+        // A billboard card draws only while its model does. Entity-lane cards only: a placement's
+        // card is `ExteriorScene` and gated below. An unreadable owner fails open, as that is
+        // `face_billboards`' despawn case.
+        let shown_over = over.is_none_or(|v| v.shown);
+        if !exterior && !shown_over && card.is_some_and(|c| c.follows().is_some()) {
+            hide(&mut vis);
+            return Walked::Undrawn;
+        }
+        let distance_culled = matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo);
+        let kept = kept.is_none_or(|k| k.0) && over.is_none_or(|v| v.kept);
+        let cast = if distance_culled {
+            inputs.casts.bands()
+        } else {
+            over.is_none_or(|v| v.taken)
+        };
+        let left_out = !shown_over || !(kept || cast);
+        // A left-out doodad's batch still takes its turn below: its range, fade or window hides it,
+        // which is what parks it ([`super::park`]).
+        if left_out
+            && (part.kind != ModelKind::Doodad
+                || entity.index_u32().wrapping_add(turn) % LEFT_OUT_TURN != 0)
+        {
+            return Walked::LeftOut;
         }
         // The unit's base model flag `0x4000` (`0x73e3e1`-`0x73e3fe`): the scene's draw walk skips
         // the model's batches (`0x821c7f`-`0x821c86`); attached models carry no flag.
         if base_model.is_some_and(|b| b.hidden) {
             hide(&mut vis);
-            return;
+            return Walked::Undrawn;
         }
         // The batch's full alpha is the instance alpha times the colour-alpha × weight tracks,
         // and the reference skips it below 0.0001 (`0x821ea3`-`0x821efd`, the constant `0x9e8cd0`;
@@ -220,7 +259,7 @@ pub(super) fn apply_model_visibility(
         };
         if mat_factor <= 0.0 || instance <= 0.0 {
             hide(&mut vis);
-            return;
+            return Walked::Undrawn;
         }
         // A projected batch draws only under `projectedTextures` or a forcing model
         // (the world's projected-texture callback, `0x77f500`).
@@ -230,26 +269,16 @@ pub(super) fn apply_model_visibility(
             && !parent.is_some_and(|p| forced_roots.contains(p.parent()));
         if projection_off {
             hide(&mut vis);
-            return;
-        }
-        // A billboard card draws only while its model does.
-        // Entity-lane cards only: a placement's card is `ExteriorScene` and gated below. An
-        // unreadable owner fails open, as that is `face_billboards`' despawn case.
-        let owner = card.and_then(crate::billboard::BillboardCard::follows);
-        let over = above.judge(owner.or(parent.map(ChildOf::parent)));
-        if !exterior && owner.is_some() && !over.shown {
-            hide(&mut vis);
-            return;
+            return Walked::Undrawn;
         }
         // Single lookup for both the WMO portal PVS gate and the interior-fog flag.
         let inst = group_vis.and_then(|gv| instances.get(gv.instance).ok());
         if m.portal_cull && group_vis.is_some_and(|gv| inst.is_some_and(|i| !gv.drawn_by(i))) {
             hide(&mut vis);
-            return;
+            return Walked::Undrawn;
         }
         // `farclip` culls doodads and WMOs only: units and GameObjects come range-limited from
         // the server's visibility stream. Reuse the cached static placement sphere when present.
-        let distance_culled = matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo);
         if let (true, Some(c), Some(fwd)) = (distance_culled, cam_pos, cam_fwd) {
             let (center, radius) = match fade.and_then(|f| f.sphere) {
                 Some(s) => s,
@@ -263,7 +292,7 @@ pub(super) fn apply_model_visibility(
             };
             if !crate::view::within_farclip(inputs.view.farclip, c, fwd, center, radius) {
                 hide(&mut vis);
-                return;
+                return Walked::Undrawn;
             }
         }
         // The size-levelled distance fade ([`crate::model_fade`]), measured to the placed
@@ -287,7 +316,7 @@ pub(super) fn apply_model_visibility(
         let alpha = fade_alpha * instance * mat_factor;
         if alpha < MIN_DRAW_ALPHA {
             hide(&mut vis);
-            return;
+            return Walked::Undrawn;
         }
         // Inside a WMO, exterior content draws only through a portal window; untagged content
         // (units, GameObjects) and the camera's own building are exempt. A doodad part takes its
@@ -301,26 +330,16 @@ pub(super) fn apply_model_visibility(
             };
         if !exterior_ok {
             hide(&mut vis);
-            return;
+            return Walked::Undrawn;
         }
 
         // `Inherited`, not `Visible`, so a hidden parent root still hides its children.
         if *vis != Visibility::Inherited {
             *vis = Visibility::Inherited;
         }
-        // The draw walks the models the culls linked (`0x821c7f`), and a shadow map gathers its own:
-        // a map entity by its box (`0x7bb9d0`), a doodad or a map object into the bands. The rest is
-        // judged on the frame a cull keeps it.
-        let kept = kept.is_none_or(|k| k.0) && over.kept;
-        let cast = if distance_culled {
-            inputs.casts.bands()
-        } else {
-            over.taken
-        };
-        if !over.shown || !(kept || cast) {
-            return;
+        if left_out {
+            return Walked::Undrawn;
         }
-        shown.push(entity);
 
         // The same flood picks the fog: the group drawer and the group-doodad drawer push the
         // interior triple only under the per-group. `None` off-WMO leaves the bit to the entity
@@ -370,8 +389,16 @@ pub(super) fn apply_model_visibility(
                 }
             }
         }
+        Walked::Left { kept }
     };
-    active_parts.par_iter_mut().for_each(&judge);
+    let walk = |queue: &mut crate::scene_draw::WalkQueue,
+                row: bevy::ecs::query::QueryItem<'_, '_, PartRow>| {
+        queue.take(row.0, judge(row));
+    };
+    let share = || shown.queue();
+    active_parts
+        .par_iter_mut()
+        .for_each_init(share, |queue, row| walk(queue, row));
     let static_key = (cam_pos, cam_fwd, inputs.view.farclip);
     let static_dirty = *last_static_key != Some(static_key)
         || inputs.windows.is_changed()
@@ -381,34 +408,46 @@ pub(super) fn apply_model_visibility(
         || !changed_instances.is_empty();
     if static_dirty {
         *last_static_key = Some(static_key);
-        parked_static.par_iter_mut().for_each(&judge);
+        parked_static
+            .par_iter_mut()
+            .for_each_init(share, |queue, row| walk(queue, row));
     } else {
+        let queue = &mut *shown.queue();
         for e in &moved_parked {
             if let Ok(row) = parked_static.get_mut(e) {
-                judge(row);
+                walk(queue, row);
             }
         }
         for e in &changed_fade_parts {
             if let Ok(row) = parked_static.get_mut(e) {
-                judge(row);
+                walk(queue, row);
             }
         }
         for e in &changed_base_model {
             if let Ok(row) = parked_static.get_mut(e) {
-                judge(row);
+                walk(queue, row);
             }
         }
         for e in removed_render_fade.read() {
             if let Ok(row) = parked_static.get_mut(e) {
-                judge(row);
+                walk(queue, row);
             }
         }
         for e in removed_pending_appear.read() {
             if let Ok(row) = parked_static.get_mut(e) {
-                judge(row);
+                walk(queue, row);
             }
         }
     }
+
+    let counts = shown.counts();
+    trace!(
+        "model walk: {} batches walked, {} judged, {} left to the draws, {} bodies read",
+        counts.walked,
+        counts.judged,
+        counts.handed,
+        bodies.read()
+    );
 
     // A building's MLIQ surfaces, gated by the ever-visited latch, not this frame's PVS: a group's
     // liquid draws from its first visit for the rest of the placement's residency. An index past
@@ -507,7 +546,7 @@ pub(super) fn trace_model_visibility(
     trace: Option<ResMut<VisTrace>>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     q: TracedModels,
-    shown: crate::scene_draw::Shown,
+    scene: crate::scene_draw::SceneShown,
 ) {
     let Some(mut trace) = trace else { return };
     let now = time.elapsed_secs();
@@ -538,7 +577,7 @@ pub(super) fn trace_model_visibility(
              bound=[{cx:.1},{cy:.1},{cz:.1}] r={radius:.1} depth={depth:.1} \
              cam=[{px:.1},{py:.1},{pz:.1}]",
             label = object.label,
-            inh = shown.get(e),
+            inh = scene.shown(e),
             // "-": a chain-only node, never drawn.
             view = view.map_or("-".into(), |v| v.get().to_string()),
             ox = xf.translation().x,
@@ -664,15 +703,90 @@ mod tests {
             let mut parts = app
                 .world_mut()
                 .resource_mut::<crate::scene_draw::ShownParts>();
-            parts.walked_now()
+            let mut left = parts.left();
+            left.sort_unstable();
+            left
         };
-        let one_map = handed(2);
-        assert!(one_map.contains(&kept) && one_map.contains(&caster));
-        assert!(!one_map.contains(&out) && !one_map.contains(&doodad));
-        assert_eq!(one_map.len(), 2);
-        let bands = handed(3);
-        assert!(bands.contains(&doodad) && !bands.contains(&out));
-        assert_eq!(handed(0).len(), 2, "the maps' reach is on the root already");
+        let sorted = |mut of: Vec<(Entity, bool)>| {
+            of.sort_unstable();
+            of
+        };
+        // Each with the walk's own verdict: to a view, or to the maps alone.
+        let one_map = sorted(vec![(kept, true), (caster, false)]);
+        assert_eq!(handed(2), one_map);
+        let bands = sorted(vec![(kept, true), (caster, false), (doodad, false)]);
+        assert_eq!(handed(3), bands);
+        assert_eq!(handed(0), one_map, "the maps' reach is on the root already");
+        assert!(!bands.iter().any(|(e, _)| *e == out));
+    }
+
+    /// The draw goes over the models the culls linked, and tests each once (`0x821c7f`): however
+    /// many batches a body has, its verdict is read once, and a left-out one's are judged no
+    /// further.
+    #[test]
+    fn a_left_out_bodys_batches_are_not_judged_and_a_body_is_read_once() {
+        use crate::scene_draw::{ShownParts, WalkCounts};
+        use crate::scene_list::SceneKept;
+        const BATCHES: usize = 40;
+        let mut app = visibility_app();
+        let world = app.world_mut();
+        for kept in [true, false, false] {
+            let root = world.spawn((Visibility::Inherited, SceneKept(kept))).id();
+            for _ in 0..BATCHES {
+                world.spawn((
+                    ModelPart {
+                        kind: ModelKind::Creature,
+                        blend: ModelBlend::Opaque,
+                    },
+                    GlobalTransform::IDENTITY,
+                    Visibility::Inherited,
+                    ChildOf(root),
+                ));
+            }
+        }
+        app.update();
+        let counts = app.world_mut().resource_mut::<ShownParts>().counts();
+        assert_eq!(
+            counts,
+            WalkCounts {
+                walked: 3 * BATCHES,
+                judged: BATCHES,
+                handed: BATCHES,
+            }
+        );
+    }
+
+    /// A left-out doodad's batch still takes a turn: beyond its range it is hidden within
+    /// [`LEFT_OUT_TURN`] walks, which is what parks it.
+    #[test]
+    fn a_left_out_doodad_out_of_range_is_hidden_in_its_turn() {
+        use crate::scene_list::SceneKept;
+        let mut app = visibility_app();
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        let mut doodad = |z: f32| {
+            app.world_mut()
+                .spawn((
+                    ModelPart {
+                        kind: ModelKind::Doodad,
+                        blend: ModelBlend::Opaque,
+                    },
+                    GlobalTransform::from_xyz(0.0, 0.0, z),
+                    Visibility::Inherited,
+                    SceneKept(false),
+                ))
+                .id()
+        };
+        let (near, far) = (doodad(-10.0), doodad(-1.0e6));
+        for _ in 0..LEFT_OUT_TURN {
+            app.update();
+        }
+        let of = |e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        assert_eq!(of(near), Visibility::Inherited, "in range");
+        assert_eq!(of(far), Visibility::Hidden, "out of range");
     }
 
     /// A doodad's range is its position, so a step across the far wall flips it.

@@ -72,7 +72,7 @@ fn fire_lift_census(
     current_map: Option<Res<CurrentMap>>,
     body: Query<&Transform, With<SelfPlayer>>,
     entities: Query<(Entity, CensusQuery)>,
-    shown: benilla_world::scene_draw::Shown,
+    shown: benilla_world::scene_draw::SceneShown,
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
 ) {
@@ -90,7 +90,7 @@ fn fire_lift_census(
     let mut rows: Vec<(bool, i64, String)> = Vec::new();
     let (mut hidden_n, mut unarmed_n, mut meshless_n) = (0u32, 0u32, 0u32);
     for (entity, (guid, net, t, store, transport, anchor, seed, vis, kids, attached)) in &entities {
-        let drawn = shown.get(entity);
+        let drawn = shown.shown(entity);
         let go_type = store.0.gameobject_type_id();
         // The GO types the reference's per-frame tick fires, plus anything carrying a transport
         // component, so a misread type field still lists.
