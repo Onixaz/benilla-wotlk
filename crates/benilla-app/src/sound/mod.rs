@@ -209,13 +209,20 @@ fn feed_world_hold(
     screen: Res<crate::loading_screen::LoadingScreen>,
     zone: Option<NonSendMut<crate::sound::zone::ZoneAudio>>,
     slots: Option<ResMut<crate::sound::zone_slots::ZoneSoundSlots>>,
+    time: Res<Time>,
+    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {
         config.world_hold = hold;
         if !hold {
             if let (Some(mut zone), Some(mut slots)) = (zone, slots) {
-                crate::sound::zone::on_loading_screen_disable(&mut zone, &mut slots);
+                let cx = crate::sound::zone_slots::music_context(
+                    time.elapsed_secs_f64(),
+                    Some(&*config),
+                    movie.as_deref(),
+                );
+                crate::sound::zone::on_loading_screen_disable(&mut zone, &mut slots, cx);
             }
         }
     }
