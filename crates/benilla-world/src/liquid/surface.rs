@@ -1250,6 +1250,43 @@ mod tests {
         );
     }
 
+    /// `0x7c5b20`'s layer box test and near-corner bucket (`0x7c5bdf`, `0x7c5b4d`, `0x7c5bec`-
+    /// `0x7c5c23`) from a camera pitched down onto the water: the chunk's terrain box far below
+    /// the view is not gathered, the layer box is in the pitched frustum and is drawn at the
+    /// bucket the horizontal facing plane gives.
+    #[test]
+    fn a_liquid_layer_is_drawn_when_the_camera_pitches_down_onto_it() {
+        let chunk = chunk_with_liquids(-500.0, &[5.0]);
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoModels);
+        let portal = crate::wmo_portal::SortPortalView::default();
+        let bounds = layer_bounds(&map, 511, 509, 5.0);
+        let (queries, gt, proj) = queries_at(
+            [-1.0, 0.0, 30.0],
+            [67.0, 0.0, 5.0],
+            Vec::new(),
+            Vec::new(),
+            &portal,
+            Some(&map),
+        );
+        assert_eq!(
+            queries.gathered_chunk_bucket(511, 509),
+            None,
+            "the terrain box is far below the pitched frustum and is not gathered"
+        );
+        assert_eq!(
+            queries.liquid_chunk_bucket(511, 509),
+            Some(2),
+            "the layer box is inside the pitched view; the horizontal facing plane gives bucket 2"
+        );
+        let vis = cull_built(queries, gt, proj, bounds, (511, 509), portal);
+        assert_eq!(
+            vis,
+            Visibility::Inherited,
+            "pitched down onto the water: the layer is drawn"
+        );
+    }
+
     /// `0x7c5b20`'s liquid-bounds and layer-box tests (`0x7c5b3d`, `0x7c5bdf`) hide a chunk's
     /// liquid though `0x7c3e70` gathered its terrain box: the surface's own box is inside the sort
     /// frustum, so only the walk's liquid gate can drop it.
