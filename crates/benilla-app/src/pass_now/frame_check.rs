@@ -32,6 +32,7 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(Last, check_frame);
     crate::game_loop::paint_tail_assets(app, &CheckFlushed);
+    super::camera_check::install(app);
 }
 
 /// The asset flush's check: in `Last`, a change still queued in an asset store the present

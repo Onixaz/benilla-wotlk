@@ -1,0 +1,305 @@
+//! Where each camera is set, on the whole client's schedules and frames: the world camera's lens
+//! and view in the world update behind its seat (`0x5fe880` at `0x4fa812`), its viewport in the
+//! world render ahead of the scene (`0x681f60` at `0x4f905a`, `0x77eff0` at `0x4f909f`), every
+//! other camera by its own step. Every frame of the rig also ends in the check that each drawing
+//! camera holds what Bevy's camera and frustum passes derive (`pass_now::camera_check`).
+
+use bevy::camera::primitives::Frustum;
+use bevy::camera::{Camera, Projection, RenderTarget};
+use bevy::ecs::schedule::Schedules;
+use bevy::prelude::*;
+use bevy::window::{PrimaryWindow, WindowResized, WindowScaleFactorChanged};
+
+use super::characterization_tests::{Rig, OBJECT_TYPE_PLAYER};
+use crate::game_loop::{PaintStep, PostPaint};
+use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+use benilla_world::view::WorldCamera;
+
+/// The world camera as one point of the frame reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    /// The window's aspect then.
+    window: f32,
+    aspect: f32,
+    near: f32,
+    fov: f32,
+    /// Its clip matrix is its lens's.
+    clip: bool,
+    /// Its frustum is its lens at its pose.
+    frustum: bool,
+    /// Its target's physical size.
+    target: Option<UVec2>,
+    /// The size of the image it draws into.
+    image: Option<UVec2>,
+}
+
+/// The world camera behind the world update, then at the scene's head, of each frame.
+#[derive(Resource, Default)]
+struct Frames {
+    updated: Vec<Seen>,
+    scene: Vec<Seen>,
+}
+
+type WorldView = (
+    &'static Camera,
+    &'static Projection,
+    &'static GlobalTransform,
+    &'static Frustum,
+    &'static RenderTarget,
+);
+
+fn seen(
+    cams: &Query<WorldView, With<WorldCamera>>,
+    windows: &Query<&Window, With<PrimaryWindow>>,
+    images: &Assets<Image>,
+) -> Seen {
+    let (camera, lens, global, frustum, target) = cams.single().expect("one world camera");
+    let window = windows.single().expect("one window");
+    let Projection::Perspective(p) = lens else {
+        panic!("a perspective world")
+    };
+    let planes = |f: &Frustum| f.half_spaces.map(|h| h.normal_d());
+    Seen {
+        window: window.width() / window.height(),
+        aspect: p.aspect_ratio,
+        near: p.near,
+        fov: p.fov,
+        clip: camera.computed.clip_from_view == lens.get_clip_from_view(),
+        frustum: planes(frustum) == planes(&lens.compute_frustum(global)),
+        target: camera.physical_target_size(),
+        image: match target {
+            RenderTarget::Image(t) => images.get(&t.handle).map(Image::size),
+            _ => None,
+        },
+    }
+}
+
+fn after_update(
+    cams: Query<WorldView, With<WorldCamera>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    images: Res<Assets<Image>>,
+    mut frames: ResMut<Frames>,
+) {
+    frames.updated.push(seen(&cams, &windows, &images));
+}
+
+fn at_scene(
+    cams: Query<WorldView, With<WorldCamera>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    images: Res<Assets<Image>>,
+    mut frames: ResMut<Frames>,
+) {
+    frames.scene.push(seen(&cams, &windows, &images));
+}
+
+/// The client in the world, its world camera read behind the world update and at the scene's head.
+fn watched() -> Option<Rig> {
+    let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER])?;
+    rig.app
+        .init_resource::<Frames>()
+        .add_systems(Update, after_update.after(PaintStep::WorldUpdate))
+        .add_systems(
+            PostUpdate,
+            at_scene
+                .in_set(benilla_world::schedule::SceneModels)
+                .in_set(PostPaint::Scene),
+        );
+    rig.run(1);
+    Some(rig)
+}
+
+/// One more frame, and the world camera at both points of it.
+fn frame(rig: &mut Rig) -> (Seen, Seen) {
+    rig.run(1);
+    let frames = rig.app.world().resource::<Frames>();
+    (
+        *frames.updated.last().expect("a frame ran"),
+        *frames.scene.last().expect("a frame ran"),
+    )
+}
+
+fn window(rig: &mut Rig) -> (Entity, Mut<'_, Window>) {
+    let world = rig.app.world_mut();
+    let e = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world)
+        .expect("one window");
+    (e, world.get_mut::<Window>(e).unwrap())
+}
+
+/// The lens is fitted, and its clip matrix and frustum follow it, behind the world update; the
+/// target follows the window ahead of the scene.
+fn assert_set(what: &str, (updated, scene): (Seen, Seen)) {
+    assert!(
+        (updated.aspect - updated.window).abs() < 2e-3,
+        "{what}: the world update's lens is the window's: {updated:?}"
+    );
+    assert!(updated.clip, "{what}: the clip matrix: {updated:?}");
+    assert!(updated.frustum, "{what}: the frustum: {updated:?}");
+    assert_eq!(
+        scene.target, scene.image,
+        "{what}: the target ahead of the scene: {scene:?}"
+    );
+    assert!(scene.clip && scene.frustum, "{what}: {scene:?}");
+    assert_eq!(updated.aspect, scene.aspect, "{what}: one lens a frame");
+}
+
+/// A window resize, through the event or written straight into the window, and a scale-factor
+/// change reach the lens in the world update and the target ahead of the scene, in their frame.
+#[test]
+fn a_resize_reaches_the_world_cameras_lens_and_target_in_its_frame() {
+    let Some(mut rig) = watched() else {
+        return;
+    };
+    assert_set("at rest", frame(&mut rig));
+
+    let (e, mut w) = window(&mut rig);
+    w.resolution.set(1000.0, 400.0);
+    rig.app.world_mut().write_message(WindowResized {
+        window: e,
+        width: 1000.0,
+        height: 400.0,
+    });
+    let (updated, scene) = frame(&mut rig);
+    assert_eq!(updated.window, 2.5);
+    assert_set("the resize event", (updated, scene));
+
+    let (_, mut w) = window(&mut rig);
+    w.resolution.set(900.0, 1200.0);
+    let (updated, scene) = frame(&mut rig);
+    assert_eq!(updated.window, 0.75);
+    assert_set("the resolution written", (updated, scene));
+
+    let (e, mut w) = window(&mut rig);
+    w.resolution
+        .set_scale_factor_and_apply_to_physical_size(1.5);
+    rig.app.world_mut().write_message(WindowScaleFactorChanged {
+        window: e,
+        scale_factor: 1.5,
+    });
+    let (updated, scene) = frame(&mut rig);
+    assert_eq!(scene.target, Some(UVec2::new(1350, 1800)));
+    assert_set("the scale factor", (updated, scene));
+}
+
+/// `nearclip` set in an `OnUpdate` is on the lens in the same frame: the callback stamps the
+/// record on the camera (`0x607b1f`) in the world update, behind the layer update.
+#[test]
+fn an_on_updates_nearclip_is_on_the_lens_in_its_frame() {
+    let Some(mut rig) = watched() else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(
+            r#"local f = CreateFrame("Frame", "CharzNear", UIParent)
+               f:SetScript("OnUpdate", function()
+                   if CHARZ_NEAR then SetCVar("nearclip", CHARZ_NEAR); CHARZ_NEAR = nil end
+               end)
+               f:Show()"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    let rest = frame(&mut rig);
+    assert_eq!(rest.0.near, 0.1);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run(r#"CHARZ_NEAR = "0.3""#))
+        .expect("a VM")
+        .expect("the chunk runs");
+    let (updated, scene) = frame(&mut rig);
+    assert_eq!(updated.near, 0.3, "{updated:?}");
+    assert_set("the near plane", (updated, scene));
+}
+
+/// The lens and view are set behind the camera's seat (`0x607b00` at `0x4fa7bc`, `0x5fe880` at
+/// `0x4fa812`) in the world update, and the target ahead of the scene's culls (`0x4f905a`,
+/// `0x4f909f`).
+#[test]
+fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
+    let mut app = headless_client();
+    let update = census(&mut app, Update, SyncPoints::Declared);
+    if !update
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::controller::seat"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    let before = |c: &crate::game_plugins::schedule_tests::Census, a: &str, b: &str| {
+        let key = |name: &str| {
+            *c.systems
+                .iter()
+                .find(|(_, s)| s.name.ends_with(name))
+                .unwrap_or_else(|| panic!("{name} runs"))
+                .0
+        };
+        let (from, to) = (key(a), key(b));
+        let (mut stack, mut done) = (vec![from], std::collections::HashSet::new());
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            for (x, y) in &c.dependencies {
+                if *x == n && done.insert(*y) {
+                    stack.push(*y);
+                }
+            }
+        }
+        false
+    };
+    for writer in [
+        "::player::controller::seat",
+        "::camera_shake::apply_camera_shake",
+        "::cinematic::drive",
+        "::world_backdrop::lay_world_rect",
+    ] {
+        assert!(
+            before(&update, writer, "::camera_step::set_world_camera"),
+            "{writer}"
+        );
+    }
+    // The world update's readers of the camera follow it.
+    assert!(before(
+        &update,
+        "::camera_step::set_world_camera",
+        "::wmo_portal::compute_wmo_pvs"
+    ));
+    for cull in [
+        "::scene_keys::cull_scene_anim_list",
+        "::occlusion::build_occlusion_queries",
+        "::doodad_anim::gate_doodad_anim",
+        "::wdl::cull_horizon_areas",
+        "bevy_camera::visibility::update_frusta",
+        "bevy_camera::visibility::check_visibility",
+    ] {
+        for step in [
+            "::world_backdrop::retarget_world_camera",
+            "::camera_step::set_window_views",
+        ] {
+            assert!(before(&post, step, cull), "{step} ahead of {cull}");
+        }
+    }
+}
+
+/// Bevy's camera pass runs in no schedule of the client: each camera's own step sets it.
+#[test]
+fn the_engines_camera_pass_is_in_no_schedule() {
+    let app = headless_client();
+    let mut named = 0;
+    let mut found = Vec::new();
+    for (label, schedule) in app.world().resource::<Schedules>().iter() {
+        for (_, system, _) in schedule.graph().systems.iter() {
+            let name = system.name().to_string();
+            named += usize::from(name.contains("::"));
+            if name.ends_with("camera::camera_system") {
+                found.push(format!("{label:?}"));
+            }
+        }
+    }
+    if named == 0 {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert_eq!(found, Vec::<String>::new(), "schedules that run it");
+}

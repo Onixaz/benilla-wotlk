@@ -235,6 +235,8 @@ fn bound(world: &mut World, entity: Entity) {
 }
 
 #[cfg(test)]
+pub(crate) mod camera_check;
+#[cfg(test)]
 pub(crate) mod frame_check;
 #[cfg(test)]
 mod tests;

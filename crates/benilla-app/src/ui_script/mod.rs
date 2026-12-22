@@ -879,6 +879,8 @@ mod enchant_confirm_tests;
 mod friends_tests;
 
 #[cfg(test)]
+mod camera_characterization_tests;
+#[cfg(test)]
 mod chat_characterization_tests;
 #[cfg(test)]
 mod follow_characterization_tests;
