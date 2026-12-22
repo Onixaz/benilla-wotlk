@@ -496,7 +496,8 @@ impl ZoneSoundSlots {
     /// (`0x4c9080`) records its cooldown in minutes; slot 3 clears (`0x4c90c0`); other slots write
     /// no timer. `0x4c9b19` jumps through the callback table at `0x4c9bb0` (kinds above 7 and
     /// kind 4 get no callback, freed at `0x4c9b95`): kinds 0-2 run `0x4c8ab0`, kind 3 `0x4c90c0`
-    /// and kinds 5-7 `0x4c9080`.
+    /// and kinds 5-7 `0x4c9080`. `rnd` is drawn only in the `silence_max > silence_min` arm
+    /// (`0x4c8c14`/`0x4c8c26`/`0x4c8c47`), as 12340 draws there alone.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn music_finished(
         &mut self,
@@ -507,15 +508,16 @@ impl ZoneSoundSlots {
         music_on: bool,
         now: f64,
         no_delay: bool,
-        rnd: u32,
+        mut rnd: impl FnMut() -> u32,
     ) {
         match kind {
             0..=2 => {
                 let desired = self.desired_music_kit(music_on, now, no_delay);
                 if desired.kit_id() == ended_kit as i32 {
                     let ms = if silence_max > silence_min {
+                        let r = rnd();
                         silence_min
-                            + ((u64::from(silence_max - silence_min) * u64::from(rnd)) >> 32) as u32
+                            + ((u64::from(silence_max - silence_min) * u64::from(r)) >> 32) as u32
                     } else {
                         silence_max
                     };
@@ -1059,7 +1061,7 @@ mod tests {
             "while an intro plays, the playing kit holds"
         );
         slots.music_playing = None;
-        slots.music_finished(5, 310, 5, 0, true, 100.0, false, 0);
+        slots.music_finished(5, 310, 5, 0, true, 100.0, false, || 0);
         assert_eq!(
             slots.intro_next_valid.get(&310).copied(),
             Some(400.0),
@@ -1529,20 +1531,20 @@ mod tests {
         slots.slots[SLOT_AREA].music = [210, 211];
         slots.music_playing = None;
         // The music finished callback (`0x4c8ab0`): same desired kit -> silence interval in ms.
-        slots.music_finished(0, 211, 1000, 3000, true, 10.0, false, 0);
+        slots.music_finished(0, 211, 1000, 3000, true, 10.0, false, || 0);
         assert_eq!(slots.next_music_time, 11.0, "rnd 0 adds min");
         slots.next_music_time = 0.0;
-        slots.music_finished(0, 211, 1000, 3000, true, 10.0, false, 0x8000_0000);
+        slots.music_finished(0, 211, 1000, 3000, true, 10.0, false, || 0x8000_0000);
         assert!((slots.next_music_time - 12.0).abs() < 1e-9);
         slots.next_music_time = 0.0;
-        slots.music_finished(0, 211, 1000, 1000, true, 10.0, false, 7);
+        slots.music_finished(0, 211, 1000, 1000, true, 10.0, false, || 7);
         assert!((slots.next_music_time - 11.0).abs() < 1e-9, "max == min");
         // A different desired kit clears the delay.
         slots.next_music_time = 50.0;
-        slots.music_finished(0, 210, 1000, 3000, true, 10.0, false, 0);
+        slots.music_finished(0, 210, 1000, 3000, true, 10.0, false, || 0);
         assert_eq!(slots.next_music_time, 0.0);
         // The intro finished callback (`0x4c9080`) stamps the cooldown by kit id.
-        slots.music_finished(5, 310, 5, 0, true, 10.0, false, 0);
+        slots.music_finished(5, 310, 5, 0, true, 10.0, false, || 0);
         assert_eq!(slots.intro_next_valid.get(&310), Some(&310.0));
         // Slot 3's fields clear (`0x4c90c0` / `0x4c93b0`).
         slots.slots[SLOT_AI_MUSIC] = ZoneSoundSlot {
@@ -1552,11 +1554,11 @@ mod tests {
             ambience: [7, 8],
             reverb: 9,
         };
-        slots.music_finished(3, 0, 0, 0, true, 0.0, false, 0);
+        slots.music_finished(3, 0, 0, 0, true, 0.0, false, || 0);
         assert_eq!(slots.slots[SLOT_AI_MUSIC], ZoneSoundSlot::default());
         // Other slots (10) write nothing.
         slots.next_music_time = 42.0;
-        slots.music_finished(10, 220, 1, 2, true, 10.0, false, 0);
+        slots.music_finished(10, 220, 1, 2, true, 10.0, false, || 0);
         assert_eq!(slots.next_music_time, 42.0);
     }
 
@@ -1589,7 +1591,7 @@ mod tests {
             "a repeated push keeps the playing kit"
         );
         slots.music_playing = None;
-        slots.music_finished(3, 8440, 0, 0, true, 0.0, false, 0);
+        slots.music_finished(3, 8440, 0, 0, true, 0.0, false, || 0);
         assert_eq!(
             slots.slots[SLOT_AI_MUSIC],
             ZoneSoundSlot::default(),
