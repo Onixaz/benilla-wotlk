@@ -62,9 +62,14 @@ pub(super) struct Frame<'a> {
     /// Whether this unit is the current interact NPC.
     pub(super) interacting: bool,
     pub(super) walk: f32,
+    /// The unit's own movement speeds from its `LIVING` block, the values the speed handlers set.
+    pub(super) unit_speeds: Option<&'a crate::net::UnitSpeeds>,
     pub(super) model_scale: f32,
     /// Whether this unit is the local player, whose posture path owns the stand-state stow.
     pub(super) is_self: bool,
+    /// Whether this unit's movement view is a steered body's own `MovementState` (our avatar, a
+    /// possessed unit or their mount), whose speed is the achieved speed, never a re-pick input.
+    pub(super) steered: bool,
     /// Whether the creature template's type flags carry `0x10000000`, which the sheath setter
     /// `0x736d30` refuses a state change for (`0x736dde`-`0x736deb`).
     pub(super) never_sheathe: bool,
@@ -97,7 +102,12 @@ pub(crate) struct PickKey {
     self_walk_falling: bool,
     /// The local player's `ROOT` rises (`0x73ef06`); its clear is no event.
     self_root_rises: u64,
-    /// The live speed and the walk speed, whose changes re-pick (`0x7406a0`, `0x740a60`).
+    /// The steered body's own movement speeds as the speed handlers set them (`0x7406a0`,
+    /// `0x740a60`), only under the force-change ack's `0xc0100f` gate (`0x73edfb`-`0x73ee08`).
+    /// Never the achieved speed: `0x7406a0`'s active-mover branch returns without re-picking.
+    self_speeds: [u32; 7],
+    /// A remote unit's live speed and walk speed, whose changes re-pick (`0x7406a0`, `0x740a60`);
+    /// zero for a steered body, which keys its own speed values in [`PickKey::self_speeds`].
     speed: u32,
     walk: u32,
     /// The flying spline (`0x740ba0`, `0x73c8e0`).
@@ -152,6 +162,27 @@ const MOVE_MODE_BUSY: move_flags::MoveFlags = move_flags::MoveFlags::from_bits(0
 /// The same mask without `FALLING`, the part the landing's quiet filter keeps.
 const MOVE_MODE_MOVING: move_flags::MoveFlags = move_flags::MoveFlags::from_bits(0x00c0_000f);
 
+/// The steered body's seven movement speeds off its `LIVING` block, the slots the force-change
+/// acks carry; `walk` is the selector's fallback for a missing block.
+fn self_speed_key(speeds: Option<&crate::net::UnitSpeeds>, walk: f32) -> [u32; 7] {
+    let s = speeds.map_or(
+        benilla_protocol::MoveSpeeds {
+            walk,
+            ..Default::default()
+        },
+        |s| s.0,
+    );
+    [
+        s.walk.to_bits(),
+        s.run.to_bits(),
+        s.run_back.to_bits(),
+        s.swim.to_bits(),
+        s.swim_back.to_bits(),
+        s.flight.to_bits(),
+        s.flight_back.to_bits(),
+    ]
+}
+
 impl PickKey {
     /// The key of this frame's inputs; `base_done` reads whether the Gait one-shot has ended.
     fn of(f: &Frame<'_>, drv: &AnimDriver, player: &AnimationPlayer) -> Self {
@@ -173,8 +204,14 @@ impl PickKey {
         } else {
             (f.mv.flags, false, false, 0)
         };
-        // The local player's speed-change acks go through `0x73edfb`'s `0xc0100f` gate too.
-        let (speed, walk) = if self_flags && !busy {
+        // The steered body's speed-change acks go through `0x73edfb`'s `0xc0100f` gate too; the
+        // key is the unit's own speed values, never the achieved speed this body carries.
+        let self_speeds = if f.steered && busy {
+            self_speed_key(f.unit_speeds, f.walk)
+        } else {
+            [0; 7]
+        };
+        let (speed, walk) = if f.steered {
             (0, 0)
         } else {
             (f.mv.speed.to_bits(), f.walk.to_bits())
@@ -184,6 +221,7 @@ impl PickKey {
             self_walk_moving,
             self_walk_falling,
             self_root_rises,
+            self_speeds,
             speed,
             walk,
             flying: f.mv.flying,
@@ -275,6 +313,8 @@ pub(super) fn run(
         subject,
         monster_move: _,
         move_event: _,
+        unit_speeds: _,
+        steered: _,
     } = f;
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
     // (`0x71e4e1`), as any base play takes it (`0x7385c0` through `0x71e400`).

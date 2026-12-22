@@ -285,7 +285,8 @@ type UnitData = (
     (
         Has<Engaged>,
         Has<AutoRepeatArmed>,
-        Has<SelfPlayer>,
+        // The local player, and whether this unit is the steered body.
+        (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
         Option<&'static crate::entities::mount::MountBody>,
         Has<crate::net::CreatureSwimming>,
         // The in-hand arrow is latched (the `$BWP`..`$BWR` window).
@@ -337,8 +338,8 @@ type HostData = (
     Option<&'static crate::net::UnitMoveModes>,
     // The rider's scale: the mount renders at the rider's scale times its own.
     &'static Transform,
-    // Read only by the debug trace.
-    Has<SelfPlayer>,
+    // The rider's player marker (the trace) and whether it is the steered body.
+    (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
     Has<benilla_world::model_fade::DespawnFade>,
     // The rider's descriptor: its anim tier resolves the mount model's rows (`0x7176f0`).
     Option<&'static ObjectStore>,
@@ -685,7 +686,7 @@ fn drive_unit(
         (
             engaged,
             auto_repeat,
-            is_self,
+            (is_self, is_active_mover),
             mount_body,
             creature_swimming,
             nock_latched,
@@ -729,6 +730,7 @@ fn drive_unit(
         move_modes,
         host_scale,
         ridden_by_self,
+        steered,
         anim_tier,
         body,
         monster_move,
@@ -748,7 +750,7 @@ fn drive_unit(
                 sw,
                 md,
                 t,
-                host_self,
+                (host_self, host_active),
                 _,
                 host_store,
                 host_tier,
@@ -765,6 +767,7 @@ fn drive_unit(
                 md,
                 t.scale.x,
                 host_self,
+                host_self || host_active,
                 super::SplineTier::effective(
                     host_tier,
                     host_store.map_or(0, |s| s.0.unit_anim_tier()),
@@ -774,7 +777,7 @@ fn drive_unit(
                 host_move_event,
             ),
             Err(_) => (
-                None, None, None, None, None, false, None, 1.0, false, 0, None, None, None,
+                None, None, None, None, None, false, None, 1.0, false, false, 0, None, None, None,
             ),
         },
         None => (
@@ -787,6 +790,7 @@ fn drive_unit(
             move_modes,
             1.0,
             false,
+            is_self || is_active_mover,
             super::SplineTier::effective(spline_tier, store.map_or(0, |s| s.0.unit_anim_tier())),
             body,
             monster_move_cue,
@@ -1883,6 +1887,8 @@ fn drive_unit(
             emote_sounds,
             interacting: interacting || drv.interact_hold,
             walk,
+            unit_speeds: speeds,
+            steered,
             model_scale,
             is_self,
             never_sheathe,

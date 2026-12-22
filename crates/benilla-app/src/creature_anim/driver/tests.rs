@@ -1849,6 +1849,149 @@ fn the_local_players_landing_cuts_on_a_walk_toggle_while_moving_not_on_a_pitch_c
     );
 }
 
+/// The local player's achieved speed is no re-pick input: `0x7406a0`'s active-mover branch
+/// returns before its `0x7409e8` re-pick, and the force-change ack is gated on `0xc0100f`
+/// (`0x73edfb`-`0x73ee08`). A running jump landing whose achieved speed drops 7.0 to 0.0 with
+/// the flags unchanged leaves JumpLandRun (187) playing.
+#[test]
+fn the_local_players_achieved_speed_drop_does_not_cut_jump_land_run() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::SelfPlayer);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the forward landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 0.0,
+        vertical_speed: 0.0,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the achieved-speed drop with unchanged flags is no re-pick event: {:?}",
+        mode(&app)
+    );
+}
+
+/// The steered body's achieved speed is no re-pick input either, whatever the body (a possessed
+/// unit or a mount child): `0x7406a0` keys on the active mover, so the same 7.0 to 0.0 drop with
+/// the flags unchanged leaves JumpLandRun (187) playing.
+#[test]
+fn a_steered_bodys_achieved_speed_drop_does_not_cut_jump_land_run() {
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::ActiveMover);
+    app.update();
+    let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        ..Default::default()
+    });
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: -0.5,
+        landed: true,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the forward landing plays JumpLandRun: {:?}",
+        mode(&app)
+    );
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 0.0,
+        vertical_speed: 0.0,
+        ..Default::default()
+    });
+    app.update();
+    assert!(
+        matches!(mode(&app), super::super::select::Mode::Land { id: 187, .. }),
+        "the steered body's achieved-speed drop is no re-pick event: {:?}",
+        mode(&app)
+    );
+}
+
+/// The local player's achieved speed is no event for an unheld Gait one-shot either: Emerge
+/// (224) keeps playing through a 7.0 to 0.0 achieved-speed drop with the flags unchanged.
+#[test]
+fn the_local_players_achieved_speed_drop_does_not_cut_emerge() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.world_mut().entity_mut(unit).insert((
+        crate::net::SelfPlayer,
+        MovementState {
+            flags: move_flags::FORWARD,
+            speed: 7.0,
+            stand_state: 0,
+            ..Default::default()
+        },
+    ));
+    app.update();
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        stand_state: 9,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201));
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202));
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 7.0,
+        stand_state: 0,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    app.world_mut().entity_mut(unit).insert(MovementState {
+        flags: move_flags::FORWARD,
+        speed: 0.0,
+        stand_state: 0,
+        ..Default::default()
+    });
+    app.update();
+    assert_eq!(
+        gait_of(&app, unit),
+        Some(224),
+        "the achieved-speed drop is no re-pick event"
+    );
+    assert!(plays_node(&app, unit, nodes[&224]), "Emerge keeps playing");
+}
+
 /// An applied `SMSG_MONSTER_MOVE` re-picks the base (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`):
 /// a flag-neutral move changes no flag, speed or flying bit and still cuts an unheld Emerge (224).
 #[test]
