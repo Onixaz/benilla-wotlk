@@ -186,7 +186,11 @@ impl FacetMap {
                     }
                 }
                 Link::Group(uid, g) => {
-                    let Some(def) = self.defs.iter_mut().find(|d| d.unique_id == uid) else {
+                    let Some(def) = self
+                        .def_slots
+                        .get(&uid)
+                        .and_then(|&at| self.defs.get_mut(at))
+                    else {
                         continue;
                     };
                     let Some(group) = Arc::make_mut(def).groups.get_mut(g) else {
@@ -214,7 +218,11 @@ impl FacetMap {
         let mut links = Vec::new();
         // `0x7c2f27`: a cast that hit a group links inside its def alone (`0x7c2d30`).
         if let Some((uid, hit)) = l.input.room {
-            if let Some(def) = self.defs.iter_mut().find(|d| d.unique_id == uid) {
+            if let Some(def) = self
+                .def_slots
+                .get(&uid)
+                .and_then(|&at| self.defs.get_mut(at))
+            {
                 let groups = link::interior_groups(def, hit, &bounds);
                 let def = Arc::make_mut(def);
                 for g in groups {

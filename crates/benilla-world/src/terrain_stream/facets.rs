@@ -135,6 +135,8 @@ pub struct FacetMap {
     pending_refs: HashMap<u32, Vec<DoodadChunkRef>>,
     /// The placed WMOs in the order they were created, and the tiles holding each.
     defs: Vec<Arc<PlacedWmo>>,
+    /// Each def's place in [`Self::defs`], by unique id.
+    def_slots: HashMap<u32, usize>,
     def_refs: HashMap<u32, u32>,
     /// LiquidType.dbc, whose flags a query of liquid kind `0x10000` alone reads.
     liquid_types: Option<Arc<LiquidTypes>>,
@@ -155,6 +157,7 @@ impl Default for FacetMap {
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
             defs: Vec::new(),
+            def_slots: HashMap::new(),
             def_refs: HashMap::new(),
             liquid_types: None,
             objects: objects::Objects::default(),
@@ -489,7 +492,31 @@ impl FacetMap {
             let props = props_of(m, &def, w.doodad_set, models);
             place_props(&mut def, &props);
         }
+        self.push_def(def);
+    }
+
+    /// Links a def at the list's tail (`0x7bf1a5`).
+    fn push_def(&mut self, def: PlacedWmo) {
+        self.def_slots.insert(def.unique_id, self.defs.len());
         self.defs.push(Arc::new(def));
+    }
+
+    /// Unlinks the def `uid`, the rest keeping their order.
+    fn remove_def(&mut self, uid: u32) {
+        let Some(at) = self.def_slots.remove(&uid) else {
+            return;
+        };
+        self.defs.remove(at);
+        for (i, d) in self.defs.iter().enumerate().skip(at) {
+            self.def_slots.insert(d.unique_id, i);
+        }
+    }
+
+    /// The def of the placed WMO `unique_id`.
+    fn def(&self, unique_id: u32) -> Option<&PlacedWmo> {
+        self.defs
+            .get(*self.def_slots.get(&unique_id)?)
+            .map(|d| &**d)
     }
 
     fn release_wmo(&mut self, uid: u32) {
@@ -499,7 +526,7 @@ impl FacetMap {
         *n -= 1;
         if *n == 0 {
             self.def_refs.remove(&uid);
-            self.defs.retain(|d| d.unique_id != uid);
+            self.remove_def(uid);
         }
     }
 
@@ -511,12 +538,10 @@ impl FacetMap {
         unique_id: u32,
         group: u16,
     ) -> Option<benilla_movement::math::Bounds> {
-        self.defs
-            .iter()
-            .find(|d| d.unique_id == unique_id)?
+        // The groups are linked in their root's order (`0x7bde50`), so a group's index is its place.
+        self.def(unique_id)?
             .groups
-            .iter()
-            .find(|g| g.index == u32::from(group))
+            .get(usize::from(group))
             .map(|g| g.bounds)
     }
 
@@ -528,8 +553,7 @@ impl FacetMap {
         unique_id: u32,
         group: u16,
     ) -> Option<(benilla_movement::math::Vec3, f32)> {
-        let def = self.defs.iter().find(|d| d.unique_id == unique_id)?;
-        def.group_sphere(usize::from(group))
+        self.def(unique_id)?.group_sphere(usize::from(group))
     }
 
     /// Records the terrain-only chunk boxes of tile `(tile_x, tile_y)` while its models settle;

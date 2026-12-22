@@ -91,7 +91,7 @@ impl FacetMap {
             .collect();
         for guid in gone {
             if let Some(h) = self.object_wmos.held.remove(&guid) {
-                self.defs.retain(|d| d.unique_id != h.uid);
+                self.remove_def(h.uid);
             }
         }
         for o in objects {
@@ -104,7 +104,7 @@ impl FacetMap {
                 }
                 let uid = h.uid;
                 self.object_wmos.held.remove(&o.guid);
-                self.defs.retain(|d| d.unique_id != uid);
+                self.remove_def(uid);
             }
             let Some(m) = models.wmo(&o.model) else {
                 continue;
@@ -122,7 +122,7 @@ impl FacetMap {
             scratch.prepare(root.clone());
             let props = props_of(m, &scratch, 0, models);
             let def = place(o, uid, &root, &props);
-            self.defs.push(Arc::new(def));
+            self.push_def(def);
             self.object_wmos.held.insert(
                 o.guid,
                 Held {
@@ -147,7 +147,11 @@ impl FacetMap {
         h.input.matrix = matrix;
         h.input.id = id;
         let def = place(&h.input, h.uid, &h.root, &h.props);
-        if let Some(slot) = self.defs.iter_mut().find(|d| d.unique_id == h.uid) {
+        if let Some(slot) = self
+            .def_slots
+            .get(&h.uid)
+            .and_then(|&at| self.defs.get_mut(at))
+        {
             *slot = Arc::new(def);
         }
     }

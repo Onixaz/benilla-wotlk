@@ -929,6 +929,66 @@ pub(crate) fn keeps_wow_box(
     along + depth >= near && along - depth <= farclip
 }
 
+/// The exterior-group cull's answer for one building group (`0x79a160`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GroupCull {
+    /// Not a sort-table group: the room walk's.
+    Interior,
+    /// The building is not read yet.
+    Unread,
+    /// Rejected by the frustum, the volumes or the buffer, or past the last bucket.
+    Cut,
+    /// Kept, in this bucket.
+    Kept(u8),
+}
+
+/// The frame's exterior-group cull verdicts: `0x79a160` tests a group once and its doodads read
+/// the answer, so each group's verdict is computed on its first ask and reused until the next
+/// [`Self::begin`]. The storage outlives the frame.
+#[derive(Default)]
+pub struct GroupCulls {
+    frame: u32,
+    /// Per placement, by group: the frame its verdict is of.
+    verdicts: bevy::ecs::entity::EntityHashMap<Vec<(u32, GroupCull)>>,
+    computed: usize,
+}
+
+impl GroupCulls {
+    /// Starts a frame's cull: every verdict kept from the last one is stale.
+    pub fn begin(&mut self, placed: impl Fn(Entity) -> bool) {
+        // Frame zero marks a group never asked for.
+        self.frame = self.frame.wrapping_add(1).max(1);
+        self.computed = 0;
+        self.verdicts.retain(|&instance, _| placed(instance));
+    }
+
+    /// How many groups the frame has judged.
+    pub fn computed(&self) -> usize {
+        self.computed
+    }
+
+    /// The group's verdict this frame, from `judge` on the first ask.
+    pub fn verdict(
+        &mut self,
+        instance: Entity,
+        group: u16,
+        judge: impl FnOnce() -> GroupCull,
+    ) -> GroupCull {
+        let frame = self.frame.max(1);
+        self.frame = frame;
+        let groups = self.verdicts.entry(instance).or_default();
+        let at = usize::from(group);
+        if groups.len() <= at {
+            groups.resize(at + 1, (0, GroupCull::Unread));
+        }
+        if groups[at].0 != frame {
+            groups[at] = (frame, judge());
+            self.computed += 1;
+        }
+        groups[at].1
+    }
+}
+
 /// The buildings' groups: their flags and world boxes.
 #[derive(SystemParam)]
 pub struct SceneRooms<'w, 's> {
@@ -951,6 +1011,11 @@ impl SceneRooms<'_, '_> {
     /// The streamed facet map, `None` without terrain.
     pub fn map(&self) -> Option<&FacetMap> {
         self.facets.as_deref()
+    }
+
+    /// Whether the placement still stands.
+    pub fn stands(&self, instance: Entity) -> bool {
+        self.portals.contains(instance)
     }
 
     /// The placement's portal-cull state; `None` after it despawns.
@@ -1017,6 +1082,40 @@ impl SceneRooms<'_, '_> {
             (lo, hi)
         });
         Some((nav.flags, lo, hi))
+    }
+
+    /// The exterior-group cull's verdict on a group (`0x79a160`, run by `0x79a7fa` inside the
+    /// sort-table cull alone, which a cleared table skips, `0x79aa67`): its bucket, its box
+    /// against the frustum (`0x79a205`), its sphere against the volumes (`0x79a212`) and its box
+    /// against the buffer (`0x79a221`; `0x7b3a76` repeats that query with flag 1 inside the group
+    /// cull), the box linked at `0x79a242`.
+    pub fn group_cull(
+        &self,
+        instance: Entity,
+        group: u16,
+        view: &SortView,
+        cull: &SceneCull,
+        occlusion: &crate::occlusion::OcclusionQueries,
+    ) -> GroupCull {
+        let Some((flags, lo, hi)) = self.group(instance, group) else {
+            return GroupCull::Unread;
+        };
+        if flags & SORTED_GROUP == 0 {
+            return GroupCull::Interior;
+        }
+        if !cull.sort_cull || !cull.sort_keeps_box(lo, hi) {
+            return GroupCull::Cut;
+        }
+        let Some(b) = bucket(view.nearest(lo, hi)) else {
+            return GroupCull::Cut;
+        };
+        let (centre, radius) = self.group_sphere(instance, group, lo, hi);
+        if occlusion.volumes_occlude(centre, radius)
+            || occlusion.buffer_box_occludes_in_bucket(lo, hi, 1, b)
+        {
+            return GroupCull::Cut;
+        }
+        GroupCull::Kept(b)
     }
 
     /// The group's sphere in WoW axes (`group+0x3c`, the MOGI box through the def matrix at
@@ -1118,8 +1217,12 @@ impl SceneRooms<'_, '_> {
 
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
     fn sorted(&self, instance: Entity, group: u16) -> bool {
-        self.group(instance, group)
-            .is_none_or(|(flags, ..)| flags & SORTED_GROUP != 0)
+        self.portal(instance)
+            .and_then(|p| {
+                let nav = self.wmos.get(&p.handle)?.group_nav.get(group as usize)?;
+                Some(nav.flags & SORTED_GROUP != 0)
+            })
+            .unwrap_or(true)
     }
 
     /// A group's rank in the portal walk's visit order: its first visit index in `views` (`0x799310`, tail link `0x799366`), group index with no flood, last when unvisited.
@@ -1259,6 +1362,7 @@ pub fn doodad_step(
     areas: &AreaOrder,
     rooms: &SceneRooms,
     occlusion: &crate::occlusion::OcclusionQueries,
+    groups_culled: &mut GroupCulls,
 ) -> ModelStep {
     let fade = &host.fade;
     let centre = Vec3::from(bevy_to_wow(fade.center));
@@ -1341,39 +1445,20 @@ pub fn doodad_step(
     let mut sorted_reached = false;
     for (i, &g) in groups.iter().enumerate() {
         let modr = order.and_then(|o| o.modr.get(i).copied()).unwrap_or(0);
-        match rooms.group(instance, g) {
-            Some((flags, ..)) if flags & SORTED_GROUP == 0 => {}
-            Some((_, lo, hi)) => {
+        match groups_culled.verdict(instance, g, || {
+            rooms.group_cull(instance, g, view, cull, occlusion)
+        }) {
+            GroupCull::Interior => {}
+            GroupCull::Cut => any_sorted = true,
+            GroupCull::Kept(b) => {
                 any_sorted = true;
-                // The exterior-group walk (`0x79a160` at `0x79a7fa`) runs only inside the
-                // sort-table cull, skipped when the table is cleared (`0x79aa67`).
-                if !cull.sort_cull {
-                    continue;
-                }
-                // An exterior group's doodads enter the buckets only after its box passes the
-                // frustum (`0x79a205`), volumes sphere (`0x79a212`) and buffer box (`0x79a221`;
-                // `0x7b3a76` repeats the same box query with flag 1 inside the group cull), the
-                // box link at `0x79a242`.
-                if !cull.sort_keeps_box(lo, hi) {
-                    continue;
-                }
-                let Some(b) = bucket(view.nearest(lo, hi)) else {
-                    continue;
-                };
-                let (centre_w, radius) = rooms.group_sphere(instance, g, lo, hi);
-                if occlusion.volumes_occlude(centre_w, radius) {
-                    continue;
-                }
-                if occlusion.buffer_box_occludes_in_bucket(lo, hi, 1, b) {
-                    continue;
-                }
                 sorted_reached = true;
                 group_bucket = Some(group_bucket.map_or(b, |m: u8| m.min(b)));
                 if culled_by.is_none_or(|(cb, cg, _)| (b, g) < (cb, cg)) {
                     culled_by = Some((b, g, modr));
                 }
             }
-            None => {
+            GroupCull::Unread => {
                 any_sorted = true;
                 sorted_reached = true;
             }
@@ -1866,6 +1951,7 @@ mod tests {
                                     &rooms.area_order(&view),
                                     &rooms,
                                     &crate::occlusion::OcclusionQueries::default(),
+                                    &mut GroupCulls::default(),
                                 )),
                                 e,
                             )
@@ -2034,6 +2120,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &crate::occlusion::OcclusionQueries::default(),
+                    &mut GroupCulls::default(),
                 ))
             })
             .expect("the step system runs");
@@ -2104,6 +2191,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &crate::occlusion::OcclusionQueries::default(),
+                    &mut GroupCulls::default(),
                 ))
             })
             .expect("the step system runs");
@@ -2281,6 +2369,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     doodad_step(
                         &far,
@@ -2291,6 +2380,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     doodad_step(
                         &gone,
@@ -2301,6 +2391,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     object_step(
                         &view,
@@ -2376,6 +2467,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     doodad_step(
                         &group,
@@ -2386,6 +2478,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                 ]
             })
@@ -2488,6 +2581,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &queries,
+                    &mut GroupCulls::default(),
                 )
             })
             .expect("the step system runs");
@@ -2593,6 +2687,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &queries,
+                    &mut GroupCulls::default(),
                 )
             })
             .expect("the step system runs");
@@ -2720,6 +2815,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &queries,
+                    &mut GroupCulls::default(),
                 )
             })
             .expect("the step system runs");
@@ -2767,6 +2863,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &queries,
+                    &mut GroupCulls::default(),
                 )
             })
             .expect("the step system runs");
@@ -2817,6 +2914,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     doodad_step(
                         &far,
@@ -2827,6 +2925,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                 ]
             })
@@ -2897,6 +2996,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     doodad_step(
                         &group,
@@ -2907,6 +3007,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                     doodad_step(
                         &room,
@@ -2917,6 +3018,7 @@ mod tests {
                         &rooms.area_order(&view),
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
                     ),
                 ]
             })
@@ -3055,6 +3157,7 @@ mod tests {
                                     &rooms.area_order(&view),
                                     &rooms,
                                     &crate::occlusion::OcclusionQueries::default(),
+                                    &mut GroupCulls::default(),
                                 )),
                                 entity,
                             )
@@ -3253,6 +3356,7 @@ mod tests {
                                     &rooms.area_order(&view),
                                     &rooms,
                                     &crate::occlusion::OcclusionQueries::default(),
+                                    &mut GroupCulls::default(),
                                 )),
                                 entity,
                             )
@@ -3668,6 +3772,7 @@ mod tests {
                     &rooms.area_order(&view),
                     &rooms,
                     &occ,
+                    &mut GroupCulls::default(),
                 );
                 (step, occ.query_counts())
             })
@@ -3723,6 +3828,7 @@ mod tests {
                                     &rooms.area_order(&view),
                                     &rooms,
                                     &crate::occlusion::OcclusionQueries::default(),
+                                    &mut GroupCulls::default(),
                                 )),
                                 entity,
                             )
@@ -3835,6 +3941,7 @@ mod tests {
                                     &rooms.area_order(&view),
                                     &rooms,
                                     &crate::occlusion::OcclusionQueries::default(),
+                                    &mut GroupCulls::default(),
                                 )),
                                 entity,
                             )

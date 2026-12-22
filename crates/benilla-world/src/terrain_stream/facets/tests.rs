@@ -1031,3 +1031,40 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
     assert!(!map.holds_wmo_object(GUID));
     assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
 }
+
+/// A def that leaves the map's list leaves the ones behind it in their order, each still found by
+/// its own unique id.
+#[test]
+fn a_def_that_leaves_keeps_the_others_found_by_id() {
+    let mut map = FacetMap::new(false, |_, _| false);
+    let def = |uid: u32, x: f32| {
+        let at = Vec3::new(x, 0.0, 0.0);
+        let mut def = PlacedWmo::new(
+            &wmo::Placement {
+                unique_id: uid,
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+                extents: [[0.0; 3]; 2],
+            },
+            at,
+        );
+        def.groups = vec![wmo::PlacedGroup {
+            bounds: Bounds::new(at, at),
+            ..Default::default()
+        }];
+        def
+    };
+    for (uid, x) in [(7, 1.0), (3, 2.0), (9, 3.0)] {
+        map.push_def(def(uid, x));
+    }
+    map.remove_def(7);
+    let x_of = |uid| map.wmo_group_box(uid, 0).map(|b| b.min.x);
+    assert_eq!(
+        (x_of(7), x_of(3), x_of(9)),
+        (None, Some(2.0), Some(3.0)),
+        "the two behind the gap answer for themselves"
+    );
+    let order: Vec<u32> = map.defs.iter().map(|d| d.unique_id).collect();
+    assert_eq!(order, [3, 9]);
+    assert!(map.wmo_group_box(3, 1).is_none(), "no such group");
+}

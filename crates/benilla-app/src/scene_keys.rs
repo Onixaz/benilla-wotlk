@@ -156,6 +156,8 @@ pub(crate) struct AnimateList {
     last: TrackMemory,
     /// The units' two track memories.
     units: UnitTracks,
+    /// The frame's exterior-group cull verdicts (`0x79a160`), one a group.
+    groups: scene_list::GroupCulls,
 }
 
 impl AnimateList {
@@ -216,6 +218,7 @@ pub(crate) fn cull_scene_anim_list(
     // model's track memory is pruned in place; a live one keeps it until the cull below judges
     // whether it stays linked.
     list.linked.clear();
+    list.groups.begin(|placement| rooms.stands(placement));
     list.last
         .retain(|entity, _| doodads.contains(*entity) || gos.get(*entity).is_ok());
     list.units.retain(|entity| units.get(entity).is_ok());
@@ -235,7 +238,15 @@ pub(crate) fn cull_scene_anim_list(
         // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its chunks' MCRF lists name.
         let map_id = object.map(|o| o.id);
         let linked_now = match scene_list::doodad_step(
-            &host, order, map_id, &view, &cull, &areas, &rooms, &occlusion,
+            &host,
+            order,
+            map_id,
+            &view,
+            &cull,
+            &areas,
+            &rooms,
+            &occlusion,
+            &mut list.groups,
         ) {
             // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only
             // the set at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
@@ -317,7 +328,7 @@ pub(crate) fn cull_scene_anim_list(
         .count();
     let (queries, volume_hits, buffer_hits) = occlusion.query_counts();
     trace!(
-        "scene keys: {} models walked, {} objects, {} linked, {} stopped, first {:?}, last {:?}, occlusion queries {} calls, {} volume, {} buffer",
+        "scene keys: {} models walked, {} objects, {} linked, {} stopped, first {:?}, last {:?}, occlusion queries {} calls, {} volume, {} buffer, {} building groups judged",
         linked,
         objects,
         linked,
@@ -327,6 +338,7 @@ pub(crate) fn cull_scene_anim_list(
         queries,
         volume_hits,
         buffer_hits,
+        list.groups.computed(),
     );
 }
 
