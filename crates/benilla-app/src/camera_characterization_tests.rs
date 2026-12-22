@@ -13,7 +13,10 @@ use bevy::window::{PrimaryWindow, WindowResized, WindowScaleFactorChanged};
 use crate::game_loop::{PaintStep, PostPaint};
 use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
 use crate::ui_script::characterization_tests::Rig;
-use benilla_world::view::WorldCamera;
+use benilla_world::view::{WorldCamera, CAM_FOVY};
+
+/// The rig's character.
+const ME: u64 = 0x10;
 
 /// `OBJECT_FIELD_TYPE` as a server sends it for a player (object, unit, player).
 const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
@@ -24,6 +27,7 @@ struct Seen {
     /// The window's aspect then.
     window: f32,
     aspect: f32,
+    /// The near plane the clip matrix clips at.
     near: f32,
     fov: f32,
     /// Its clip matrix is its lens's.
@@ -65,7 +69,7 @@ fn seen(
     Seen {
         window: window.width() / window.height(),
         aspect: p.aspect_ratio,
-        near: p.near,
+        near: camera.computed.clip_from_view.w_axis.z,
         fov: p.fov,
         clip: camera.computed.clip_from_view == lens.get_clip_from_view(),
         frustum: planes(frustum) == planes(&lens.compute_frustum(global)),
@@ -213,6 +217,118 @@ fn an_on_updates_nearclip_is_on_the_lens_in_its_frame() {
     let (updated, scene) = frame(&mut rig);
     assert_eq!(updated.near, 0.3, "{updated:?}");
     assert_set("the near plane", (updated, scene));
+}
+
+/// Our spyglass aura (spell 12883, a misc value of 15) and its removal are on the lens in the frame
+/// that takes them: the world update sets the lens behind the handlers (`0x4fa812`), its vertical
+/// angle 0.6 of the camera's (`0x607d2f`).
+#[test]
+fn a_spyglass_aura_is_on_the_lens_in_its_frame() {
+    let Some(mut rig) = watched() else {
+        return;
+    };
+    let aura = |held: bool| {
+        benilla_protocol::SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
+            unit: ME,
+            all: false,
+            slots: vec![(
+                0,
+                held.then_some(benilla_protocol::messages::AuraRecord {
+                    spell_id: 12883,
+                    flags: 0x1,
+                    level: 80,
+                    stacks: 1,
+                    caster: None,
+                    duration_ms: None,
+                }),
+            )],
+        })
+    };
+    for (held, fov) in [(true, 9.0_f32.to_radians()), (false, CAM_FOVY)] {
+        rig.send(aura(held));
+        let (updated, scene) = frame(&mut rig);
+        assert!((updated.fov - fov).abs() < 1e-5, "{held}: {updated:?}");
+        assert_set("the spyglass", (updated, scene));
+    }
+}
+
+/// The drawing cameras a model frame aims into the window, with their viewports.
+fn frame_cameras(rig: &mut Rig) -> Vec<(Entity, Option<(UVec2, UVec2)>)> {
+    type Framed = (
+        Without<WorldCamera>,
+        Without<benilla_world::camera_step::FullWindowView>,
+    );
+    let world = rig.app.world_mut();
+    let mut found: Vec<_> = world
+        .query_filtered::<(Entity, &Camera, &RenderTarget), Framed>()
+        .iter(world)
+        .filter(|(_, c, t)| c.is_active && matches!(t, RenderTarget::Window(_)))
+        .map(|(e, c, _)| {
+            let v = c.viewport.as_ref();
+            (e, v.map(|v| (v.physical_position, v.physical_size)))
+        })
+        .collect();
+    found.sort_by_key(|(e, _)| *e);
+    found
+}
+
+/// The model frames' cameras through a window resize, a resolution written and a scale factor:
+/// the frame check fails a frame that draws one at last frame's window.
+fn resize_under(rig: &mut Rig) {
+    let before = frame_cameras(rig);
+    assert!(!before.is_empty(), "a model frame draws");
+    for (what, w, h, scale) in [
+        ("a resize", 1000.0, 400.0, 1.0),
+        ("a narrow window", 500.0, 900.0, 1.0),
+        ("a scale factor", 500.0, 900.0, 1.5),
+        ("the scale alone, its pixels kept", 750.0, 1350.0, 1.0),
+    ] {
+        let (_, mut window) = window(rig);
+        window.resolution.set_scale_factor(scale);
+        window.resolution.set(w, h);
+        let size = window.physical_size();
+        rig.run(1);
+        for (e, _) in frame_cameras(rig) {
+            let camera = rig.app.world().get::<Camera>(e).unwrap();
+            assert_eq!(camera.physical_target_size(), Some(size), "{what}");
+            let logical = Some(Vec2::new(w, h));
+            assert_eq!(camera.logical_target_size(), logical, "{what}");
+        }
+        rig.run(2);
+        assert!(!frame_cameras(rig).is_empty(), "{what}: it still draws");
+    }
+}
+
+/// A shown model pane's camera follows the window on the frame it changes, its rect moved or not:
+/// a model frame sets its viewport and projection at its draw (`0x95feef`, `0x95ff12`).
+#[test]
+fn a_model_panes_camera_follows_the_window_in_its_frame() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"ToggleCharacter("PaperDollFrame")"#)
+    })
+    .expect("a VM")
+    .expect("the pane opens");
+    rig.run(5);
+    resize_under(&mut rig);
+}
+
+/// The login screen's scene camera follows the window on the frame it changes.
+#[test]
+fn the_glue_scenes_camera_follows_the_window_in_its_frame() {
+    let Some(mut rig) = Rig::headless(None) else {
+        return;
+    };
+    rig.run(2);
+    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"SetGlueScreen("login")"#)
+    })
+    .expect("a VM")
+    .expect("the login screen shows");
+    rig.run(5);
+    resize_under(&mut rig);
 }
 
 /// The lens and view are set behind the camera's seat (`0x607b00` at `0x4fa7bc`, `0x5fe880` at

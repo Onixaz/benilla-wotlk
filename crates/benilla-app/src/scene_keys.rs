@@ -710,7 +710,7 @@ pub(crate) fn plugin(app: &mut App) {
         cull_scene_anim_list
             .in_set(WorldWork::Scene)
             .after(SceneModels)
-            // The world render sets the projection (`0x872c10` at `0x4f9086`) before the scene (`0x4f909f`).
+            // The world render sets the viewport (`0x681f60` at `0x4f905a`) before the scene (`0x4f909f`).
             .after(bevy::camera::CameraUpdateSystems)
             .before(crate::creature_anim::UnitPreAnimate)
             .before(AnimationSystems)

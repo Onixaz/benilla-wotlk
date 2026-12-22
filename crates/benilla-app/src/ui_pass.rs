@@ -494,6 +494,8 @@ fn spawn_ui_camera(mut commands: Commands) {
         PlayerUiCamera,
         Name::new("player-UI camera"),
         Camera2d,
+        // Its size and projection follow the window at the layer's render (`0x495431`).
+        benilla_world::camera_step::FullWindowView,
         // No MSAA, named because silence means 4×: `Camera` requires `Msaa`, whose default is
         // `Sample4`. The world arrives resolved, and the quads are axis-aligned.
         bevy::render::view::Msaa::Off,

@@ -98,8 +98,10 @@ impl PluginGroup for WorldPlugins {
             // The interior classifier: M2 entities in a WMO room lit off its baked floor colour.
             .add(crate::interior::InteriorPlugin)
             .add(crate::entity_shade::EntityShadePlugin)
-            // The world camera's pose, published before the viewer authorities below read it.
+            // The view distances and the map's far clip.
             .add(crate::view::ViewPlugin)
+            // The world camera's lens and pose, set before the viewer authorities below read them.
+            .add(crate::camera_step::plugin)
             // The WMO portal PVS: groups reachable from the camera's, applied by `model_render`.
             .add(crate::wmo_portal::WmoPortalPlugin)
             // From inside a building, the exterior draws only through the flood's portal windows.

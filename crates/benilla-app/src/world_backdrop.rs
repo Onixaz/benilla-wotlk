@@ -17,13 +17,15 @@
 //! The camera's logical viewport must not move with it ([`render_target_for`]).
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::RenderTarget;
+use bevy::camera::primitives::Frustum;
+use bevy::camera::{RenderTarget, RenderTargetInfo};
 use bevy::prelude::*;
 use bevy::render::camera::MipBias;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::window::PrimaryWindow;
 
 use crate::ui_pass::PlayerUiCamera;
+use benilla_world::camera_step::{keep_camera, FullWindowView, WorldFrameRect};
 use benilla_world::ffx_glow::FfxBackdrop;
 use benilla_world::view::WorldCamera;
 
@@ -156,6 +158,28 @@ fn setup_backdrop(
     });
 }
 
+/// The world frame's rect (`[frame+0x320]`) at this frame's window and [`RenderScale`], ahead of the
+/// lens that takes its aspect (`0x5fe880` at `0x4fa812`): the size [`track_render_size`] builds the
+/// target at in the render, so the lens and the target are one frame's. No window keeps the last.
+fn lay_world_rect(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Res<RenderScale>,
+    mut rect: ResMut<WorldFrameRect>,
+) {
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let (physical_size, scale_factor) = render_target_for(
+        window_physical_size(window),
+        window.resolution.scale_factor(),
+        scale.0,
+    );
+    rect.0 = Some(RenderTargetInfo {
+        physical_size,
+        scale_factor,
+    });
+}
+
 /// Keep the target at `window × `[`RenderScale`]; runs before the stamp, whose factor must pair
 /// with this size.
 ///
@@ -199,14 +223,20 @@ fn track_render_size(
 /// viewport the physical size and throws every pick ray and `world_to_viewport` off by the display
 /// scale. With the window's factor the logical viewport stays the window's, and render scale moves
 /// size and factor together, so projection and picking never see it. Re-stamped when the image or
-/// the factor changes, with the [`MipBias`] ([`mip_bias`]) inserted on every stamp.
+/// the factor changes, with the [`MipBias`] ([`mip_bias`]) inserted on every stamp. The camera's
+/// target size and viewport follow each frame, as the world render sets its viewport (`0x681f60`
+/// at `0x4f905a`) ahead of the scene and of Bevy's frusta and visibility.
+#[allow(clippy::type_complexity)] // the camera and what its step sets
 fn retarget_world_camera(
     mut commands: Commands,
     mut backdrop: ResMut<WorldBackdrop>,
     windows: Query<&Window, With<PrimaryWindow>>,
     added: Query<(), Added<WorldCamera>>,
     mut cameras: Query<(Entity, &mut RenderTarget), With<WorldCamera>>,
-    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
+    mut views: Query<
+        (&mut Camera, &mut Projection, &GlobalTransform, &mut Frustum),
+        (With<WorldCamera>, Without<FullWindowView>),
+    >,
 ) {
     let (px, window_factor) = windows.single().map_or((UVec2::ONE, 1.0), |w| {
         (window_physical_size(w), w.resolution.scale_factor())
@@ -215,6 +245,13 @@ fn retarget_world_camera(
     let scale_factor = window_factor * backdrop.size.x as f32 / px.x.max(1) as f32;
     // The image as well as the factor: a pure window resize rebuilds without moving the factor.
     let want = (backdrop.image.id(), scale_factor);
+    for (mut camera, mut lens, global, mut frustum) in &mut views {
+        let info = RenderTargetInfo {
+            physical_size: backdrop.size,
+            scale_factor,
+        };
+        keep_camera(&mut camera, &mut lens, global, &mut frustum, Some(info));
+    }
     let moved = backdrop.stamped != Some(want);
     if !moved && added.is_empty() {
         return;
@@ -227,13 +264,6 @@ fn retarget_world_camera(
             scale_factor,
         });
         commands.entity(entity).insert(bias.clone());
-        // The world draws in this paint (`0x4a8720`), after Bevy's camera pass: the view takes
-        // its new target's size and lens here.
-        let info = bevy::camera::RenderTargetInfo {
-            physical_size: backdrop.size,
-            scale_factor,
-        };
-        views.refresh(entity, None, Some(info));
     }
 }
 
@@ -282,12 +312,24 @@ impl Plugin for WorldBackdropPlugin {
         app.init_resource::<RenderScale>()
             .add_systems(Startup, setup_backdrop)
             .add_systems(
+                Update,
+                lay_world_rect
+                    .in_set(benilla_world::view::CameraPoseSet)
+                    .before(benilla_world::camera_step::set_world_camera),
+            )
+            .add_systems(
                 PostUpdate,
-                // The world render's target (`0x4f8ea0`), the world frame's rect its layout took
-                // ahead of its render callback (`0x4faf90`): ahead of the names (`0x4fb036`) and of
-                // what the world render plays and draws.
-                (track_render_size, retarget_world_camera, claim_backdrop)
+                // The world render's viewport and target (`0x681f60` at `0x4f905a`), ahead of its
+                // scene (`0x4f909f`).
+                (track_render_size, retarget_world_camera)
                     .chain()
+                    .in_set(bevy::camera::CameraUpdateSystems),
+            )
+            .add_systems(
+                PostUpdate,
+                // The ground the UI's pass draws the world on: ahead of the names (`0x4fb036`) and
+                // of what the world render plays and draws.
+                claim_backdrop
                     .in_set(crate::game_loop::RenderStep::World)
                     .before(crate::nameplates::NameSeat)
                     .before(benilla_world::schedule::WorldStage::Present)

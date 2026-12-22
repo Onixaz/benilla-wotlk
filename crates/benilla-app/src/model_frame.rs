@@ -125,8 +125,7 @@ pub(crate) fn fit_view(
     frustum: &mut Frustum,
     target: Option<RenderTargetInfo>,
 ) {
-    crate::pass_now::frame_camera(camera, lens, target);
-    *frustum = crate::pass_now::frustum_of(lens, global);
+    benilla_world::camera_step::set_camera(camera, lens, global, frustum, target);
 }
 
 /// What [`pose_scene_in`] reads: the views off the world's layer, and the frame's
@@ -149,7 +148,7 @@ type SceneNow = (
 );
 
 /// A window-target camera's target info from this frame's raster, so settling a view and its
-/// render target are the same frame's window size (`pass_now::frame_camera`).
+/// render target are the same frame's window size (`camera_step::set_camera`).
 pub(crate) fn window_target(
     pass: Option<&crate::ui_script::UiPassState>,
     window: Option<&Window>,
@@ -255,7 +254,7 @@ mod tests {
         assert_eq!(global, crate::pass_now::propagated(None, &local));
         let lens = world.get::<Projection>(cam).unwrap();
         let frustum = *world.get::<Frustum>(cam).unwrap();
-        let expected = crate::pass_now::frustum_of(lens, &global);
+        let expected = lens.compute_frustum(&global);
         assert_eq!(format!("{frustum:?}"), format!("{expected:?}"));
     }
 

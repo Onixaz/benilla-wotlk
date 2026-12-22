@@ -339,7 +339,14 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::player::controller::seat", "World/Camera"),
     ("benilla_app::player::camera_view::", "World/Camera"),
     ("benilla_app::vehicle::camera::", "World/Camera"),
-    ("benilla_world::view::publish_camera_pose", "World/Camera"),
+    (
+        "benilla_world::camera_step::set_world_camera",
+        "World/Camera",
+    ),
+    (
+        "benilla_app::world_backdrop::lay_world_rect",
+        "World/Camera",
+    ),
     // The sound listener (`0x4c5b20`).
     (
         "benilla_app::sound::feed_music_suppression",
@@ -455,6 +462,10 @@ const CENSUS: &[(&str, &str)] = &[
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
 /// every `Update` step, its world update and render around Bevy's transform and visibility passes.
 const POST_CENSUS: &[(&str, &str)] = &[
+    // The world render's viewport and target, ahead of its scene (`0x681f60` at `0x4f905a`), and the
+    // UI layer's projection (`0x4bee60` at `0x495431`).
+    ("benilla_app::world_backdrop::", "Post/Scene"),
+    ("benilla_world::camera_step::set_window_views", "Post/Scene"),
     // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
     ("benilla_app::pass_now::frame_check::mark_passes", "Between"),
     // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
@@ -608,7 +619,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::", "Render/World"),
     ("benilla_app::ui_session::", "Render/World"),
     ("benilla_app::ui_title::", "Render/World"),
-    ("benilla_app::world_backdrop::", "Render/World"),
+    (
+        "benilla_app::world_backdrop::claim_backdrop",
+        "Render/World",
+    ),
     (
         "benilla_world::assets::release_unshown_sprites",
         "Render/World",
@@ -1650,7 +1664,7 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
     if !update
         .systems
         .values()
-        .any(|s| s.name.ends_with("::publish_camera_pose"))
+        .any(|s| s.name.ends_with("::set_world_camera"))
     {
         eprintln!("skipped: this build carries no system names");
         return;
@@ -1732,7 +1746,10 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::entities::missile::release_missiles",
             "::scene_keys::fire_scene_anim_keys",
         ),
-        ("::player::controller::seat", "::view::publish_camera_pose"),
+        (
+            "::player::controller::seat",
+            "::camera_step::set_world_camera",
+        ),
         (
             "::ui_loot::drain_loot",
             "::sound::ui::play_loot_pickup_sounds",
@@ -1859,7 +1876,7 @@ fn the_scene_runs_in_its_render_order() {
             "bevy_animation::advance_animations",
         ),
         (
-            "bevy_render::camera::camera_system",
+            "::world_backdrop::retarget_world_camera",
             "::doodad_anim::gate_doodad_anim",
         ),
         (
@@ -3075,7 +3092,7 @@ fn the_pose_reads_this_frames_seat() {
     if !update
         .systems
         .values()
-        .any(|s| s.name.ends_with("::publish_camera_pose"))
+        .any(|s| s.name.ends_with("::set_world_camera"))
     {
         eprintln!("skipped: this build carries no system names");
         return;
@@ -3083,7 +3100,7 @@ fn the_pose_reads_this_frames_seat() {
     assert!(declared_before(
         &update,
         "::player::controller::seat",
-        "::view::publish_camera_pose"
+        "::camera_step::set_world_camera"
     ));
 }
 

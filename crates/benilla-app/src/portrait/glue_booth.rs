@@ -1324,12 +1324,16 @@ pub(super) fn pillarbox_glue_scene(
         if booth.0 != GLUE_SLOT {
             continue;
         }
-        // The box clamped to the target the camera has, as Bevy's camera pass clamps a viewport:
-        // the size it gave the UI camera that grounds on this scene.
+        // The box clamped to the window, the target of the UI camera that grounds on this scene.
+        let target = benilla_world::camera_step::window_info(w);
         let mut viewport = viewport.clone();
-        if let (Some(v), Some(size)) = (viewport.as_mut(), cam.physical_target_size()) {
-            v.clamp_to_size(size);
+        if let Some(v) = viewport.as_mut() {
+            v.clamp_to_size(target.physical_size);
         }
+        let resized = !benilla_world::camera_step::same_target(
+            Some(&target),
+            cam.computed.target_info.as_ref(),
+        );
         let same = match (&cam.viewport, &viewport) {
             (None, None) => true,
             (Some(a), Some(b)) => {
@@ -1337,11 +1341,17 @@ pub(super) fn pillarbox_glue_scene(
             }
             _ => false,
         };
-        if !same {
+        if !same || resized {
             cam.viewport = viewport;
             // The model frame draws in this paint (`0x4a8720`), after Bevy's passes: the lens fits
             // the new box, and the frustum follows, here.
-            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, None);
+            crate::model_frame::fit_view(
+                &mut cam,
+                &mut lens,
+                &global,
+                &mut frustum,
+                Some(target),
+            );
         }
     }
 }

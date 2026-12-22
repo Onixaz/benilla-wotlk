@@ -90,7 +90,7 @@ pub(super) fn setup_player(
         msaa.level(),
         Projection::from(PerspectiveProjection {
             far: cam_far,
-            // Frame zero only: `view::stamp_near_clip` re-stamps the live `nearclip` every frame,
+            // Frame zero only: `camera_step::set_world_camera` re-stamps the live `nearclip` every frame,
             // as the reference's per-frame update overwrites its camera's `[cam+0x38]`.
             near: NEARCLIP_DEFAULT,
             fov: CAM_FOVY,

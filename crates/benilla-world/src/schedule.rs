@@ -183,6 +183,13 @@ pub fn order_stages(app: &mut App) {
         PostUpdate,
         (WorldWork::Update, WorldWork::Scene, WorldWork::Render).chain(),
     );
+    // The world render's viewport ahead of its scene (`0x681f60` at `0x4f905a`, `0x4f909f`).
+    app.configure_sets(
+        PostUpdate,
+        bevy::camera::CameraUpdateSystems
+            .after(WorldWork::Update)
+            .before(WorldWork::Scene),
+    );
 }
 
 /// Run the initial state's `OnEnter` after startup. `bevy_state` seeds the startup

@@ -141,8 +141,8 @@ pub(crate) enum LayerDrain {
 pub(crate) enum WorldStep {
     /// The passengers' walk (`0x74b130` at `0x4fa7ae`).
     Passengers,
-    /// The camera (`0x607b00` at `0x4fa7bc`), with its view calls drained ahead of it and the
-    /// world projection it sets (`0x5fe880` at `0x4fa812`).
+    /// The camera (`0x607b00` at `0x4fa7bc`), with its view calls drained ahead of it, then its lens
+    /// and view (`0x5fe880` at `0x4fa812`).
     Camera,
     /// The sound listener at the camera (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`).
     Listener,
@@ -196,10 +196,11 @@ pub(crate) enum StreamStep {
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
 /// world update and the world render under every other frame, whose strata build after it; then
 /// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`),
-/// every layer drawn through the one quad pass ([`crate::screen_layer`]). Bevy runs its camera,
-/// animation, propagation and visibility passes once per frame, ahead of the render, whose world
-/// half reads them; a later step that writes their inputs (a booth's camera) sets what they derive
-/// for its own entities (`pass_now`), so each strata's writes draw in its paint as 12340's do.
+/// every layer drawn through the one quad pass ([`crate::screen_layer`]). Bevy runs its animation,
+/// propagation and visibility passes once per frame, ahead of the render, whose world half reads
+/// them; a later step that writes their inputs (a booth's camera) sets what they derive for its own
+/// entities (`pass_now`, `benilla_world::camera_step`), so each strata's writes draw in its paint as
+/// 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
@@ -249,9 +250,9 @@ pub(crate) enum Probe {
 pub(crate) enum PostPaint {
     /// The world at the camera: the doodads' sequences and the shadow's aim.
     WorldUpdate,
-    /// The world render's scene (`0x4f8ea0` at `0x4fb03d`, its scene render `0x79a870` at
-    /// `0x77effe`): the sorted models' update (`0x793450` at `0x79ab2f`), which models animate,
-    /// their fade, tilt and the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
+    /// The world render's viewport and target (`0x681f60` at `0x4f905a` in `0x4f8ea0` at
+    /// `0x4fb03d`), then its scene (`0x79a870` at `0x77effe`): the sorted models' update
+    /// (`0x793450` at `0x79ab2f`), which models animate, their fade, tilt and the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
     /// advance (`0x81c9c0` at `0x79ac08`), its key walk and the units' key handlers, then the
     /// animate (`0x821a20` at `0x79ac13`) sampling, composing and culling the batch alpha and
     /// posing the bones, Bevy's transform propagation, the cull, the joints, the cards and
@@ -1127,7 +1128,11 @@ pub(crate) fn map_post_sets(app: &mut App) {
         PostUpdate,
         (
             WorldWork::Update.in_set(PostPaint::WorldUpdate),
-            WorldWork::Scene.in_set(PostPaint::Scene),
+            // The world render sets its viewport (`0x681f60` at `0x4f905a`), then draws its scene
+            // (`0x77eff0` at `0x4f909f`).
+            (bevy::camera::CameraUpdateSystems, WorldWork::Scene)
+                .chain()
+                .in_set(PostPaint::Scene),
             // The scene render (`0x79a870`): the units' pre-animate in the sorted models
             // (`0x71fa90` at `0x73dadc`, from `0x793450` at `0x79ab2f`), the time advance
             // (`0x81c9c0` at `0x79ac08`) that steps the clocks and walks the keys, the units' key
@@ -1273,8 +1278,8 @@ fn map_sets(app: &mut App) {
             )
                 .chain()
                 .in_set(PaintStep::WorldUpdate),
-            // The camera's update (`0x607b00` at `0x4fa7bc`) seats it, then the world projection
-            // takes its pose (`0x5fe880` at `0x4fa812`).
+            // The camera's update (`0x607b00` at `0x4fa7bc`) seats it, then the world's lens and view
+            // are set (`0x5fe880` at `0x4fa812`).
             (crate::player::CameraSeatSet, view::CameraPoseSet)
                 .chain()
                 .in_set(WorldStep::Camera),

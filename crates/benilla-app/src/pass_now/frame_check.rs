@@ -12,7 +12,7 @@ use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 
-use super::{frame_camera, frustum_of, propagated, target_info};
+use super::{propagated, set_camera, target_in};
 
 /// The change tick between the scene and the render.
 #[derive(Resource, Default)]
@@ -213,13 +213,11 @@ fn check_view(world: &mut World, v: Entity, misses: &mut Vec<Miss>) {
     else {
         return;
     };
-    let target = world.get::<RenderTarget>(v).and_then(|t| {
-        world
-            .get_resource::<Assets<Image>>()
-            .and_then(|images| target_info(t, images))
-    });
+    let target = target_in(world, v);
     let got = camera.computed.clone();
-    frame_camera(&mut camera, &mut lens, target);
+    let global = world.get::<GlobalTransform>(v).copied().unwrap_or_default();
+    let mut want = Frustum::default();
+    set_camera(&mut camera, &mut lens, &global, &mut want, target);
     let size = |c: &Option<bevy::camera::RenderTargetInfo>| {
         c.as_ref().map(|t| (t.physical_size, t.scale_factor))
     };
@@ -241,10 +239,6 @@ fn check_view(world: &mut World, v: Entity, misses: &mut Vec<Miss>) {
             ),
         });
     }
-    let Some(global) = world.get::<GlobalTransform>(v).copied() else {
-        return;
-    };
-    let want = frustum_of(&lens, &global);
     if let Some(got) = world.get::<Frustum>(v) {
         let same = got
             .half_spaces

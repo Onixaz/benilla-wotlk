@@ -270,6 +270,8 @@ fn spawn_view_camera(mut commands: Commands, msaa: Res<crate::view::MsaaSetting>
     commands.spawn((
         Camera3d::default(),
         crate::view::WorldCamera,
+        // The viewer draws its world straight into the window.
+        crate::camera_step::FullWindowView,
         msaa.level(),
         Projection::from(PerspectiveProjection {
             far,

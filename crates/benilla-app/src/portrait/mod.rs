@@ -1696,7 +1696,8 @@ fn sync_portraits(
                     if cam.0 == *token {
                         *target = RenderTarget::Image(fresh.clone().into());
                         // The camera takes the fresh target's size for this frame's bake.
-                        let info = crate::pass_now::target_info(&target, &party.images);
+                        let info =
+                            benilla_world::camera_step::target_info(&target, None, &party.images);
                         fit_cam(&mut cams, token, info);
                     }
                 }
@@ -2598,14 +2599,18 @@ fn gate_booth_cameras(
                 false
             }
         };
+        // A camera drawn into the window follows its size, moved or not (`0x95feef`).
+        let target = (booth.in_place() || booth.target == BoothTarget::Ground)
+            .then(|| window_target_info.clone())
+            .flatten();
+        let resized = target.is_some()
+            && !benilla_world::camera_step::same_target(
+                target.as_ref(),
+                cam.computed.target_info.as_ref(),
+            );
         // A model frame draws in this paint (`0x4a8720`), after Bevy's passes: a camera switched
-        // on or moved takes its lens and frustum here. It keeps the target size Bevy's camera pass gave the UI camera it draws inside.
-        if active && (turned_on || moved) {
-            let target = if booth.in_place() {
-                window_target_info.clone()
-            } else {
-                None
-            };
+        // on, moved or resized takes its lens and frustum here.
+        if active && (turned_on || moved || resized) {
             crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, target);
         }
         // Park the scene with its camera; a woken rig takes its pose for the wake window's first
@@ -2780,14 +2785,11 @@ pub(super) fn fit_cam(cams: &mut BoothCams, token: &str, target: Option<RenderTa
     }
 }
 
-/// Whether two lenses are the same before the camera pass fits their aspect to the viewport.
+/// Whether two lenses are the same before the camera's step fits their aspect and near clip plane.
 fn same_lens(a: &Projection, b: &Projection) -> bool {
     match (a, b) {
         (Projection::Perspective(a), Projection::Perspective(b)) => {
-            a.fov == b.fov
-                && a.near == b.near
-                && a.far == b.far
-                && a.near_clip_plane == b.near_clip_plane
+            a.fov == b.fov && a.near == b.near && a.far == b.far
         }
         _ => false,
     }

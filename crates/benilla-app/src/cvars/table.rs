@@ -711,7 +711,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ),
     // `nearclip` (flags 1). The camera re-reads the record every frame: stamps `[cam+0x38]` from it
     // through the handle that the reference caches, overwriting the ctor's 1/9 (`0x3de38e39`);
-    // `benilla_world::view::stamp_near_clip` is that. The callback's derived global has no reader.
+    // `benilla_world::camera_step::set_world_camera` is that. The callback's derived global has no reader.
     // pfUI's `hdgraphic` writes 0.06..0.30, inside `[0.01, 0.33]`.
     same("nearclip", "0.1"),
     // `horizonFarclipScale` (`0x78e400`, "4.0", callback `0x78d7c0`): the horizon's reach as a
