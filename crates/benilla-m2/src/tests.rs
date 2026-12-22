@@ -323,6 +323,34 @@ fn texture_transform_tracks_and_lookups_decode() {
     assert_eq!(model.transparency_lookup, vec![0, 1, 2, 3]);
 }
 
+/// One past the texture-unit lookup is the file's next word, as the client reads it unchecked
+/// (`0x836a5e`): a zero there is the first UV set, not the sphere map. Further out, past the
+/// file's end or past an empty table (`0x835e2e`), is unreadable.
+#[test]
+fn a_texture_unit_one_past_its_table_is_the_files_next_word() {
+    let mut m = empty();
+    m.array(h::TEXTURE_UNIT_LOOKUP, 1, &fixture::shorts(&[0xffff, 0]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.texture_unit_lookup, vec![0xffff]);
+    assert_eq!(model.texture_unit(0), Some(0xffff));
+    assert_eq!(model.texture_unit(1), Some(0));
+    assert_eq!(model.texture_unit(2), None);
+
+    let mut m = empty();
+    m.array(h::TEXTURE_UNIT_LOOKUP, 1, &fixture::shorts(&[1]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.texture_unit(1), None, "the table ends the file");
+
+    let mut m = empty();
+    m.array(h::TEXTURE_UNIT_LOOKUP, 0, &fixture::shorts(&[0]));
+    let model = parse(&m).unwrap();
+    assert_eq!(
+        model.texture_unit(0),
+        None,
+        "an empty table has no word past it"
+    );
+}
+
 fn attachment_record(id: u32, bone: u16, position: [f32; 3]) -> Vec<u8> {
     let mut a = id.to_le_bytes().to_vec();
     a.extend_from_slice(&bone.to_le_bytes());

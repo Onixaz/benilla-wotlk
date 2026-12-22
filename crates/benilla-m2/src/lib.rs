@@ -232,6 +232,16 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
     })?;
     let texture_lookup_table = u16s(b, h264::TEXTURE_LOOKUP)?;
     let texture_unit_lookup = u16s(b, h264::TEXTURE_UNIT_LOOKUP)?;
+    // The word the file holds just past the texture-unit lookup, which the client reads for a
+    // two-stage batch on the table's last entry: it indexes the loaded file unchecked (`0x836a5e`,
+    // `0x836648`, `0x837820`). An empty table has no pointer there (`0x835e2e`), so no word.
+    let texture_unit_past = {
+        let (count, ofs) = arr(b, h264::TEXTURE_UNIT_LOOKUP)?;
+        (count > 0)
+            .then(|| b.get(ofs + 2 * count..ofs + 2 * count + 2))
+            .flatten()
+            .map(|w| u16::from_le_bytes([w[0], w[1]]))
+    };
     let transparency_lookup = u16s(b, h264::TEXTURE_WEIGHT_LOOKUP)?;
     let texture_transform_lookup = u16s(b, h264::TEXTURE_TRANSFORM_LOOKUP)?;
 
@@ -354,6 +364,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         transparency_tracks,
         transparency_lookup,
         texture_unit_lookup,
+        texture_unit_past,
         texture_transforms,
         texture_transform_lookup,
         global_sequences,
