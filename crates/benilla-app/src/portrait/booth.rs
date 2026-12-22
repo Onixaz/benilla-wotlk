@@ -148,6 +148,12 @@ pub(super) struct BoothRider {
     /// An attached model composes onto its parent's alpha, so a ghost's helm feathers with the head
     /// under it.
     pub(super) twins: BoothTwins,
+    /// The batch's animated material alpha, read off the attached model's own first sequence: an
+    /// attached model advances and samples its own sequence state, never its wearer's
+    /// (`0x8324c2`, `0x82e6fd`).
+    pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// As [`BoothPart::mat_anim`]: the material is on the UV and tint lane.
+    pub(super) mat_anim: bool,
 }
 
 /// One camera-facing batch headed into a booth bake: the undead or night-elf eye glow, or an
@@ -163,12 +169,16 @@ pub(super) struct BoothBillboardSpec {
     pub(super) kind: BillboardKind,
     /// A card takes the instance alpha like every other batch of the model.
     pub(super) twins: BoothTwins,
-    /// The batch's animated material alpha, as [`BoothPart::alpha_anim`] (a glue scene's cards).
+    /// The batch's animated material alpha: a card of the model itself follows that model's
+    /// sequence, an attached model's card rests on its own ([`Self::attached`]).
     pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
     /// As [`BoothPart::mat_anim`]: the material is on the UV and tint lane.
     pub(super) mat_anim: bool,
     /// As [`BoothPart::sort`].
     pub(super) sort: Option<benilla_formats::BatchSort>,
+    /// The card belongs to an attached model (a worn item or its glow), whose alpha runs on that
+    /// model's own sequence (`0x82e550` at `0x830956`).
+    pub(super) attached: bool,
 }
 
 /// A spawned booth billboard card, faced to its own booth's camera every frame by
@@ -631,14 +641,27 @@ pub(super) fn spawn_booth_model(
             layer.clone(),
             ChildOf(anchor),
         ));
+        if r.mat_anim {
+            child.insert(benilla_world::doodad_anim::AnimMatPart);
+        }
         // An attached model composes onto its parent's colour and alpha.
+        let mut tag_alpha = instance.alpha;
+        let mat_anim = r.alpha_anim.as_ref().map(|anim| {
+            let mat_anim =
+                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
+            tag_alpha = mat_anim.current * instance.alpha;
+            mat_anim
+        });
         child.insert((
-            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, instance.alpha)),
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
             BoothMatAlpha {
                 base: instance.alpha,
                 slot: pane_slot,
             },
         ));
+        if let Some(mat_anim) = mat_anim {
+            child.insert(mat_anim);
+        }
         if let Some(fm) = instance.fade_materials(&r.material, &r.twins) {
             child.insert(fm);
         }
@@ -663,9 +686,15 @@ pub(super) fn spawn_booth_model(
         }
         let mut tag_alpha = instance.alpha;
         let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
+            // A card of the model itself fades with its pose; an attached model's rests on its
+            // own sequence.
             let mat_anim =
-                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
-                    .following_host(Some(root));
+                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
+            let mat_anim = if bb.attached {
+                mat_anim
+            } else {
+                mat_anim.following_host(Some(root))
+            };
             tag_alpha = mat_anim.current * instance.alpha;
             mat_anim
         });

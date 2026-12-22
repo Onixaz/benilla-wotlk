@@ -13,8 +13,8 @@ use bevy::prelude::*;
 
 use crate::portrait::{
     BoothTwins, DressUpBake, DressUpLook, DressUpPreview, GhostKit, GlueLook, GluePetBake,
-    GluePreview, GluePreviewBake, PetLook, PreviewBillboard, PreviewEffects, PreviewPart,
-    PreviewRider,
+    GluePreview, GluePreviewBake, PetLook, PreviewBillboard, PreviewEffects, PreviewLoops,
+    PreviewPart, PreviewRider,
 };
 use benilla_assets::materials::WowModelMaterial;
 
@@ -549,6 +549,8 @@ fn glue_ghost_arm(
             match &part.billboard {
                 Some(info) => billboards.push(PreviewBillboard {
                     mesh: part.mesh.clone(),
+                    loops: preview_loops(part),
+                    attached: true,
                     material: part.material.clone(),
                     bone: point.bone,
                     offset: point.offset + info.pivot,
@@ -560,6 +562,7 @@ fn glue_ghost_arm(
                 }),
                 None => riders.push(PreviewRider {
                     mesh: part.mesh.clone(),
+                    loops: preview_loops(part),
                     material: part.material.clone(),
                     bone: point.bone,
                     offset: point.offset,
@@ -739,6 +742,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
             let info = p.billboard.as_ref()?;
             Some(PreviewBillboard {
                 mesh: p.mesh.clone(),
+                loops: PreviewLoops::default(),
+                attached: false,
                 material: p.material.clone(),
                 bone: info.bone,
                 offset: Vec3::ZERO,
@@ -773,6 +778,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                 match &p.billboard {
                     Some(info) => preview_billboards.push(PreviewBillboard {
                         mesh: p.mesh.clone(),
+                        loops: preview_loops(p),
+                        attached: true,
                         material: p.material.clone(),
                         bone: point.bone,
                         offset: point.offset + info.pivot,
@@ -784,6 +791,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                     }),
                     None => riders.push(PreviewRider {
                         mesh: p.mesh.clone(),
+                        loops: preview_loops(p),
                         material: p.material.clone(),
                         bone: point.bone,
                         offset: point.offset,
@@ -830,6 +838,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                     match &p.billboard {
                         Some(info) => preview_billboards.push(PreviewBillboard {
                             mesh: p.mesh.clone(),
+                            loops: preview_loops(p),
+                            attached: true,
                             material: p.material.clone(),
                             bone: point.bone,
                             offset: offset + info.pivot,
@@ -841,6 +851,7 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                         }),
                         None => riders.push(PreviewRider {
                             mesh: p.mesh.clone(),
+                            loops: preview_loops(p),
                             material: p.material.clone(),
                             bone: point.bone,
                             offset,
@@ -955,6 +966,17 @@ fn held_wants(
         });
     }
     wants
+}
+
+/// A rider's or card's material loops ([`PreviewLoops`]): its authored alpha, its time-varying
+/// tint and its texture transform, as the world's attach reads them off the same part.
+fn preview_loops(part: &EntityPart) -> PreviewLoops {
+    let uv = part.uv_loops();
+    PreviewLoops {
+        alpha: part.alpha_anim.clone(),
+        rgb: part.rgb_anim.clone().filter(|a| a.period > 0.0),
+        uv: uv.animates().then(|| std::sync::Arc::new(uv)),
+    }
 }
 
 /// A batch's blend and depth-prime twins ([`BoothTwins`]): a character batch's from its slot's
@@ -1100,6 +1122,8 @@ fn assemble_pet(
                 let info = p.billboard.as_ref()?;
                 Some(PreviewBillboard {
                     mesh: p.mesh.clone(),
+                    loops: PreviewLoops::default(),
+                    attached: false,
                     material: p.material.clone(),
                     bone: info.bone,
                     // The rigged pet's booth joint already bakes the pivot.

@@ -200,6 +200,8 @@ pub(super) fn sync_dressup_booth(
                 bone: r.bone,
                 offset: r.offset,
                 twins: booth_light.pane.relight(&r.twins, &mut materials),
+                alpha_anim: None,
+                mat_anim: false,
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = bake
@@ -207,6 +209,7 @@ pub(super) fn sync_dressup_booth(
             .iter()
             .map(|b| BoothBillboardSpec {
                 sort: None,
+                attached: false,
                 mesh: b.mesh.clone(),
                 material: booth_light.pane.variant(&b.material, &mut materials),
                 bone: b.bone,
