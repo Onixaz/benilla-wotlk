@@ -602,7 +602,12 @@ pub fn parse_m2_render_submeshes(
                 sub.uvs2 = globals
                     .iter()
                     .map(|&g| {
-                        let t = &model.vertices[g as usize].tex_coords2;
+                        let v = &model.vertices[g as usize];
+                        let t = if effect.stage1_t1 {
+                            &v.tex_coords
+                        } else {
+                            &v.tex_coords2
+                        };
                         [t.x, t.y]
                     })
                     .collect();

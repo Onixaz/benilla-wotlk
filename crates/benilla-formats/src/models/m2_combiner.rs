@@ -23,6 +23,9 @@ pub(super) struct BatchEffect {
     pub stage0_t2: bool,
     /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`, `Diffuse_Env_Env`).
     pub stage1_env: bool,
+    /// Stage 1 samples the first UV set: `Diffuse_Env_T2` binds the vertex's `TEXCOORD0`, in every
+    /// profile's BLS, where `Diffuse_T1_T2` binds `TEXCOORD1`.
+    pub stage1_t1: bool,
 }
 
 /// The working copy of a batch the passes rewrite: its shader word, stage count, and per stage the
@@ -127,6 +130,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     texture2: None,
                     stage0_t2: false,
                     stage1_env: false,
+                    stage1_t1: false,
                 };
             }
             let layered = match w.shader {
@@ -143,6 +147,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     texture2: (w.tex[1] != 0xffff).then_some(w.tex[1]),
                     stage0_t2: false,
                     stage1_env: true,
+                    stage1_t1: false,
                 };
             }
             let op0 = (w.shader >> 4) & 7;
@@ -160,6 +165,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     // `Diffuse_T2` for any non-zero coordinate source not on the sphere map.
                     stage0_t2: w.shader & 0x80 == 0 && w.coord[0] != 0,
                     stage1_env: false,
+                    stage1_t1: false,
                 };
             }
             // Two stages; a pair with no shader falls back to `0x11`, `Mod_Mod` on both UV sets
@@ -171,6 +177,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                 texture2: (w.tex[1] != 0xffff).then_some(w.tex[1]),
                 stage0_t2: false,
                 stage1_env: pair.is_some() && w.shader & 8 != 0,
+                stage1_t1: pair.is_some() && w.shader & 0x88 == 0x80,
             }
         })
         .collect()
