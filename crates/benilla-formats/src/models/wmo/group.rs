@@ -8,7 +8,9 @@ use benilla_wmo::{parse_wmo, Color, ParsedWmo, WmoGroup, WmoLiquid};
 
 use super::{find_wmo_chunk, parse_wmo_root, WmoRoot};
 use crate::liquid::{LiquidKind, LiquidMesh};
-use crate::models::{remap_submesh, ModelBlend, RenderSubmesh, WmoBatchClass};
+use crate::models::{
+    remap_submesh, Combiner, CombinerShader, ModelBlend, RenderSubmesh, WmoBatchClass, WmoEffect,
+};
 use crate::Chain;
 
 /// MLIQ grid spacing in yards, the reference's (`0x40855555`): the water and magma/slime kernels
@@ -806,6 +808,23 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .flatten();
             submesh.window = flags & 0x20 != 0;
             submesh.wmo_unified = law.unified;
+            let texture2 = material
+                .map(|m| m.get_texture2_index(&root.texture_offset_index_map))
+                .and_then(|i| root.textures.get(i as usize))
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let effect = material.and_then(|m| wmo_effect(m.shader, blend, texture2.is_some()));
+            submesh.combiner = effect.map(|e| Combiner {
+                shader: CombinerShader::Wmo(e),
+                texture2: texture2.filter(|_| e != WmoEffect::Opaque),
+                skin_slot2: None,
+                // The drawer sets MOMT's clamp flags on texture 1 alone (`0x7a959c`).
+                wrap2: (true, true),
+                stage0_t2: false,
+                // Env's stage 1 is the view-space reflection, generated per vertex.
+                stage1_env: matches!(e, WmoEffect::Env | WmoEffect::EnvMetal),
+                uv1: None,
+            });
             if !has_normals {
                 submesh.normals.clear(); // no MONR: the renderer computes flat normals
             }
@@ -834,6 +853,22 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     Ok(out)
 }
 
+/// The effect a batch draws by MOMT shader where it is not Diffuse's, the index into the classic
+/// (`0xd1c3f0`, at `0x7ac957`) or unified (`0xd1c3d4`, at `0x7a95a7`) table, unclamped.
+/// - 1, 2, 4: alpha from the primary colour alone, which shows only off an opaque blend.
+/// - 3, 5, 6 naming no texture 2: loaded as 4 (`0x7d776a`), so Opaque too.
+/// - 6 with texture 2, Composite, and an index past the table draw Diffuse here.
+fn wmo_effect(shader: u32, blend: ModelBlend, has_texture2: bool) -> Option<WmoEffect> {
+    let opaque = (blend != ModelBlend::Opaque).then_some(WmoEffect::Opaque);
+    match shader {
+        1 | 2 | 4 => opaque,
+        3 if has_texture2 => Some(WmoEffect::Env),
+        5 if has_texture2 => Some(WmoEffect::EnvMetal),
+        3 | 5 | 6 if !has_texture2 => opaque,
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_bytes::chunk;
@@ -859,6 +894,26 @@ mod tests {
         assert_eq!(rgba(&colors[1]), [150, 151, 0, 255]);
         assert_eq!(rgba(&colors[2]), [255, 251, 127, 255], "capped at 255");
         assert_eq!(rgba(&colors[3]), [50, 1, 127, 255], "alpha 0 only halves");
+    }
+
+    /// The effect table by MOMT shader: Env only with texture 2, the alpha-dropping effects only
+    /// off an opaque blend.
+    #[test]
+    fn momt_shaders_pick_their_effect() {
+        use ModelBlend::{AlphaTest, Opaque};
+        assert_eq!(wmo_effect(0, AlphaTest, true), None, "Diffuse");
+        assert_eq!(wmo_effect(1, Opaque, false), None, "no alpha to drop");
+        assert_eq!(wmo_effect(2, AlphaTest, false), Some(WmoEffect::Opaque));
+        assert_eq!(wmo_effect(3, Opaque, true), Some(WmoEffect::Env));
+        assert_eq!(wmo_effect(5, Opaque, true), Some(WmoEffect::EnvMetal));
+        assert_eq!(wmo_effect(3, AlphaTest, false), Some(WmoEffect::Opaque));
+        assert_eq!(
+            wmo_effect(6, AlphaTest, false),
+            Some(WmoEffect::Opaque),
+            "no texture 2: loaded as 4"
+        );
+        assert_eq!(wmo_effect(6, Opaque, true), None);
+        assert_eq!(wmo_effect(9, Opaque, true), None);
     }
 
     /// Wyrmrest Temple's root carries `0xf`: unified, no fix-up, no doorway fade.

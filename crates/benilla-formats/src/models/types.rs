@@ -333,6 +333,23 @@ pub enum CombinerShader {
     OpaqueAddAlpha,
     /// `0x8003`, `Combiners_Opaque_AddAlpha_Alpha`.
     OpaqueAddAlphaAlpha,
+    /// A WMO batch's MOMT effect where it is not Diffuse ([`WmoEffect`]).
+    Wmo(WmoEffect),
+}
+
+/// The MapObj effects whose pixel program is not `MapObjDiffuse`'s `2·P·tex`, alpha `P.a·tex.a`
+/// (`shaders\Pixel\*\MapObj*.bls`). Stage 1, where there is one, is MOMT texture 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WmoEffect {
+    /// Specular, Metal and Opaque (MOMT shaders 1, 2, 4), and 3, 5, 6 naming no texture 2:
+    /// `2·P·tex` with alpha `P.a` alone, the texture's dropped. Specular and Metal's vertex
+    /// program writes a highlight to the secondary colour, which none of the pixel programs reads.
+    Opaque,
+    /// Env (3): `2·P·tex0 + tex0.a·tex1`, stage 1 on the view-space reflection
+    /// (`MapObjDiffuse_T1_Refl`); alpha `P.a`.
+    Env,
+    /// EnvMetal (5): `2·P·tex0 + tex0.rgb·tex0.a·tex1`, stage 1 as Env's; alpha `P.a`.
+    EnvMetal,
 }
 
 /// A texture stage's op, the shader word's 3-bit field (`0xaf5a08`).
@@ -392,12 +409,18 @@ impl CombinerShader {
             CombinerShader::OpaqueMod2xNaAlpha => 64,
             CombinerShader::OpaqueAddAlpha => 65,
             CombinerShader::OpaqueAddAlphaAlpha => 66,
+            CombinerShader::Wmo(WmoEffect::Opaque) => 80,
+            CombinerShader::Wmo(WmoEffect::Env) => 81,
+            CombinerShader::Wmo(WmoEffect::EnvMetal) => 82,
         }
     }
 
     /// Whether the shader samples a second texture.
     pub fn two_stages(self) -> bool {
-        !matches!(self, CombinerShader::One(_))
+        !matches!(
+            self,
+            CombinerShader::One(_) | CombinerShader::Wmo(WmoEffect::Opaque)
+        )
     }
 }
 

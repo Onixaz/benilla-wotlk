@@ -341,6 +341,13 @@ fn wow_sphere_map(p_view: vec3<f32>, n_view: vec3<f32>) -> vec2<f32> {
     return h.xy * inverseSqrt(max(dot(h, h), 1e-12)) * 0.5 + vec2<f32>(0.5, 0.5);
 }
 
+// A WMO Env stage's coordinate, `MapObjDiffuse_T1_Refl.bls`: the view-space reflection's x and y,
+// E.xy − 2(N·E)·N.xy for E the normalized eye-space position, used as the UV unscaled. The
+// reference basis differs from Bevy's by z alone, which changes neither.
+fn wow_wmo_reflection(p_view: vec3<f32>, n_view: vec3<f32>) -> vec2<f32> {
+    return reflect(normalize(p_view), n_view).xy;
+}
+
 // The lit primary colour of one vertex. The reference lights per vertex: an M2's vertex program
 // (`Model2.wfx` → `Diffuse_T1.bls`) and a WMO's (`MapObjDiffuse_T1.bls`, `MapObjUDiffuse_T1.bls`)
 // write the light sum to `result.color`, clamped there, and the pixel combiners modulate the
@@ -601,12 +608,16 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     let env0 = (u32(m.clutter_fade.z) & 4096u) != 0u;
     let env1 = (combiner_flags & 1u) != 0u;
     if (env0 || env1) {
-        let env = wow_sphere_map(view_rot * p_cam, normalize(view_rot * out.world_normal));
+        let p_view = view_rot * p_cam;
+        let n_view = normalize(view_rot * out.world_normal);
+        let env = wow_sphere_map(p_view, n_view);
         if (env0) {
             out.uv = env;
         }
         if (env1) {
-            out.uv2 = env;
+            // A WMO Env or EnvMetal effect (codes 81, 82) reflects instead.
+            let code = u32(m.combiner.x) - 1u;
+            out.uv2 = select(env, wow_wmo_reflection(p_view, n_view), code == 81u || code == 82u);
         }
     }
 #endif
@@ -711,6 +722,27 @@ fn wow_combine(code: u32, t0: vec4<f32>, t1: vec4<f32>, pa: f32) -> Combined {
     }
     c.a = clamp(c.a, 0.0, 1.0);
     return c;
+}
+
+// A WMO batch's MOMT effect (`benilla_formats::WmoEffect`, `MapObj*.bls`): the texel the light
+// multiplies, alpha included, and the term added after the light.
+// 80 Opaque (Specular, Metal, Opaque): the texture's alpha dropped. 81 Env: `+ tex0.a·tex1`.
+// 82 EnvMetal: `+ tex0.rgb·tex0.a·tex1`.
+struct WmoEffectOut {
+    texel: vec4<f32>,
+    add: vec3<f32>,
+}
+
+fn wow_wmo_effect(code: u32, t0: vec4<f32>, t1: vec4<f32>) -> WmoEffectOut {
+    var e: WmoEffectOut;
+    e.texel = vec4<f32>(t0.rgb, 1.0);
+    e.add = vec3<f32>(0.0);
+    switch code {
+        case 81u: { e.add = t0.a * t1.rgb; }
+        case 82u: { e.add = t0.rgb * t0.a * t1.rgb; }
+        default: {}
+    }
+    return e;
 }
 
 // An M2's unlit program outputs `c28 + c29` (the tint·M2Color term folded into `c29` beside the
@@ -829,6 +861,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     var combine_add = vec3<f32>(0.0);
     var alpha_has_fade = false;
     let combined = m.combiner.x > 0.5;
+    // The texel a WMO batch's light multiplies: stage 0's, or its MOMT effect's combination.
+    var wmo_tex = tex0;
 #ifdef VERTEX_UVS_A
     if (combined) {
         // Stage 1's own texture transform (the texture setup, `0x81f450`), the stage-0 law on the
@@ -846,10 +880,20 @@ fn fragment(in: WowVsOut) -> WowFragOut {
 #ifdef VERTEX_COLORS
         p0 = in.color.rgb;
 #endif
-        let c = wow_combine(u32(m.combiner.x) - 1u, tex0, t1, obj_fade);
-        base_color = vec4<f32>(p0 * c.mul, c.a);
-        combine_add = c.add;
-        alpha_has_fade = c.has_pa;
+        let code = u32(m.combiner.x) - 1u;
+        if (code >= 80u) {
+            // A WMO MOMT effect: its texel keeps the WMO convention, MOCV folded into rgb, and
+            // its alpha is 1, never the MOCV's.
+            let e = wow_wmo_effect(code, tex0, t1);
+            wmo_tex = e.texel;
+            base_color = vec4<f32>(p0 * e.texel.rgb, e.texel.a);
+            combine_add = e.add;
+        } else {
+            let c = wow_combine(code, tex0, t1, obj_fade);
+            base_color = vec4<f32>(p0 * c.mul, c.a);
+            combine_add = c.add;
+            alpha_has_fade = c.has_pa;
+        }
     }
 #endif
     // The clutter distance fade, the reference's stage-1 ramp: u = (z_eye − 52.5)/17.5 by a
@@ -982,7 +1026,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         var tex_u = base.rgb;
 #ifdef VERTEX_COLORS
         mocv = in.color;
-        tex_u = tex0.rgb;
+        tex_u = wmo_tex.rgb;
 #endif
         let k = 127.0 / 255.0;
         // The emission byte-saturates before the drawer halves it (`0x7a9547`).
@@ -1048,7 +1092,14 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     //An entity M2 by its node's classification (`[node+0xc]`).
     // The combiner's added term follows the primary colour; the result clamps like the
     // reference's fixed-point output.
-    if (combined) {
+    if (two_pass) {
+        // One effect stays bound for both passes (`0x7a95d2`): each pass writes its own clamped
+        // colour with the effect's added term.
+        let add = select(vec3<f32>(0.0), combine_add, combined);
+        pass_amb = clamp(pass_amb * shade_k + add, vec3<f32>(0.0), vec3<f32>(1.0));
+        pass_lit = clamp(pass_lit * shade_k + add, vec3<f32>(0.0), vec3<f32>(1.0));
+        rgb = mix(pass_amb, pass_lit, trans_w);
+    } else if (combined) {
         rgb = clamp(rgb + combine_add, vec3<f32>(0.0), vec3<f32>(1.0));
     }
     var fog_color = wow_light.fog_color;
@@ -1072,8 +1123,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
             // The lit pass always takes the scene fog (mode 2), the ambient pass the group's.
             let lit_factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
             rgb = mix(
-                mix(fog_rgb, pass_amb * shade_k, factor),
-                mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor),
+                mix(fog_rgb, pass_amb, factor),
+                mix(wow_light.fog_color.xyz, pass_lit, lit_factor),
                 trans_w,
             );
         }
