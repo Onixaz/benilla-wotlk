@@ -885,6 +885,9 @@ fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
     world.insert_resource(crate::combat_text::read_damage_text_font(&script));
     // The load is over: disarm its instruction bound, so no handler is killed for being slow.
     script.clear_instruction_budget();
+    // A model file the load named while it was loading may have landed between two slices, when
+    // `land_files` handed its facts to the VM the world held then: this VM is owed them still.
+    crate::ui_models::deliver_resident_files(world, &mut script);
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
     // FrameXML made the world frame, which registers its idle at -1000.0 (`0x4fae91`).

@@ -404,6 +404,21 @@ pub(crate) struct ModelFiles {
     loaded: HashMap<String, (Handle<M2Model>, ModelFileFacts)>,
 }
 
+/// Hand `script` the facts of every file it awaits that is resident by now. A VM built out of the
+/// world, as a sliced in-game UI load builds it, can name a file that then lands while another VM
+/// holds the world: [`land_files`] answers that one, and this VM is owed the facts still. A file
+/// still loading lands on `script` itself once it holds the world.
+pub(crate) fn deliver_resident_files(world: &World, script: &mut benilla_ui::script::UiScript) {
+    let Some(files) = world.get_resource::<ModelFiles>() else {
+        return;
+    };
+    for key in script.model_files_awaited() {
+        if let Some((_, facts)) = files.loaded.get(&key) {
+            script.set_model_facts(&key, facts.clone());
+        }
+    }
+}
+
 /// The model files as a pane's naming reaches them inside its call.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ModelFilesLive<'w> {
@@ -1975,6 +1990,30 @@ mod tests {
             1,
             "the second session's cooldown pane must paint exactly like the first's"
         );
+    }
+
+    /// A VM built out of the world, as a sliced in-game UI load builds it, names a file that lands
+    /// while another VM holds the world: the landing answers that VM, so the new one is handed the
+    /// facts when its load ends, or its pane never takes a rect (the world map's player arrow on
+    /// the first login of a session).
+    #[test]
+    fn a_vm_built_while_its_file_landed_is_handed_the_facts() {
+        let key = benilla_ui::widget::model_key(COOLDOWN_FILE);
+        let mut world = World::new();
+        world.init_resource::<ModelFiles>();
+
+        let mut building = vm_with_a_cooldown_pane(&mut world);
+        assert_eq!(building.model_files_awaited(), vec![key.clone()]);
+        // The file lands with the world's VM answered, not this one.
+        world
+            .resource_mut::<ModelFiles>()
+            .loaded
+            .insert(key.clone(), (Handle::default(), cooldown_facts()));
+        assert!(building.visible_model_panes().is_empty());
+
+        deliver_resident_files(&world, &mut building);
+        assert_eq!(building.visible_model_panes().len(), 1);
+        assert!(building.model_files_awaited().is_empty());
     }
 
     #[test]
