@@ -2324,13 +2324,23 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
 }
 
 /// Two `SMSG_UPDATE_WORLD_STATE` packets in one frame each run the refresh (`0x526a1f`) in their
-/// handler's step: 3710 = 1 then 3710 = 0 leaves the first pass's `0x4c8d80` having reset the
-/// elapsed music delay (`0x4c8f87`) before the second clears slot 1. One refresh after both
-/// would only see 3710 = 0 and leave the delay untouched.
+/// handler's step. In Ulduar (area 4273) the area's ZoneMusic 522 differs from the 4096 = 1 row's
+/// ZoneMusic 527: the first packet's slot-1 write moves the desired kit off the playing 522 and
+/// resets the elapsed music delay (`0x4c8f87`), while the second packet's slot-0 write of 522
+/// sees the same kit playing (`0x4c8f77`) and leaves the delay alone; one coalesced refresh
+/// after both would only see 4096 = 0 and leave the past clock.
 #[test]
 fn two_world_state_updates_in_one_frame_refresh_twice() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
     let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    let uld = sounds.area(4273).expect("Ulduar row");
+    let uld_music = sounds
+        .zone_music(uld.zone_music)
+        .expect("ZoneMusic 522")
+        .sounds
+        .map(|k| k as i32);
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -2338,7 +2348,7 @@ fn two_world_state_updates_in_one_frame_refresh_twice() {
     rig.take();
     super::input_characterization_tests::uncovered(&mut rig);
     let here = feet(&rig);
-    ground_at(&mut rig, here, 4197);
+    ground_at(&mut rig, here, 4273);
     rig.app
         .world_mut()
         .resource_mut::<crate::area::ZoneUpdateCounter>()
@@ -2346,8 +2356,8 @@ fn two_world_state_updates_in_one_frame_refresh_twice() {
     rig.run(10);
     assert_eq!(
         rig.app.world().resource::<crate::area::ZoneIds>().area,
-        4197,
-        "standing in Wintergrasp"
+        4273,
+        "standing in Ulduar"
     );
     let now = rig
         .app
@@ -2357,18 +2367,22 @@ fn two_world_state_updates_in_one_frame_refresh_twice() {
     let past = if now > 0.1 { now - 0.1 } else { -0.1 };
     {
         let mut slots = rig.app.world_mut().resource_mut::<ZoneSoundSlots>();
-        slots.slots[SLOT_WORLD_STATE].music = [-1, -1];
-        // Another kit's track is playing, so the first pass's 0x4c8d80 sees the desired kit move.
-        slots.music_playing = Some(0x7fff_ffff);
+        assert_eq!(
+            slots.slots[0].music, uld_music,
+            "the area row carries ZoneMusic 522"
+        );
+        let phase = slots.time_of_day;
+        // The area's own kit is playing, so the second pass's slot-0 write matches it.
+        slots.music_playing = Some(uld_music[phase] as u32);
         slots.next_music_time = past;
     }
     rig.send(SessionEvent::WorldStates {
         scope: None,
-        states: vec![(3710, 1)],
+        states: vec![(4096, 1)],
     });
     rig.send(SessionEvent::WorldStates {
         scope: None,
-        states: vec![(3710, 0)],
+        states: vec![(4096, 0)],
     });
     rig.run(1);
     let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
@@ -2379,9 +2393,8 @@ fn two_world_state_updates_in_one_frame_refresh_twice() {
     );
     assert_eq!(
         slots.next_music_time, 0.0,
-        "the first update reset the elapsed music delay before the second cleared the slot"
+        "the first update's slot-1 write of ZoneMusic 527 reset the elapsed music delay"
     );
-    let _ = data;
 }
 
 /// The zone update runs in the client idle (`0x403352`), ahead of the paint's `OnUpdate`. After a
