@@ -612,6 +612,15 @@ pub fn wmo_group_fixed_colors(group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<
     Some(colors.iter().map(|c| [c.b, c.g, c.r, c.a]).collect())
 }
 
+/// Whether an antiportal group's batches draw. The group load turns its triangles into occluders
+/// and zeroes its INT and EXT batch counts (`0x7d81c0`, `0x7d82c9`). The classic drawer without
+/// MOCV loops to the EXT count (`0x7ac9c6`), so it draws none; the classic one with MOCV
+/// (`0x7acfef`) and the unified one loop over every batch.
+/// Deviates: the occluders cull nothing here, which only costs draws.
+fn antiportal_draws(unified: bool, has_mocv: bool) -> bool {
+    unified || has_mocv
+}
+
 /// The group's MOCV as authored, BGRA.
 pub fn wmo_group_raw_colors(group_bytes: &[u8]) -> Option<Vec<[u8; 4]>> {
     let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
@@ -707,12 +716,19 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     // loads once, so the load is the gate.
     let colors = fixed_colors(&group, group_bytes, root).unwrap_or_default();
     let law = root.light_law();
+    let mogp = find_wmo_chunk(group_bytes, b"PGOM");
+    let antiportal = mogp
+        .and_then(|m| m.first_chunk::<4>())
+        .is_some_and(|name| root.is_antiportal(u32::from_le_bytes(*name)));
+    if antiportal && !antiportal_draws(law.unified.is_some(), !group.vertex_colors.is_empty()) {
+        return Ok(Vec::new());
+    }
     let ParsedWmo::Root(root) = &root.parsed else {
         anyhow::bail!("WmoRoot is not a root");
     };
     // MOGP `+0x28`/`+0x2a`: MOBA batches run TRANS, then INT, then EXT, the class deciding an
     // interior group's lighting; a short header reads all EXT.
-    let (trans_n, int_n) = find_wmo_chunk(group_bytes, b"PGOM")
+    let (trans_n, int_n) = mogp
         .filter(|m| m.len() >= 0x2c)
         .map_or((0usize, 0usize), |m| {
             (
@@ -720,6 +736,8 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 u16::from_le_bytes([m[0x2a], m[0x2b]]) as usize,
             )
         });
+    // An antiportal's INT count is zeroed too, so its INT batches draw as EXT.
+    let int_n = if antiportal { 0 } else { int_n };
     let mut out = Vec::new();
     {
         let has_normals = group.vertex_normals.len() == group.vertex_positions.len();
@@ -973,6 +991,15 @@ mod tests {
         assert!(classic.mocv_fixup && classic.doorway_fade);
         let unified_faded = WmoLightLaw::from_flags(0x2, amb);
         assert!(unified_faded.mocv_fixup && unified_faded.doorway_fade);
+    }
+
+    /// An antiportal draws nothing in the classic drawer without MOCV, whose loop its zeroed EXT
+    /// count ends at once.
+    #[test]
+    fn an_antiportal_without_mocv_draws_only_unified() {
+        assert!(!antiportal_draws(false, false));
+        assert!(antiportal_draws(false, true));
+        assert!(antiportal_draws(true, false));
     }
 
     /// The 3.3.5a footprint sampler under MOHD `0x2`: `clamp(2·s + ambient)` (`0x7c82d8`).

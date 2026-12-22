@@ -65,9 +65,20 @@ pub struct WmoRoot {
     skybox: Option<String>,
     flags: u16,
     ambient: [u8; 3],
+    /// MOGN: the groups' names, NUL-ended, each at the offset its MOGP starts with.
+    group_names: Vec<u8>,
 }
 
 impl WmoRoot {
+    /// Whether the group whose MOGP names it at `offset` is an antiportal, an occluder rather than
+    /// a room: its name is exactly `antiportal` (`0x7d842c`-`0x7d8444`, case-sensitive).
+    pub(super) fn is_antiportal(&self, offset: u32) -> bool {
+        self.group_names
+            .get(offset as usize..)
+            .and_then(|names| names.split(|&b| b == 0).next())
+            == Some(b"antiportal")
+    }
+
     /// Number of group files (`<stem>_NNN.wmo`) this root references.
     pub fn group_count(&self) -> u32 {
         match &self.parsed {
@@ -192,6 +203,9 @@ pub fn parse_wmo_root(bytes: &[u8]) -> Result<WmoRoot> {
         skybox,
         flags,
         ambient,
+        group_names: find_wmo_chunk(bytes, b"NGOM")
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default(),
     })
 }
 
@@ -481,6 +495,20 @@ mod tests {
             (p.refs[1].portal, p.refs[1].group, p.refs[1].side),
             (0, 7, -1)
         );
+    }
+
+    /// A group is an antiportal by its whole name, in lower case, at its MOGP's offset into MOGN.
+    #[test]
+    fn an_antiportal_is_known_by_its_exact_name() {
+        let mut bytes = chunk(b"REVM", &17u32.to_le_bytes());
+        bytes.extend(chunk(b"DHOM", &[0; 64]));
+        bytes.extend(chunk(b"NGOM", b"\0antiportal\0antiportal01\0Antiportal\0"));
+        let root = parse_wmo_root(&bytes).unwrap();
+        assert!(root.is_antiportal(1));
+        assert!(!root.is_antiportal(0), "unnamed");
+        assert!(!root.is_antiportal(12), "a longer name");
+        assert!(!root.is_antiportal(25), "case matters");
+        assert!(!root.is_antiportal(900), "past the table");
     }
 
     #[test]
