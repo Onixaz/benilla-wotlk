@@ -607,8 +607,8 @@ fn model_local_collider(hull: &CollisionMesh) -> Option<Collider> {
     Some(Collider::trimesh(verts, tris))
 }
 
-/// A submesh's texture: its embedded one, else the display's creature variation
-/// (`<dir>\<name>.blp`) for a skin slot, or its `ItemDisplayInfo` texture for an object slot (M2
+/// A submesh's texture: the display's creature variation (`<dir>\<name>.blp`) for a skin slot the
+/// display fills, else its embedded one, or its `ItemDisplayInfo` texture for an object slot (M2
 /// type 2); `None` draws the material's muted fallback.
 fn resolve_skin(
     sub: &ModelSubmesh,
@@ -621,29 +621,34 @@ fn resolve_skin(
     if sub.char_slot == Some(CharSkinSlot::Object) {
         return object_texture.map(|t| asset_server.load(skin_url(dir, t, wrap)));
     }
-    match (&sub.texture, sub.skin_slot) {
-        (Some(t), _) => Some(t.clone()),
-        (None, Some(slot)) => skins
-            .get(slot as usize)
-            .and_then(|o| o.as_ref())
-            .map(|name| asset_server.load(skin_url(dir, name, wrap))),
-        (None, None) => None,
+    match slot_variation(sub.skin_slot, skins) {
+        Some(name) => Some(asset_server.load(skin_url(dir, name, wrap))),
+        None => sub.texture.clone(),
     }
 }
 
-/// A two-stage combiner's stage-1 texture where it is a creature skin slot the load left unfilled:
-/// the display's variation for that slot, as stage 0's. 12340 fetches every stage from the
-/// instance's filled texture array (`0x81f450`), so Svala's Val'kyr body (`Mod_Add`, the skin in
-/// both stages) samples it twice; left empty, the stage binds white and the body draws opaque.
+/// The display's variation for a creature skin slot, which replaces whatever file the model names
+/// there. 12340 loads every texture record's file, whatever its type (`0x83cdf0`-`0x83ceb5`); for
+/// each non-empty variation (`0x4f2148`-`0x4f21b3`) the texture replace (`0x825260`) swaps the
+/// instance's handle in every record of the slot's type without reading its filename, and an
+/// empty variation leaves the model's file. `ViciousWarRam.m2`'s Monster2 slot names
+/// `viciouswarram2.blp`, which no archive holds, under the Swift Brewfest Ram's
+/// `PvPRidingRamSkinBrewfest`.
+fn slot_variation(slot: Option<u8>, skins: &[Option<String>; 3]) -> Option<&str> {
+    skins.get(usize::from(slot?))?.as_deref()
+}
+
+/// A two-stage combiner's stage-1 texture where it is a creature skin slot the display fills: the
+/// display's variation for that slot, as stage 0's, over any file the model names there. 12340
+/// fetches every stage from the instance's texture array (`0x81f450`), which
+/// [`slot_variation`]'s replace fills, so Svala's Val'kyr body (`Mod_Add`, the skin in both stages)
+/// samples it twice; left empty, the stage binds white and the body draws opaque.
 fn resolve_skin2(
     sub: &ModelSubmesh,
     dir: &str,
     skins: &[Option<String>; 3],
     asset_server: &AssetServer,
 ) -> Option<Handle<Image>> {
-    if sub.texture2.is_some() {
-        return None;
-    }
     let (name, wrap) = stage1_skin_and_wrap(sub.geometry.combiner.as_ref(), skins)?;
     Some(asset_server.load(skin_url(dir, name, wrap)))
 }
@@ -655,9 +660,7 @@ fn stage1_skin_and_wrap<'a>(
     skins: &'a [Option<String>; 3],
 ) -> Option<(&'a str, (bool, bool))> {
     let c = combiner?;
-    let slot = c.skin_slot2?;
-    let name = skins.get(slot as usize)?.as_deref()?;
-    Some((name, c.wrap2))
+    Some((slot_variation(c.skin_slot2, skins)?, c.wrap2))
 }
 
 /// `Creature\Kobold\Kobold.mdx` → `Creature\Kobold`, where the skin variations live.
@@ -716,6 +719,30 @@ mod tests {
             skin_url("Creature\\Valkier", "ValkierFemaleSkinBlack", (true, true)),
             "mpq://creature/valkier/valkierfemaleskinblack.blp"
         );
+    }
+
+    /// A skin slot the display fills draws the display's variation even where the model names a
+    /// file there (`0x825260` replaces by type alone): the Swift Brewfest Ram's `ViciousWarRam.m2`
+    /// names `viciouswarram2.blp`, which no archive holds, in its Monster2 slot. A slot the
+    /// display leaves empty keeps the model's file, and a batch with no skin slot draws its own.
+    #[test]
+    fn a_displays_variation_replaces_the_file_a_skin_slot_names() {
+        let skins = [
+            Some("PvPRidingRamSkinBrewfest".to_owned()),
+            Some("PvPRidingRamSkinBrewfestAlpha".to_owned()),
+            None,
+        ];
+        assert_eq!(
+            slot_variation(Some(1), &skins),
+            Some("PvPRidingRamSkinBrewfestAlpha")
+        );
+        assert_eq!(
+            slot_variation(Some(0), &skins),
+            Some("PvPRidingRamSkinBrewfest")
+        );
+        assert_eq!(slot_variation(Some(2), &skins), None);
+        assert_eq!(slot_variation(None, &skins), None);
+        assert_eq!(slot_variation(Some(3), &skins), None);
     }
 
     /// Both kinds carry the same empty `parts` once built, so only the handle tells a display that
