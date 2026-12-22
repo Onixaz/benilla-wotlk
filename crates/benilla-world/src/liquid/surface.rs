@@ -219,7 +219,7 @@ impl LiquidAssets {
 pub struct LiquidSurface;
 
 /// An ADT liquid layer's cull box and sphere in WoW axes (`0x7cde80`, `0x7ce520`): the owner
-/// chunk's square in x/y, the layer's lowest and highest liquid height in z.
+/// chunk's square in x/y, the layer's stored height range (`+0x28`, `+0x2c`) in z.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct LiquidBounds {
     pub lo: Vec3,
@@ -230,13 +230,9 @@ pub struct LiquidBounds {
 
 impl LiquidBounds {
     /// `0x7cde80`'s box over the owner chunk square `[min_x, min_y, max_x, max_y]` and the layer's
-    /// height range, with the sphere `0x7ce520` takes from the same box.
-    fn of(square: [f32; 4], lq: &LiquidMesh) -> Self {
-        let (mut zlo, mut zhi) = (f32::MAX, -f32::MAX);
-        for p in &lq.positions {
-            zlo = zlo.min(p[2]);
-            zhi = zhi.max(p[2]);
-        }
+    /// stored height range (`+0x28`, `+0x2c`, `0x7cdeaf`-`0x7cdeb9`), with the sphere `0x7ce520`
+    /// taken from the same box (`0x7ce539`, `0x7ce53f`).
+    fn of(square: [f32; 4], [zlo, zhi]: [f32; 2]) -> Self {
         let lo = Vec3::new(square[0], square[1], zlo);
         let hi = Vec3::new(square[2], square[3], zhi);
         let center = (lo + hi) * 0.5;
@@ -338,8 +334,9 @@ pub(crate) struct LiquidSoundSource {
 }
 
 /// Spawn an ADT tile's liquid surfaces into `entities`, to despawn with the tile. Each layer comes
-/// with its owner chunk's x/y square `[min_x, min_y, max_x, max_y]` (its cull box, `0x7cde80`)
-/// and the chunk's grid coordinates (`0x7c5b20` buckets it by that chunk's near corner).
+/// with its owner chunk's x/y square `[min_x, min_y, max_x, max_y]` and the chunk's grid
+/// coordinates (`0x7c5b20` buckets it by that chunk's near corner); its cull box (`0x7cde80`)
+/// takes the z range from the layer's stored `+0x28`/`+0x2c` fields (`height_range`).
 pub(crate) fn spawn_liquids<'a>(
     commands: &mut Commands,
     liquids: impl Iterator<Item = (&'a LiquidMesh, [f32; 4], (u32, u32))>,
@@ -356,6 +353,9 @@ pub(crate) fn spawn_liquids<'a>(
         let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt, false)
         else {
             continue; // this kind's frames failed to load (warned at setup)
+        };
+        let Some(height_range) = lq.height_range else {
+            continue; // every ADT layer carries its stored range (`0x7c5857`, `0x7c5a0f`)
         };
         let info = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk);
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
@@ -374,7 +374,7 @@ pub(crate) fn spawn_liquids<'a>(
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
                     LiquidSurface,
-                    LiquidBounds::of(square, lq),
+                    LiquidBounds::of(square, height_range),
                     LiquidOwnerChunk { chunk_x, chunk_y },
                     // Exterior scene: the ADT liquid producer is called only from the per-window
                     // populate, like ADT terrain and doodads, one entity per MCNK layer.
@@ -878,6 +878,8 @@ mod tests {
     fn liquid_grid(z: f32) -> benilla_formats::ChunkLiquidGrid {
         benilla_formats::ChunkLiquidGrid {
             kind: 1,
+            min_height: z,
+            max_height: z,
             cells: Some([0; 64]),
             x_offset: 0,
             y_offset: 0,
@@ -1334,6 +1336,100 @@ mod tests {
         );
     }
 
+    /// `0x7c5b20`'s liquid-bounds test (`0x7c5b3d`, built by `0x7c5530` from the layers' stored
+    /// `+0x28`/`+0x2c`) reads the stored height range, never the vertex heights: a layer whose
+    /// vertices sit at 0 but whose stored range is -500 is in no bucket, though its terrain box
+    /// was gathered, so its surface is hidden.
+    #[test]
+    fn a_liquid_layer_is_bucketed_by_its_stored_height_range() {
+        let mut chunk = chunk_mesh(15, 13);
+        chunk.liquid_grids = vec![benilla_formats::ChunkLiquidGrid {
+            kind: 1,
+            min_height: -500.0,
+            max_height: -500.0,
+            cells: Some([0; 64]),
+            x_offset: 0,
+            y_offset: 0,
+            width: 8,
+            height: 8,
+            exists: Vec::new(),
+            heights: vec![0.0; 81],
+        }];
+        let mut map = crate::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &[chunk], &[], &[], None, &NoModels);
+        let portal = crate::wmo_portal::SortPortalView::default();
+        let bounds = layer_bounds(&map, 511, 509, 0.0);
+        let (queries, gt, proj) = queries_at(
+            [-1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            Vec::new(),
+            Vec::new(),
+            &portal,
+            Some(&map),
+        );
+        assert_eq!(
+            queries.gathered_chunk_bucket(511, 509),
+            Some(2),
+            "the terrain box is in view and was gathered"
+        );
+        assert_eq!(
+            queries.liquid_chunk_bucket(511, 509),
+            None,
+            "0x7c5b3d/0x7c5bdf test the stored range at -500, not the vertex heights at 0"
+        );
+        let vis = cull_built(queries, gt, proj, bounds, (511, 509), portal);
+        assert_eq!(
+            vis,
+            Visibility::Hidden,
+            "an unbucketed layer is drawn by no sort-table bucket"
+        );
+    }
+
+    /// `0x7cde80` and `0x7ce520` take the box and sphere z from the layer's stored `+0x28`/`+0x2c`
+    /// range, not the mesh vertices: a layer at vertex height 5 whose stored range is -4..30
+    /// spawns with that box and the sphere about it.
+    #[test]
+    fn an_adt_layers_cull_box_and_sphere_use_its_stored_height_range() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
+        let mut sheet = one_sheet([100.0, 100.0, 5.0]);
+        sheet.height_range = Some([-4.0, 30.0]);
+        let sheets = [sheet];
+        let assets = adt_assets();
+        let square = [0.0, 0.0, 33.333, 33.333];
+        let mut spawned = Vec::new();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                    let mut ents = Vec::new();
+                    spawn_liquids(
+                        &mut commands,
+                        sheets.iter().map(|lq| (lq, square, (2, 3))),
+                        Some(&assets),
+                        &mut meshes,
+                        &mut ents,
+                    );
+                    ents
+                },
+            )
+            .map(|ents| spawned = ents)
+            .expect("the spawn system ran");
+        let bounds = *app
+            .world()
+            .entity(spawned[0])
+            .get::<LiquidBounds>()
+            .expect("the layer's cull bounds");
+        let lo = Vec3::new(0.0, 0.0, -4.0);
+        let hi = Vec3::new(33.333, 33.333, 30.0);
+        let center = (lo + hi) * 0.5;
+        assert_eq!((bounds.lo, bounds.hi), (lo, hi));
+        assert_eq!(bounds.center, center);
+        assert!((bounds.radius - (hi - center).length()).abs() < 1e-5);
+    }
+
     /// The smallest MCLQ sheet `spawn_liquids` builds: 2×2 vertices at `at`.
     fn one_sheet(at: [f32; 3]) -> LiquidMesh {
         let [x, y, z] = at;
@@ -1352,6 +1448,7 @@ mod tests {
             indices: vec![0, 1, 2, 1, 3, 2],
             liquid_type: 1,
             material_id: None,
+            height_range: Some([z, z]),
             kind: LiquidKind::Still,
         }
     }

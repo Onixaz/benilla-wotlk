@@ -801,7 +801,9 @@ fn place_props(def: &mut PlacedWmo, props: &[Prop]) {
 /// over its rectangle.
 fn chunk_liquid(chunk: &Chunk, l: &ChunkLiquidGrid) -> ChunkLiquid {
     match l.cells {
-        Some(cells) => ChunkLiquid::mclq(chunk, l.kind, &l.heights, cells),
+        Some(cells) => {
+            ChunkLiquid::mclq(chunk, l.kind, &l.heights, cells, l.min_height, l.max_height)
+        }
         None => ChunkLiquid::mh2o(
             chunk,
             l.kind,
@@ -811,6 +813,8 @@ fn chunk_liquid(chunk: &Chunk, l: &ChunkLiquidGrid) -> ChunkLiquid {
             l.height,
             l.exists.clone(),
             &l.heights,
+            l.min_height,
+            l.max_height,
         ),
     }
 }

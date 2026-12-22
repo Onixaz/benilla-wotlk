@@ -1246,11 +1246,12 @@ impl OcclusionBuffer {
     }
 
     /// The liquid bucketing of `0x7c5b20` (`0x7d6ce1`): returns on empty liquid bounds
-    /// (`0x7c5b29`-`0x7c5b36`) or when the chunk's liquid bounds (`+0x64`, the terrain box joined
-    /// with every layer box) fail the frustum (`0x7c5b3d`), then frustum-tests each layer box
-    /// (`0x7c5bdf`, `0x7cde80`) and links the layer into its bucket (`0x792df0` at `0x7c5c28`)
-    /// from the near-corner vertex `0xcd8f38` (`0x7c5b4d`) with the camera height clamped to the
-    /// layer's height range (`0x7c5bec`-`0x7c5c23`).
+    /// (`0x7c5b29`-`0x7c5b36`) or when the chunk's liquid bounds (`+0x64`, the chunk square from
+    /// the lowest layer height `+0x28` to the highest `+0x2c`, `0x7c5530`) fail the frustum
+    /// (`0x7c5b3d`), then frustum-tests each layer box (`0x7c5bdf`, `0x7cde80`) and links the
+    /// layer into its bucket (`0x792df0` at `0x7c5c28`) from the near-corner vertex `0xcd8f38`
+    /// (`0x7c5b4d`) with the camera height clamped to the layer's stored height range
+    /// (`0x7c5bec`-`0x7c5c23`).
     fn bucket_liquids(
         &mut self,
         frame: &OcclusionFrame,

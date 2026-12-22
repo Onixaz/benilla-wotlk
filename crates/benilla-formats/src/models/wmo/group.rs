@@ -509,6 +509,7 @@ fn build_wmo_liquid_mesh(
         liquid_type,
         // The body colour's MOMT index; MOMT is in the root, so the spawner resolves it.
         material_id: Some(lq.material_id),
+        height_range: None,
         kind,
     })
 }

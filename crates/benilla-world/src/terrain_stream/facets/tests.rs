@@ -352,7 +352,8 @@ impl FileMap<'_> {
                     .iter()
                     .map(|v| if has { v.height } else { 0.0 })
                     .collect();
-                let l = ChunkLiquid::mclq(&chunk, kind, &hs, b.tile_flags);
+                let l =
+                    ChunkLiquid::mclq(&chunk, kind, &hs, b.tile_flags, b.min_height, b.max_height);
                 chunk.liquids.push(l);
             }
             for i in adt.mh2o_instances(h.index_x, h.index_y) {
@@ -366,6 +367,8 @@ impl FileMap<'_> {
                     i.height,
                     i.exists.clone(),
                     &hs,
+                    i.min_height,
+                    i.max_height,
                 );
                 chunk.liquids.push(l);
             }
