@@ -62,14 +62,9 @@ pub(super) struct Frame<'a> {
     /// Whether this unit is the current interact NPC.
     pub(super) interacting: bool,
     pub(super) walk: f32,
-    /// The unit's own movement speeds from its `LIVING` block, the values the speed handlers set.
-    pub(super) unit_speeds: Option<&'a crate::net::UnitSpeeds>,
     pub(super) model_scale: f32,
     /// Whether this unit is the local player, whose posture path owns the stand-state stow.
     pub(super) is_self: bool,
-    /// Whether this unit's movement view is a steered body's own `MovementState` (our avatar, a
-    /// possessed unit or their mount), whose speed is the achieved speed, never a re-pick input.
-    pub(super) steered: bool,
     /// Whether the creature template's type flags carry `0x10000000`, which the sheath setter
     /// `0x736d30` refuses a state change for (`0x736dde`-`0x736deb`).
     pub(super) never_sheathe: bool,
@@ -78,12 +73,8 @@ pub(super) struct Frame<'a> {
     /// Whether this body's plays go to the anim trace; `subject` labels them (rider or mount).
     pub(super) traced: bool,
     pub(super) subject: &'a str,
-    /// The stamp of the last applied `SMSG_MONSTER_MOVE`: the handler re-picks the base
-    /// (`0x73c8e0` ends in `0x73ac30` at `0x73d28c`).
-    pub(super) monster_move: u64,
-    /// The stamp of the last applied relayed move, speed or spline effect: each handler
-    /// re-picks the base (`0x740d30`, `0x7406a0`, `0x740a60`, `0x740ba0`).
-    pub(super) move_event: u64,
+    /// Whether a move event came this pass (`0x73ed10`, `0x73d28c`, the poll at `0x73e3d1`).
+    pub(super) moved: bool,
 }
 
 /// The inputs of the base pick whose change is a re-pick event in 12340, each a caller of the
@@ -91,37 +82,15 @@ pub(super) struct Frame<'a> {
 /// holds until the next event. The stand-state edge is handled apart (`0x73f060`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct PickKey {
-    /// The movement flags and the derived turn bits: the move events (`0x740d30`, `0x73ed10`),
-    /// the fall landing (`0x73d2b0`) and the per-frame turn check (`0x73e3d1`). For the local
-    /// player `0x73ed10` omits the pitch bits, gates `WALKING` on `0xc0100f` (`0x73edfb`-
-    /// `0x73ee08`) and has no unroot arm (`0x73ef11`).
-    flags: move_flags::MoveFlags,
-    /// The local player's `WALKING` inside the moving half of `0xc0100f` (`0x73ee01`).
-    self_walk_moving: bool,
-    /// The local player's `WALKING` inside its falling bit; the landing's quiet filter drops it.
-    self_walk_falling: bool,
-    /// The local player's `ROOT` rises (`0x73ef06`); its clear is no event.
-    self_root_rises: u64,
-    /// The steered body's own movement speeds as the speed handlers set them (`0x7406a0`,
-    /// `0x740a60`), only under the force-change ack's `0xc0100f` gate (`0x73edfb`-`0x73ee08`).
-    /// Never the achieved speed: `0x7406a0`'s active-mover branch returns without re-picking.
-    self_speeds: [u32; 7],
-    /// A remote unit's live speed and walk speed, whose changes re-pick (`0x7406a0`, `0x740a60`);
-    /// zero for a steered body, which keys its own speed values in [`PickKey::self_speeds`].
-    speed: u32,
-    walk: u32,
-    /// The flying spline (`0x740ba0`, `0x73c8e0`).
+    /// The move events so far ([`super::super::move_event::MovesSeen`]).
+    moves: u64,
+    /// The flying spline, which only a path's set or end or a spline effect changes (`0x73d28c`,
+    /// `0x740cc5`).
     flying: bool,
-    /// An applied `SMSG_MONSTER_MOVE`, which re-picks the base (`0x73d28c`).
-    monster_move: u64,
-    /// An applied relayed move, speed packet or spline effect (`0x741096`, `0x7409e8`,
-    /// `0x740b73`, `0x740cc5`).
-    move_event: u64,
     /// The creep vis flag `0x2` (`0x73c856`).
     stealthed: bool,
-    /// The Special the movement asks for and the airborne freeze, the move events' pick.
+    /// The Special the movement asks for, the move events' direct plays (`0x73ed7f`, `0x73edab`).
     special: Option<select::Special>,
-    airborne_frozen: bool,
     /// Engagement, which picks the Ready idle (`0x6e286d`).
     engaged: bool,
     /// The wielded main hand and ranged item (`0x6e2142`).
@@ -156,33 +125,6 @@ pub(crate) struct PickKey {
     base_done: bool,
 }
 
-/// `0x73ee01`'s `0xc0100f`: the flags that let a run/walk mode or speed-change ack re-pick the
-/// local player's base (directions, `FALLING`, `ASCENDING`, `DESCENDING`).
-const MOVE_MODE_BUSY: move_flags::MoveFlags = move_flags::MoveFlags::from_bits(0x00c0_100f);
-/// The same mask without `FALLING`, the part the landing's quiet filter keeps.
-const MOVE_MODE_MOVING: move_flags::MoveFlags = move_flags::MoveFlags::from_bits(0x00c0_000f);
-
-/// The steered body's seven movement speeds off its `LIVING` block, the slots the force-change
-/// acks carry; `walk` is the selector's fallback for a missing block.
-fn self_speed_key(speeds: Option<&crate::net::UnitSpeeds>, walk: f32) -> [u32; 7] {
-    let s = speeds.map_or(
-        benilla_protocol::MoveSpeeds {
-            walk,
-            ..Default::default()
-        },
-        |s| s.0,
-    );
-    [
-        s.walk.to_bits(),
-        s.run.to_bits(),
-        s.run_back.to_bits(),
-        s.swim.to_bits(),
-        s.swim_back.to_bits(),
-        s.flight.to_bits(),
-        s.flight_back.to_bits(),
-    ]
-}
-
 impl PickKey {
     /// The key of this frame's inputs; `base_done` reads whether the Gait one-shot has ended.
     fn of(f: &Frame<'_>, drv: &AnimDriver, player: &AnimationPlayer) -> Self {
@@ -190,54 +132,28 @@ impl PickKey {
             && drv
                 .gait
                 .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
-        let self_flags = f.is_self;
-        let busy = f.mv.flags.intersects(MOVE_MODE_BUSY);
-        let (flags, self_walk_moving, self_walk_falling, self_root_rises) = if self_flags {
-            let raw = f.mv.flags;
-            let walking = raw.intersects(move_flags::WALKING);
-            (
-                raw.difference(move_flags::PITCHES | move_flags::ROOT | move_flags::WALKING),
-                walking && raw.intersects(MOVE_MODE_MOVING),
-                walking && raw.intersects(move_flags::FALLING),
-                drv.pick_root_rises,
-            )
-        } else {
-            (f.mv.flags, false, false, 0)
-        };
-        // The steered body's speed-change acks go through `0x73edfb`'s `0xc0100f` gate too; the
-        // key is the unit's own speed values, never the achieved speed this body carries.
-        let self_speeds = if f.steered && busy {
-            self_speed_key(f.unit_speeds, f.walk)
-        } else {
-            [0; 7]
-        };
-        let (speed, walk) = if f.steered {
-            (0, 0)
-        } else {
-            (f.mv.speed.to_bits(), f.walk.to_bits())
-        };
+        // A cast's own play cuts a fall's frozen gait (`0x73b35d`, #1222); the pin waits for the end
+        // of the freeze instead, so its change is held back until then.
+        let (cast, cast_start) = drv.pick_key.filter(|_| f.airborne_frozen).map_or_else(
+            || {
+                let hold = f.cast_hold.map(|h| (h.anim_id, h.play.0, h.seq));
+                (hold, f.cast_start)
+            },
+            |p| (p.cast, p.cast_start),
+        );
         Self {
-            flags,
-            self_walk_moving,
-            self_walk_falling,
-            self_root_rises,
-            self_speeds,
-            speed,
-            walk,
+            moves: drv.moves.count,
             flying: f.mv.flying,
-            monster_move: f.monster_move,
-            move_event: f.move_event,
             stealthed: f.mv.stealthed,
             special: f.special,
-            airborne_frozen: f.airborne_frozen,
             engaged: f.engaged,
             main_hand: f.wielded.and_then(|w| w.armed_main()),
             ranged: f.wielded.and_then(|w| w.ranged),
             auto_repeat: f.auto_repeat,
             sheath: drv.sheath_cur,
             state_anim: state_anim(f),
-            cast: f.cast_hold.map(|h| (h.anim_id, h.play.0, h.seq)),
-            cast_start: f.cast_start,
+            cast,
+            cast_start,
             casting_over_movement: f.casting_over_movement,
             looting: f.looting,
             mounted: f.mounted,
@@ -311,10 +227,7 @@ pub(super) fn run(
         net,
         traced,
         subject,
-        monster_move: _,
-        move_event: _,
-        unit_speeds: _,
-        steered: _,
+        moved,
     } = f;
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
     // (`0x71e4e1`), as any base play takes it (`0x7385c0` through `0x71e400`).
@@ -335,7 +248,6 @@ pub(super) fn run(
             override_id,
             override_raw,
             anim_tier,
-            mv.flags,
         ),
         Some(HoldEnd::Birth)
             if matches!(drv.mode, Mode::Gait | Mode::Swing { under: None, .. }) =>
@@ -346,13 +258,6 @@ pub(super) fn run(
         _ => {}
     }
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
-    if is_self {
-        let rooted = mv.flags.intersects(move_flags::ROOT);
-        if rooted && !drv.pick_rooted {
-            drv.pick_root_rises += 1;
-        }
-        drv.pick_rooted = rooted;
-    }
     let key = PickKey::of(&f, drv, player);
     let prev_key = drv.pick_key;
     let event = prev_key != Some(key);
@@ -395,7 +300,6 @@ pub(super) fn run(
                         override_id,
                         override_raw,
                         anim_tier,
-                        mv.flags,
                     );
                     drv.anim_stand_state = new;
                     return;
@@ -420,7 +324,6 @@ pub(super) fn run(
                         override_id,
                         override_raw,
                         anim_tier,
-                        mv.flags,
                     );
                     drv.anim_stand_state = new;
                     return;
@@ -529,12 +432,8 @@ pub(super) fn run(
                     override_id,
                     override_raw,
                 );
-            } else if id == 187
-                && prev_key.is_none_or(|p| p.landing_event_key() != key.landing_event_key())
-            {
-                // JumpLandRun sets no hold bit (`0x737ef0`), so any re-pick event (`0x73ac30`)
-                // arms the fresh pick over it; only a `FALLING`/`SPLINE_ELEVATION` flicker is no
-                // event (`0x73ad00` plays nothing; the quiet landing compares `0x40F`, `0x73d2b0`).
+            } else if id == 187 && event {
+                // JumpLandRun sets no hold bit (`0x737ef0`), so any re-pick (`0x73ac30`) cuts it.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             } else if id == 39 && landing_repicks(mv.flags, flags) {
@@ -645,14 +544,12 @@ pub(super) fn run(
                     );
                     drv.mode = Mode::Looping(sp);
                 }
-            } else if oneshot_finished(player, anims, id, catalog) || mv.flags != drv.gait_flags {
+            } else if oneshot_finished(player, anims, id, catalog) || (moved && !airborne_frozen) {
                 // A finished one-shot recomputes the base, fire clips too: bow ids reach the
                 // dispatcher through its deferred site, and 46/49/107 land on slot 22, a base
-                // recompute with no id, so a shooter re-pulls. A movement-flag edge re-arms the
-                // base over any one-shot; steady flags let it play out. The edge is against
-                // `gait_flags`, what the base was armed for, as the reference keeps no per-one-shot
-                // latch.
-                if mv.flags != drv.gait_flags {
+                // recompute with no id, so a shooter re-pulls. A move event re-picks the base over
+                // any one-shot (`0x73ac30`), but mid-air, where the chooser picks none.
+                if moved {
                     // The re-arm is a normal play, so the deferred-combat cache clears with it.
                     drv.deferred = None;
                     // Only a locomotion re-arm moves a live cast or combat clip to the key-bone;
@@ -899,8 +796,6 @@ pub(super) fn run(
                     let dir = resolved(anims, id, catalog);
                     anims.find(dir.id).map(|c| (c, dir))
                 });
-                // Whether the base took a clip; only the lock refuses, skipping the bookkeeping.
-                let mut armed = true;
                 // An override anim already on the base sequence keeps its time (`0x71e4ce`-
                 // `0x71e4da`), compared on the kit's raw anim (`0x71e4d0`-`0x71e4d5`), so
                 // re-entering Gait over it does not re-arm it.
@@ -919,9 +814,7 @@ pub(super) fn run(
                     }
                     // Locked: no roll. The reference re-picks on events, so a per-frame retry would
                     // drain the shared random stream; it picks on release.
-                    if drv.arm.refuses() {
-                        armed = false;
-                    } else {
+                    if !drv.arm.refuses() {
                         // Variation (when relaxed) and budget, the watchdog window.
                         let (c, budget) = roll_loop(anims, c, relaxed, catalog, rng);
                         if traced && benilla_assets::trace::enabled() {
@@ -954,9 +847,7 @@ pub(super) fn run(
                         };
                         drv.gait_rate = playback_rate(c, mv.speed, model_scale);
                         let rate = drv.gait_rate;
-                        armed =
-                            play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog);
-                        if armed {
+                        if play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog) {
                             apply_direction(player, c, dir, rate);
                             drv.gait = Some(target);
                         } else {
@@ -965,10 +856,6 @@ pub(super) fn run(
                     }
                 } else {
                     drv.gait = Some(target); // no clip (bind pose): record it so it does not churn
-                }
-                if armed {
-                    // What the base was armed for: a later one-shot's flag edge tests against it.
-                    drv.gait_flags = mv.flags;
                 }
             }
         }
@@ -994,7 +881,6 @@ fn play_direct_base(
     override_id: Option<u16>,
     override_raw: Option<u16>,
     anim_tier: u8,
-    flags: move_flags::MoveFlags,
 ) {
     let id = base_play_id(requested, override_id, catalog);
     let target = if Some(id) == override_id {
@@ -1030,7 +916,6 @@ fn play_direct_base(
     }
     drv.mode = Mode::Gait;
     drv.gait = Some(target);
-    drv.gait_flags = flags;
     drv.deferred = None;
 }
 
@@ -1050,19 +935,4 @@ fn window_complete(drv: &AnimDriver, player: &AnimationPlayer) -> bool {
 fn landing_repicks(now: move_flags::MoveFlags, at_landing: move_flags::MoveFlags) -> bool {
     let mask = move_flags::DIRECTIONS.bits() | move_flags::DISABLE_GRAVITY.bits();
     (now.bits() ^ at_landing.bits()) & mask != 0
-}
-
-impl PickKey {
-    /// This key with the fall-physics flicker ignored: a `FALLING`/`SPLINE_ELEVATION` change
-    /// and the airborne freeze it drives are no re-pick event (`0x73ad00` plays nothing without
-    /// `FALLING_FAR`; the quiet landing `0x73d2b0` re-picks only on a `0x40F` change).
-    fn landing_event_key(self) -> Self {
-        let quiet = move_flags::FALLING.bits() | move_flags::SPLINE_ELEVATION.bits();
-        Self {
-            flags: move_flags::MoveFlags::from_bits(self.flags.bits() & !quiet),
-            self_walk_falling: false,
-            airborne_frozen: false,
-            ..self
-        }
-    }
 }

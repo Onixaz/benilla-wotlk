@@ -12,8 +12,8 @@ use bevy::prelude::*;
 
 use crate::creature_anim::{move_flags, BodyTwist, MovementState};
 use crate::net::{
-    ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, NetCommands, ObjectStore, Spline,
-    SplineStopped,
+    ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, MoveEventCue, NetCommands,
+    ObjectStore, Spline, SplineStopped,
 };
 
 use super::driven::{self, Asked, Deck};
@@ -113,6 +113,7 @@ type RideBody<'w, 's> = Query<
         Option<&'static mut MovementState>,
         Option<&'static mut BodyTwist>,
         Option<&'static ObjectStore>,
+        Option<&'static mut MoveEventCue>,
     ),
     With<Embodied>,
 >;
@@ -202,7 +203,7 @@ fn ride_step(
     world: RideWorld,
     q: RideBody,
 ) -> RideStep {
-    let Ok((entity, transform, spline, stopped, _, _, store)) = q.single() else {
+    let Ok((entity, transform, spline, stopped, _, _, store, _)) = q.single() else {
         return RideStep::default();
     };
     let riding = player.driven.path.is_some();
@@ -236,10 +237,15 @@ fn ride_step(
 }
 
 /// The ridden block into the body: its pose, the animation's motion, no counter-twist.
-fn mirror_body(mut commands: Commands, player: Res<Player>, mut q: RideBody) {
-    let Ok((entity, mut transform, spline, _, motion, twist, _)) = q.single_mut() else {
+fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBody) {
+    let Ok((entity, mut transform, spline, _, motion, twist, _, cue)) = q.single_mut() else {
         return;
     };
+    if std::mem::take(&mut player.driven.repick) {
+        if let Some(mut cue) = cue {
+            *cue = MoveEventCue::next();
+        }
+    }
     let p = &*player;
     let b = &p.driven.block;
     transform.translation = p.pos;
@@ -302,6 +308,8 @@ fn take_held(
     target: &dyn Fn(u64) -> Option<MVec3>,
     net: &NetCommands,
 ) -> u8 {
+    // Built, the move re-picks the base (`0x73d28c`), whenever its packet came.
+    player.driven.repick = true;
     match ride {
         HeldRide::Create(c) => {
             // `0x6f1240`: our own create's path, as it copies any unit's.
@@ -536,6 +544,8 @@ fn legacy_seat_ride(
             0
         }
         None if player.server_riding => {
+            // The path's end stops the move, an event of its own (`0x6eb1f5`).
+            player.driven.repick = true;
             player.pos = transform.translation;
             player.face_yaw = yaw_of(transform.rotation);
             player.model_yaw = player.face_yaw;

@@ -97,15 +97,12 @@ impl MonsterMoveCue {
     }
 }
 
-/// One applied relayed movement packet: the move events `0x740d30` (re-picked at `0x741096`
-/// when the handler applies), the speed handlers `0x7406a0` (`0x7409e8`) and `0x740a60`
-/// (`0x740b73`), and the spline effects `0x740ba0` (`0x740cc5`). Each receipt stamps a fresh
-/// sequence so a repeated packet is still an event.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+/// The stamp of the unit's last move event that re-picks its base (`0x73ac30`), 0 for none yet.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MoveEventCue(pub(crate) u64);
 
 impl MoveEventCue {
-    /// A fresh stamp for one applied packet.
+    /// A fresh stamp for one event.
     pub(crate) fn next() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))

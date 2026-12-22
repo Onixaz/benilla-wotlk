@@ -320,6 +320,7 @@ pub(crate) fn ease_swim_roll(
 /// The per-frame movement state the selector reads.
 #[derive(Component, Clone, Copy, Default)]
 #[component(storage = "SparseSet")]
+#[require(crate::net::MoveEventCue)]
 pub(crate) struct MovementState {
     /// Live directional speed (yd/s); for a swimmer the flag-scalar swim speed whatever its pitch.
     pub(crate) speed: f32,
@@ -337,6 +338,9 @@ pub(crate) struct MovementState {
     /// A fall ended on the ground within this frame's moves, even if `flags` is airborne again:
     /// 12340 runs its landing pick per move (`0x73d2b0`), not once a frame.
     pub(crate) landed: bool,
+    /// A path walk's or a watched creature's own moves and swim, which no packet announces: a change
+    /// is its start, its end (`0x6eb1f5`) or the swim's (`0x73ede4`, `0x73ef06`); `None` off one.
+    pub(crate) path: Option<MoveFlags>,
 }
 
 /// A bracketed animation state: an enter one-shot, a loop, an exit one-shot.
@@ -419,13 +423,13 @@ pub(super) enum Mode {
     /// A pose's exit one-shot; back to Gait when done unless a Special or movement interrupts.
     Exiting(Special, u16),
     /// The jump landing ([`jump_land_pick`]): JumpLandRun (187) sets no hold bit, so any re-pick
-    /// event (`0x73ac30`) cuts it; JumpEnd (39) cuts on a `0x40F` flag change, an approximation of
+    /// event (`0x73ac30`) cuts it; JumpEnd (39) cuts on a `0x40f` change, an approximation of
     /// its hold bit `0x4` (`0x7380c2`; #2060). It plays through to Gait when its clip ends.
     Land { id: u16, flags: MoveFlags },
     /// An action one-shot full-body on bone 0 (standing, or a mid-air cast or emote); `under` is
     /// the Special it replaced. Airborne, a finished clip holds and only a Special edge exits (the
-    /// FALLING_FAR Fall, or the landing); grounded, any movement-flag change since the base was
-    /// armed re-picks at once, as the client's base re-arm overwrites bone 0.
+    /// FALLING_FAR Fall, or the landing); grounded, a move event (`0x73ed10`) re-picks at once, as the
+    /// client's base re-arm overwrites bone 0.
     Swing { id: u16, under: Option<Special> },
 }
 
@@ -1166,6 +1170,19 @@ pub(crate) fn unify(
             ..default()
         };
     }
+    let mut mv = unify_path(spline, path, creature_swimming, granted);
+    mv.path = Some(mv.flags & (move_flags::DIRECTIONS | move_flags::SWIMMING));
+    mv
+}
+
+/// [`unify`] for a body no controller and no relay moves: its path's walk over its `granted` word.
+fn unify_path(
+    spline: Option<&Spline>,
+    path: Option<crate::net::PathGait>,
+    creature_swimming: bool,
+    granted: MoveFlags,
+) -> MovementState {
+    let flying = spline.is_some_and(|s| !s.grounded);
     let swim = if creature_swimming {
         move_flags::SWIMMING
     } else {

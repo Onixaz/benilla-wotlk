@@ -17,6 +17,8 @@ use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
+use crate::creature_anim::move_event::landing_repicks;
+
 /// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
 pub(super) const HEARTBEAT_MS: u32 = 500;
 
@@ -37,6 +39,8 @@ pub(crate) struct Driven {
     pub(crate) path: Option<benilla_movement::spline::Path>,
     /// The move events the input's calls queued (`[movement+0x13c]`, `0x6ec090`).
     pub(crate) queue: super::move_queue::MoveQueue,
+    /// A move event since the body's last write re-picks its base (`0x73ac30`).
+    pub(super) repick: bool,
 }
 
 /// One transport the body may ride: its guid, its matrix in world space, and its collision box in
@@ -129,6 +133,8 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) asked: &'a mut Asked,
     pub(super) deadline: &'a mut u32,
     pub(super) decks: &'a [Deck],
+    /// Whether an event re-picks the unit's base ([`Driven::repick`]).
+    pub(super) repick: &'a mut bool,
     /// The server's path on the body.
     pub(super) path: &'a mut Option<benilla_movement::spline::Path>,
     /// Where a final facing's target stands.
@@ -310,6 +316,7 @@ impl PlayerUnit<'_> {
                 }
             };
             if ran {
+                *self.repick |= e.event.repicks(b.flags);
                 let st = self.status(b, time);
                 sent = self.send.send_queued_event(
                     &mut self.asked.ran,
@@ -533,6 +540,7 @@ impl PlayerUnit<'_> {
             A::Teleport(_) => {}
             A::TimeSync { .. } => {}
         }
+        *self.repick |= ack.repicks(b.flags);
         let st = self.status(b, time);
         self.send
             .send_ack(&mut self.asked.ran, self.flags2, ack, st);
@@ -586,6 +594,7 @@ pub(super) fn run_queue_among(
         asked: &mut asked,
         deadline: &mut d.deadline,
         decks,
+        repick: &mut d.repick,
         path: &mut d.path,
         target: &|_| None,
         liquid,
@@ -628,6 +637,7 @@ pub(super) fn flush_server(
         asked: &mut asked,
         deadline: &mut d.deadline,
         decks,
+        repick: &mut d.repick,
         path: &mut d.path,
         target: &|_| None,
         // The flush runs the server's events alone, never a pitch set.
@@ -797,8 +807,11 @@ impl Unit for PlayerUnit<'_> {
                 let id = p.id;
                 *self.path = None;
                 self.asked.spline_done = Some((id, drop_path(b)));
+                // The path's end stops the move, an event of its own (`0x6eb1f5`).
+                *self.repick = true;
             }
         }
+        *self.repick |= landing_repicks(e.flags, b.flags);
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
@@ -967,12 +980,14 @@ impl Driven {
             path,
             queue,
             last_ms,
+            repick,
             ..
         } = self;
         let mut unit = PlayerUnit {
             asked: &mut run.asked,
             deadline,
             decks,
+            repick,
             path,
             target,
             liquid,
@@ -1192,8 +1207,10 @@ impl Driven {
         // The medium before the moves, as the swim decision runs ahead of the input drain.
         if i.swim && b.flags & mf::SWIMMING == 0 {
             b.start_swim();
+            self.repick = true; // `0x73ede4`
         } else if !i.swim && b.flags & mf::SWIMMING != 0 {
             b.stop_swim();
+            self.repick = true; // `0x73ef06`
         }
         if i.fly && b.flags & mf::FLYING == 0 {
             b.start_flight();
@@ -1231,6 +1248,189 @@ mod tests {
             })
             .unwrap();
         assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
+
+    fn runs(flags: u32, event: super::super::move_queue::MoveEvent) -> bool {
+        let mut player = crate::player::Player::default();
+        player.driven.block.flags = flags;
+        player
+            .driven
+            .queue
+            .enqueue(super::super::move_queue::Queued { time: 100, event });
+        super::run_queue(&mut player, 100);
+        player.driven.repick
+    }
+
+    /// Our own moves re-pick as their events do (`0x73ed10`): the moves, strafes, turns and climbs
+    /// always, the run mode under `0xc0100f`, and no facing, pitch or jump.
+    #[test]
+    fn an_input_event_re_picks_as_its_opcode_does() {
+        use super::super::move_queue::MoveEvent as E;
+        let always = [
+            E::Start { forward: true },
+            E::Start { forward: false },
+            E::Stop,
+            E::StartStrafe { left: true },
+            E::StopStrafe,
+            E::StartTurn { left: false },
+            E::StopTurn,
+        ];
+        for event in always {
+            assert!(runs(0, event), "{event:?}");
+        }
+        assert!(runs(mf::SWIMMING, E::StartAscend { up: true }));
+        for event in [
+            E::StartPitch { up: true },
+            E::StopPitch,
+            E::Jump,
+            E::Facing(1.0),
+            E::Pitch(0.5),
+            E::FallTry,
+        ] {
+            assert!(!runs(mf::FORWARD, event), "{event:?}");
+        }
+        let walk = E::RunMode { run: false };
+        assert!(!runs(0, walk), "a standing toggle");
+        assert!(!runs(mf::LEFT, walk), "nor a turning one");
+        assert!(runs(mf::FORWARD, walk));
+        assert!(!runs(mf::ROOT, E::Start { forward: true }), "dropped");
+    }
+
+    /// A forced speed's event re-picks while a `0xc0100f` bit is set (`0x73ee14`) and not standing;
+    /// a turn or pitch rate's never does (`0x73ef11`).
+    #[test]
+    fn a_forced_speed_re_picks_only_while_moving() {
+        use super::super::{move_queue::MoveEvent as E, movement_net::OwedAck as A};
+        use benilla_protocol::SpeedKind as K;
+        let force = |kind, flags| {
+            runs(
+                flags,
+                E::Server(A::Speed(crate::net::SpeedChangeMessage {
+                    guid: 7,
+                    kind,
+                    counter: 1,
+                    speed: 9.0,
+                    arrival: 0,
+                })),
+            )
+        };
+        for kind in [
+            K::Walk,
+            K::Run,
+            K::RunBack,
+            K::Swim,
+            K::SwimBack,
+            K::Flight,
+            K::FlightBack,
+        ] {
+            for moving in [mf::FORWARD, mf::FALLING, 0x40_0000, 0x80_0000] {
+                assert!(force(kind, moving), "{kind:?} over {moving:#x}");
+            }
+            assert!(!force(kind, 0), "{kind:?} standing");
+            assert!(!force(kind, mf::SWIMMING), "{kind:?} treading water");
+        }
+        for kind in [K::TurnRate, K::PitchRate] {
+            assert!(!force(kind, mf::FORWARD), "{kind:?}");
+        }
+    }
+
+    /// Of the forced modes only a root and the gravity changes re-pick (`0x73ef06`): an unroot, a
+    /// water walk, a hover, a slow fall, a can-fly and a swim-to-fly bit do not (`0x73ef11`).
+    #[test]
+    fn a_forced_mode_re_picks_only_for_a_root_and_gravity() {
+        use super::super::{move_queue::MoveEvent as E, movement_net::OwedAck as A};
+        use benilla_protocol::MoveMode as M;
+        for (mode, on, off) in [
+            (M::Root, true, false),
+            (M::DisableGravity, true, true),
+            (M::WaterWalk, false, false),
+            (M::Hover, false, false),
+            (M::FeatherFall, false, false),
+            (M::CanFly, false, false),
+            (M::SwimFlyTransition, false, false),
+        ] {
+            for (apply, want) in [(true, on), (false, off)] {
+                let ack = A::Mode {
+                    msg: crate::net::MoveModeMessage {
+                        guid: 7,
+                        counter: 1,
+                        mode,
+                        apply,
+                        arrival: 0,
+                    },
+                    flipped: Default::default(),
+                    before: Default::default(),
+                    before2: 0,
+                };
+                assert_eq!(runs(mf::FORWARD, E::Server(ack)), want, "{mode:?} {apply}");
+            }
+        }
+    }
+
+    /// Entering and leaving the water are events (`0x73ede4`, `0x73ef06`); each other word a
+    /// server's status leaves on the body is not.
+    #[test]
+    fn the_mediums_change_re_picks_and_a_granted_mode_does_not() {
+        let silent = [
+            Intent {
+                can_fly: true,
+                ..Default::default()
+            },
+            Intent {
+                water_walking: true,
+                ..Default::default()
+            },
+            Intent {
+                feather_fall: true,
+                ..Default::default()
+            },
+            Intent {
+                hover: true,
+                ..Default::default()
+            },
+            Intent {
+                walking: true,
+                ..Default::default()
+            },
+        ];
+        for i in silent {
+            let mut d = Driven::default();
+            d.verbs(&i);
+            d.verbs(&Intent::default());
+            assert!(!d.repick, "{i:?}");
+        }
+        let mut d = Driven::default();
+        let swim = Intent {
+            swim: true,
+            ..Default::default()
+        };
+        d.verbs(&swim);
+        assert!(std::mem::take(&mut d.repick), "into the water");
+        d.verbs(&swim);
+        assert!(!d.repick, "in it");
+        d.verbs(&Intent::default());
+        assert!(d.repick, "out of it");
+    }
+
+    /// A step's fall start, transport and quiet landing are no events; a landing with the moves
+    /// changed over the fall is (`0x73d33f`-`0x73d34d`).
+    #[test]
+    fn a_steps_landing_re_picks_only_with_its_moves_changed() {
+        for (old, now, want) in [
+            (0, mf::FALLING, false),
+            (mf::FALLING, 0, false),
+            (mf::FALLING | mf::FORWARD, mf::FORWARD, false),
+            (mf::FALLING | mf::FORWARD, 0, true),
+            (mf::FALLING, mf::STRAFE_LEFT, true),
+            (mf::FORWARD, mf::FORWARD | 0x400_0000, false),
+            (mf::FORWARD, mf::FORWARD | 0x200, false),
+        ] {
+            assert_eq!(
+                super::landing_repicks(old, now),
+                want,
+                "{old:#x} -> {now:#x}"
+            );
+        }
     }
 
     /// A hover revoke starts the fall and latches it far at once (`0x6e9934`, `0x6e994c`).
@@ -1678,6 +1878,7 @@ mod tests {
             asked: &mut asked,
             deadline: &mut deadline,
             decks: &decks,
+            repick: &mut false,
             path: &mut path,
             target: &|_| None,
             liquid: &|_| false,

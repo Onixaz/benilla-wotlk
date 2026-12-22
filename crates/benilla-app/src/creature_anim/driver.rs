@@ -30,10 +30,10 @@ use super::select::{
 };
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
-    find_resolved, move_flags, resolved, routed_behavior, AnimData, AnimDriver, AnimPlayFlags,
-    AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DefenseAnim, EmoteAnim, Engaged,
-    MovementState, NockLatch, Overlay, OverlayFade, SheathRequest, SheathSwapMessage, SwingImpact,
-    SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
+    find_resolved, move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
+    AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DefenseAnim, EmoteAnim,
+    Engaged, MovementState, NockLatch, Overlay, OverlayFade, SheathRequest, SheathSwapMessage,
+    SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -285,8 +285,7 @@ type UnitData = (
     (
         Has<Engaged>,
         Has<AutoRepeatArmed>,
-        // The local player, and whether this unit is the steered body.
-        (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
+        Has<SelfPlayer>,
         Option<&'static crate::entities::mount::MountBody>,
         Has<crate::net::CreatureSwimming>,
         // The in-hand arrow is latched (the `$BWP`..`$BWR` window).
@@ -321,7 +320,7 @@ type UnitData = (
             Option<&'static crate::entities::mount::MountAnim>,
             // The last applied `SMSG_MONSTER_MOVE`, whose handler re-picks the base (`0x73d28c`).
             Option<&'static MonsterMoveCue>,
-            // The last applied relayed move, speed or spline effect, each a re-pick.
+            // The last move event that re-picked (`0x73ed10`).
             Option<&'static MoveEventCue>,
         ),
     ),
@@ -338,8 +337,8 @@ type HostData = (
     Option<&'static crate::net::UnitMoveModes>,
     // The rider's scale: the mount renders at the rider's scale times its own.
     &'static Transform,
-    // The rider's player marker (the trace) and whether it is the steered body.
-    (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
+    // The rider's player marker (the trace).
+    Has<SelfPlayer>,
     Has<benilla_world::model_fade::DespawnFade>,
     // The rider's descriptor: its anim tier resolves the mount model's rows (`0x7176f0`).
     Option<&'static ObjectStore>,
@@ -349,7 +348,7 @@ type HostData = (
     Option<&'static crate::net::UnitBody>,
     // The host's last applied monster move, whose re-pick is shared.
     Option<&'static MonsterMoveCue>,
-    // The host's last applied relayed move, speed or spline effect, shared too.
+    // The host's last move event, shared too.
     Option<&'static MoveEventCue>,
 );
 
@@ -686,7 +685,7 @@ fn drive_unit(
         (
             engaged,
             auto_repeat,
-            (is_self, is_active_mover),
+            is_self,
             mount_body,
             creature_swimming,
             nock_latched,
@@ -730,7 +729,6 @@ fn drive_unit(
         move_modes,
         host_scale,
         ridden_by_self,
-        steered,
         anim_tier,
         body,
         monster_move,
@@ -750,7 +748,7 @@ fn drive_unit(
                 sw,
                 md,
                 t,
-                (host_self, host_active),
+                host_self,
                 _,
                 host_store,
                 host_tier,
@@ -767,7 +765,6 @@ fn drive_unit(
                 md,
                 t.scale.x,
                 host_self,
-                host_self || host_active,
                 super::SplineTier::effective(
                     host_tier,
                     host_store.map_or(0, |s| s.0.unit_anim_tier()),
@@ -777,7 +774,7 @@ fn drive_unit(
                 host_move_event,
             ),
             Err(_) => (
-                None, None, None, None, None, false, None, 1.0, false, false, 0, None, None, None,
+                None, None, None, None, None, false, None, 1.0, false, 0, None, None, None,
             ),
         },
         None => (
@@ -790,7 +787,6 @@ fn drive_unit(
             move_modes,
             1.0,
             false,
-            is_self || is_active_mover,
             super::SplineTier::effective(spline_tier, store.map_or(0, |s| s.0.unit_anim_tier())),
             body,
             monster_move_cue,
@@ -863,6 +859,8 @@ fn drive_unit(
         creature_swimming,
         move_modes,
     );
+    // The move events since the last pass; the polled turn joins them below.
+    let mut moved = drv.moves.take((move_event, monster_move), mv.path);
     // A unit without a controller poses from its `UNIT_FIELD_BYTES_1` stand-state byte; our own
     // avatar's controller overlays its in-flight request.
     if movement.is_none() {
@@ -923,11 +921,11 @@ fn drive_unit(
         Some(cat) => anims.resolve_tier(id, anim_tier, cat),
         None => id,
     };
-    // An exit's end is a single base play (`0x74b9c0`), so any mode or movement-flag change
+    // An exit's end is a single base play (`0x74b9c0`), so any mode change or move event
     // supersedes it rather than replaying it after.
     if let Some(end) = drv.seat_end {
         let end_id = seat_tier(end);
-        if drv.mode != Mode::Gait || (drv.gait == Some(end_id) && mv.flags != drv.gait_flags) {
+        if drv.mode != Mode::Gait || (drv.gait == Some(end_id) && moved) {
             drv.seat_end = None;
             if drv.gait == Some(end_id) {
                 drv.gait = None;
@@ -1174,7 +1172,6 @@ fn drive_unit(
             }
             apply_direction(&mut player, c, dir, 1.0);
             drv.gait = Some(id);
-            drv.gait_flags = mv.flags;
         }
     }
 
@@ -1306,6 +1303,25 @@ fn drive_unit(
     let precast = cast_hold.is_some_and(|h| h.spell_id != channel_spell);
     // Read ahead of this frame's plays, as a latch follows its own play (`0x73b38e`).
     let unsplit = cast_outranks && (precast || drv.special_idle.is_some());
+
+    // The per-frame turn poll (`0x73e2e0`-`0x73e3d1`): at stand state 0 with no loot of ours open,
+    // refused by what the turn's own play is refused for (`0x71de90`).
+    let polls_turn = mv.stand_state == 0
+        && !(is_self && looting)
+        && !mv.flying
+        && !mv.flags.intersects(move_flags::HOVER)
+        && !unsplit
+        && !drv.arm.hold.holds()
+        && !matches!(drv.mode, Mode::Land { id: 39, .. })
+        && !drv
+            .torso_anim(&tr, anims)
+            .is_some_and(|id| move_event::refuses_turn(select::behavior_of(id, catalog)));
+    let turn = if polls_turn {
+        move_event::polled_turn(mv.flags)
+    } else {
+        move_flags::MoveFlags::empty()
+    };
+    moved |= drv.moves.take_turn(turn);
 
     // The split test's inputs. A facing ease ([`FacingStep`]) stands for the turn latch, which the
     // reference sets out of movement and at stand state 0.
@@ -1800,9 +1816,7 @@ fn drive_unit(
             drv.gait = None;
         }
     }
-    if drv.interact_hold
-        && (mv.flags != drv.gait_flags || !matches!(drv.mode, Mode::Gait | Mode::Swing { .. }))
-    {
+    if drv.interact_hold && (moved || !matches!(drv.mode, Mode::Gait | Mode::Swing { .. })) {
         drv.interact_hold = false;
     }
 
@@ -1829,7 +1843,6 @@ fn drive_unit(
             );
             drv.mode = Mode::Gait;
             drv.gait = Some(id);
-            drv.gait_flags = mv.flags;
             trace_spawn_seed(entity, "birth");
         } else if let Some(sp @ select::Special::Pose(_)) = special {
             play::play(
@@ -1887,16 +1900,13 @@ fn drive_unit(
             emote_sounds,
             interacting: interacting || drv.interact_hold,
             walk,
-            unit_speeds: speeds,
-            steered,
             model_scale,
             is_self,
             never_sheathe,
             net,
             traced,
             subject: &subject,
-            monster_move,
-            move_event,
+            moved,
         },
         &mut drv,
         &mut tr,
@@ -1912,15 +1922,19 @@ fn drive_unit(
     // The base slot's playback rate, written over whatever the mode machine settled on: the rate
     // write sits outside the selector. JumpLandRun 187 resolves to Run 5 on creature models, so a
     // mount's landing is rate-scaled like any locomotion.
-    play::sync_base_rate(
-        &mut drv,
-        &tr,
-        &mut player,
-        anims,
-        catalog,
-        mv.speed,
-        model_scale,
-    );
+    // 12340 rates by the unit's base speed (`0x7388ee`), never 0: a gait a stop left playing, with no
+    // event behind the stop (`0x6e9a43`), runs on to its end.
+    if moving || mv.speed != 0.0 {
+        play::sync_base_rate(
+            &mut drv,
+            &tr,
+            &mut player,
+            anims,
+            catalog,
+            mv.speed,
+            model_scale,
+        );
+    }
 
     // The special idle's release (`0x73bc81`): kept while the key bone or bone 0 still plays the
     // latched anim. Deviation: polled each frame, where the reference waits for an animation end

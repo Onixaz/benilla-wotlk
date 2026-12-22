@@ -1505,7 +1505,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 pitch,
                 time,
                 // The opcode's meaning is the speed, carried by its own event.
-                verb: crate::messages::RelayVerb::Value,
+                verb: crate::messages::RelayVerb::Value(Some(kind)),
                 fall_time,
                 jump,
                 transport,
@@ -1541,7 +1541,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 flags,
                 pitch,
                 time,
-                verb: crate::messages::RelayVerb::Value,
+                verb: crate::messages::RelayVerb::Value(None),
                 fall_time,
                 jump,
                 transport,

@@ -12,6 +12,8 @@ use bevy::prelude::*;
 
 use benilla_assets::AssetSet;
 
+/// The move events that re-pick the base (`0x73ed10`).
+pub(crate) mod move_event;
 /// The pure selection logic: the tables, the gait, swing and ready picks, the rate math.
 pub(crate) mod select;
 pub(crate) use select::{
@@ -1313,12 +1315,9 @@ pub(crate) struct AnimDriver {
     mode: Mode,
     /// The targeted gait id, to cross-fade only on a change; `None` forces a fresh pick.
     gait: Option<u16>,
-    /// The movement flags the base was last armed for: the reference has no per-one-shot latch,
-    /// so a root landing with a cast one-shot (Ice Block) still lets the base overwrite bone 0.
-    gait_flags: move_flags::MoveFlags,
     /// The clear's re-pick runs while the reference's interact-NPC global still names the NPC, so
     /// it picks Stand; the global is zeroed after. The state returns at the next re-pick: the Stand
-    /// window's end, a movement-flag edge, or leaving Gait.
+    /// window's end, a move event, or leaving Gait.
     interact_hold: bool,
     /// The reference's `[unit+0xd58] & 0xc0000`: while Knockdown, LiftOff or Land holds it, base
     /// requests are refused, so a stun's knockdown survives the root's Stand recompute. Beside it
@@ -1327,11 +1326,8 @@ pub(crate) struct AnimDriver {
     /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
     /// (`0x73ac30`); between events the pick holds.
     pick_key: Option<driver::mode::PickKey>,
-    /// Whether the local player's `ROOT` bit was set last pass: its rise is a re-pick event
-    /// (`0x73ef06`) while the unroot ack and move-event unroot reach `0x73ef11`.
-    pick_rooted: bool,
-    /// Counts the local player's `ROOT` rises, the event token in `PickKey`.
-    pick_root_rises: u64,
+    /// The move events seen on the unit (`0x73ed10`), each a re-pick.
+    moves: move_event::MovesSeen,
     /// The committed sheath state `[unit+0xb5c]`: seeded from the descriptor, set by the setter.
     sheath_cur: Option<u8>,
     /// The state before it `[unit+0xb58]`, which a body clip's end restores after a queued emote.
@@ -1552,12 +1548,10 @@ impl Default for AnimDriver {
         Self {
             mode: Mode::Gait,
             gait: None,
-            gait_flags: move_flags::MoveFlags::empty(),
             interact_hold: false,
             arm: driver::play::BaseArm::default(),
             pick_key: None,
-            pick_rooted: false,
-            pick_root_rises: 0,
+            moves: Default::default(),
             sheath_cur: None,
             sheath_prev: 0,
             sheath_restore: false,

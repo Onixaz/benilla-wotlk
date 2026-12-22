@@ -2,7 +2,7 @@
 //! active mover, the observed collision height and swim-to-fly bit, and the flight spline sync.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use benilla_protocol::{RelayVerb, SessionEvent};
+use benilla_protocol::{RelayVerb, SessionEvent, SpeedKind};
 use bevy::prelude::*;
 
 use crate::entities::CollisionHeight;
@@ -60,9 +60,9 @@ fn a_value_relay_poses_only_a_unit_we_do_not_drive() {
     crate::net::handlers::dispatch(
         world,
         vec![
-            relay(ME, RelayVerb::Value),
-            relay(EYE, RelayVerb::Value),
-            relay(MOB, RelayVerb::Value),
+            relay(ME, RelayVerb::Value(None)),
+            relay(EYE, RelayVerb::Value(None)),
+            relay(MOB, RelayVerb::Value(None)),
         ],
     );
     assert_eq!(self_moves(world), 0, "our pose stays ours");
@@ -114,69 +114,137 @@ fn a_watched_unit_keeps_its_relayed_height_and_swim_to_fly_bit() {
     );
 }
 
-/// A relayed move stamps the re-pick cue at receipt (`0x740d30` -> `0x741096`), so an identical
-/// heartbeat still counts as an event; an unknown guid and a value relay stamp nothing.
-#[test]
-fn an_applied_relayed_move_stamps_the_repick_cue() {
-    let (mut app, _, mob) = world();
-    let world = app.world_mut();
-    crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Heartbeat)]);
-    let first = world
-        .get::<MoveEventCue>(mob)
-        .expect("the seed move stamps a cue at receipt")
-        .0;
-    crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Heartbeat)]);
-    let second = world
-        .get::<MoveEventCue>(mob)
-        .expect("the cue stays on the unit")
-        .0;
-    assert_ne!(first, second, "a repeat heartbeat is a fresh event");
-    crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Value)]);
-    assert_eq!(
-        world.get::<MoveEventCue>(mob).unwrap().0,
-        second,
-        "a value relay is the speed family's, not a move event"
-    );
-    crate::net::handlers::dispatch(world, vec![relay(MOB + 1, RelayVerb::Heartbeat)]);
-    assert_eq!(
-        world.get::<MoveEventCue>(mob).unwrap().0,
-        second,
-        "an unknown guid stamps nothing"
-    );
+/// The stamp of `e`'s last move event, 0 for none.
+fn cue(world: &World, e: Entity) -> u64 {
+    world.get::<MoveEventCue>(e).map_or(0, |c| c.0)
 }
 
-/// Speed packets stamp the re-pick cue: `0x7406a0` re-picks at `0x7409e8` for another unit of
-/// any speed kind and value, while the active mover only takes the value
-/// (`0x7406da`-`0x740731`); `0x740a60` re-picks at `0x740b73` for every unit.
+/// A unit's first relayed move is applied at receipt and re-picks there whatever its opcode
+/// (`0x741096`, `0x7409e8`); a move behind it only queues, and stamps nothing until it is taken; an
+/// unknown guid stamps nothing.
 #[test]
-fn speed_packets_stamp_the_repick_cue() {
+fn a_relayed_move_stamps_when_applied_and_not_when_queued() {
+    for verb in [
+        RelayVerb::Heartbeat,
+        RelayVerb::Pose,
+        RelayVerb::Status,
+        RelayVerb::Value(None),
+        RelayVerb::Value(Some(SpeedKind::Run)),
+    ] {
+        let (mut app, _, mob) = world();
+        let world = app.world_mut();
+        crate::net::handlers::dispatch(world, vec![relay(MOB, verb)]);
+        let first = cue(world, mob);
+        assert_ne!(first, 0, "{verb:?} seeds and re-picks");
+        for queued in [verb, RelayVerb::Pose, RelayVerb::Heartbeat] {
+            crate::net::handlers::dispatch(world, vec![relay(MOB, queued)]);
+            assert_eq!(cue(world, mob), first, "{queued:?} waits for its fire time");
+        }
+        let motion = world.get::<RemoteMotion>(mob).expect("seeded");
+        assert_eq!(motion.pending.len(), 3, "all three queued");
+        crate::net::handlers::dispatch(world, vec![relay(MOB + 1, verb)]);
+        assert_eq!(cue(world, mob), first, "an unknown guid");
+    }
+}
+
+/// The movement update takes a queued move and stamps it as its event says (`0x6ef860` ->
+/// `0x73ed10`): a stop at its fire, a heartbeat not at all, and either one due at once.
+#[test]
+fn a_queued_move_stamps_at_its_fire_as_its_event_says() {
+    use crate::net::motion::{move_remote_units, PendingMove, RelayMove};
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::time::Real;
+    let taken = |verb: RelayVerb, fire_ms: f64, at_ms: u64| {
+        let (mut app, _, mob) = world();
+        let world = app.world_mut();
+        world.entity_mut(mob).insert(Transform::default());
+        crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Pose)]);
+        let start = world.resource::<Time<Real>>().elapsed_secs_f64() * 1000.0;
+        world
+            .get_mut::<RemoteMotion>(mob)
+            .unwrap()
+            .pending
+            .push_back(PendingMove {
+                fire_ms: start + fire_ms,
+                mv: RelayMove {
+                    wire_ms: 0,
+                    position: [1.0, 2.0, 3.0],
+                    orientation: 0.5,
+                    flags: MoveFlags::empty(),
+                    pitch: 0.0,
+                    fall_time: 0,
+                    jump: None,
+                    transport: None,
+                    verb,
+                    flags2: 0,
+                    spline_elevation: 0.0,
+                },
+                armed: false,
+            });
+        let first = cue(world, mob);
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_millis(at_ms));
+        world.run_system_once(move_remote_units).unwrap();
+        cue(world, mob) != first
+    };
+    assert!(!taken(RelayVerb::Pose, 200.0, 100), "a stop still waits");
+    assert!(taken(RelayVerb::Pose, 50.0, 100), "a stop at its fire");
+    assert!(
+        !taken(RelayVerb::Heartbeat, 50.0, 100),
+        "a queued heartbeat"
+    );
+    assert!(!taken(RelayVerb::Status, 50.0, 100), "a queued facing");
+    assert!(taken(RelayVerb::Heartbeat, -5.0, 100), "a due heartbeat");
+}
+
+/// A move speed's packet stamps nothing on the active mover (`0x7406da`-`0x740731`), and a watched
+/// unit's only as its relay is applied; a spline speed's stamps any unit at receipt (`0x740b73`).
+#[test]
+fn a_spline_speed_stamps_any_unit_and_a_move_speed_does_not() {
     let (mut app, eye, mob) = world();
     let speed = |guid: u64, from_spline: bool| SessionEvent::SpeedChanged {
         guid,
-        kind: benilla_protocol::messages::SpeedKind::Swim,
+        kind: SpeedKind::Swim,
         speed: 4.7,
         from_spline,
     };
     let world = app.world_mut();
-    crate::net::handlers::dispatch(world, vec![speed(MOB, false)]);
-    let first = world
-        .get::<MoveEventCue>(mob)
-        .expect("the swim speed packet stamps a cue")
-        .0;
-    crate::net::handlers::dispatch(world, vec![speed(MOB, false)]);
-    let second = world.get::<MoveEventCue>(mob).unwrap().0;
-    assert_ne!(first, second, "the same speed value is still an event");
+    crate::net::handlers::dispatch(world, vec![speed(MOB, false), speed(EYE, false)]);
+    assert_eq!((cue(world, mob), cue(world, eye)), (0, 0));
+    let mut last = (0, 0);
+    for _ in 0..2 {
+        crate::net::handlers::dispatch(world, vec![speed(MOB, true), speed(EYE, true)]);
+        let now = (cue(world, mob), cue(world, eye));
+        assert!(now.0 != last.0 && now.1 != last.1, "each is a fresh event");
+        last = now;
+    }
+}
 
-    crate::net::handlers::dispatch(world, vec![speed(EYE, false)]);
-    assert!(
-        world.get::<MoveEventCue>(eye).is_none(),
-        "the active mover's move speed packet does not re-pick"
-    );
-    crate::net::handlers::dispatch(world, vec![speed(EYE, true)]);
-    assert!(
-        world.get::<MoveEventCue>(eye).is_some(),
-        "a spline speed packet re-picks the active mover too"
-    );
+/// Our own body while another unit is the mover (`0x7406da`-`0x7406ef` compare with the mover's
+/// guid) re-picks on its speed and height relays (`0x7409e8`), its pose unwritten; as the mover,
+/// embodied or not yet, it does not.
+#[test]
+fn our_bodys_value_relay_stamps_only_under_another_mover() {
+    for verb in [
+        RelayVerb::Value(None),
+        RelayVerb::Value(Some(SpeedKind::Run)),
+    ] {
+        let (mut app, eye, _) = world();
+        let world = app.world_mut();
+        let me = world.resource::<GuidIndex>().0[&ME];
+        crate::net::handlers::dispatch(world, vec![relay(ME, verb), relay(EYE, verb)]);
+        let away = cue(world, me);
+        assert_ne!(away, 0, "{verb:?} on our undriven body");
+        assert_eq!(cue(world, eye), 0, "{verb:?} on the mover");
+        assert_eq!(self_moves(world), 0, "no pose");
+        world.entity_mut(eye).remove::<ActiveMover>();
+        crate::net::handlers::dispatch(world, vec![relay(ME, verb)]);
+        assert_eq!(cue(world, me), away, "ours before anything is embodied");
+        world.entity_mut(me).insert(ActiveMover);
+        crate::net::handlers::dispatch(world, vec![relay(ME, verb)]);
+        assert_eq!(cue(world, me), away, "ours embodied");
+    }
 }
 
 /// The spline effect family stamps the re-pick cue (`0x740ba0` -> `0x740cc5`) on a known unit.
@@ -202,32 +270,6 @@ fn spline_effect_packets_stamp_the_repick_cue() {
         world.get::<MoveEventCue>(mob).unwrap().0,
         second,
         "an unknown guid stamps nothing"
-    );
-}
-
-/// A collision height relay rides `0x7406a0`: a non-active unit re-picks at `0x7409e8`.
-#[test]
-fn a_collision_height_relay_stamps_the_repick_cue() {
-    let (mut app, eye, mob) = world();
-    let world = app.world_mut();
-    crate::net::handlers::dispatch(
-        world,
-        vec![SessionEvent::CollisionHeightChanged {
-            guid: MOB,
-            height: 3.5,
-        }],
-    );
-    assert!(world.get::<MoveEventCue>(mob).is_some());
-    crate::net::handlers::dispatch(
-        world,
-        vec![SessionEvent::CollisionHeightChanged {
-            guid: EYE,
-            height: 3.5,
-        }],
-    );
-    assert!(
-        world.get::<MoveEventCue>(eye).is_none(),
-        "the active mover only takes the height"
     );
 }
 

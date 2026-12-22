@@ -523,7 +523,7 @@ fn control_body(
     let dead = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
+        .and_then(|(.., store, _, _, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
         .unwrap_or(false);
     let focused = window.focused;
     let was_looking = rig.look.is_some();
@@ -672,7 +672,7 @@ fn control_body(
                 body_pivot: body
                     .single()
                     .ok()
-                    .and_then(|(_, _, _, pivot, .., net, height)| {
+                    .and_then(|(_, _, _, pivot, .., net, height, _)| {
                         // The pivot preset follows the body's own SWIMMING, here the last streamed
                         // word, which `wire_in` merges from the server's poses.
                         body_pose::pivot_target(
@@ -808,7 +808,7 @@ fn control_body(
         let mount_display = body
             .single()
             .ok()
-            .map_or(0, |(.., store, _, _, _, _, _, _)| {
+            .map_or(0, |(.., store, _, _, _, _, _, _, _)| {
                 store.map_or(0, |s| s.0.unit_mount_display_id())
             });
         let press = vertical::jump_press(vertical::JumpInputs {
@@ -1149,7 +1149,7 @@ fn control_after(
         player.swim_body_pitch != 0.0,
     );
     let cam_pivot_target = body_pose::drive(
-        &player,
+        &mut player,
         &mut body,
         &mut landing,
         afloat,

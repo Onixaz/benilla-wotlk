@@ -201,6 +201,8 @@ pub(super) type BodyQuery<'w, 's> = Query<
         Option<&'static crate::net::NetEntity>,
         // The pivot's ceiling, from the unit's collision height (`0x718080`).
         Option<&'static crate::entities::CollisionHeight>,
+        // Its move events' stamp, for the base re-pick.
+        Option<&'static mut crate::net::MoveEventCue>,
     ),
     (With<Embodied>, Without<FlyCam>),
 >;

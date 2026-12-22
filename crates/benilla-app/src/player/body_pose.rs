@@ -2,6 +2,7 @@
 //! `MovementState` any streamed unit carries, the landing report and the camera-pivot target.
 
 use crate::creature_anim::move_flags::MoveFlags;
+use crate::net::MoveEventCue;
 use bevy::prelude::*;
 
 use super::{model_pivot_height, wrap_pi, BodyQuery, CameraPivot, Player};
@@ -9,7 +10,7 @@ use super::{model_pivot_height, wrap_pi, BodyQuery, CameraPivot, Player};
 /// Writes this frame onto the driven body and returns its camera-pivot target height;
 /// `anim_flags` is [`super::gait::drive_body_heading`]'s result.
 pub(super) fn drive(
-    player: &Player,
+    player: &mut Player,
     body: &mut BodyQuery,
     hard_landing: &mut MessageWriter<crate::creature_anim::HardLanding>,
     swimming: bool,
@@ -20,8 +21,14 @@ pub(super) fn drive(
 ) -> Option<f32> {
     // Scale is left alone: the renderer bakes the display scale in.
     let mut cam_pivot_target = None;
-    if let Ok((entity, mut t, motion, pivot, .., twist, _, net_entity, height)) = body.single_mut()
+    if let Ok((entity, mut t, motion, pivot, .., twist, _, net_entity, height, cue)) =
+        body.single_mut()
     {
+        if std::mem::take(&mut player.driven.repick) {
+            if let Some(mut cue) = cue {
+                *cue = MoveEventCue::next();
+            }
+        }
         t.translation = player.pos;
         // The active mover's own eased pitch and fly bank (`0x719b80`); the wire tail streams
         // the raw aim.

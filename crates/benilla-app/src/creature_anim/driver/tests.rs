@@ -8,6 +8,8 @@ use bevy::prelude::*;
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
 
+mod move_events;
+
 use super::super::{
     move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, MovementState, SheathRequest,
     SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
@@ -164,8 +166,61 @@ fn app() -> App {
     app.insert_resource(NetCommands(tx));
     app.init_resource::<crate::names::NameCache>();
     app.insert_resource(catalog());
-    app.add_systems(Update, drive_animations);
+    app.init_resource::<Mover>();
+    app.add_systems(Update, (raise_move_events, drive_animations).chain());
     app
+}
+
+/// Whether [`raise_move_events`] stands in for the mover: off, a test stamps its own events.
+#[derive(Resource)]
+struct Mover(bool);
+
+impl Default for Mover {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The mover's side of a flag change a test writes: the event 12340 raises for it (`0x73ed10`).
+fn raise_move_events(
+    mover: Res<Mover>,
+    mut last: Local<bevy::platform::collections::HashMap<Entity, MoveFlags>>,
+    mut q: Query<(
+        Entity,
+        Option<&MovementState>,
+        Option<&crate::net::RemoteMotion>,
+        Option<&mut crate::net::MoveEventCue>,
+    )>,
+    mut commands: Commands,
+) {
+    // Both the start and the stop of these are events; of a root only the start is (`0x73ef06`).
+    let both = move_flags::DIRECTIONS
+        | move_flags::LEFT
+        | move_flags::RIGHT
+        | move_flags::SWIMMING
+        | move_flags::ASCENDING
+        | move_flags::DESCENDING
+        | move_flags::FLYING
+        | move_flags::DISABLE_GRAVITY;
+    for (e, own, relayed, cue) in &mut q {
+        let now = own.map(|m| m.flags).or(relayed.map(|r| r.flags));
+        let now = now.unwrap_or_default();
+        let Some(was) = last.insert(e, now) else {
+            continue;
+        };
+        let changed = MoveFlags::from_bits(now.bits() ^ was.bits());
+        let walks = changed.intersects(move_flags::WALKING)
+            && super::super::move_event::run_mode_repicks(now.bits());
+        let roots = changed.intersects(move_flags::ROOT) && now.intersects(move_flags::ROOT);
+        if mover.0 && (changed.intersects(both) || walks || roots) {
+            match cue {
+                Some(mut cue) => *cue = crate::net::MoveEventCue::next(),
+                None => {
+                    commands.entity(e).insert(crate::net::MoveEventCue::next());
+                }
+            }
+        }
+    }
 }
 
 /// vmangos sets every creature's sheath to melee at spawn (`Creature.cpp:605`), so the hold clip's
@@ -931,7 +986,7 @@ fn deferred_combat_clip_plays_once_the_body_frees() {
     assert_eq!(speed, 1.0, "a consumed clip plays at normal rate");
 }
 
-/// A movement-flag change re-arms the base over a full-body one-shot; steady flags let it finish.
+/// A move event re-arms the base over a full-body one-shot; none lets it finish.
 #[test]
 fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
     let mut app = app();
@@ -7932,7 +7987,7 @@ fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
     assert_eq!(gait_of(&app, unit), Some(0), "Emerge ended: Stand");
 }
 
-/// A movement-flag change that clears ROOT re-picks the base: 12340 re-picks on an unroot even
+/// The unroot packets re-pick the base: 12340 re-picks on an unroot even
 /// though the move-event switch `0x73ed10` has no unroot case. `SMSG_SPLINE_MOVE_UNROOT` (0x304)
 /// is handled by `0x741c30` into `0x740ba0`: `0x740bf9` calls the unroot `0x6eba20`, `0x740cba`
 /// calls `0x73ed10` (plain return) and `0x740cc5` calls `0x73ac30` unconditionally. `MSG_MOVE_UNROOT`
@@ -7970,8 +8025,11 @@ fn an_unroot_re_picks_the_base_and_cuts_an_unheld_emerge() {
         0,
         "Emerge arms no hold bit"
     );
-    // The unroot alone, with every other input unchanged, re-picks Stand (`0x740cc5`).
+    // The unroot's handler alone, with every other input unchanged, re-picks Stand (`0x740cc5`).
     set_state(&mut app, MoveFlags::empty(), 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MoveEventCue::next());
     app.update();
     assert_eq!(gait_of(&app, unit), Some(0), "the unroot re-picks Stand");
     assert!(plays_node(&app, unit, nodes[&0]));
@@ -10518,7 +10576,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             4,
         ),
         (
-            "live speed (0x7406a0, 0x740a60)",
+            "a speed packet (0x7409e8, 0x740b73)",
             Some(Box::new(|app, unit| {
                 app.world_mut().entity_mut(unit).insert(MovementState {
                     flags: move_flags::FORWARD,
@@ -10527,17 +10585,20 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
                 });
             })),
             Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert(MovementState {
-                    flags: move_flags::FORWARD,
-                    speed: 8.0,
-                    ..Default::default()
-                });
+                app.world_mut().entity_mut(unit).insert((
+                    MovementState {
+                        flags: move_flags::FORWARD,
+                        speed: 8.0,
+                        ..Default::default()
+                    },
+                    crate::net::MoveEventCue::next(),
+                ));
             }),
             4,
             5,
         ),
         (
-            "walk speed (0x7406a0, 0x740a60)",
+            "a walk speed packet (0x7409e8, 0x740b73)",
             Some(Box::new(|app, unit| {
                 app.world_mut().entity_mut(unit).insert((
                     MovementState {
@@ -10552,12 +10613,13 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
                 ));
             })),
             Box::new(|app, unit| {
-                app.world_mut()
-                    .entity_mut(unit)
-                    .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
                         walk: 4.0,
                         ..Default::default()
-                    }));
+                    }),
+                    crate::net::MoveEventCue::next(),
+                ));
             }),
             5,
             4,

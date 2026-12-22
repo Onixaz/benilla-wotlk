@@ -984,18 +984,24 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
     } = ev
     {
         let now_ms = sc.real.elapsed_secs_f64() * 1000.0;
-        // The active mover takes a speed or height relay's value alone (`0x7406da`): the status it
-        // carries is never applied, so our pose stays ours.
-        let active = sc.self_guid.0 == Some(guid)
-            || sc
-                .index
+        let ours = sc.self_guid.0 == Some(guid);
+        let driven = drives(
+            sc.index
                 .0
                 .get(&guid)
-                .is_some_and(|&e| sc.active_movers.contains(e));
-        if verb == benilla_protocol::RelayVerb::Value && active {
+                .is_some_and(|&e| sc.active_movers.contains(e)),
+            ours,
+            sc.active_movers.is_empty(),
+        );
+        // The active mover takes a speed or height relay's value alone (`0x7406da`-`0x7406ef`); our
+        // own body under another mover re-picks as any unit does (`0x7409e8`), its pose unwritten.
+        if matches!(verb, benilla_protocol::RelayVerb::Value(_)) && (driven || ours) {
+            if let Some(&e) = sc.index.0.get(&guid).filter(|_| !driven) {
+                sc.commands.entity(e).insert(MoveEventCue::next());
+            }
             return;
         }
-        if let Some(&e) = sc.index.0.get(&guid).filter(|_| !active) {
+        if let Some(&e) = sc.index.0.get(&guid).filter(|_| !driven && !ours) {
             relay_takes_word(e, &sc.remote, &mut sc.modes);
         }
         unit_move(
@@ -1648,15 +1654,8 @@ fn on_speed(
             from_spline,
         } => {
             speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
-            // `0x7406a0` re-picks at `0x7409e8` for any non-active unit whatever the speed kind
-            // or value; `0x740a60` re-picks at `0x740b73` on every spline speed, active included.
-            let active = sc.self_guid.0 == Some(guid)
-                || sc
-                    .index
-                    .0
-                    .get(&guid)
-                    .is_some_and(|&e| sc.active_movers.contains(e));
-            if from_spline || !active {
+            // A spline speed re-picks any unit (`0x740b73`); a move speed's relay raises its own.
+            if from_spline {
                 if let Some(&e) = sc.index.0.get(&guid) {
                     sc.commands.entity(e).insert(MoveEventCue::next());
                 }
@@ -1926,11 +1925,6 @@ fn unit_move(
         );
         return;
     };
-    // `0x740d30` re-picks the base at `0x741096` on every applied move packet, at receipt; a
-    // value relay is `0x7406a0`'s speed family, which re-picks from `on_speed`/height instead.
-    if !matches!(mv.verb, benilla_protocol::RelayVerb::Value) {
-        commands.entity(e).insert(MoveEventCue::next());
-    }
     // A relayed status drops the unit's spline only without spline-enabled (`0x6eda60`).
     if !mv
         .flags
@@ -1978,7 +1972,8 @@ fn unit_move(
         );
         let mut body = RemoteBody::seeded(&mv, now_ms as u32);
         body.wrote = Some(benilla_assets::coords::wow_to_bevy(mv.position));
-        commands.entity(e).insert((rm, body));
+        // Applied at receipt, so it re-picks whatever its opcode (`0x741096`, `0x7409e8`).
+        commands.entity(e).insert((rm, body, MoveEventCue::next()));
     }
 }
 
