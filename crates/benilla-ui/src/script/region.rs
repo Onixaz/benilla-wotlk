@@ -379,8 +379,12 @@ fn install_region_methods(lua: &Lua) -> mlua::Result<()> {
                     let old_id = model.frame_id(old);
                     let new_id = model.frame_id(new);
                     let id = model.region_id(rh);
-                    if model.layout_touched.is_some()
-                        && model.layout_scope.reparent_region(id, new, old_id, new_id)
+                    let naming = model.layout_touched.is_some();
+                    if naming && !model.layout_scope.has_node(id) {
+                        // No node: nothing reads it and no owner edge to re-point. The touch
+                        // adopts it under the new owner if it is anchored, as the derivation would.
+                        model.touch_layout_region(rh);
+                    } else if naming && model.layout_scope.reparent_region(id, new, old_id, new_id)
                     {
                         model.touch_layout_region(rh);
                     } else {
