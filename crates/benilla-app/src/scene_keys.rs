@@ -1335,6 +1335,35 @@ mod tests {
             .id()
     }
 
+    /// `0x79a160` judges a building group once a frame (`0x79a205`, `0x79a212`, `0x79a221`) and
+    /// each of its doodads reads that answer, so its two queries do not repeat per doodad.
+    #[test]
+    fn a_groups_verdict_is_asked_once_however_many_doodads_it_holds() {
+        let asked = |doodads: usize| {
+            let (mut app, building) = exterior_group_app();
+            for _ in 0..doodads {
+                spawn_keyed_doodad(&mut app, building, [40.0, 5.0, 0.0], 1.0, 15.0);
+            }
+            let mut count = || {
+                app.update();
+                let list = app.world().resource::<AnimateList>().walked().len();
+                assert_eq!(list, doodads, "every doodad is kept");
+                app.world()
+                    .resource::<benilla_world::occlusion::OcclusionQueries>()
+                    .query_counts()
+                    .0
+            };
+            // The build resets the count each frame, so a second frame asks the same again.
+            let first = count();
+            assert_eq!(first, count(), "each frame asks anew");
+            first
+        };
+        let (one, two, many) = (asked(1), asked(2), asked(40));
+        let own = two - one;
+        assert_eq!(many - one, 39 * own, "a doodad adds its own queries alone");
+        assert_eq!(one - own, 2, "the group's volumes and box queries, once");
+    }
+
     /// The list is drained each frame (`0x821a20` at `0x79ac13`; `0x821c09`-`0x821c28`), so the
     /// culls rebuild it: a model set each frame links at the head in this frame's set order, so
     /// the farther bucket, set later, fires first (`0x823f10` at `0x823f3b`-`0x823f4b`).
