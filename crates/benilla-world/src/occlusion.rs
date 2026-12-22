@@ -2900,6 +2900,54 @@ mod tests {
         assert!(!empty.buffer_occludes(low, 0.5));
     }
 
+    /// The build copies no heights for a bucket nothing queries: a state is materialized on the
+    /// first query that reads it, shared by every later bucket of the same state, and a state no
+    /// query reads is never copied.
+    #[test]
+    fn a_build_copies_no_snapshot_until_a_bucket_is_queried() {
+        let frame = frame_at([-50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571);
+        let map = high_map(0);
+        let mut queries = OcclusionQueries::default();
+        empty_tables(&mut queries);
+        queries.build(&frame, Some(&map), None, true);
+        assert_eq!(
+            queries.snapshot_count(),
+            0,
+            "no bucket has been queried: the build copies no heights"
+        );
+        let low = Vec3::new(160.0, 116.0, 0.0);
+        assert!(
+            !queries.buffer_occludes_in_bucket(low, 0.5, 4),
+            "bucket 4 is below the ridge's fill: empty heights"
+        );
+        assert_eq!(
+            queries.snapshot_count(),
+            1,
+            "the empty state is copied once on its first query"
+        );
+        assert!(!queries.buffer_occludes_in_bucket(low, 0.5, 1));
+        assert_eq!(
+            queries.snapshot_count(),
+            1,
+            "bucket 1 shares bucket 4's empty state: no second copy"
+        );
+        assert!(
+            queries.buffer_occludes_in_bucket(low, 0.5, 6),
+            "bucket 6 reads the ridge's fill at bucket 5"
+        );
+        assert_eq!(
+            queries.snapshot_count(),
+            2,
+            "the raised state is copied once on its first query"
+        );
+        assert!(queries.buffer_occludes_in_bucket(low, 0.5, 20));
+        assert_eq!(
+            queries.snapshot_count(),
+            2,
+            "bucket 20 shares bucket 6's raised state: no second copy"
+        );
+    }
+
     /// A bucket's snapshot is taken before its fill (`0x79a806` before `0x79a836`) and shared with
     /// every bucket whose preceding fills changed no height: the ridge fills at bucket 5, so
     /// buckets 0..=5 share the empty snapshot, buckets 6..=63 share the raised one, and a frame
