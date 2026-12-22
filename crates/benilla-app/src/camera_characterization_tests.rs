@@ -300,7 +300,8 @@ fn resize_under(rig: &mut Rig) {
 }
 
 /// A shown model pane's camera follows the window on the frame it changes, its rect moved or not:
-/// a model frame sets its viewport and projection at its draw (`0x95feef`, `0x95ff12`).
+/// a model frame's draw sets its lens (`0x95fd9a` through the model's own camera, `0x95fdbe` with
+/// none) and its viewport (`0x95feef`).
 #[test]
 fn a_model_panes_camera_follows_the_window_in_its_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
