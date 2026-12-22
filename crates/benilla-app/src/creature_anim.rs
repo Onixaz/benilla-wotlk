@@ -18,7 +18,7 @@ pub(crate) mod move_event;
 pub(crate) mod select;
 pub(crate) use select::{
     ease_strafe_yaw, ease_swim_pitch, ease_swim_roll, move_flags, smoothed_swim_rotation,
-    strafe_body_offset, swim_body_rotation, MovementState,
+    strafe_body_offset, swim_body_rotation, AirState, MovementState,
 };
 use select::{Mode, Special};
 
@@ -1363,6 +1363,15 @@ pub(crate) struct AnimDriver {
     last_vertical_speed: f32,
     /// FALLING last frame: marks takeoff and a step-off fall's landing.
     was_falling: bool,
+    /// Whether last frame's fall lands with an anim ([`select::AirState::lands_loud`]).
+    was_loud: bool,
+    /// The fall stage's own Fall 40 (`0x724266`) is on the base, whatever Special the arc has.
+    fall_picked: bool,
+    /// Last frame's airborne Special, mounted or not, whose change is a direct play (`0x73ed7f`,
+    /// `0x73edab`).
+    last_arc: Option<Special>,
+    /// The move a halt's re-pick found still set ([`move_event::Found::walk`]), until that pick.
+    halted_walk: Option<(select::move_flags::MoveFlags, f32)>,
     /// The reference's `unit+0xd60`: a combat clip requested over another doubles the playing
     /// clip's rate and parks here until no one-shot is live; any normal arm clears it.
     deferred: Option<u16>,
@@ -1565,6 +1574,10 @@ impl Default for AnimDriver {
             jump_arc: false,
             last_vertical_speed: 0.0,
             was_falling: false,
+            was_loud: false,
+            fall_picked: false,
+            last_arc: None,
+            halted_walk: None,
             deferred: None,
             loop_window: None,
             gait_rate: 1.0,

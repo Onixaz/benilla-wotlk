@@ -4794,6 +4794,7 @@ mod tests {
                 speed: 7.0,
                 base_speed: None,
                 vertical_velocity: 0.0,
+                air: None,
                 jump_xy_vel: [0.0; 2],
                 fall_start_z: None,
                 relay: Default::default(),
@@ -4831,6 +4832,7 @@ mod tests {
             let falling = RemoteMotion {
                 flags: f::FALLING | f::FORWARD,
                 vertical_velocity: -5.0,
+                air: None,
                 ..remote_walking_forward()
             };
             let (mut w, e) = world_with_unit(Some(falling.clone()));

@@ -2,7 +2,7 @@
 //! by its fire time, taken at that time inside the frame's update (`0x6f09f0`), which moves the
 //! body between statuses as the flags say and blends it toward the next.
 
-use crate::creature_anim::move_event::{landing_repicks, queued_relay_repicks};
+use crate::creature_anim::move_event::{queued_relay_repicks, Repicks};
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::blend::{Status, RELAYED};
@@ -44,6 +44,8 @@ pub(crate) struct RemoteMotion {
     pub(crate) base_speed: Option<f32>,
     /// Yd/s, +Z up, while falling; `0` otherwise.
     pub(crate) vertical_velocity: f32,
+    /// What its block says of the air; `None` before its first update.
+    pub(crate) air: Option<crate::creature_anim::AirState>,
     /// The fall's `(cos, sin) * xyspeed`; `[0; 2]` otherwise.
     pub(crate) jump_xy_vel: [f32; 2],
     /// The takeoff Z of the relayed arc, `None` if the mover entered view airborne.
@@ -67,6 +69,7 @@ impl RemoteMotion {
             speed: 0.0,
             base_speed: None,
             vertical_velocity: 0.0,
+            air: None,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
             pending: VecDeque::new(),
@@ -86,6 +89,7 @@ impl RemoteMotion {
             speed,
             base_speed: None,
             vertical_velocity: 0.0,
+            air: None,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
             pending: VecDeque::new(),
@@ -228,8 +232,8 @@ struct RelayUnit<'a> {
     taken: &'a mut Vec<RelayMove>,
     /// A fall that ended: its drop below the fall's highest point.
     landed: &'a mut Option<f64>,
-    /// Whether an event re-picks the unit's base (`0x73ac30`).
-    repick: &'a mut bool,
+    /// The events that re-pick the unit's base (`0x73ac30`).
+    repick: &'a mut Repicks,
     /// The guid a `uap` trace writes, `None` untraced; and the status it noted before the move.
     traced: Option<u64>,
     noted: String,
@@ -255,7 +259,8 @@ impl Unit for RelayUnit<'_> {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             *self.landed = Some(benilla_movement::fall::drop_below_apex(b));
         }
-        *self.repick |= landing_repicks(e.flags, b.flags);
+        self.repick
+            .stepped(e.flags, b.flags, b.fall_velocity != 0.0);
     }
 
     fn queued(&self) -> Option<Status> {
@@ -275,12 +280,12 @@ impl Unit for RelayUnit<'_> {
             }
             // The status's transport first, then the status in its frame (`0x6ea9b0`).
             let s = status_of(&p.mv, fire_of(&p));
-            let before = b.flags;
+            let (before, jumped) = (b.flags, b.falls_with_speed());
             b.transport = s.transport;
             b.write_status(&s);
             // The node's event over the word it finds (`0x7413f0`), then the landing (`0x6f07f6`).
-            *self.repick |=
-                queued_relay_repicks(p.mv.verb, before) || landing_repicks(before, b.flags);
+            self.repick.event(queued_relay_repicks(p.mv.verb, before));
+            self.repick.stepped(before, b.flags, jumped);
             relayed_verb(b, p.mv.verb);
             let next = self.pending.front_mut().map(|n| {
                 n.armed = true;
@@ -518,7 +523,7 @@ fn frame_of(decks: &[Deck], guid: u64) -> Option<Option<Matrix>> {
 /// to `now`, taking each queued status at its time. A rider moves in its transport's frame, as
 /// nothing in the step reads the transport but the frame (`0x6eac40`); one whose transport is not
 /// streamed only takes its statuses. The moves taken, in order, the drop of a fall that ended, and
-/// whether an event re-picks the base.
+/// the events that re-pick the base.
 fn move_body(
     block: &mut MoveBlock,
     lists: &mut FacetLists,
@@ -528,10 +533,10 @@ fn move_body(
     decks: &[Deck],
     world: &mut dyn FacetSource,
     traced: Option<u64>,
-) -> (Vec<RelayMove>, Option<f64>, bool) {
+) -> (Vec<RelayMove>, Option<f64>, Repicks) {
     let mut taken = Vec::new();
     let mut landed = None;
-    let mut repick = false;
+    let mut repick = Repicks::default();
     while let Some(head) = pending.front_mut().filter(|p| !p.armed) {
         let fire = fire_of(head);
         if fire > last {
@@ -549,11 +554,14 @@ fn move_body(
             block.transport = s.transport;
             *lists = FacetLists::default();
         }
+        let (before, jumped) = (block.flags, block.falls_with_speed());
         if block.take_status(&s, RELAYED) {
             landed = Some(f64::from(from) - f64::from(s.position.z));
         }
-        // Taken at once, any opcode that applied re-picks (`0x741096`, `0x7409e8`).
-        repick |= relayed_verb(block, p.mv.verb);
+        // The status lands the unit first (`0x6eb96a`); then, taken at once, any opcode that applied
+        // re-picks (`0x741096`, `0x7409e8`).
+        repick.stepped(before, block.flags, jumped);
+        repick.event(relayed_verb(block, p.mv.verb));
         block.start_delay_ms = 0;
         let mut unit = RelayUnit {
             pending: &mut *pending,
@@ -712,7 +720,7 @@ pub(in crate::net) fn move_remote_units(
         };
         let prev = body.block.position;
         let prev_facing = body.block.facing;
-        let (taken, landed, repick) = {
+        let (taken, landed, mut repick) = {
             let RemoteBody { block, lists, .. } = body;
             move_body(
                 block,
@@ -725,8 +733,8 @@ pub(in crate::net) fn move_remote_units(
                 applies.then(|| guid.map_or(0, |g| g.0)),
             )
         };
-        if repick {
-            *cue = super::MoveEventCue::next();
+        if let Some(found) = repick.take() {
+            *cue = found;
         }
         for mv in &taken {
             apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref());
@@ -769,6 +777,7 @@ pub(in crate::net) fn move_remote_units(
             | (rm.flags & move_flags::ON_TRANSPORT);
         rm.speed = if travels { b.current_speed } else { 0.0 };
         rm.base_speed = Some(b.move_speed(false) as f32);
+        rm.air = Some(crate::creature_anim::AirState::of(b));
         rm.vertical_velocity = if falling {
             -(benilla_movement::fall::fall_speed(b) as f32)
         } else {
@@ -962,7 +971,7 @@ mod tests {
         q: &mut VecDeque<PendingMove>,
         last: u32,
         now: u32,
-    ) -> (Vec<RelayMove>, Option<f64>, bool) {
+    ) -> (Vec<RelayMove>, Option<f64>, Repicks) {
         let mut lists = FacetLists::default();
         move_body(b, &mut lists, q, last, now, &[], &mut floor, None)
     }
@@ -974,12 +983,12 @@ mod tests {
         for verb in every_verb() {
             let mut b = runner_block();
             let mut q = VecDeque::from([queued(1000.0, mv(MoveFlags::empty(), 0.0, verb))]);
-            assert!(frame(&mut b, &mut q, 1000, 1100).2, "{verb:?}");
+            assert!(frame(&mut b, &mut q, 1000, 1100).2.due(), "{verb:?}");
         }
         let mut b = runner_block();
         b.flags |= mf::ROOT;
         let mut q = VecDeque::from([queued(1000.0, mv(move_flags::ROOT, 0.0, RelayVerb::Jump))]);
-        assert!(!frame(&mut b, &mut q, 1000, 1100).2, "a refused jump");
+        assert!(!frame(&mut b, &mut q, 1000, 1100).2.due(), "a refused jump");
     }
 
     /// A queued relay re-picks at its fire time and only if its event does (`0x6ef860` ->
@@ -1007,10 +1016,13 @@ mod tests {
                     _ => false,
                 };
                 let mut q = VecDeque::from([queued(1150.0, mv(flags, 0.0, verb))]);
-                assert!(!frame(&mut b, &mut q, 1000, 1100).2, "{verb:?} still waits");
+                assert!(
+                    !frame(&mut b, &mut q, 1000, 1100).2.due(),
+                    "{verb:?} still waits"
+                );
                 let (taken, _, repick) = frame(&mut b, &mut q, 1100, 1200);
                 assert_eq!(taken.len(), 1);
-                assert_eq!(repick, want, "{verb:?} moving {moving}");
+                assert_eq!(repick.due(), want, "{verb:?} moving {moving}");
             }
         }
     }
@@ -1024,7 +1036,24 @@ mod tests {
             (b.position.z, b.fall_start_z) = (50.0, 50.0);
             b.flags |= mf::FALLING;
             let mut q = VecDeque::from([queued(1100.0, mv(flags, 0.0, RelayVerb::Status))]);
-            assert_eq!(frame(&mut b, &mut q, 1099, 1100).2, want, "{flags:?}");
+            assert_eq!(frame(&mut b, &mut q, 1099, 1100).2.due(), want, "{flags:?}");
+        }
+    }
+
+    /// A status that ends a jump: taken at once it lands the unit and then re-picks
+    /// (`0x6eb96a`, `0x741096`); queued, its event runs first (`0x6f078c`) and the landing after
+    /// (`0x6f07f6`).
+    #[test]
+    fn a_landing_packet_re_picks_after_it_lands_at_once_and_before_from_the_queue() {
+        for (fire, last, now, past) in [(1000.0, 1000, 1001, true), (1100.0, 1099, 1100, false)] {
+            let mut b = runner_block();
+            (b.position.z, b.fall_start_z) = (50.0, 50.0);
+            (b.flags, b.fall_velocity) = (mf::FALLING, -7.9);
+            let land = mv(move_flags::FORWARD, 0.0, RelayVerb::Pose);
+            let mut q = VecDeque::from([queued(fire, land)]);
+            let cue = frame(&mut b, &mut q, last, now).2.take();
+            assert_eq!(b.flags & mf::FALLING, 0, "landed");
+            assert_eq!(cue.map(|c| c.1.past_landing), Some(past), "fire {fire}");
         }
     }
 

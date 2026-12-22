@@ -196,7 +196,7 @@ fn swimming_back_forward_strafe_and_idle() {
 }
 
 #[test]
-fn airborne_splits_jump_fall_and_gait_freeze() {
+fn airborne_splits_jump_fall_and_step_off() {
     // A jump arc plays the 37/38 bracket, a FALLING_FAR latch the Fall (40) loop, and a step-off
     // fall before the latch no special: the gait holds through it.
     let s = MovementState {
@@ -1508,6 +1508,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         speed: 7.0,
         base_speed: None,
         vertical_velocity: 0.0,
+        air: None,
         jump_xy_vel: [0.0; 2],
         fall_start_z: None,
         relay: Default::default(),
@@ -1631,8 +1632,8 @@ fn the_prowl_creep_is_rate_scaled() {
     assert_eq!(playback_rate(&clip(STAND, 2.5), Some(5.0), 1.0), 1.0);
 }
 
-/// `0x71e340`'s last legs: a body with gravity off or `MOVEFLAG_HOVER` idles in Hover (193); on a
-/// flying spline only the hover bit counts, and the swim idle and the prowl idle outrank it.
+/// `0x71e340`'s last legs: a body with gravity off, on a flying path or with `MOVEFLAG_HOVER`
+/// idles in Hover (193); the swim idle and the prowl idle outrank it.
 #[test]
 fn a_hovering_body_idles_in_hover() {
     let st = |flags, flying, stealthed| MovementState {
@@ -1651,9 +1652,10 @@ fn a_hovering_body_idles_in_hover() {
         [HOVER, STAND]
     );
     assert_eq!(idle(st(move_flags::HOVER, false, false)), [HOVER, STAND]);
-    // A flying spline claims the base ahead of the idles; its hover test reads the bit alone.
-    assert!(!hovering(&st(move_flags::DISABLE_GRAVITY, true, false)));
-    assert!(hovering(&st(move_flags::HOVER, true, false)));
+    // A flying path (`0x2000`) holds the body off the ground whatever its flags (`0x71c6eb`), and
+    // plays Fly only with a move set (`0x71705d`).
+    assert_eq!(idle(st(MoveFlags::empty(), true, false)), [HOVER, STAND]);
+    assert_eq!(idle(st(move_flags::FORWARD, true, false)), [135, 0]);
     assert_eq!(
         idle(st(move_flags::HOVER, false, true)),
         [STEALTH_STAND, STAND]

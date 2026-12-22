@@ -2,7 +2,6 @@
 //! `MovementState` any streamed unit carries, the landing report and the camera-pivot target.
 
 use crate::creature_anim::move_flags::MoveFlags;
-use crate::net::MoveEventCue;
 use bevy::prelude::*;
 
 use super::{model_pivot_height, wrap_pi, BodyQuery, CameraPivot, Player};
@@ -24,9 +23,9 @@ pub(super) fn drive(
     if let Ok((entity, mut t, motion, pivot, .., twist, _, net_entity, height, cue)) =
         body.single_mut()
     {
-        if std::mem::take(&mut player.driven.repick) {
+        if let Some(found) = player.driven.repick.take() {
             if let Some(mut cue) = cue {
-                *cue = MoveEventCue::next();
+                *cue = found;
             }
         }
         t.translation = player.pos;
@@ -64,6 +63,7 @@ pub(super) fn drive(
             };
             motion.base_speed = Some(player.driven.block.move_speed(false) as f32);
             motion.vertical_speed = player.vel_y;
+            motion.air = Some(crate::creature_anim::AirState::of(&player.driven.block));
             motion.landed = player.landed;
             motion.flags = anim_flags;
             motion.stand_state = stand_now;
@@ -113,6 +113,7 @@ fn twist_gap_override() -> Option<f32> {
 mod tests {
     use super::*;
     use crate::creature_anim::{move_flags, MovementState};
+    use crate::net::MoveEventCue;
     use bevy::ecs::system::RunSystemOnce;
 
     /// A runner a slope stops keeps its base speed (`0x987570`), and the frame's move event reaches
@@ -125,7 +126,7 @@ mod tests {
         let mut player = Player::default();
         player.driven.block.flags = move_flags::FORWARD.bits();
         player.driven.block.run_speed = 7.0;
-        player.driven.repick = true;
+        player.driven.repick.event(true);
         world.insert_resource(player);
         let me = world
             .spawn((

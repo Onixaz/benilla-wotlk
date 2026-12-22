@@ -1,7 +1,9 @@
 //! The base re-picks on the move events alone (`0x73ed10`), for every kind of body.
 
 use super::*;
+use crate::creature_anim::move_event::{Found, Repicks};
 use crate::creature_anim::select::{Mode, Special};
+use crate::creature_anim::AirState;
 use crate::net::{ActiveMover, MoveEventCue, RemoteMotion, SelfPlayer};
 
 /// How a body gets its movement view.
@@ -189,7 +191,7 @@ fn a_landing_run_is_cut_by_an_event_alone() {
 }
 
 /// A full-body one-shot over a standing body: the walk toggle passes no `0xc0100f` bit
-/// (`0x73ee01`) and leaves it, an event re-picks over it, and mid-air the chooser picks none.
+/// (`0x73ee01`) and leaves it, and an event re-picks over it.
 #[test]
 fn a_standing_walk_toggle_does_not_cut_a_full_body_one_shot() {
     for kind in BODIES {
@@ -459,4 +461,332 @@ fn a_unit_on_a_path_picks_by_the_paths_speed() {
         app.update();
         assert_eq!(gait_of(&app, unit), Some(gait), "{length} yd/s");
     }
+}
+
+/// Writes the vertical speed, whether the frame landed and what the block says of the air.
+fn airs(app: &mut App, host: Entity, vz: f32, landed: bool, air: Option<AirState>) {
+    let mut e = app.world_mut().entity_mut(host);
+    if let Some(mut m) = e.get_mut::<MovementState>() {
+        (m.vertical_speed, m.landed, m.air) = (vz, landed, air);
+    }
+    if let Some(mut r) = e.get_mut::<RemoteMotion>() {
+        (r.vertical_velocity, r.air) = (vz, air);
+    }
+}
+
+/// An arc in the air: started with a vertical speed, or far.
+const ARC: AirState = AirState {
+    falls: true,
+    lands_loud: true,
+    gravity_off: false,
+};
+
+/// Launches a jump over `flags`.
+fn jumps(app: &mut App, host: Entity, flags: MoveFlags) {
+    moves(app, host, move_flags::FALLING | flags, 7.0);
+    airs(app, host, 7.96, false, Some(ARC));
+    app.update();
+}
+
+/// Lands over `flags`, with the event `found` found in the same frame.
+fn lands(app: &mut App, host: Entity, flags: MoveFlags, found: Option<Found>) {
+    moves(app, host, flags, 7.0);
+    airs(app, host, 0.0, true, Some(AirState::default()));
+    if let Some(found) = found {
+        app.world_mut()
+            .entity_mut(host)
+            .insert(MoveEventCue::finding(found));
+    }
+    app.update();
+}
+
+/// A landing and an event in one frame: the landing run (187) sets no hold bit, so an event after
+/// the landing picks the gait over it (`0x6eb96a`, then `0x741096`) and one before it does not
+/// (`0x6f078c`, then `0x6f07f6`); JumpEnd (39) holds its `0x4` (`0x7380c2`) against either.
+#[test]
+fn an_event_after_the_landing_in_its_frame_drops_the_landing_run_and_not_jump_end() {
+    for kind in BODIES {
+        for (flags, past_landing, land) in [
+            (move_flags::FORWARD, true, None),
+            (move_flags::FORWARD, false, Some(187)),
+            (MoveFlags::empty(), true, Some(39)),
+            (MoveFlags::empty(), false, Some(39)),
+        ] {
+            let (mut app, host, anim) = body(kind);
+            jumps(&mut app, host, flags);
+            let found = Found {
+                past_landing,
+                ..Default::default()
+            };
+            lands(&mut app, host, flags, Some(found));
+            let landed = match mode(&app, anim) {
+                Mode::Land { id, .. } => Some(id),
+                _ => None,
+            };
+            assert_eq!(landed, land, "{kind:?} {flags:?} past {past_landing}");
+            app.update();
+            if land.is_none() {
+                assert_eq!(gait_of(&app, anim), Some(5), "{kind:?} runs");
+            } else {
+                assert!(matches!(mode(&app, anim), Mode::Land { .. }), "{kind:?}");
+            }
+        }
+    }
+}
+
+/// The fall stage (`0x7245a5`): in a jump an event over a base that is no airborne anim picks Fall
+/// (40) (`0x724266`), as that one-shot's own end does (`0x73ba72`), and over an airborne one none
+/// (`0x724250`). The landing then plays its anim over it (`0x73d3c1`).
+#[test]
+fn a_mid_air_re_pick_over_a_one_shot_picks_fall() {
+    for kind in BODIES {
+        for ends in [false, true] {
+            let (mut app, host, anim) = body(kind);
+            jumps(&mut app, host, move_flags::FORWARD);
+            raise(&mut app, host);
+            app.update();
+            assert!(
+                matches!(
+                    mode(&app, anim),
+                    Mode::Entering(Special::Jump) | Mode::Looping(Special::Jump)
+                ),
+                "{kind:?}: over the jump's own anim none: {:?}",
+                mode(&app, anim)
+            );
+            // A full-body one-shot over the arc.
+            app.world_mut()
+                .entity_mut(anim)
+                .get_mut::<AnimDriver>()
+                .unwrap()
+                .mode = Mode::Swing {
+                id: 57,
+                under: Some(Special::Jump),
+            };
+            play_base(&mut app, anim, 9);
+            app.update();
+            assert!(
+                matches!(mode(&app, anim), Mode::Swing { id: 57, .. }),
+                "{kind:?}: it plays on with no event"
+            );
+            if ends {
+                stop_base(&mut app, anim, 9);
+            } else {
+                raise(&mut app, host);
+            }
+            app.update();
+            app.update();
+            assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall), "{kind:?}");
+            assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+            raise(&mut app, host);
+            app.update();
+            assert_eq!(
+                mode(&app, anim),
+                Mode::Looping(Special::Fall),
+                "{kind:?}: an event over Fall picks none"
+            );
+            lands(&mut app, host, move_flags::FORWARD, None);
+            assert!(
+                matches!(mode(&app, anim), Mode::Land { id: 187, .. }),
+                "{kind:?}: {:?}",
+                mode(&app, anim)
+            );
+        }
+    }
+}
+
+fn play_base(app: &mut App, unit: Entity, node: usize) {
+    let mut e = app.world_mut().entity_mut(unit);
+    let (mut tr, mut player) = e
+        .get_components_mut::<(&mut AnimationTransitions, &mut AnimationPlayer)>()
+        .unwrap();
+    tr.play(
+        &mut player,
+        AnimationNodeIndex::new(node),
+        std::time::Duration::ZERO,
+    );
+}
+
+fn stop_base(app: &mut App, unit: Entity, node: usize) {
+    let mut e = app.world_mut().entity_mut(unit);
+    e.get_mut::<AnimationPlayer>()
+        .unwrap()
+        .stop(AnimationNodeIndex::new(node));
+}
+
+/// A fall that no move event announced (a body met or dropped in mid-air) leaves the gait until a
+/// re-pick, which picks Fall (`0x724263`). Its end plays the landing if it lands loud (`0x73d320`)
+/// and re-picks if not.
+#[test]
+fn a_fall_with_no_event_keeps_the_gait_until_a_re_pick() {
+    for kind in BODIES {
+        for (event, loud) in [(false, true), (true, true), (true, false)] {
+            let (mut app, host, anim) = body(kind);
+            moves(&mut app, host, move_flags::FALLING, 0.0);
+            let air = AirState {
+                lands_loud: loud,
+                ..ARC
+            };
+            airs(&mut app, host, -7.0, false, Some(air));
+            app.update();
+            app.update();
+            assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: no event");
+            if event {
+                raise(&mut app, host);
+                app.update();
+                assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall), "{kind:?}");
+            }
+            moves(&mut app, host, MoveFlags::empty(), 0.0);
+            airs(&mut app, host, 0.0, false, Some(AirState::default()));
+            app.update();
+            if loud {
+                assert!(
+                    matches!(mode(&app, anim), Mode::Land { id: 39, .. }),
+                    "{kind:?} event {event}: {:?}",
+                    mode(&app, anim)
+                );
+            } else {
+                app.update();
+                assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: a quiet end");
+            }
+        }
+    }
+}
+
+/// A step off a ledge starts its fall at rest (`0x98b728`), so an event during it picks the ground's
+/// gait (`0x723350`), and Fall once it is far.
+#[test]
+fn an_event_on_a_step_off_picks_the_gait_until_it_is_far() {
+    for kind in BODIES {
+        let (mut app, host, anim) = body(kind);
+        let falling = move_flags::FALLING | move_flags::FORWARD;
+        moves(&mut app, host, falling, 7.0);
+        airs(&mut app, host, -3.0, false, Some(AirState::default()));
+        app.update();
+        assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: no event");
+        raise(&mut app, host);
+        app.update();
+        assert_eq!(gait_of(&app, anim), Some(5), "{kind:?}: the event");
+        moves(&mut app, host, falling | move_flags::FALLING_FAR, 7.0);
+        airs(&mut app, host, -20.0, false, Some(ARC));
+        app.update();
+        assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall), "{kind:?}");
+    }
+}
+
+/// The turn's shuffle is refused off the ground (`0x71c720`) by the poll and by the chooser
+/// (`0x71e186`) alike: swimming, flying, hovering or with gravity off.
+#[test]
+fn a_turn_off_the_ground_never_shuffles() {
+    let off = AirState {
+        gravity_off: true,
+        ..Default::default()
+    };
+    for kind in BODIES {
+        for (word, air, shuffles) in [
+            (MoveFlags::empty(), None, true),
+            (MoveFlags::empty(), Some(AirState::default()), true),
+            (move_flags::HOVER, None, false),
+            (move_flags::HOVER, Some(AirState::default()), false),
+            (move_flags::DISABLE_GRAVITY, None, false),
+            (MoveFlags::empty(), Some(off), false),
+            (move_flags::FLYING, None, false),
+            (move_flags::SWIMMING, None, false),
+        ] {
+            let (mut app, host, anim) = body(kind);
+            let mut e = app.world_mut().entity_mut(anim);
+            let mut model = e.get_mut::<ModelAnimations>().unwrap();
+            model.clips.push(clip(11, 12, true));
+            model.clips.push(clip(193, 13, true));
+            moves(&mut app, host, word | move_flags::LEFT, 0.0);
+            airs(&mut app, host, 0.0, false, air);
+            app.update();
+            let polled = gait_of(&app, anim) == Some(11);
+            assert_eq!(polled, shuffles, "{kind:?} {word:?} {air:?}: the poll");
+            raise(&mut app, host);
+            app.update();
+            let picked = gait_of(&app, anim) == Some(11);
+            assert_eq!(picked, shuffles, "{kind:?} {word:?} {air:?}: the pick");
+        }
+    }
+}
+
+/// The chooser's shuffle is refused by the anim on the torso as the poll's is (`0x71e186`): an event
+/// that cuts a turner's emote (60) picks Stand, and the poll shuffles over that.
+#[test]
+fn a_turner_cut_from_an_emote_stands_before_it_shuffles() {
+    let (mut app, host, anim) = body(Body::Own);
+    let mut e = app.world_mut().entity_mut(anim);
+    let mut model = e.get_mut::<ModelAnimations>().unwrap();
+    model.clips.push(clip(11, 12, true));
+    model.clips.push(clip(60, 13, false));
+    app.world_mut().write_message(EmoteAnim {
+        entity: anim,
+        anim_id: 60,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    assert!(matches!(mode(&app, anim), Mode::Swing { id: 60, .. }));
+    moves(&mut app, host, move_flags::LEFT, 0.0);
+    raise(&mut app, host);
+    let mut picks = Vec::new();
+    for _ in 0..4 {
+        app.update();
+        picks.push(gait_of(&app, anim));
+    }
+    assert_eq!(picks, [None, Some(0), Some(11), Some(11)]);
+}
+
+/// A halt's last event runs with the forward or backward move still set (`0x6e9a3a`, ahead of
+/// `0x6e9a43`), so its pick is that move's gait, which the move's own stop leaves; the next event
+/// reads the halted word.
+#[test]
+fn a_halted_turner_keeps_the_run_its_event_picked() {
+    for kind in BODIES {
+        for (flags, gait) in [
+            (move_flags::FORWARD | move_flags::LEFT, 5),
+            (move_flags::FORWARD | move_flags::STRAFE_LEFT, 5),
+            (move_flags::LEFT, 0),
+            (move_flags::STRAFE_RIGHT, 0),
+        ] {
+            let (mut app, host, anim) = body(kind);
+            moves(&mut app, host, flags, 7.0);
+            raise(&mut app, host);
+            app.update();
+            let mut repick = Repicks::default();
+            repick.halted(flags.bits(), 7.0);
+            let cue = repick.take().expect("a turn's or a strafe's stop");
+            moves(&mut app, host, MoveFlags::empty(), 0.0);
+            app.world_mut().entity_mut(host).insert(cue);
+            for _ in 0..3 {
+                app.update();
+                assert_eq!(gait_of(&app, anim), Some(gait), "{kind:?} {flags:?}");
+            }
+            raise(&mut app, host);
+            app.update();
+            assert_eq!(gait_of(&app, anim), Some(0), "{kind:?} {flags:?}: stands");
+        }
+    }
+}
+
+/// The move a halt's event found is that pick's alone: a later re-pick of any kind reads the halted
+/// word, here engagement's (`0x6e286d`) taking the Ready idle.
+#[test]
+fn a_halted_runner_engaged_takes_the_ready_idle() {
+    let (mut app, host, anim) = body(Body::Own);
+    moves(&mut app, host, move_flags::FORWARD, 7.0);
+    raise(&mut app, host);
+    app.update();
+    let mut repick = Repicks::default();
+    repick.halted((move_flags::FORWARD | move_flags::LEFT).bits(), 7.0);
+    moves(&mut app, host, MoveFlags::empty(), 0.0);
+    app.world_mut()
+        .entity_mut(host)
+        .insert(repick.take().unwrap());
+    app.update();
+    assert_eq!(gait_of(&app, anim), Some(5));
+    app.world_mut().entity_mut(anim).insert(Engaged(0));
+    app.update();
+    assert_eq!(gait_of(&app, anim), Some(25));
 }

@@ -97,15 +97,27 @@ impl MonsterMoveCue {
     }
 }
 
-/// The stamp of the unit's last move event that re-picks its base (`0x73ac30`), 0 for none yet.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MoveEventCue(pub(crate) u64);
+/// The stamp of the unit's last move event that re-picks its base (`0x73ac30`), 0 for none yet, and
+/// what the event's pick found.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MoveEventCue(
+    pub(crate) u64,
+    pub(crate) crate::creature_anim::move_event::Found,
+);
 
 impl MoveEventCue {
     /// A fresh stamp for one event.
     pub(crate) fn next() -> Self {
+        Self::finding(Default::default())
+    }
+
+    /// A fresh stamp for one event whose pick found `found`.
+    pub(crate) fn finding(found: crate::creature_anim::move_event::Found) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        Self(
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            found,
+        )
     }
 }
 
@@ -1562,6 +1574,7 @@ mod server_moved_players {
             speed: 7.0,
             base_speed: None,
             vertical_velocity: 0.0,
+            air: None,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
             pending: std::collections::VecDeque::new(),

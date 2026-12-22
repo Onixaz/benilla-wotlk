@@ -329,6 +329,8 @@ pub(crate) struct MovementState {
     pub(crate) base_speed: Option<f32>,
     /// Vertical speed (yd/s, up); its sign on the first airborne frame tells a jump from a fall.
     pub(crate) vertical_speed: f32,
+    /// What the movement block says of the air; `None` where no block moves the unit.
+    pub(crate) air: Option<AirState>,
     /// `MOVEMENTFLAGS` ([`move_flags`]).
     pub(crate) flags: MoveFlags,
     /// `UNIT_FIELD_BYTES_1` byte 0: 0 Stand, 1 Sit, 3 Sleep, 4/5/6 chair low/medium/high, 8 Kneel.
@@ -344,6 +346,35 @@ pub(crate) struct MovementState {
     /// A path walk's or a watched creature's own moves and swim, which no packet announces: a change
     /// is its start, its end (`0x6eb1f5`) or the swim's (`0x73ede4`, `0x73ef06`); `None` off one.
     pub(crate) path: Option<MoveFlags>,
+}
+
+/// What a movement block says of a unit in the air, past its flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AirState {
+    /// The fall stage reads the unit falling (`0x723350`).
+    pub(crate) falls: bool,
+    /// The fall's end plays a landing (`0x73d320`).
+    pub(crate) lands_loud: bool,
+    /// Gravity is off, by the flag, the second word or a flying path (`0x71c733`-`0x71c75f`).
+    pub(crate) gravity_off: bool,
+}
+
+impl AirState {
+    pub(crate) fn of(b: &benilla_movement::block::MoveBlock) -> Self {
+        Self {
+            falls: b.airborne(),
+            lands_loud: b.lands_loud(),
+            gravity_off: b.gravity_off(),
+        }
+    }
+
+    /// The state with gravity off by `more` too: a flying path or a granted flag the block lacks.
+    fn lifted(self, more: bool) -> Self {
+        Self {
+            gravity_off: self.gravity_off || more,
+            ..self
+        }
+    }
 }
 
 /// The flags with a base speed (`0x98757c`): the directions, the ascent and the descent.
@@ -367,6 +398,33 @@ impl MovementState {
     /// its base speed, an unordered compare counting as below.
     pub(super) fn walk_paced(&self, walk: f32) -> bool {
         2.0 * walk >= self.base_speed()
+    }
+
+    /// The air state, `jumped` standing for a fall that started with a vertical speed where no
+    /// block says (`0x723363`).
+    pub(crate) fn air(&self, jumped: bool) -> AirState {
+        self.air.unwrap_or_else(|| {
+            let loud = self.flags.intersects(move_flags::FALLING)
+                && (jumped || self.flags.intersects(move_flags::FALLING_FAR));
+            AirState {
+                falls: loud,
+                lands_loud: loud,
+                gravity_off: self.flying || self.flags.intersects(move_flags::DISABLE_GRAVITY),
+            }
+        })
+    }
+
+    /// Whether the unit is held off the ground (`0x71c6c0`): gravity off or hovering.
+    pub(super) fn hovers(&self) -> bool {
+        self.air(false).gravity_off || self.flags.intersects(move_flags::HOVER)
+    }
+
+    /// Whether the unit is off the ground (`0x71c720`): held off it, swimming or flying.
+    pub(crate) fn off_the_ground(&self) -> bool {
+        self.hovers()
+            || self
+                .flags
+                .intersects(move_flags::SWIMMING | move_flags::FLYING)
     }
 }
 
@@ -455,9 +513,8 @@ pub(super) enum Mode {
     /// its hold bit `0x4` (`0x7380c2`; #2060). It plays through to Gait when its clip ends.
     Land { id: u16, flags: MoveFlags },
     /// An action one-shot full-body on bone 0 (standing, or a mid-air cast or emote); `under` is
-    /// the Special it replaced. Airborne, a finished clip holds and only a Special edge exits (the
-    /// FALLING_FAR Fall, or the landing); grounded, a move event (`0x73ed10`) re-picks at once, as the
-    /// client's base re-arm overwrites bone 0.
+    /// the Special it replaced. Its end (`0x73ba72`) and a move event (`0x73ed10`) re-pick, mid-air to
+    /// Fall 40 (`0x724266`).
     Swing { id: u16, under: Option<Special> },
 }
 
@@ -511,7 +568,8 @@ pub(super) fn base_candidates(
 }
 
 /// The idle fallback, the chain's last resolver (`0x71e340`): the swim idle on `SWIMMING` or
-/// `FLYING`, else the prowl idle, else Hover (193) for a hovering body ([`hovering`]), else Stand.
+/// `FLYING`, else the prowl idle, else Hover (193) for a body held off the ground
+/// ([`MovementState::hovers`]), else Stand.
 fn idle_fallback(state: &MovementState) -> &'static [u16] {
     if state
         .flags
@@ -520,7 +578,7 @@ fn idle_fallback(state: &MovementState) -> &'static [u16] {
         &[41, 0]
     } else if state.stealthed {
         &[STEALTH_STAND, STAND]
-    } else if hovering(state) {
+    } else if state.hovers() {
         &[HOVER, STAND]
     } else {
         &[STAND]
@@ -540,18 +598,6 @@ pub(crate) fn is_special_idle_anim(
 
 /// Hover (193), the idle of a body held off the ground.
 pub(crate) const HOVER: u16 = 193;
-
-/// `0x71c6c0`: on a flying spline only `MOVEFLAG_HOVER` counts; otherwise gravity off
-/// ([`move_flags::DISABLE_GRAVITY`]) or `MOVEFLAG_HOVER` does. The spline's `0x2000` and the second flags
-/// word's `0x4` legs are not read here.
-fn hovering(state: &MovementState) -> bool {
-    let mask = if state.flying {
-        move_flags::HOVER
-    } else {
-        move_flags::DISABLE_GRAVITY | move_flags::HOVER
-    };
-    state.flags.intersects(mask)
-}
 
 /// The resolvers ahead of the state-emote resolver, `None` where none claims the base. The
 /// locomotion resolver runs on `[unit+0x7cc] & 0xf` alone, so a stationary swimmer is not its: it falls
@@ -579,8 +625,8 @@ fn claimed_candidates(
             &[42, 41, 0]
         });
     }
-    // A flying spline, the taxi: Fly 135 ahead of backward and speed.
-    if state.flying {
+    // A flying spline, the taxi: Fly 135 ahead of backward and speed, with a move set (`0x71705d`).
+    if state.flying && f.intersects(ANY_MOVE) {
         return Some(&[135, 0]);
     }
     // Backward dominates strafe (`[unit+0x7cc] & 2` → WalkBackwards 13).
@@ -603,11 +649,11 @@ fn claimed_candidates(
             &[4, 0]
         });
     }
-    // Turning in place: the shuffle (11 left, 12 right); the fidget gate refuses a swimmer.
-    if !swimming && f.intersects(LEFT) {
+    // Turning in place: the shuffle (11 left, 12 right), on the ground alone (`0x71deae`).
+    if !state.off_the_ground() && f.intersects(LEFT) {
         return Some(&[SHUFFLE_LEFT, STAND]);
     }
-    if !swimming && f.intersects(RIGHT) {
+    if !state.off_the_ground() && f.intersects(RIGHT) {
         return Some(&[SHUFFLE_RIGHT, STAND]);
     }
     // Standing and engaged: the Ready idle, gated on engagement, not the sheath; a swimmer's is the
@@ -940,6 +986,11 @@ pub(super) fn behavior_of(id: u16, catalog: Option<&benilla_formats::AnimDataCat
     catalog.and_then(|c| c.behavior(id)).unwrap_or(id)
 }
 
+/// The airborne anims (`0x71dc20`), by BehaviorID: 37-40 and 467.
+pub(super) fn is_airborne(behavior: u16) -> bool {
+    matches!(behavior, 37..=40 | 467)
+}
+
 /// The upper set (`0x71d800`), the BehaviorIDs that may play on the key bone.
 fn is_upper_set(behavior: u16) -> bool {
     matches!(behavior,
@@ -1189,7 +1240,11 @@ pub(crate) fn unify(
     // Every leg reads the flying spline live, as the selector does at select time.
     let flying = spline.is_some_and(|s| !s.grounded);
     if let Some(m) = movement {
-        return MovementState { flying, ..*m };
+        return MovementState {
+            flying,
+            air: m.air.map(|a| a.lifted(flying)),
+            ..*m
+        };
     }
     let granted = modes.map_or(MoveFlags::empty(), |m| m.0);
     if let Some(r) = remote {
@@ -1198,6 +1253,9 @@ pub(crate) fn unify(
             base_speed: r.base_speed,
             flags: r.flags | granted,
             vertical_speed: r.vertical_velocity,
+            air: r
+                .air
+                .map(|a| a.lifted(flying || granted.intersects(move_flags::DISABLE_GRAVITY))),
             flying,
             ..default()
         };
@@ -1232,6 +1290,12 @@ fn unify_path(
         let vz = s.fall_vertical_speed(std::time::Instant::now());
         return MovementState {
             vertical_speed: vz.unwrap_or(0.0),
+            // A falling path falls (`0x723385`), lands quiet (`0x6eb1a5`) and keeps gravity on
+            // (`0x71c735`).
+            air: Some(AirState {
+                falls: vz.is_some(),
+                ..default()
+            }),
             flags: kept
                 | if vz.is_some() {
                     move_flags::FALLING
@@ -1254,6 +1318,12 @@ fn unify_path(
             };
             return MovementState {
                 vertical_speed: vz,
+                // In the air on its arc (`0x7233a1`), which lands loud (`0x6eb1a5`).
+                air: Some(AirState {
+                    falls: true,
+                    lands_loud: true,
+                    gravity_off: flying || granted.intersects(move_flags::DISABLE_GRAVITY),
+                }),
                 flags: granted | swim | move_flags::FALLING | far,
                 flying,
                 ..default()

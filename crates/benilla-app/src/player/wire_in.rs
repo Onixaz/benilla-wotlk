@@ -6,7 +6,7 @@
 //! and the bare self-addressed move ([`apply_self_move`]): a `MSG_MOVE_*` naming our own guid,
 //! which owes no ack and which the reference applies.
 
-use crate::creature_anim::move_event::halt_repicks;
+use crate::creature_anim::move_event::Repicks;
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::MoveMode;
 use bevy::prelude::*;
@@ -71,26 +71,30 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
     }
     let mut player = world.resource_mut::<Player>();
     if halt_always || !player.path_holds() {
-        player.driven.repick |= halt_repicks(player.driven.block.flags);
+        let (flags, speed) = {
+            let b = &player.driven.block;
+            (b.flags, b.move_speed(false) as f32)
+        };
+        player.driven.repick.halted(flags, speed);
         player.driven.block.halt();
         player.move_flags = MoveFlags::empty();
         player.wire_tail = Default::default();
     }
     player.walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
     // The events are the flushed unit's own, stamped before the body changes hands.
-    if std::mem::take(&mut player.driven.repick) {
+    if let Some(cue) = player.driven.repick.take() {
         let body = unit.or_else(|| {
             let mut q = world.query_filtered::<Entity, With<crate::net::Embodied>>();
             q.single(world).ok()
         });
-        stamp_repick(world, body);
+        stamp_repick(world, body, cue);
     }
 }
 
 /// Stamps a move event that re-picks on `unit`.
-fn stamp_repick(world: &mut World, unit: Option<Entity>) {
+fn stamp_repick(world: &mut World, unit: Option<Entity>, cue: crate::net::MoveEventCue) {
     if let Some(mut u) = unit.and_then(|e| world.get_entity_mut(e).ok()) {
-        u.insert(crate::net::MoveEventCue::next());
+        u.insert(cue);
     }
 }
 
@@ -417,11 +421,13 @@ pub(crate) fn mover_activated(world: &mut World, guid: u64) {
     // The flush halts the unit's own word (`0x6ed871`), which waits on its relayed motion until the
     // re-seat; a path the re-seat drops stops as one that ends does (`0x6eb1f5`).
     if !ours {
-        let halts = unit
-            .and_then(|e| world.get::<crate::net::RemoteMotion>(e))
-            .is_some_and(|m| halt_repicks(m.flags.bits()));
-        if halts || unit.is_some_and(|e| world.get::<crate::net::Spline>(e).is_some()) {
-            stamp_repick(world, unit);
+        let mut repick = Repicks::default();
+        if let Some(m) = unit.and_then(|e| world.get::<crate::net::RemoteMotion>(e)) {
+            repick.halted(m.flags.bits(), m.base_speed.unwrap_or(m.speed));
+        }
+        repick.event(unit.is_some_and(|e| world.get::<crate::net::Spline>(e).is_some()));
+        if let Some(cue) = repick.take() {
+            stamp_repick(world, unit, cue);
         }
     }
     let at = world
@@ -628,7 +634,7 @@ pub(super) fn run_body_queue(
         path.stop(&mut block);
         player.body_ended = Some(path);
         player.body_block = Some(block);
-        player.body_repick = true; // `0x6eb1f5`
+        player.body_repick.event(true); // `0x6eb1f5`
     }
     let mut block = player.body_block.unwrap_or_default();
     while let Some(q) = if waiting {
@@ -642,14 +648,14 @@ pub(super) fn run_body_queue(
             != 0;
         match q.event {
             super::move_queue::MoveEvent::Server(ack) => {
-                player.body_repick |= ack.repicks(block.flags);
+                player.body_repick.event(ack.repicks(block.flags));
                 player.body_owed.push(ack);
             }
             // A movement event under the hold or a root is dropped (`0x6ef927`, `0x6ef967`).
             e if e.is_movement() && (held || rooted) => {}
             e => {
                 if let super::driven::Case::Ran = super::driven::run_case(&mut block, e, liquid) {
-                    player.body_repick |= e.repicks(block.flags);
+                    player.body_repick.event(e.repicks(block.flags));
                 }
             }
         }
@@ -680,9 +686,9 @@ pub(super) fn body_update(
         Err(_) => (false, None),
     };
     run_body_queue(&mut player, now_ms, waiting, &liquid);
-    if std::mem::take(&mut player.body_repick) {
+    if let Some(found) = player.body_repick.take() {
         if let Some(mut cue) = cue {
-            *cue = crate::net::MoveEventCue::next();
+            *cue = found;
         }
     }
 }
@@ -3533,20 +3539,30 @@ mod handover_tests {
     }
 
     /// The mover's flush halts the unit it leaves: a turn's or a strafe's stop re-picks its base
-    /// (`0x6e99c4`, `0x6e9a3a`), a forward run's none (`0x6e9a43`), and never the unit taken.
+    /// (`0x6e99c4`, `0x6e9a3a`), a forward run's none (`0x6e9a43`), and never the unit taken. The
+    /// pick finds the run still set, and a pending root none of them (`0x9884b8`).
     #[test]
     fn a_hand_over_re_picks_the_unit_left_for_its_turn_or_strafe_alone() {
         use benilla_movement::flags as mf;
-        for (flags, want) in [
-            (0, false),
-            (mf::FORWARD, false),
-            (mf::FORWARD | mf::LEFT, true),
-            (mf::STRAFE_RIGHT, true),
+        let run = Some((move_flags::FORWARD, 7.0));
+        for (flags, want, walk) in [
+            (0, false, None),
+            (mf::FORWARD, false, None),
+            (mf::FORWARD | mf::LEFT, true, run),
+            (mf::FORWARD | mf::STRAFE_LEFT, true, run),
+            (mf::STRAFE_RIGHT, true, None),
+            (mf::LEFT, true, None),
+            (0x10_0000 | mf::LEFT, false, None),
         ] {
             let (mut app, me, eye, _rx) = harness();
             let world = app.world_mut();
-            world.resource_mut::<Player>().driven.block.flags = flags;
+            {
+                let b = &mut world.resource_mut::<Player>().driven.block;
+                (b.flags, b.run_speed) = (flags, 7.0);
+            }
             control(world, EYE, true);
+            let found = world.get::<crate::net::MoveEventCue>(me);
+            assert_eq!(found.and_then(|c| c.1.walk), walk, "{flags:#x}");
             let cue = |e| {
                 world
                     .get::<crate::net::MoveEventCue>(e)
@@ -3554,24 +3570,29 @@ mod handover_tests {
             };
             assert_eq!(cue(me), want, "{flags:#x}");
             assert!(!cue(eye), "{flags:#x}: the unit taken");
-            assert!(!world.resource::<Player>().driven.repick, "spent");
+            assert!(!world.resource::<Player>().driven.repick.due(), "spent");
         }
     }
 
     /// The unit taken is halted too (`0x6ed871`): its relayed turn's stop re-picks it.
     #[test]
     fn an_activation_re_picks_the_unit_taken_for_its_own_turn() {
-        for (flags, want) in [(move_flags::FORWARD, false), (move_flags::LEFT, true)] {
+        let (fwd, left) = (move_flags::FORWARD, move_flags::LEFT);
+        for (flags, want, walk) in [
+            (fwd, false, None),
+            (left, true, None),
+            (fwd | left, true, Some((fwd, 7.0))),
+        ] {
             let (mut app, _, eye, _rx) = harness();
             let world = app.world_mut();
             world.resource_mut::<GuidIndex>().0.insert(EYE, eye);
             let mut m = crate::net::RemoteMotion::for_test(0.0, 0.0);
-            m.flags = flags;
+            (m.flags, m.base_speed) = (flags, Some(7.0));
             world.entity_mut(eye).insert(m);
             control(world, EYE, true);
             mover_activated(world, EYE);
-            let cue = world.get::<crate::net::MoveEventCue>(eye).unwrap().0;
-            assert_eq!(cue != 0, want, "{flags:?}");
+            let cue = world.get::<crate::net::MoveEventCue>(eye).unwrap();
+            assert_eq!((cue.0 != 0, cue.1.walk), (want, walk), "{flags:?}");
         }
     }
 
@@ -3591,7 +3612,7 @@ mod handover_tests {
             };
             p.body_queue.enqueue(Queued { time: 100, event });
             run_body_queue(&mut p, 100, false, &|_| false);
-            assert_eq!(p.body_repick, want, "{event:?}");
+            assert_eq!(p.body_repick.due(), want, "{event:?}");
         }
     }
 

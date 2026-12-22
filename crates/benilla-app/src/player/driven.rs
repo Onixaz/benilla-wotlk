@@ -17,7 +17,7 @@ use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
-use crate::creature_anim::move_event::landing_repicks;
+use crate::creature_anim::move_event::Repicks;
 
 /// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
 pub(super) const HEARTBEAT_MS: u32 = 500;
@@ -39,8 +39,8 @@ pub(crate) struct Driven {
     pub(crate) path: Option<benilla_movement::spline::Path>,
     /// The move events the input's calls queued (`[movement+0x13c]`, `0x6ec090`).
     pub(crate) queue: super::move_queue::MoveQueue,
-    /// A move event since the body's last write re-picks its base (`0x73ac30`).
-    pub(super) repick: bool,
+    /// The move events since the body's last write that re-pick its base (`0x73ac30`).
+    pub(super) repick: Repicks,
 }
 
 /// One transport the body may ride: its guid, its matrix in world space, and its collision box in
@@ -133,8 +133,8 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) asked: &'a mut Asked,
     pub(super) deadline: &'a mut u32,
     pub(super) decks: &'a [Deck],
-    /// Whether an event re-picks the unit's base ([`Driven::repick`]).
-    pub(super) repick: &'a mut bool,
+    /// The events that re-pick the unit's base ([`Driven::repick`]).
+    pub(super) repick: &'a mut Repicks,
     /// The server's path on the body.
     pub(super) path: &'a mut Option<benilla_movement::spline::Path>,
     /// Where a final facing's target stands.
@@ -316,7 +316,7 @@ impl PlayerUnit<'_> {
                 }
             };
             if ran {
-                *self.repick |= e.event.repicks(b.flags);
+                self.repick.event(e.event.repicks(b.flags));
                 let st = self.status(b, time);
                 sent = self.send.send_queued_event(
                     &mut self.asked.ran,
@@ -540,7 +540,7 @@ impl PlayerUnit<'_> {
             A::Teleport(_) => {}
             A::TimeSync { .. } => {}
         }
-        *self.repick |= ack.repicks(b.flags);
+        self.repick.event(ack.repicks(b.flags));
         let st = self.status(b, time);
         self.send
             .send_ack(&mut self.asked.ran, self.flags2, ack, st);
@@ -808,10 +808,11 @@ impl Unit for PlayerUnit<'_> {
                 *self.path = None;
                 self.asked.spline_done = Some((id, drop_path(b)));
                 // The path's end stops the move, an event of its own (`0x6eb1f5`).
-                *self.repick = true;
+                self.repick.event(true);
             }
         }
-        *self.repick |= landing_repicks(e.flags, b.flags);
+        self.repick
+            .stepped(e.flags, b.flags, b.fall_velocity != 0.0);
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
@@ -1207,10 +1208,10 @@ impl Driven {
         // The medium before the moves, as the swim decision runs ahead of the input drain.
         if i.swim && b.flags & mf::SWIMMING == 0 {
             b.start_swim();
-            self.repick = true; // `0x73ede4`
+            self.repick.event(true); // `0x73ede4`
         } else if !i.swim && b.flags & mf::SWIMMING != 0 {
             b.stop_swim();
-            self.repick = true; // `0x73ef06`
+            self.repick.event(true); // `0x73ef06`
         }
         if i.fly && b.flags & mf::FLYING == 0 {
             b.start_flight();
@@ -1222,7 +1223,9 @@ impl Driven {
 
 #[cfg(test)]
 mod tests {
-    use super::{deck_matrix, Asked, Deck, Driven, Intent, MVec3, MoveBlock, PlayerUnit, Unit};
+    use super::{
+        deck_matrix, Asked, Deck, Driven, Intent, MVec3, MoveBlock, PlayerUnit, Repicks, Unit,
+    };
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
@@ -1258,7 +1261,7 @@ mod tests {
             .queue
             .enqueue(super::super::move_queue::Queued { time: 100, event });
         super::run_queue(&mut player, 100);
-        player.driven.repick
+        player.driven.repick.due()
     }
 
     /// Our own moves re-pick as their events do (`0x73ed10`): the moves, strafes, turns and climbs
@@ -1397,7 +1400,7 @@ mod tests {
             let mut d = Driven::default();
             d.verbs(&i);
             d.verbs(&Intent::default());
-            assert!(!d.repick, "{i:?}");
+            assert!(!d.repick.due(), "{i:?}");
         }
         let mut d = Driven::default();
         let swim = Intent {
@@ -1405,31 +1408,32 @@ mod tests {
             ..Default::default()
         };
         d.verbs(&swim);
-        assert!(std::mem::take(&mut d.repick), "into the water");
+        assert!(d.repick.take().is_some(), "into the water");
         d.verbs(&swim);
-        assert!(!d.repick, "in it");
+        assert!(!d.repick.due(), "in it");
         d.verbs(&Intent::default());
-        assert!(d.repick, "out of it");
+        assert!(d.repick.due(), "out of it");
     }
 
     /// A step's fall start, transport and quiet landing are no events; a landing with the moves
-    /// changed over the fall is (`0x73d33f`-`0x73d34d`).
+    /// changed over the fall is (`0x73d33f`-`0x73d34d`), unless a far fall or a jump ends in it, which
+    /// play their own anim (`0x73d320`-`0x73d32e`).
     #[test]
     fn a_steps_landing_re_picks_only_with_its_moves_changed() {
-        for (old, now, want) in [
-            (0, mf::FALLING, false),
-            (mf::FALLING, 0, false),
-            (mf::FALLING | mf::FORWARD, mf::FORWARD, false),
-            (mf::FALLING | mf::FORWARD, 0, true),
-            (mf::FALLING, mf::STRAFE_LEFT, true),
-            (mf::FORWARD, mf::FORWARD | 0x400_0000, false),
-            (mf::FORWARD, mf::FORWARD | 0x200, false),
+        for (old, now, jumped, want) in [
+            (0, mf::FALLING, false, false),
+            (mf::FALLING, 0, false, false),
+            (mf::FALLING | mf::FORWARD, mf::FORWARD, false, false),
+            (mf::FALLING | mf::FORWARD, 0, false, true),
+            (mf::FALLING, mf::STRAFE_LEFT, false, true),
+            (mf::FALLING, mf::STRAFE_LEFT, true, false),
+            (mf::FALLING | mf::FALLING_FAR, mf::STRAFE_LEFT, false, false),
+            (mf::FORWARD, mf::FORWARD | 0x400_0000, false, false),
+            (mf::FORWARD, mf::FORWARD | 0x200, false, false),
         ] {
-            assert_eq!(
-                super::landing_repicks(old, now),
-                want,
-                "{old:#x} -> {now:#x}"
-            );
+            let mut repick = Repicks::default();
+            repick.stepped(old, now, jumped);
+            assert_eq!(repick.due(), want, "{old:#x} -> {now:#x} {jumped}");
         }
     }
 
@@ -1878,7 +1882,7 @@ mod tests {
             asked: &mut asked,
             deadline: &mut deadline,
             decks: &decks,
-            repick: &mut false,
+            repick: &mut Repicks::default(),
             path: &mut path,
             target: &|_| None,
             liquid: &|_| false,

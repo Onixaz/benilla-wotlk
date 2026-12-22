@@ -794,7 +794,7 @@ fn drive_unit(
         ),
     };
     let monster_move = monster_move.map_or(0, |c| c.0);
-    let move_event = move_event.map_or(0, |c| c.0);
+    let MoveEventCue(move_event, found) = move_event.copied().unwrap_or_default();
     // The rate divisor's `|modelScale|`: a mount child's display column composes under the rider's
     // scale.
     let model_scale = transform.scale.x * host_scale;
@@ -860,7 +860,18 @@ fn drive_unit(
         move_modes,
     );
     // The move events since the last pass; the polled turn joins them below.
+    let own_event = drv.moves.is_new(move_event);
     let mut moved = drv.moves.take((move_event, monster_move), mv.path);
+    // A halt's last event picks with the forward or backward move still set (`0x6e9a3a`, ahead of
+    // `0x6e9a43`); any later event reads the halted word.
+    if moved {
+        drv.halted_walk = found.walk.filter(|_| own_event);
+    }
+    if let Some((walk, speed)) = drv.halted_walk {
+        mv.flags |= walk;
+        mv.base_speed = Some(speed);
+    }
+    let past_landing = own_event && found.past_landing;
     // A unit without a controller poses from its `UNIT_FIELD_BYTES_1` stand-state byte; our own
     // avatar's controller overlays its in-flight request.
     if movement.is_none() {
@@ -964,7 +975,7 @@ fn drive_unit(
     mv.stealthed = store.is_some_and(|s| s.0.unit_is_stealthed());
     let moving = mv.flags.intersects(move_flags::ANY_MOVE);
     // An arc's launch vertical speed splits a jump (the JumpStart/Jump bracket) from a step-off
-    // fall, which has no bracket and keeps the gait frozen while `airborne_frozen` holds.
+    // fall, which has no bracket and is no fall to the chooser until it is a far one (`0x723350`).
     let falling = mv.flags.intersects(move_flags::FALLING);
     let was_falling = std::mem::replace(&mut drv.was_falling, falling);
     // The arc starts at the launch, not only at FALLING's rising edge: on broken ground a jump
@@ -1003,11 +1014,22 @@ fn drive_unit(
     if falling && (!was_falling || launched || mv.landed) {
         drv.jump_arc = mv.vertical_speed > JUMP_ARC_MIN_UP;
     }
-    // The airborne freeze: keep the current clip iff `FALLING && (FALLING_FAR || vz ≠ 0)`; a
-    // walk-off's first vz == 0 substep may re-pick. It also gates the deferred-cache consumer: a
-    // parked clip never plays mid-air.
-    let airborne_frozen =
-        falling && (mv.flags.intersects(move_flags::FALLING_FAR) || mv.vertical_speed != 0.0);
+    // Whether the fall stage claims every re-pick (`0x723350`). It also gates the deferred-cache
+    // consumer: a parked clip never plays mid-air.
+    let air = mv.air(drv.jump_arc);
+    let falls = air.falls;
+    // A landing with an anim (`0x73d320`-`0x73d32e`) ends the arc this frame.
+    let was_loud = std::mem::replace(&mut drv.was_loud, air.lands_loud);
+    let touchdown = was_loud && (mv.landed || !(falling || falls));
+    if launched || mv.landed || !falls {
+        drv.fall_picked = false;
+    }
+    // The move event's direct play of the arc's anim is due once, as the arc takes it; a model
+    // swapped mid-arc plays its old anim again instead (`0x73e765`).
+    let arc = current_special(&mv, drv.jump_arc)
+        .filter(|s| matches!(s, select::Special::Jump | select::Special::Fall));
+    let arc_start = std::mem::replace(&mut drv.last_arc, arc) != arc || launched || mv.landed;
+    let arc_start = arc_start && swap_replay.is_none();
     // A stationary unit easing its yaw reads as turning, so it shuffles, and each return to Stand
     // re-rolls the fidget. Gated like the reference's shuffle: no combat or cast. A positive step
     // is counterclockwise, turning left.
@@ -1158,12 +1180,10 @@ fn drive_unit(
         drv.pick_key = None;
         return;
     }
-    // A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which the
-    // airborne freeze then holds.
-    if let Some(id) = swap_replay
-        .and_then(|r| r.torso)
-        .filter(|_| first && airborne_frozen)
-    {
+    // A swap mid-fall (`0x73e75a`) plays the old torso anim again on the rebuilt model
+    // (`0x73e765`), which holds until the next re-pick.
+    let mut replayed = false;
+    if let Some(id) = swap_replay.and_then(|r| r.torso).filter(|_| first && falls) {
         let dir = resolved(anims, id, catalog);
         if let Some(c) = anims.find(dir.id) {
             let active = tr.play(&mut player, c.node, Duration::from_secs_f32(c.blend_time));
@@ -1172,6 +1192,7 @@ fn drive_unit(
             }
             apply_direction(&mut player, c, dir, 1.0);
             drv.gait = Some(id);
+            replayed = true;
         }
     }
 
@@ -1234,7 +1255,7 @@ fn drive_unit(
     } else {
         current_special(&mv, drv.jump_arc)
     };
-    // The chain calls loot before standState, after the airborne freeze: a looting unit kneels
+    // The chain calls loot before standState, after the fall stage: a looting unit kneels
     // rather than sits, but still jumps.
     let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
 
@@ -1308,14 +1329,13 @@ fn drive_unit(
     // refused by what the turn's own play is refused for (`0x71de90`).
     let polls_turn = mv.stand_state == 0
         && !(is_self && looting)
-        && !mv.flying
-        && !mv.flags.intersects(move_flags::HOVER)
         && !unsplit
-        && !drv.arm.hold.holds()
-        && !matches!(drv.mode, Mode::Land { id: 39, .. })
-        && !drv
-            .torso_anim(&tr, anims)
-            .is_some_and(|id| move_event::refuses_turn(select::behavior_of(id, catalog)));
+        && move_event::may_turn(
+            &mv,
+            drv.arm.hold.holds() || matches!(drv.mode, Mode::Land { id: 39, .. }),
+            drv.torso_anim(&tr, anims)
+                .map(|id| select::behavior_of(id, catalog)),
+        );
     let turn = if polls_turn {
         move_event::polled_turn(mv.flags)
     } else {
@@ -1331,7 +1351,7 @@ fn drive_unit(
         turn_latch: facing_step.is_some()
             && !mv.flags.intersects(move_flags::TURN_LATCH_VOID)
             && mv.stand_state == 0,
-        falling: airborne_frozen,
+        falling: falls,
         cast_anim: cast_hold.is_some(),
         channeling: store.is_some_and(|s| s.0.unit_channel_spell() != 0),
         attacking: engaged,
@@ -1411,11 +1431,11 @@ fn drive_unit(
         .unwrap_or_default();
     requests.extend(defense.map(|id| Arm::Play(id, None, false)));
     // The deferred cache (`+0xd60`): once no one-shot is live, the parked combat clip plays. Fresh
-    // requests supersede it. Never mid-air: the read is past the airborne freeze, so the landing
+    // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
     // play clears it.
     if requests.is_empty()
         && drv.deferred.is_some()
-        && !airborne_frozen
+        && !falls
         && live_oneshot(&drv, &player, &tr, anims, catalog).is_none()
     {
         requests.extend(drv.deferred.take().map(|id| Arm::Play(id, None, false)));
@@ -1435,10 +1455,11 @@ fn drive_unit(
                 // The cast clear's re-pick (`0x7fec7a`) is an unconditional `0x73ac30` under the
                 // kit's columns (`0x7fec68`), so it forces the chooser whatever the key fields do.
                 drv.pick_key = None;
-                // A base arm clears the cache; mid-arc the airborne freeze keeps bone 0.
+                // A base arm clears the cache; mid-air the pick over a one-shot is Fall 40
+                // (`0x724266`).
                 drv.deferred = None;
                 rearmed = true;
-                if matches!(drv.mode, Mode::Swing { under: None, .. }) && !airborne_frozen {
+                if mode::swing_repicks(drv.mode) {
                     drv.mode = Mode::Gait;
                     drv.gait = None;
                 }
@@ -1701,7 +1722,7 @@ fn drive_unit(
     }
 
     // A Special edge is a normal play, so it clears the deferred cache; the level does not, as the
-    // airborne freeze issues no plays mid-arc.
+    // fall stage picks none over its own anims (`0x724250`).
     let special_edge = special != drv.last_special;
     drv.last_special = special;
     if special_edge {
@@ -1802,15 +1823,15 @@ fn drive_unit(
 
     // The interact target's set and clear re-pick the base at once (`0x51fdaf`, `0x518db0`), over a
     // live one-shot as any base arm; the forced key change runs the chooser next pass whatever the
-    // state emote did (`0x73ac30`). A pose under the one-shot re-picks to its own id and an
-    // airborne unit to the freeze, which cut nothing.
+    // state emote did (`0x73ac30`). A pose under the one-shot re-picks to its own id, which cuts
+    // nothing.
     let interacting = interact == Some(entity);
     if repicks.contains(&entity) && !latched {
         // The set re-picks with the NPC named, so it ends a hold; the clear re-picks with it still
         // named, so the state stays passed over until the next re-pick.
         drv.interact_hold = !interacting;
         drv.pick_key = None;
-        if matches!(drv.mode, Mode::Swing { under: None, .. }) && !airborne_frozen {
+        if mode::swing_repicks(drv.mode) {
             drv.deferred = None;
             drv.mode = Mode::Gait;
             drv.gait = None;
@@ -1888,7 +1909,11 @@ fn drive_unit(
             seat_once,
             looting: looting && !casting_over_movement,
             engaged,
-            airborne_frozen: airborne_frozen && !casting_over_movement,
+            falls: falls && !casting_over_movement,
+            touchdown: touchdown && !casting_over_movement,
+            arc_start,
+            replayed,
+            past_landing,
             auto_repeat,
             latched,
             casting_over_movement,
@@ -1913,6 +1938,10 @@ fn drive_unit(
         &mut player,
         rng,
     );
+    // A pick still owed reads the halt's move on the next pass.
+    if !(drv.mode == Mode::Gait && drv.gait.is_none()) {
+        drv.halted_walk = None;
+    }
     if drv.mode != mode_before && benilla_assets::trace::enabled() {
         benilla_assets::trace::line(
             "fct",

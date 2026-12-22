@@ -124,6 +124,7 @@ mod tests {
             speed: 0.0,
             base_speed: None,
             vertical_velocity: 0.0,
+            air: None,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
             pending: std::collections::VecDeque::new(),

@@ -11,8 +11,8 @@ use crate::sound::EmoteSounds;
 
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, DEATH, STAND};
 use super::super::{
-    anim_kit_flag, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold, MovementState,
-    Wielded,
+    anim_kit_flag, move_event, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold,
+    MovementState, Wielded,
 };
 use super::play::{
     apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id,
@@ -45,7 +45,17 @@ pub(super) struct Frame<'a> {
     pub(super) seat_once: Option<u16>,
     pub(super) looting: bool,
     pub(super) engaged: bool,
-    pub(super) airborne_frozen: bool,
+    /// Whether the fall stage claims the pick (`0x7245a5`, `0x723350`).
+    pub(super) falls: bool,
+    /// Whether an arc that lands with an anim ended this pass (`0x73d320`).
+    pub(super) touchdown: bool,
+    /// Whether the move event's own play of the arc's Special is due (`0x73ed7f`, `0x73edab`).
+    pub(super) arc_start: bool,
+    /// Whether a rebuilt model took its old torso anim again this pass (`0x73e765`), which is no
+    /// re-pick.
+    pub(super) replayed: bool,
+    /// Whether a move event came after this pass's landing.
+    pub(super) past_landing: bool,
     pub(super) auto_repeat: bool,
     /// An outranking vehicle's latched cast anim: only its own end moves bone 0.
     pub(super) latched: bool,
@@ -134,7 +144,7 @@ impl PickKey {
                 .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
         // A cast's own play cuts a fall's frozen gait (`0x73b35d`, #1222); the pin waits for the end
         // of the freeze instead, so its change is held back until then.
-        let (cast, cast_start) = drv.pick_key.filter(|_| f.airborne_frozen).map_or_else(
+        let (cast, cast_start) = drv.pick_key.filter(|_| f.falls).map_or_else(
             || {
                 let hold = f.cast_hold.map(|h| (h.anim_id, h.play.0, h.seq));
                 (hold, f.cast_start)
@@ -185,6 +195,12 @@ fn state_anim(f: &Frame<'_>) -> Option<u16> {
     })
 }
 
+/// Whether a re-pick cuts the full-body one-shot of `mode`: it does, but over a pose, which picks
+/// its own id again.
+pub(super) fn swing_repicks(mode: Mode) -> bool {
+    matches!(mode, Mode::Swing { under, .. } if !matches!(under, Some(select::Special::Pose(_))))
+}
+
 /// Run one frame of the mode machine over `drv`.
 pub(super) fn run(
     f: Frame<'_>,
@@ -209,7 +225,11 @@ pub(super) fn run(
         seat_once,
         looting,
         engaged,
-        airborne_frozen,
+        falls,
+        touchdown,
+        arc_start,
+        replayed,
+        past_landing,
         auto_repeat,
         latched,
         casting_over_movement,
@@ -260,7 +280,7 @@ pub(super) fn run(
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
     let key = PickKey::of(&f, drv, player);
     let prev_key = drv.pick_key;
-    let event = prev_key != Some(key);
+    let event = prev_key != Some(key) && !replayed;
     drv.pick_key = Some(key);
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
     // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
@@ -352,7 +372,7 @@ pub(super) fn run(
     match drv.mode {
         Mode::Entering(sp) => {
             // A swim re-latch lets JumpStart play out and the swim gait resume at its end, as the
-            // reference plays it; the byte reading, a cut where the airborne freeze releases, does
+            // reference plays it; the byte reading, a cut where the fall ends, does
             // not reproduce that. A ground landing, a water exit or a new Special still cuts.
             let swim_relatch_hold = sp == select::Special::Jump
                 && special.is_none()
@@ -378,6 +398,7 @@ pub(super) fn run(
                     &mut drv.frozen,
                     override_id,
                     override_raw,
+                    past_landing,
                 );
             } else if oneshot_finished(player, anims, base(sp.enter()), catalog) {
                 play(
@@ -395,6 +416,16 @@ pub(super) fn run(
                 );
                 drv.mode = Mode::Looping(sp);
             }
+        }
+        Mode::Looping(select::Special::Fall)
+            if drv.fall_picked && special != Some(select::Special::Fall) && falls =>
+        {
+            // The stage's own Fall 40 plays on; the base is airborne, so it picks none (`0x724250`).
+        }
+        Mode::Looping(select::Special::Fall) if special.is_none() && !touchdown => {
+            // The fall ended with no landing anim: its end re-picks (`0x73d34d`, `0x73ede4`).
+            drv.mode = Mode::Gait;
+            drv.gait = None;
         }
         Mode::Looping(sp) => {
             if special != Some(sp) {
@@ -415,6 +446,7 @@ pub(super) fn run(
                     &mut drv.frozen,
                     override_id,
                     override_raw,
+                    past_landing,
                 );
             }
         }
@@ -475,6 +507,11 @@ pub(super) fn run(
         // A cleared anim-kit effect leaves an overridden looping one-shot playing (`0x743b40`,
         // `0x744bd0` only unlink the effect) until the next base play (`0x7385c0`, `0x71e400`).
         Mode::Swing { id, under } => {
+            // A landing plays over any base (`0x73d387`, `0x73d3c1`).
+            let under =
+                under
+                    .or((touchdown && !mounted && seat_pose.is_none())
+                        .then_some(select::Special::Fall));
             if special != under {
                 // The replaced state changed: the next event play (a Special entry, the latch's
                 // Fall) takes bone 0 plainly, but a live cast or combat clip facing a locomotion
@@ -482,7 +519,11 @@ pub(super) fn run(
                 let incoming_locomotion = match (under, special) {
                     (_, Some(next)) => select::is_locomotion(next.enter()),
                     (Some(select::Special::Jump | select::Special::Fall), None) => {
-                        select::jump_land_pick(&mv, walk).is_some_and(select::is_locomotion)
+                        // With no landing anim the gait plays at once (`0x73d34d`).
+                        select::jump_land_pick(&mv, walk).map_or_else(
+                            || select::gait_is_locomotion(&mv, walk),
+                            select::is_locomotion,
+                        )
                     }
                     _ => false,
                 };
@@ -507,6 +548,7 @@ pub(super) fn run(
                         &mut drv.frozen,
                         override_id,
                         override_raw,
+                        past_landing,
                     )
                 } else if let Some(sp) = special {
                     enter_special(
@@ -525,11 +567,7 @@ pub(super) fn run(
                 } else {
                     Mode::Gait // unreachable: special != under with under None ⇒ special Some
                 };
-            } else if matches!(under, Some(select::Special::Jump | select::Special::Fall)) {
-                // The airborne freeze: nothing re-picks bone 0 mid-arc and a finished clip clamps.
-                // Fall plays once, at its latch, never per tick, so a clip armed after the latch
-                // holds until landing.
-            } else if let Some(sp) = under {
+            } else if let Some(sp @ select::Special::Pose(_)) = under {
                 // A pose under the one-shot: on finish, straight back to its loop, never the enter.
                 if oneshot_finished(player, anims, id, catalog) {
                     play(
@@ -547,17 +585,18 @@ pub(super) fn run(
                     );
                     drv.mode = Mode::Looping(sp);
                 }
-            } else if oneshot_finished(player, anims, id, catalog) || (moved && !airborne_frozen) {
+            } else if oneshot_finished(player, anims, id, catalog) || moved {
                 // A finished one-shot recomputes the base, fire clips too: bow ids reach the
                 // dispatcher through its deferred site, and 46/49/107 land on slot 22, a base
                 // recompute with no id, so a shooter re-pulls. A move event re-picks the base over
-                // any one-shot (`0x73ac30`), but mid-air, where the chooser picks none.
+                // any one-shot (`0x73ac30`). Mid-air both pick Fall 40 (`0x724266`).
                 if moved {
                     // The re-arm is a normal play, so the deferred-combat cache clears with it.
                     drv.deferred = None;
                     // Only a locomotion re-arm moves a live cast or combat clip to the key-bone;
-                    // Stand overwrites it, and a finished clip reads as id −1, so it never moves.
-                    if select::gait_is_locomotion(&mv, walk) && !casting_over_movement {
+                    // Stand and Fall overwrite it, and a finished clip reads as id −1, so it never
+                    // moves.
+                    if !falls && select::gait_is_locomotion(&mv, walk) && !casting_over_movement {
                         transplant_up(drv, player, tr, anims, entity, id);
                     }
                 }
@@ -581,7 +620,32 @@ pub(super) fn run(
             }
             // 12340 re-picks only on its events (`0x73ac30`'s callers); between them the pick
             // holds, a one-shot included, until its end re-picks (`0x73ba72`).
-            if drv.gait.is_some() && !event {
+            if drv.gait.is_some() && !event && !touchdown {
+                drv.anim_stand_state = mv.stand_state;
+                return;
+            }
+            // A landing plays its anim over any base (`0x73d387`, `0x73d3c1`).
+            if touchdown && special.is_none() && !mounted && seat_pose.is_none() {
+                drv.mode = leave_special(
+                    &mut drv.arm,
+                    select::Special::Fall,
+                    None,
+                    moving,
+                    relaxed,
+                    &mv,
+                    walk,
+                    tr,
+                    player,
+                    anims,
+                    catalog,
+                    rng,
+                    &mut drv.loop_window,
+                    &mut drv.frozen,
+                    override_id,
+                    override_raw,
+                    past_landing,
+                );
+                drv.gait = None;
                 drv.anim_stand_state = mv.stand_state;
                 return;
             }
@@ -589,9 +653,9 @@ pub(super) fn run(
             // The move events play JumpStart (37) and Fall (40) directly through `0x7385c0`
             // (`0x73ed7f`, `0x73edab`, `0x73eedd`), not the chooser: they cut a held Birth or
             // Submerge and clear its bit (`0x73be5d`, `0x73be6d`), ahead of the `0x71dffc` claim.
-            if let Some(sp) =
-                special.filter(|sp| matches!(sp, select::Special::Jump | select::Special::Fall))
-            {
+            if let Some(sp) = special.filter(|sp| {
+                arc_start && matches!(sp, select::Special::Jump | select::Special::Fall)
+            }) {
                 drv.mode = enter_special(
                     &mut drv.arm,
                     sp,
@@ -633,6 +697,37 @@ pub(super) fn run(
                 return;
             }
             let submerge_anim = submerge.flatten();
+            // The fall stage (`0x7245a5`), ahead of every gait and pin: an airborne anim on the base
+            // stays (`0x724250`), over any other it picks Fall 40 (`0x724266`).
+            if falls && !claimed && !mounted && seat_pose.is_none() {
+                let playing = tr
+                    .get_main_animation()
+                    .and_then(|n| anims.clips.iter().find(|c| c.node == n))
+                    .map(|c| c.anim_id);
+                if let Some(id) =
+                    playing.filter(|&id| select::is_airborne(select::behavior_of(id, catalog)))
+                {
+                    drv.gait = Some(id);
+                } else if !drv.arm.refuses() {
+                    drv.mode = enter_special(
+                        &mut drv.arm,
+                        select::Special::Fall,
+                        relaxed,
+                        tr,
+                        player,
+                        anims,
+                        catalog,
+                        rng,
+                        &mut drv.loop_window,
+                        override_id,
+                        override_raw,
+                    );
+                    drv.fall_picked = true;
+                    drv.gait = None;
+                    drv.deferred = None;
+                }
+                return;
+            }
             if let Some(sp) = special.filter(|_| !claimed) {
                 drv.mode = enter_special(
                     &mut drv.arm,
@@ -648,15 +743,10 @@ pub(super) fn run(
                     override_raw,
                 );
                 drv.gait = None;
-            } else if !claimed && airborne_frozen && drv.gait.is_some_and(|g| g != DEATH) {
-                // The step-off arc's airborne freeze, right after the death legs:
-                // `FALLING && (FALLING_FAR || vz ≠ 0)` holds the takeoff gait against every pin
-                // until touchdown. Death is excluded: a mid-air revive must re-select.
             } else {
-                // The ordinary pick, which a step-off landing also takes: the land dispatcher plays
-                // nothing for an unlatched arc, so an unchanged target keeps its clip (a re-pick
-                // would restart it) and changed keys cross-fade. A fresh walk-off's vz == 0
-                // substep, which the freeze gate leaves uncovered, takes this pick too.
+                // The ordinary pick, which a step-off's re-picks take too, its fall being none until
+                // it is far (`0x723350`): an unchanged target keeps its clip and a changed one
+                // cross-fades.
                 //
                 // Ready pick (visFlag 0): a disarmed unit stands in ReadyUnarmed(25).
                 let ready =
@@ -683,7 +773,16 @@ pub(super) fn run(
                 // and `/stand`'s state 26) is the resolver: it claims the base ahead of the idle
                 // fallbacks (swim, prowl, Stand) and behind everything else in the chain.
                 let state_anim = state_anim(&f);
-                let base = base_candidates(&mv, walk, ready, ranged_load, state_anim);
+                // The shuffle is refused by what the poll is refused by (`0x71e186`).
+                let mut turning = mv;
+                if !move_event::may_turn(
+                    &mv,
+                    drv.arm.hold.holds(),
+                    torso.map(|id| select::behavior_of(id, catalog)),
+                ) {
+                    turning.flags &= !(move_flags::LEFT | move_flags::RIGHT);
+                }
+                let base = base_candidates(&turning, walk, ready, ranged_load, state_anim);
                 let cands = base.as_slice();
                 // The stationary cast/channel pin (`[unit+0xb4]`), full-body over the Ready and
                 // state-emote idles; a held cast splits onto the torso on `0x2e0000f`
@@ -781,19 +880,6 @@ pub(super) fn run(
                     None => cands,
                 };
                 let target = cands[0];
-                // A turn shuffle ends at its own clip window, not with the turn: the reference's
-                // per-frame tail can start one but not stop it (stopping needs a turn bit), and the
-                // completion callback ends it, so a step lasts `ceil(t_turn / span) · span`. Only
-                // against Stand: other targets arrive through the base recompute's edge sites at
-                // once.
-                let target = match drv.gait {
-                    Some(g @ (select::SHUFFLE_LEFT | select::SHUFFLE_RIGHT))
-                        if target == STAND && !window_complete(drv, player) =>
-                    {
-                        g
-                    }
-                    _ => target,
-                };
                 // Each candidate in priority order, through the model's baked fallback first.
                 let clip = cands.iter().find_map(|&id| {
                     let dir = resolved(anims, id, catalog);
@@ -920,16 +1006,6 @@ fn play_direct_base(
     drv.mode = Mode::Gait;
     drv.gait = Some(target);
     drv.deferred = None;
-}
-
-/// Whether the base's looping clip has run its replay window, `windowHi = windowLo + span·R`;
-/// `true` when there is no window to wait on.
-fn window_complete(drv: &AnimDriver, player: &AnimationPlayer) -> bool {
-    drv.loop_window.is_none_or(|(node, budget)| {
-        player
-            .animation(node)
-            .is_none_or(|a| a.completions() >= budget)
-    })
 }
 
 /// Whether a flag change cuts JumpEnd 39 as an approximation of its hold bit `0x4` (`0x7380c2`,

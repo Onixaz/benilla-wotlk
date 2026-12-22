@@ -1558,7 +1558,7 @@ fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {
     );
 }
 
-/// Only a rise past the threshold launches, so a step-off keeps its freeze.
+/// Only a rise past the threshold launches, so a step-off keeps its gait.
 #[test]
 fn a_deepening_step_off_fall_never_becomes_a_jump() {
     let mut app = app();
@@ -1576,7 +1576,7 @@ fn a_deepening_step_off_fall_never_becomes_a_jump() {
         assert_eq!(
             mode(&app),
             super::super::select::Mode::Gait,
-            "a step-off fall keeps its frozen gait at vz={vz}"
+            "a step-off fall keeps its gait at vz={vz}"
         );
     }
 }
@@ -2694,9 +2694,11 @@ fn death_unsets_the_torso_overlay_and_its_fade() {
     }
 }
 
-/// On a step-off arc no pin swaps the gait mid-air; the cast pin applies at touchdown.
+/// A step-off starts its fall with no vertical speed (`0x98b720`), so it is none to the chooser
+/// (`0x723350`) until it is far, whatever its speed by then: with no event the gait holds, and an
+/// event picks the ordinary gait or pin at once.
 #[test]
-fn the_step_off_arc_freezes_the_gait_against_live_pins() {
+fn a_step_off_re_picks_as_on_the_ground_until_its_fall_is_far() {
     let mut app = app();
     let unit = app
         .world_mut()
@@ -2711,12 +2713,14 @@ fn the_step_off_arc_freezes_the_gait_against_live_pins() {
     app.update(); // settle: Stand
     let gait = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().gait;
     assert_eq!(gait(&app), Some(0));
-    // A step-off, no jump arc, with vz ≠ 0: the freeze holds.
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: -3.0,
         ..Default::default()
     });
+    app.update();
+    app.update();
+    assert_eq!(gait(&app), Some(0), "the fall's start is no event");
     app.world_mut().entity_mut(unit).insert(CastHold {
         ranged: false,
         start_anim: None,
@@ -2727,16 +2731,12 @@ fn the_step_off_arc_freezes_the_gait_against_live_pins() {
     });
     app.update();
     app.update();
-    assert_eq!(
-        gait(&app),
-        Some(0),
-        "the selector never re-picks mid-air — the takeoff gait holds"
-    );
+    assert_eq!(gait(&app), Some(51), "the cast's re-pick takes its pin");
     app.world_mut()
         .entity_mut(unit)
         .insert(MovementState::default());
     app.update();
-    assert_eq!(gait(&app), Some(51), "the pin lands with the unit");
+    assert_eq!(gait(&app), Some(51), "a quiet landing re-picks nothing");
 }
 
 /// The client clears the deferred cache only at plays, so a mid-air park lives until the land pick.
@@ -2797,7 +2797,7 @@ fn a_midair_deferred_park_survives_the_level_and_dies_at_the_landing_play() {
     );
 }
 
-/// The cache's consuming read sits below the airborne freeze, so a mid-air park never plays
+/// The cache's consuming read waits for the fall's end, so a mid-air park never plays
 /// mid-air, and the landing's play clears it.
 #[test]
 fn a_midair_park_is_not_consumed_before_landing() {
@@ -2823,7 +2823,7 @@ fn a_midair_park_is_not_consumed_before_landing() {
     assert_eq!(
         drv(&app, unit).deferred,
         Some(16),
-        "the freeze blocks the consuming read — the park waits mid-air"
+        "the fall blocks the consuming read — the park waits mid-air"
     );
     assert!(
         drv(&app, unit).overlay.is_none(),
@@ -6702,12 +6702,14 @@ fn a_swap_carries_a_death_under_half_played() {
     assert_eq!(carried(&app).restart, None, "past half");
 }
 
-/// A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which the
-/// step-off freeze then holds; a grounded swap picks afresh.
+/// A swap mid-fall plays the old torso anim again on the rebuilt model (`0x73e765`), which holds
+/// with no event; a grounded swap picks afresh, as does one on a step-off, no fall yet
+/// (`0x73e75a` through `0x723350`).
 #[test]
 fn a_swap_mid_fall_keeps_the_torso_anim() {
     use super::super::SwapReplay;
-    for falling in [false, true] {
+    let far = move_flags::FALLING | move_flags::FALLING_FAR;
+    for (flags, want) in [(MoveFlags::empty(), 0), (move_flags::FALLING, 0), (far, 6)] {
         let mut app = app();
         let (unit, _) = spawn_mortal(&mut app, false, 0);
         app.world_mut().entity_mut(unit).insert((
@@ -6716,19 +6718,14 @@ fn a_swap_mid_fall_keeps_the_torso_anim() {
                 torso: Some(6),
             },
             MovementState {
-                flags: if falling {
-                    move_flags::FALLING
-                } else {
-                    MoveFlags::empty()
-                },
+                flags,
                 vertical_speed: -3.0,
                 ..Default::default()
             },
         ));
         app.update();
         app.update();
-        let want = if falling { 6 } else { 0 };
-        assert_eq!(gait_of(&app, unit), Some(want), "falling {falling}");
+        assert_eq!(gait_of(&app, unit), Some(want), "{flags:?}");
     }
 }
 
@@ -10631,9 +10628,9 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             "flying spline (0x740ba0, 0x73c8e0, 0x740cc5)",
             None,
             Box::new(|app, unit| {
-                // A still spline (zero length): only `flying` changes, not speed or flags.
+                // Fly takes a move (`0x71705d`), which a path of some length sets.
                 app.world_mut().entity_mut(unit).insert(crate::net::Spline {
-                    points: vec![[0.0; 3]],
+                    points: vec![[0.0; 3], [7.0, 0.0, 0.0]],
                     start: std::time::Instant::now(),
                     duration: std::time::Duration::from_secs(1),
                     id: 1,

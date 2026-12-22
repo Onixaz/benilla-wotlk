@@ -241,9 +241,9 @@ fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBo
     let Ok((entity, mut transform, spline, _, motion, twist, _, cue)) = q.single_mut() else {
         return;
     };
-    if std::mem::take(&mut player.driven.repick) {
+    if let Some(found) = player.driven.repick.take() {
         if let Some(mut cue) = cue {
-            *cue = MoveEventCue::next();
+            *cue = found;
         }
     }
     let p = &*player;
@@ -262,6 +262,7 @@ fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBo
         motion.speed = b.move_speed(false) as f32;
         motion.base_speed = None;
         motion.vertical_speed = p.vel_y;
+        motion.air = Some(crate::creature_anim::AirState::of(b));
         motion.landed = false;
         motion.flags = p.move_flags;
         motion.stand_state = 0;
@@ -310,7 +311,7 @@ fn take_held(
     net: &NetCommands,
 ) -> u8 {
     // Built, the move re-picks the base (`0x73d28c`), whenever its packet came.
-    player.driven.repick = true;
+    player.driven.repick.event(true);
     match ride {
         HeldRide::Create(c) => {
             // `0x6f1240`: our own create's path, as it copies any unit's.
@@ -546,7 +547,7 @@ fn legacy_seat_ride(
         }
         None if player.server_riding => {
             // The path's end stops the move, an event of its own (`0x6eb1f5`).
-            player.driven.repick = true;
+            player.driven.repick.event(true);
             player.pos = transform.translation;
             player.face_yaw = yaw_of(transform.rotation);
             player.model_yaw = player.face_yaw;

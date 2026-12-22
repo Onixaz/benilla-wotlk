@@ -486,7 +486,7 @@ pub(super) fn oneshot_finished(
 }
 
 /// Whether bone 0 holds `sp`'s own enter or loop clip, compared on the resolved id so a rolled
-/// variation counts. The airborne freeze must still only that clip: a refused arc leaves the locked
+/// variation counts. Leaving an arc must still only that clip: a refused arc leaves the locked
 /// clip on bone 0, and a stilled clip never finishes, so it would never release the lock.
 pub(super) fn holds_own_clip(
     anims: &ModelAnimations,
@@ -679,7 +679,8 @@ pub(super) fn enter_special(
 }
 
 /// Leaves Special `sp`, returning the mode to adopt: a new Special's entry, the land pick after an
-/// airborne state, the gait for a pose cut by movement, else `sp`'s exit one-shot.
+/// airborne state, the gait for a pose cut by movement, else `sp`'s exit one-shot. `past_landing`
+/// is a re-pick that came after the landing.
 pub(super) fn leave_special(
     lock: &mut BaseArm,
     sp: Special,
@@ -697,6 +698,7 @@ pub(super) fn leave_special(
     frozen: &mut Option<bevy::animation::graph::AnimationNodeIndex>,
     override_id: Option<u16>,
     override_raw: Option<u16>,
+    past_landing: bool,
 ) -> Mode {
     // Stills the cut airborne clip, so the gait fades in over a held kick as the reference shows.
     // How the reference holds it is untraced, and it is no pose snapshot (its blend source keeps
@@ -741,9 +743,10 @@ pub(super) fn leave_special(
             override_raw,
         )
     } else if matches!(sp, Special::Jump | Special::Fall) {
-        // The land pick at touchdown, freely overwritten by any re-pick. A backpedal, a walk or a
-        // walking pace picks none and the gait starts at once.
-        match jump_land_pick(mv, walk) {
+        // The land pick at touchdown. A backpedal, a walk or a walking pace picks none and the gait
+        // starts at once, as it does over JumpLandRun (187), which holds no bit, when a re-pick came
+        // after the landing (`0x73d3c1`, then `0x741096`).
+        match jump_land_pick(mv, walk).filter(|&id| id != 187 || !past_landing) {
             Some(id) => {
                 play_requested(
                     lock,
