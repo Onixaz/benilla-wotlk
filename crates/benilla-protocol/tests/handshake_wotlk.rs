@@ -204,7 +204,7 @@ fn the_roster_reads_in_the_wotlk_layout() {
         vec![],
         vec![
             // An unparsed packet ahead of the roster is skipped.
-            (opcode::SMSG_TUTORIAL_FLAGS, vec![0; 32]),
+            (opcode::SMSG_SET_FACTION_STANDING, vec![0; 12]),
             (opcode::SMSG_CHAR_ENUM, roster),
         ],
     );
@@ -215,6 +215,30 @@ fn the_roster_reads_in_the_wotlk_layout() {
         .map(|c| (c.name.as_str(), c.race, c.flags, c.equipment[18].display_id))
         .collect();
     assert_eq!(got, [("Orc", 2, 0x2000, 518), ("Draenei", 11, 0x2000, 518)]);
+}
+
+/// AzerothCore sends the tutorial flags once, behind the auth response, the addon info and the cache
+/// version and ahead of the character list: they are kept for the world entry.
+#[test]
+fn the_tutorial_flags_ahead_of_the_roster_are_kept() {
+    let flags: Vec<u8> = (1..=32).collect();
+    let (addr, _seen) = fake_server(
+        vec![],
+        vec![
+            // One record: state 2, no key, no URL; then no banned add-ons.
+            (
+                opcode::SMSG_ADDON_INFO,
+                vec![2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            ),
+            (opcode::SMSG_CLIENTCACHE_VERSION, vec![1, 0, 0, 0]),
+            (opcode::SMSG_TUTORIAL_FLAGS, flags.clone()),
+            (opcode::SMSG_CHAR_ENUM, vec![0]),
+        ],
+    );
+    let mut session = WorldSession::connect(&addr, "one", SESSION_KEY, REALM_ID).unwrap();
+    assert!(session.char_enum().expect("roster").is_empty());
+    assert_eq!(session.take_tutorial_flags(), Some(flags));
+    assert_eq!(session.take_tutorial_flags(), None, "taken once");
 }
 
 #[test]
