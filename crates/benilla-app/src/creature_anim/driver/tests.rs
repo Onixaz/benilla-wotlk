@@ -7478,6 +7478,52 @@ fn submerge_and_emerge_one_shots_play_through_before_the_next_pick() {
     assert_eq!(gait_of(&app, unit), Some(0), "Emerge ended: Stand");
 }
 
+/// A movement-flag change that clears ROOT re-picks the base: 12340 re-picks on an unroot even
+/// though the move-event switch `0x73ed10` has no unroot case. `SMSG_SPLINE_MOVE_UNROOT` (0x304)
+/// is handled by `0x741c30` into `0x740ba0`: `0x740bf9` calls the unroot `0x6eba20`, `0x740cba`
+/// calls `0x73ed10` (plain return) and `0x740cc5` calls `0x73ac30` unconditionally. `MSG_MOVE_UNROOT`
+/// (0xed) is handled by `0x741b60` into `0x740d30`: `0x740ee5` calls `0x7188f0` (its `0x6ee620`
+/// returns 1 when the status update applies), then `0x74108b` calls `0x73ed10` and `0x741096`
+/// calls `0x73ac30`. Emerge (224) arms no hold bit (`0x7380ad` sets 0x8 for Birth 127, `0x7380e7`
+/// sets 0x400000 for Submerge 201), so the chooser picks Stand and cuts it.
+#[test]
+fn an_unroot_re_picks_the_base_and_cuts_an_unheld_emerge() {
+    let mut app = app();
+    let (unit, nodes) = spawn_submerger(&mut app, false, true);
+    app.update();
+    let set_state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags,
+            stand_state,
+            ..Default::default()
+        });
+    };
+    // Submerge (201) while rooted, then Submerged (202).
+    set_state(&mut app, move_flags::ROOT, 9);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(201), "entering 9: Submerge");
+    assert_eq!(hold_bits(&app, unit) & 0x40_0000, 0x40_0000);
+    advance(&mut app, 2500);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(202), "Submerge ended: Submerged");
+    // Leaving 9 for 0 plays Emerge (224) directly; it arms no hold bit.
+    set_state(&mut app, move_flags::ROOT, 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(224), "leaving 9: Emerge");
+    assert!(plays_node(&app, unit, nodes[&224]));
+    assert_eq!(
+        hold_bits(&app, unit) & 0x40_0008,
+        0,
+        "Emerge arms no hold bit"
+    );
+    // The unroot alone, with every other input unchanged, re-picks Stand (`0x740cc5`).
+    set_state(&mut app, MoveFlags::empty(), 0);
+    app.update();
+    assert_eq!(gait_of(&app, unit), Some(0), "the unroot re-picks Stand");
+    assert!(plays_node(&app, unit, nodes[&0]));
+    assert!(!plays_node(&app, unit, nodes[&224]), "Emerge cut");
+}
+
 /// Registers the aura-state kit's production systems and messages on the driver's test app.
 fn aura_kit_messages(app: &mut App) {
     app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>()
