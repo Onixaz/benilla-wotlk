@@ -709,6 +709,7 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
             spell_id,
             cast_count,
             failed_ours && cast_count != 0,
+            None,
         );
         // Past the routine, a failure other than not-ready of a cooldown-on-event spell drops its on-hold record, then signals (`0x809bd5`-`0x809c05`).
         if !success && reason != Some(0x3c) && on_event {
@@ -727,18 +728,21 @@ enum ChainAction {
 }
 
 /// Our cast's finish (`0x8054f0`), each call a step: the `modalNextSpell` chain (`0x80551e`-`0x80559f`), then the record's release (`0x8055a2`), then the selection update when `select` (`0x8055b5`).
+/// `unit` names our controlled pet or vehicle when it cast: the chained spell goes out with that
+/// unit as caster (`0x805597`), the player's otherwise.
 fn finish_ours(
     ui: &mut crate::ui_script::live::UiEvents,
     spell_id: u32,
     cast_count: u8,
     select: bool,
+    unit: Option<u64>,
 ) {
     use crate::net::handlers::step;
     ui.world(move |world| {
         match step(world, modal_chain, (spell_id, cast_count)).flatten() {
             Some(ChainAction::AttackIcon) => chain_attack_icon(world),
             Some(ChainAction::Cast(next)) => {
-                step(world, send_chained, next);
+                step(world, send_chained, (next, unit));
             }
             None => {}
         }
@@ -826,7 +830,7 @@ pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32) {
     match step(world, cursor_chain, spell_id).flatten() {
         Some(ChainAction::AttackIcon) => chain_attack_icon(world),
         Some(ChainAction::Cast(next)) => {
-            step(world, send_chained, next);
+            step(world, send_chained, (next, None));
         }
         None => {}
     }
@@ -846,15 +850,26 @@ fn select_now(mut ui: ResMut<crate::ui_script::live::UiEvents>) {
     crate::ui_action::signals::selection(&mut ui);
 }
 
-/// The `modalNextSpell` chain's send at the null target guid, through every rung a press takes; its `UNIT_SPELLCAST_SENT` in the handler's turn (`0x80b556`).
+/// The `modalNextSpell` chain's send at the null target guid, through every rung a press takes; its `UNIT_SPELLCAST_SENT` in the handler's turn (`0x80b556`). With `unit`, our controlled
+/// pet or vehicle casts it, as the finish passes its casting unit to the cast entry (`0x805597`).
 fn send_chained(
-    In(next): In<u32>,
+    In((next, unit)): In<(u32, Option<u64>)>,
     mut ladder: CastLadder,
     targeting: CastTargeting,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
-    let ctx = targeting.context();
-    ladder.send(next, &ctx, CastCommit::Spell);
+    if let Some(unit) = unit {
+        let owner_casts = ladder
+            .spells
+            .as_ref()
+            .and_then(|s| s.catalog.get(next))
+            .is_some_and(|d| d.attributes_ex6 & 0x4_0000 != 0);
+        let ctx = targeting.pet_context(unit, None, owner_casts);
+        ladder.send_pet(next, &ctx, unit);
+    } else {
+        let ctx = targeting.context();
+        ladder.send(next, &ctx, CastCommit::Spell);
+    }
     ladder.press.defer(&mut ui);
 }
 
@@ -888,7 +903,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
                 &mut l.ui,
             );
         }
-        let controlled_pet = is_charmed_unit(caster, &l.self_guid, &l.index, &sc.stores);
+        let controlled_pet = is_controlled_unit(caster, &l.self_guid, &l.index, &sc.stores);
         spell_start(
             caster,
             cast_count,
@@ -1130,12 +1145,25 @@ fn on_spell_failed(
             cast_count,
             reason,
         });
-        // Ours or our controlled pet/vehicle: the finish after the end's listeners
-        // (`0x809dc1` / `0x806bbe` -> `0x8054f0`, checking `0x7fe8d0`).
-        if l.self_guid.0 == Some(caster)
-            || is_charmed_unit(caster, &l.self_guid, &l.index, &sc.stores)
-        {
-            finish_ours(&mut l.ui, spell_id, cast_count, cast_count != 0);
+        // The finish after the end's listeners (`0x809dc1` / `0x806bbe` -> `0x8054f0`): ours or our
+        // controlled pet/vehicle's (`0x7fe8d0`) chains and selects, any other caster's releases its
+        // own record alone.
+        if l.self_guid.0 == Some(caster) {
+            finish_ours(&mut l.ui, spell_id, cast_count, cast_count != 0, None);
+        } else if is_controlled_unit(caster, &l.self_guid, &l.index, &sc.stores) {
+            finish_ours(
+                &mut l.ui,
+                spell_id,
+                cast_count,
+                cast_count != 0,
+                Some(caster),
+            );
+        } else {
+            l.ui.world(move |world| {
+                if let Some(mut pending) = world.get_resource_mut::<PendingCast>() {
+                    pending.release_of(spell_id, cast_count, caster);
+                }
+            });
         }
     }
 }
@@ -2188,26 +2216,26 @@ fn spell_go(
     let (cooldowns, spells, items, net_commands, pet_bar, spell_mods) = cooldown_ctx;
     // Ours or our controlled pet/vehicle (`0x7fe8d0`) ends in the finish (chain, release,
     // selection), a hidden go in the release alone (`0x80e650`-`0x80e686`, `0x80fe86`-`0x80fea9`).
+    // Any other caster's go releases that caster's own record there too (`0x8055a2`, `0x805100`).
     let ours = self_guid.0 == Some(caster);
-    let owned = ours || is_charmed_unit(caster, self_guid, index, stores);
+    let owned = ours || is_controlled_unit(caster, self_guid, index, stores);
     let finish = |ui: &mut crate::ui_script::live::UiEvents,
                   pending: &mut PendingCast,
                   queued_melee: &mut QueuedMeleeSpell| {
         if !owned {
+            pending.release_of(spell_id, cast_count, caster);
         } else if cast_flags & 1 != 0 {
             pending.release(spell_id, cast_count);
             if ours {
                 queued_melee.clear_if(spell_id);
             }
         } else {
-            finish_ours(ui, spell_id, cast_count, cast_count != 0);
+            let unit = (!ours).then_some(caster);
+            finish_ours(ui, spell_id, cast_count, cast_count != 0, unit);
         }
     };
     if !transports_here {
         finish(ui, pending, queued_melee);
-        if !owned && pet_bar.has_bar() && pet_bar.spells.pet_guid == caster {
-            pending.release(spell_id, cast_count);
-        }
         // The caster's cast state stays; the next start or end clears it (`0x805330`, `0x7fecc0`).
         if let Some(&e) = index.0.get(&caster) {
             if let Ok(&held) = casting.get(e) {
@@ -2380,11 +2408,6 @@ fn spell_go(
                 );
             }
         }
-    }
-    // The pet leg of the same insert: an independent `if`, not an else. Controlled units
-    // (`owned`) release inside `finish` at `0x80fe9d` after the end listeners.
-    if !owned && pet_bar.has_bar() && pet_bar.spells.pet_guid == caster {
-        pending.release(spell_id, cast_count);
     }
     if let Some(d) = display.filter(|_| pet_go_cooldown(caster, self_guid, index, stores)) {
         // No ranged pad: the reference is called on the self leg only. Op 11 still applies to both
@@ -2588,7 +2611,7 @@ fn cancel_auto_repeat(
 
 /// Whether `caster` is the active player's currently controlled unit (`0x7fe8d0`:
 /// `UNIT_FIELD_CHARM` when non-zero, else `UNIT_FIELD_SUMMON`).
-fn is_charmed_unit(
+fn is_controlled_unit(
     caster: u64,
     self_guid: &SelfGuid,
     index: &GuidIndex,
@@ -2857,6 +2880,157 @@ mod tests {
             }),
             "our go's finish chains"
         );
+    }
+
+    /// A controlled unit's finish chains with that unit as caster (`0x8054f0` passes its casting
+    /// unit to the cast entry at `0x805597`): our vehicle's go sends the chained spell as
+    /// `CMSG_PET_CAST_SPELL` for the vehicle, never as the player's `CMSG_CAST_SPELL`.
+    #[test]
+    fn a_controlled_units_go_chains_with_that_unit_as_caster() {
+        const ME: u64 = 0x10;
+        const VEHICLE: u64 = 0xF150_0081_2604_0277;
+        const BOLT: u32 = 133;
+        const NOVA: u32 = 122;
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let world = app.world_mut();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(SelfGuid(Some(ME)));
+        let charm = benilla_protocol::field::FIELD_UNIT_CHARM;
+        let me_e = world
+            .spawn((
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (charm, VEHICLE as u32),
+                    (charm + 1, (VEHICLE >> 32) as u32),
+                ])),
+                crate::net::SelfPlayer,
+            ))
+            .id();
+        let alive = benilla_protocol::field::FIELD_UNIT_HEALTH;
+        let veh_e = world
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (alive, 100),
+            ])))
+            .id();
+        {
+            let mut index = world.resource_mut::<GuidIndex>();
+            index.0.insert(ME, me_e);
+            index.0.insert(VEHICLE, veh_e);
+        }
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (
+                    BOLT,
+                    benilla_formats::SpellDisplay {
+                        modal_next_spell: NOVA,
+                        ..Default::default()
+                    },
+                ),
+                (NOVA, benilla_formats::SpellDisplay::default()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        world
+            .resource_mut::<PendingCast>()
+            .file(crate::spell::PendingRecord {
+                pet: true,
+                ..crate::spell::PendingRecord::player(BOLT, 5, VEHICLE)
+            });
+        crate::net::handlers::dispatch(
+            world,
+            vec![SessionEvent::SpellGo {
+                caster: VEHICLE,
+                cast_count: 5,
+                spell_id: BOLT,
+                cast_flags: 0,
+                server_time: 0,
+                hits: vec![],
+                misses: vec![],
+                reflects: vec![],
+                target: None,
+                go_target: None,
+                target_mask: 0,
+                src: None,
+                dest: None,
+                power: None,
+                ammo: None,
+                item_caster: None,
+                trajectory: None,
+                dest_counter: 0,
+                points: vec![],
+            }],
+        );
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                crate::net::ClientCommand::PetCastSpell {
+                    pet_guid: VEHICLE,
+                    spell_id: NOVA,
+                    ..
+                }
+            )),
+            "the vehicle casts the chained spell: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                crate::net::ClientCommand::CastSpell { spell_id: NOVA, .. }
+            )),
+            "the player never casts it: {sent:?}"
+        );
+    }
+
+    /// Another unit's go releases that unit's own record alone (`0x805180` matches the caster,
+    /// `0x8055a2` -> `0x805100`): our record of the same spell and count stays.
+    #[test]
+    fn another_units_go_releases_its_own_record_alone() {
+        const ME: u64 = 0x10;
+        const OTHER: u64 = 0xF130_0000_0000_0099;
+        const BOLT: u32 = 133;
+        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        let world = app.world_mut();
+        world.insert_resource(SelfGuid(Some(ME)));
+        let other_e = world.spawn_empty().id();
+        world.resource_mut::<GuidIndex>().0.insert(OTHER, other_e);
+        {
+            let mut pending = world.resource_mut::<PendingCast>();
+            pending.file(crate::spell::PendingRecord::player(BOLT, 5, ME));
+            pending.file(crate::spell::PendingRecord {
+                pet: true,
+                ..crate::spell::PendingRecord::player(BOLT, 5, OTHER)
+            });
+        }
+        crate::net::handlers::dispatch(
+            world,
+            vec![SessionEvent::SpellGo {
+                caster: OTHER,
+                cast_count: 5,
+                spell_id: BOLT,
+                cast_flags: 0,
+                server_time: 0,
+                hits: vec![],
+                misses: vec![],
+                reflects: vec![],
+                target: None,
+                go_target: None,
+                target_mask: 0,
+                src: None,
+                dest: None,
+                power: None,
+                ammo: None,
+                item_caster: None,
+                trajectory: None,
+                dest_counter: 0,
+                points: vec![],
+            }],
+        );
+        let pending = world.resource::<PendingCast>();
+        let left: Vec<_> = pending.records().iter().map(|r| r.caster).collect();
+        assert_eq!(left, [ME], "ours stays, the other unit's goes");
     }
 
     /// The finish's release unlinks the failed record alone (`0x8055a2` -> `0x805100`): a strike a failure listener queued again, under a new count, stays queued.
