@@ -331,9 +331,9 @@ pub(super) fn load_ingame_ui_with(
 /// this one has no row for. `version_check` is the persisted `checkAddonVersion`, since this VM
 /// has no CVar table yet at load.
 ///
-/// A machine that runs one file a [`UiLoad::step`], so the world-entry load can spread it over
-/// frames and report its progress, as the reference's TOC loader reports each file to the loading
-/// screen (`0x814340` -> `0x40af90`).
+/// A machine that runs one file a [`UiLoad::step`], so a world entry or a `/reload` can spread it
+/// over frames and report its progress, as the reference's TOC loader reports each file to the
+/// loading screen (`0x814340` -> `0x40af90`).
 pub(crate) struct UiLoad {
     stage: LoadStage,
     failures: Vec<String>,
