@@ -136,14 +136,19 @@ impl LightOwner {
     }
 
     /// Is the owner in this frame's scene, so its lights are linked? The reference's doodad walks
-    /// (`0x7987a0`, `0x799980`, and `0x799b70` for a culled building's props) submit a model that
+    /// (`0x7987a0`, `0x799980`, and `0x799b70` for a visited room's props) submit a model that
     /// passes its tests, and also one that fails them when it is pinned ([`Self::pinned`]) or its
     /// bounding-sphere centre is within [`KEEP_CULLED_WITHIN`] of the camera (`0x823f10(1)`); any
-    /// other culled model leaves the scene (`0x823f10(0)`).
-    pub fn lit(&self, in_view: bool, cam_pos: Vec3) -> bool {
-        in_view
-            || self.pinned
-            || self.fade.center.distance_squared(cam_pos) < KEEP_CULLED_WITHIN * KEEP_CULLED_WITHIN
+    /// other culled model leaves the scene (`0x823f10(0)`). Only a model a walk reaches is tested:
+    /// the room walk (`0x79a260`) runs `0x799b70` for each group on the frame's visited list
+    /// (`0xcdb088`, at `0x79a2eb`), so a prop in a room it does not visit is never submitted and
+    /// leaves the scene at any distance (`reached`).
+    pub fn lit(&self, reached: bool, in_view: bool, cam_pos: Vec3) -> bool {
+        reached
+            && (in_view
+                || self.pinned
+                || self.fade.center.distance_squared(cam_pos)
+                    < KEEP_CULLED_WITHIN * KEEP_CULLED_WITHIN)
     }
 }
 
@@ -186,7 +191,10 @@ fn mark_drawn_lights(
         let drawn = match (owner, rooms) {
             (Some(o), _) => {
                 let f = &o.fade;
+                // A WMO prop is reached only through a room the portal walk visits.
+                let reached = gates.room_admits(f);
                 o.lit(
+                    reached,
                     f.in_draw_set(
                         cam_pos,
                         cam_fwd,
@@ -201,7 +209,7 @@ fn mark_drawn_lights(
                             false,
                         ),
                         f.exterior_admitted(&exterior_gate, camera_instance),
-                        gates.room_admits(f),
+                        reached,
                     ),
                     cam_pos,
                 )
@@ -667,7 +675,8 @@ mod tests {
     }
 
     /// A culled model keeps its lights while its centre is within 10 yd of the camera, and at any
-    /// distance when pinned; in view, it is lit wherever it stands.
+    /// distance when pinned; in view, it is lit wherever it stands. A prop in a room the portal walk
+    /// does not visit is never reached, so it has no light even within 10 yd or pinned.
     #[test]
     fn a_culled_model_keeps_its_lights_within_ten_yards_or_pinned() {
         let owner = |x: f32| {
@@ -677,16 +686,30 @@ mod tests {
             ))
         };
         let cam = Vec3::ZERO;
-        assert!(owner(9.9).lit(false, cam), "culled at 9.9 yd: kept");
-        assert!(!owner(10.1).lit(false, cam), "culled at 10.1 yd: dropped");
-        assert!(owner(10.1).lit(true, cam), "in view at 10.1 yd: lit");
-        assert!(owner(200.0).lit(true, cam), "in view far off: lit");
+        assert!(owner(9.9).lit(true, false, cam), "culled at 9.9 yd: kept");
+        assert!(
+            !owner(10.1).lit(true, false, cam),
+            "culled at 10.1 yd: dropped"
+        );
+        assert!(owner(10.1).lit(true, true, cam), "in view at 10.1 yd: lit");
+        assert!(owner(200.0).lit(true, true, cam), "in view far off: lit");
+        assert!(
+            !owner(2.0).lit(false, false, cam),
+            "an unvisited room's prop at 2 yd: not reached, unlit"
+        );
         for x in [10.1, 50.0, 500.0] {
             let pinned = LightOwner {
                 pinned: true,
                 ..owner(x)
             };
-            assert!(pinned.lit(false, cam), "pinned, culled at {x} yd: kept");
+            assert!(
+                pinned.lit(true, false, cam),
+                "pinned, culled at {x} yd: kept"
+            );
+            assert!(
+                !pinned.lit(false, false, cam),
+                "pinned in an unvisited room at {x} yd: unlit"
+            );
         }
     }
 
