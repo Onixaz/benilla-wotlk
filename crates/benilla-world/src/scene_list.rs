@@ -852,17 +852,12 @@ impl SceneCull {
         if sort.inside {
             cull.sort_cull = sort.cull_runs();
             if cull.sort_cull {
-                let [x0, y0, x1, y1] = sort.rect;
-                if x1 > x0 && y1 > y0 {
-                    let clip_from_world =
-                        projection.get_clip_from_view() * camera.to_matrix().inverse();
-                    let ndc = [
-                        x0 * 2.0 - 1.0,
-                        y0 * 2.0 - 1.0,
-                        x1 * 2.0 - 1.0,
-                        y1 * 2.0 - 1.0,
-                    ];
-                    cull.sort_frustum = crate::exterior_cull::window_frustum(ndc, &clip_from_world);
+                let clip_from_world =
+                    projection.get_clip_from_view() * camera.to_matrix().inverse();
+                if let Some(narrowed) =
+                    crate::exterior_cull::narrowed_to_portal(&clip_from_world, sort)
+                {
+                    cull.sort_frustum = narrowed;
                 }
             }
         }

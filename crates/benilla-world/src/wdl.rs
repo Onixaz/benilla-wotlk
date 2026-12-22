@@ -145,19 +145,10 @@ fn horizon_frustum(
         near_clip_plane: Vec4::new(0.0, 0.0, -1.0, -near),
     };
     let clip = horizon.get_clip_from_view() * camera.to_matrix().inverse();
-    if sort.inside && sort.cull_runs() {
-        let [x0, y0, x1, y1] = sort.rect;
-        if x1 > x0 && y1 > y0 {
-            let ndc = [
-                x0 * 2.0 - 1.0,
-                y0 * 2.0 - 1.0,
-                x1 * 2.0 - 1.0,
-                y1 * 2.0 - 1.0,
-            ];
-            return Some(crate::exterior_cull::window_frustum(ndc, &clip));
-        }
-    }
-    Some(Frustum::from_clip_from_world(&clip))
+    Some(
+        crate::exterior_cull::narrowed_to_portal(&clip, sort)
+            .unwrap_or_else(|| Frustum::from_clip_from_world(&clip)),
+    )
 }
 
 /// The far horizon's area cull (`0x791980` -> `0x7cc0b0`), after the sort table's buckets: when
@@ -437,6 +428,21 @@ fn the_far_band_ends_at_the_horizon_far_plane() {
 /// The reference's far-band emitter submits its own fog pair, start 0 and end 1.0, so the hull is
 /// the flat fog colour at every distance. Under the scene fog the 33 yd overlap shows as a pale
 /// band at low view distances.
+#[test]
+fn the_far_band_is_a_fog_hull_not_a_fogged_surface() {
+    let src = benilla_assets::materials::WDL_WGSL;
+    assert!(
+        src.contains("rgb = w.fog_color.xyz;"),
+        "wdl.wgsl: the hull no longer paints the flat fog colour (the reference's own start-0 / \
+         end-1.0 fog pair, saturated beyond one yard)"
+    );
+    assert!(
+        !src.contains("w.fog_params.x") && !src.contains("w.fog_params.y"),
+        "wdl.wgsl: the hull reads the SCENE fog distances again — the 33 yd overlap goes partly \
+         white at low view distances"
+    );
+}
+
 #[cfg(test)]
 mod horizon_tests {
     use super::*;
@@ -798,19 +804,4 @@ mod horizon_tests {
             "outside the portal view rect: the narrowed horizon frustum rejects it"
         );
     }
-}
-
-#[test]
-fn the_far_band_is_a_fog_hull_not_a_fogged_surface() {
-    let src = benilla_assets::materials::WDL_WGSL;
-    assert!(
-        src.contains("rgb = w.fog_color.xyz;"),
-        "wdl.wgsl: the hull no longer paints the flat fog colour (the reference's own start-0 / \
-         end-1.0 fog pair, saturated beyond one yard)"
-    );
-    assert!(
-        !src.contains("w.fog_params.x") && !src.contains("w.fog_params.y"),
-        "wdl.wgsl: the hull reads the SCENE fog distances again — the 33 yd overlap goes partly \
-         white at low view distances"
-    );
 }

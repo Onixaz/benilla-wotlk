@@ -116,9 +116,6 @@ pub struct CullTerms {
     /// The body leg, counted apart from `tested` and `hidden`.
     pub bodies: usize,
     pub bodies_hidden: usize,
-    /// The liquid subset of `tested` and `hidden`.
-    pub liquid: usize,
-    pub liquid_hidden: usize,
 }
 
 impl WorldCensus<'_, '_> {
@@ -287,8 +284,6 @@ impl WorldCensus<'_, '_> {
                 unbounded: v.unbounded,
                 bodies: v.bodies,
                 bodies_hidden: v.bodies_hidden,
-                liquid: v.liquid,
-                liquid_hidden: v.liquid_hidden,
             }),
             mats: self.mats.len(),
             mats_parked: crate::model_render::lazy::pending_len(),

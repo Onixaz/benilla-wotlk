@@ -309,7 +309,8 @@ pub(super) fn cull_liquid_surfaces(
 
 /// `WOW_NO_LIQUID`: hide every liquid surface and only the surface, since the swim grid, foam and
 /// sound ride sibling components. An override run after both per-frame `Visibility` owners (the
-/// exterior cull for ADT surfaces, `apply_model_visibility` for WMO pools), so it wins the frame.
+/// liquid layer cull for ADT surfaces, `apply_model_visibility` for WMO pools), so it wins the
+/// frame.
 #[allow(clippy::type_complexity)]
 pub(super) fn hide_liquid_surfaces(
     // A surface is never a card or a particle draw, whose `Visibility` the scene's animate touches.
@@ -1506,12 +1507,14 @@ mod tests {
         );
         assert!(
             e.contains::<LiquidSurface>(),
-            "…and is still a liquid surface"
+            "…and is still a liquid surface, its own cull's one Visibility writer (the exterior \
+             walk excludes it)"
         );
-        // The three exclusions in `UnownedSceneFilter`.
+        // The other exclusions in `UnownedSceneFilter`.
         assert!(!e.contains::<crate::model_render::ModelPart>());
         assert!(!e.contains::<crate::wmo_portal::WmoGroupVis>());
         assert!(!e.contains::<crate::world_unit::WorldUnit>());
+        assert!(!e.contains::<crate::wdl::WdlTile>());
     }
 }
 

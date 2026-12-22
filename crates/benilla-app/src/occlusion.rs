@@ -127,9 +127,9 @@ fn show_low_detail(world: &mut World, _args: &str) -> Vec<String> {
     };
     low_detail.0 = !low_detail.0;
     vec![if low_detail.0 {
-        "terrain low detail enabled".to_string()
+        "Terrain low detail enabled.".to_string()
     } else {
-        "terrain low detail disabled".to_string()
+        "Terrain low detail disabled.".to_string()
     }]
 }
 
@@ -558,15 +558,15 @@ mod tests {
         let lines = show_low_detail(app.world_mut(), "");
         assert_eq!(
             lines,
-            vec!["terrain low detail disabled".to_string()],
-            "the command reports the bit cleared"
+            vec!["Terrain low detail disabled.".to_string()],
+            "the command reports the bit cleared with the reference's string (0xa3e690)"
         );
         assert!(!app.world().resource::<WorldLowDetail>().0);
         let lines = show_low_detail(app.world_mut(), "");
         assert_eq!(
             lines,
-            vec!["terrain low detail enabled".to_string()],
-            "the command reports the bit set again"
+            vec!["Terrain low detail enabled.".to_string()],
+            "the command reports the bit set again with the reference's string (0xa3e674)"
         );
         assert!(app.world().resource::<WorldLowDetail>().0);
     }

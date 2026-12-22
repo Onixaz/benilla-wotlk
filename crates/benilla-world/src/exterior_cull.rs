@@ -62,10 +62,6 @@ pub struct ExteriorCullVerdict {
     /// whose tens of thousands would hide a body leg that reached nothing.
     pub(crate) bodies: usize,
     pub(crate) bodies_hidden: usize,
-    /// Open-world liquid surfaces reached and hid, a subset of `tested`/`hidden` kept apart as the
-    /// bodies are: a tile's few liquid layers vanish among its ~250 terrain cells.
-    pub(crate) liquid: usize,
-    pub(crate) liquid_hidden: usize,
 }
 
 pub(crate) struct ExteriorCullPlugin;
@@ -106,6 +102,29 @@ pub(crate) fn window_frustum(rect: Rect, clip_from_world: &Mat4) -> Frustum {
         Vec4::new(-(x0 + x1) / w, -(y0 + y1) / h, 0.0, 1.0),
     );
     Frustum::from_clip_from_world(&(rect_to_ndc * *clip_from_world))
+}
+
+/// The frustum narrowed indoors to the sort table's portal-view rect (`0x790af0` at `0x79a7d6`,
+/// and the horizon's own copy at `0x790e20`): `None` outdoors, with no portal view, or with a
+/// rect collapsed to no area.
+pub(crate) fn narrowed_to_portal(
+    clip_from_world: &Mat4,
+    sort: &crate::wmo_portal::SortPortalView,
+) -> Option<Frustum> {
+    if !(sort.inside && sort.cull_runs()) {
+        return None;
+    }
+    let [x0, y0, x1, y1] = sort.rect;
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    let ndc = [
+        x0 * 2.0 - 1.0,
+        y0 * 2.0 - 1.0,
+        x1 * 2.0 - 1.0,
+        y1 * 2.0 - 1.0,
+    ];
+    Some(window_frustum(ndc, clip_from_world))
 }
 
 /// The exterior rect from inside a building: the union of the outdoor windows, as the reference's
@@ -204,16 +223,18 @@ type UnownedScene = (
     &'static GlobalTransform,
     Option<&'static Aabb>,
     &'static mut Visibility,
-    // Instrument only: liquid takes the terrain cell's test, and this lets the counters say so.
-    Has<crate::liquid::LiquidSurface>,
 );
 
 /// The objects [`apply_exterior_cull`] may write: exterior scene no one else owns. A `ModelPart`
-/// or `WmoGroupVis` is the model-visibility authority's.
+/// or `WmoGroupVis` is the model-visibility authority's; an ADT liquid layer's `Visibility` is the
+/// sort-table liquid cull's (`0x7935a0`) and a `WdlTile`'s is the horizon area cull's
+/// (`0x791980`), each already testing the sort frustum.
 type UnownedSceneFilter = (
     With<ExteriorScene>,
     Without<crate::model_render::ModelPart>,
     Without<crate::wmo_portal::WmoGroupVis>,
+    Without<crate::liquid::LiquidSurface>,
+    Without<crate::wdl::WdlTile>,
     // Disjoint from the body leg, which also writes `Visibility`: the two never overlap, but Bevy
     // panics on the conflicting access unless the filter proves it.
     Without<crate::world_unit::WorldUnit>,
@@ -274,10 +295,11 @@ type ElectedBody = (
 );
 
 /// Hides every [`ExteriorScene`] object no window admits, of those with no other `Visibility`
-/// owner (terrain cells, the far band, open-world liquid), and elects each net body
-/// ([`ElectedBody`]), whose root nothing else writes. A `ModelPart` or `WmoGroupVis` belongs to
-/// `model_render::visibility`, which folds [`ExteriorGate`] into its own verdict: a write here
-/// would overwrite it every frame.
+/// owner (terrain cells and doodad placements), and elects each net body ([`ElectedBody`]), whose
+/// root nothing else writes. A `ModelPart` or `WmoGroupVis` belongs to
+/// `model_render::visibility`, which folds [`ExteriorGate`] into its own verdict; an ADT
+/// `LiquidSurface` belongs to the sort-table liquid cull (`0x7935a0`) and a `WdlTile` to the
+/// horizon area cull (`0x791980`), which test the sort frustum themselves.
 #[allow(clippy::type_complexity)]
 fn apply_exterior_cull(
     windows: Res<ExteriorWindows>,
@@ -295,9 +317,11 @@ fn apply_exterior_cull(
             Added<ExteriorScene>,
             Without<crate::model_render::ModelPart>,
             Without<crate::world_unit::WorldUnit>,
+            Without<crate::liquid::LiquidSurface>,
+            Without<crate::wdl::WdlTile>,
         ),
     >,
-    mut open_cache: Local<Option<(usize, usize, usize, usize)>>,
+    mut open_cache: Local<Option<(usize, usize, usize)>>,
 ) {
     // `WOW_NO_DRAW_ELECTION=1` disables the frustum and room legs; the window leg stays.
     let no_election =
@@ -322,22 +346,18 @@ fn apply_exterior_cull(
         })
     };
     let (mut tested, mut hidden, mut unbounded) = (0usize, 0usize, 0usize);
-    let (mut liquid, mut liquid_hidden) = (0usize, 0usize);
     let is_open = matches!(gate, ExteriorGate::Open);
     let scene_len = scene.iter().len();
     if is_open && added_scene.is_empty() && open_cache.is_some_and(|c| c.0 == scene_len) {
-        let (t, u, l, _) = open_cache.unwrap();
+        let (t, u, _) = open_cache.unwrap();
         tested = t;
         unbounded = u;
-        liquid = l;
     } else {
-        for (gt, aabb, mut vis, is_liquid) in &mut scene {
+        for (gt, aabb, mut vis) in &mut scene {
             tested += 1;
             unbounded += usize::from(aabb.is_none());
             let admitted = gate.admits(gt, aabb);
             hidden += usize::from(!admitted);
-            liquid += usize::from(is_liquid);
-            liquid_hidden += usize::from(is_liquid && !admitted);
             // `set_if_neq`, never a `&mut Visibility` reborrow: the reborrow alone marks the row
             // changed, and the visibility propagation re-walks every marked row.
             vis.set_if_neq(if admitted {
@@ -346,7 +366,7 @@ fn apply_exterior_cull(
                 Visibility::Hidden
             });
         }
-        *open_cache = is_open.then_some((tested, unbounded, liquid, scene_len));
+        *open_cache = is_open.then_some((tested, unbounded, scene_len));
     }
     // The body leg: one whole-object test per net body.
     let (mut body_n, mut body_hidden) = (0usize, 0usize);
@@ -407,8 +427,6 @@ fn apply_exterior_cull(
         unbounded,
         bodies: body_n,
         bodies_hidden: body_hidden,
-        liquid,
-        liquid_hidden,
     };
 }
 
@@ -800,16 +818,26 @@ mod tests {
         assert_eq!((verdict.bodies, verdict.bodies_hidden), (2, 1));
     }
 
-    /// One `apply_exterior_cull` run over liquid surfaces shaped as the ADT spawn makes them: world
-    /// roots at `IDENTITY` (MCLQ positions are absolute) with a world-space `Aabb`.
-    fn run_liquid(
-        windows: ExteriorWindows,
-        surfaces: &[Aabb],
-    ) -> (Vec<Visibility>, ExteriorCullVerdict) {
+    /// One MCNK liquid layer's world box at `at`: a flat 33.333 yd sheet, the granularity
+    /// `spawn_liquids` produces (one entity per `LiquidMesh`).
+    fn lake(at: Vec3) -> Aabb {
+        const CELL: f32 = 33.333 / 2.0;
+        Aabb::from_min_max(
+            at - Vec3::new(CELL, 0.05, CELL),
+            at + Vec3::new(CELL, 0.05, CELL),
+        )
+    }
+
+    /// ADT liquid surfaces and WDL tiles each have their own `Visibility` writer — the sort-table
+    /// liquid cull (`0x7935a0`) and the horizon area cull (`0x791980`), which test the sort
+    /// frustum themselves — so this walk skips them instead of writing a second verdict each
+    /// frame; an ordinary exterior cell beside them is still reached and hidden.
+    #[test]
+    fn liquid_surfaces_and_wdl_tiles_are_never_written_by_this_system() {
         let mut app = App::new();
         app.init_resource::<ExteriorCullVerdict>()
             .insert_resource(Assets::<benilla_assets::WmoModel>::default())
-            .insert_resource(windows)
+            .insert_resource(ExteriorWindows::Windows(Vec::new()))
             .add_systems(Update, apply_exterior_cull);
         app.world_mut().spawn((
             WorldCamera,
@@ -822,86 +850,58 @@ mod tests {
                 ..default()
             }),
         ));
-        let ids: Vec<Entity> = surfaces
-            .iter()
-            .map(|bound| {
-                app.world_mut()
-                    .spawn((
-                        GlobalTransform::IDENTITY,
-                        *bound,
-                        ExteriorScene,
-                        crate::liquid::LiquidSurface,
-                        Visibility::Inherited,
-                    ))
-                    .id()
-            })
-            .collect();
+        let overhead = lake(Vec3::new(0.0, 30.0, -60.0));
+        let liquid = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                overhead,
+                ExteriorScene,
+                crate::liquid::LiquidSurface,
+                Visibility::Inherited,
+            ))
+            .id();
+        let horizon = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                overhead,
+                ExteriorScene,
+                crate::wdl::WdlTile,
+                Visibility::Inherited,
+            ))
+            .id();
+        let cell = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                overhead,
+                ExteriorScene,
+                Visibility::Inherited,
+            ))
+            .id();
         app.update();
-        let vis = ids
-            .iter()
-            .map(|e| *app.world().entity(*e).get::<Visibility>().unwrap())
-            .collect();
-        (vis, *app.world().resource::<ExteriorCullVerdict>())
-    }
-
-    /// One MCNK liquid layer's world box at `at`: a flat 33.333 yd sheet, the granularity
-    /// `spawn_liquids` produces (one entity per `LiquidMesh`).
-    fn lake(at: Vec3) -> Aabb {
-        const CELL: f32 = 33.333 / 2.0;
-        Aabb::from_min_max(
-            at - Vec3::new(CELL, 0.05, CELL),
-            at + Vec3::new(CELL, 0.05, CELL),
-        )
-    }
-
-    /// A sealed room never runs the exterior walk, the only path to the ADT liquid producer, so the
-    /// lake overhead is not drawn; the counters prove the cull reached it.
-    #[test]
-    fn a_sealed_room_hides_the_lake_overhead() {
-        let overhead = Vec3::new(0.0, 30.0, -60.0);
-        let (vis, verdict) = run_liquid(ExteriorWindows::Windows(Vec::new()), &[lake(overhead)]);
         assert_eq!(
-            vis,
-            vec![Visibility::Hidden],
-            "a sealed cavern draws no exterior liquid — the ceiling is not a depth test"
+            *app.world().entity(liquid).get::<Visibility>().unwrap(),
+            Visibility::Inherited,
+            "the liquid cull owns the surface's Visibility, not this walk"
         );
         assert_eq!(
-            (verdict.liquid, verdict.liquid_hidden),
+            *app.world().entity(horizon).get::<Visibility>().unwrap(),
+            Visibility::Inherited,
+            "the horizon cull owns the WDL tile's Visibility, not this walk"
+        );
+        assert_eq!(
+            *app.world().entity(cell).get::<Visibility>().unwrap(),
+            Visibility::Hidden,
+            "an ordinary exterior cell in a sealed room is still hidden"
+        );
+        let verdict = *app.world().resource::<ExteriorCullVerdict>();
+        assert_eq!(
+            (verdict.tested, verdict.hidden),
             (1, 1),
-            "and the cull must have REACHED it — (0, 0) here is a cull that skipped it, which \
-             leaves the surface `Inherited` and looks identical on screen to being admitted"
+            "the walk reaches only the cell, not the surface or the tile"
         );
-    }
-
-    /// Outdoors the gate is `Open` and liquid has no other owner, so no lake hides.
-    #[test]
-    fn outdoors_every_lake_is_admitted() {
-        let (vis, verdict) = run_liquid(
-            ExteriorWindows::Unrestricted,
-            &[
-                lake(Vec3::new(0.0, 30.0, -60.0)),
-                lake(Vec3::new(0.0, -2.0, 400.0)), // behind the eye: still not this system's call
-            ],
-        );
-        assert_eq!(vis, vec![Visibility::Inherited; 2]);
-        assert_eq!((verdict.liquid, verdict.liquid_hidden), (2, 0));
-    }
-
-    #[test]
-    fn a_doorway_admits_only_the_water_on_its_own_side() {
-        let (vis, verdict) = run_liquid(
-            ExteriorWindows::Windows(vec![[0.1, -1.0, 1.0, 1.0]]),
-            &[
-                lake(Vec3::new(60.0, 10.0, -60.0)),
-                lake(Vec3::new(-60.0, 10.0, -60.0)),
-            ],
-        );
-        assert_eq!(
-            vis,
-            vec![Visibility::Inherited, Visibility::Hidden],
-            "the window is on the right"
-        );
-        assert_eq!((verdict.liquid, verdict.liquid_hidden), (2, 1));
     }
 
     /// A WMO pool (`WmoGroupVis`) belongs to the model-visibility authority, which exempts the
@@ -937,9 +937,9 @@ mod tests {
         );
         let verdict = *app.world().resource::<ExteriorCullVerdict>();
         assert_eq!(
-            (verdict.tested, verdict.liquid),
-            (0, 0),
-            "`Without<WmoGroupVis>` must exclude it from the walk, not just from the verdict"
+            verdict.tested, 0,
+            "`Without<WmoGroupVis>` (and `Without<LiquidSurface>`) must exclude it from the walk, \
+             not just from the verdict"
         );
     }
 }

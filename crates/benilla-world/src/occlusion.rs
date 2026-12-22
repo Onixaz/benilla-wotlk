@@ -441,18 +441,10 @@ impl OcclusionFrame {
         // The sort-table cull's frustum: the camera frustum, narrowed indoors to the merged
         // portal-view rect as `SceneCull::of_camera_with_sort` builds it (`0x790af0`).
         self.sort_frustum = Frustum::from_clip_from_world(&self.clip_from_world);
-        if sort.inside && sort.cull_runs() {
-            let [x0, y0, x1, y1] = sort.rect;
-            if x1 > x0 && y1 > y0 {
-                let ndc = [
-                    x0 * 2.0 - 1.0,
-                    y0 * 2.0 - 1.0,
-                    x1 * 2.0 - 1.0,
-                    y1 * 2.0 - 1.0,
-                ];
-                self.sort_frustum =
-                    crate::exterior_cull::window_frustum(ndc, &self.clip_from_world);
-            }
+        if let Some(narrowed) =
+            crate::exterior_cull::narrowed_to_portal(&self.clip_from_world, sort)
+        {
+            self.sort_frustum = narrowed;
         }
     }
 
@@ -2105,6 +2097,7 @@ impl OcclusionQueries {
             self.volume_hits.fetch_add(1, Ordering::Relaxed);
             return true;
         }
+        self.queries.fetch_add(1, Ordering::Relaxed);
         if buffer_query() {
             self.buffer_hits.fetch_add(1, Ordering::Relaxed);
             return true;
@@ -2113,8 +2106,8 @@ impl OcclusionQueries {
     }
 
     /// The query work counts since the frame's build started: `(queries, volume hits, buffer
-    /// hits)`, one query per sphere or box query call (`0x7cce00`, `0x78fc40`, `0x78fdc0`), the
-    /// combined sphere occlude counting once.
+    /// hits)`, one per query asked (`0x7cce00`, `0x78fc40`, `0x78fdc0`); the combined sphere occlude
+    /// counts the volume query and the buffer query separately (`0x79311c`, then `0x793135`).
     pub fn query_counts(&self) -> (u32, u32, u32) {
         (
             self.queries.load(Ordering::Relaxed),
@@ -2793,6 +2786,35 @@ mod tests {
         assert!(
             queries.occludes(behind, 5.0),
             "the cull's query asks the volumes"
+        );
+    }
+
+    /// The combined sphere occlude asks the volume query (`0x7cce00`) and, only when it misses,
+    /// the buffer query (`0x78fc40`): each query asked counts once (`query_counts`).
+    #[test]
+    fn the_combined_occlude_counts_each_query_it_asks() {
+        let mut queries = OcclusionQueries::default();
+        wall_tables(&mut queries, 0);
+        queries.build(&wall_frame(-60.0, 1.0, 0), None, None, true);
+        queries.reset_counts();
+        assert!(
+            !queries.occludes(Vec3::new(30.0, 0.0, 0.0), 1.0),
+            "between the eye and the wall: clear"
+        );
+        assert_eq!(
+            queries.query_counts(),
+            (2, 0, 0),
+            "the volume query missed, so the buffer query was asked too"
+        );
+        queries.reset_counts();
+        assert!(
+            queries.occludes(off_wall(10.0), 1.0),
+            "past the wall: the volume query hits"
+        );
+        assert_eq!(
+            queries.query_counts(),
+            (1, 1, 0),
+            "a volume hit short-circuits before the buffer query"
         );
     }
 
