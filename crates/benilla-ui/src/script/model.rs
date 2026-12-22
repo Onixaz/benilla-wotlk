@@ -1092,7 +1092,7 @@ impl Model {
     pub(crate) fn unit(&self, token: &str) -> Option<Cow<'_, UnitState>> {
         if let Some(resolved) = self.tokens().resolve_live(token, |ask| self.unit_name(ask)) {
             let guid = resolved.ok().flatten()?;
-            if let Some(live) = super::read_live(|l| l.unit_state(guid)).flatten() {
+            if let Some(live) = super::world_loan::read_unit_state(guid).flatten() {
                 return live.map(Cow::Owned);
             }
             return self.unit_named(token, guid).map(Cow::Borrowed);
@@ -1107,7 +1107,7 @@ impl Model {
         if guid == 0 {
             return None;
         }
-        if let Some(live) = super::read_live(|l| l.unit_state(guid)).flatten() {
+        if let Some(live) = super::world_loan::read_unit_state(guid).flatten() {
             return live.map(Cow::Owned);
         }
         self.unit_by_guid(guid).map(Cow::Borrowed)
