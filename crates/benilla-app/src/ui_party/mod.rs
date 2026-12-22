@@ -740,6 +740,11 @@ pub(crate) fn merge_stats(
         pet_max_power,
         vehicle_seat,
     );
+    // The mask's high bit sets or clears status bit `0x20` on the record (`0x6cfad2`).
+    if let Some(set) = info.status_bit_20 {
+        let status = entry.status.unwrap_or(0);
+        entry.status = Some(if set { status | 0x20 } else { status & !0x20 });
+    }
     if info.pet_name.is_some() {
         entry.pet_name = info.pet_name;
     }
@@ -1271,6 +1276,27 @@ mod tests {
         let s = g.stats.get(&1).unwrap();
         assert_eq!(s.cur_hp, Some(70));
         assert_eq!(s.max_hp, None, "FULL replaces the snapshot outright");
+
+        // The mask's high bit sets status bit 0x20 (`0x6cfad2`), a delta's clear clears it.
+        g.apply_stats(
+            1,
+            true,
+            PartyMemberStatsInfo {
+                status: Some(benilla_protocol::messages::member_status::ONLINE.into()),
+                status_bit_20: Some(true),
+                ..Default::default()
+            },
+        );
+        assert_eq!(g.stats.get(&1).unwrap().status, Some(0x21));
+        g.apply_stats(
+            1,
+            false,
+            PartyMemberStatsInfo {
+                status_bit_20: Some(false),
+                ..Default::default()
+            },
+        );
+        assert_eq!(g.stats.get(&1).unwrap().status, Some(0x01));
 
         g.apply_list(0, 0, Vec::new(), 0, None, None);
         assert!(g.stats.is_empty());

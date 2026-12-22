@@ -301,9 +301,13 @@ pub(super) fn spawn_chain_beams(
                     .any(|c| c.entity == beam.caster && c.spell_id == beam.spell_id)
             };
             let kit = || {
-                kits_cleared
-                    .iter()
-                    .any(|c| c.entity == beam.caster && c.kit_id == beam.kit_id)
+                kits_cleared.iter().any(|c| {
+                    c.entity == beam.caster
+                        && c.kit_id == beam.kit_id
+                        && c.spell_id.is_none_or(|s| s == beam.spell_id)
+                        // A beam's effect carries no fade stamp (`[effect+0xa0]` is 0).
+                        && c.fade.is_none_or(|f| f == 0)
+                })
             };
             let list = || {
                 lists_cleared.iter().any(|c| {

@@ -313,6 +313,8 @@ mod tests {
             env_base: false,
             alpha_map: None,
             shadow: None,
+            mcsh: None,
+            shadow_shift: 0,
             pred_tex: [0; 64],
             no_effect_doodad: [false; 64],
             index_x: ix,

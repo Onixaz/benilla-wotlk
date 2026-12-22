@@ -5,9 +5,10 @@ use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 
 use benilla_ui::script::{
-    CompanionState, CompanionType, CompanionView, DressUpIntent, LiveState, PetActionView,
+    CompanionState, CompanionType, CompanionView, DressUpIntent, Hops, LiveState, PetActionView,
     PetBarLive, PetBookState, PetStats, PetitionRequest, PossessView, RuneRegen, RuneState,
-    SpellTargetingLive, StableCallback, StableFamily, StableList, TaxiAct, UiScript, UnitCast,
+    ScriptValue, SpellTargetingLive, StableCallback, StableFamily, StableList, TaxiAct, UiScript,
+    UnitBase, UnitCast, UnitGuids, WorldMapPlayer, WorldMapPoiView, WorldMapPoint,
 };
 
 /// The death answers a test sets.
@@ -81,6 +82,20 @@ struct SpellAnswers {
     stoppable: bool,
 }
 
+/// The world map's live answers a test sets, as the map's verbs read them at the call.
+#[derive(Clone, Debug, Default)]
+pub(super) struct MapAnswers {
+    pub player: Option<WorldMapPlayer>,
+    pub words: Option<Vec<u32>>,
+    pub corpse: Option<WorldMapPoint>,
+    pub release: Option<WorldMapPoint>,
+    pub gossip: Option<WorldMapPoiView>,
+    pub units: std::collections::HashMap<u64, WorldMapPoint>,
+    pub party: Vec<u64>,
+    pub raid: Vec<u64>,
+    pub arrow_facing: Option<f32>,
+}
+
 thread_local! {
     static SPELL: RefCell<SpellAnswers> = RefCell::default();
     static DEATH: RefCell<DeathUiState> = RefCell::default();
@@ -91,6 +106,105 @@ thread_local! {
     static MINIMAP: RefCell<MinimapAnswers> = RefCell::default();
     static NOTICES: RefCell<NoticeAnswers> = RefCell::default();
     static INSTANCE: RefCell<InstanceAnswers> = RefCell::default();
+    static MAP: RefCell<MapAnswers> = RefCell::default();
+}
+
+/// The guid `"player"` resolves to in [`View`]'s world.
+pub(super) const MAP_ME: u64 = 0x10;
+
+/// `f` over this thread's world map answers.
+pub(super) fn map_answers<R>(f: impl FnOnce(&MapAnswers) -> R) -> R {
+    MAP.with(|m| f(&m.borrow()))
+}
+
+pub(super) fn map_active_player_held() -> bool {
+    map_answers(|m| m.player.is_some())
+}
+
+pub(super) fn map_unit_base(base: UnitBase) -> Option<u64> {
+    map_answers(|m| {
+        Some(match base {
+            UnitBase::Player => {
+                if m.player.is_some() {
+                    MAP_ME
+                } else {
+                    0
+                }
+            }
+            UnitBase::Party(row) => m.party.get(row as usize).copied().unwrap_or(0),
+            UnitBase::Raid(row) => m.raid.get(row as usize).copied().unwrap_or(0),
+            _ => return None,
+        })
+    })
+}
+
+pub(super) fn map_unit_token(base: UnitBase, hops: Hops<'_>, _focus: u64) -> Option<Option<u64>> {
+    if !matches!(
+        base,
+        UnitBase::Player | UnitBase::Party(_) | UnitBase::Raid(_)
+    ) {
+        return None;
+    }
+    if hops.is_empty() {
+        Some(Some(map_unit_base(base)?))
+    } else {
+        Some(None)
+    }
+}
+
+pub(super) fn map_unit_tables() -> Option<UnitGuids> {
+    map_answers(|m| {
+        let mut party = [0u64; 4];
+        for (slot, &guid) in party.iter_mut().zip(&m.party) {
+            *slot = guid;
+        }
+        Some(UnitGuids {
+            player: if m.player.is_some() { MAP_ME } else { 0 },
+            party,
+            raid: m.raid.clone(),
+            ..Default::default()
+        })
+    })
+}
+
+pub(super) fn map_unit_position(guid: u64) -> Option<WorldMapPoint> {
+    map_answers(|m| {
+        if guid == MAP_ME {
+            return m.player.map(|p| p.pos);
+        }
+        m.units.get(&guid).copied()
+    })
+}
+
+pub(super) fn map_player() -> Option<WorldMapPlayer> {
+    map_answers(|m| m.player)
+}
+
+pub(super) fn map_wmo_group() -> u32 {
+    map_answers(|m| m.player.map_or(0, |p| p.wmo_group))
+}
+
+pub(super) fn map_explored_words() -> Option<Vec<u32>> {
+    map_answers(|m| {
+        m.player?;
+        Some(m.words.clone().unwrap_or_default())
+    })
+}
+
+pub(super) fn map_corpse() -> Option<WorldMapPoint> {
+    map_answers(|m| m.corpse)
+}
+
+pub(super) fn map_release() -> Option<WorldMapPoint> {
+    map_answers(|m| m.release)
+}
+
+pub(super) fn map_gossip_poi() -> Option<WorldMapPoiView> {
+    map_answers(|m| m.gossip.clone())
+}
+
+pub(super) fn map_arrow_facing() -> Option<f32> {
+    map_answers(|m| m.arrow_facing)
 }
 
 /// The instance and mirror-timer answers a test sets, and the reset sends.
@@ -523,6 +637,54 @@ impl LiveState for View {
         None
     }
 
+    fn active_player_held(&self) -> bool {
+        map_active_player_held()
+    }
+
+    fn unit_base(&self, base: UnitBase) -> Option<u64> {
+        map_unit_base(base)
+    }
+
+    fn unit_token(&self, base: UnitBase, hops: Hops<'_>, focus: u64) -> Option<Option<u64>> {
+        map_unit_token(base, hops, focus)
+    }
+
+    fn unit_tables(&self) -> Option<UnitGuids> {
+        map_unit_tables()
+    }
+
+    fn world_map_unit_position(&self, guid: u64) -> Option<WorldMapPoint> {
+        map_unit_position(guid)
+    }
+
+    fn world_map_player(&self) -> Option<WorldMapPlayer> {
+        map_player()
+    }
+
+    fn world_map_wmo_group(&self) -> u32 {
+        map_wmo_group()
+    }
+
+    fn world_map_explored_words(&self) -> Option<Vec<u32>> {
+        map_explored_words()
+    }
+
+    fn world_map_corpse(&self) -> Option<WorldMapPoint> {
+        map_corpse()
+    }
+
+    fn world_map_release(&self) -> Option<WorldMapPoint> {
+        map_release()
+    }
+
+    fn world_map_gossip_poi(&self) -> Option<WorldMapPoiView> {
+        map_gossip_poi()
+    }
+
+    fn world_map_arrow_facing(&self) -> Option<f32> {
+        map_arrow_facing()
+    }
+
     fn has_control(&self) -> bool {
         true
     }
@@ -734,7 +896,7 @@ impl LiveState for View {
     }
 }
 
-/// A VM whose death and summon answers start at their defaults, read through [`View`].
+/// A VM whose death, summon and world map answers start at their defaults, read through [`View`].
 pub(super) struct Lent {
     script: UiScript,
 }
@@ -743,6 +905,7 @@ impl Lent {
     pub(super) fn new(script: UiScript) -> Self {
         DEATH.with(|d| *d.borrow_mut() = DeathUiState::default());
         SUMMON.with(|s| *s.borrow_mut() = SummonConfirmUiState::default());
+        MAP.with(|m| *m.borrow_mut() = MapAnswers::default());
         Self { script }
     }
 
@@ -752,6 +915,62 @@ impl Lent {
 
     pub(super) fn set_summon_confirm(&mut self, state: SummonConfirmUiState) {
         SUMMON.with(|s| *s.borrow_mut() = state);
+    }
+
+    pub(super) fn set_map_world(&mut self, f: impl FnOnce(&mut MapAnswers)) {
+        MAP.with(|m| {
+            let mut m = m.borrow_mut();
+            f(&mut m);
+        });
+    }
+
+    /// `f` over the VM with [`View`] lent, unless a test lent its own view around the call.
+    fn with_view<R>(&mut self, f: impl FnOnce(&mut UiScript) -> R) -> R {
+        if self.script.has_live() {
+            f(&mut self.script)
+        } else {
+            self.script.with_live(&mut View, f)
+        }
+    }
+
+    pub(super) fn set_world_map_catalog(&mut self, catalog: benilla_ui::script::WorldMapCatalog) {
+        self.with_view(|s| s.set_world_map_catalog(catalog));
+    }
+
+    pub(super) fn sync_world_map_to_player_zone(&mut self) {
+        self.with_view(|s| s.sync_world_map_to_player_zone());
+    }
+
+    pub(super) fn world_map_explored_moved(&mut self) {
+        self.with_view(|s| s.world_map_explored_moved());
+    }
+
+    pub(super) fn set_world_map_explored(&mut self, words: Vec<u32>) {
+        self.set_map_world(|w| w.words = Some(words));
+        self.world_map_explored_moved();
+    }
+
+    pub(super) fn set_world_map_world_states(
+        &mut self,
+        states: std::collections::HashMap<u32, i32>,
+    ) {
+        self.with_view(|s| s.set_world_map_world_states(states));
+    }
+
+    pub(super) fn run(&mut self, src: &str) -> mlua::Result<()> {
+        self.with_view(|s| s.run(src))
+    }
+
+    pub(super) fn eval<T: mlua::FromLuaMulti>(&mut self, src: &str) -> mlua::Result<T> {
+        self.with_view(|s| s.eval::<T>(src))
+    }
+
+    pub(super) fn tick(&mut self, elapsed: f32) {
+        self.with_view(|s| s.tick(elapsed));
+    }
+
+    pub(super) fn fire_event(&mut self, event: &'static str, args: Vec<ScriptValue>) {
+        self.with_view(|s| s.fire_event(event, args));
     }
 }
 

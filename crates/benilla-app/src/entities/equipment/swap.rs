@@ -113,9 +113,9 @@ impl ItemSwaps {
         self.end(|e| e.spell_id == spell_id)
     }
 
-    /// The kit clear (`0x744bd0`).
-    pub(crate) fn end_kit(&mut self, kit_id: u32) -> bool {
-        self.end(|e| e.kit_id == kit_id)
+    /// The kit clear (`0x744bd0`), optionally only the effects of `spell_id` (`0x744cb3`).
+    pub(crate) fn end_kit(&mut self, kit_id: u32, spell_id: Option<u32>) -> bool {
+        self.end(|e| e.kit_id == kit_id && spell_id.is_none_or(|s| e.spell_id == s))
     }
 
     /// The effect-list clear (`0x744ac0`): every effect whose spell `ends` takes.
@@ -240,7 +240,7 @@ mod tests {
     fn an_effect_ended_before_its_answer_applies_nothing() {
         let mut s = ItemSwaps::default();
         s.begin(10, 100, 1);
-        assert!(s.end_kit(100));
+        assert!(s.end_kit(100, None));
         s.answer(row, PLAYER, any_display);
         assert_eq!(s.shown(0), None);
         assert!(!s.waiting());

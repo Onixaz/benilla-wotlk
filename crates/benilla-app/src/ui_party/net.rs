@@ -1046,7 +1046,8 @@ fn on_member_stats(
 /// word moved signals health and the power type's event in place of their own arms (`0x6cf743`);
 /// then level, health, maximum health, the power type, power and maximum, the faction on status
 /// bits `0x12`, `UNIT_PET` on a new pet guid (`0x6cf876`); with a pet named, its name update
-/// (`0x6cf8a0` -> `0x512b00`) and its health, power and their maxima.
+/// (`0x6cf8a0` -> `0x512b00`) and its health, power and their maxima. Status bit `0x20` is the
+/// mask's high bit (`0x6cfad2`), which the mask test (`0x6cf743`) does not see: compares ignore it.
 fn member_stat_signals(
     ui: &mut UiEvents,
     guid: u64,
@@ -1061,7 +1062,9 @@ fn member_stat_signals(
             ui.unit_signal(unit, event, Vec::new());
         }
     };
-    let status = |r: &benilla_protocol::messages::PartyMemberStatsInfo| r.status.unwrap_or(0);
+    // Status bit `0x20` comes from the mask's high bit (`0x6cfad2`), not the dispatch mask.
+    let status =
+        |r: &benilla_protocol::messages::PartyMemberStatsInfo| r.status.unwrap_or(0) & !0x20;
     let status_moved = forced || status(old) != status(new);
     if status_moved {
         signal(guid, Some("UNIT_HEALTH"));
@@ -3168,6 +3171,27 @@ mod stat_signal_tests {
         let mut ui = crate::ui_script::live::UiEvents::default();
         super::member_stat_signals(&mut ui, 0x77, &new, &new, false);
         assert!(ui.lines().is_empty(), "nothing moved");
+        // A delta whose mask high bit sets or clears status bit `0x20` (`0x6cfad2`) fires
+        // nothing: the dispatch tests the mask for status (`0x6cf743`), not bit `0x20`.
+        for (before, after) in [(0x1, 0x21), (0x21, 0x1)] {
+            let old = PartyMemberStatsInfo {
+                status: Some(before),
+                cur_hp: Some(100),
+                level: Some(10),
+                ..Default::default()
+            };
+            let new = PartyMemberStatsInfo {
+                status: Some(after),
+                ..old.clone()
+            };
+            let mut ui = crate::ui_script::live::UiEvents::default();
+            super::member_stat_signals(&mut ui, 0x77, &old, &new, false);
+            assert!(
+                ui.lines().is_empty(),
+                "a bit-0x20-only status move fires nothing: {:?}",
+                ui.lines()
+            );
+        }
         // `#1616` (`0x6cfda4`): forced refresh dispatches every arm once even when unchanged.
         let mut ui = crate::ui_script::live::UiEvents::default();
         super::member_stat_signals(&mut ui, 0x77, &new, &new, true);

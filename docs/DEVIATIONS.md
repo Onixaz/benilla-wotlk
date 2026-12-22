@@ -580,3 +580,45 @@ means and records the difference here.
   a blend mode from before the material array (`0x821f4c`). Shipped models keep the layer count at
   or below the index.
 - **benilla:** a layer count above the index picks the batch's own material.
+
+### Area query: a Map.dbc row that is absent or out of range
+
+- **12340:** On a single-WMO map (`[0xcf08f4]` nonzero, `0x77fa06`), the position area query
+  (`0x77fa00`) reads the current map's `Map.dbc` record for its area id: a map id outside the
+  table's range clears the record pointer (`0x77fa1c`/`0x77fa24` -> `0x77fa33`), and an in-range
+  slot holding no row loads a null pointer (`0x77fa2e`). Either way `0x77fa35` reads `[eax+0x18]`
+  through it, a read of address `0x18`, where the code is written to fall to the zero test at
+  `0x77fa38`/`0x77fa3a` and the terrain query at `0x77fa4a`. A loaded single-WMO map has its
+  `Map.dbc` row, so the world does not reach the read.
+- **benilla:** answers no map area id for a row absent or out of range and falls through
+  (`0x77fa3a`).
+
+### Zone step: a leaf whose parent zone has no AreaTable row
+
+- **12340:** When the leaf's `AreaTable` row names a parent (`0x78f082` nonzero, `0x78f08a`), the
+  zone step (`0x78f020`) fetches the parent's record through `0x65c290`, which returns null for
+  an id outside the table's range (`0x65c2ae`) or with no row. `0x78f095` stores it and `0x78f097`
+  reads `[ebx]` with no null test, so a leaf whose parent id names no row faults.
+- **benilla:** takes the parent id as the zone id and treats a missing parent row as absent: its
+  name is empty and a sound fallback naming it is 0.
+
+### Water sounds: a liquid type with no LiquidType row
+
+- **12340:** The water-sounds idle (`0x4d2390`) looks up each candidate's `LiquidType` record: an
+  id outside the table's range clears the record pointer (`0x4d247b`/`0x4d2483` -> `0x4d2492`),
+  and an in-range slot with no row loads null (`0x4d248d`). `0x4d2494` then tests its flags with
+  `test BYTE PTR [esi+0x8],0x80`, a read of address `0x8` through null.
+- **benilla:** drops the candidate when its liquid type has no record.
+
+### Terrain shadow query: a reduced bitmap's row stride
+
+- **12340:** The shadow query (`0x7a06a0`) shifts the 0x3f-masked texel row and column right by the
+  MHDR byte `0x30` shift (`0x7a07c5`, `0x7a07ce`) and steps rows by `8 >> shift` bytes
+  (`0x7a07c7` `mov esi,0x8`, `0x7a07cc` `sar esi,cl`), so its byte index is
+  `(8 >> shift) * (row >> shift) + ((col >> shift) >> 3)` (`0x7a07d0`-`0x7a07d8`). From shift 4
+  the stride is zero, so every row reads bits `0..7` of the bitmap's first byte: texel `(3, 1)` at
+  shift 4 reads bit 1. The bitmap's expansion (`0x7b7930`, called at `0x7b9995` with `64 >> shift`
+  bits a row at `0x7b997f`-`0x7b9984`) packs the reduced map at `64 >> shift` bits a row, four bits
+  a row at shift 4.
+- **benilla:** indexes dense rows of `64 >> shift` bits, as `0x7b7930` packs them, and clamps a
+  shift past 6 to one bit a row, so texel `(3, 1)` at shift 4 reads bit 13.

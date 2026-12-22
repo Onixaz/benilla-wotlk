@@ -2506,8 +2506,9 @@ fn a_key_and_a_click_over_a_frame_are_handled_whole_in_their_order() {
 
 /// A held look with a still mouse syncs nothing: 12340 syncs the free look's facing only per
 /// relative move (`0x5fbbb4`), on the bit set that holds both channels (`0x5fa2bc`), on a stand
-/// (`0x5faf21`) and in the input control's step under `[ic+4] & 0x6000000` (`0x5fabaf`, `0x5fac29`),
-/// so a camera turned off the body stays off it until the next of those.
+/// (`0x5faf21`) and in the input control's step's joystick branch under `[ic+4] & 0x6000000`
+/// (`0x5faba2`, `0x5fabaf`, `0x5fac29`), which needs a joystick (none here), so a camera turned
+/// off the body stays off it until the next of those.
 #[test]
 fn a_held_look_with_a_still_mouse_syncs_no_facing() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -2529,13 +2530,19 @@ fn a_held_look_with_a_still_mouse_syncs_no_facing() {
 /// The bit set that first holds both mouse channels syncs the free look's facing inside its call
 /// (`0x5fa170`: was-both at `0x5fa1e9`-`0x5fa1f2`, the sync past `0x5fa110` at `0x5fa2bc`), ahead of
 /// the move start its caller's mover sync queues: the queue holds the camera's facing, then the
-/// start.
+/// start. The facing goes in at the sync's own clock read (`0x86ae20` at `0x6025aa`), the start at
+/// the input event's time, and the queue keeps time order (`0x6ec090`), so call order shows only
+/// within one millisecond: the clock is stepped by hand, still between frames.
 #[test]
 fn both_mouse_channels_held_face_the_camera_inside_the_call() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     uncovered(&mut rig);
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(10),
+        ));
     looking(&mut rig, &rx);
     key_body(&mut rig, "TURNORACTION");
     let facing = rig.app.world().resource::<crate::player::Player>().facing();

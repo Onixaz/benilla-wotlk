@@ -83,7 +83,7 @@ fn wrap_two_pi(a: f32) -> f64 {
 }
 
 /// An angle brought into `[−π, π]` (`0x4c50c0`).
-fn wrap_pi(a: f32) -> f64 {
+pub(crate) fn wrap_pi(a: f32) -> f64 {
     let r = f64::from(a) % f64::from(TWO_PI);
     // `0x4c50db`, `0x4c50f2`: only ordered compares move it.
     if f64::from(-PI) > r {

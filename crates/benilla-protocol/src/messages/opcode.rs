@@ -544,6 +544,9 @@ pub const CMSG_ATTACKSTOP: u16 = 0x0142; // 322
 /// Set our weapon sheath state.
 pub const CMSG_SETSHEATHED: u16 = 0x01E0; // 480
 pub const CMSG_AUTH_SESSION: u16 = 0x01ED;
+/// Report the zone we stand in (`0x78ee30` at `0x78f00f`): one `u32` zone id, sent from the
+/// no-WMO zone step when its keys changed and skipped for zone id 0 (`0x78ee3b`).
+pub const CMSG_ZONEUPDATE: u16 = 0x01F4; // 500
 pub const CMSG_SET_ACTIVE_MOVER: u16 = 0x026A;
 /// Give up a mover: its full u64 guid, then a `MovementInfo`. The server re-broadcasts a stop for
 /// it; unsent, observers keep its last relayed pose (`MovementHandler.cpp:886-965`).

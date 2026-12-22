@@ -153,6 +153,17 @@ pub struct MoveBlock {
 }
 
 impl MoveBlock {
+    /// The pitch-to-angle stop (`0x6ef7a0`): the normalised delta to `pitch` at the pitch rate
+    /// gives the stop's time and whether the turn is upward (`delta > 0`).
+    pub fn pitch_to_angle_stop(&self, time: u32, pitch: f32) -> (u32, bool) {
+        let diff = crate::x87::store(f64::from(pitch) - f64::from(self.pitch));
+        let norm = crate::blend::wrap_pi(diff);
+        let delta = crate::x87::store(norm);
+        let stop = crate::x87::store(norm.abs() / f64::from(self.pitch_rate) * 1000.0);
+        let stop_ms = crate::x87::fistp(f64::from(stop));
+        (time.wrapping_add(stop_ms as u32), delta > 0.0)
+    }
+
     /// How high a step the unit climbs (`0x6e8fc0`): its own `+0xd0` when the client controls it,
     /// 2 yd for any other.
     pub fn climb_height(&self, locally_controlled: bool) -> f64 {
@@ -704,5 +715,26 @@ mod tests {
             "a falling spline keeps only swimming and feather fall"
         );
         assert!(soft(SAFE_FALL, 0, Some(spline(SPLINE_FALLS))));
+    }
+
+    /// `0x6ef7a0`: the stop time is the normalised delta at the pitch rate, in ms, and the turn's
+    /// direction is the delta's sign.
+    #[test]
+    fn the_pitch_to_angle_stop_times_the_turn_and_its_direction() {
+        let b = MoveBlock {
+            pitch: 0.0,
+            pitch_rate: 2.0,
+            ..Default::default()
+        };
+        assert_eq!(b.pitch_to_angle_stop(1000, 1.0), (1500, true));
+        assert_eq!(b.pitch_to_angle_stop(1000, -0.5), (1250, false));
+        let past_pi = MoveBlock {
+            pitch: 0.0,
+            pitch_rate: 1.0,
+            ..Default::default()
+        };
+        let (at, up) = past_pi.pitch_to_angle_stop(1000, 4.0);
+        assert!(!up, "past pi the shortest turn is downward");
+        assert!(at > 1000 && at < 4000);
     }
 }

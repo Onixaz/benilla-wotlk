@@ -28,12 +28,15 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
+pub(crate) use interior::{
+    column_in_collision_bounds, surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT,
+};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
     INTERIOR_PROBE_HEIGHT,
 };
-pub(crate) use interior::{surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT};
+pub(crate) use interior::{link_cast, LinkPose};
 use interior::{track_area_interior, track_current_interior, track_unit_interiors};
 pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
@@ -43,6 +46,7 @@ use probe::TraceLog;
 pub use probe::WmoCullProbe;
 pub use room_vis::room_pvs_visible;
 use seed::dominant_axes;
+pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
 
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
@@ -55,12 +59,15 @@ use bevy::math::{Affine3A, Vec4};
 use bevy::prelude::*;
 
 /// MOGP EXTERIOR, an outdoor group: it seeds the outside leg, and a portal onto one opens a window.
-const EXTERIOR: u32 = 0x8;
+pub(crate) const EXTERIOR: u32 = 0x8;
 
 /// MOGP EXTERIOR_LIT, an interior-graph group lit as outdoors: the unit light classify takes the
 /// exterior leg on `MOGI & 0x48`, the zone-text bit on `0x8` alone. Stormwind's streets (115 of 306
 /// groups) and Orgrimmar's valleys are `0x40` without `0x8`.
 const EXTERIOR_LIT: u32 = 0x40;
+
+/// MOGP bits the object link cast skips (`0x7c2664`): a group flagged `0x410080` takes no link.
+const LINK_GROUP_SKIP: u32 = 0x0041_0080;
 
 /// Eye-on-portal-plane band (yd): an eye this close to a portal's plane and inside its polygon gets
 /// the full-screen rect (`|d| <= 0.01`). The side test still runs: the recorded skip flag is dead
@@ -2410,6 +2417,7 @@ mod tests {
     fn portal_model() -> WmoModel {
         WmoModel {
             wmo_id: 0,
+            hash: 0,
             root_bbox: None,
             convex_volume: Vec::new(),
             submeshes: Vec::new(),

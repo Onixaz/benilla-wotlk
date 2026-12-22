@@ -1548,6 +1548,7 @@ pub(super) fn writer_loop(
                         fall_time,
                     ),
                     ClientCommand::FarSight { engage } => w.far_sight(engage),
+                    ClientCommand::ZoneReport { zone_id } => w.zone_update(zone_id),
                     ClientCommand::TeleportAck { guid, counter } => w.teleport_ack(guid, counter),
                     ClientCommand::WorldportAck => w.worldport_ack(),
                     ClientCommand::SetSelection { guid } => w.set_selection(guid),

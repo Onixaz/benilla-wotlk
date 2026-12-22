@@ -76,6 +76,8 @@ pub struct Map {
     pub fields: usize,
     /// `MapName_lang`, its enUS column.
     pub map_name: usize,
+    /// `AreaTableID` (column 22): a global-WMO map's one area (`0x77fa35`).
+    pub area_table_id: usize,
     /// `MapDescription0_lang` and `MapDescription1_lang`, the Horde and Alliance texts, their
     /// enUS columns.
     pub description: [usize; 2],
@@ -269,6 +271,7 @@ pub const LAYOUTS: DbcLayouts = DbcLayouts {
     map: Map {
         fields: 66,
         map_name: 5,
+        area_table_id: 22,
         description: [23, 40],
         loading_screen: 57,
     },
@@ -337,7 +340,12 @@ mod tests {
         assert!(i.textures + 8 <= i.item_visual && i.item_visual < i.fields);
         assert!(l.creature_model_data.fields >= 16 && l.helmet_geoset_vis_data.fields >= 6);
         let m = &l.map;
-        assert!(m.map_name > 2 && m.loading_screen < m.fields);
+        assert!(
+            m.map_name > 2
+                && m.map_name < m.area_table_id
+                && m.area_table_id < m.loading_screen
+                && m.loading_screen < m.fields
+        );
         assert!(l.loading_screens.fields >= 3 && l.game_tips.fields > 2);
     }
 }

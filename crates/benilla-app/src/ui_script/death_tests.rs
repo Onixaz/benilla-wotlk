@@ -470,14 +470,13 @@ fn corpse_map_position_binding() {
         ..Default::default()
     });
     s.run("SetMapZoom(1, 1)").unwrap();
-    s.set_world_map_feed(benilla_ui::script::WorldMapFeed {
-        corpse: Some(benilla_ui::script::WorldMapPoint {
+    s.set_map_world(|w| {
+        w.corpse = Some(benilla_ui::script::WorldMapPoint {
             map: 0,
             x: 250.0,
             y: 750.0,
             z: 0.0,
-        }),
-        ..Default::default()
+        });
     });
     let (x, y) = s
         .eval::<(f64, f64)>("return GetCorpseMapPosition()")

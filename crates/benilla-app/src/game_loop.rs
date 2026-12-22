@@ -22,9 +22,10 @@
 //! | `0x6f1490`, the movement idle | 2.0 | world entry `0x4015d3` (from `0x405662`), game destroy `0x4065f7` | [`IdleHandler::Movement`]: our player's control, the transports, then the other players |
 //! | `0x6e2be0`, auto-combat | 0.0 | the combat-mode enter's auto-ranged path `0x6e4b3a`, taken with `autoRangedCombat` on and an auto-ranged spell known (`0x6e4995`-`0x6e49a3`; else the melee enter `0x6e4a99` -> `0x6e2610`); the teardown `0x6e16e5`, the exit `0x6cf2b1`, our destroy `0x6e5142` | [`IdleHandler::AutoCombat`]: [`crate::auto_combat::idle`] |
 //! | `0x80ddd0`, the periodic client triggers | 0.0 | first trigger `0x80df27`, last `0x80e048` | not run: benilla casts no client-triggered spell (#1682) |
-//! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`] |
+//! | `0x403340`, the client idle | 0.0 | world entry `0x40566e`, game destroy `0x40652f` | [`IdleHandler::Client`]: the game time's tick (`0x40334a` -> `0x7e27f0`), then the zone update (`0x6d7bb0` at `0x403352`) |
 //! | `0x52af40`, the UI idle | 0.0 | FrameXML init `0x52ae4f`, UI shutdown `0x529112`, both inside a `/reload` (`0x52b03e`, `0x52b043`) | [`IdleHandler::Ui`] |
-//! | `0x4c9910`, the zone sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd7` | the zone audio runs at the render's head, behind the water sounds' idle registered after it (`0x4d2747`) (#1683) |
+//! | `0x4c9910`, the zone sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd7` (`0x4c9bd0`'s first registration), game destroy `0x406510` -> `0x4c9bf6` | [`IdleHandler::ZoneSounds`]: the zone audio scheduler, with the Lua music loop and the server's plays ahead of it |
+//! | `0x4d2390`, the water sounds' idle | 0.0 | world entry `0x4055e7` -> `0x4c9bd0`'s `0x4c9bdf` jump to `0x4d2740`, registered at `0x4d2747`; game destroy `0x4c9c16` -> `0x4d2750`, unregistered at `0x4d276f` | [`IdleHandler::WaterSounds`]: the nearest-liquid ambient loop (`drive_liquid_loop`); registered after the zone sounds at equal priority, so it runs first (`0x4804f0`) |
 //! | `0x4dab40`, the glue screen's idle | 0.0 | glue init `0x4dbb27` (process start, `0x4041ef`), glue shutdown `0x4dbbf9` | [`IdleHandler::Glue`]: the glue screens' polls and raises (`drive_glue_mgr`), then the world entry's owed login and its game init |
 //! | `0x4f8730`, the world frame's idle | -1000.0 | world frame create `0x4fae91`, destroy `0x4fa3b3` | [`IdleHandler::WorldFrame`]: the active mover's display, its tracking walk (`0x6deb8c` -> `0x7317a0`) |
 
@@ -123,9 +124,6 @@ pub(crate) enum LayerDrain {
     /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
     /// #1707).
     Cvars,
-    /// The world map's feed and the dev jump off its click, a `UIParent` panel whose verbs 12340
-    /// reads live (#1808).
-    Map,
     /// The barber close's owed stand request, which 12340 runs inside the close (`0x52e9f0` ->
     /// `0x52ea5f`, #1712); the posture queue reads it.
     Barber,
@@ -206,10 +204,8 @@ pub(crate) enum StreamStep {
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
     /// before the world update's engine half and the scene, so it keeps 12340's order against the
-    /// scene's keys and every render step: the zone update's events (`0x6d7bb0` in the
-    /// client idle, #1683), then the water sounds' idle (`0x4d2390`) and the zone sounds'
-    /// (`0x4c9910`, #1683), a dead socket's channel teardown (the poll at `0x47f149`, #1796), and
-    /// the font engine's build, which 12340 has up before any text draws.
+    /// scene's keys and every render step: a dead socket's channel teardown (the poll at
+    /// `0x47f149`, #1796), and the font engine's build, which 12340 has up before any text draws.
     Ahead,
     /// The world frame's render after the world update (`0x4faf90`): the name text (`0x7e6480` at
     /// `0x4fb036`), the world render (`0x4f8ea0` at `0x4fb03d`) past its scene
@@ -274,11 +270,13 @@ pub(crate) enum PostPaint {
 /// The world frame's own update (`0x4fa040`), after its base layer update runs its `OnUpdate`
 /// (`0x4fa052` -> `0x490770`): the tick's walk runs it in the world frame's slot
 /// ([`run_world_frame_work`]), so a frame earlier in the walk runs before it, and its children
-/// (stratum WORLD, `0x4fad83`) and every higher stratum after. In its order: the mouse hit test (`0x4fa13a` -> `0x4f9da0`) on the focus the last walk's
-/// mouse move left (`0x4953f8`), the cursor's mode on its verdict (`0x4fa314`, `0x4fa31e`), the object track (`0x4fa329` -> `0x4f5980`), the interact target
-/// (`0x4fa34a`), the corpse distance (`0x4fa34f`), the spirit healer's (`0x4fa354`) and the pending
-/// mail's countdown (`0x4fa360`). The chat bubbles' step (`0x4fa057`), the nameplate focus and the
-/// input control's step (`0x4fa33c` -> `0x5fab70`) run elsewhere (#1685).
+/// (stratum WORLD, `0x4fad83`) and every higher stratum after. In its order: the chat bubbles'
+/// world step (`0x4fa057` -> `0x56d050`), the nameplate focus (`0x4fa0c8`-`0x4fa0ee`), the mouse
+/// hit test (`0x4fa13a` -> `0x4f9da0`) on the focus the last walk's mouse move left (`0x4953f8`),
+/// the cursor's mode on its verdict (`0x4fa314`, `0x4fa31e`), the object track (`0x4fa329` ->
+/// `0x4f5980`), the input control's step's angle report (`0x4fa33c` -> `0x5fab70` -> `0x5fac4b`),
+/// the interact target (`0x4fa34a`), the corpse distance (`0x4fa34f`), the spirit healer's
+/// (`0x4fa354`) and the pending mail's countdown (`0x4fa360`).
 #[derive(ScheduleLabel, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct WorldFrameWork;
 
@@ -302,13 +300,17 @@ pub(crate) enum IdleHandler {
     /// `0x6f1490`, the movement idle: registered at 2.0 by the movement init (`0x4015d3`, from the
     /// game init at `0x405662`), unregistered by the game's destroy (`0x4065f7`). Our player's
     /// control and its teleport snap, the transports (`0x6f14ae`); the cast a move start ends is the
-    /// move verb's, in the input pass (`0x5faa40`).
+    /// move verb's, in the input pass (`0x5faa40`); the input control's per-frame step's angle
+    /// report is the world frame's work (`0x4fa33c` -> `0x5fab70` -> `0x5fac4b`), and mouselook's
+    /// vehicle pitch is the relative move's in the input pass (`0x5fba60` at `0x512ce7`, the UI
+    /// top's mouse-motion filter `0x512cd0` in `0x480410`).
     Movement,
     /// `0x6e2be0`, auto-combat: registered by the combat-mode enter's auto-ranged path
     /// (`0x6e4b3a`), which `0x6d71e0`'s term takes (`autoRangedCombat` on and an auto-ranged spell
     /// known, `0x6e4a81`-`0x6e4a94`); its work is [`crate::auto_combat::idle`].
     AutoCombat,
-    /// `0x403340`, the client idle: the game time's tick (`0x40334a` -> `0x7e27f0`).
+    /// `0x403340`, the client idle: the game time's tick (`0x40334a` -> `0x7e27f0`), then the
+    /// zone update (`0x6d7bb0` at `0x403352`), on every tenth call (`0x6d7bb8`).
     Client,
     /// `0x52af40`, the UI idle: a pending `/reload` (`0x52b03e`), then, in a call that did not
     /// reload ([`UiIdleStep`]), the power regen's rune tick (`0x52b21a`; its predicted-power legs
@@ -316,6 +318,15 @@ pub(crate) enum IdleHandler {
     /// (`0x52b22e` -> `0x566660`), the unique signals (`0x52b247` -> `0x614760`) and the idle
     /// logout, sit and AFK legs (`0x52b273`-`0x52b349`).
     Ui,
+    /// `0x4c9910`, the zone sounds' idle: registered at 0.0 at the world entry (`0x4055e7` ->
+    /// `0x4c9bd7`), unregistered at the game destroy (`0x406510` -> `0x4c9bf6`); its work is the
+    /// zone audio scheduler, with the Lua music loop and the server's plays ahead of it.
+    ZoneSounds,
+    /// `0x4d2390`, the water sounds' idle: registered at 0.0 at the world entry (`0x4055e7` ->
+    /// `0x4c9bd0`'s `0x4c9bdf` jump to `0x4d2740`, registered at `0x4d2747`), unregistered at the
+    /// water shutdown (`0x4c9c16` -> `0x4d2750`, `0x4d276f`); its work is
+    /// [`crate::sound::liquid_loop::drive_liquid_loop`].
+    WaterSounds,
     /// `0x4dab40`, the glue screen's idle: registered at the glue init (`0x4dbb27`), at process
     /// start, so it runs behind every later 0.0 registration: the glue screens' polls, each event
     /// raised at its arm, then the world-entry leg, the owed login (`0x4db95a`) and the game init
@@ -346,12 +357,14 @@ pub(crate) struct UiIdleReloaded(pub(crate) bool);
 
 impl IdleHandler {
     /// Every handler benilla has a schedule for.
-    pub(crate) const ALL: [IdleHandler; 7] = [
+    pub(crate) const ALL: [IdleHandler; 9] = [
         IdleHandler::Console,
         IdleHandler::Movement,
         IdleHandler::AutoCombat,
         IdleHandler::Client,
         IdleHandler::Ui,
+        IdleHandler::ZoneSounds,
+        IdleHandler::WaterSounds,
         IdleHandler::Glue,
         IdleHandler::WorldFrame,
     ];
@@ -359,15 +372,19 @@ impl IdleHandler {
     /// The priority each registers with: the console's 7.0 (`0x766008` loads it for `0x76601d`),
     /// the movement's 2.0 (`0x4015be` loads it for `0x4015d3`),
     /// the world frame's -1000.0 (`0x4fae86` for `0x4fae91`), and a plain registration's 0.0
-    /// (`0x47d770`, the glue's `0x47d3c0` with 0.0 at `0x4dbb17`).
+    /// (`0x47d770`, the glue's `0x47d3c0` with 0.0 at `0x4dbb17`, and the two sound idles at
+    /// `0x4c9bd7` and `0x4d2747`).
     fn priority(self) -> f32 {
         match self {
             IdleHandler::Console => 7.0,
             IdleHandler::Movement => 2.0,
             IdleHandler::WorldFrame => -1000.0,
-            IdleHandler::AutoCombat | IdleHandler::Client | IdleHandler::Ui | IdleHandler::Glue => {
-                0.0
-            }
+            IdleHandler::AutoCombat
+            | IdleHandler::Client
+            | IdleHandler::Ui
+            | IdleHandler::ZoneSounds
+            | IdleHandler::WaterSounds
+            | IdleHandler::Glue => 0.0,
         }
     }
 }
@@ -1000,6 +1017,35 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 });
             }
         }
+        // Bevy's PostUpdate systems that conflict with the swing impacts' exclusive step run ahead
+        // of it, so the scene's handlers see the engine's updates first.
+        let impacts = graph
+            .systems
+            .iter()
+            .find(|(_, system, _)| {
+                system
+                    .name()
+                    .to_string()
+                    .ends_with("::creature_anim::impact::route_swing_impacts")
+            })
+            .map(|(key, _, _)| key);
+        if let Some(impacts) = impacts {
+            for suffix in [
+                "bevy_text::font_atlas_set::free_unused_font_atlases_system",
+                "bevy_sprite_render::texture_slice::computed_slices::compute_slices_on_asset_event",
+                "bevy_light::directional_light::validate_shadow_map_size",
+                "bevy_light::cluster::add_clusters",
+            ] {
+                let engine_key = graph
+                    .systems
+                    .iter()
+                    .find(|(_, system, _)| system.name().to_string().ends_with(suffix))
+                    .map(|(key, _, _)| key);
+                if let Some(engine_key) = engine_key {
+                    add.push((engine_key, impacts));
+                }
+            }
+        }
         let edges = flat.graph_mut();
         for (a, b) in add {
             edges.add_edge(a, b);
@@ -1019,10 +1065,10 @@ pub(crate) fn fixture_paint_tail(app: &mut App, scene: &[bevy::ecs::schedule::In
 }
 
 /// `PostUpdate`'s sets into their steps: the world crate's world update and scene, then the
-/// render ([`RenderStep`]): the zone events at its head until they take their idle slot (#1683);
-/// the world render's keys, sounds, foam and draws, with what reads the frame's drawn set; the
-/// plates seated ahead of the UI's batches; the append lane and the glue pane's scene where the
-/// batches render; the loading cover and the fade; the instruments last.
+/// render ([`RenderStep`]): the world render's keys, sounds, foam and draws, with what reads
+/// the frame's drawn set; the plates seated ahead of the UI's batches; the append lane and the
+/// glue pane's scene where the batches render; the loading cover and the fade; the instruments
+/// last.
 pub(crate) fn map_post_sets(app: &mut App) {
     use benilla_world::water_fx;
     app.configure_sets(
@@ -1030,7 +1076,6 @@ pub(crate) fn map_post_sets(app: &mut App) {
         (
             WorldWork::Update.in_set(PostPaint::WorldUpdate),
             WorldWork::Scene.in_set(PostPaint::Scene),
-            crate::area::ZoneEventsSet.in_set(RenderStep::Ahead),
             // The scene render (`0x79a870`): the units' pre-animate in the sorted models
             // (`0x71fa90` at `0x73dadc`, from `0x793450` at `0x79ab2f`), the time advance
             // (`0x81c9c0` at `0x79ac08`) that steps the clocks and walks the keys, the units' key
@@ -1152,7 +1197,6 @@ fn map_sets(app: &mut App) {
                     LayerDrain::Idle,
                     LayerDrain::Cursor,
                     LayerDrain::Cvars,
-                    LayerDrain::Map,
                     LayerDrain::Barber,
                     LayerDrain::Present,
                 )
