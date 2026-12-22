@@ -3201,3 +3201,199 @@ fn a_passed_zone_step_refreshes_the_usable_caches_without_an_event() {
         "the passed step runs the full usable update"
     );
 }
+
+/// The install's `ZoneMusic` row's `[day, night]` kits and the row of `WorldStateZoneSounds.dbc`
+/// on `(state, value)` keyed on `area_id` / `wmo_area_id`.
+fn world_state_music(
+    sounds: &benilla_formats::AreaSoundCatalog,
+    rows: &benilla_formats::WorldStateZoneSoundsCatalog,
+    state: i32,
+    value: i32,
+    area_id: i32,
+    wmo_area_id: i32,
+) -> [i32; 2] {
+    let row = rows
+        .rows()
+        .iter()
+        .find(|r| {
+            r.world_state_id == state
+                && r.world_state_value == value
+                && r.area_id == area_id
+                && r.wmo_area_id == wmo_area_id
+        })
+        .unwrap_or_else(|| panic!("row {state} = {value} on {area_id}/{wmo_area_id}"));
+    let music = sounds
+        .zone_music(row.zone_music_id as u32)
+        .expect("the row's ZoneMusic");
+    music.sounds.map(|k| k as i32)
+}
+
+/// Isle of Quel'Danas (zone 4080) keys its music on world state 3426. The zone step's own
+/// override (`0x78efd1` -> `0x4cbe70`) reads an unset state as 0 (`0x548d31`), so the 0 row plays;
+/// an update re-picks at once (`0x526a1f` -> `0x4c6710`); an init writes the table without a pick,
+/// and the next update of any state picks from what the init wrote.
+#[test]
+fn quel_danas_music_follows_world_state_3426_on_updates_and_not_on_an_init() {
+    use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    let rows =
+        benilla_formats::load_world_state_zone_sounds(&mut chain).expect("WorldStateZoneSounds");
+    let music = |value| world_state_music(&sounds, &rows, 3426, value, 4080, 0);
+    let (m0, m1, m2) = (music(0), music(1), music(2));
+    assert!(m0 != m1 && m1 != m2 && m0 != m2, "three distinct tracks");
+    let isle = sounds.area(4080).expect("Isle of Quel'Danas");
+    assert_eq!(isle.intro_sound, 0, "no area intro outranks slot 1");
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 4080);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        4080
+    );
+    let slot1 =
+        |rig: &Rig| rig.app.world().resource::<ZoneSoundSlots>().slots[SLOT_WORLD_STATE].music;
+    let phase = rig.app.world().resource::<ZoneSoundSlots>().time_of_day;
+    let mix = |rig: &Rig| {
+        crate::sound::zone::zone_sound_mix(rig.app.world())
+            .expect("scheduler")
+            .0 as i32
+    };
+    assert_eq!(
+        slot1(&rig),
+        m0,
+        "the zone step picks the unset state's 0 row"
+    );
+    assert_eq!(mix(&rig), m0[phase]);
+
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(3426, 2)],
+    });
+    rig.run(2);
+    assert_eq!(slot1(&rig), m2, "an update re-picks");
+    assert_eq!(mix(&rig), m2[phase]);
+
+    rig.send(SessionEvent::WorldStates {
+        scope: Some((530, 4080, 4080)),
+        states: vec![(3426, 1)],
+    });
+    rig.run(2);
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::world_state::WorldStates>()
+            .get(3426),
+        1
+    );
+    assert_eq!(
+        slot1(&rig),
+        m2,
+        "an init writes the table and picks nothing"
+    );
+    assert_eq!(mix(&rig), m2[phase]);
+
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(9999, 7)],
+    });
+    rig.run(2);
+    assert_eq!(
+        slot1(&rig),
+        m1,
+        "any update picks from the table the init wrote"
+    );
+    assert_eq!(mix(&rig), m1[phase]);
+}
+
+/// Indoors in a Quel'Danas building whose group is `WMOAreaTable` 40329 (WMO 4468, name set 0,
+/// group 22066), the WMO step's override matches the group's row (`0x4cbeb2`-`0x4cbf43`) and the
+/// refresh an update runs re-picks it at the same claim (`0x4c67e9` -> `0x78e9a0`).
+#[test]
+fn an_indoor_group_row_picks_the_music_at_the_wmo_step_and_on_an_update() {
+    use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    let wmo = benilla_formats::load_wmo_area_catalog(&mut chain).expect("WMOAreaTable");
+    let rows =
+        benilla_formats::load_world_state_zone_sounds(&mut chain).expect("WorldStateZoneSounds");
+    let group_row = wmo.group_row(4468, 0, 22066).expect("WMOAreaTable 40329");
+    assert_eq!(group_row.id, 40329);
+    assert_eq!(group_row.intro_sound, 0, "no WMO intro outranks slot 1");
+    let music = |value| world_state_music(&sounds, &rows, 3426, value, 0, 40329);
+    let (m0, m1, m2) = (music(0), music(1), music(2));
+    assert!(m0 != m1 && m1 != m2 && m0 != m2, "three distinct tracks");
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    rig.take();
+    super::input_characterization_tests::uncovered(&mut rig);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 4080);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 0;
+    rig.run(10);
+    let slot1 =
+        |rig: &Rig| rig.app.world().resource::<ZoneSoundSlots>().slots[SLOT_WORLD_STATE].music;
+    assert_eq!(
+        slot1(&rig),
+        m0,
+        "outdoors the zone's 0 row plays the same track"
+    );
+    // An init moves the state to 2 without a pick, so only the WMO step can pick its row.
+    rig.send(SessionEvent::WorldStates {
+        scope: Some((530, 4080, 4080)),
+        states: vec![(3426, 2)],
+    });
+    rig.run(2);
+    assert_eq!(slot1(&rig), m0, "the init picks nothing");
+    let here_bevy = benilla_assets::coords::wow_to_bevy(here);
+    spawn_building(&mut rig, here_bevy, 4468, 0, 22066);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::area::ZoneUpdateCounter>()
+        .0 = 9;
+    rig.run(1);
+    let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert!(slots.player_inside, "the interior group claims the player");
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().wmo_group,
+        22066
+    );
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].music, m2,
+        "the WMO step picks the group's 2 row"
+    );
+    rig.send(SessionEvent::WorldStates {
+        scope: None,
+        states: vec![(3426, 1)],
+    });
+    rig.run(2);
+    let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
+    assert!(slots.player_inside);
+    assert_eq!(
+        slots.slots[SLOT_WORLD_STATE].music, m1,
+        "the update re-picks indoors"
+    );
+    assert_eq!(
+        crate::sound::zone::zone_sound_mix(rig.app.world())
+            .expect("scheduler")
+            .0 as i32,
+        m1[slots.time_of_day]
+    );
+}

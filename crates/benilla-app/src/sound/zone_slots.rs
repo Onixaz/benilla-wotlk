@@ -1543,3 +1543,306 @@ mod tests {
         assert_eq!(list.0, rows, "0x4cc1b0 keeps file order");
     }
 }
+
+/// The world-state override as the area sound steps run it (`0x78e9a0`, `0x78eeb0` -> `0x4cbe70`),
+/// on rows shaped like `WorldStateZoneSounds.dbc`'s: a zone, a leaf under it, a WMO root and group.
+#[cfg(test)]
+mod override_through_the_area_steps {
+    use super::*;
+    use benilla_formats::{SoundAmbienceEntry, ZoneIntroEntry, ZoneMusicEntry};
+
+    const ZONE: u32 = 1000;
+    const LEAF: u32 = 1001;
+    const ROOT: u32 = 2000;
+    const GROUP: u32 = 2001;
+    const STATE: i32 = 77;
+
+    fn area(id: u32, parent: u32, intro: u32) -> AreaEntry {
+        AreaEntry {
+            id,
+            parent,
+            ambience: 20,
+            zone_music: 10,
+            intro_sound: intro,
+            sound_provider: 7,
+            sound_provider_underwater: 8,
+            name: String::new(),
+        }
+    }
+
+    fn wmo_row(id: u32) -> WmoArea {
+        WmoArea {
+            id,
+            sound_provider: [0, 0],
+            ambience: 0,
+            zone_music: 0,
+            intro_sound: 0,
+            flags: 0,
+            area_table_id: 0,
+            name: String::new(),
+        }
+    }
+
+    /// ZoneMusic `n` plays kits `[n * 10, n * 10 + 1]`; intro 30 is kit 300, intro 31 kit 310;
+    /// ambience 20 is kits `[200, 201]`, 21 `[210, 211]`.
+    fn catalog() -> AreaSoundCatalog {
+        let music = |id: u32| ZoneMusicEntry {
+            id,
+            set_name: String::new(),
+            silence_min: [0, 0],
+            silence_max: [0, 0],
+            sounds: [id * 10, id * 10 + 1],
+        };
+        let intro = |id: u32| ZoneIntroEntry {
+            id,
+            sound_id: id * 10,
+            priority: 0,
+            min_delay_minutes: 1,
+        };
+        let ambience = |id: u32| SoundAmbienceEntry {
+            id,
+            kits: [id * 10, id * 10 + 1],
+        };
+        AreaSoundCatalog::from_rows(
+            vec![area(ZONE, 0, 0), area(LEAF, ZONE, 0)],
+            vec![music(10), music(11), music(12), music(13)],
+            vec![intro(30), intro(31)],
+            vec![ambience(20), ambience(21)],
+        )
+    }
+
+    /// A row on `STATE == value` keyed on an area or a WMO area, picking ZoneMusic `music`.
+    fn row(value: i32, area_id: u32, wmo_area_id: u32, music: i32) -> WorldStateZoneSoundRow {
+        WorldStateZoneSoundRow {
+            world_state_id: STATE,
+            world_state_value: value,
+            area_id: area_id as i32,
+            wmo_area_id: wmo_area_id as i32,
+            zone_intro_music_id: 0,
+            zone_music_id: music,
+            sound_ambience_id: 0,
+            sound_provider_preferences_id: 0,
+        }
+    }
+
+    fn holding(value: u32) -> WorldStates {
+        let mut w = WorldStates::default();
+        w.write(&[(STATE as u32, value)]);
+        w
+    }
+
+    fn cx() -> MusicContext {
+        MusicContext {
+            now: 0.0,
+            music_on: true,
+            no_delay: false,
+        }
+    }
+
+    /// The WMO step (`0x78e9a0`) at the leaf, with the given WMO rows and inside flag.
+    fn wmo_step(
+        slots: &mut ZoneSoundSlots,
+        rows: &[WorldStateZoneSoundRow],
+        ws: &WorldStates,
+        root: Option<&WmoArea>,
+        group: Option<&WmoArea>,
+        inside: bool,
+    ) {
+        let cat = catalog();
+        area_list_update_sounds(
+            slots,
+            Some(&cat),
+            rows,
+            Some(ws),
+            cat.area(ZONE),
+            cat.area(LEAF),
+            root,
+            group,
+            inside,
+            cx(),
+        );
+    }
+
+    /// The ZoneMusic id slot 1 carries, from its day kit; `-1` unset.
+    fn slot1_music(slots: &ZoneSoundSlots) -> i32 {
+        let kit = slots.slots[SLOT_WORLD_STATE].music[DAY];
+        if kit < 0 {
+            -1
+        } else {
+            kit / 10
+        }
+    }
+
+    /// `0x4cbf39`: indoors a row matching the group's WMO area returns at once, so a later root
+    /// row never lands; root rows alone run on, the last match winning (`0x4cbf43` -> `0x4cbf56`).
+    #[test]
+    fn indoors_a_group_row_ends_the_walk_and_root_rows_run_on() {
+        let (root, group) = (wmo_row(ROOT), wmo_row(GROUP));
+        let ws = holding(1);
+        let mut slots = ZoneSoundSlots::default();
+        let rows = [row(1, 0, GROUP, 11), row(1, 0, ROOT, 12)];
+        wmo_step(&mut slots, &rows, &ws, Some(&root), Some(&group), true);
+        assert_eq!(slot1_music(&slots), 11, "the group row ends the walk");
+        let mut slots = ZoneSoundSlots::default();
+        let rows = [row(1, 0, ROOT, 11), row(1, 0, ROOT, 12)];
+        wmo_step(&mut slots, &rows, &ws, Some(&root), Some(&group), true);
+        assert_eq!(slot1_music(&slots), 12, "root matches run on to the last");
+    }
+
+    /// `0x4cbea0`-`0x4cbec3`: indoors only the WMO area ids match; rows keyed on the leaf or the
+    /// zone never do, and the walk ends in the clear (`0x4cc143`).
+    #[test]
+    fn indoors_rows_keyed_on_the_area_or_zone_never_match() {
+        let (root, group) = (wmo_row(ROOT), wmo_row(GROUP));
+        let ws = holding(1);
+        let mut slots = ZoneSoundSlots::default();
+        slots.slots[SLOT_WORLD_STATE].music = [990, 991];
+        let rows = [row(1, LEAF, 0, 11), row(1, ZONE, 0, 12)];
+        wmo_step(&mut slots, &rows, &ws, Some(&root), Some(&group), true);
+        assert_eq!(slot1_music(&slots), -1);
+    }
+
+    /// `0x4cc068`-`0x4cc09e`: outdoors under a WMO group, the leaf ranks 2 and the zone 3, and a
+    /// row lands only on a strictly better rank, so the first of the best rank wins.
+    #[test]
+    fn outdoors_under_a_wmo_the_first_row_of_the_best_rank_wins() {
+        let group = wmo_row(GROUP);
+        let ws = holding(1);
+        let mut slots = ZoneSoundSlots::default();
+        let rows = [
+            row(1, ZONE, 0, 11),
+            row(1, LEAF, 0, 12),
+            row(1, LEAF, 0, 13),
+            row(1, ZONE, 0, 11),
+        ];
+        wmo_step(&mut slots, &rows, &ws, None, Some(&group), false);
+        assert_eq!(slot1_music(&slots), 12);
+        let mut slots = ZoneSoundSlots::default();
+        let rows = [row(1, LEAF, 0, 12), row(1, 0, GROUP, 13)];
+        wmo_step(&mut slots, &rows, &ws, None, Some(&group), false);
+        assert_eq!(slot1_music(&slots), 13, "the group's rank 0 beats the leaf");
+    }
+
+    /// `0x4cbf67`/`0x4cc090`: the root's WMO area alone takes the ranked walk, but only the
+    /// group's id ranks a WMO row, so a root row never lands and the first zone row holds.
+    #[test]
+    fn outdoors_a_root_wmo_area_ranks_but_its_rows_never_land() {
+        let root = wmo_row(ROOT);
+        let ws = holding(1);
+        let mut slots = ZoneSoundSlots::default();
+        slots.slots[SLOT_WORLD_STATE].music = [990, 991];
+        wmo_step(
+            &mut slots,
+            &[row(1, 0, ROOT, 11)],
+            &ws,
+            Some(&root),
+            None,
+            false,
+        );
+        assert_eq!(slot1_music(&slots), -1, "a root row has rank 4");
+        let mut slots = ZoneSoundSlots::default();
+        let rows = [row(1, ZONE, 0, 11), row(1, ZONE, 0, 12)];
+        wmo_step(&mut slots, &rows, &ws, Some(&root), None, false);
+        assert_eq!(slot1_music(&slots), 11, "an equal rank does not overwrite");
+    }
+
+    /// `0x4cc09e`-`0x4cc0bd`: a better rank is taken only by a row whose world state holds.
+    #[test]
+    fn outdoors_a_rank_is_taken_only_by_a_row_whose_state_holds() {
+        let group = wmo_row(GROUP);
+        let ws = holding(1);
+        let mut slots = ZoneSoundSlots::default();
+        let rows = [row(2, LEAF, 0, 12), row(1, ZONE, 0, 11)];
+        wmo_step(&mut slots, &rows, &ws, None, Some(&group), false);
+        assert_eq!(slot1_music(&slots), 11);
+    }
+
+    /// `0x78efd1` passes no WMO ids, so `0x4cbf7b` walks unranked: a leaf row returns at once
+    /// (`0x4cc027`), zone rows run on to the last match.
+    #[test]
+    fn without_a_wmo_a_leaf_row_ends_the_walk_and_zone_rows_run_on() {
+        let cat = catalog();
+        let ws = holding(1);
+        let step = |slots: &mut ZoneSoundSlots, rows: &[WorldStateZoneSoundRow]| {
+            area_list_update_reverb_for_location(
+                slots,
+                Some(&cat),
+                rows,
+                Some(&ws),
+                cat.area(ZONE),
+                cat.area(LEAF),
+                cx(),
+            );
+        };
+        let mut slots = ZoneSoundSlots::default();
+        step(&mut slots, &[row(1, LEAF, 0, 12), row(1, ZONE, 0, 11)]);
+        assert_eq!(slot1_music(&slots), 12, "the leaf row ends the walk");
+        let mut slots = ZoneSoundSlots::default();
+        step(&mut slots, &[row(1, ZONE, 0, 11), row(1, ZONE, 0, 13)]);
+        assert_eq!(slot1_music(&slots), 13, "zone rows run on");
+    }
+
+    /// `0x4cc001`: the override's intro goes to slot 6, which the music selector (`0x4c88b0`)
+    /// ranks above the area's intro that the step then writes to slot 5.
+    #[test]
+    fn the_override_intro_takes_slot_6_above_the_area_intro() {
+        let cat = AreaSoundCatalog::from_rows(
+            vec![area(ZONE, 0, 30)],
+            vec![],
+            vec![
+                ZoneIntroEntry {
+                    id: 30,
+                    sound_id: 300,
+                    priority: 0,
+                    min_delay_minutes: 1,
+                },
+                ZoneIntroEntry {
+                    id: 31,
+                    sound_id: 310,
+                    priority: 0,
+                    min_delay_minutes: 1,
+                },
+            ],
+            vec![],
+        );
+        let mut r = row(1, ZONE, 0, 0);
+        r.zone_intro_music_id = 31;
+        let mut slots = ZoneSoundSlots::default();
+        area_list_update_reverb_for_location(
+            &mut slots,
+            Some(&cat),
+            &[r],
+            Some(&holding(1)),
+            cat.area(ZONE),
+            None,
+            cx(),
+        );
+        assert_eq!(slots.slots[SLOT_AREA_INTRO].music, [300, 300]);
+        assert_eq!(slots.slots[SLOT_WORLD_STATE_INTRO].music, [310, 310]);
+        assert_eq!(slots.desired_music_kit(true, 0.0, false).kit_id(), 310);
+    }
+
+    /// `0x4cc143`-`0x4cc162`: a step whose rows no longer hold clears slot 1's reverb, ambience
+    /// and music and slot 6's intro, so each selector falls back to the area's slot 0.
+    #[test]
+    fn a_step_without_a_match_clears_the_override_and_the_selectors_fall_to_the_area() {
+        let mut r = row(1, ZONE, 0, 11);
+        r.sound_ambience_id = 21;
+        r.sound_provider_preferences_id = 84;
+        r.zone_intro_music_id = 31;
+        let rows = [r];
+        let mut slots = ZoneSoundSlots::default();
+        wmo_step(&mut slots, &rows, &holding(1), None, None, false);
+        assert_eq!(slots.desired_music_kit(true, 0.0, false).kit_id(), 310);
+        assert_eq!(slots.desired_ambience_kit(true).kit, 211);
+        assert_eq!(slots.desired_reverb(false), 84);
+        wmo_step(&mut slots, &rows, &holding(0), None, None, false);
+        assert_eq!(slots.slots[SLOT_WORLD_STATE].music, [-1, -1]);
+        assert_eq!(slots.slots[SLOT_WORLD_STATE].ambience, [-1, -1]);
+        assert_eq!(slots.slots[SLOT_WORLD_STATE].reverb, -1);
+        assert_eq!(slots.slots[SLOT_WORLD_STATE_INTRO].music, [-1, -1]);
+        assert_eq!(slots.desired_music_kit(true, 0.0, false).kit_id(), 101);
+        assert_eq!(slots.desired_ambience_kit(true).kit, 201);
+        assert_eq!(slots.desired_reverb(false), 7);
+    }
+}
