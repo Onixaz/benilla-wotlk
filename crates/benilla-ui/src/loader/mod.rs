@@ -1108,9 +1108,29 @@ impl Loader<'_> {
     /// Apply the anchors deferred since `mark`, in order; a target still missing now warns.
     pub(super) fn drain_deferred_anchors(&mut self, mark: usize) {
         let pending: Vec<DeferredAnchor> = self.deferred_anchors.drain(mark..).collect();
+        let mut regions: Vec<Table> = Vec::new();
         for d in pending {
+            if d.region && !regions.contains(&d.wrapper) {
+                regions.push(d.wrapper.clone());
+            }
             self.apply_anchor(d, false);
         }
+        // A region whose every authored anchor missed its target is anchorless: it takes the
+        // implicit anchor it was held back from.
+        for wrapper in regions {
+            if let Err(e) =
+                crate::script::region::implicit_creation_anchor_lua(self.lua(), &wrapper)
+            {
+                self.report_error(format!("implicit anchor: {e}"), &e);
+            }
+        }
+    }
+
+    /// Whether one of the region's anchors waits in [`Self::deferred_anchors`].
+    pub(super) fn region_anchor_deferred(&self, wrapper: &Table) -> bool {
+        self.deferred_anchors
+            .iter()
+            .any(|d| d.region && d.wrapper == *wrapper)
     }
 
     fn frame_names(&self, wrapper: &Table) -> (Option<String>, String) {
