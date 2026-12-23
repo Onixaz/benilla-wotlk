@@ -1,6 +1,6 @@
 //! M2 cameras: `0x7c` bytes a record; the unit-frame portrait renders through `cameraLookup[0]`.
 
-use benilla_formats::{parse_m2_portrait_camera, Chain};
+use benilla_formats::{parse_m2_camera, parse_m2_portrait_camera, Chain, M2CameraPick};
 
 #[test]
 fn character_and_creature_portrait_cameras_parse_sane() {
@@ -13,6 +13,7 @@ fn character_and_creature_portrait_cameras_parse_sane() {
     ] {
         let bytes = benilla_formats::read_m2(&reader, path).expect("read model");
         let cam = parse_m2_portrait_camera(&bytes)
+            .camera()
             .unwrap_or_else(|| panic!("{path}: no portrait camera"));
         eprintln!("{path}: {cam:?}");
         // Models face +X, so a portrait camera sits +X of its subject, looking back.
@@ -37,7 +38,9 @@ fn character_and_creature_portrait_cameras_parse_sane() {
     // right (so the portrait faces viewer-left), the target on the head's centre.
     let bytes = benilla_formats::read_m2(&reader, "Character\\Human\\Male\\HumanMale.m2")
         .expect("read HumanMale.m2");
-    let cam = parse_m2_portrait_camera(&bytes).expect("HumanMale portrait camera");
+    let cam = parse_m2_portrait_camera(&bytes)
+        .camera()
+        .expect("HumanMale portrait camera");
     let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
     assert!(
         close(cam.fov, std::f32::consts::FRAC_PI_4),
@@ -121,4 +124,40 @@ fn pane_cameras_match_the_authored_records() {
         gnome < 2.5 && tauren > 4.0,
         "authored standoffs collapsed: gnome {gnome}, tauren {tauren}"
     );
+}
+
+/// `0x833520`: the loader stops at the first bad record, and the records after it are lost too.
+/// `0x8278e0` tells a camera that is not listed from one that was rejected.
+#[test]
+fn a_bad_camera_is_rejected_with_all_after_it() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let reader = Chain::open(&data).expect("open patch chain");
+    let human = || {
+        benilla_formats::read_m2(&reader, "Character\\Human\\Male\\HumanMale.m2")
+            .expect("read HumanMale.m2")
+    };
+    let mut unlisted = human();
+    assert!(unlisted.cameras.len() >= 2 && unlisted.camera_lookup[..2] == [0, 1]);
+    unlisted.camera_lookup = vec![0xffff];
+    assert_eq!(parse_m2_portrait_camera(&unlisted), M2CameraPick::Unlisted);
+
+    for (fov, near, far) in [
+        (0.0, 0.2, 27.8),
+        (std::f32::consts::PI, 0.2, 27.8),
+        (f32::NAN, 0.2, 27.8),
+        (0.8, 27.8, 27.8),
+    ] {
+        let mut bad = human();
+        let second = &mut bad.cameras[1];
+        (second.fov, second.near_clip, second.far_clip) = (fov, near, far);
+        assert!(parse_m2_portrait_camera(&bad).camera().is_some());
+        assert!(parse_m2_camera(&bad, 1).is_none(), "fov {fov} near {near}");
+        bad.cameras.swap(0, 1);
+        assert_eq!(parse_m2_portrait_camera(&bad), M2CameraPick::Rejected);
+        assert!(
+            parse_m2_camera(&bad, 1).is_none(),
+            "the good record after it"
+        );
+        assert!(benilla_formats::parse_m2_pane_cameras(&bad).is_empty());
+    }
 }

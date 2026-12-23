@@ -71,6 +71,9 @@ pub struct M2Model {
     /// The unit-frame portrait camera, `cameraLookup[0]`, rendered as authored: `lookAt` and the
     /// record's perspective, with no framing on top.
     pub portrait_camera: Option<PortraitCamera>,
+    /// The portrait camera is listed but the loader rejected it, so the reference bakes the
+    /// portrait with no camera set; `false` for a model that lists none.
+    pub portrait_camera_rejected: bool,
     /// The camera table's first record, the glue scenes' `Model:SetCamera(0)`; their
     /// `cameraLookup[0]` is the `0xffff` none sentinel.
     pub camera0: Option<PortraitCamera>,
@@ -690,7 +693,9 @@ impl AssetLoader for M2ModelLoader {
             near: c.near_clip,
             far: c.far_clip,
         };
-        let portrait_camera = parse_m2_portrait_camera(&m2).map(to_bevy);
+        let portrait_pick = parse_m2_portrait_camera(&m2);
+        let portrait_camera_rejected = portrait_pick == benilla_formats::M2CameraPick::Rejected;
+        let portrait_camera = portrait_pick.camera().map(to_bevy);
         let camera0 = benilla_formats::parse_m2_camera(&m2, 0).map(to_bevy);
         let pane_camera = benilla_formats::parse_m2_camera(&m2, 1).map(to_bevy);
         let cameras: Vec<PaneCamera> = benilla_formats::parse_m2_pane_cameras(&m2)
@@ -731,6 +736,7 @@ impl AssetLoader for M2ModelLoader {
             attachment_visibility,
             markers,
             portrait_camera,
+            portrait_camera_rejected,
             camera0,
             pane_camera,
             cameras,

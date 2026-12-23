@@ -393,11 +393,10 @@ impl Creatures {
         dm.parts.as_ref()?; // not yet built
         Some(crate::portrait::PortraitAnchors {
             camera: dm.portrait_camera,
+            camera_rejected: dm.portrait_camera_rejected,
             pane_camera: dm.pane_camera,
             bbox_center: dm.bake_center_local,
-            head: crate::portrait::head_anchor(&dm.skeleton, &dm.attachments),
-            pivot_height: dm.pivot_height_local,
-            ground_radius: dm.ground_radius_local,
+            stand_sphere: dm.idle_seq_bounds.unwrap_or_default(),
         })
     }
 
