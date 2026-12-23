@@ -164,7 +164,8 @@ impl From<&WowModelMaterial> for WowModelKey {
 #[derive(Clone)]
 pub struct WowModelExt {
     /// Clutter fade: `x`, `y` = full-opacity and fully-faded view depth (yd; the ~70 yd horizon),
-    /// `w` = clutter, all zero off clutter; `z` = the batch marker bits.
+    /// `w` = clutter; `z` = the batch marker bits. Off clutter, `x` and `y` are a batch's own
+    /// waterline word where it has no rig slot, its near side and height, or zero.
     pub clutter_fade: Vec4,
     /// `x` = WMO, `y` = the fade blend twin, `z` = interior, `w` = unlit fullbright.
     pub model_flags: Vec4,

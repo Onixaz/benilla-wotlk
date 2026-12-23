@@ -23,7 +23,8 @@ struct WowFragOut {
 
 // Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs).
 //   clutter_fade: x = plateau-end view depth (yd, 0.75·far), y = ramp-zero view depth (the ~70 yd
-//     detail-doodad horizon), z = the batch marker bits, w = clutter
+//     detail-doodad horizon), z = the batch marker bits, w = clutter; off clutter, x and y are the
+//     waterline word of a batch with no rig slot, its near side and height, or 0
 //   model_flags: x = WMO, y = fade blend twin, z = interior (a WMO interior group, or an interior
 //     M2 lit by its SH probe), w = unlit fullbright (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on
 //     an exterior-group batch; the interior drawer ignores it)
@@ -808,7 +809,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The straddle split: a translucent model crossing its water plane draws on each side of the
     // water pass (the far copy has `clutter_fade.z` bit 11) and each copy keeps its half, the
     // reference's `M2UseClipPlanes` plane at the waterline. In sync with `straddle::keeps`.
-    let water_clip = wow_light.water_clip[(mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu];
+    // A batch with no rig slot holds its word in the material, off the clutter lane.
+    let clip_slot = (mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu;
+    let own_clip = select(m.clutter_fade.yx, vec2<f32>(0.0), m.clutter_fade.w > 0.5);
+    let water_clip = select(wow_light.water_clip[clip_slot], own_clip, clip_slot == 0u);
     if (water_clip.y != 0.0) {
         let far_copy = (u32(m.clutter_fade.z) & 2048u) != 0u;
         let keep_side = select(water_clip.y, -water_clip.y, far_copy);

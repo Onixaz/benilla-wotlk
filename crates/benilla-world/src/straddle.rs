@@ -10,8 +10,9 @@
 //! The plane goes into the instance's rig-slot [`WaterClips`] word, which both the twin set
 //! (`model_render::classify_water_side`, [`sync_straddle_twins`]) and the shader's
 //! `WOW_WATER_CLIP` read, so they cannot disagree. Chained models (worn gear, spell kits) take
-//! their body's word. Slot-0 content (map doodads, unskinned models) keeps one list per model by a
-//! sign test at its origin; its only translucent moments are the distance-fade ring's small props.
+//! their body's word. Slot-0 content (map doodads, unskinned models) has no row: each such batch
+//! bands by its own bound, and its material carries the word (`model_render::WaterlineClip`). One a
+//! fade writes keeps one list, by a sign test at its origin.
 
 use std::sync::Arc;
 
