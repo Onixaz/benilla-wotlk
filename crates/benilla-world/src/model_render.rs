@@ -833,8 +833,6 @@ type PartItem<'a> = (
     bool,
 );
 
-/// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
-/// reactive path passes `None`.
 /// Gives each parked batch the model walk left to the draws its mesh for this frame's fill, the draw
 /// reading the flag and the alpha as it draws (`0x821c7f`, `0x821ea3`-`0x821efd`), on the side of
 /// the water it stands on, which [`classify_water_side`] passes over while it is parked.
@@ -921,6 +919,8 @@ impl CardMoves<'_, '_> {
     }
 }
 
+/// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
+/// reactive path passes `None`.
 fn classify_part(
     interleave: &crate::particles::WaterInterleave,
     clips: &crate::straddle::WaterClips,

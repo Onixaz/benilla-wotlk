@@ -283,6 +283,9 @@ fn update_shadows(
             With<ModelAnimations>,
         ),
     >,
+    // A unit as the guid lookup finds it, by the guid table and the type alone (`0x4d4db0`,
+    // `0x4d4df7`): no model needed.
+    by_guid: Query<(&NetEntity, Option<&crate::net::ObjectStore>), Without<BlobShadow>>,
     mut shadows: Query<(&BlobShadow, &mut ShadowKey)>,
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
@@ -308,15 +311,29 @@ fn update_shadows(
         let corpse = net.kind == EntityKind::Corpse;
         // The unit the walk finds by the entity's guid (`0x793a80`): none for a corpse, and a torn
         // down unit's guid finds only the unit made again beside its fading body.
+        // Each with its display, its mount's display and its descriptor.
         let found = if corpse {
             None
         } else if fading {
+            // The mount's row from `UNIT_FIELD_MOUNTDISPLAYID` (`0x71eddc`), its body or none.
             store
                 .and_then(|s| index.0.get(&s.0.object_guid()?))
-                .and_then(|&e| owners.get(e).ok())
-                .map(|(_, _, net, mount, store, ..)| (net.display_id, mount, store))
+                .and_then(|&e| by_guid.get(e).ok())
+                .filter(|(net, _)| matches!(net.kind, EntityKind::Player | EntityKind::Unit))
+                .map(|(net, store)| {
+                    let ridden = store
+                        .map(|s| s.0.unit_mount_display_id())
+                        .filter(|&id| id as i32 > 0);
+                    (net.display_id, ridden, store)
+                })
         } else {
-            Some((net.display_id, mount_child, store))
+            // The mount's row joins only while `UNIT_FIELD_MOUNTDISPLAYID` is above 0 (`0x71eddc`).
+            let seated = store.is_some_and(|s| s.0.unit_mount_display_id() as i32 > 0);
+            let ridden = mount_child
+                .filter(|_| seated)
+                .and_then(|mc| mounts.get(mc.0).ok())
+                .and_then(|(m, _)| m.display_id);
+            Some((net.display_id, ridden, store))
         };
         // The entity lacks the flag `0x800` (`0x793a8e`, `0x793acf`). Bones are made without it
         // (`0x743840`), and a flags change makes the entity anew (`0x7061c9`), so the live bit tells.
@@ -362,13 +379,7 @@ fn update_shadows(
         }
         // Until the mount's model lands, the rider stands on its feet by its own box.
         let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
-        let raw = if let Some((display, child, store)) = found {
-            // The mount's row joins only while `UNIT_FIELD_MOUNTDISPLAYID` is above 0 (`0x71eddc`).
-            let seated = store.is_some_and(|s| s.0.unit_mount_display_id() as i32 > 0);
-            let ridden = child
-                .filter(|_| seated)
-                .and_then(|mc| mounts.get(mc.0).ok())
-                .and_then(|(m, _)| m.display_id);
+        let raw = if let Some((display, ridden, _)) = found {
             creatures
                 .as_deref()
                 .map(|c| to_model_space(c.unit_box(display, ridden)))
