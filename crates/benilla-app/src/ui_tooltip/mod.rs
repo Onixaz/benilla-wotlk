@@ -503,7 +503,9 @@ fn plan_mouseover_tooltip(
             .templates
             .get(guid)
             .is_some_and(|t| t.floating_tooltip);
-        if *last == LastHover::Go(guid) {
+        // A record its quest lines missed landed: the plate held is built again in place.
+        let rebuild = *last == LastHover::Go(guid) && script.object_tooltip_stale(guid);
+        if *last == LastHover::Go(guid) && !rebuild {
             if crate::target::hover_probe_armed() {
                 let line = format!(
                     "held Go({guid:#x}) — plate up {}",
@@ -617,7 +619,13 @@ fn plan_mouseover_tooltip(
             })
             .map(|s| s.0.gameobject_anim_progress());
         calls.push(Box::new(move |s| {
-            if s.world_tooltip_gameobject(&name, &lines, cursor_seated) {
+            let built = if rebuild {
+                s.rebuild_object_tooltip(&name, &lines)
+            } else {
+                s.world_tooltip_gameobject(&name, &lines, cursor_seated)
+            };
+            if built {
+                s.world_tooltip_object_quests(guid);
                 if let Some(byte) = health {
                     s.world_tooltip_object_health(guid, health_fraction(byte));
                 }

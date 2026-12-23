@@ -582,12 +582,12 @@ fn name_and_creature_query_roundtrip() {
         "01000000",                 // type = 1 (Beast)
         "01000000",                 // pet_family = 1 (Wolf)
         "02000000",                 // rank = 2 (rare elite)
-        "0000000000000000",         // two kill credits
+        "7b000000c8010000",         // kill credits 123 and 456
         "15020000",                 // display_id = 533, the model a stabled pet is drawn from
         "000000000000000000000000", // display ids 2..4
         "0000803f0000803f",         // health and power modifiers
         "01",                       // racial_leader
-        "000000000000000000000000000000000000000000000000", // six quest items
+        "050a00000000000000000000000000000000000000000000", // quest item 2565, five empty
         "41010000"                  // movement id = 321
     ));
     let (packet, tail) =
@@ -612,6 +612,8 @@ fn name_and_creature_query_roundtrip() {
                     display_id: 533,
                     health_modifier: 1.0,
                     power_modifier: 1.0,
+                    kill_credits: [123, 456],
+                    quest_items: [2565, 0, 0, 0, 0, 0],
                     movement_id: 321,
                 })
             );

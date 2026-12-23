@@ -66,6 +66,8 @@ pub(crate) struct GoTemplate {
     pub(crate) destructible: Option<DestructibleTemplate>,
     /// QUESTGIVER (type 2) only: property `0x16`, `data[4]`, the custom anim its interaction plays in place of opening, 0 for none (`0x70fe10`).
     pub(crate) interact_anim: u32,
+    /// The quest items the object can drop, up to the first 0 (`+0x78`).
+    pub(crate) quest_items: [u32; 6],
 }
 
 impl GoTemplate {
@@ -207,11 +209,12 @@ impl GameObjectTemplates {
             String::new(),
             String::new(),
             data,
+            [0; 6],
         );
     }
 
     /// Records a `SMSG_GAMEOBJECT_QUERY_RESPONSE` with its open and close cast-bar texts
-    /// (`0x70ba70`, `0x70ba90`).
+    /// (`0x70ba70`, `0x70ba90`) and its quest items.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_with_texts(
         &mut self,
@@ -222,6 +225,7 @@ impl GameObjectTemplates {
         open_text: String,
         close_text: String,
         data: &[i32; 24],
+        quest_items: [u32; 6],
     ) {
         let lock_id = go_lock_slot(type_id)
             .and_then(|slot| data.get(slot))
@@ -312,6 +316,7 @@ impl GameObjectTemplates {
                 text_page,
                 quest_material,
                 difficulty,
+                quest_items,
             }),
         );
     }

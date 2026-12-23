@@ -1,8 +1,8 @@
 //! The engine unit tooltip, in the reference builder's line order: the name (gold, decorated as
 //! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle,
 //! the owner line, the level line,
-//! the faction name, then "PvP", "Skinnable", "Civilian" and "Leader", with health on the
-//! `<name>StatusBar` child. The world mouseover drives it through
+//! the faction name, then "PvP", "Skinnable", "Civilian" and "Leader", then the quests it counts
+//! for, with health on the `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
 
 use mlua::{Lua, Table};
@@ -246,6 +246,7 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     if u.racial_leader && u.pvp {
         append_line(lua, this, ("Leader".into(), WHITE), None, false)?;
     }
+    super::tooltip_quest::append_tracked_quests(lua, this, u.guid)?;
     // A dead unit's looters (`0x621070`): "MASTER_LOOTER: name", then "LOOT: name".
     if u.dead {
         for (key, name) in [("MASTER_LOOTER", &u.master_looter), ("LOOT", &u.looter)] {
@@ -473,6 +474,19 @@ impl super::UiScript {
         {
             self.push_error(e);
         }
+        self.rebuild_object_tooltip(name, lines)
+    }
+
+    /// The GameObject builder alone, as its record callbacks run it (`0x61dd0e`): the plate stays
+    /// where it is seated.
+    pub fn rebuild_object_tooltip(&mut self, name: &str, lines: &[(String, TooltipTint)]) -> bool {
+        let (h, id) = {
+            let mut model = self.model_mut();
+            let Some(h) = model.arena.lookup("GameTooltip") else {
+                return false;
+            };
+            (h, model.frame_id(h))
+        };
         let wrapper = match super::object::frame_wrapper(&self.lua, id) {
             Ok(w) => w,
             Err(e) => {
@@ -506,6 +520,42 @@ impl super::UiScript {
         set_world_owned(&self.lua, h);
         show_or_hide_empty(&self.lua, h);
         true
+    }
+
+    /// Add the quests the GameObject counts for under the plate just built (`0x626aa5`), which holds
+    /// it from here on.
+    pub fn world_tooltip_object_quests(&mut self, guid: u64) {
+        let (h, id) = {
+            let mut model = self.model_mut();
+            let Some(h) = model.arena.lookup("GameTooltip") else {
+                return;
+            };
+            if let Some(KindState::Tooltip(t)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state)
+            {
+                t.object_guid = Some(guid);
+            }
+            (h, model.frame_id(h))
+        };
+        let added = super::object::frame_wrapper(&self.lua, id)
+            .and_then(|w| super::tooltip_quest::append_tracked_quests(&self.lua, &w, guid));
+        if let Err(e) = added {
+            self.push_error(e);
+        }
+        show_or_hide_empty(&self.lua, h);
+    }
+
+    /// Whether `GameTooltip` holds the GameObject `guid` and a record its quest lines missed has
+    /// landed (`0x61dce0`).
+    pub fn object_tooltip_stale(&self, guid: u64) -> bool {
+        let model = self.model_ref();
+        let tip = model
+            .arena
+            .lookup("GameTooltip")
+            .and_then(|h| model.arena.frame(h));
+        matches!(
+            tip.map(|f| &f.kind_state),
+            Some(KindState::Tooltip(t)) if t.object_stale && t.object_guid == Some(guid)
+        )
     }
 
     /// Put a destructible building's health under the GameObject plate just shown, as 12340's

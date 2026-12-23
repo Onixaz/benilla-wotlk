@@ -1239,6 +1239,7 @@ fn plaque(uncached: bool) -> Vec<SessionEvent> {
             open_text: String::new(),
             close_text: String::new(),
             data,
+            quest_items: [0; 6],
         },
     ];
     if !uncached {

@@ -642,6 +642,16 @@ pub trait LiveState {
         None
     }
 
+    /// The logged quests in `rows` (id and log slot) that the held creature or GameObject `guid` counts for, each with its hit lines (`0x621ef7`-`0x622203`, `0x626ad0`-`0x626d4a`), formatted through `get`, each miss asked; `None` for no such object or where no view lends them.
+    fn tracked_quests(
+        &mut self,
+        _guid: u64,
+        _rows: &[(u32, u8)],
+        _get: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<super::TrackedQuests> {
+        None
+    }
+
     /// A logged quest's POI lines as the slot, the bags and the caches read now (`0x5e58c0`, `0x5e20a0`, `0x5e1ff0`), formatted through `get`; `Some(None)` for a quest not logged or not cached, `None` where no view lends them.
     fn quest_poi_lines(
         &self,

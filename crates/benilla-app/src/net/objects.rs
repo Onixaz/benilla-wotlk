@@ -1538,6 +1538,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
         open_text,
         close_text,
         data,
+        quest_items,
     } = ev
     {
         gameobject_info(
@@ -1548,6 +1549,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             open_text,
             close_text,
             &data,
+            quest_items,
             &mut sc.go_templates,
         );
         sc.ui
@@ -2328,11 +2330,19 @@ fn gameobject_info(
     open_text: String,
     close_text: String,
     data: &[i32; 24],
+    quest_items: [u32; 6],
     go_templates: &mut GameObjectTemplates,
 ) {
     debug!("net: gameobject template {entry} type {type_id} display {display_id} {name:?}");
     go_templates.insert_with_texts(
-        entry, type_id, display_id, name, open_text, close_text, data,
+        entry,
+        type_id,
+        display_id,
+        name,
+        open_text,
+        close_text,
+        data,
+        quest_items,
     );
 }
 

@@ -408,6 +408,8 @@ pub(super) fn clear_content(model: &mut Model, h: FrameHandle) {
         t.unit_guid = None;
         t.health_object = None;
         t.corpse_guid = None;
+        t.object_guid = None;
+        t.object_stale = false;
         t.item_id = 0;
         t.item_guid = 0;
         t.item_link = Default::default();
