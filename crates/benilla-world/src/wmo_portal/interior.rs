@@ -38,7 +38,7 @@ use super::seed::{
 };
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
 use crate::scene_list::{GroupLinkOrder, Placed, SceneBounds};
-use crate::terrain_stream::{terrain_height_under, PropLobeLight, TerrainStreamer};
+use crate::terrain_stream::{terrain_height_under, RoomLamp, TerrainStreamer};
 use crate::world_unit::ObjectLink;
 
 /// The WMO interior the player is in: the `WMOAreaTable` keys of the group owning the nearest
@@ -832,17 +832,14 @@ pub enum IndoorVerdict {
     /// Indoors, but the footprint ray missed every MOCV face or the hit face's MOPY bit 0x1 selects
     /// the exterior colours: the plain matte variant.
     DayNight,
-    /// Indoors over a baked floor: the hit's barycentric MOCV bytes and the hit group's MOLR lobes
+    /// Indoors over a baked floor: the hit's barycentric MOCV bytes and the hit group's MOLR lamps
     /// in world (Bevy) space, colour × intensity.
-    Baked {
-        mocv: [u8; 3],
-        lobes: Vec<PropLobeLight>,
-    },
+    Baked { mocv: [u8; 3], lamps: Vec<RoomLamp> },
 }
 
 /// A position's interior light verdict: the [`down_ray_claim`] classify runs per placement and the
 /// nearest claim across placements wins, the client's one global nearest hit. An interior winner
-/// runs the footprint ray on that placement's mesh; the MOLR lobes come from the footprint hit's
+/// runs the footprint ray on that placement's mesh; the MOLR lamps come from the footprint hit's
 /// group, where the reference's link between the two rays is untraced.
 ///
 /// `anchor_world` is the attach's anchor ([`LightAttach`]). Also returns the winning room as
@@ -1048,23 +1045,22 @@ pub fn indoor_verdict_among<K: Copy>(
     if mopy_daynight {
         return (IndoorVerdict::DayNight, room);
     }
-    let lobes = model
+    let lamps = model
         .group_light_refs
         .get(gi)
         .into_iter()
         .flatten()
         .filter_map(|&li| model.lights.get(li as usize))
         .filter(|l| l.is_omni())
-        .map(|l| PropLobeLight {
+        .map(|l| RoomLamp {
             pos: inst
                 .world_from_local
                 .transform_point3(wow_to_bevy(l.position)),
             color_i: l.color.map(|c| c * l.intensity.max(0.0)),
-            atten_start: l.attenuation_start,
             atten_end: l.attenuation_end,
         })
         .collect();
-    (IndoorVerdict::Baked { mocv, lobes }, room)
+    (IndoorVerdict::Baked { mocv, lamps }, room)
 }
 
 /// The footprint down-ray: the nearest render face below the probe in the interior groups (faces

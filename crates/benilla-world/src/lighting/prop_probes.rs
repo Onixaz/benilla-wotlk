@@ -1,6 +1,6 @@
 //! The interior-prop light-probe table: one 7-row SH probe per lit interior MODD prop, folded at
-//! spawn ([`super::sh::prop_probe_coeffs`] over the MODD colour, the fixed-axis lobe and the
-//! group's MOLR lights) and uploaded behind the shared light blob. The prop's `MeshTag` payload
+//! spawn ([`super::sh::prop_probe_coeffs`] over the MODD colour and the fixed-axis lobe) and
+//! uploaded behind the shared light blob. The prop's `MeshTag` payload
 //! carries its slot, which the [`PropProbeSlot`] hook frees on despawn.
 
 use std::collections::HashMap;

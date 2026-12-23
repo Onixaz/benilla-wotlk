@@ -3,7 +3,7 @@
 //!
 //! One law lights every entity M2 (the light node's model set): indoors, the node's attach rays
 //! onto the WMO render mesh and bakes the hit's barycentric MOCV (floor-168 / cap-96) on the fixed
-//! interior axis, plus the hit group's MOLR lobes, folded here into an SH probe. Indoors is the
+//! interior axis, folded here into an SH probe; its lamps are the scene's, as outdoors. Indoors is the
 //! lighting class (`[node+0xc]`: outdoor iff `MOGI & 0x48`), not the zone-text bit, which calls
 //! `0x40`-only streets indoors. One verdict per unit, at its anchor.
 
@@ -19,9 +19,7 @@ use bevy::prelude::*;
 
 use crate::lighting::{PropProbeSlot, PropProbes};
 use crate::model_fade::{PendingAppearFade, RenderFade};
-use crate::terrain_stream::{
-    fold_interior_probe, interior_light_up, PropLobeLight, TerrainStreamer,
-};
+use crate::terrain_stream::{fold_interior_probe, interior_light_up, RoomLamp, TerrainStreamer};
 use crate::wmo_portal::{IndoorVerdict, WmoPortalInstance};
 use benilla_assets::materials::WowModelMaterial;
 
@@ -75,8 +73,8 @@ pub(crate) enum InteriorKind {
     /// A part with no bake variant: indoors it keeps the day/night matte at gain 1.0.
     Matte,
     /// The footprint-MOCV bake: `material` is the prop-lane variant, which evaluates the SH probe
-    /// the `MeshTag` slot names, and `center` the M2 vertex-box centre (model-local), the fold's
-    /// MOLR reference point.
+    /// the `MeshTag` slot names, and `center` the M2 vertex-box centre (model-local), from which
+    /// the model's lit particles measure the room's lamps.
     Bake {
         material: Handle<WowModelMaterial>,
         center: Vec3,
@@ -120,10 +118,10 @@ enum AppliedLaw {
     Bake(u16),
 }
 
-/// The body model's vertex-box centre (model-local) on the net entity root: the MOLR reference
-/// point for every part under the root, held items included, since an item aliases its wearer's
-/// light collector (`[item+0x3b8]=[wearer+0x3b8]`). For a [`ContainmentAttach`] anchor it is also
-/// the attach point, the reference's `[node+0x5c]`.
+/// The body model's vertex-box centre (model-local) on the net entity root: the point every lit
+/// particle under the root measures the room's lamps from, held items included, since an item
+/// aliases its wearer's light collector (`[item+0x3b8]=[wearer+0x3b8]`). For a
+/// [`ContainmentAttach`] anchor it is also the attach point, the reference's `[node+0x5c]`.
 #[derive(Component, Clone, Copy)]
 #[component(storage = "SparseSet")]
 pub struct BodyBakeCenter(pub Vec3);
@@ -320,9 +318,9 @@ impl Plugin for InteriorPlugin {
 pub struct BakeState {
     /// floor-168 of the footprint MOCV (0..1): the fold's diffuse, before the node intensity.
     word: Vec3,
-    /// The hit group's windowed MOLR lobes (world space, pre-gained).
-    lobes: Vec<PropLobeLight>,
-    /// The fold's MOLR reference point (world space) at the last ray.
+    /// The hit group's MOLR lamps (world space), for the anchor's lit particles.
+    lamps: Vec<RoomLamp>,
+    /// Where those are measured from (world space) at the last ray.
     ref_point: Vec3,
 }
 
@@ -502,17 +500,14 @@ pub fn classify_entity_interior(
                                 bake_ambient(node.ambient, unit_factor),
                                 (bake.word * node.intensity()).to_array(),
                             );
-                            probes.update_owned(
-                                slot,
-                                fold_interior_probe(words.0, words.1, bake.ref_point, &bake.lobes),
-                            );
+                            probes.update_owned(slot, fold_interior_probe(words.0, words.1));
                             // The emitters' constant, from the same words through its own curve.
                             if let Some(mut light) = particle_light {
                                 light.set_if_neq(ParticleLight(interior_light_up(
                                     words.0,
                                     words.1,
                                     bake.ref_point,
-                                    &bake.lobes,
+                                    &bake.lamps,
                                 )));
                             }
                             // The ambient word alone, for normal-less draws ([`NodeAmbient`]).
@@ -882,10 +877,10 @@ fn resolve_anchor_law(
             match verdict {
                 IndoorVerdict::Outdoors | IndoorVerdict::OutdoorsOnWmo => AppliedLaw::Exterior,
                 IndoorVerdict::DayNight => AppliedLaw::Matte,
-                IndoorVerdict::Baked { mocv, lobes } => {
+                IndoorVerdict::Baked { mocv, lamps } => {
                     // The ambient chases cap96(MOCV) at the node's 2.0/s ramp, seeded from the
                     // scene ambient on entry (the reference's `[+0x9c]` carries across the leg
-                    // flip); the diffuse is floor-168(MOCV) × the ramped intensity, plus MOLR.
+                    // flip); the diffuse is floor-168(MOCV) × the ramped intensity.
                     let ref_point = anchor_t.transform_point(center);
                     let word = Vec3::from_array(floor168(mocv));
                     let (ambient, intensity) = match nodes.get_mut(anchor) {
@@ -907,8 +902,8 @@ fn resolve_anchor_law(
                         bake_ambient(ambient, character_factor),
                         (word * intensity).to_array(),
                     );
-                    let coeffs = fold_interior_probe(words.0, words.1, ref_point, &lobes);
-                    let emitter_light = interior_light_up(words.0, words.1, ref_point, &lobes);
+                    let coeffs = fold_interior_probe(words.0, words.1);
+                    let emitter_light = interior_light_up(words.0, words.1, ref_point, &lamps);
                     let slot = match seated {
                         // Staying in Bake: the owned slot is rewritten in place.
                         Some(slot) => {
@@ -923,7 +918,7 @@ fn resolve_anchor_law(
                             commands.entity(anchor).try_insert((
                                 BakeState {
                                     word,
-                                    lobes,
+                                    lamps,
                                     ref_point,
                                 },
                                 // A particle draw takes the fixed-function curve, not the SH one.

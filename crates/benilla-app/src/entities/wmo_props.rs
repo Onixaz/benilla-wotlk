@@ -17,9 +17,8 @@
 //! bounds the deck lanterns. M2 point lights are children at the prop-local position.
 //!
 //! An indoor-group prop takes the interior SH-probe lane, folded once through the host's spawn
-//! pose. That stays exact on a mover: the ambient word has no direction, the diffuse lobe rides a
-//! fixed world axis, and a MOLR lobe's gain is a relative distance. No 1.12 transport WMO authors a
-//! MOLT light, so no lobe direction freezes at spawn.
+//! pose. That stays exact on a mover: the ambient word has no direction and the diffuse lobe rides
+//! a fixed world axis.
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};
 use benilla_assets::{DoodadBase, M2Model, WmoModel};
@@ -34,7 +33,7 @@ use benilla_world::particles;
 use benilla_world::terrain_stream::{
     build_collider_task, doodad_ground_shade, fold_interior_probe, hex_word, m2_anim_bound,
     m2_fade, placement_collider_data, point_light, spawn_model_entities, PendingCollider,
-    PropLobeLight, ShadeResolve, SpawnedModel, TerrainStreamer,
+    ShadeResolve, SpawnedModel, TerrainStreamer,
 };
 
 use super::{GameObjects, ModelHandle, VisualAttached};
@@ -73,16 +72,12 @@ struct WmoProp {
     role: Option<super::destructible::SetRole>,
 }
 
-/// An interior prop's light inputs, kept WMO-local so the fold composes them through the host's
-/// pose at spawn, frames after the resolve.
+/// An interior prop's light inputs.
 struct InteriorLane {
     /// `cap96(MODD.colour)`, the ambient word.
     ambient: [f32; 3],
     /// `floor112(MODD.colour)`, the diffuse word on the fixed interior axis.
     diffuse: [f32; 3],
-    /// The owning group's MOLR omnis as (WMO-local position, colour × intensity, attenStart,
-    /// attenEnd); empty on every 1.12 transport.
-    lights: Vec<(Vec3, [f32; 3], f32, f32)>,
 }
 
 /// Resolve the set-0 props of each newly attached WMO-display GameObject, and a destructible
@@ -256,26 +251,11 @@ fn set_props(
             handle: asset_server.load(m2_url(&d.model)),
             local: wmo_doodad_local(d.position, d.orientation, d.scale),
             role,
-            // The indoor classification and MODD colour words; MOLR refs resolve here to
-            // WMO-local lights, so the spawn needs the WMO asset no further.
+            // The indoor classification and MODD colour words.
             interior: match wmo.doodad_base.get(di) {
                 Some(DoodadBase::Interior(b)) => Some(InteriorLane {
                     ambient: b.ambient,
                     diffuse: b.diffuse,
-                    lights: b
-                        .light_refs
-                        .iter()
-                        .filter_map(|&li| wmo.lights.get(li as usize))
-                        .filter(|l| l.is_omni())
-                        .map(|l| {
-                            (
-                                wow_to_bevy(l.position),
-                                l.color.map(|c| c * l.intensity.max(0.0)),
-                                l.attenuation_start,
-                                l.attenuation_end,
-                            )
-                        })
-                        .collect(),
                 }),
                 _ => None,
             },
@@ -356,25 +336,9 @@ pub(super) fn spawn_wmo_gameobject_props(
             };
             let (radius, _, center) = m2_fade(&m.bounds, &prop.local);
             let anim_bound = m2_anim_bound(&m.bounds);
-            // Fold an interior prop's light once, through the host's current pose (module docs).
+            // Fold an interior prop's light once (module docs).
             let interior_slot = prop.interior.as_ref().and_then(|lane| {
-                let ref_point = host_world.mul_transform(prop.local).transform_point(center);
-                let world_lights: Vec<PropLobeLight> = lane
-                    .lights
-                    .iter()
-                    .map(|&(pos, color_i, atten_start, atten_end)| PropLobeLight {
-                        pos: host_world.transform_point(pos),
-                        color_i,
-                        atten_start,
-                        atten_end,
-                    })
-                    .collect();
-                let slot = probes.alloc(fold_interior_probe(
-                    lane.ambient,
-                    lane.diffuse,
-                    ref_point,
-                    &world_lights,
-                ));
+                let slot = probes.alloc(fold_interior_probe(lane.ambient, lane.diffuse));
                 if slot.is_none() {
                     let (live, peak) = probes.occupancy();
                     warn_once!(
@@ -397,13 +361,13 @@ pub(super) fn spawn_wmo_gameobject_props(
                 // The prop's lane and probe, as a terrain prop's identity names them.
                 detail: match (&prop.interior, interior_slot) {
                     (Some(lane), Some(slot)) => format!(
-                        "WMO gameobject prop · interior amb {} dif {} · {} MOLR · probe slot {slot}",
+                        "WMO gameobject prop · interior amb {} dif {} · probe slot {slot}",
                         hex_word(lane.ambient),
                         hex_word(lane.diffuse),
-                        lane.lights.len(),
                     ),
                     (Some(_), None) => {
-                        "WMO gameobject prop · interior, NO PROBE SLOT (table full — sky-lit)".into()
+                        "WMO gameobject prop · interior, NO PROBE SLOT (table full — sky-lit)"
+                            .into()
                     }
                     (None, _) => "WMO gameobject prop · sky-lit".into(),
                 },
@@ -569,12 +533,9 @@ pub(super) fn spawn_wmo_gameobject_props(
                         ))
                         .id();
                     if let Some(anim) = &light.anim {
-                        commands
-                            .entity(glow)
-                            .insert(benilla_world::doodad_anim::LightAnimClock::new(
-                                anim.clone(),
-                                None,
-                            ));
+                        commands.entity(glow).insert(
+                            benilla_world::doodad_anim::LightAnimClock::new(anim.clone(), None),
+                        );
                     }
                     commands.entity(entity).add_child(glow);
                     lights += 1;

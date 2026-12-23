@@ -194,8 +194,8 @@ pub(crate) struct DisplayModel {
     /// The Stand sequence box's z-extent, the chat bubble's anchor height: a file constant, so the
     /// bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
-    /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
-    /// GameObject (the reference's `[def+0x5c]` anchor).
+    /// The vertex-box centre in Bevy model space, the point a GameObject's lit particles measure
+    /// a room's lamps from (the reference's `[def+0x5c]` anchor).
     pub(super) bake_center_local: Vec3,
     /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
     /// (`0x7438e0`); zero without bounds.

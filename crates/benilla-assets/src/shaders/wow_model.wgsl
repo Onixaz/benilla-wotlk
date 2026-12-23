@@ -468,9 +468,8 @@ fn wow_lit_primary(
         lit_wmo_interior = lit_int_base;
     }
     // Interior M2 props (WMO MODD doodads): the prop's MODD colour through a fixed-axis diffuse
-    // lobe plus its group's MOLR lights as an order-2 SH probe, folded at spawn by
-    // `lighting::prop_probe_coeffs`. Its soft wrap (≈ 0.088·C side-on) is the reference's response,
-    // not a max(N·L, 0).
+    // lobe as an order-2 SH probe, folded at spawn by `lighting::prop_probe_coeffs`. Its soft wrap
+    // (≈ 0.088·C side-on) is the reference's response, not a max(N·L, 0).
     let probe = 7u * probe_slot;
     let lit_m2_interior = clamp(
         vec3<f32>(
@@ -647,12 +646,16 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     out.instance_index = vertex.instance_index;
 #endif
 
-    // Point lights: none on WMO surfaces, none here on interior M2 props (their group's MOLR lights
-    // are in the SH probe), else the four nearest to the instance origin (clutter: the three nearest
-    // to its MCNK chunk).
+    // Point lights: none on WMO surfaces, else the four nearest to the instance origin (clutter: the
+    // three nearest to its MCNK chunk). Every model gathers from the one scene list, indoors as out
+    // (`0x831b58`), so a room's props and units take the lamps an outdoor model would.
     var point_lit = vec3<f32>(0.0);
-    if (m.model_flags.x < 0.5 && m.model_flags.z < 0.5) {
+    if (m.model_flags.x < 0.5) {
         var anchor = mesh_world_from_local[3].xyz;
+#ifdef WOW_MERGED_FADE
+        // A merged blob's origin is the blob's middle: each placement chooses from its own.
+        anchor = vertex.fade_sphere.xyz;
+#endif
         var slots = 4u;
         if (m.clutter_fade.w > 0.5) {
             anchor = mcnk_cell_anchor(out.world_position.xyz);

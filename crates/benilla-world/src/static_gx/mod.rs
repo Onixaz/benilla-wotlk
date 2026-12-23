@@ -63,7 +63,7 @@ const WORD_HAS_VC: u32 = 1 << 27;
 // lifting the shader's `min(I, 1)` cap leaves this at 1.0.
 const WORD_MATTE: u32 = 1 << 28;
 // An interior M2 prop is WORD_INTERIOR with WORD_WMO clear, the entity shader's `interior_prop =
-// flags.z && !flags.x`: SH-probe light from its record slot, interior fog, no live point lights.
+// flags.z && !flags.x`: SH-probe light from its record slot, interior fog.
 
 /// On unless `WOW_STATIC_GX=0`; read once, and the plugin registers nothing when off.
 pub fn enabled() -> bool {

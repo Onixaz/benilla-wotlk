@@ -65,7 +65,7 @@ const WORD_CLASS_TRANS: u32 = 33554432u; // 1 << 25: tint.w == 2, a TRANS batch
 const WORD_WINDOW: u32 = 67108864u;    // 1 << 26: sidn.w, the WINDOW midpoint light
 const WORD_HAS_VC: u32 = 134217728u;   // 1 << 27: the batch authors vertex colours
 // INTERIOR without WMO is an interior M2 prop, the entity shader's `interior_prop =
-// flags.z && !flags.x`: probe lighting, interior fog, no point lights.
+// flags.z && !flags.x`: probe lighting, interior fog.
 const WORD_MATTE: u32 = 268435456u;    // 1 << 28: ShadeSel::Matte, fixed intensity 1.0
 
 // The alpha-test cutout reference 224/255, as wow_model.wgsl's VANILLA_ALPHA_KEY.
@@ -170,10 +170,10 @@ fn vertex(v: GxVertex) -> GxVsOut {
     out.uv = v.uv;
     out.word = v.word;
     out.color = v.color;
-    // The four nearest point lights, chosen from the placement origin. WMO surfaces take none,
-    // as in the reference; interior props neither: the probe holds their group's MOLR lights.
+    // The four nearest point lights, chosen from the placement origin, for interior props too
+    // (wow_model.wgsl). WMO surfaces take none, as in the reference.
     var point_lit = vec3<f32>(0.0);
-    if ((v.word & (WORD_WMO | WORD_INTERIOR)) == 0u) {
+    if ((v.word & WORD_WMO) == 0u) {
         point_lit = point_light_sum(world, v.normal, v.anchor, 4u);
     }
     out.lit_primary = gx_lit_primary(v.word, recs[v.word & 0xffffu], v.normal, point_lit, v.color);
@@ -260,7 +260,7 @@ fn gx_lit_primary(
     let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
     if ((word & WORD_INTERIOR) != 0u) {
         // ---- interior M2 props: wow_model.wgsl's interior-prop branch ----
-        // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse, the group's MOLR lobes);
+        // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse);
         // its soft wrap is the reference's, not a hard max(N·L, 0).
         let probe = 7u * ((rec.w >> 1u) & 0x1fffu);
         let n1 = vec4<f32>(n_lit, 1.0);

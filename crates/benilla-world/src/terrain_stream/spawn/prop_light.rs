@@ -21,7 +21,7 @@ pub(crate) struct WmoDoodadInst {
     pub(crate) sleeper: Option<super::Sleeper>,
 }
 
-/// A WMO prop's lighting, its MOLR lights already in world space for the spawn-time fold.
+/// A WMO prop's lighting. Its lamps are not part of it: the shaders choose them from the scene's.
 pub(crate) enum PropLight {
     Exterior,
     Interior {
@@ -29,8 +29,6 @@ pub(crate) enum PropLight {
         ambient: [f32; 3],
         /// The diffuse word, `floor112(MODD.colour)`, committed on the fixed interior axis.
         diffuse: [f32; 3],
-        /// The owning group's MOLR omni lights.
-        lights: Vec<PropLobeLight>,
     },
 }
 
@@ -40,16 +38,9 @@ impl PropLight {
         let hex = |c: &[f32; 3]| hex_word(*c);
         match self {
             PropLight::Exterior => "sky-lit".into(),
-            PropLight::Interior {
-                ambient,
-                diffuse,
-                lights,
-            } => format!(
-                "interior amb {} dif {} · {} MOLR",
-                hex(ambient),
-                hex(diffuse),
-                lights.len()
-            ),
+            PropLight::Interior { ambient, diffuse } => {
+                format!("interior amb {} dif {}", hex(ambient), hex(diffuse))
+            }
         }
     }
 }
@@ -60,11 +51,10 @@ pub fn hex_word(c: [f32; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", b[0], b[1], b[2])
 }
 
-/// One MOLR light as the interior folds read it: world position and colour × intensity.
-pub struct PropLobeLight {
+/// One MOLR light as a room's lit particles read it: world position and colour × intensity.
+pub struct RoomLamp {
     pub pos: Vec3,
     pub color_i: [f32; 3],
-    pub atten_start: f32,
     pub atten_end: f32,
 }
 
@@ -80,7 +70,7 @@ pub fn interior_light_up(
     ambient: [f32; 3],
     diffuse: [f32; 3],
     ref_point: Vec3,
-    lights: &[PropLobeLight],
+    lights: &[RoomLamp],
 ) -> [f32; 3] {
     // Toward-light, Bevy space: the axis the SH fold puts the diffuse word on.
     let axis = Vec3::new(-0.30822, 0.9, -0.30822).normalize();
@@ -102,10 +92,9 @@ pub fn interior_light_up(
 const MODEL_LIGHT_SLOTS: usize = 4;
 
 /// The lights a model at `ref_point` takes, nearest first with their distances: the reference keeps
-/// the four nearest by squared distance (`0x834f60`). Membership is the light's disk window, as in
-/// the SH fold.
-fn nearest_lights(ref_point: Vec3, lights: &[PropLobeLight]) -> Vec<(f32, &PropLobeLight)> {
-    let mut near: Vec<(f32, &PropLobeLight)> = lights
+/// the four nearest by squared distance (`0x834f60`). Membership is the light's disk window.
+fn nearest_lights(ref_point: Vec3, lights: &[RoomLamp]) -> Vec<(f32, &RoomLamp)> {
+    let mut near: Vec<(f32, &RoomLamp)> = lights
         .iter()
         .map(|l| ((l.pos - ref_point).length(), l))
         .filter(|(d, l)| *d < l.atten_end)
@@ -115,30 +104,10 @@ fn nearest_lights(ref_point: Vec3, lights: &[PropLobeLight]) -> Vec<(f32, &PropL
     near
 }
 
-/// An interior light as its 7-row SH probe, each MOLR lobe windowed by its distance from
-/// `ref_point` (full inside `attenStart`, none past `attenEnd`, linear between).
-pub fn fold_interior_probe(
-    ambient: [f32; 3],
-    diffuse: [f32; 3],
-    ref_point: Vec3,
-    lights: &[PropLobeLight],
-) -> [bevy::math::Vec4; 7] {
+/// An interior light as its 7-row SH probe.
+pub fn fold_interior_probe(ambient: [f32; 3], diffuse: [f32; 3]) -> [bevy::math::Vec4; 7] {
     // Toward-light, Bevy space: wow (0.30822, 0.30822, 0.9) → (−y, z, −x).
-    let mut lobes: Vec<(Vec3, [f32; 3])> = vec![(Vec3::new(-0.30822, 0.9, -0.30822), diffuse)];
-    for l in lights {
-        let dv = l.pos - ref_point;
-        let dist = dv.length();
-        let gain = if dist <= l.atten_start {
-            1.0
-        } else if dist >= l.atten_end || l.atten_end <= l.atten_start {
-            0.0
-        } else {
-            1.0 - (dist - l.atten_start) / (l.atten_end - l.atten_start)
-        };
-        if gain > 0.0 {
-            lobes.push((dv / dist.max(1e-4), l.color_i.map(|c| c * gain)));
-        }
-    }
+    let lobes = [(Vec3::new(-0.30822, 0.9, -0.30822), diffuse)];
     crate::lighting::prop_probe_coeffs(ambient, &lobes)
 }
 
@@ -167,10 +136,9 @@ mod tests {
     /// Of five lamps in a row the model takes the nearest four, whatever order they are listed in.
     #[test]
     fn a_model_takes_the_nearest_four_of_five_lamps() {
-        let lamp = |x: f32| PropLobeLight {
+        let lamp = |x: f32| RoomLamp {
             pos: Vec3::new(x, 0.0, 0.0),
             color_i: [1.0; 3],
-            atten_start: 0.0,
             atten_end: 100.0,
         };
         let row = [lamp(5.0), lamp(2.0), lamp(4.0), lamp(1.0), lamp(3.0)];
@@ -184,10 +152,9 @@ mod tests {
     /// With N world up, `max(N·L, 0)` has no wrap-around, unlike the SH lobe.
     #[test]
     fn a_room_light_below_the_emitter_contributes_nothing() {
-        let lamp = |y: f32| PropLobeLight {
+        let lamp = |y: f32| RoomLamp {
             pos: Vec3::new(0.0, y, 0.0),
             color_i: [1.0, 1.0, 1.0],
-            atten_start: 0.0,
             atten_end: 100.0,
         };
         let dark = [0.0; 3];

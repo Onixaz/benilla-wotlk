@@ -46,7 +46,7 @@ use super::{
     doodad_ground_shade, ModelHandle, Placements, ShadeResolve, TerrainStreamer,
     COVER_SPAWN_BUDGET, SPAWN_BUDGET,
 };
-use prop_light::{fold_interior_probe, PropLight, PropLobeLight, WmoDoodadInst};
+use prop_light::{fold_interior_probe, PropLight, WmoDoodadInst};
 
 /// Placements (models or WMO props) spawned per frame once paced: ~150 × ~50 µs of downstream
 /// cost each is about half a 60 Hz frame of render work.
@@ -894,17 +894,11 @@ pub(super) fn spawn_loaded_placements(
                 Some(&d.groups),
             );
             // An interior prop's light, folded once into its SH probe: the reference refolds at
-            // each light commit, but every input here is static. The reference point is the placed
-            // M2 box centre, the `[def+0x5c]` anchor.
+            // each light commit, but every input here is static.
             let interior_slot = match &d.light {
                 PropLight::Exterior => None,
-                PropLight::Interior {
-                    ambient,
-                    diffuse,
-                    lights,
-                } => {
-                    let ref_point = d.transform.transform_point(center);
-                    let coeffs = fold_interior_probe(*ambient, *diffuse, ref_point, lights);
+                PropLight::Interior { ambient, diffuse } => {
+                    let coeffs = fold_interior_probe(*ambient, *diffuse);
                     let slot = probes.alloc(coeffs);
                     if slot.is_none() {
                         // Once per burst, not per prop: a city WMO can flood thousands in a frame.
@@ -1126,23 +1120,11 @@ fn resolve_wmo_doodads(
                 continue; // MODN name offset didn't resolve
             }
             let local = wmo_doodad_local(d.position, d.orientation, d.scale);
-            // The asset-level base, with its MOLR lights moved into world space for the fold.
+            // The asset-level base.
             let light = match wmo.doodad_base.get(di) {
                 Some(DoodadBase::Interior(b)) => PropLight::Interior {
                     ambient: b.ambient,
                     diffuse: b.diffuse,
-                    lights: b
-                        .light_refs
-                        .iter()
-                        .filter_map(|&li| wmo.lights.get(li as usize))
-                        .filter(|l| l.is_omni())
-                        .map(|l| PropLobeLight {
-                            pos: wmo_world.transform_point(wow_to_bevy(l.position)),
-                            color_i: l.color.map(|c| c * l.intensity.max(0.0)),
-                            atten_start: l.attenuation_start,
-                            atten_end: l.attenuation_end,
-                        })
-                        .collect(),
                 },
                 _ => PropLight::Exterior,
             };
