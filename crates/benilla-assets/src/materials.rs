@@ -86,11 +86,11 @@ struct WowModelUniform {
 }
 
 /// Pipeline-specialization key for [`WowModelExt`]: the depth and blend states Bevy's `AlphaMode`
-/// cannot express. `fade` (`model_flags.y`) is the M2 doodad fade twin and `clutter`
-/// (`clutter_fade.w`) ground clutter; both fade opacity with depth-write on, as the reference does.
+/// cannot express. `clutter` (`clutter_fade.w`) is ground clutter, which fades opacity with
+/// depth-write on, as the reference does. The M2 fade twin (`model_flags.y`) needs no axis of its
+/// own: it keeps its batch's depth state ([`Self::writes_depth`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WowModelKey {
-    fade: bool,
     clutter: bool,
     /// Additive glow card (`clutter_fade.z` bit 2).
     additive: bool,
@@ -135,7 +135,6 @@ impl From<&WowModelMaterial> for WowModelKey {
         let e = &m.extension;
         let markers = e.clutter_fade.z as u32;
         Self {
-            fade: e.model_flags.y > 0.5,
             clutter: e.clutter_fade.w > 0.5,
             additive: markers & 4 != 0,
             no_depth_write: markers & 1 != 0,
@@ -157,6 +156,14 @@ impl From<&WowModelMaterial> for WowModelKey {
             },
             depth_bias: m.base.depth_bias as i32,
         }
+    }
+}
+
+impl WowModelKey {
+    /// Whether the draw writes depth: the batch's flag 0x10 alone decides, whatever the blend and
+    /// while the batch fades too (`0x820044`-`0x82004c`). The depth prime always writes.
+    pub fn writes_depth(&self) -> bool {
+        self.zfill || !self.no_depth_write
     }
 }
 
@@ -448,7 +455,7 @@ impl Material for WowModelMaterial {
             descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
         }
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
-            ds.depth_write_enabled = !key.bind_group_data.no_depth_write;
+            ds.depth_write_enabled = key.bind_group_data.writes_depth();
             if key.bind_group_data.no_depth_test {
                 ds.depth_compare = CompareFunction::Always;
             }
@@ -476,12 +483,6 @@ impl Material for WowModelMaterial {
             }
             if key.bind_group_data.rig {
                 fragment.shader_defs.push("WOW_RIG_LANE".into());
-            }
-        }
-        if key.bind_group_data.fade && !key.bind_group_data.sky_depth {
-            // A fading model's near cards occlude its far ones; the sky never writes depth.
-            if let Some(ds) = descriptor.depth_stencil.as_mut() {
-                ds.depth_write_enabled = true;
             }
         }
         if key.bind_group_data.clutter {
@@ -529,9 +530,6 @@ impl Material for WowModelMaterial {
                     target.blend = None;
                     target.write_mask = ColorWrites::empty();
                 }
-            }
-            if let Some(ds) = descriptor.depth_stencil.as_mut() {
-                ds.depth_write_enabled = true;
             }
         }
         // The waterline clip (`benilla_world::straddle`) keys on the blend pass: no new pipelines.

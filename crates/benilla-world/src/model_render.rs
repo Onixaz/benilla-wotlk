@@ -1300,6 +1300,71 @@ mod tests {
     use super::replace_fog_policy;
     use benilla_formats::FogPolicy;
 
+    /// `Mage_DeepFreeze.M2`'s ice is opaque with flag 0x10: 12340 writes no depth for it while it
+    /// fades either (`0x820047`), and the depth prime alone writes whatever its batch.
+    #[test]
+    fn a_fade_twin_keeps_its_batchs_depth_write() {
+        use benilla_assets::materials::{WowModelKey, WowModelMaterial};
+        use benilla_formats::{FogPolicy, ModelBlend};
+        use bevy::prelude::Assets;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("fade-twin-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = Assets::<WowModelMaterial>::default();
+        let writes = |materials: &Assets<WowModelMaterial>, h: &super::Handle<WowModelMaterial>| {
+            super::lazy::with_material(materials, h.id(), |m| WowModelKey::from(m).writes_depth())
+                .expect("built")
+        };
+        for blend in [ModelBlend::Opaque, ModelBlend::AlphaTest] {
+            for no_depth_write in [false, true] {
+                for fade in [false, true] {
+                    let h = super::model_material(
+                        &mut cache,
+                        &mut materials,
+                        None,
+                        blend,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        fade,
+                        no_depth_write,
+                        false,
+                        FogPolicy::Scene,
+                        false,
+                        super::ShadeSel::Lit,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        None,
+                        false,
+                        &light,
+                        None,
+                        None,
+                    );
+                    assert_eq!(
+                        writes(&materials, &h),
+                        !no_depth_write,
+                        "{blend:?} flagged {no_depth_write} fading {fade}"
+                    );
+                }
+            }
+        }
+        let prime = super::zfill_material(&mut cache, &mut materials, None, false, false, &light);
+        assert!(writes(&materials, &prime));
+    }
+
     #[test]
     fn replace_fog_policy_preserves_pipeline_markers() {
         // Every marker bit (0-3, 7-8) set, fog policy Grey (3) in bits 4-6.
