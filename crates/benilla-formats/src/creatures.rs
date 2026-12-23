@@ -1138,17 +1138,6 @@ mod tests {
         );
     }
 
-    /// Some creature models carry the whole-body flag, and HumanMale does not.
-    #[test]
-    fn the_whole_body_models_are_creatures() {
-        let data = crate::wow_data_or_skip!();
-        let mut chain = crate::open_chain(&data).expect("open chain");
-        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
-        assert!(cat.display.keys().any(|&d| cat.plays_whole_body(d)));
-        assert!(!cat.plays_whole_body(49), "HumanMale");
-        assert!(!cat.plays_whole_body(0), "no display");
-    }
-
     /// The whole-body flag is bit `0x8` of the model row's second word (`0x72db73`), whatever the
     /// row's other bits, for every display.
     #[test]

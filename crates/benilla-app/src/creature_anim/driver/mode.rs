@@ -43,6 +43,8 @@ pub(super) struct Frame<'a> {
     pub(super) seat_pose: Option<u16>,
     /// That anim is a start or an exit's end, played once.
     pub(super) seat_once: Option<u16>,
+    /// The anim asked for while the model loaded, offered ahead of the default pick (`0x72465c`).
+    pub(super) load_pick: Option<u16>,
     pub(super) looting: bool,
     pub(super) engaged: bool,
     /// Whether the fall stage claims the pick (`0x7245a5`, `0x723350`).
@@ -230,6 +232,7 @@ pub(super) fn run(
         kit_override,
         seat_pose,
         seat_once,
+        load_pick,
         looting,
         engaged,
         falls,
@@ -259,6 +262,15 @@ pub(super) fn run(
         subject,
         moved,
     } = f;
+    // A closed base takes no play, a death or a birth neither (`0x738677`, `0x738695`); a changed
+    // stand state still stows (`0x73f0ba`) and is stored (`0x73f1be`).
+    if drv.arm.closed() && !mount_attach {
+        if drv.anim_stand_seen {
+            stow_for_stand(drv, mv.stand_state, mounted, is_self, never_sheathe, net);
+        }
+        drv.anim_stand_state = mv.stand_state;
+        return;
+    }
     // The first qualifying anim-kit effect's anim, resolved for the unit's tier unless raw
     // (`0x71e4e1`), as any base play takes it (`0x7385c0` through `0x71e400`).
     let override_id = kit_override_id(kit_override, mounted, anim_tier, anims, catalog);
@@ -322,12 +334,7 @@ pub(super) fn run(
     if !first_stand && mv.stand_state != drv.anim_stand_state {
         let old = drv.anim_stand_state;
         let new = mv.stand_state;
-        // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
-        // setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the
-        // local player's posture path already covers its own.
-        if !is_self && new != 0 && new != 2 && drv.sheath_cur.unwrap_or(0) != 0 {
-            let _ = set_sheath(drv, 0, mounted, is_self, never_sheathe, net);
-        }
+        stow_for_stand(drv, new, mounted, is_self, never_sheathe, net);
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
         // the old state as its previous stand state (`0x71dff0`'s `[unit+0x9f8]`).
         let plays = !latched && !mounted && seat_pose.is_none() && seat_once.is_none();
@@ -900,6 +907,14 @@ pub(super) fn run(
                     }
                     _ => cands,
                 };
+                let load_cands;
+                let cands: &[u16] = match load_pick {
+                    Some(id) if cands == select::idle_fallback(&turning) => {
+                        load_cands = [id, STAND];
+                        &load_cands
+                    }
+                    _ => cands,
+                };
                 // The loot kneel (Loot 50) of a stationary, unmounted unit with the trigger up,
                 // over the cast pin, the Ready and ranged idles, the chair loops and the state
                 // emote: the reference's base selector tries locomotion, then loot, then the
@@ -1031,6 +1046,7 @@ pub(super) fn run(
                             || target == select::LOOT
                             || Some(target) == cast_start
                             || Some(target) == seat_once
+                            || Some(raw) == load_pick && kit.is_none() && seat_pose.is_none()
                             || select::is_submerge_oneshot(target)
                         {
                             // No watchdog window either, so nothing re-arms them.
@@ -1055,6 +1071,26 @@ pub(super) fn run(
     // `0x73acf1`: the stand state stored after the pick, so the first observation is the create
     // baseline and a pickless frame never leaves it stale.
     drv.anim_stand_state = mv.stand_state;
+}
+
+/// `0x73f088`-`0x73f0ba`: a drawn weapon stows for any changed stand state but 0 or 2 through the
+/// setter `0x736d30`, whose `0x736dd4`-`0x736deb` refuses a type-flagged creature; the local
+/// player's posture path already covers its own.
+pub(super) fn stow_for_stand(
+    drv: &mut AnimDriver,
+    stand_state: u8,
+    mounted: bool,
+    is_self: bool,
+    never_sheathe: bool,
+    net: &NetCommands,
+) {
+    if !is_self
+        && drv.anim_stand_state != stand_state
+        && !matches!(stand_state, 0 | 2)
+        && drv.sheath_cur.unwrap_or(0) != 0
+    {
+        let _ = set_sheath(drv, 0, mounted, is_self, never_sheathe, net);
+    }
 }
 
 /// A direct base play from the stand-state edge (`0x73f112`, `0x73f18d`, `0x73f199`): the request

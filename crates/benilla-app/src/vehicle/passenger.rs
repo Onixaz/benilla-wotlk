@@ -532,7 +532,9 @@ impl VehicleWaits<'_, '_> {
                 anim_id: anim,
                 seq,
                 via_player: false,
-                play: Default::default(),
+                play: crate::creature_anim::AnimPlayFlags(
+                    crate::creature_anim::AnimPlayFlags::SEAT,
+                ),
             });
         }
     }

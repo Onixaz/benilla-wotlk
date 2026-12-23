@@ -5065,13 +5065,14 @@ mod base_anim_lock {
         assert_eq!(arm.latch(), None, "for the next end");
     }
 
-    fn kit(app: &mut App, unit: Entity, anim_id: u16, seq: u64) {
+    fn kit(app: &mut App, unit: Entity, anim_id: u16, seq: u64, latches: bool) {
+        use crate::creature_anim::AnimPlayFlags;
         app.world_mut().write_message(EmoteAnim {
             entity: unit,
             anim_id,
             seq,
             via_player: false,
-            play: crate::creature_anim::AnimPlayFlags(crate::creature_anim::AnimPlayFlags::LATCHES),
+            play: AnimPlayFlags(if latches { AnimPlayFlags::LATCHES } else { 0 }),
         });
     }
 
@@ -5079,18 +5080,28 @@ mod base_anim_lock {
         app.world().entity(unit).get::<AnimDriver>().unwrap()
     }
 
-    /// `0x73b38e`-`0x73b397`: each kit latches after its own play, in arrival order, whatever order
-    /// the messages were written in, a refused play and a wound's (`0x73b380`) too.
+    /// `0x73b38e`-`0x73b397`: a kit latches ahead of a later play, whose arm ends the latch
+    /// (`0x73bcfa`), whatever order the messages were written in, a wound's kit (`0x73b380`) too.
     #[test]
     fn two_kit_plays_in_a_frame_latch_in_arrival_order() {
-        for (first, second) in [(118, 121), (121, 118), (118, 9)] {
+        for (first, second, want) in [
+            ((118, true), (121, false), None),
+            ((9, true), (118, false), None),
+            ((118, false), (121, true), Some(121)),
+            ((118, false), (9, true), Some(9)),
+            ((121, true), (118, true), Some(118)),
+        ] {
             let mut app = app();
             let unit = victim(&mut app);
             app.update();
-            kit(&mut app, unit, second, 2);
-            kit(&mut app, unit, first, 1);
+            kit(&mut app, unit, second.0, 2, second.1);
+            kit(&mut app, unit, first.0, 1, first.1);
             app.update();
-            assert_eq!(drv(&app, unit).special_idle(), Some(second));
+            assert_eq!(
+                drv(&app, unit).special_idle(),
+                want,
+                "{first:?} then {second:?}"
+            );
         }
     }
 
@@ -5265,28 +5276,24 @@ mod base_anim_lock {
         }
     }
 
-    /// A re-created unit, or a rebuilt model, starts with neither lock nor latch (`0x73f882`,
-    /// `0x73fb01`).
+    /// A display swap's rebuild drops the lock and the latch with the driver (`0x73e6f8`,
+    /// `0x73e702`), and the stopped clock with the model (`0x735dd0`).
     #[test]
-    fn a_new_driver_holds_neither_lock_nor_latch() {
+    fn a_rebuilt_model_keeps_neither_lock_latch_nor_stopped_clock() {
+        use crate::aura_visual::AnimRateFreeze;
         let mut app = app();
         let unit = victim(&mut app);
-        kit(&mut app, unit, 121, 1);
+        kit(&mut app, unit, 121, 1, true);
         app.update();
         assert!(drv(&app, unit).arm.locked());
         assert_eq!(drv(&app, unit).special_idle(), Some(121));
-        app.world_mut().entity_mut(unit).insert((
-            AnimDriver::default(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-        ));
-        app.update();
-        assert!(!drv(&app, unit).arm.locked());
-        assert_eq!(drv(&app, unit).special_idle(), None);
-        assert_eq!(
-            main_node(&app, unit),
-            Some(AnimationNodeIndex::new(STAND_NODE as usize))
-        );
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(AnimRateFreeze::default());
+        crate::entities::rebuild_visual(&mut app.world_mut().commands(), unit);
+        app.world_mut().flush();
+        assert!(app.world().entity(unit).get::<AnimDriver>().is_none());
+        assert!(app.world().entity(unit).get::<AnimRateFreeze>().is_none());
     }
 }
 

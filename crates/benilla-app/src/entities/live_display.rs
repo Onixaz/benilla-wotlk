@@ -310,6 +310,8 @@ pub(super) fn heal_rig_starved(
                 crate::creature_anim::AnimDriver,
                 (
                     super::IdleSeqBounds,
+                    // A model starts with its clock running.
+                    crate::aura_visual::AnimRateFreeze,
                     benilla_world::rig_anim::RigPose,
                     benilla_world::rig_anim::KeyBoneAnims,
                     crate::creature_anim::BodyTwist,
@@ -388,6 +390,8 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
             crate::creature_anim::AnimDriver,
             (
                 super::IdleSeqBounds,
+                // A model starts with its clock running.
+                crate::aura_visual::AnimRateFreeze,
                 benilla_world::rig_anim::RigPose,
                 benilla_world::rig_anim::KeyBoneAnims,
                 crate::creature_anim::BodyTwist,

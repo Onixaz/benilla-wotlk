@@ -1128,7 +1128,7 @@ fn is_special_attack(behavior: u16) -> bool {
 
 /// The BehaviorIDs forced full-body whatever the state: dead or dying (`0x71dde0`) and the special
 /// attacks.
-fn is_forced_full_body(behavior: u16) -> bool {
+pub(super) fn is_forced_full_body(behavior: u16) -> bool {
     matches!(behavior, 1 | 6 | 131 | 132 | 466..=468 | 472) || is_special_attack(behavior)
 }
 

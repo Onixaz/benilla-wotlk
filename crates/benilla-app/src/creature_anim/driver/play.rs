@@ -40,6 +40,15 @@ pub(super) enum HoldEnd {
     Submerge,
 }
 
+/// A vehicle's own seat anim on its base (`0x756f80`), which closes the base play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SeatHold {
+    /// A passenger's enter or exit, to the anim's end (`0x757345`).
+    Transit,
+    /// A passenger's ride loop, to its leaving (`0x7577e0`).
+    Ride,
+}
+
 /// The bone a sequence is armed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Bone {
@@ -64,6 +73,10 @@ pub(crate) struct BaseArm {
     pub(super) mount: bool,
     /// Whether the base was armed this pass.
     pub(super) armed: bool,
+    /// The model's clock is stopped (`[model+0x64]`, `0x735dd0`).
+    pub(super) frozen: bool,
+    /// Bit `0x4000000` of `[vehicle+0x58]`: a seat's anim plays on the base (`0x756fee`).
+    pub(super) seat: Option<SeatHold>,
 }
 
 impl Default for BaseArm {
@@ -77,6 +90,8 @@ impl Default for BaseArm {
             display: None,
             mount: false,
             armed: false,
+            frozen: false,
+            seat: None,
         }
     }
 }
@@ -103,7 +118,8 @@ impl BaseArm {
     /// passes `0xc0000` (`0x7386a1`-`0x7386c1`) and `0x2000` (`0x7386d3`-`0x7386f3`), none passes
     /// `0x2000000` (`0x7386c7`-`0x7386cd`).
     pub(super) fn refuses(&self, raw: u16, catalog: Option<&AnimDataCatalog>) -> bool {
-        self.bits & TIER_LOCK != 0
+        self.closed()
+            || self.bits & TIER_LOCK != 0
             || self.locked() && {
                 let behavior = select::behavior_of(raw, catalog);
                 !select::is_death_behavior(behavior) && !select::is_birth_behavior(behavior)
@@ -112,7 +128,30 @@ impl BaseArm {
 
     /// Whether a plain anim is refused.
     pub(super) fn locked(&self) -> bool {
-        self.bits & (TAXI_LOCK | KNOCKDOWN_LOCK | TIER_LOCK | SWING_LOCK) != 0
+        self.closed() || self.bits & (TAXI_LOCK | KNOCKDOWN_LOCK | TIER_LOCK | SWING_LOCK) != 0
+    }
+
+    /// Whether every base play is refused ahead of the word's own locks: a stopped model
+    /// (`0x738673`) or a vehicle under a seat's anim (`0x73868e`).
+    pub(super) fn closed(&self) -> bool {
+        self.frozen || self.seat.is_some()
+    }
+
+    /// The anim just armed is a seat's, played past the helper, so it sets no bit (`0x756fd7`).
+    fn hold_seat(&mut self, hold: SeatHold) {
+        if let Some((_, bit)) = &mut self.held[Bone::Base as usize] {
+            self.bits &= !std::mem::take(bit);
+        }
+        self.seat = Some(hold);
+    }
+
+    /// The passenger under the ride loop left (`0x7577e0`): the base opens. Whether it did.
+    pub(super) fn leave_ride(&mut self, riding: bool) -> bool {
+        let left = self.seat == Some(SeatHold::Ride) && !riding;
+        if left {
+            self.end(Bone::Base);
+        }
+        left
     }
 
     /// Whether every play takes the whole body (`0x738aa8`).
@@ -147,6 +186,9 @@ impl BaseArm {
     /// The end of `bone`'s sequence: its bit clears (`0x73bd2e`-`0x73be6d`), and the latch goes
     /// unless a bone still holds its anim (`0x73bc81`-`0x73bcfa`).
     pub(super) fn end(&mut self, bone: Bone) {
+        if bone == Bone::Base {
+            self.seat = None; // `0x757345`
+        }
         let Some((_, bit)) = self.held[bone as usize].take() else {
             return;
         };
@@ -159,11 +201,6 @@ impl BaseArm {
         {
             self.latch = None;
         }
-    }
-
-    /// The dismount's mask, after its Stand (`0x73d9ed`).
-    pub(super) fn dismount(&mut self) {
-        self.bits &= !(SWING_LOCK | KNOCKDOWN_LOCK);
     }
 
     /// A type-0 kit's anim latched after its play, a refused one too (`0x73b38e`-`0x73b397`).
@@ -248,8 +285,8 @@ pub(super) fn end_finished(
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
 ) -> bool {
-    // Nothing waits on an end.
-    if !drv.arm.locked() && drv.arm.latch.is_none() {
+    // Nothing waits on an end, or the model's clock is stopped.
+    if drv.arm.frozen || !drv.arm.locked() && drv.arm.latch.is_none() {
         return false;
     }
     if drv.overlay.is_some_and(|ov| {
@@ -262,11 +299,49 @@ pub(super) fn end_finished(
     let Some((id, bit)) = drv.arm.held[Bone::Base as usize].filter(|_| !drv.arm.holds()) else {
         return false;
     };
-    if !oneshot_finished(player, anims, id, catalog) && !loop_ran_out(drv, tr, player) {
+    // A seat's ride loop replays at its end and holds on (`0x747980`).
+    if drv.arm.seat == Some(SeatHold::Ride)
+        || !oneshot_finished(player, anims, id, catalog) && !loop_ran_out(drv, tr, player)
+    {
         return false;
     }
+    let seat = drv.arm.seat.is_some();
     drv.arm.end(Bone::Base);
-    bit != 0
+    bit != 0 || seat
+}
+
+/// A seat's anim on its vehicle's base (`0x756fd7`), past every lock and as authored.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn play_seat(
+    drv: &mut AnimDriver,
+    tr: &mut AnimationTransitions,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    id: u16,
+    hold: SeatHold,
+    relaxed: bool,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+) -> bool {
+    let dir = resolved(anims, id, catalog);
+    let Some(head) = anims.find(dir.id) else {
+        return false;
+    };
+    let (c, repeat, window) = match hold {
+        SeatHold::Ride => {
+            let (c, passes) = roll_loop(anims, head, relaxed, catalog, rng);
+            (c, RepeatAnimation::Forever, Some((c.node, passes)))
+        }
+        SeatHold::Transit => {
+            let (c, repeat) = roll_oneshot(anims, head, rng);
+            (c, repeat, None)
+        }
+    };
+    drv.loop_window = window;
+    play_clip(&mut drv.arm, tr, player, c, id, repeat, 1.0, catalog);
+    apply_direction(player, c, dir, 1.0);
+    drv.arm.hold_seat(hold);
+    true
 }
 
 /// Cross-fades into an already-resolved clip, past the lock: the caller asks [`BaseArm::refuses`]

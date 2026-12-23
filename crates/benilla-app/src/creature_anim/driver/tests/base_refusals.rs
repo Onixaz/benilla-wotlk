@@ -1,6 +1,6 @@
 //! The base play's refusals and the kit latch, through [`super::drive_animations`].
 
-use super::super::super::{AnimKitEffects, AnimPlayFlags, BaseRearm};
+use super::super::super::{AnimKitEffects, AnimPlayFlags, BaseRearm, Mode};
 use super::*;
 use crate::vehicle::SeatPose;
 
@@ -18,6 +18,7 @@ const MELEE: u16 = 17;
 const KICK: u16 = 95;
 const CAST: u16 = 32;
 const RELEASE: u16 = 53;
+const SPECIAL: u16 = 118;
 const WAVE: u16 = 67;
 const CHEER: u16 = 68;
 const SIT: u16 = 97;
@@ -36,7 +37,7 @@ const TO_HOVER: u16 = 459;
 const TO_GROUND: u16 = 460;
 
 /// The kits' and gaits' clips; the locking ones last two seconds.
-const CLIPS: [(u16, f32, bool); 36] = [
+const CLIPS: [(u16, f32, bool); 37] = [
     (STAND, 4.0, true),
     (DEATH, 1.0, false),
     (DEAD, 4.0, true),
@@ -51,6 +52,7 @@ const CLIPS: [(u16, f32, bool); 36] = [
     (EAT, 1.0, true),
     (EAT_TORSO, 1.0, true),
     (HOLD, 1.0, true),
+    (SPECIAL, 1.0, false),
     (MELEE, 1.0, false),
     (CAST, 1.0, false),
     (RELEASE, 1.0, false),
@@ -74,6 +76,32 @@ const CLIPS: [(u16, f32, bool); 36] = [
     (TO_HOVER, 2.0, false),
     (TO_GROUND, 2.0, false),
 ];
+
+/// A seated passenger's pose: its ride's lower anim, and its upper when it has one.
+fn seated(upper: Option<u16>) -> SeatPose {
+    SeatPose {
+        lower: [None, Some(SIT)],
+        upper: [None, upper],
+        seated_lower: true,
+        ..Default::default()
+    }
+}
+
+/// A living unit on the mount `display`.
+fn mounted_on(display: u32) -> crate::net::ObjectStore {
+    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, display),
+    ]))
+}
+
+/// A killed unit.
+fn killed() -> crate::net::ObjectStore {
+    crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_MAXHEALTH,
+        100,
+    )]))
+}
 
 /// A standing unit of [`CLIPS`], each with a torso variant, on a clock that plays them out.
 struct Rig {
@@ -633,4 +661,262 @@ fn a_looping_torso_kits_latch_goes_at_the_end_of_its_pass() {
     rig.run(300);
     assert_eq!(rig.torso(), Some(EAT));
     assert_eq!(rig.drv().special_idle(), None);
+}
+
+/// `0x738e47`-`0x738ee9` runs behind the whole-body tests: a seat's lower anim takes the base and
+/// the request the torso, a loop, a kit, a swing, a special attack and a hold alike, and the
+/// torso's swing locks (`0x738169`).
+#[test]
+fn a_whole_body_passengers_torso_takes_what_the_seat_holds_off_the_base() {
+    for whole_body in [true, false] {
+        let mut rig = Rig::with_flag(whole_body);
+        rig.insert(seated(Some(SEAT_TORSO)));
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(SEAT_TORSO)));
+        for id in [CHEER, SPECIAL, MELEE] {
+            let mut rig = Rig::with_flag(whole_body);
+            rig.insert(seated(None));
+            rig.play(id);
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(id)));
+            rig.play(WAVE);
+            let locked = whole_body && id != CHEER;
+            let want = if locked { id } else { WAVE };
+            assert_eq!(rig.torso(), Some(want), "{WAVE} over {id}, {whole_body}");
+        }
+        let mut rig = Rig::with_flag(whole_body);
+        rig.insert(seated(None));
+        rig.insert(hold(HOLD));
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(HOLD)));
+    }
+    // A Stand asked for goes nowhere (`0x738ec3`).
+    let mut rig = Rig::with_flag(true);
+    rig.insert(seated(None));
+    rig.play(STAND);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
+}
+
+/// `0x738d1a`-`0x738d3a`: a mounted whole-body rider takes the request on its own base, nothing on
+/// the torso; an ordinary one keeps its mount's pose, but for a special attack (`0x738cf8`).
+#[test]
+fn a_whole_body_rider_plays_the_request_itself() {
+    for whole_body in [true, false] {
+        let mut rig = Rig::with_flag(whole_body);
+        rig.insert(mounted_on(2404));
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        let base = if whole_body { RUN } else { MOUNT };
+        assert_eq!(rig.base(), Some(base), "whole body {whole_body}");
+        rig.play(WAVE);
+        let want = if whole_body {
+            (Some(WAVE), None)
+        } else {
+            (Some(MOUNT), Some(WAVE))
+        };
+        assert_eq!((rig.base(), rig.torso()), want, "whole body {whole_body}");
+        rig.run(1200);
+        rig.play(SPECIAL);
+        assert_eq!(rig.base(), Some(SPECIAL));
+        assert_ne!(rig.torso(), Some(SPECIAL));
+        rig.run(1200);
+        assert_eq!(rig.base(), Some(base), "its end");
+    }
+}
+
+/// The dismount's cut to Stand ends a whole-body rider's swing and its lock (`0x73d9e8`), so the
+/// mask behind it (`0x73d9ed`) finds nothing.
+#[test]
+fn a_dismount_cuts_a_whole_body_riders_swing_and_its_lock() {
+    let mut rig = Rig::with_flag(true);
+    rig.insert(mounted_on(2404));
+    rig.play(MELEE);
+    assert_eq!(rig.base(), Some(MELEE));
+    rig.play(WAVE);
+    assert_eq!(rig.base(), Some(MELEE), "locked");
+    rig.insert(mounted_on(0));
+    assert!(!rig.drv().arm.locked());
+    rig.play(WAVE);
+    assert_eq!(rig.base(), Some(WAVE));
+}
+
+/// `0x738673`: a stopped model takes no base play, a birth or a pose neither, and re-picks when its
+/// clock starts (`0x6f8839`), a stand state stored meanwhile at its loop.
+#[test]
+fn a_stopped_model_takes_no_play_and_re_picks_when_it_runs() {
+    use crate::aura_visual::AnimRateFreeze;
+    for over in [false, true] {
+        let mut rig = Rig::new();
+        if over {
+            rig.play(WAVE);
+        }
+        let held = rig.base();
+        rig.insert(AnimRateFreeze::default());
+        for id in [CHEER, BIRTH, MELEE] {
+            rig.play(id);
+            assert_eq!((rig.base(), rig.torso()), (held, None), "{id}");
+        }
+        rig.insert(hold(HOLD));
+        rig.moves(move_flags::FORWARD);
+        assert_eq!((rig.base(), rig.torso()), (held, None), "a run");
+        rig.app
+            .world_mut()
+            .entity_mut(rig.unit)
+            .remove::<CastHold>();
+        rig.insert(MovementState {
+            stand_state: 1,
+            ..Default::default()
+        });
+        assert_eq!(rig.base(), held, "a sit");
+        rig.app
+            .world_mut()
+            .entity_mut(rig.unit)
+            .remove::<AnimRateFreeze>();
+        rig.app.update();
+        assert_eq!(rig.base(), Some(SIT), "it runs");
+    }
+}
+
+/// The stopped model tested is the mount's when there is one (`0x6e6f80`).
+#[test]
+fn a_stopped_mount_refuses_its_riders_play_and_a_stopped_rider_does_not() {
+    use crate::aura_visual::AnimRateFreeze;
+    for mount_stops in [true, false] {
+        let mut rig = Rig::new();
+        rig.insert(mounted_on(2404));
+        let mount = rig.app.world_mut().spawn_empty().id();
+        rig.insert(crate::entities::mount::MountChild(mount));
+        let stops = if mount_stops { mount } else { rig.unit };
+        rig.app
+            .world_mut()
+            .entity_mut(stops)
+            .insert(AnimRateFreeze::default());
+        rig.play(WAVE);
+        assert_eq!(rig.torso(), (!mount_stops).then_some(WAVE));
+    }
+}
+
+/// A death starts the body's clock (`0x729220`) and plays.
+#[test]
+fn a_death_starts_a_stopped_body() {
+    use crate::aura_visual::AnimRateFreeze;
+    let mut rig = Rig::new();
+    rig.insert(mounted_on(0));
+    rig.insert(AnimRateFreeze::default());
+    rig.insert(killed());
+    assert_eq!(rig.base(), Some(DEATH));
+    let unit = rig.app.world().entity(rig.unit);
+    assert!(unit.get::<AnimRateFreeze>().is_none());
+}
+
+/// `0x738695`: while a passenger's enter anim plays on its vehicle's base, armed past every lock
+/// (`0x756fd7`), no base play goes in, a birth or a move neither; its end re-picks (`0x75738f`).
+#[test]
+fn a_seats_anim_closes_its_vehicles_base_to_its_end() {
+    let mut rig = Rig::new();
+    rig.play(KNOCKDOWN);
+    let seat = |rig: &mut Rig, anim_id| {
+        rig.app.world_mut().write_message(EmoteAnim {
+            entity: rig.unit,
+            anim_id,
+            seq: 90,
+            via_player: false,
+            play: AnimPlayFlags(AnimPlayFlags::SEAT),
+        });
+        rig.app.update();
+    };
+    seat(&mut rig, LIFT_OFF);
+    assert_eq!(rig.base(), Some(LIFT_OFF), "past a Knockdown");
+    for id in [WAVE, BIRTH, MELEE] {
+        rig.play(id);
+        assert_eq!((rig.base(), rig.torso()), (Some(LIFT_OFF), None), "{id}");
+    }
+    rig.moves(move_flags::FORWARD);
+    for _ in 0..15 {
+        advance(&mut rig.app, 100);
+        assert_eq!(rig.base(), Some(LIFT_OFF));
+        let mode = rig.drv().mode;
+        assert!(matches!(mode, Mode::Swing { id: LIFT_OFF, .. }), "{mode:?}");
+    }
+    rig.run(600);
+    assert_eq!(rig.base(), Some(RUN), "its end");
+    rig.play(WAVE);
+    assert_eq!(rig.torso(), Some(WAVE));
+}
+
+/// A passenger's ride loop replays on its vehicle and closes it (`0x747980`) until the passenger
+/// leaves (`0x7577e0`), a death of the vehicle's too.
+#[test]
+fn a_ride_loop_closes_its_vehicles_base_until_its_passenger_leaves() {
+    use crate::vehicle::VehicleSeatLoop;
+    for dies in [false, true] {
+        let mut rig = Rig::new();
+        rig.insert(mounted_on(0));
+        rig.play(KNOCKDOWN);
+        rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
+        assert_eq!(rig.base(), Some(HOLD), "past a Knockdown");
+        for _ in 0..25 {
+            rig.queue(WAVE, false);
+            rig.queue(BIRTH, false);
+            advance(&mut rig.app, 100);
+            assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
+        }
+        // On the move a wave would take the torso, across the loop's own ends too.
+        rig.moves(move_flags::FORWARD);
+        for _ in 0..25 {
+            rig.queue(WAVE, false);
+            advance(&mut rig.app, 100);
+            assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None), "a run");
+        }
+        if dies {
+            rig.insert(killed());
+            assert_eq!(rig.base(), Some(HOLD), "a death");
+        }
+        rig.app
+            .world_mut()
+            .entity_mut(rig.unit)
+            .remove::<VehicleSeatLoop>();
+        rig.app.update();
+        assert_eq!(rig.base(), Some(if dies { DEATH } else { RUN }), "it left");
+    }
+}
+
+/// `0x738637`, `0x72465c`: the last anim asked for while the model loaded plays once on the model's
+/// first default pick; any other pick drops it (`0x738640`).
+#[test]
+fn an_anim_asked_for_while_the_model_loads_plays_once_when_it_is_in() {
+    for moving in [false, true] {
+        let mut rig = Rig::new();
+        rig.insert(crate::net::NetEntity {
+            kind: benilla_protocol::EntityKind::Unit,
+            display_id: Some(1),
+            scale: 1.0,
+        });
+        let mut e = rig.app.world_mut().entity_mut(rig.unit);
+        e.remove::<AnimDriver>();
+        rig.queue(CHEER, false);
+        rig.queue(WAVE, false);
+        rig.app.update();
+        rig.app.update();
+        if moving {
+            rig.moves(move_flags::FORWARD);
+        }
+        rig.insert((
+            AnimDriver::default(),
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+        ));
+        assert_eq!(rig.base(), Some(if moving { RUN } else { WAVE }));
+        if !moving {
+            for _ in 0..8 {
+                advance(&mut rig.app, 100);
+                assert_eq!(rig.base(), Some(WAVE));
+            }
+        }
+        rig.insert(MovementState::default());
+        rig.run(600);
+        for _ in 0..50 {
+            advance(&mut rig.app, 100);
+            assert_eq!(rig.base(), Some(STAND), "once, moving {moving}");
+        }
+    }
 }

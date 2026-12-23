@@ -875,6 +875,9 @@ impl AnimPlayFlags {
     /// Not a play flag: a cast kit's play (kit player type 0, `0x7453f2`), whose anim the unit
     /// latches after it (`0x73b38e`).
     pub(crate) const LATCHES: u8 = 0x10;
+    /// Not a play flag: a passenger's enter or exit anim on its vehicle, played past the base play
+    /// (`0x756fd7`).
+    pub(crate) const SEAT: u8 = 0x40;
     /// Not a play flag: kit flag `0x40`, which the hold's pick reads at the base anim's end
     /// (`0x7243d4`).
     pub(crate) const HOLD_REPICK: u8 = 0x80;
@@ -919,6 +922,11 @@ impl AnimPlayFlags {
     /// The played clip's WeaponFlags stow is skipped.
     pub(crate) fn keep_weapons(self) -> bool {
         self.0 & Self::KEEP_WEAPONS != 0
+    }
+
+    /// The play is a seat's.
+    pub(crate) fn seat(self) -> bool {
+        self.0 & Self::SEAT != 0
     }
 
     /// The play latches its anim as the unit's special idle.
@@ -1416,7 +1424,14 @@ pub(crate) struct AnimDriver {
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
     dead: bool,
+    /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
+    load_anim: Option<u16>,
 }
+
+/// The last anim asked of a unit while its model loaded (`[unit+0xb8c]`, `0x738637`), for the base
+/// pick of the model's first pass.
+#[derive(Component, Clone, Copy, Debug)]
+struct LoadAnim(u16);
 
 impl AnimDriver {
     /// The torso anim, the key bone's else bone 0's, under half played and dying on a dead unit
@@ -1591,6 +1606,7 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             seat_end: None,
             dead: false,
+            load_anim: None,
         }
     }
 }
