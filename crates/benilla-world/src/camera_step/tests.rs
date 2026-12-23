@@ -296,10 +296,10 @@ fn a_reader_after_the_pose_set_sees_this_frames_camera() {
         .add_systems(Update, read_the_camera.after(CameraPoseSet));
     world_camera(&mut app);
     app.world_mut().resource_mut::<ViewDistance>().nearclip = 0.25;
-    app.world_mut().resource_mut::<WorldViewSize>().0 = Some(RenderTargetInfo {
+    app.world_mut().resource_mut::<WorldViewRect>().0 = Some(WorldRect::whole(&RenderTargetInfo {
         physical_size: UVec2::new(800, 200),
         scale_factor: 1.0,
-    });
+    }));
     app.update();
     let seen = app.world().resource::<Seen>();
     assert_eq!(seen.0, Vec3::new(500.0, 0.0, 0.0), "the snapped pose");
@@ -372,7 +372,7 @@ fn a_parented_cameras_pose_is_left_alone() {
 }
 
 /// A pick ahead of the world update unprojects through this frame's lens and size (`0x5fe880` at
-/// `0x4f9e76`), not the ones the last frame drew at; with no window it keeps the camera's size.
+/// `0x4f9e76`), not the ones the last frame drew at.
 #[test]
 fn a_pick_reads_the_lens_at_this_frames_size() {
     let mut app = step_app();
@@ -382,17 +382,10 @@ fn a_pick_reads_the_lens_at_this_frames_size() {
     if let Projection::Perspective(p) = &mut *app.world_mut().get_mut::<Projection>(cam).unwrap() {
         p.fov = 0.3;
     }
-    let info = window_info(&window(&mut app));
-    let pick = |app: &App, size| {
-        let world = app.world();
-        pick_camera(
-            world.get::<Camera>(cam).unwrap(),
-            world.get::<Projection>(cam).unwrap(),
-            size,
-        )
-    };
-    let kept = pick(&app, None);
-    let picked = pick(&app, Some(info));
+    let rect = WorldRect::whole(&window_info(&window(&mut app)));
+    let kept = app.world().get::<Camera>(cam).unwrap().clone();
+    let lens = app.world().get::<Projection>(cam).unwrap();
+    let picked = pick_camera(&kept, lens, &rect);
     assert_eq!(kept.logical_viewport_size(), Some(Vec2::new(1600.0, 900.0)));
     app.update();
     let drawn = app.world().get::<Camera>(cam).unwrap();

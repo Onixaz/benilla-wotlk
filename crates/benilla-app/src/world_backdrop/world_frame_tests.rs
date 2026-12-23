@@ -1,0 +1,451 @@
+//! The world in the world frame's rect, on the whole client's schedules and frames: the lens, the
+//! target, the ground and the pick follow a `SetPoint` on the frame that draws it.
+
+use benilla_world::camera_step::{set_camera, window_info, WorldRect, WorldViewRect};
+use benilla_world::ffx_glow::FfxBackdrop;
+use benilla_world::view::WorldCamera;
+use bevy::camera::primitives::Frustum;
+use bevy::camera::{Camera, ClearColorConfig, Projection};
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+
+use super::{RenderScale, WorldBackdrop};
+use crate::ui_pass::PlayerUiCamera;
+use crate::ui_script::characterization_tests::Rig;
+use crate::ui_script::live::with_live_world;
+
+/// `OBJECT_FIELD_TYPE` as a server sends it for a player (object, unit, player).
+const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
+
+/// The world as one frame drew and picked it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct World1 {
+    aspect: f32,
+    clip: Mat4,
+    active: bool,
+    /// The world camera's target, and its size's image.
+    target: UVec2,
+    logical: Vec2,
+    source: bool,
+    ground: Option<URect>,
+    pick: Option<Vec3>,
+}
+
+fn in_world() -> Option<Rig> {
+    let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER])?;
+    lift_cover(&mut rig);
+    // The stock interface out of the way of the hit test, as Alt-Z has it.
+    lua(&mut rig, "UIParent:Hide()");
+    rig.run(2);
+    Some(rig)
+}
+
+/// The load in, as a live login's is by now (the rig streams no terrain), and the cover down: it
+/// takes the pointer.
+fn lift_cover(rig: &mut Rig) {
+    use benilla_world::terrain_stream::WorldLoadProgress;
+    rig.app.add_systems(
+        PostUpdate,
+        (|mut progress: ResMut<WorldLoadProgress>| {
+            *progress = WorldLoadProgress {
+                ready: 1,
+                total: 1,
+                focus_resident: true,
+                scene_ready: true,
+                ..default()
+            };
+        })
+        .before(crate::loading_screen::LoadingCoverLayer),
+    );
+    rig.app
+        .world_mut()
+        .insert_resource(crate::loading_screen::LoadingScreen::default());
+    rig.run(2);
+}
+
+fn lua(rig: &mut Rig, chunk: &str) {
+    with_live_world(rig.app.world_mut(), |s| s.run(chunk))
+        .expect("a VM")
+        .expect("the chunk runs");
+}
+
+/// The world frame at `(left, top)` to `(right, bottom)`, in fractions of the screen, y down.
+fn place(rig: &mut Rig, left: f32, top: f32, right: f32, bottom: f32) {
+    lua(
+        rig,
+        &format!(
+            r#"local w, h = GetScreenWidth() * UIParent:GetEffectiveScale(), 768
+               CharzWorld = CharzWorld or WorldFrame
+               CharzWorld:ClearAllPoints()
+               CharzWorld:SetPoint("TOPLEFT", nil, "TOPLEFT", {left} * w, ({top}) * -h)
+               CharzWorld:SetPoint("BOTTOMRIGHT", nil, "TOPLEFT", {right} * w, ({bottom}) * -h)"#
+        ),
+    );
+}
+
+fn point_at(rig: &mut Rig, at: Vec2) {
+    let world = rig.app.world_mut();
+    let mut windows = world.query_filtered::<&mut Window, With<PrimaryWindow>>();
+    let mut window = windows.single_mut(world).expect("one window");
+    window.set_cursor_position(Some(at));
+}
+
+fn view(rig: &mut Rig) -> World1 {
+    let world = rig.app.world_mut();
+    let (camera, lens, entity) = world
+        .query_filtered::<(&Camera, &Projection, Entity), With<WorldCamera>>()
+        .single(world)
+        .expect("one world camera");
+    let Projection::Perspective(p) = lens else {
+        panic!("a perspective world")
+    };
+    let mut seen = World1 {
+        aspect: p.aspect_ratio,
+        clip: camera.clip_from_view(),
+        active: camera.is_active,
+        target: camera.physical_target_size().expect("a target"),
+        logical: camera.logical_viewport_size().expect("a target"),
+        source: false,
+        ground: None,
+        pick: world
+            .resource::<crate::target::PickOcclusion>()
+            .ray
+            .map(|d| *d),
+    };
+    assert_eq!(
+        seen.target,
+        world.resource::<WorldBackdrop>().render_size(),
+        "the camera is on the size-carrier's size"
+    );
+    let backdrop = world
+        .query_filtered::<&FfxBackdrop, With<PlayerUiCamera>>()
+        .single(world)
+        .expect("one UI camera");
+    seen.source = backdrop.source == Some(entity);
+    seen.ground = backdrop.rect;
+    seen
+}
+
+fn frame(rig: &mut Rig) -> World1 {
+    rig.run(1);
+    view(rig)
+}
+
+fn rect(rig: &Rig) -> WorldRect {
+    rig.app
+        .world()
+        .resource::<WorldViewRect>()
+        .0
+        .expect("a window")
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// The direction the world camera looks and the ray `at` casts through its drawn lens.
+fn cast(rig: &mut Rig, at: Vec2) -> Option<Vec3> {
+    let rect = rect(rig);
+    let world = rig.app.world_mut();
+    let (camera, global) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<WorldCamera>>()
+        .single(world)
+        .unwrap();
+    rect.ray(camera, global, at).map(|r| *r.direction)
+}
+
+/// The stock world frame: the window's own size, lens, target and picks, bit for bit, at any render
+/// scale, with no viewport of the ground's own.
+#[test]
+fn the_stock_world_frame_draws_and_picks_as_the_whole_window() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    let at = Vec2::new(401.5, 222.25);
+    point_at(&mut rig, at);
+    for scale in [1.0, 0.5, 0.67] {
+        rig.app.insert_resource(RenderScale(scale));
+        rig.run(1);
+        let seen = frame(&mut rig);
+        let world = rig.app.world_mut();
+        let window = world
+            .query_filtered::<&Window, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        let info = window_info(window);
+        let want = (info.physical_size.as_vec2() * scale).round().as_uvec2();
+        assert_eq!(seen.target, want, "{scale}");
+        assert!(rect(&rig).is_whole());
+        assert_eq!((seen.source, seen.ground), (true, None), "{scale}");
+        // The plain window's lens and ray, as Bevy has them.
+        let world = rig.app.world_mut();
+        let (camera, lens, global) = world
+            .query_filtered::<(&Camera, &Projection, &GlobalTransform), With<WorldCamera>>()
+            .single(world)
+            .unwrap();
+        let (mut plain, mut lens) = (camera.clone(), lens.clone());
+        set_camera(
+            &mut plain,
+            &mut lens,
+            global,
+            &mut Frustum::default(),
+            Some(info),
+        );
+        assert_eq!(seen.clip, plain.clip_from_view(), "{scale}");
+        let ray = plain.viewport_to_world(global, at).unwrap();
+        assert_eq!(seen.pick, Some(*ray.direction), "{scale}");
+    }
+}
+
+/// `SetPoint` on the world frame moves the lens, the target, the ground and the pick on the frame
+/// that lays it out.
+#[test]
+fn a_set_point_moves_the_world_on_the_frame_that_lays_it_out() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    let at = Vec2::new(320.0, 360.0);
+    point_at(&mut rig, at);
+    let before = frame(&mut rig);
+    place(&mut rig, 0.0, 0.25, 0.5, 0.75);
+    let seen = frame(&mut rig);
+    // 1280 by 720: (0, 180) to (640, 540).
+    assert!(near(seen.aspect, 640.0 / 360.0), "{seen:?}");
+    assert_eq!(seen.target, UVec2::new(640, 360));
+    assert_eq!(seen.logical, Vec2::new(640.0, 360.0));
+    assert_eq!(seen.ground, Some(URect::new(0, 180, 640, 540)));
+    assert!(seen.source && seen.active);
+    // The rect's middle looks along the camera, where the window's left half did not.
+    let ahead = {
+        let world = rig.app.world_mut();
+        let mut cams = world.query_filtered::<&GlobalTransform, With<WorldCamera>>();
+        *cams.single(world).unwrap().forward()
+    };
+    let pick = seen.pick.expect("inside the rect");
+    assert!(pick.distance(ahead) < 1e-3, "{pick} against {ahead}");
+    assert_eq!(cast(&mut rig, at), seen.pick, "the draw's lens casts it");
+    assert_ne!(before.pick, seen.pick);
+
+    place(&mut rig, 0.0, 0.0, 0.25, 1.0);
+    let seen = frame(&mut rig);
+    assert!(near(seen.aspect, 320.0 / 720.0), "{seen:?}");
+    assert_eq!(seen.ground, Some(URect::new(0, 0, 320, 720)));
+}
+
+/// A point off the rect is no pick, and one on its edge is (`0x4f6490`-`0x4f64b9`).
+#[test]
+fn a_pick_off_the_rect_is_refused() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    place(&mut rig, 0.25, 0.25, 0.75, 0.75);
+    for (at, taken) in [
+        (Vec2::new(640.0, 360.0), true),
+        (Vec2::new(321.0, 181.0), true),
+        (Vec2::new(300.0, 360.0), false),
+        (Vec2::new(980.0, 360.0), false),
+        (Vec2::new(640.0, 170.0), false),
+        (Vec2::new(640.0, 560.0), false),
+    ] {
+        point_at(&mut rig, at);
+        assert_eq!(frame(&mut rig).pick.is_some(), taken, "{at}");
+    }
+}
+
+/// The hit test runs in the world frame's walk slot, on the drain ahead of the walk; what an
+/// `OnUpdate` after it lays out is the lens's on that frame and the pick's on the next.
+#[test]
+fn an_on_updates_rect_is_the_lens_now_and_the_pick_next() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    point_at(&mut rig, Vec2::new(100.0, 100.0));
+    lua(
+        &mut rig,
+        r#"local f = CreateFrame("Frame", nil, nil)
+           f:SetFrameStrata("HIGH")
+           f:SetScript("OnUpdate", function()
+               if CHARZ_MOVE then
+                   CHARZ_MOVE = nil
+                   WorldFrame:ClearAllPoints()
+                   WorldFrame:SetPoint("BOTTOMRIGHT")
+                   WorldFrame:SetWidth(600) WorldFrame:SetHeight(300)
+               end
+           end)"#,
+    );
+    frame(&mut rig);
+    lua(&mut rig, "CHARZ_MOVE = true");
+    let seen = frame(&mut rig);
+    assert!(near(seen.aspect, 2.0), "{seen:?}");
+    assert!(seen.pick.is_some(), "the hit test ran ahead of the write");
+    assert!(frame(&mut rig).pick.is_none(), "and behind it a frame on");
+}
+
+/// A rect past the screen is clamped to it (`0x4f5acc`-`0x4f5b3d`).
+#[test]
+fn a_rect_past_the_screen_is_the_screens_part_of_it() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    let stock = frame(&mut rig);
+    place(&mut rig, -0.5, -0.5, 1.5, 1.25);
+    let seen = frame(&mut rig);
+    assert_eq!(
+        (seen.clip, seen.target, seen.ground),
+        (stock.clip, stock.target, None)
+    );
+    place(&mut rig, 0.5, -0.5, 1.5, 0.5);
+    let seen = frame(&mut rig);
+    assert!(near(seen.aspect, 640.0 / 360.0), "{seen:?}");
+    assert_eq!(seen.ground, Some(URect::new(640, 0, 1280, 360)));
+}
+
+/// No width or height draws no world (`0x4f8f0d`, `0x4f8f1e`) and moves neither the lens nor the
+/// target; the world is back, on its ground, on the frame the rect is.
+#[test]
+fn an_empty_rect_draws_no_world_and_the_next_one_does() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    point_at(&mut rig, Vec2::new(640.0, 360.0));
+    place(&mut rig, 0.25, 0.25, 0.75, 0.75);
+    let drawn = frame(&mut rig);
+    assert!(drawn.source && drawn.active && drawn.pick.is_some());
+    for (left, top, right, bottom) in [
+        (0.5, 0.0, 0.5, 1.0),
+        (0.0, 0.5, 1.0, 0.5),
+        (0.75, 0.0, 0.25, 1.0),
+        (1.25, 0.0, 1.5, 1.0),
+    ] {
+        place(&mut rig, left, top, right, bottom);
+        for _ in 0..2 {
+            let seen = frame(&mut rig);
+            assert!(!seen.active, "{seen:?}");
+            assert_eq!(seen.pick, None);
+            assert_eq!((seen.clip, seen.target), (drawn.clip, drawn.target));
+            assert!(seen.clip.is_finite());
+        }
+        place(&mut rig, 0.25, 0.25, 0.75, 0.75);
+        let back = frame(&mut rig);
+        assert!(back.active && back.source, "{back:?}");
+        assert_eq!(back.ground, drawn.ground);
+        assert!(back.pick.is_some());
+    }
+}
+
+/// A window with no size draws no world either (`0x4f8edc`, `0x4f8eef`).
+#[test]
+fn a_window_with_no_size_draws_no_world() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    let drawn = frame(&mut rig);
+    let size = |rig: &mut Rig, w: u32, h: u32| {
+        let world = rig.app.world_mut();
+        let mut windows = world.query_filtered::<&mut Window, With<PrimaryWindow>>();
+        let mut window = windows.single_mut(world).unwrap();
+        window.resolution.set_physical_resolution(w, h);
+    };
+    size(&mut rig, 0, 0);
+    let seen = frame(&mut rig);
+    assert!(!seen.active, "{seen:?}");
+    assert_eq!((seen.clip, seen.target), (drawn.clip, drawn.target));
+    size(&mut rig, 1280, 720);
+    rig.run(1);
+    let back = frame(&mut rig);
+    assert!(back.active && back.source);
+    assert_eq!((back.clip, back.target), (drawn.clip, drawn.target));
+}
+
+/// The frame is found by its kind: neither the global's name nor the frame's methods lead to it.
+#[test]
+fn a_replaced_world_frame_global_changes_nothing() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    let stock = frame(&mut rig);
+    lua(
+        &mut rig,
+        r#"CharzWorld = WorldFrame
+           CharzWorld.GetRect = function() return 0, 0, 10, 10 end
+           WorldFrame = CreateFrame("Frame", nil, nil)
+           WorldFrame:SetPoint("CENTER") WorldFrame:SetWidth(50) WorldFrame:SetHeight(50)"#,
+    );
+    let seen = frame(&mut rig);
+    assert_eq!(
+        (seen.clip, seen.target, seen.ground),
+        (stock.clip, stock.target, None)
+    );
+    place(&mut rig, 0.0, 0.0, 0.5, 0.5);
+    let seen = frame(&mut rig);
+    assert_eq!(seen.ground, Some(URect::new(0, 0, 640, 360)));
+}
+
+/// A window resize, the UI scale and the render scale under a rect of an addon's own: the ground
+/// follows the window, the target follows both, and the lens only the rect.
+#[test]
+fn a_rect_holds_through_a_resize_a_ui_scale_and_a_render_scale() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    lua(
+        &mut rig,
+        r#"WorldFrame:ClearAllPoints()
+           WorldFrame:SetPoint("TOPLEFT", 96, -192)
+           WorldFrame:SetPoint("BOTTOMRIGHT", -96, 96)"#,
+    );
+    // The root is 768 units tall: 96 of them are an eighth of the window's height.
+    let expect = |rig: &mut Rig, what: &str, w: f32, h: f32, scale: f32| {
+        let seen = frame(rig);
+        let u = h / 768.0;
+        let (left, top) = (96.0 * u, 192.0 * u);
+        let (right, bottom) = (w - 96.0 * u, h - 96.0 * u);
+        let round = |v: f32| (v + 0.5).trunc() as u32;
+        let ground = URect::new(round(left), round(top), round(right), round(bottom));
+        assert_eq!(seen.ground, Some(ground), "{what}");
+        let aspect = (right - left) / (bottom - top);
+        assert!(near(seen.aspect, aspect), "{what}: {seen:?}, not {aspect}");
+        let target = (ground.size().as_vec2() * scale).round().as_uvec2();
+        assert_eq!(seen.target, target, "{what}");
+        seen
+    };
+    let full = expect(&mut rig, "at rest", 1280.0, 720.0, 1.0);
+    rig.app.insert_resource(RenderScale(0.67));
+    let scaled = expect(&mut rig, "the render scale", 1280.0, 720.0, 0.67);
+    assert_eq!(
+        scaled.clip, full.clip,
+        "the lens is the rect's, not the target's"
+    );
+    lua(
+        &mut rig,
+        r#"SetCVar("useUiScale", "1") SetCVar("uiScale", "0.7")"#,
+    );
+    rig.run(1);
+    expect(&mut rig, "the UI scale", 1280.0, 720.0, 0.67);
+    let world = rig.app.world_mut();
+    let mut windows = world.query_filtered::<&mut Window, With<PrimaryWindow>>();
+    let mut window = windows.single_mut(world).unwrap();
+    window.resolution.set(1000.0, 900.0);
+    expect(&mut rig, "the resize", 1000.0, 900.0, 0.67);
+}
+
+/// Behind the rect is black (`0x4f8f7e`): the camera the ground draws in clears to it.
+#[test]
+fn the_screen_behind_the_rect_is_black() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    place(&mut rig, 0.25, 0.25, 0.75, 0.75);
+    let seen = frame(&mut rig);
+    assert_eq!(seen.ground, Some(URect::new(320, 180, 960, 540)));
+    let world = rig.app.world_mut();
+    let camera = world
+        .query_filtered::<&Camera, With<PlayerUiCamera>>()
+        .single(world)
+        .unwrap();
+    let ClearColorConfig::Custom(clear) = camera.clear_color else {
+        panic!("its own clear: {:?}", camera.clear_color)
+    };
+    let clear = clear.to_srgba();
+    assert_eq!((clear.red, clear.green, clear.blue), (0.0, 0.0, 0.0));
+}

@@ -12,6 +12,8 @@ use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 
+use benilla_world::view::WorldCamera;
+
 use super::{propagated, set_camera, target_in};
 
 /// The change tick between the scene and the render.
@@ -218,6 +220,13 @@ fn check_view(world: &mut World, v: Entity, misses: &mut Vec<Miss>) {
     let global = world.get::<GlobalTransform>(v).copied().unwrap_or_default();
     let mut want = Frustum::default();
     set_camera(&mut camera, &mut lens, &global, &mut want, target);
+    // The world camera's aspect is its rect's, not its rounded target's.
+    let world_size = super::camera_check::world_lens_size(world);
+    if let Some(size) = world_size.filter(|_| world.get::<WorldCamera>(v).is_some()) {
+        lens.update(size.x, size.y);
+        camera.computed.clip_from_view = lens.get_clip_from_view();
+        want = lens.compute_frustum(&global);
+    }
     let size = |c: &Option<bevy::camera::RenderTargetInfo>| {
         c.as_ref().map(|t| (t.physical_size, t.scale_factor))
     };

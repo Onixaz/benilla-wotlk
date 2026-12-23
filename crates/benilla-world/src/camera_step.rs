@@ -16,12 +16,8 @@ use bevy::window::PrimaryWindow;
 
 use crate::view::{CameraPoseSet, ViewDistance, WorldCamera};
 
-/// The size and scale the world draws at this frame, which the lens takes its aspect from
-/// (`0x607cfe`-`0x607d17`), set ahead of [`set_world_camera`]: the whole window's. The reference
-/// passes the world frame's own laid-out rect (`[frame+0x320]` at `0x4fa800`), which nothing here
-/// reads. `None`, the size of the camera's own target now.
-#[derive(Resource, Default, Clone, Debug)]
-pub struct WorldViewSize(pub Option<RenderTargetInfo>);
+mod world_rect;
+pub use world_rect::{WorldRect, WorldViewRect};
 
 /// A camera drawn over the whole window: [`set_window_views`] keeps it at the window's size.
 #[derive(Component, Default, Clone, Copy, Debug)]
@@ -84,6 +80,19 @@ pub fn set_camera(
     frustum: &mut Frustum,
     target: Option<RenderTargetInfo>,
 ) {
+    fit_camera(camera, lens, global, frustum, target, None);
+}
+
+/// [`set_camera`] with the lens fitted to `size`, where the camera draws a rect whose size its
+/// target only rounds (`0x607cfe`); a size with no width or height leaves the lens as it is.
+fn fit_camera(
+    camera: &mut Camera,
+    lens: &mut Projection,
+    global: &GlobalTransform,
+    frustum: &mut Frustum,
+    target: Option<RenderTargetInfo>,
+    size: Option<Vec2>,
+) {
     if let Projection::Perspective(p) = lens {
         // Bevy clips at this plane, not at `near`, wherever the two differ.
         p.near_clip_plane = Vec4::new(0.0, 0.0, -1.0, -p.near);
@@ -95,16 +104,16 @@ pub fn set_camera(
         if let Some(viewport) = &mut camera.viewport {
             viewport.clamp_to_size(size);
         }
-        if let Some(size) = camera
-            .logical_viewport_size()
-            .filter(|s| s.x != 0.0 && s.y != 0.0)
-        {
-            lens.update(size.x, size.y);
-            camera.computed.clip_from_view = match &camera.sub_camera_view {
-                Some(sub) => lens.get_clip_from_view_for_sub(sub),
-                None => lens.get_clip_from_view(),
-            };
-        }
+    }
+    if let Some(size) = size
+        .or_else(|| camera.logical_viewport_size())
+        .filter(|s| s.x != 0.0 && s.y != 0.0)
+    {
+        lens.update(size.x, size.y);
+        camera.computed.clip_from_view = match &camera.sub_camera_view {
+            Some(sub) => lens.get_clip_from_view_for_sub(sub),
+            None => lens.get_clip_from_view(),
+        };
     }
     camera.computed.old_viewport_size = camera.viewport.as_ref().map(|v| v.physical_size);
     camera.computed.old_sub_camera_view = camera.sub_camera_view;
@@ -119,7 +128,29 @@ pub fn keep_camera(
     frustum: &mut Mut<Frustum>,
     target: Option<RenderTargetInfo>,
 ) {
-    let set = refit(camera, lens, global, frustum, target);
+    let set = refit(camera, lens, global, frustum, target, None);
+    if !same_camera(camera, &set) {
+        **camera = set;
+    }
+}
+
+/// [`keep_camera`] for the world camera at `target`'s size, its lens kept on `rect`'s.
+pub fn keep_world_camera(
+    camera: &mut Mut<Camera>,
+    lens: &mut Mut<Projection>,
+    global: &GlobalTransform,
+    frustum: &mut Mut<Frustum>,
+    target: RenderTargetInfo,
+    rect: &WorldRect,
+) {
+    let set = refit(
+        camera,
+        lens,
+        global,
+        frustum,
+        Some(target),
+        Some(rect.lens_size()),
+    );
     if !same_camera(camera, &set) {
         **camera = set;
     }
@@ -133,16 +164,18 @@ fn refit(
     global: &GlobalTransform,
     frustum: &mut Mut<Frustum>,
     target: Option<RenderTargetInfo>,
+    size: Option<Vec2>,
 ) -> Camera {
     let mut set = camera.clone();
     let mut planes = **frustum;
     let was = lens.get_clip_from_view();
-    set_camera(
+    fit_camera(
         &mut set,
         lens.bypass_change_detection(),
         global,
         &mut planes,
         target,
+        size,
     );
     if lens.get_clip_from_view() != was {
         lens.set_changed();
@@ -184,12 +217,12 @@ type CameraNode = (
 
 /// The world camera's lens and view (`0x607cb0`), behind the camera's own update: the live
 /// `nearclip` on it (`0x607b1f`; the far plane is not stamped, ours is [`crate::view::CAM_FAR`]),
-/// the lens fitted to the world's size ([`WorldViewSize`]), its clip matrix, a root camera's pose
+/// the lens fitted to the world's rect ([`WorldViewRect`]), its clip matrix, a root camera's pose
 /// (`0x607dbf`; a parented one keeps Bevy's propagated pose) and its frustum. Its target's size
 /// stays the render's to set.
 pub fn set_world_camera(
     view: Res<ViewDistance>,
-    size: Res<WorldViewSize>,
+    rect: Res<WorldViewRect>,
     windows: Query<&Window, With<PrimaryWindow>>,
     images: Res<Assets<Image>>,
     mut cams: Query<CameraNode, With<WorldCamera>>,
@@ -203,11 +236,12 @@ pub fn set_world_camera(
                 p.near = view.nearclip;
             }
         }
-        let size = size
-            .0
-            .clone()
-            .or_else(|| target_info(target, windows.single().ok(), &images));
-        let fitted = refit(&camera, &mut lens, &global, &mut frustum, size);
+        let own = match rect.0 {
+            Some(_) => None,
+            None => target_info(target, windows.single().ok(), &images),
+        };
+        let size = rect.0.map(|r| r.lens_size());
+        let fitted = refit(&camera, &mut lens, &global, &mut frustum, own, size);
         if camera.computed.clip_from_view != fitted.computed.clip_from_view {
             camera.computed.clip_from_view = fitted.computed.clip_from_view;
         }
@@ -215,16 +249,17 @@ pub fn set_world_camera(
 }
 
 /// The camera as a pick unprojects through it (`0x4f9da0`): its lens set again (`0x5fe880` at
-/// `0x4f9e76`) to `size`, the whole window's now, so a pick ahead of the world update reads this
-/// frame's window and field of view. `None`, with no window, keeps the camera's own size.
-pub fn pick_camera(camera: &Camera, lens: &Projection, size: Option<RenderTargetInfo>) -> Camera {
+/// `0x4f9e76`) to `rect` (`0x4f9e6f`), so a pick ahead of the world update reads this frame's rect
+/// and field of view. Its target is the window, whose points [`WorldRect::ray`] takes.
+pub fn pick_camera(camera: &Camera, lens: &Projection, rect: &WorldRect) -> Camera {
     let (mut camera, mut lens) = (camera.clone(), lens.clone());
-    set_camera(
+    fit_camera(
         &mut camera,
         &mut lens,
         &GlobalTransform::IDENTITY,
         &mut Frustum::default(),
-        size,
+        Some(rect.window_info()),
+        Some(rect.lens_size()),
     );
     camera
 }
@@ -266,7 +301,7 @@ fn set_spawned_camera(
 
 /// Installs the world camera's step, the whole-window cameras' and the spawned cameras'.
 pub(crate) fn plugin(app: &mut App) {
-    app.init_resource::<WorldViewSize>()
+    app.init_resource::<WorldViewRect>()
         .add_observer(set_spawned_camera)
         .add_systems(Update, set_world_camera.in_set(CameraPoseSet))
         .add_systems(PostUpdate, set_window_views.in_set(CameraUpdateSystems));

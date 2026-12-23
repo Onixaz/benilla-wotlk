@@ -1,6 +1,7 @@
 //! The frame-end check on every camera a draw reads: the target size, viewport, projection, clip
 //! matrix and frustum its own step left are the ones Bevy's camera and frustum passes derive from
-//! the same target, viewport and pose. The passes run on copies in a world of their own, so the
+//! the same target, viewport and pose, but for the world camera's aspect, which is its rect's and
+//! not its rounded target's (`0x607cfe`). The passes run on copies in a world of their own, so the
 //! check changes nothing it reads.
 //!
 //! Test-only, installed with [`super::frame_check`].
@@ -12,6 +13,9 @@ use bevy::ecs::schedule::ScheduleLabel;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowCreated, WindowResized, WindowScaleFactorChanged};
+
+use benilla_world::camera_step::WorldViewRect;
+use benilla_world::view::WorldCamera;
 
 /// Between `PostUpdate`, whose cameras the draw extracts, and `Last`, whose window writes are the
 /// next frame's.
@@ -42,6 +46,12 @@ fn run_camera_pass(world: &mut World) -> Result<(), String> {
     let ran: Result<Result<(), BevyError>, _> =
         world.run_system_once(bevy::render::camera::camera_system);
     ran.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+/// The size the world camera's lens is fitted to, where a host lays the world's rect out.
+pub(crate) fn world_lens_size(world: &World) -> Option<Vec2> {
+    let rect = world.get_resource::<WorldViewRect>()?.0?;
+    (!rect.is_empty()).then(|| rect.size())
 }
 
 /// What a draw reads of one camera.
@@ -96,7 +106,13 @@ pub(crate) fn camera_misses(world: &mut World) -> Vec<String> {
     )>();
     let pairs: Vec<(Entity, Entity)> = cameras
         .iter(world)
-        .filter(|(_, camera, ..)| camera.is_active)
+        // Nothing draws into a target with no size.
+        .filter(|(_, camera, ..)| {
+            camera.is_active
+                && camera
+                    .physical_target_size()
+                    .is_none_or(|s| s.min_element() > 0)
+        })
         .map(|(e, camera, target, lens, global)| {
             // What the pass derives starts empty, so nothing of ours is taken for its own.
             let mut camera = camera.clone();
@@ -127,6 +143,19 @@ pub(crate) fn camera_misses(world: &mut World) -> Vec<String> {
     lend(world, &mut scratch);
     let passed = run_camera_pass(&mut scratch);
     lend(world, &mut scratch);
+    let world_size = world_lens_size(world);
+    for (ours, copy) in &pairs {
+        if let Some(size) = world_size.filter(|_| world.get::<WorldCamera>(*ours).is_some()) {
+            let mut e = scratch.entity_mut(*copy);
+            let mut lens = e.get_mut::<Projection>().expect("the copy's lens");
+            lens.update(size.x, size.y);
+            let clip = lens.get_clip_from_view();
+            e.get_mut::<Camera>()
+                .expect("the copy")
+                .computed
+                .clip_from_view = clip;
+        }
+    }
     scratch
         .run_system_once(bevy::camera::visibility::update_frusta)
         .expect("the frustum pass runs");

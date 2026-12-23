@@ -68,8 +68,8 @@ pub(crate) struct ViewNow<'w, 's, F: QueryFilter + 'static> {
 
 impl<F: QueryFilter + 'static> ViewNow<'_, '_, F> {
     /// What Bevy's passes derive for `view` after its move: its propagated pose off `local` (when
-    /// it moved), its target's size (when it changed), its fitted lens and clip matrix, and its
-    /// frustum.
+    /// it moved), its target's size with its fitted lens and clip matrix (when it changed; a lens
+    /// nothing moved stands), and its frustum.
     pub(crate) fn refresh(
         &mut self,
         view: Entity,
@@ -82,7 +82,10 @@ impl<F: QueryFilter + 'static> ViewNow<'_, '_, F> {
         if let Some(local) = local {
             global.set_if_neq(propagated(None, local));
         }
-        set_camera(&mut camera, &mut lens, &global, &mut frustum, target);
+        match target {
+            Some(_) => set_camera(&mut camera, &mut lens, &global, &mut frustum, target),
+            None => *frustum = lens.compute_frustum(&global),
+        }
     }
 }
 

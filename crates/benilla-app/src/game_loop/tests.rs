@@ -344,7 +344,7 @@ const CENSUS: &[(&str, &str)] = &[
         "World/Camera",
     ),
     (
-        "benilla_app::world_backdrop::size_world_view",
+        "benilla_app::world_backdrop::world_frame::size_world_view",
         "World/Camera",
     ),
     // The sound listener (`0x4c5b20`).

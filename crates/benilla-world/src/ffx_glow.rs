@@ -96,6 +96,19 @@ pub struct FfxBackdrop {
     /// The world camera drawing this frame (main-world entity). While `None` the camera's own
     /// clear is the ground; the component stays so its pipelines compile before any world exists.
     pub source: Option<Entity>,
+    /// The physical pixels the ground covers, the world frame's rect as the world render sets its
+    /// viewport to it (`0x4f905a`), over the camera's clear, black as the reference's behind such a
+    /// rect (`0x4f8f7e`). `None`, the whole target.
+    pub rect: Option<URect>,
+}
+
+/// The ground's viewport in a `target` of that size, and `None` where the pass's own already is it.
+fn ground_viewport(rect: Option<URect>, target: UVec2) -> Option<URect> {
+    let whole = URect {
+        min: UVec2::ZERO,
+        max: target,
+    };
+    rect.map(|r| r.intersect(whole)).filter(|r| *r != whole)
 }
 
 /// The glow weight `w`: the live `LightParams.glow`, synced every frame by [`sync_gain`].
@@ -1040,7 +1053,7 @@ impl ViewNode for FfxTransparent2dNode {
         &'static ExtractedView,
         &'static ViewTarget,
         &'static ViewDepthTexture,
-        Option<&'static FfxBackdropView>,
+        Option<(&'static FfxBackdropView, &'static FfxBackdrop)>,
         Option<&'static crate::inline_view::InlineViews>,
     );
 
@@ -1063,7 +1076,7 @@ impl ViewNode for FfxTransparent2dNode {
 
         // The ground is resolved and bound before the pass, so the task closure owns only handles.
         let ground = backdrop
-            .and_then(|view| view.source.map(|source| (view, source)))
+            .and_then(|(view, _)| view.source.map(|source| (view, source)))
             .and_then(|(view, source)| {
                 let (Some(world_target), Some(textures), Some(glow)) = (
                     world.get::<ViewTarget>(source),
@@ -1098,6 +1111,12 @@ impl ViewNode for FfxTransparent2dNode {
                 );
                 Some((combine, bind))
             });
+
+        let whole = target.main_texture().size();
+        let whole = UVec2::new(whole.width, whole.height);
+        let ground_rect = ground_viewport(backdrop.and_then(|(_, b)| b.rect), whole);
+        // A viewport with no pixels draws nothing.
+        let ground = ground.filter(|_| ground_rect.is_none_or(|r| !r.is_empty()));
 
         let diagnostics = render_context.diagnostic_recorder();
         // The pass breaks for each inline 3D view (`crate::inline_view`), which draws into this
@@ -1140,9 +1159,20 @@ impl ViewNode for FfxTransparent2dNode {
                 if let Some((combine, bind)) = ground.as_ref().filter(|_| segment == 0) {
                     // No span of its own: a `pass_span` is also a pipeline-statistics query, wgpu
                     // allows one active at a time, and Vulkan validation fails a nested one.
+                    if let Some(rect) = ground_rect {
+                        set_viewport(&mut render_pass, rect);
+                    }
                     render_pass.set_render_pipeline(combine);
                     render_pass.set_bind_group(0, bind, &[]);
                     render_pass.draw(0..3, 0..1);
+                    // The UI's quads draw over the whole target (`0x4f9279`).
+                    if ground_rect.is_some() {
+                        let all = URect {
+                            min: UVec2::ZERO,
+                            max: whole,
+                        };
+                        set_viewport(&mut render_pass, all);
+                    }
                 }
                 if end > next {
                     if let Err(err) = transparent_phase.render_range(
@@ -1171,6 +1201,11 @@ impl ViewNode for FfxTransparent2dNode {
         }
         Ok(())
     }
+}
+
+fn set_viewport(pass: &mut bevy::render::render_phase::TrackedRenderPass, rect: URect) {
+    let (at, size) = (rect.min.as_vec2(), rect.size().as_vec2());
+    pass.set_viewport(at.x, at.y, size.x, size.y, 0.0, 1.0);
 }
 
 pub struct FfxGlowPlugin;
@@ -1304,6 +1339,24 @@ mod tests {
     /// The world pair, live: alive, sober and dry.
     fn alive() -> FfxPassState {
         FfxPassState::world(0.0, 0.0)
+    }
+
+    /// The ground's viewport is the rect inside the target, and none is set over the whole of it.
+    #[test]
+    fn the_ground_covers_its_rect_and_the_whole_target_sets_none() {
+        let target = UVec2::new(800, 600);
+        let r = |a, b, c, d| Some(URect::new(a, b, c, d));
+        assert_eq!(ground_viewport(None, target), None);
+        assert_eq!(ground_viewport(r(0, 0, 800, 600), target), None);
+        let inner = r(100, 50, 700, 500);
+        assert_eq!(ground_viewport(inner, target), inner);
+        assert_eq!(
+            ground_viewport(r(100, 50, 900, 700), target),
+            r(100, 50, 800, 600),
+            "a target the window outran this frame"
+        );
+        let off = ground_viewport(r(900, 0, 950, 10), target);
+        assert!(off.is_some_and(|r| r.is_empty()), "{off:?}");
     }
 
     /// Checked as one table, so a new preset cannot quietly join the wrong side.
