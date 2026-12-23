@@ -412,7 +412,7 @@ fn precast_kit_sound_rings_once_at_start() {
         matches!(
             played.as_slice(),
             [
-                SpellKitSound::StopHold { .. },
+                SpellKitSound::EndPrecast { spell_id: None, .. },
                 SpellKitSound::Play { kit_sound, .. }
             ] if *kit_sound == HERB_SOUND
         ),
@@ -6280,5 +6280,170 @@ fn the_cast_ends_kit_clear_drops_the_precast_kits_anim_kit_effects() {
         app.world().entity(unit).get::<AnimKitEffects>().unwrap().0,
         vec![entry(999)],
         "the cast's end clears the precast kit's effect"
+    );
+}
+
+/// Each looping kit sound ends with its own effect (`0x6f87c0`): Mind Flay's channel kit and the
+/// state kit of the aura its caster holds both loop through a tick's GO (`0x7fec2f` clears a
+/// precast kit alone) and stop as the channel ends (`0x73ebb4`) or the aura leaves (`0x71ebda`); an
+/// unrelated aura's loop stays. A cast's precast loop goes with its own GO or failure, and a cast
+/// kit's looping sound plays once (`0x7453f2`).
+#[test]
+fn a_looping_kit_sound_ends_with_its_own_effect() {
+    use super::LoopHold;
+    const MIND_FLAY: u32 = 48156;
+    const TICK: u32 = 58381;
+    const AURA: u32 = 324;
+    const BOLT: u32 = 686;
+    let (channel, state, other, precast, cast) = (3012, 3014, 3256, 740, 5058);
+    let kit = |sound| VisualKit {
+        id: sound,
+        sound: Some(sound),
+        ..Default::default()
+    };
+    let mut app = app();
+    app.init_resource::<crate::net::GuidIndex>()
+        .add_systems(Update, super::arm_aura_state_fx.after(route_cast_visuals));
+    let stages = [
+        (
+            MIND_FLAY,
+            VisualStages {
+                channel,
+                state,
+                ..Default::default()
+            },
+        ),
+        (
+            AURA,
+            VisualStages {
+                state: other,
+                ..Default::default()
+            },
+        ),
+        (
+            BOLT,
+            VisualStages {
+                precast,
+                cast,
+                ..Default::default()
+            },
+        ),
+    ];
+    // Each spell's visual id is its own.
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from(stages),
+        [channel, state, other, precast, cast]
+            .map(|s| (s, kit(s)))
+            .into(),
+    )));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(
+            [MIND_FLAY, TICK, AURA, BOLT]
+                .map(|visual| {
+                    let display = SpellDisplay {
+                        visual,
+                        ..Default::default()
+                    };
+                    (visual, display)
+                })
+                .into(),
+        ),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    let caster = app
+        .world_mut()
+        .spawn(crate::unit_auras::aura_unit_for_test(&[AURA]))
+        .id();
+    let mut rig = crate::sound::LoopRig::new();
+    // One frame: the casts, the channel field and the auras, then the caster's live loops.
+    let mut frame = |app: &mut App, casts: &[(u32, CastEventKind)], field: u32, auras: &[u32]| {
+        for &(spell, kind) in casts {
+            app.world_mut()
+                .write_message(cast_event(caster, spell, kind));
+        }
+        app.world_mut()
+            .entity_mut(caster)
+            .insert(unit_with_channel(field));
+        crate::unit_auras::set_auras_for_test(app.world_mut(), caster, auras);
+        app.update();
+        rig.take(
+            app.world_mut()
+                .resource_mut::<Messages<SpellKitSound>>()
+                .drain(),
+        );
+        let mut live: Vec<u32> = rig.live().into_iter().map(|(_, kit, _)| kit).collect();
+        live.sort_unstable();
+        live
+    };
+    let start = CastEventKind::Start { visuals: true };
+    let go = CastEventKind::Go { ends_cast: true };
+    let tick = (TICK, CastEventKind::Go { ends_cast: false });
+    let both = [AURA, MIND_FLAY];
+
+    assert_eq!(frame(&mut app, &[], 0, &[AURA]), [other]);
+    let instant = [(MIND_FLAY, start), (MIND_FLAY, go)];
+    assert_eq!(
+        frame(&mut app, &instant, MIND_FLAY, &[AURA]),
+        [channel, other]
+    );
+    let flaying = [channel, state, other];
+    assert_eq!(frame(&mut app, &[], MIND_FLAY, &both), flaying);
+    assert_eq!(
+        frame(&mut app, &[tick], MIND_FLAY, &both),
+        flaying,
+        "a tick's GO ends neither"
+    );
+    assert_eq!(frame(&mut app, &[], 0, &both), [other], "the channel's end");
+    assert_eq!(frame(&mut app, &[], 0, &[AURA]), [other]);
+
+    // Again, cut by another cast in the channel's last frame.
+    frame(&mut app, &instant, MIND_FLAY, &both);
+    assert_eq!(
+        frame(&mut app, &[(BOLT, start)], 0, &[AURA]),
+        [precast, other]
+    );
+    assert_eq!(
+        frame(&mut app, &[tick], 0, &[AURA]),
+        [precast, other],
+        "a proc's GO keeps the cast's loop"
+    );
+    let fail = CastEventKind::Fail {
+        interrupt: true,
+        wire_reason: 0,
+        ends_cast: true,
+    };
+    assert_eq!(frame(&mut app, &[(BOLT, fail)], 0, &[AURA]), [other]);
+    // The GO and the next cast in one frame: the first loop ends, the second stays.
+    frame(&mut app, &[(BOLT, start)], 0, &[AURA]);
+    assert_eq!(
+        frame(&mut app, &[(BOLT, go), (BOLT, start)], 0, &[AURA]),
+        [precast, other]
+    );
+    assert_eq!(
+        frame(&mut app, &[(BOLT, go)], 0, &[AURA]),
+        [other],
+        "the cast kit's sound is no loop"
+    );
+
+    let held = |app: &mut App, kind| -> Vec<(u32, Option<LoopHold>)> {
+        app.world_mut()
+            .write_message(cast_event(caster, BOLT, kind));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain()
+            .filter_map(|s| match s {
+                SpellKitSound::Play {
+                    kit_sound, hold, ..
+                } => Some((kit_sound, hold)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(held(&mut app, start), [(precast, Some(LoopHold::Precast))]);
+    assert_eq!(
+        held(&mut app, go),
+        [(cast, None)],
+        "the cast kit plays once"
     );
 }

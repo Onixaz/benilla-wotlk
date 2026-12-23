@@ -1282,9 +1282,9 @@ use spell_visual::{
 pub(crate) use spell_visual::arm_aura_state_fx as arm_aura_state_fx_for_test;
 pub(crate) use spell_visual::{
     end_cast_clears_hold, held_strike_sound, BeamKitWaits, ChainProcPlay, ChannelSpellLeft,
-    EffectListClear, FxClass, FxStage, KitEffectClear, KitPush, MissileRelease, MissileSpawn,
-    ReleaseKind, SpellEffectClear, SpellKitFx, SpellKitShake, SpellKitSound, SpellVisuals,
-    UnitEffectClear, UnitKitLanes,
+    EffectListClear, FxClass, FxStage, KitEffectClear, KitPush, LoopHold, MissileRelease,
+    MissileSpawn, ReleaseKind, SpellEffectClear, SpellKitFx, SpellKitShake, SpellKitSound,
+    SpellVisuals, UnitEffectClear, UnitKitLanes,
 };
 
 /// The unit's own variation stream ([`benilla_assets::AnimRng::stream`]), cut on its first frame

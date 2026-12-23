@@ -1,76 +1,34 @@
 //! Spell-visual kit sounds: [`SpellKitSound`] (the kit's `SoundEntries.dbc` id, `SpellVisualKit`
 //! column 15) played at the casting unit, split as the reference's looping test splits it. A plain
 //! kit is a positioned one-shot; a looping kit (Fireball's buildup 702, Arcane Missiles' hum 3136)
-//! is a channel tracked to the caster, reaped by [`SpellKitSound::StopHold`] as the reference kills
-//! the effect's sound.
+//! is a channel tracked to the caster and owned by the spell effect that plays it, as the effect
+//! holds its sound (`effect+0x34`), and stops when that effect ends (`0x6f87c0`).
 
-use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
-use crate::creature_anim::{SpellKitSound, UnitEffectClear};
-use crate::net::NetEntity;
+use crate::creature_anim::{KitEffectClear, LoopHold, SpellKitSound, UnitEffectClear};
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    kit_looping, play_kit, play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits,
+    kit_looping, play_kit, play_kit_ext, stop_spell_loops, KitRef, PlayExtras, SoundCategory,
+    SoundKits, SpellLoop,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
-
-/// Each unit's looping kit plays as `(kit, spell)`, the effects an effect-list clear stops.
-#[derive(Default)]
-struct KitLoops(EntityHashMap<Vec<(u32, u32)>>);
-
-impl KitLoops {
-    fn drop_kit(&mut self, entity: Entity, kit_sound: u32) {
-        if let Some(l) = self.0.get_mut(&entity) {
-            l.retain(|&(k, _)| k != kit_sound);
-        }
-    }
-
-    /// The loops an effect-list clear ends, dropped from the list for the caller to stop.
-    fn clear(
-        &mut self,
-        clear: &UnitEffectClear,
-        spells: Option<&crate::ui_action::Spells>,
-    ) -> Vec<u32> {
-        let Some(l) = self.0.get_mut(&clear.entity) else {
-            return Vec::new();
-        };
-        let mut ended = Vec::new();
-        l.retain(|&(kit_sound, spell_id)| {
-            let ends = clear.mode.ends(spells, spell_id);
-            if ends {
-                ended.push(kit_sound);
-            }
-            !ends
-        });
-        ended
-    }
-}
 
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 fn route_spell_kit_sounds(
     mut events: MessageReader<SpellKitSound>,
-    (mut list_clears, spells): (
-        MessageReader<UnitEffectClear>,
-        Option<Res<crate::ui_action::Spells>>,
-    ),
+    mut list_clears: MessageReader<UnitEffectClear>,
+    mut kit_clears: MessageReader<KitEffectClear>,
+    spells: Option<Res<crate::ui_action::Spells>>,
     transforms: Query<&Transform, Without<Camera3d>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
-    // Each unit's live hold-loop kit, so StopHold reaps only that kit's channels.
-    mut hold_loops: Local<EntityHashMap<u32>>,
-    mut loops: Local<KitLoops>,
-    mut despawned: RemovedComponents<NetEntity>,
 ) {
-    for entity in despawned.read() {
-        hold_loops.remove(&entity); // the channel dies with the source-channel despawn reaper
-        loops.0.remove(&entity);
-    }
     if !events.is_empty() {
         if let (Some(mut kits), Some(assets)) = (kits, assets) {
             route_kit_events(
@@ -81,20 +39,49 @@ fn route_spell_kit_sounds(
                 &mut out,
                 &config,
                 listener.pos,
-                (&mut hold_loops, &mut loops),
             );
         }
         events.clear();
     }
-    // The effect-list clear stops each looping effect's sound it ends, a one-shot rings out
-    // (`0x6f8843`).
+    for c in kit_clears.read() {
+        end_flight_loops(&mut out, c);
+    }
     for c in list_clears.read() {
-        for kit_sound in loops.clear(c, spells.as_deref()) {
-            if hold_loops.get(&c.entity) == Some(&kit_sound) {
-                hold_loops.remove(&c.entity);
-            }
-            super::kit::stop_source_kit(&mut out, c.entity, kit_sound);
+        end_unit_loops(&mut out, c, spells.as_deref());
+    }
+}
+
+/// A missile's flight ends the loops its targeting kit plays on the target (`0x6ff410`), named by
+/// the fade stamp. A cast's own kit clears come as [`SpellKitSound`]s, in order with the plays.
+fn end_flight_loops(out: &mut SoundOutput, c: &KitEffectClear) {
+    let (Some(spell_id), Some(fade)) = (c.spell_id, c.fade) else {
+        return;
+    };
+    let hold = LoopHold::Targeting(fade);
+    stop_spell_loops(out, c.entity, |l| l == SpellLoop { spell_id, hold });
+}
+
+/// The effect-list clear stops each looping effect's sound it ends, a one-shot rings out
+/// (`0x6f8843`).
+fn end_unit_loops(
+    out: &mut SoundOutput,
+    c: &UnitEffectClear,
+    spells: Option<&crate::ui_action::Spells>,
+) {
+    stop_spell_loops(out, c.entity, |l| c.mode.ends(spells, l.spell_id));
+}
+
+/// Stop the loops of the effects an end message names, each effect's own sound alone
+/// (`0x6f885d`).
+fn end_loops(out: &mut SoundOutput, end: SpellKitSound) {
+    match end {
+        SpellKitSound::EndPrecast { entity, spell_id } => stop_spell_loops(out, entity, |l| {
+            l.hold == LoopHold::Precast && spell_id.is_none_or(|id| id == l.spell_id)
+        }),
+        SpellKitSound::EndSpell { entity, spell_id } => {
+            stop_spell_loops(out, entity, |l| l.spell_id == spell_id);
         }
+        SpellKitSound::Play { .. } | SpellKitSound::PlayAt { .. } => {}
     }
 }
 
@@ -108,63 +95,48 @@ fn route_kit_events(
     out: &mut SoundOutput,
     config: &SoundConfig,
     listener: Vec3,
-    (hold_loops, loops): (&mut EntityHashMap<u32>, &mut KitLoops),
 ) {
     // One ring per unit and kit per frame: the impact flash and the aura watcher's add edge can
-    // both play a state kit in one packet burst. Plays in different frames both ring.
-    let mut played_now: Vec<(Entity, u32)> = Vec::new();
+    // both play a state kit in one packet burst. Plays in different frames both ring, and so do
+    // the loops of two effects, each its own sound.
+    let mut played_now: Vec<(Entity, u32, Option<SpellLoop>)> = Vec::new();
     for ev in events.read() {
         match *ev {
             SpellKitSound::Play {
                 entity,
                 kit_sound,
                 spell_id,
+                hold,
             } => {
-                if played_now.contains(&(entity, kit_sound)) {
+                let spell_loop = hold
+                    .filter(|_| kit_looping(kits, kit_sound))
+                    .map(|hold| SpellLoop { spell_id, hold });
+                if played_now.contains(&(entity, kit_sound, spell_loop)) {
                     continue;
                 }
-                played_now.push((entity, kit_sound));
+                played_now.push((entity, kit_sound, spell_loop));
                 let pos = transforms.get(entity).map(|t| t.translation).ok();
-                let looping = kit_looping(kits, kit_sound);
+                let looping = spell_loop.is_some();
                 // The line a headless probe greps to prove a spell's sound fired.
                 debug!("spell kit sound {kit_sound} on {entity:?} (looping {looping})");
-                let played = if looping {
-                    play_kit_ext(
-                        kits,
-                        assets,
-                        out,
-                        config,
-                        listener,
-                        KitRef::Id(kit_sound),
-                        pos,
-                        SoundCategory::Sfx,
-                        PlayExtras {
-                            source: Some(entity),
-                            ..default()
-                        },
-                    )
-                } else {
-                    play_kit(
-                        kits,
-                        assets,
-                        out,
-                        config,
-                        listener,
-                        KitRef::Id(kit_sound),
-                        pos,
-                        SoundCategory::Sfx,
-                    )
-                };
-                match played {
-                    Ok(_) if looping => {
-                        hold_loops.insert(entity, kit_sound);
-                        let l = loops.0.entry(entity).or_default();
-                        if !l.contains(&(kit_sound, spell_id)) {
-                            l.push((kit_sound, spell_id));
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => warn!("spell kit sound {kit_sound}: {e:#}"),
+                if let Err(e) = play_kit_ext(
+                    kits,
+                    assets,
+                    out,
+                    config,
+                    listener,
+                    KitRef::Id(kit_sound),
+                    pos,
+                    SoundCategory::Sfx,
+                    PlayExtras {
+                        // A one-shot is no effect's to stop (`0x6f8868`).
+                        source: spell_loop.map(|_| entity),
+                        once: !looping,
+                        spell_loop,
+                        ..default()
+                    },
+                ) {
+                    warn!("spell kit sound {kit_sound}: {e:#}");
                 }
             }
             SpellKitSound::PlayAt { pos, kit_sound } => {
@@ -184,19 +156,8 @@ fn route_kit_events(
                     warn!("spell kit sound {kit_sound}: {e:#}");
                 }
             }
-            SpellKitSound::StopHold { entity } => {
-                if let Some(kit_sound) = hold_loops.remove(&entity) {
-                    loops.drop_kit(entity, kit_sound);
-                    super::kit::stop_source_kit(out, entity, kit_sound);
-                }
-            }
-            SpellKitSound::StopKit { entity, kit_sound } => {
-                // An aura-drop reap: stop this kit's channels; an unrelated hold loop survives.
-                if hold_loops.get(&entity) == Some(&kit_sound) {
-                    hold_loops.remove(&entity);
-                }
-                loops.drop_kit(entity, kit_sound);
-                super::kit::stop_source_kit(out, entity, kit_sound);
+            SpellKitSound::EndPrecast { .. } | SpellKitSound::EndSpell { .. } => {
+                end_loops(out, *ev);
             }
         }
     }
@@ -212,10 +173,137 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
+/// The live spell loops over a mock device, for the tests that follow a loop from its kit's play
+/// to its effect's end.
+#[cfg(test)]
+pub(crate) struct LoopRig {
+    device: kira::AudioManager<kira::backend::mock::MockBackend>,
+    out: SoundOutput,
+}
+
+#[cfg(test)]
+impl LoopRig {
+    pub(crate) fn new() -> Self {
+        Self {
+            device: kira::AudioManager::new(Default::default()).expect("mock device"),
+            out: SoundOutput {
+                mixer: None,
+                channels: Vec::new(),
+                probe: None,
+                zone_streams: 0,
+                glue_streams: 0,
+                cinematic_streams: 0,
+                movie_streams: 0,
+                voices_stolen: 0,
+                voices_denied: 0,
+                copies_dropped: 0,
+                engine: super::engine::EngineSettings::default(),
+                voice_filters: super::dsp::VoiceFilters::default(),
+            },
+        }
+    }
+
+    /// Take the messages as the router does, every kit a looping one.
+    pub(crate) fn take(&mut self, msgs: impl IntoIterator<Item = SpellKitSound>) {
+        for msg in msgs {
+            if let SpellKitSound::Play {
+                entity,
+                kit_sound,
+                spell_id,
+                hold: Some(hold),
+            } = msg
+            {
+                let fade = super::kit::ChannelFade::from_silence(1.0, 1.0);
+                let mut c = super::kit::silent_loop(&mut self.device, kit_sound, entity, 0, fade);
+                (c.effect, c.fade) = (None, None);
+                c.spell_loop = Some(SpellLoop { spell_id, hold });
+                self.out.channels.push(c);
+            }
+            end_loops(&mut self.out, msg);
+        }
+    }
+
+    /// The live loops' `(unit, kit sound, spell)`, oldest first.
+    pub(crate) fn live(&self) -> Vec<(Entity, u32, u32)> {
+        let row =
+            |c: &super::kit::ActiveChannel| Some((c.source()?, c.kit, c.spell_loop?.spell_id));
+        self.out.channels.iter().filter_map(row).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::creature_anim::EffectListClear;
+
+    const HUM: u32 = 3012;
+
+    fn id(n: u32) -> Entity {
+        Entity::from_raw_u32(n).expect("a test entity id")
+    }
+
+    fn play(entity: Entity, spell_id: u32, hold: LoopHold) -> SpellKitSound {
+        SpellKitSound::Play {
+            entity,
+            kit_sound: HUM,
+            spell_id,
+            hold: Some(hold),
+        }
+    }
+
+    /// Two effects looping one kit on a unit hold a sound each, and each end stops its own
+    /// (`0x6f885d`); another unit's stays.
+    #[test]
+    fn an_effects_end_stops_its_own_loop_alone() {
+        let (unit, other) = (id(1), id(2));
+        let mut rig = LoopRig::new();
+        rig.take([
+            play(unit, 1, LoopHold::Precast),
+            play(unit, 2, LoopHold::State),
+            play(unit, 3, LoopHold::State),
+            play(other, 2, LoopHold::State),
+        ]);
+        let precast = |spell_id| SpellKitSound::EndPrecast {
+            entity: unit,
+            spell_id,
+        };
+        // Another spell's GO, and a GO of a channelled spell, end no loop.
+        rig.take([precast(Some(9)), precast(Some(2))]);
+        assert_eq!(rig.live().len(), 4);
+        rig.take([SpellKitSound::EndSpell {
+            entity: unit,
+            spell_id: 2,
+        }]);
+        assert_eq!(
+            rig.live(),
+            [(unit, HUM, 1), (unit, HUM, 3), (other, HUM, 2)]
+        );
+        // A replacing cast ends the last one's precast whatever its spell, and nothing else.
+        rig.take([precast(None)]);
+        assert_eq!(rig.live(), [(unit, HUM, 3), (other, HUM, 2)]);
+    }
+
+    /// A flight's end stops its targeting kit's loop by the fade stamp (`0x6ff410`); a kit clear
+    /// with no stamp is a cast's and stops none here.
+    #[test]
+    fn a_flights_end_stops_its_targeting_loop() {
+        let unit = id(1);
+        let mut rig = LoopRig::new();
+        rig.take([
+            play(unit, 1, LoopHold::Targeting(70)),
+            play(unit, 1, LoopHold::Targeting(80)),
+        ]);
+        let clear = |fade| KitEffectClear {
+            entity: unit,
+            kit_id: 5,
+            spell_id: Some(1),
+            fade,
+        };
+        end_flight_loops(&mut rig.out, &clear(None));
+        assert_eq!(rig.live().len(), 2);
+        end_flight_loops(&mut rig.out, &clear(Some(70)));
+        assert_eq!(rig.live().len(), 1);
+    }
 
     /// A death stops each looping effect's sound but a death-persistent spell's; a release stops
     /// them all; another unit's loops stay (`0x6f8843`).
@@ -223,20 +311,21 @@ mod tests {
     fn a_list_clear_stops_the_units_looping_effects() {
         const SOULSTONE: u32 = 20707;
         let spells = EffectListClear::death_persistent_for_tests(SOULSTONE);
-        let id = |n| Entity::from_raw_u32(n).expect("a test entity id");
         let (unit, other) = (id(1), id(2));
-        let mut loops = KitLoops::default();
-        loops.0.insert(unit, vec![(702, 133), (3136, SOULSTONE)]);
-        loops.0.insert(other, vec![(702, 133)]);
-        let clear = |entity, mode| UnitEffectClear { entity, mode };
-        assert_eq!(
-            loops.clear(&clear(unit, EffectListClear::Death), Some(&spells)),
-            vec![702]
+        let mut rig = LoopRig::new();
+        rig.take([
+            play(unit, 133, LoopHold::Precast),
+            play(unit, SOULSTONE, LoopHold::State),
+            play(other, 133, LoopHold::Precast),
+        ]);
+        let clear = |mode| UnitEffectClear { entity: unit, mode };
+        end_unit_loops(&mut rig.out, &clear(EffectListClear::Death), Some(&spells));
+        assert_eq!(rig.live(), [(unit, HUM, SOULSTONE), (other, HUM, 133)]);
+        end_unit_loops(
+            &mut rig.out,
+            &clear(EffectListClear::Release),
+            Some(&spells),
         );
-        assert_eq!(
-            loops.clear(&clear(unit, EffectListClear::Release), Some(&spells)),
-            vec![3136]
-        );
-        assert_eq!(loops.0[&other], vec![(702, 133)]);
+        assert_eq!(rig.live(), [(other, HUM, 133)]);
     }
 }

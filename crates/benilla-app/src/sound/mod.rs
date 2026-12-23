@@ -59,6 +59,8 @@ pub(crate) use kit::SoundKits;
 #[cfg(test)]
 pub(crate) use liquid_loop::liquid_loop_kit;
 pub(crate) use mixer::Mixer;
+#[cfg(test)]
+pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
