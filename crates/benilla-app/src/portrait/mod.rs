@@ -13,8 +13,7 @@
 //! instance frozen at Stand.
 //!
 //! Deviation: the round portraits bake at 256², not 64², because the 64² still is a resolution
-//! limit, not a look; and under a fixed studio light, not the ambient state, because that neutral
-//! light is the chosen portrait look (`light::BoothLight`).
+//! limit, not a look. Their light is the reference bake's own (`light::BoothLight`).
 //!
 //! The frozen Stand phase is t=0; the reference's sampling clock is untraced.
 //!
