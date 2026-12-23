@@ -1277,8 +1277,9 @@ pub(crate) fn cursor_bit_returned_in_call(world: &mut World) {
 /// event's time (`0x5f9600` at `0x5fa668`), the world frame's default action for the armed button
 /// runs whole (`0x4f7880` at `0x5fa68d`), and the armed press clears (`0x5fa695`). A charmed
 /// player's left click is the sky's with no ray (`0x4f78ac`-`0x4f78b8` -> `0x4f7a0e` ->
-/// `0x5278c0`). The legs run in the reference's order: a drop's, the right click's object or walk,
-/// then the left click's select and the cast commits it binds.
+/// `0x5278c0`). The legs run in the reference's order: the left click's virtual-item clear, a
+/// drop's, the right click's object or walk, then the left click's select and the cast commits it
+/// binds.
 pub(crate) fn default_action_in_call(world: &mut World) {
     let now = world
         .get_resource::<crate::async_clock::InputEventTime>()
@@ -1320,6 +1321,7 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     if right {
         world.write_message(WorldRightClick);
     } else {
+        let mut drop = armed.drop;
         let charmed = world
             .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
             .iter(world)
@@ -1328,8 +1330,11 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
             if let Some(mut press) = world.get_resource_mut::<crate::target::PressPick>() {
                 press.as_sky();
             }
+            // The sky's click with a payload on entry (`0x5278d5`) never deselects (`0x5279c9`).
+            drop |= crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+                .unwrap_or(false);
         }
-        if armed.drop {
+        if drop {
             world.write_message(WorldDropClick);
         } else {
             world.write_message(WorldClick);
@@ -1338,6 +1343,9 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     // A world without a selection (a test's partial world) has no click legs.
     if !world.contains_resource::<crate::target::Selection>() {
         return;
+    }
+    if !right {
+        crate::target::click::clear_virtual_item_on_left_click(world);
     }
     crate::ui_action::drop_item::drop_item_on_unit(world);
     crate::ui_action::drop_item::drop_on_world_click(world);

@@ -58,6 +58,19 @@ pub(crate) fn act_on_right_click(world: &mut World) {
     }
 }
 
+/// The left click's virtual-item clear, ahead of its drop, its select and a pending cast's bind:
+/// an object's leg clears it (`0x527873` -> `0x527880`), terrain's under a location cast
+/// (`0x52783d` -> `0x52784a`, the bind at `0x52737a`) and the sky's (`0x527990`), which plain ground
+/// takes too, a held payload leaving terrain out of the pick (`0x4f76ae`, `0x4f9d83`). A focused
+/// plate's click runs the unit's straight (`0x4f78db` -> `0x5274f0`) and keeps it, but for a charmed
+/// player's, the sky's (`0x4f78b8`).
+pub(crate) fn clear_virtual_item_on_left_click(world: &mut World) {
+    if !self_charmed(world) && focused_plate_entity(world).is_some() {
+        return;
+    }
+    crate::ui_script::safe_world::lend(world, |script| script.clear_virtual_item_cursor());
+}
+
 /// The focused plate's unit entity (`[0xca1204]`, read at `0x4f78be`), `None` with no plate
 /// focused or no held unit for its guid.
 fn focused_plate_entity(world: &mut World) -> Option<Entity> {
