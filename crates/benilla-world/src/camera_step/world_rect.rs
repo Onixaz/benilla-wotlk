@@ -31,6 +31,8 @@ pub struct WorldRect {
     frame: Rect,
     /// It clamped to the window (`0x4f5bc6`, `0x4f5bd7`, `0x4f5bee`, `0x4f5c02`).
     part: Rect,
+    /// Whether the frame's anchors give it a rect now ([`Self::unlaid`]).
+    laid: bool,
 }
 
 impl WorldRect {
@@ -45,7 +47,22 @@ impl WorldRect {
                 min: frame.min.max(Vec2::ZERO),
                 max: frame.max.min(Vec2::ONE),
             },
+            laid: true,
         }
+    }
+
+    /// The last rect of a frame whose anchors give it none now: the world stays in it, but a reader
+    /// that asks the frame itself is told it has none (bit `0x100`, cleared at `0x489597`).
+    pub fn unlaid(self) -> Self {
+        Self {
+            laid: false,
+            ..self
+        }
+    }
+
+    /// Whether the frame has a rect of its own to give (`0x489233`).
+    pub fn is_laid(&self) -> bool {
+        self.laid
     }
 
     /// The whole window.

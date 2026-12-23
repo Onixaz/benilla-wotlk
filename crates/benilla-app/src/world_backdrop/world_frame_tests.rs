@@ -627,7 +627,7 @@ fn the_overlays_land_in_the_rect_on_its_frame() {
 
 /// A unit off the rect: no nameplate (`0x71574a`) and no floating number across (`0x7e7208`,
 /// `0x7e7210`), the bubble where it stands (`0x56c3be`), and a number above it over the
-/// rect's edge (`0x7e7219`).
+/// rect's edge, which only the screen bounds (`0x7e7292`-`0x7e72ea`).
 #[test]
 fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     let Some(mut rig) = in_world() else {
@@ -659,6 +659,57 @@ fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     rig.run(1);
     let number = drawn(&rig, NUMBERS).expect("a number above the rect");
     assert!(number.max.y < 180.0, "{number:?}, over the rect's top");
+}
+
+/// A world frame whose anchors give it no rect draws the world in its last one, and refuses every
+/// floating number, which is deleted (`0x7e71cf`, `0x7e5214`).
+#[test]
+fn a_world_frame_with_no_rect_deletes_the_numbers() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    place(&mut rig, 0.0, 0.0, 1.0, 0.75);
+    let stood = frame(&mut rig).ground;
+    let at = off_camera(&mut rig, 0.0, 0.0, 12.0);
+    number(&mut rig, at);
+    rig.run(1);
+    assert!(drawn(&rig, NUMBERS).is_some(), "a number");
+    // One corner and no size of its own.
+    lua(
+        &mut rig,
+        "CharzWorld:ClearAllPoints() CharzWorld:SetPoint('TOPLEFT', 10, -10)",
+    );
+    let seen = frame(&mut rig);
+    assert!(seen.active, "the world stands: {seen:?}");
+    assert_eq!(seen.ground, stood);
+    assert_eq!(drawn(&rig, NUMBERS), None, "refused");
+    place(&mut rig, 0.0, 0.0, 1.0, 0.75);
+    rig.run(1);
+    assert_eq!(drawn(&rig, NUMBERS), None, "and deleted");
+}
+
+/// A window with no size draws no number and deletes none: the text's step is ahead of the render
+/// that returns (`0x4fb036`, `0x4fb03d`), and asks for no window.
+#[test]
+fn a_window_with_no_size_keeps_the_numbers() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    let at = off_camera(&mut rig, 0.0, 0.0, 12.0);
+    number(&mut rig, at);
+    rig.run(1);
+    assert!(drawn(&rig, NUMBERS).is_some(), "a number");
+    let size = |rig: &mut Rig, w: u32, h: u32| {
+        let world = rig.app.world_mut();
+        let mut windows = world.query_filtered::<&mut Window, With<PrimaryWindow>>();
+        let mut window = windows.single_mut(world).unwrap();
+        window.resolution.set_physical_resolution(w, h);
+        rig.run(1);
+    };
+    size(&mut rig, 0, 0);
+    assert_eq!(drawn(&rig, NUMBERS), None, "nowhere to draw");
+    size(&mut rig, 1280, 720);
+    assert!(drawn(&rig, NUMBERS).is_some(), "the number again");
 }
 
 /// With no world to draw the render returns ahead of the walk that seats the bubbles (`0x4f8f0d`,

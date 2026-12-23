@@ -126,6 +126,21 @@ fn the_drawn_camera_picks_and_projects_in_the_rect() {
     assert!(camera.viewport.is_none());
 }
 
+/// A frame whose anchors give it no rect keeps the world in its last one, and says it has none
+/// (`0x489233`).
+#[test]
+fn an_unlaid_frame_keeps_its_last_rect() {
+    let rect = WorldRect::new(&window(1000, 500, 1.0), frame(0.1, 0.2, 0.9, 0.75));
+    let unlaid = rect.unlaid();
+    assert!(rect.is_laid() && !unlaid.is_laid());
+    assert_ne!(rect, unlaid);
+    assert_eq!(
+        (rect.size(), rect.corner()),
+        (unlaid.size(), unlaid.corner())
+    );
+    assert!(!unlaid.is_empty());
+}
+
 /// A rect past the screen on every side is the screen (`0x4f5acc`-`0x4f5b3d`), whatever its own
 /// aspect, and one past it on some is what the screen leaves of it.
 #[test]

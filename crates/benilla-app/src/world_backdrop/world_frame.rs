@@ -9,7 +9,7 @@ use bevy::window::PrimaryWindow;
 use crate::ui_script::VmMemo;
 
 /// The world frame's last laid-out rect, in fractions of its screen, y down: what stands while its
-/// anchors give it none (`0x489592`), for as long as its VM does.
+/// anchors give it none (`0x489592`, [`WorldRect::unlaid`]), for as long as its VM does.
 #[derive(Resource, Default)]
 pub(crate) struct WorldFrameSeat(VmMemo<Option<Rect>>);
 
@@ -35,8 +35,14 @@ pub(crate) fn size_world_view(
         None => WorldRect::whole(&info),
         Some(laid) => {
             let last = seat.0.get_for(script.as_deref());
-            *last = on_screen(laid).or(*last);
-            WorldRect::new(&info, last.unwrap_or_default())
+            let now = on_screen(laid);
+            *last = now.or(*last);
+            let rect = WorldRect::new(&info, last.unwrap_or_default());
+            if now.is_some() {
+                rect
+            } else {
+                rect.unlaid()
+            }
         }
     };
     // Compare first: a rect at rest is not marked changed.

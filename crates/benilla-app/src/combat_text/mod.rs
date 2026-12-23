@@ -266,8 +266,17 @@ pub(crate) fn float_combat_text(
     let Some(rect) = rect else {
         return;
     };
+    // Each text asks the world frame for its rect first (`0x7e71c8`), and one with none refuses it
+    // (`0x7e71cf`) and has it deleted (`0x7e5214`).
+    if !rect.is_laid() {
+        texts.0.clear();
+        return;
+    }
     // The whole screen sizes and bounds the text, whatever the world frame's rect.
     let viewport = rect.window();
+    if viewport.min_element() <= 0.0 {
+        return; // no window to draw in, which refuses none
+    }
     // The per-frame reset, then seats per unit in creation order (the anchor id here), slots
     // descending: the newest number seats first, the older is pushed.
     bucket.clear();
@@ -284,7 +293,7 @@ pub(crate) fn float_combat_text(
         // The rise enters world z before projection.
         let world = t.pos + Vec3::Y * (cat.rise * life);
         // Refused behind the camera or off the world frame's sides alone (`0x7e7208`, `0x7e7210`);
-        // above or below, the seat's bounds take it (`0x7e7219`).
+        // above or below, the seat's bounds take it (`0x7e7292`-`0x7e72ea`).
         let on_screen = rect.project(cam, &cam_tf, world).filter(|p| rect.spans(*p));
         let Some(screen) = on_screen else {
             culled.push(i);
@@ -326,7 +335,8 @@ pub(crate) fn float_combat_text(
             q.color[3] = f32::from(alpha_text) / 255.0;
             bounds = Some(bounds.map_or(q.rect, |b| b.union(q.rect)));
         }
-        // The seat: clamp the centre inside the viewport, claim through bucket 1
+        // The seat: clamp the centre inside the window across (`0x7e7246`-`0x7e7289`) and up
+        // (`0x7e7292`-`0x7e72ea`), claim through bucket 1
         // ([`crate::smart_rect`]), and put the ink h-centred with its bottom at the solved centre.
         // The string is created bottom-justified, so the ink rises above the point the claimed rect
         // brackets.
