@@ -774,15 +774,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .and_then(|i| root.textures.get(i as usize))
                 .cloned()
                 .filter(|s| !s.is_empty());
-            let blend = match material.map(|m| m.blend_mode) {
-                Some(0) | None => ModelBlend::Opaque,
-                Some(1) => ModelBlend::AlphaTest,
-                // `MOMT.blendMode` indexes the device blend directly, no M2 remap: 4 is Mod
-                // (DST_COLOR/ZERO), 5 Mod2x (DST_COLOR/SRC_COLOR).
-                Some(4) => ModelBlend::Mod,
-                Some(5) => ModelBlend::Mod2x,
-                Some(_) => ModelBlend::Blend,
-            };
+            let (blend, additive) = wmo_blend(material.map_or(0, |m| m.blend_mode));
             // MOMT flags: UNLIT `0x01` draws an exterior batch fullbright and is ignored by the
             // interior drawer; SIDN `0x10` adds the night-glow colour inside the lit sum; WINDOW
             // `0x20` gives an interior batch the brighter midpoint light.
@@ -802,6 +794,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 interior,
                 emissive,
             );
+            submesh.additive = additive;
             submesh.wmo_batch = Some(class);
             submesh.sidn = (flags & 0x10 != 0)
                 .then(|| material.map(|m| m.sidn_rgb))
@@ -875,6 +868,22 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     Ok(out)
 }
 
+/// A batch's blend by `MOMT.blendMode`, and whether it adds. The mode indexes the device blend
+/// directly (`0x7a9b51`, `0x7acf7c`), with no M2 remap: 3 is Add (SRC_ALPHA/ONE in the factor
+/// table `0xad8d90`), 4 Mod (DST_COLOR/ZERO), 5 Mod2x (DST_COLOR/SRC_COLOR). An additive batch
+/// takes the scene's fog as any other does: the WMO drawers never ask `0x7a8440` for its black
+/// fog (`0x4`).
+fn wmo_blend(mode: u32) -> (ModelBlend, bool) {
+    match mode {
+        0 => (ModelBlend::Opaque, false),
+        1 => (ModelBlend::AlphaTest, false),
+        3 => (ModelBlend::Blend, true),
+        4 => (ModelBlend::Mod, false),
+        5 => (ModelBlend::Mod2x, false),
+        _ => (ModelBlend::Blend, false),
+    }
+}
+
 /// The effect a batch draws by MOMT shader where it is not Diffuse's, the index into the classic
 /// (`0xd1c3f0`, at `0x7ac957`) or unified (`0xd1c3d4`, at `0x7a95a7`) table, unclamped.
 /// - 1, 2, 4: alpha from the primary colour alone, which shows only off an opaque blend.
@@ -926,6 +935,17 @@ mod tests {
         assert_eq!(rgba(&colors[1]), [150, 151, 0, 255]);
         assert_eq!(rgba(&colors[2]), [255, 251, 127, 255], "capped at 255");
         assert_eq!(rgba(&colors[3]), [50, 1, 127, 255], "alpha 0 only halves");
+    }
+
+    /// `MOMT.blendMode` is the device blend: 3 adds, where 2 only blends.
+    #[test]
+    fn momt_blend_3_is_additive() {
+        assert_eq!(wmo_blend(0), (ModelBlend::Opaque, false));
+        assert_eq!(wmo_blend(1), (ModelBlend::AlphaTest, false));
+        assert_eq!(wmo_blend(2), (ModelBlend::Blend, false));
+        assert_eq!(wmo_blend(3), (ModelBlend::Blend, true));
+        assert_eq!(wmo_blend(4), (ModelBlend::Mod, false));
+        assert_eq!(wmo_blend(5), (ModelBlend::Mod2x, false));
     }
 
     /// The effect table by MOMT shader: Composite only under the unified drawer and with its
