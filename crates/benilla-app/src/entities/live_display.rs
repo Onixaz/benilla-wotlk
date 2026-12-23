@@ -398,6 +398,7 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
             super::BoneAttach,
             super::equipment::HeldAttached,
             (
+                benilla_world::decal::PosedDecalSurface,
                 // The art kit goes on the new body again, as each model load applies it.
                 super::art_kit::AppliedArtKit,
                 super::art_kit::ArtKitPending,

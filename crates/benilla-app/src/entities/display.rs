@@ -146,6 +146,9 @@ pub(crate) struct DisplayModel {
     /// The model-local collider from the collision hull, GameObjects only; a hull-less model does
     /// not collide, so a herb is walk-through while a chest, vein or door is solid.
     pub(super) collider: Option<Collider>,
+    /// The model-local faces that take the ground-targeting reticle, a GameObject's world model
+    /// only: every face but MOPY `0x88`, as on the map's.
+    pub(super) decal_surface: Option<Collider>,
     pub(super) skeleton: ModelSkeleton,
     /// Attachment points (id → bone and Bevy-space offset) for each instance's `BoneAttach`.
     pub(super) attachments: Vec<benilla_assets::ModelAttachment>,
@@ -298,6 +301,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         ribbons: Vec::new(),
         lights: Vec::new(),
         collider: None,
+        decal_surface: None,
         skeleton: ModelSkeleton::default(),
         attachments: Vec::new(),
         markers: Vec::new(),
@@ -355,6 +359,7 @@ pub(super) fn build_parts(
     let mut ribbons = Vec::new();
     let mut lights = Vec::new();
     let mut collider = None;
+    let mut decal_surface = None;
     let mut terrain_tilt = 0u8;
     let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
@@ -458,7 +463,7 @@ pub(super) fn build_parts(
             portrait_camera = model.portrait_camera;
             pane_camera = model.pane_camera;
             if gameobject {
-                collider = model.collision.as_ref().and_then(model_local_collider);
+                collider = model_local_collider(model.collision.as_ref());
             }
             let built = forms.slices(h);
             let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
@@ -533,7 +538,13 @@ pub(super) fn build_parts(
                 return;
             }
             if gameobject {
-                collider = model.collision.as_ref().and_then(model_local_collider);
+                collider = model_local_collider(model.collision.as_ref());
+                decal_surface = model_local_collider(
+                    model
+                        .collision_pick
+                        .iter()
+                        .chain(&model.collision_decal_blended),
+                );
             }
             let stat_forms = forms.slices(h).stat;
             model
@@ -583,6 +594,7 @@ pub(super) fn build_parts(
     dm.ribbons = ribbons;
     dm.lights = lights;
     dm.collider = collider;
+    dm.decal_surface = decal_surface;
     dm.skeleton = skeleton;
     dm.attachments = attachments;
     dm.markers = markers;
@@ -608,21 +620,25 @@ pub(super) fn build_parts(
     dm.sequence_tilt = sequence_tilt;
 }
 
-/// A model-local trimesh collider from the raw collision hull, through `wow_to_bevy` like the
-/// rendered submeshes; `None` for a hull-less or degenerate hull, which does not collide.
-fn model_local_collider(hull: &CollisionMesh) -> Option<Collider> {
-    if hull.indices.len() < 3 {
-        return None;
+/// A model-local trimesh collider from raw collision hulls, through `wow_to_bevy` like the
+/// rendered submeshes; `None` for a hull-less or degenerate model, which does not collide.
+fn model_local_collider<'a>(
+    hulls: impl IntoIterator<Item = &'a CollisionMesh>,
+) -> Option<Collider> {
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for hull in hulls {
+        let base = verts.len() as u32;
+        verts.extend(hull.positions.iter().map(|p| wow_to_bevy(*p)));
+        tris.extend(
+            hull.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| c.map(|i| base + i)),
+        );
     }
-    let verts: Vec<Vec3> = hull.positions.iter().map(|p| wow_to_bevy(*p)).collect();
-    let tris: Vec<[u32; 3]> = hull
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    Some(Collider::trimesh(verts, tris))
+    (!tris.is_empty()).then(|| Collider::trimesh(verts, tris))
 }
 
 /// A submesh's texture: the display's creature variation (`<dir>\<name>.blp`) for a skin slot the
@@ -692,6 +708,21 @@ fn model_dir(model_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world model's decal faces come in two hulls, the pick's and the blended, and land in one
+    /// surface with each hull's own vertices.
+    #[test]
+    fn two_hulls_build_one_surface() {
+        let hull = |z: f32| CollisionMesh {
+            positions: vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]],
+            indices: vec![0, 1, 2],
+        };
+        let both = model_local_collider(&[hull(1.0), hull(5.0)]).expect("two faces");
+        let mesh = both.shape().as_trimesh().expect("a trimesh");
+        let heights: Vec<f32> = mesh.triangles().map(|t| t.a.y).collect();
+        assert_eq!(heights, [1.0, 5.0]);
+        assert!(model_local_collider(None).is_none());
+    }
 
     /// A combiner whose stage 1 is a creature skin slot (Svala's Val'kyr body, `Mod_Add` on the
     /// skin twice) draws that slot's variation, as stage 0 does (`0x81f450`); with no slot, or no
