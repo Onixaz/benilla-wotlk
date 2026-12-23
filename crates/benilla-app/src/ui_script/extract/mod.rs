@@ -2639,7 +2639,7 @@ mod extract_gate_tests {
             .copied()
             .expect("the ModelFFX publishes its effective alpha for the model");
         assert!(
-            (alpha - 0.8).abs() < 1e-6,
+            (alpha - 101.0 / 255.0).abs() < 1e-6,
             "the ModelFFX's effective alpha reached the model map, got {alpha}"
         );
         let q = scene[0];
@@ -2715,7 +2715,7 @@ mod extract_gate_tests {
             .copied()
             .expect("the pane publishes its effective alpha for the model");
         assert!(
-            (alpha - 0.5).abs() < 1e-6,
+            (alpha - 127.0 / 255.0).abs() < 1e-6,
             "the booth pane's effective alpha reached the model map, got {alpha}"
         );
         let aspect = app

@@ -151,7 +151,7 @@ fn extract_one(
     let (rect, alpha, content, clip, scale) = match target {
         ZTarget::Frame(fh) => {
             let frame = model.arena.frame(fh);
-            let alpha = frame.map(|f| f.effective_alpha).unwrap_or(1.0);
+            let alpha = frame.map(|f| f.effective_alpha()).unwrap_or(1.0);
             let scale = frame.map(|f| f.effective_scale).unwrap_or(1.0);
             let clip = effective_clip(model, scroll_sources, fh);
             let content = match frame.map(|f| &f.kind_state) {
@@ -335,7 +335,7 @@ fn extract_one(
                     target,
                     z: zkey.raw(),
                     rect,
-                    alpha: owner_frame.map_or(1.0, |f| f.effective_alpha),
+                    alpha: owner_frame.map_or(1.0, |f| f.effective_alpha()),
                     content: QuadContent::Backdrop {
                         path: path.clone(),
                         color: d.vertex_color.unwrap_or([1.0, 1.0, 1.0, 1.0]),
@@ -350,7 +350,7 @@ fn extract_one(
             let mut data = data_ref.cloned().unwrap_or_default();
             // Owner's effective alpha; a Texture or FontString keeps its own alpha in
             // `vertex_color[3]` (`0x48c3e0`, `0x48d030`).
-            let alpha = owner_frame.map(|f| f.effective_alpha).unwrap_or(1.0);
+            let alpha = owner_frame.map(|f| f.effective_alpha()).unwrap_or(1.0);
             // A region draws at its resolved rect only: drawable regions carry anchors (authored,
             // or `region::implicit_creation_anchor`) and a failed resolve latches unresolvable, so
             // an unanchored Lua region draws nowhere, as in the reference. The bar fill and thumbs

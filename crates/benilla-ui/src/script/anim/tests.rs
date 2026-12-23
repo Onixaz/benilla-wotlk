@@ -45,6 +45,32 @@ fn an_alpha_fades_the_frame_and_the_saved_alpha_returns_at_the_end() {
     assert!(!s.eval::<bool>("return G:IsPlaying()").unwrap());
 }
 
+/// 12340 saves the effective alpha (`0x491aaa`), restores it as the own one (`0x48ebb7`) and steps
+/// from the effective one (`0x48f8e4`), so a parent at byte 127 counts twice while the group plays
+/// and the frame keeps 127 as its own after it.
+#[test]
+fn an_alpha_under_a_faded_parent_steps_from_the_effective_alpha() {
+    let mut s = script();
+    s.run(
+        r#"P = CreateFrame("Frame", nil, UIParent) F:SetParent(P) P:SetAlpha(0.5)
+        G = F:CreateAnimationGroup()
+        A = G:CreateAnimation("Alpha") A:SetChange(-0.2) A:SetDuration(1)
+        G:Play()"#,
+    )
+    .unwrap();
+    let bytes = |s: &UiScript| {
+        s.eval::<String>(
+            r#"return format("%.2f/%.2f", F:GetAlpha() * 255, F:GetEffectiveAlpha() * 255)"#,
+        )
+        .unwrap()
+    };
+    s.tick(0.5);
+    // 127 × 127 / 255 = 63, less 51 × 0.5 truncated.
+    assert_eq!(bytes(&s), "38.00/18.00");
+    s.tick(0.6);
+    assert_eq!(bytes(&s), "127.00/63.00");
+}
+
 #[test]
 fn orders_play_in_turn_with_their_delays() {
     let mut s = script();
