@@ -1147,6 +1147,19 @@ mod tests {
         }
     }
 
+    /// Both lanes ease a shadow by the interpolated normal as it comes: normalised again, a face
+    /// whose corners share smoothed normals would darken more than 12340's.
+    #[test]
+    fn the_shadow_eases_by_the_interpolated_normal() {
+        for src in [
+            include_str!("../shaders/static_gx.wgsl"),
+            include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl"),
+        ] {
+            assert_eq!(src.matches("receive_scale(").count(), 2);
+            assert_eq!(src.matches(", in.world_normal);").count(), 2);
+        }
+    }
+
     /// The static lane's unified TRANS item fogs its two passes as `wow_model.wgsl` does
     /// (`benilla_assets`' `a_unified_trans_batch_fogs_each_pass_with_its_own_fog`).
     #[test]

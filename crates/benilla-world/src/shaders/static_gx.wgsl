@@ -429,9 +429,8 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         }
     }
     // The shadow maps on a lit item, wow_model.wgsl's receive (`benilla_world::ext_shadow`); its
-    // edge-on ease reads the pixel's normal.
+    // edge-on ease reads the interpolated normal.
     if ((in.word & (WORD_UNLIT | WORD_UNSHADED)) == 0u) {
-        let n_lit = wow_normalize(in.world_normal);
         let cutoff = wow_light.fog_params.z;
         let cascaded = wow_light.shadow_mode.w > 0.5;
         let trans = (in.word & WORD_WMO) != 0u && (in.word & WORD_CLASS_TRANS) != 0u;
@@ -442,13 +441,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             cutoff,
         );
         if (shadow < 1.0) {
-            shade_k = wow_shadow::receive_scale(shadow, n_lit);
+            shade_k = wow_shadow::receive_scale(shadow, in.world_normal);
         }
         shade_lit = shade_k;
         if (trans) {
             let outdoors =
                 wow_shadow::model_term(in.world_position.xyz, false, cascaded, cutoff);
-            shade_lit = wow_shadow::receive_scale(outdoors, n_lit);
+            shade_lit = wow_shadow::receive_scale(outdoors, in.world_normal);
         }
         if (shade_lit != shade_k) {
             rgb = baked * shade_k + (rgb - baked) * shade_lit;

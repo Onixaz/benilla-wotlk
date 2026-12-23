@@ -1061,8 +1061,6 @@ fn fragment(in: WowVsOut) -> WowFragOut {
             rgb = clamp(2.0 * tex_u * v, vec3<f32>(0.0), vec3<f32>(1.0));
         }
     }
-    // The shadow receive's edge-on ease reads the pixel's normal.
-    let n_lit = wow_normalize(in.world_normal);
     // The shadow maps on every lit batch but one flagged `0x100` (`clutter_fade.z` bit 16), an
     // additive one too (`0x81f282`-`0x81f2b5`; a map object's whatever its blend, `0x7a84d0`): the
     // primary colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The rig
@@ -1083,13 +1081,13 @@ fn fragment(in: WowVsOut) -> WowFragOut {
             cutoff,
         );
         if (shadow < 1.0) {
-            shade_k = wow_shadow::receive_scale(shadow, n_lit);
+            shade_k = wow_shadow::receive_scale(shadow, in.world_normal);
         }
         shade_lit = shade_k;
         if (trans) {
             let outdoors =
                 wow_shadow::model_term(in.world_position.xyz, false, cascaded, cutoff);
-            shade_lit = wow_shadow::receive_scale(outdoors, n_lit);
+            shade_lit = wow_shadow::receive_scale(outdoors, in.world_normal);
         }
         if (shade_lit != shade_k) {
             rgb = baked * shade_k + (rgb - baked) * shade_lit;

@@ -192,7 +192,9 @@ fn model_term(world: vec3<f32>, interior: bool, cascaded: bool, cutoff: f32) -> 
 }
 
 // The model and map-object programs' grazing fade: the shadow eases off as the surface turns
-// edge-on to the shadow sun, by `sat(|1.2 − |N·L||)^4`.
+// edge-on to the shadow sun, by `sat(|1.2 − |N·L||)^4`. `world_normal` is the vertices' unit normal as
+// interpolated, not normalised again (`Combiners_*.bls`, `MapObjDiffuse.bls`: `dp3 c4, v3`), so the
+// shadow eases more across a face whose corners share smoothed normals.
 fn grazing_fade(shadow: f32, world_normal: vec3<f32>) -> f32 {
     // Both lights stand along the one shadow sun.
     let nl = abs(dot(world_normal, lights.directional_lights[0].direction_to_light));
