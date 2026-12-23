@@ -73,8 +73,9 @@ pub struct PropLobeLight {
 /// device-light commit: `max(N·L, 0)` over the room's committed words, not
 /// [`fold_interior_probe`]'s SH lobe. Slot 0 is the committed diffuse (the commit rebuilds
 /// `1.25·P − 0.25·DC`, and one directional has `P == DC`), with `N·L` 0.9 on the fixed axis; slots
-/// 1..3 are the ≤3 nearest MOLT points, diffuse only, under `1/(0.7d + 0.03d²)`. Unclamped: GL
-/// clamps the lit colour, the product, which the particle sim does.
+/// 1..4 are the four nearest MOLT points ([`nearest_lights`]), diffuse only, under
+/// `1/(0.7d + 0.03d²)`. Unclamped: GL clamps the lit colour, the product, which the particle sim
+/// does.
 pub fn interior_light_up(
     ambient: [f32; 3],
     diffuse: [f32; 3],
@@ -84,16 +85,7 @@ pub fn interior_light_up(
     // Toward-light, Bevy space: the axis the SH fold puts the diffuse word on.
     let axis = Vec3::new(-0.30822, 0.9, -0.30822).normalize();
     let mut lit = Vec3::from_array(ambient) + Vec3::from_array(diffuse) * axis.y.max(0.0);
-    // The ≤3 nearest: the reference's 4-entry max-heap by squared distance minus slot 0. Membership
-    // is the light's disk window, as in the SH fold; the reference's is a radius test against the
-    // proxy's WMO instances.
-    let mut near: Vec<(f32, &PropLobeLight)> = lights
-        .iter()
-        .map(|l| ((l.pos - ref_point).length(), l))
-        .filter(|(d, l)| *d < l.atten_end)
-        .collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (dist, l) in near.into_iter().take(3) {
+    for (dist, l) in nearest_lights(ref_point, lights) {
         let up_dot = (l.pos.y - ref_point.y) / dist.max(1e-4);
         if up_dot <= 0.0 {
             continue;
@@ -104,6 +96,23 @@ pub fn interior_light_up(
         }
     }
     lit.to_array()
+}
+
+/// How many point lights a model's gather keeps (`0x834fa9`).
+const MODEL_LIGHT_SLOTS: usize = 4;
+
+/// The lights a model at `ref_point` takes, nearest first with their distances: the reference keeps
+/// the four nearest by squared distance (`0x834f60`). Membership is the light's disk window, as in
+/// the SH fold.
+fn nearest_lights(ref_point: Vec3, lights: &[PropLobeLight]) -> Vec<(f32, &PropLobeLight)> {
+    let mut near: Vec<(f32, &PropLobeLight)> = lights
+        .iter()
+        .map(|l| ((l.pos - ref_point).length(), l))
+        .filter(|(d, l)| *d < l.atten_end)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.truncate(MODEL_LIGHT_SLOTS);
+    near
 }
 
 /// An interior light as its 7-row SH probe, each MOLR lobe windowed by its distance from
@@ -153,6 +162,23 @@ mod tests {
                 got[k]
             );
         }
+    }
+
+    /// Of five lamps in a row the model takes the nearest four, whatever order they are listed in.
+    #[test]
+    fn a_model_takes_the_nearest_four_of_five_lamps() {
+        let lamp = |x: f32| PropLobeLight {
+            pos: Vec3::new(x, 0.0, 0.0),
+            color_i: [1.0; 3],
+            atten_start: 0.0,
+            atten_end: 100.0,
+        };
+        let row = [lamp(5.0), lamp(2.0), lamp(4.0), lamp(1.0), lamp(3.0)];
+        let taken: Vec<f32> = nearest_lights(Vec3::ZERO, &row)
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
+        assert_eq!(taken, [1.0, 2.0, 3.0, 4.0]);
     }
 
     /// With N world up, `max(N·L, 0)` has no wrap-around, unlike the SH lobe.

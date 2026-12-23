@@ -175,7 +175,7 @@ pub struct WorldPointLight {
     pub color: [f32; 3],
     /// `4π × authored intensity`, the `PointLight` convention, which the packer's `/(4π)` undoes.
     pub intensity: f32,
-    /// The ≤3-nearest selection radius (yd).
+    /// The nearest-lights selection radius (yd).
     pub range: f32,
 }
 

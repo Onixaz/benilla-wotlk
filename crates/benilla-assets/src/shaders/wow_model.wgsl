@@ -167,34 +167,34 @@ fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
 }
 
-// The point lights at P: the reference commits at most three per draw, the nearest to the
-// receiving unit's own position `anchor` (gathers by squared distance, seats
-// slots 1-3). Range bounds candidacy only; a selected light falls off as `1/(0.7·d + 0.03·d²)`,
-// diffuse only, on the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE). Mirrored in terrain.wgsl.
-fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
+// The point lights at P, the `slots` nearest to the receiving model's own position `anchor`. A
+// model's gather keeps the four nearest by squared distance (`0x834fa9`), and its vertex programs
+// (`Diffuse_T1.bls`) take all four, c17-c24. Clutter is lit by the fixed-function device lights,
+// whose slot 0 is the sun, which leaves three (`0x8354e2`). Range bounds candidacy only; a selected
+// light falls off as `1/(0.7·d + 0.03·d²)` (`0x834a81`), diffuse only, on the submitted normal (no
+// GL_LIGHT_MODEL_TWO_SIDE). static_gx.wgsl has the same function; terrain.wgsl keeps three.
+fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>, slots: u32) -> vec3<f32> {
     let count = u32(wow_light.point_count.x);
-    var sel = array<u32, 3>(0u, 0u, 0u);
-    var sd = array<f32, 3>(1e30, 1e30, 1e30);
+    var sel = array<u32, 4>(0u, 0u, 0u, 0u);
+    var sd = array<f32, 4>(1e30, 1e30, 1e30, 1e30);
     for (var i = 0u; i < count; i = i + 1u) {
         let pos_range = wow_light.points[2u * i];
         let dv = pos_range.xyz - anchor;
         let d2 = dot(dv, dv);
-        if (d2 > pos_range.w * pos_range.w) {
+        if (d2 > pos_range.w * pos_range.w || d2 >= sd[slots - 1u]) {
             continue;
         }
-        if (d2 < sd[0]) {
-            sd[2] = sd[1]; sel[2] = sel[1];
-            sd[1] = sd[0]; sel[1] = sel[0];
-            sd[0] = d2; sel[0] = i;
-        } else if (d2 < sd[1]) {
-            sd[2] = sd[1]; sel[2] = sel[1];
-            sd[1] = d2; sel[1] = i;
-        } else if (d2 < sd[2]) {
-            sd[2] = d2; sel[2] = i;
+        // Insert by distance; the farthest falls out.
+        var s = slots - 1u;
+        for (; s > 0u && d2 < sd[s - 1u]; s = s - 1u) {
+            sd[s] = sd[s - 1u];
+            sel[s] = sel[s - 1u];
         }
+        sd[s] = d2;
+        sel[s] = i;
     }
     var sum = vec3<f32>(0.0);
-    for (var s = 0u; s < 3u; s = s + 1u) {
+    for (var s = 0u; s < slots; s = s + 1u) {
         if (sd[s] > 9.9e29) {
             break;
         }
@@ -648,14 +648,17 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
 #endif
 
     // Point lights: none on WMO surfaces, none here on interior M2 props (their group's MOLR lights
-    // are in the SH probe), else the ≤3 nearest to the instance origin (clutter: its MCNK chunk).
+    // are in the SH probe), else the four nearest to the instance origin (clutter: the three nearest
+    // to its MCNK chunk).
     var point_lit = vec3<f32>(0.0);
     if (m.model_flags.x < 0.5 && m.model_flags.z < 0.5) {
         var anchor = mesh_world_from_local[3].xyz;
+        var slots = 4u;
         if (m.clutter_fade.w > 0.5) {
             anchor = mcnk_cell_anchor(out.world_position.xyz);
+            slots = 3u;
         }
-        point_lit = point_light_sum(out.world_position.xyz, out.world_normal, anchor);
+        point_lit = point_light_sum(out.world_position.xyz, out.world_normal, anchor, slots);
     }
     var vc = vec4<f32>(1.0);
     var has_vc = false;

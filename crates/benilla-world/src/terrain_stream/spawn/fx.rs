@@ -11,12 +11,13 @@ use crate::particles;
 /// Unit intensity in the `PointLight` convention, which the packer's `/(4π)` undoes to exactly
 /// `diffuse_color × diffuse_intensity`; `wow_model.wgsl` applies the falloff `1/(0.7d + 0.03d²)`.
 const POINT_LIGHT_INTENSITY: f32 = 4.0 * std::f32::consts::PI;
-/// The ≤3-nearest selection radius (yd) around the lit unit's anchor, not a cutoff (a GL light has
+/// The nearest-lights selection radius (yd) around the lit unit's anchor, not a cutoff (a GL light has
 /// none; att(48 yd) ≈ 0.01), wide enough to reach a hall's fixtures ~20 yd from its centre.
 const POINT_LIGHT_RANGE: f32 = 48.0;
 
 /// The [`WorldPointLight`] for an authored M2 or WMO MOLT light, `color` its linear RGB. As in the
-/// reference it lights terrain, M2s and WMO walls, each taking its unit's ≤3 nearest, diffuse only.
+/// reference it lights terrain, M2s and WMO walls, diffuse only: a model takes its four nearest, a
+/// terrain chunk its three.
 pub fn point_light(color: [f32; 3], intensity_scale: f32) -> WorldPointLight {
     WorldPointLight {
         color,

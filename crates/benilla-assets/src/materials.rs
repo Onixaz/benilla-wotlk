@@ -798,6 +798,20 @@ mod tests {
         }
     }
 
+    /// The retained static pass and the material path choose and sum a model's lamps with one
+    /// function, copied since naga_oil cannot import it with its bindings.
+    #[test]
+    fn the_static_pass_sums_the_model_lamps_as_the_material_path() {
+        let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        let body = |src: &str| {
+            let at = src.find("fn point_light_sum(").expect("the sum");
+            let end = at + src[at..].find("\n}").expect("closed");
+            src[at..end].replace('\r', "")
+        };
+        assert_eq!(body(model), body(gx));
+    }
+
     /// Mode 0 draws no light, and every receive leaves its colour untouched then: the term is 1
     /// before any map is sampled.
     #[test]

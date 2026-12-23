@@ -136,7 +136,7 @@ pub enum ShadeSel {
     /// The base sits on MCSH-shadowed terrain: the reference's dim 0.5.
     Shaded,
     /// An authored M2 light rig (the glue create booth): the SH probe in slot 0 of the material's
-    /// own light buffer, on the reference's `Model2.bls` curve, plus up to three nearest point
+    /// own light buffer, on the reference's `Model2.bls` curve, plus the four nearest point
     /// lights; no sun or MCSH.
     Rig,
 }
