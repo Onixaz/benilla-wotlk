@@ -41,6 +41,7 @@ type PartRow = (
         Option<&'static RenderFade>,
         Option<&'static PendingAppearFade>,
         Option<&'static crate::scene_list::SceneKept>,
+        Has<super::park::ParkedMesh>,
     ),
 );
 
@@ -90,8 +91,9 @@ pub(super) fn apply_model_visibility(
     // Active parts (unparked, or parked with dynamic `MatAnim` / `BillboardCard` / `RenderFade`
     // state) are judged every frame: the reference reads the model alpha every frame
     // (`0x821ea3`-`0x821efd`). Static parked parts (~18k in a city) are already `Visibility::Hidden`
-    // and need re-judging only when camera, farclip, portal PVS, exterior windows, or debug
-    // toggles move, or when the part itself moved or its instance alpha changed.
+    // and need re-judging only when camera, farclip, portal PVS, exterior windows, shadow bands or
+    // debug toggles move, when the part itself moved or its instance alpha changed, or when the
+    // verdict on its body turned, as a change under a left-out body is not judged.
     mut active_parts: Query<
         PartRow,
         Or<(
@@ -152,7 +154,7 @@ pub(super) fn apply_model_visibility(
     mut removed_render_fade: RemovedComponents<RenderFade>,
     mut removed_pending_appear: RemovedComponents<PendingAppearFade>,
     changed_instances: Query<(), Changed<WmoPortalInstance>>,
-    mut last_static_key: Local<Option<(Option<Vec3>, Option<Vec3>, f32)>>,
+    mut last_static_key: Local<Option<(Option<Vec3>, Option<Vec3>, f32, bool)>>,
     // A building's MLIQ surfaces: a `WmoGroupVis` but no `ModelPart`, so none of the submesh
     // rules. A query here rather than a second writer, so a culled room's water goes with it.
     mut group_only: Query<
@@ -177,6 +179,7 @@ pub(super) fn apply_model_visibility(
     // The placement the camera stands in, exempt from its own window gate.
     let own_instance = inputs.claim.0.map(|c| c.room.instance);
     // Parallel over the resident model submeshes (~29k in a city); every write is change-gated.
+    let owed = shown.owed();
     shown.begin();
     bodies.begin();
     let bodies = &*bodies;
@@ -196,7 +199,7 @@ pub(super) fn apply_model_visibility(
         exterior,
         far_side,
         card,
-        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept),
+        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, _),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>|
      -> Walked {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
@@ -393,13 +396,15 @@ pub(super) fn apply_model_visibility(
     };
     let walk = |queue: &mut crate::scene_draw::WalkQueue,
                 row: bevy::ecs::query::QueryItem<'_, '_, PartRow>| {
-        queue.take(row.0, judge(row));
+        let (entity, .., (.., parked)) = &row;
+        queue.take(*entity, *parked, judge(row));
     };
     let share = || shown.queue();
     active_parts
         .par_iter_mut()
         .for_each_init(share, |queue, row| walk(queue, row));
-    let static_key = (cam_pos, cam_fwd, inputs.view.farclip);
+    let bands = inputs.casts.bands();
+    let static_key = (cam_pos, cam_fwd, inputs.view.farclip, bands);
     let static_dirty = *last_static_key != Some(static_key)
         || inputs.windows.is_changed()
         || inputs.debug.is_changed()
@@ -412,28 +417,17 @@ pub(super) fn apply_model_visibility(
             .par_iter_mut()
             .for_each_init(share, |queue, row| walk(queue, row));
     } else {
+        // Each once, whatever named it: a batch handed over twice draws twice.
+        let mut named = owed;
+        named.extend(&moved_parked);
+        named.extend(&changed_fade_parts);
+        named.extend(&changed_base_model);
+        named.extend(removed_render_fade.read());
+        named.extend(removed_pending_appear.read());
+        named.sort_unstable();
+        named.dedup();
         let queue = &mut *shown.queue();
-        for e in &moved_parked {
-            if let Ok(row) = parked_static.get_mut(e) {
-                walk(queue, row);
-            }
-        }
-        for e in &changed_fade_parts {
-            if let Ok(row) = parked_static.get_mut(e) {
-                walk(queue, row);
-            }
-        }
-        for e in &changed_base_model {
-            if let Ok(row) = parked_static.get_mut(e) {
-                walk(queue, row);
-            }
-        }
-        for e in removed_render_fade.read() {
-            if let Ok(row) = parked_static.get_mut(e) {
-                walk(queue, row);
-            }
-        }
-        for e in removed_pending_appear.read() {
+        for e in named {
             if let Ok(row) = parked_static.get_mut(e) {
                 walk(queue, row);
             }
@@ -1465,17 +1459,24 @@ mod tests {
         Hidden,
     }
 
-    /// The park and the walk, in the scene's order, under a camera that never moves.
+    /// The park, the walk and what it takes up, in the scene's order, under a camera that never
+    /// moves.
     fn parking_app() -> App {
         let mut app = visibility_base();
-        app.add_systems(
-            Update,
-            (
-                super::super::park::park_hidden_parts,
-                apply_model_visibility,
-            )
-                .chain(),
-        );
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<WowModelMaterial>()
+            .init_resource::<crate::liquid::WaterIndex>()
+            .init_resource::<crate::liquid::Underwater>()
+            .init_resource::<crate::straddle::WaterClips>()
+            .add_systems(
+                Update,
+                (
+                    super::super::park::park_hidden_parts,
+                    apply_model_visibility,
+                    super::super::take_up_shown,
+                )
+                    .chain(),
+            );
         app.world_mut().spawn((
             WorldCamera,
             GlobalTransform::IDENTITY,
@@ -1619,5 +1620,64 @@ mod tests {
                 assert!(!meshed(&app, batch), "{held:?}, {away:?}: parked again");
             }
         }
+    }
+
+    /// A batch taken up is on the side of the water it stands on that frame, the transparents of the
+    /// eye's far side drawing ahead of the water: its own opaque material has none.
+    #[test]
+    fn a_batch_taken_up_takes_its_side_of_the_water_that_frame() {
+        let mut app = parking_app();
+        let (_, batch) = parked_batch(&mut app, Held::Instance);
+        app.world_mut().entity_mut(batch).insert((
+            super::super::FarSideOfWater,
+            MeshMaterial3d::<WowModelMaterial>(Handle::default()),
+        ));
+        let far = |app: &App| {
+            let batch = app.world().entity(batch);
+            batch.contains::<super::super::FarSideOfWater>()
+        };
+        app.update();
+        assert!(far(&app), "parked: passed over");
+        release(&mut app, batch, Held::Instance);
+        app.update();
+        assert!(meshed(&app, batch) && !far(&app));
+    }
+
+    /// The bands gather the doodads by their own box, whatever the culls left out (`0x7bb9d0`):
+    /// a parked doodad back in range behind the camera goes to them on the frame they come on.
+    #[test]
+    fn a_parked_left_out_doodad_casts_on_the_frame_the_bands_come_on() {
+        use crate::scene_list::SceneKept;
+        let mut app = parking_app();
+        let part = ModelPart {
+            kind: ModelKind::Doodad,
+            blend: ModelBlend::Opaque,
+        };
+        let mesh = Mesh3d(Handle::default());
+        let out = (part, SceneKept(false), mesh, Visibility::Inherited);
+        let far = GlobalTransform::from_xyz(0.0, 0.0, -1.0e6);
+        let doodads: Vec<Entity> = (0..LEFT_OUT_TURN)
+            .map(|_| app.world_mut().spawn((out.clone(), far)).id())
+            .collect();
+        for _ in 0..LEFT_OUT_TURN + 40 {
+            app.update();
+        }
+        assert!(doodads.iter().all(|&d| !meshed(&app, d)), "parked");
+        for &d in &doodads {
+            let near = GlobalTransform::from_xyz(0.0, 0.0, -10.0);
+            *app.world_mut().get_mut::<GlobalTransform>(d).unwrap() = near;
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        let bands = crate::ext_shadow::EntityCasts::new(3, Vec3::NEG_Y, None);
+        app.insert_resource(bands);
+        app.update();
+        let left = app
+            .world_mut()
+            .resource_mut::<crate::scene_draw::ShownParts>()
+            .left();
+        assert_eq!(left.len(), doodads.len(), "each, once");
+        assert!(left.iter().all(|&(d, kept)| !kept && meshed(&app, d)));
     }
 }

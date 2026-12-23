@@ -1,9 +1,10 @@
 //! Parking hidden world submeshes: a model part hidden, or on a body the scene cull left out, for
 //! [`PARK_AFTER_FRAMES`] puts its `Mesh3d` down, leaving every Bevy per-`Mesh3d` sweep, and picks it
-//! up once it is drawn again. This runs after the scene's culls and before the model walk, so a
-//! body the cull keeps again draws on that frame; a part its own [`Visibility`] hid is judged on
-//! the last walk's and draws a frame after. The `Mesh3d` is back before specialization and the
-//! views' fill: inserted after the fill on a visible entity, it trips Bevy's
+//! up on the frame it is drawn again. This runs after the scene's culls and before the model walk:
+//! a part of a body the cull keeps again has its mesh ahead of the walk, one its own [`Visibility`]
+//! hid is owed to the walk ([`ShownParts::owe`]), and any parked part the walk leaves to the draws
+//! takes its mesh up behind it ([`super::take_up_shown`]). The `Mesh3d` is back before specialization and
+//! the views' fill: inserted after the fill on a visible entity, it trips Bevy's
 //! `specialize_material_meshes` tick unwrap. A placed doodad's own cull parks nothing, as it moves
 //! with every turn of the camera, but its keeping a parked one picks the mesh up. Parts on a render
 //! layer of their own (a portrait booth's, whose bake window is four frames) never park.
@@ -15,6 +16,7 @@ use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
 use super::ModelPart;
+use crate::scene_draw::ShownParts;
 use crate::scene_list::{SceneCast, SceneKept};
 
 /// Consecutive hidden frames before a part parks, half a second at 60 Hz, so a glance costs
@@ -36,8 +38,9 @@ pub struct HiddenSince(pub u32);
 /// Parks the long-hidden and unparks the shown. Only flips are read (a city holds ~25k parts): a
 /// part whose own [`Visibility`] moved, or that hangs under a node whose did or whose cull's
 /// verdict did, is judged up its live chain; a hide stamps its run and queues the deadline, which
-/// parks the part if it is still hidden under that stamp. A part despawned before these commands
-/// apply has nothing to park, so they skip it.
+/// parks the part if it is still hidden under that stamp. A parked one its own hide keeps down is
+/// owed to the walk, which passed over what changed on it while its body was away. A part despawned
+/// before these commands apply has nothing to park, so they skip it.
 #[allow(clippy::type_complexity)]
 pub(super) fn park_hidden_parts(
     mut commands: Commands,
@@ -60,6 +63,7 @@ pub(super) fn park_hidden_parts(
     >,
     children: Query<&Children>,
     scene: crate::scene_draw::SceneShown,
+    mut shown: ResMut<ShownParts>,
     // A parked batch whose own cull moved: a placed doodad's.
     judged: Query<(Entity, &SceneKept), (With<ParkedMesh>, With<ModelPart>, Changed<SceneKept>)>,
     mut parts: Query<
@@ -88,21 +92,16 @@ pub(super) fn park_hidden_parts(
             continue; // a joint or an effect, no part
         };
         if scene.batch_posed(entity) {
-            if let Some(parked) = parked {
-                commands
-                    .entity(entity)
-                    .try_insert(Mesh3d(parked.0.clone()))
-                    .try_remove::<ParkedMesh>()
-                    // Bevy's `Mesh3d` add hook pushes a `VisibilityClass` entry on every re-add
-                    // and a view lists an entity once per entry, so each cycle would
-                    // draw the part once more; dedup after the hook has run.
-                    .queue_silenced(dedup_visibility_class);
-            }
             // Its count starts again at the next hide.
-            if since.is_some() {
+            if parked.is_some() {
+                commands.entity(entity).queue_silenced(take_up_mesh);
+            } else if since.is_some() {
                 commands.entity(entity).try_remove::<HiddenSince>();
             }
             continue;
+        }
+        if parked.is_some() {
+            shown.owe(entity);
         }
         // Hidden already: another node of its chain moved.
         if since.is_some() {
@@ -117,12 +116,11 @@ pub(super) fn park_hidden_parts(
         if !kept.0 || scene.batch_posed(entity) {
             continue; // left out, or taken up above
         }
-        if let Ok((_, Some(parked), _)) = parts.get_mut(entity) {
+        if let Ok((_, Some(_), _)) = parts.get_mut(entity) {
             commands
                 .entity(entity)
-                .try_insert((Mesh3d(parked.0.clone()), HiddenSince(now)))
-                .try_remove::<ParkedMesh>()
-                .queue_silenced(dedup_visibility_class);
+                .queue_silenced(take_up_mesh)
+                .try_insert(HiddenSince(now));
             due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
         }
     }
@@ -144,6 +142,18 @@ pub(super) fn park_hidden_parts(
                 .try_remove::<Mesh3d>();
         }
     }
+}
+
+/// Gives a parked part its mesh back, and its count starts again at the next hide.
+pub(super) fn take_up_mesh(mut part: EntityWorldMut) {
+    let Some(parked) = part.take::<ParkedMesh>() else {
+        return;
+    };
+    part.remove::<HiddenSince>();
+    part.insert(Mesh3d(parked.0));
+    // Bevy's `Mesh3d` add hook pushes a `VisibilityClass` entry on every re-add and a view lists an
+    // entity once per entry, so each cycle would draw the part once more.
+    dedup_visibility_class(part);
 }
 
 /// Leaves one entry per class in an entity's [`VisibilityClass`].
@@ -192,6 +202,7 @@ mod tests {
         fn new(w: &mut World) -> Self {
             let mut sys: Box<dyn System<In = (), Out = ()>> =
                 Box::new(IntoSystem::into_system(park_hidden_parts));
+            w.init_resource::<ShownParts>();
             sys.initialize(w);
             Self(sys)
         }

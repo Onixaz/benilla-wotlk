@@ -835,6 +835,47 @@ type PartItem<'a> = (
 
 /// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
 /// reactive path passes `None`.
+/// Gives each parked batch the model walk left to the draws its mesh for this frame's fill, the draw
+/// reading the flag and the alpha as it draws (`0x821c7f`, `0x821ea3`-`0x821efd`), on the side of
+/// the water it stands on, which [`classify_water_side`] passes over while it is parked.
+#[allow(clippy::type_complexity)] // `PartItem`'s query
+pub(crate) fn take_up_shown(
+    mut shown: ResMut<crate::scene_draw::ShownParts>,
+    interleave: crate::particles::WaterInterleave,
+    clips: Res<crate::straddle::WaterClips>,
+    mut twins: ResMut<FarSideTwins>,
+    mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut commands: Commands,
+    mut parts: Query<
+        (
+            Entity,
+            &GlobalTransform,
+            Option<&bevy::camera::visibility::RenderLayers>,
+            &mut MeshMaterial3d<WowModelMaterial>,
+            Has<crate::model_fade::DoodadFade>,
+            Has<FarSideOfWater>,
+            Option<&MeshTag>,
+            Has<crate::straddle::StraddlesWater>,
+        ),
+        Without<crate::straddle::StraddleTwinOf>,
+    >,
+) {
+    for batch in shown.unparked() {
+        if let Ok(item) = parts.get_mut(batch) {
+            classify_part(
+                &interleave,
+                &clips,
+                &mut twins,
+                &mut materials,
+                &mut commands,
+                None,
+                item,
+            );
+        }
+        commands.entity(batch).queue_silenced(park::take_up_mesh);
+    }
+}
+
 /// The billboard cards [`classify_water_side`] re-classifies: a card moves with its owner
 /// (`BillboardCard::re_place`, a card write) or along its own translation track; its scale pulse
 /// changes the transform without moving it, and re-classifies nothing.
@@ -1055,7 +1096,9 @@ pub fn plugin(app: &mut App) {
     // reads is decided in the world update ahead of the scene.
     app.add_systems(
         PostUpdate,
-        visibility::apply_model_visibility.in_set(ModelVisSet),
+        (visibility::apply_model_visibility, take_up_shown)
+            .chain()
+            .in_set(ModelVisSet),
     );
     // `WOW_VIS_TRACE=<label>` traces one model's placements.
     if let Some(trace) = visibility::VisTrace::from_env() {

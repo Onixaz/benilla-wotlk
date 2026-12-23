@@ -2340,6 +2340,30 @@ fn nothing_shows_or_hides_a_body_between_the_model_walk_and_the_views_fill() {
     );
 }
 
+/// What the park and the model walk take up is drawn that frame (`0x821a20` reads the flag and the
+/// alpha as it draws): the park, the walk, the take-up and the views' fill run in a declared order,
+/// which applies the commands of each before the next.
+#[test]
+fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    let (park, walk, taken, fill) = (
+        "::model_render::park::park_hidden_parts",
+        "::model_render::visibility::apply_model_visibility",
+        "::model_render::take_up_shown",
+        "::scene_draw::world_view::fill_world_views",
+    );
+    if !post.systems.values().any(|s| s.name.ends_with(walk)) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(declared_before(&post, park, walk), "the park, the walk");
+    assert!(declared_before(&post, walk, taken), "the walk, the take-up");
+    assert!(declared_before(&post, taken, fill), "the take-up, the fill");
+}
+
 /// The systems that write a `Visibility` between the model walk and the views' fill, each on
 /// entities no model batch is or hangs under: the liquid surfaces, the horizon areas, the particles'
 /// model instances and the pipeline warm-up's own meshes.

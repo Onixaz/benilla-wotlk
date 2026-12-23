@@ -29,6 +29,8 @@ pub(super) struct Judged {
 #[derive(Default)]
 pub(crate) struct WalkQueue {
     parts: Vec<LeftPart>,
+    /// The parked ones among them, which take their mesh up ahead of the fill.
+    parked: Vec<Entity>,
     counts: WalkCounts,
 }
 
@@ -55,14 +57,17 @@ pub(crate) enum Walked {
 }
 
 impl WalkQueue {
-    /// Takes the walk's answer on `entity`.
-    pub fn take(&mut self, entity: Entity, walked: Walked) {
+    /// Takes the walk's answer on `entity`, its mesh put down or not.
+    pub fn take(&mut self, entity: Entity, parked: bool, walked: Walked) {
         self.counts.walked += 1;
         self.counts.judged += usize::from(walked != Walked::LeftOut);
         if let Walked::Left { kept } = walked {
             self.counts.handed += 1;
             let kept = Some(kept);
             self.parts.push(LeftPart { entity, kept });
+            if parked {
+                self.parked.push(entity);
+            }
         }
     }
 }
@@ -71,6 +76,9 @@ impl WalkQueue {
 /// culls kept, those of the ones a shadow map alone takes, and the ones spawned since it ran.
 #[derive(Resource, Default)]
 pub struct ShownParts {
+    /// The parked batches under a body whose verdict turned since the last walk, which judges them
+    /// again: it turned them away unjudged while the body was left out.
+    owed: Vec<Entity>,
     walked: Parallel<WalkQueue>,
     late: Vec<Entity>,
     pub(super) all: Vec<LeftPart>,
@@ -85,8 +93,24 @@ impl ShownParts {
         self.all.clear();
         for queue in self.walked.iter_mut() {
             queue.parts.clear();
+            queue.parked.clear();
             queue.counts = WalkCounts::default();
         }
+    }
+
+    /// Has the next walk judge the parked `batch` again.
+    pub(crate) fn owe(&mut self, batch: Entity) {
+        self.owed.push(batch);
+    }
+
+    /// The parked batches owed a judgement, taken off.
+    pub(crate) fn owed(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.owed)
+    }
+
+    /// The parked batches the walk left to the draws.
+    pub(crate) fn unparked(&mut self) -> impl Iterator<Item = Entity> + '_ {
+        self.walked.iter_mut().flat_map(|q| q.parked.drain(..))
     }
 
     /// The calling thread's share of the walk.
