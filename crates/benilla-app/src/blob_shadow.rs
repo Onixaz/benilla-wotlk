@@ -747,7 +747,7 @@ mod tests {
                     Vec3::new(q, 0.0, q),
                     Vec3::new(-q, 0.0, q),
                 ],
-                vec![[0, 1, 2], [0, 2, 3]],
+                vec![[0, 2, 1], [0, 3, 2]],
             ),
         ));
         // The display's row holds the Stand clip's box.

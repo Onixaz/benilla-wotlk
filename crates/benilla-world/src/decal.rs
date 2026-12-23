@@ -3,7 +3,7 @@
 //! clipped to it and emitted as world-space [`EffectVertex`] triangles with planar top-down UVs, so
 //! a vertical face smears its texel column as in the reference. They are coplanar with the drawn
 //! surface only through the world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`). Collector flags:
-//! the ring `0x200122`, the blob shadow `0x2f0122`, which adds liquid; liquid is not a receiver
+//! the ring `0x200122`, the blob shadow `0x220122`, which adds liquid; liquid is not a receiver
 //! here yet. The reticle alone also lands on a GameObject's world model ([`ObjectDecal`]).
 
 use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};
@@ -119,6 +119,14 @@ pub(crate) fn project_decal(
     out.len() > start
 }
 
+/// Whether a face takes ground decals by the way it points: the reference drops the ones that face
+/// down (`0x7e34bd`-`0x7e34de`), so a storey's underside shows none of what stands on it. An upright
+/// face stays; the tolerance keeps one whose world corners rounded it a hair downwards.
+fn faces_up_or_out([a, b, c]: [Vec3; 3]) -> bool {
+    let normal = (b - a).cross(c - a);
+    normal.y >= -0.01 * normal.length()
+}
+
 /// Every receiving triangle whose bounds meet `gather`.
 fn for_each_surface_tri(
     surfaces: &Query<&Collider, With<GroundDecalSurface>>,
@@ -127,7 +135,11 @@ fn for_each_surface_tri(
 ) {
     for collider in surfaces {
         // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
-        for_each_collider_tri(collider, gather, &mut f);
+        for_each_collider_tri(collider, gather, |tri| {
+            if faces_up_or_out(tri) {
+                f(tri);
+            }
+        });
     }
 }
 
@@ -346,7 +358,9 @@ impl ObjectDecal<'_, '_> {
             let corners = gather.vertices().map(|v| to_local.transform_point3(v));
             for_each_collider_tri(&surface.0, &ParryAabb::from_points(corners), |tri| {
                 let tri = tri.map(|p| pose.transform_point3(p));
-                emit_tri(out, tri, frame, &alpha, &uv);
+                if faces_up_or_out(tri) {
+                    emit_tri(out, tri, frame, &alpha, &uv);
+                }
             });
         }
         out.len() > start
@@ -481,6 +495,33 @@ mod tests {
         assert_eq!(patch.covers.map(|(_, count)| count), Some(2));
     }
 
+    /// A storey takes a decal on its floor and its wall, and none on its underside.
+    #[test]
+    fn a_face_that_points_down_takes_no_decal() {
+        use bevy::ecs::system::SystemState;
+        let (a, b, c) = (
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 0.5),
+            Vec3::new(0.5, 0.0, 0.0),
+        );
+        let up = Vec3::new(0.0, 0.5, 0.0);
+        let taken = |tri: [Vec3; 3]| {
+            let mut world = World::new();
+            world.spawn((
+                Collider::trimesh(tri.to_vec(), vec![[0, 1, 2]]),
+                GroundDecalSurface,
+            ));
+            let mut state: SystemState<Query<&Collider, With<GroundDecalSurface>>> =
+                SystemState::new(&mut world);
+            let surfaces = state.get(&world);
+            let mut out = Vec::new();
+            project_decal(&mut out, &surfaces, &frame(), |_| 1.0, |x, z| [x, z])
+        };
+        assert!(taken([a, b, c]), "a floor");
+        assert!(!taken([a, c, b]), "its underside");
+        assert!(taken([a, b, up]) && taken([a, up, b]), "a wall, either way");
+    }
+
     #[test]
     fn a_triangle_outside_the_box_clips_to_nothing() {
         let tri = [
@@ -507,7 +548,7 @@ mod tests {
                     Vec3::new(4.0, 1.0, 1.0),
                     Vec3::new(-4.0, 1.0, 1.0),
                 ],
-                vec![[0, 1, 2], [0, 2, 3]],
+                vec![[0, 2, 1], [0, 3, 2]],
             )),
             Transform::from_xyz(50.0, 10.0, -30.0)
                 .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
@@ -542,6 +583,16 @@ mod tests {
         for off in [Vec3::new(50.0, 14.0, -24.0), Vec3::new(60.0, 12.0, -24.0)] {
             assert!(world.run_system_once(project(off)).unwrap().is_empty());
         }
+        // Turned over in place, its face points down.
+        let mut poses = world.query::<&mut Transform>();
+        *poses.single_mut(&mut world).unwrap() = Transform::from_xyz(50.0, 14.0, -30.0)
+            .with_rotation(
+                Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                    * Quat::from_rotation_x(std::f32::consts::PI),
+            )
+            .with_scale(Vec3::splat(2.0));
+        let under = world.run_system_once(project(Vec3::new(50.0, 12.0, -24.0)));
+        assert!(under.unwrap().is_empty());
         // Every other decal lands on the map alone.
         let map_only = |decals: WorldDecal| {
             let at = DecalFrame {
