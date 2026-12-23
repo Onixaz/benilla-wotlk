@@ -13,9 +13,10 @@
 //!   The reference adds a 64×8 trapezoid ramp on a second stage whose combine is untraced; here the
 //!   ramp is a vertical vertex-alpha fade.
 //! - Box: a unit's is its `CreatureModelData` geometry box, joined with its mount's (`0x793aac`,
-//!   `0x71ed80`); a corpse's is its model's sequence 0 box (`0x793aeb`). The draw centres it on the
-//!   model's origin, scales it, holds each corner within 5 yd (`0x7e4480`), then yaw-rotates and
-//!   axis-aligned-bounds it. Vertically `+(h/2)` up and `-(5/3)(h/2)` down about the origin.
+//!   `0x71ed80`); a corpse's, or a fading body's whose unit is gone, is the drawn model's sequence 0
+//!   box (`0x793aeb`). The draw centres it on the model's origin, scales it, holds each corner
+//!   within 5 yd (`0x7e4480`), then yaw-rotates and axis-aligned-bounds it. Vertically `+(h/2)` up
+//!   and `-(5/3)(h/2)` down about the origin.
 //! - Appearance: multiply (`GL_DST_COLOR/GL_ZERO`, `EffectBlend::Multiply`), white vertices with
 //!   alpha = the model's base alpha (`+0x178`, `0x7e4936`). That carries the appear and despawn
 //!   fades, the first-person fade and the stealth or ghost aura fade, but not the M2 colour and
@@ -261,6 +262,7 @@ fn update_shadows(
     images: Res<Assets<Image>>,
     decals: WorldDecal,
     unit_alpha: benilla_world::model_fade::UnitRenderAlpha,
+    index: Res<crate::net::GuidIndex>,
     owners: Query<
         (
             Ref<Transform>,
@@ -269,12 +271,13 @@ fn update_shadows(
             Option<&crate::entities::mount::MountChild>,
             Option<&crate::net::ObjectStore>,
             Has<crate::entities::NoBlobShadow>,
+            Has<benilla_world::model_fade::DespawnFade>,
         ),
         Without<BlobShadow>,
     >,
     // The mounts whose model has landed.
     mounts: Query<
-        &NetEntity,
+        (&NetEntity, &ModelAnimations),
         (
             With<crate::entities::mount::MountBody>,
             With<ModelAnimations>,
@@ -295,23 +298,39 @@ fn update_shadows(
     let surface_count = decals.receiver_count();
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, net, mount_child, store, no_blob)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, net, mount_child, store, no_blob, fading)) = owners.get(shadow.owner)
+        else {
             // `sync_shadows` despawns it next frame.
             hide(&mut key);
             n_no_owner += 1;
             continue;
         };
         let corpse = net.kind == EntityKind::Corpse;
-        let skipped = if corpse {
-            // Bones are made without the flag `0x800` (`0x743840`, `0x793acf`), and a flags change
-            // makes the entity anew (`0x7061c9`), so the live bit is the entity's.
+        // The unit the walk finds by the entity's guid (`0x793a80`): none for a corpse, and a torn
+        // down unit's guid finds only the unit made again beside its fading body.
+        let found = if corpse {
+            None
+        } else if fading {
+            store
+                .and_then(|s| index.0.get(&s.0.object_guid()?))
+                .and_then(|&e| owners.get(e).ok())
+                .map(|(_, _, net, mount, store, ..)| (net.display_id, mount, store))
+        } else {
+            Some((net.display_id, mount_child, store))
+        };
+        // The entity lacks the flag `0x800` (`0x793a8e`, `0x793acf`). Bones are made without it
+        // (`0x743840`), and a flags change makes the entity anew (`0x7061c9`), so the live bit tells.
+        let flagless = if corpse {
             store.is_some_and(|s| s.0.corpse_is_bones())
         } else {
-            // The walk skips a unit made without the flag `0x800` (`0x793a8e`) and one whose
-            // `UNIT_FIELD_BYTES_1` byte 0 is 9, submerged (`0x793a9d`); a rider's are its own.
-            no_blob || store.is_some_and(|s| s.0.unit_stand_state() == SUBMERGED)
+            no_blob
         };
-        if skipped {
+        // A found unit whose `UNIT_FIELD_BYTES_1` byte 0 is 9, submerged (`0x793a9d`); a rider's is
+        // its own.
+        let submerged = found
+            .and_then(|(_, _, store)| store)
+            .is_some_and(|s| s.0.unit_stand_state() == SUBMERGED);
+        if flagless || submerged {
             hide(&mut key);
             n_flagged += 1;
             continue;
@@ -325,9 +344,11 @@ fn update_shadows(
         }
         // Settled: the shadow of an unmounted owner whose transform, model and display stand still,
         // at the same alpha over the same surfaces, would place the same box (most units in a city
-        // stand). A rider reads its mount's scale, so it still checks `key_changed` below.
+        // stand). A rider reads its mount's scale and a fading body the unit its guid finds, so they
+        // still check `key_changed` below.
         let alpha = unit_alpha.get(shadow.owner);
         if key.placed
+            && !fading
             && !key.mounted
             && mount_child.is_none()
             && !unit.is_changed()
@@ -341,20 +362,25 @@ fn update_shadows(
         }
         // Until the mount's model lands, the rider stands on its feet by its own box.
         let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
-        let raw = if corpse {
-            // Sequence 0's box (`0x793aeb`), by the same fallback a missing one takes (`0x82cf1e`).
-            let stand = catalog.as_deref().map_or(0, |c| anims.resolve(0, &c.0).id);
-            anims.find(stand).map(|c| [c.bounds_min, c.bounds_max])
-        } else {
+        let raw = if let Some((display, child, store)) = found {
             // The mount's row joins only while `UNIT_FIELD_MOUNTDISPLAYID` is above 0 (`0x71eddc`).
             let seated = store.is_some_and(|s| s.0.unit_mount_display_id() as i32 > 0);
-            let mount = mount.filter(|_| seated).and_then(|m| m.display_id);
+            let ridden = child
+                .filter(|_| seated)
+                .and_then(|mc| mounts.get(mc.0).ok())
+                .and_then(|(m, _)| m.display_id);
             creatures
                 .as_deref()
-                .map(|c| to_model_space(c.unit_box(net.display_id, mount)))
+                .map(|c| to_model_space(c.unit_box(display, ridden)))
+        } else {
+            // The drawn model's sequence 0 box (`0x793aeb`), by the same fallback a missing one takes
+            // (`0x82cf1e`); a mounted body's is its mount's.
+            let drawn = mount.map_or(&*anims, |(_, m)| m);
+            let stand = catalog.as_deref().map_or(0, |c| drawn.resolve(0, &c.0).id);
+            drawn.find(stand).map(|c| [c.bounds_min, c.bounds_max])
         };
         // Mounted, the drawn model is the mount's, at its scale.
-        let scale = (unit.scale.x * mount.map_or(1.0, |m| m.scale)).max(0.0);
+        let scale = (unit.scale.x * mount.map_or(1.0, |(m, _)| m.scale)).max(0.0);
         let Some([box_min, box_max]) = raw.and_then(|raw| shadow_box(raw, scale)) else {
             hide(&mut key);
             n_no_box += 1;
