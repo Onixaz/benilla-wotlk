@@ -1034,7 +1034,7 @@ pub(super) fn sync_glue_scene(
         // The per-instance tint region: the glue character's modulate colour is read from here.
         tint_mirrors.0.insert("glue_scene", light.clone());
         // The mat-anim delta table: the scene's materials sample `matanim[slot]` from this buffer.
-        // The portrait booths stay off it ([`MatAnimMirrors`]): a bake photographs one instant.
+        // The round portraits stay off it ([`MatAnimMirrors`]): a bake photographs one instant.
         anim_mirrors.0.insert("glue_scene", light.clone());
         blob.write(&queue, &light);
         scene.fog = fog;
@@ -1470,19 +1470,7 @@ pub(super) fn sync_glue_booth(
                     .as_ref()
                     .map(|m| relight(m, scene, booth_light, materials)),
             };
-        let mut booth_parts = Vec::with_capacity(bake.parts.len());
-        for p in &bake.parts {
-            booth_parts.push(BoothPart {
-                sort: p.sort,
-                skinned: p.skinned_mesh.clone(),
-                static_mesh: p.static_mesh.clone(),
-                material: relight(&p.material, &mut scene, &mut booth_light, &mut materials),
-                twins: relight_twins(&p.twins, &mut scene, &mut booth_light, &mut materials),
-                alpha_anim: p.loops.alpha.clone(),
-                mat_anim: false,
-            });
-        }
-        // A rider's or card's texture transform and tint run on the scene's lane, as the scene's
+        // A batch's texture transform and tint run on the scene's lane, as the scene's
         // own batches do; only on the scene's relit variants, since a studio variant is shared
         // with the stills.
         let mut lane = |loops: &PreviewLoops,
@@ -1500,6 +1488,23 @@ pub(super) fn sync_glue_booth(
                 materials,
             )
         };
+        let booth_parts: Vec<BoothPart> = bake
+            .parts
+            .iter()
+            .map(|p| {
+                let material = relight(&p.material, &mut scene, &mut booth_light, &mut materials);
+                let twins = relight_twins(&p.twins, &mut scene, &mut booth_light, &mut materials);
+                BoothPart {
+                    sort: p.sort,
+                    skinned: p.skinned_mesh.clone(),
+                    static_mesh: p.static_mesh.clone(),
+                    mat_anim: lane(&p.loops, &material, &twins, &mut materials),
+                    material,
+                    twins,
+                    alpha_anim: p.loops.alpha.clone(),
+                }
+            })
+            .collect();
         let booth_riders: Vec<BoothRider> = bake
             .riders
             .iter()
@@ -1645,10 +1650,10 @@ pub(super) fn sync_glue_booth(
     ));
 }
 
-/// Registers a relit rider's or card's texture transform and tint on the UV and tint lane, on its
+/// Registers a relit batch's texture transform and tint on the UV and tint lane, on its
 /// steady material and its blend twin alike, as the scene's batches are. `true` when the part must
 /// carry the draw gate's marker.
-fn register_preview_loops(
+pub(super) fn register_preview_loops(
     loops: &PreviewLoops,
     material: &Handle<WowModelMaterial>,
     twins: &BoothTwins,
@@ -1698,6 +1703,12 @@ pub(super) fn sync_glue_pet(
     creatures: Option<Res<Creatures>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+    // The scene's UV and tint lane, which the pet's loops join.
+    (mut uv_reg, mut tint_reg, mut anim_table): (
+        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+        ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
+        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+    ),
 ) {
     let Some(scene) = scene.as_deref_mut() else {
         return;
@@ -1750,34 +1761,54 @@ pub(super) fn sync_glue_pet(
             blend: t.blend.as_ref().map(|m| relight(m, variants, materials)),
             zfill: t.zfill.as_ref().map(|m| relight(m, variants, materials)),
         };
+    let mut lane = |loops: &PreviewLoops,
+                    material: &Handle<WowModelMaterial>,
+                    twins: &BoothTwins,
+                    materials: &mut Assets<WowModelMaterial>| {
+        register_preview_loops(
+            loops,
+            material,
+            twins,
+            (&mut uv_reg, &mut tint_reg, &mut anim_table),
+            materials,
+        )
+    };
     let booth_parts: Vec<BoothPart> = pet
         .parts
         .iter()
-        .map(|p| BoothPart {
-            sort: p.sort,
-            skinned: p.skinned_mesh.clone(),
-            static_mesh: p.static_mesh.clone(),
-            material: relight(&p.material, &mut scene.variants, &mut materials),
-            alpha_anim: p.loops.alpha.clone(),
-            twins: relight_twins(&p.twins, &mut scene.variants, &mut materials),
-            mat_anim: false,
+        .map(|p| {
+            let material = relight(&p.material, &mut scene.variants, &mut materials);
+            let twins = relight_twins(&p.twins, &mut scene.variants, &mut materials);
+            BoothPart {
+                sort: p.sort,
+                skinned: p.skinned_mesh.clone(),
+                static_mesh: p.static_mesh.clone(),
+                mat_anim: lane(&p.loops, &material, &twins, &mut materials),
+                material,
+                alpha_anim: p.loops.alpha.clone(),
+                twins,
+            }
         })
         .collect();
     let booth_billboards: Vec<BoothBillboardSpec> = pet
         .billboards
         .iter()
-        .map(|b| BoothBillboardSpec {
-            sort: b.sort,
-            origin: b.origin,
-            attached: false,
-            mesh: b.mesh.clone(),
-            material: relight(&b.material, &mut scene.variants, &mut materials),
-            bone: b.bone,
-            offset: b.offset,
-            kind: b.kind,
-            twins: relight_twins(&b.twins, &mut scene.variants, &mut materials),
-            alpha_anim: b.loops.alpha.clone(),
-            mat_anim: false,
+        .map(|b| {
+            let material = relight(&b.material, &mut scene.variants, &mut materials);
+            let twins = relight_twins(&b.twins, &mut scene.variants, &mut materials);
+            BoothBillboardSpec {
+                sort: b.sort,
+                origin: b.origin,
+                attached: false,
+                mesh: b.mesh.clone(),
+                mat_anim: lane(&b.loops, &material, &twins, &mut materials),
+                material,
+                bone: b.bone,
+                offset: b.offset,
+                kind: b.kind,
+                twins,
+                alpha_anim: b.loops.alpha.clone(),
+            }
         })
         .collect();
     commands

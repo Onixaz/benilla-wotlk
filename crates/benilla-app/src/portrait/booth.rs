@@ -24,8 +24,8 @@ pub(super) struct BoothPart {
     pub(super) twins: BoothTwins,
     /// Whether the builder registered this batch's material on the UV and tint lane. It records the
     /// registration, never re-tests the asset: the marker and the registration must be one fact.
-    /// True only for the glue scenes, which animate texture transforms per frame (over `md+0x74`);
-    /// portraits and panes are stills.
+    /// True for the glue scenes and the body panes, which animate texture transforms per frame (over
+    /// `md+0x74`); a round portrait is a still.
     pub(super) mat_anim: bool,
     /// The batch's transparent sort key, ranked inside its booth model.
     pub(super) sort: Option<benilla_formats::BatchSort>,
