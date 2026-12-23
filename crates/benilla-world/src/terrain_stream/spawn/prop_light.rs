@@ -58,6 +58,10 @@ pub struct RoomLamp {
     pub atten_end: f32,
 }
 
+/// Toward the light a room's direct word rides, in Bevy space: the fixed axis travels
+/// `(−0.30822, −0.30822, −0.9)` in WoW space (`0xaeedf0`).
+pub(crate) const INTERIOR_TO_LIGHT: Vec3 = Vec3::new(-0.30822, 0.9, -0.30822);
+
 /// The fixed-function light at world up that every lit particle of a model in a WMO room takes. A
 /// particle batch (TYPE 4) goes through a draw path that binds no vertex program, so it takes the
 /// device-light commit: the models' own `max(N·L, 0)` over the room's committed words. Slot 0 is the committed diffuse (the commit rebuilds
@@ -68,12 +72,11 @@ pub struct RoomLamp {
 pub fn interior_light_up(
     ambient: [f32; 3],
     diffuse: [f32; 3],
+    to_light: Vec3,
     ref_point: Vec3,
     lights: &[RoomLamp],
 ) -> [f32; 3] {
-    // Toward-light, Bevy space: the axis the diffuse word is on.
-    let axis = Vec3::new(-0.30822, 0.9, -0.30822).normalize();
-    let mut lit = Vec3::from_array(ambient) + Vec3::from_array(diffuse) * axis.y.max(0.0);
+    let mut lit = Vec3::from_array(ambient) + Vec3::from_array(diffuse) * to_light.y.max(0.0);
     for (dist, l) in nearest_lights(ref_point, lights) {
         let up_dot = (l.pos.y - ref_point.y) / dist.max(1e-4);
         if up_dot <= 0.0 {
@@ -103,14 +106,12 @@ fn nearest_lights(ref_point: Vec3, lights: &[RoomLamp]) -> Vec<(f32, &RoomLamp)>
     near
 }
 
-/// An interior light as its probe: the two words, the diffuse on the fixed axis (`0xaeedf0`).
+/// An interior prop's light as its probe: the two words, the diffuse on the fixed axis.
 pub fn fold_interior_probe(
     ambient: [f32; 3],
     diffuse: [f32; 3],
 ) -> [bevy::math::Vec4; crate::lighting::PROBE_ROWS] {
-    // Toward-light, Bevy space: wow (0.30822, 0.30822, 0.9) → (−y, z, −x).
-    let to_light = Vec3::new(-0.30822, 0.9, -0.30822);
-    crate::lighting::prop_probe_rows(ambient, diffuse, to_light)
+    crate::lighting::prop_probe_rows(ambient, diffuse, INTERIOR_TO_LIGHT)
 }
 
 #[cfg(test)]
@@ -124,7 +125,7 @@ mod tests {
         let sample = [70.0f32, 60.0, 50.0].map(|c| c / 255.0);
         let ambient = sample; // cap96 does not fire at max 70
         let diffuse = sample.map(|c| c * 2.4); // floor168 boosts 70 -> 168 uniformly
-        let got = interior_light_up(ambient, diffuse, Vec3::ZERO, &[]);
+        let got = interior_light_up(ambient, diffuse, INTERIOR_TO_LIGHT, Vec3::ZERO, &[]);
         for (k, s) in sample.into_iter().enumerate() {
             let want = s * 3.16;
             assert!(
@@ -160,9 +161,9 @@ mod tests {
             atten_end: 100.0,
         };
         let dark = [0.0; 3];
-        let below = interior_light_up(dark, dark, Vec3::ZERO, &[lamp(-5.0)]);
+        let below = interior_light_up(dark, dark, INTERIOR_TO_LIGHT, Vec3::ZERO, &[lamp(-5.0)]);
         assert_eq!(below, [0.0; 3], "a light under the floor lights nothing");
-        let above = interior_light_up(dark, dark, Vec3::ZERO, &[lamp(5.0)]);
+        let above = interior_light_up(dark, dark, INTERIOR_TO_LIGHT, Vec3::ZERO, &[lamp(5.0)]);
         // N·L = 1 straight overhead; GL attenuation 1/(0.7·5 + 0.03·25) = 1/4.25.
         for ch in above {
             assert!((ch - 1.0 / 4.25).abs() < 1e-5, "got {ch}");

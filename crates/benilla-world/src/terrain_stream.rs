@@ -45,6 +45,7 @@ use spawn::spawn_loaded_placements;
 use weld::{flush_hull_welds, HullWelds};
 pub use window::StreamWindow;
 // The WMO prop-light items, for the interior classifier and the app's WMO props.
+pub(crate) use spawn::prop_light::INTERIOR_TO_LIGHT;
 pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up, RoomLamp};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
