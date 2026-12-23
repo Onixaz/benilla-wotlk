@@ -486,6 +486,8 @@ impl FollowRig {
 /// Camera pitch clamp, ±89° (1.5533430576 rad), the same at every zoom: the reference has no
 /// separate first-person limit.
 pub(super) const CAM_PITCH_LIMIT: f32 = 89.0 * std::f32::consts::PI / 180.0;
+/// The first-person test's distance, yd (`[0xa1e308]`).
+const FIRST_PERSON_DISTANCE: f32 = 1.8315;
 /// Seconds the arm takes back out after a pull-in, `[0xa4040c]`: a fixed span, whatever the length.
 const CAM_RETURN_SECS: f32 = 2.0;
 /// How far a hit must come inside the arm to start a return, 1/9 yd (`[0xa1e354]`).
@@ -783,6 +785,25 @@ impl CameraControl {
     #[cfg(test)]
     pub(crate) fn target_distance_for_test(&self) -> f32 {
         self.target_distance
+    }
+
+    /// In first person (`0x5fe3a0`): the live distance (`[cam+0x118]`) is under 1.8315 yd. That is
+    /// the zoom as it glides, or the shorter arm a wall has pulled in (`0x6076fe`).
+    pub(crate) fn in_first_person(&self) -> bool {
+        let arm = self
+            .collision_arm
+            .arm_return
+            .map(|_| self.collision_arm.length);
+        arm.map_or(self.distance, |a| a.min(self.distance)) < FIRST_PERSON_DISTANCE
+    }
+
+    /// A rig at zoom `distance`, for a test of what reads it.
+    #[cfg(test)]
+    pub(crate) fn at_distance_for_test(distance: f32) -> Self {
+        Self {
+            distance,
+            ..default()
+        }
     }
 
     /// The TurnOrAction channel, `[input+4] & 1`, for readers outside the player: the vehicle aim
@@ -2302,6 +2323,24 @@ mod tests {
         );
         assert_eq!(arm.step(6.0, 6.0, CAM_RETURN_SECS / 2.0), 6.0, "landed");
         assert!(arm.arm_return.is_none(), "the return ends on landing");
+    }
+
+    /// First person reads the live distance (`0x5fe3a0`), strictly under 1.8315 yd: not a zoom still
+    /// gliding in, and also an arm a wall holds that short (`0x6076fe`).
+    #[test]
+    fn first_person_is_the_live_distance_under_the_bound() {
+        let mut rig = CameraControl::at_distance_for_test(FIRST_PERSON_DISTANCE);
+        assert!(!rig.in_first_person(), "the bound itself is third person");
+        rig.target_distance = 0.0;
+        assert!(!rig.in_first_person(), "the glide has not got there");
+        rig.distance = 1.8;
+        assert!(rig.in_first_person());
+
+        rig.distance = 6.0;
+        rig.collision_arm.step(1.0, 6.0, 0.01);
+        assert!(rig.in_first_person(), "a wall holds the camera at 1 yd");
+        rig.collision_arm.step(6.0, 6.0, CAM_RETURN_SECS);
+        assert!(!rig.in_first_person(), "clear of it, back at the zoom");
     }
 
     /// Stepping in frames lands where the one long step does: the span is seconds, not frames.
