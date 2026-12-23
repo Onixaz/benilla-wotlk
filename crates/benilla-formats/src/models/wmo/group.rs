@@ -707,6 +707,13 @@ fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<
     Some(colors)
 }
 
+/// Whether texture 1 repeats in U and V: MOMT flag `0x40` clamps U and `0x80` V. All three drawers
+/// set it (`0x7a959c`, `0x7ac949`, `0x7acc14`) through `0x685d40`, whose bits GL reads as
+/// REPEAT or CLAMP_TO_EDGE (`0x69d66e`).
+fn texture1_wrap(flags: u32) -> (bool, bool) {
+    (flags & 0x40 == 0, flags & 0x80 == 0)
+}
+
 /// Build one group's render submeshes against `root`; empty if the bytes are not a group.
 pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<RenderSubmesh>> {
     let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
@@ -819,6 +826,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .flatten();
             submesh.window = flags & 0x20 != 0;
             submesh.wmo_unified = law.unified;
+            (submesh.wrap_x, submesh.wrap_y) = texture1_wrap(flags);
             let texture2 = material
                 .map(|m| m.get_texture2_index(&root.texture_offset_index_map))
                 .and_then(|i| root.textures.get(i as usize))
@@ -935,6 +943,15 @@ mod tests {
 
     /// A root without MOHD `0x4`: `groupLiquid` and the tiles carry the type nibble.
     const LEGACY: WmoLiquidRule = WmoLiquidRule { mohd_ids: false };
+
+    /// MOMT `0x40` clamps texture 1 in U and `0x80` in V, each on its own.
+    #[test]
+    fn momt_flags_clamp_texture_1() {
+        assert_eq!(texture1_wrap(0x3f), (true, true));
+        assert_eq!(texture1_wrap(0x40), (false, true));
+        assert_eq!(texture1_wrap(0x80), (true, false));
+        assert_eq!(texture1_wrap(0xc0), (false, false));
+    }
 
     /// `0x7d7380`: a TRANS vertex halves its RGB and keeps its alpha; any other vertex lifts by
     /// its alpha, `(c + c·a/64) / 2` capped at 255, and goes opaque.
