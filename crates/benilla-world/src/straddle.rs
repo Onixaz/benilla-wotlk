@@ -28,7 +28,7 @@ use benilla_assets::materials::WowModelMaterial;
 
 use crate::mesh_tag::MAX_RIG_SLOTS;
 use crate::model_fade::{ParentModel, MAX_MODEL_CHAIN};
-use crate::model_render::FarSideTwins;
+use crate::model_render::{FarSideTwins, M2BatchSort};
 use crate::particles::WaterInterleave;
 use crate::rig_palette::RigSkin;
 use crate::world_unit::WorldUnit;
@@ -113,7 +113,7 @@ pub(crate) struct StraddleTwin(Entity);
 
 /// On a twin: the batch it doubles, which also keeps it out of the classifier's walk.
 #[derive(Component)]
-pub(crate) struct StraddleTwinOf(Entity);
+pub(crate) struct StraddleTwinOf(pub(crate) Entity);
 
 /// The reference's side booleans for a bound centre `d` yd over its plane with slack `r`,
 /// `(d ≥ −r, d ≤ r)`, both ties inclusive; NaN keeps neither.
@@ -326,6 +326,7 @@ type StraddleParts<'w, 's> = Query<
         Option<&'static Aabb>,
         Has<NoFrustumCulling>,
         Option<&'static RenderLayers>,
+        Option<&'static M2BatchSort>,
     ),
     (
         Without<StraddleTwinOf>,
@@ -346,7 +347,7 @@ pub(crate) fn sync_straddle_twins(
         &mut MeshMaterial3d<WowModelMaterial>,
     )>,
 ) {
-    for (part, tag, mesh, mat, straddling, twin, aabb, no_cull, layers) in &parts {
+    for (part, tag, mesh, mat, straddling, twin, aabb, no_cull, layers, sort) in &parts {
         match twin {
             None if straddling => {
                 // A miss: the handle moved since the twin was built; next frame rebuilds it.
@@ -370,6 +371,10 @@ pub(crate) fn sync_straddle_twins(
                 }
                 if let Some(layers) = layers {
                     t.insert(layers.clone());
+                }
+                // Both lists sort by the same keys.
+                if let Some(sort) = sort {
+                    t.insert(*sort);
                 }
                 let t = t.id();
                 commands.entity(part).insert(StraddleTwin(t));
