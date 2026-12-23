@@ -596,7 +596,7 @@ fn drag_tab(s: &mut UiScript, tab: &str, to: (f32, f32)) {
     let (x, y) = centre(s, tab);
     s.mouse_move(x, y);
     s.mouse_button(x, y, "LeftButton", true);
-    s.mouse_move(x + 6.0, y); // past the drag threshold: the tab's OnDragStart
+    s.mouse_move(x + 16.0, y); // past the drag threshold: the tab's OnDragStart
     frames(s, 2);
     s.mouse_move(to.0, to.1);
     frames(s, 2);
