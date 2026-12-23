@@ -363,13 +363,12 @@ fn load_bubble_art(
     });
 }
 
-/// A speaker at the world step: its body's frame, whether the last scene cull left it out, whether
-/// its model is loaded, whether it is mounted and whether it rides a vehicle.
+/// A speaker at the world step: its body's frame, whether its model is loaded, whether it is mounted
+/// and whether it rides a vehicle.
 type Speaker = (
     Entity,
     &'static Guid,
     &'static GlobalTransform,
-    Option<&'static Visibility>,
     Has<VisualAttached>,
     Has<MountChild>,
     Has<Passenger>,
@@ -390,6 +389,7 @@ fn update_bubbles(
     camera: Query<(&Transform, Option<&Camera>), With<WorldCamera>>,
     attach: AttachPoints,
     places: UnitPlaces,
+    scene: benilla_world::scene_draw::SceneShown,
     script: Option<NonSend<benilla_ui::script::UiScript>>,
     time: Res<Time>,
 ) {
@@ -427,7 +427,7 @@ fn update_bubbles(
     }
     let mut dead = Vec::new();
     for (guid, b) in bubbles.live.iter_mut() {
-        let Some((entity, _, body, vis, loaded, mounted, riding)) = find(*guid) else {
+        let Some((entity, _, body, loaded, mounted, riding)) = find(*guid) else {
             dead.push(*guid); // the speaker despawned, and its bubble with it
             continue;
         };
@@ -454,9 +454,9 @@ fn update_bubbles(
         };
         // The speaker's place in the last scene cull (`0x56c5ca` -> `0x77f0b0`): set on every body
         // (`0x792ecc`, `0x7930ee`, `0x7932db`) and cleared on a kept one (`0x79314a`, `0x793362`),
-        // by the frustum the world's rect fits. The body election leaves it on the root.
+        // by the frustum the world's rect fits.
         if culled || b.drawn.is_none() {
-            b.drawn = Some(vis != Some(&Visibility::Hidden));
+            b.drawn = Some(scene.kept(entity));
         }
         if now >= b.born + b.duration + FADE_SECS {
             // The permanent fade-out; at 0 the frame recycles (`0x56c6b3`-`0x56c6b5`).

@@ -393,7 +393,7 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
         "::doodad_anim::gate_doodad_anim",
         "::wdl::cull_horizon_areas",
         "bevy_camera::visibility::update_frusta",
-        "bevy_camera::visibility::check_visibility",
+        "::scene_draw::world_view::fill_world_views",
     ] {
         for step in [
             "::world_backdrop::retarget_world_camera",

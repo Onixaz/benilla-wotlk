@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use benilla_assets::{ModelJoint, ModelSkeleton};
 use benilla_world::rig_anim::RigPose;
+use benilla_world::scene_list::SceneKept;
 
 use super::*;
 use crate::entities::BoneAttach;
@@ -40,7 +41,7 @@ fn step_app() -> (App, Entity) {
             Guid(SPEAKER),
             at,
             GlobalTransform::from(at),
-            Visibility::Inherited,
+            SceneKept(true),
             VisualAttached,
         ))
         .id();
@@ -75,8 +76,8 @@ fn place(app: &mut App, entity: Entity, at: Vec3) {
     frame.as_mut().expect("a unit").translation = at;
 }
 
-fn set_vis(app: &mut App, speaker: Entity, vis: Visibility) {
-    app.world_mut().entity_mut(speaker).insert(vis);
+fn keep(app: &mut App, speaker: Entity, kept: bool) {
+    app.world_mut().entity_mut(speaker).insert(SceneKept(kept));
 }
 
 /// A speaker the last render drew has its bubble faded in, one it left out faded out over 250 ms
@@ -84,18 +85,18 @@ fn set_vis(app: &mut App, speaker: Entity, vis: Visibility) {
 #[test]
 fn a_bubble_fades_with_its_speakers_draw() {
     let (mut app, speaker) = step_app();
-    set_vis(&mut app, speaker, Visibility::Hidden);
+    keep(&mut app, speaker, false);
     say(&mut app);
     assert_eq!(alpha(&mut app, 8), Some(0.0), "never drawn");
-    set_vis(&mut app, speaker, Visibility::Inherited);
+    keep(&mut app, speaker, true);
     let part = alpha(&mut app, 2).expect("a bubble");
     assert!((part - 0.4).abs() < 1e-3, "{part}, in over 250 ms");
     assert_eq!(alpha(&mut app, 4), Some(1.0));
-    set_vis(&mut app, speaker, Visibility::Hidden);
+    keep(&mut app, speaker, false);
     let part = alpha(&mut app, 2).expect("a bubble");
     assert!((part - 0.6).abs() < 1e-3, "{part}, out over 250 ms");
     assert_eq!(alpha(&mut app, 4), Some(0.0), "and out, live still");
-    set_vis(&mut app, speaker, Visibility::Inherited);
+    keep(&mut app, speaker, true);
     assert_eq!(alpha(&mut app, 6), Some(1.0), "drawn again");
 }
 
@@ -116,12 +117,12 @@ fn the_verdict_stands_while_no_world_is_drawn() {
     say(&mut app);
     assert_eq!(alpha(&mut app, 6), Some(1.0));
     draw(&mut app, false);
-    set_vis(&mut app, speaker, Visibility::Hidden);
+    keep(&mut app, speaker, false);
     assert_eq!(alpha(&mut app, 6), Some(1.0), "drawn when one was");
     draw(&mut app, true);
     assert_eq!(alpha(&mut app, 6), Some(0.0), "the next render's verdict");
     draw(&mut app, false);
-    set_vis(&mut app, speaker, Visibility::Inherited);
+    keep(&mut app, speaker, true);
     assert_eq!(alpha(&mut app, 6), Some(0.0), "left out when one was");
 }
 

@@ -1345,13 +1345,7 @@ pub(super) fn pillarbox_glue_scene(
             cam.viewport = viewport;
             // The model frame draws in this paint (`0x4a8720`), after Bevy's passes: the lens fits
             // the new box, and the frustum follows, here.
-            crate::model_frame::fit_view(
-                &mut cam,
-                &mut lens,
-                &global,
-                &mut frustum,
-                Some(target),
-            );
+            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, Some(target));
         }
     }
 }
