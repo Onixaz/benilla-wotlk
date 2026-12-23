@@ -1031,36 +1031,59 @@ mod tests {
         assert!(!blob_drawn(&mut app, true), "the model's flag");
     }
 
-    /// The walk looks the entity's guid up as it draws (`0x793a80`), so a body fading out beside its
-    /// unit made again goes by the new unit's box and stand state (`0x793a9d`, `0x793aac`).
+    /// The walk looks the entity's guid up as it draws (`0x793a80`), by the guid table and the type
+    /// alone (`0x4d4db0`, `0x4d4df7`), so a body fading out beside its unit made again goes by the
+    /// new unit's box and stand state (`0x793a9d`, `0x793aac`) before the new unit's model is built,
+    /// its mount's row taken from `UNIT_FIELD_MOUNTDISPLAYID` (`0x71eddc`).
     #[test]
     fn a_fading_body_beside_its_unit_made_again_goes_by_the_new_unit() {
-        use benilla_protocol::field::{FIELD_OBJECT_GUID, FIELD_UNIT_BYTES_1};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_GUID, FIELD_UNIT_BYTES_1, FIELD_UNIT_MOUNTDISPLAYID,
+        };
         const GUID: u32 = 0xB0B;
+        const MOUNT: u32 = 9;
         let (mut app, body) = wide_scene(&[(FIELD_OBJECT_GUID, GUID)]);
+        app.insert_resource(rows([
+            (BODY, 0.0, [[-3.0, -3.0, 0.0], [3.0, 3.0, 3.0]]),
+            (MOUNT, 2.0, [[-5.0, -4.0, -1.0], [5.0, 4.0, 1.0]]),
+        ]));
         crate::net::tear_down(app.world_mut().entity_mut(body));
         assert_box(blob_box(&mut app, body), STAND, "alone");
-        let fresh = |stand: u32| {
+        let fresh = |stand: u32, mount: u32| {
             crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_GUID, GUID),
                 (FIELD_UNIT_BYTES_1, stand),
+                (FIELD_UNIT_MOUNTDISPLAYID, mount),
             ]))
         };
+        // Made again, its model not yet built.
         let unit = app
             .world_mut()
             .spawn((
                 net(EntityKind::Unit, BODY, 1.0),
-                standing_model(),
                 Transform::default(),
-                fresh(0),
+                fresh(0, 0),
             ))
             .id();
         app.world_mut()
             .resource_mut::<crate::net::GuidIndex>()
             .0
             .insert(u64::from(GUID), unit);
+        assert_box(blob_box(&mut app, body), WIDE, "made again, no model");
+        app.world_mut().entity_mut(unit).insert(fresh(9, 0));
+        assert!(blob_box(&mut app, body).is_none(), "submerged, no model");
+        // Mounted with no mount body: the rider's row rises by 2 less 1.5 and joins the mount's.
+        app.world_mut().entity_mut(unit).insert(fresh(0, MOUNT));
+        assert_box(
+            blob_box(&mut app, body),
+            [4.0, 5.0, 2.25, 3.75],
+            "mounted, no mount body",
+        );
+        app.world_mut()
+            .entity_mut(unit)
+            .insert((standing_model(), fresh(0, 0)));
         assert_box(blob_box(&mut app, body), WIDE, "made again");
-        app.world_mut().entity_mut(unit).insert(fresh(9));
+        app.world_mut().entity_mut(unit).insert(fresh(9, 0));
         assert!(blob_box(&mut app, body).is_none(), "submerged");
         app.world_mut()
             .resource_mut::<crate::net::GuidIndex>()
