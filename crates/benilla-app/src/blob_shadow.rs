@@ -790,4 +790,104 @@ mod tests {
         flags(&mut app, 0);
         assert!(blob_drawn(&mut app, true), "cleared");
     }
+
+    /// The kept-entity walk skips a unit whose `UNIT_FIELD_BYTES_1` byte 0 is 9, submerged
+    /// (`0x793a9d`), mounted or not, though nothing else about it moved.
+    #[test]
+    fn a_submerged_unit_casts_no_blob() {
+        for mounted in [false, true] {
+            let (mut app, unit) = blob_scene();
+            if mounted {
+                let mount = app.world_mut().spawn_empty().id();
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::entities::mount::MountChild(mount));
+            }
+            let mut drawn = |state: u32| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::net::ObjectStore(
+                        benilla_protocol::ObjectFields::from_pairs(&[(
+                            benilla_protocol::field::FIELD_UNIT_BYTES_1,
+                            state | 0x0900,
+                        )]),
+                    ));
+                blob_drawn(&mut app, true)
+            };
+            assert!(drawn(0), "standing, mounted {mounted}");
+            assert!(!drawn(9), "submerged, mounted {mounted}");
+            assert!(drawn(0), "emerged, mounted {mounted}");
+            assert!(drawn(7), "dead, mounted {mounted}");
+        }
+    }
+
+    /// The map entity of a creature whose template `type_flags` has bit `0x2000000` is made without
+    /// the blob's flag (`0x743863`-`0x74386c`, `0x781abb`-`0x781ac0`), which the kept-entity walk
+    /// tests (`0x793a8e`). The answer is taken once, as the entity is made.
+    #[test]
+    fn a_creature_flagged_for_no_blob_casts_none() {
+        const NO_BLOB: u32 = 0x200_0000;
+        let drawn = |kind: EntityKind, before: Option<u32>, after: Option<u32>, mounted: bool| {
+            let record = |app: &mut App, type_flags: u32| {
+                app.world_mut()
+                    .resource_mut::<crate::names::NameCache>()
+                    .insert_creature(
+                        7,
+                        Some(crate::names::CreatureRecord {
+                            type_flags,
+                            ..Default::default()
+                        }),
+                    );
+            };
+            let (mut app, unit) = blob_scene();
+            app.init_resource::<crate::names::NameCache>()
+                .init_resource::<crate::entities::MapLinkQueue>()
+                .add_observer(crate::entities::queue_map_link_order)
+                .add_systems(Update, crate::entities::stamp_arrivals.before(sync_shadows));
+            if let Some(flags) = before {
+                record(&mut app, flags);
+            }
+            // The create: the descriptor with the entity.
+            app.world_mut().entity_mut(unit).remove::<NetEntity>();
+            app.world_mut().entity_mut(unit).insert((
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_ENTRY,
+                    7,
+                )])),
+                NetEntity {
+                    kind,
+                    display_id: None,
+                    scale: 1.0,
+                },
+            ));
+            if mounted {
+                let mount = app.world_mut().spawn_empty().id();
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::entities::mount::MountChild(mount));
+            }
+            let first = blob_drawn(&mut app, true);
+            if let Some(flags) = after {
+                record(&mut app, flags);
+            }
+            (first, blob_drawn(&mut app, true))
+        };
+        let (none, both) = ((false, false), (true, true));
+        let unit = EntityKind::Unit;
+        assert_eq!(drawn(unit, Some(NO_BLOB), None, false), none, "flagged");
+        assert_eq!(drawn(unit, Some(NO_BLOB), None, true), none, "mounted");
+        assert_eq!(drawn(unit, Some(!NO_BLOB), None, false), both, "bit clear");
+        assert_eq!(drawn(unit, None, None, false), both, "no record");
+        assert_eq!(
+            drawn(unit, None, Some(NO_BLOB), false),
+            both,
+            "a record answered after the create leaves the entity as made"
+        );
+        let player = EntityKind::Player;
+        assert_eq!(
+            drawn(player, Some(NO_BLOB), None, false),
+            both,
+            "a player has no creature record"
+        );
+    }
 }

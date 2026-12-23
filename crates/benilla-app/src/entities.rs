@@ -516,25 +516,25 @@ pub(crate) struct Arrival(pub(crate) f32);
 /// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
 /// observer pushes them so the map link sequence keeps 12340's create order.
 #[derive(Resource, Default)]
-struct MapLinkQueue(Vec<Entity>);
+pub(crate) struct MapLinkQueue(Vec<Entity>);
 
 /// Note each new wire entity as it is created, in order, for [`stamp_arrivals`] to stamp its
 /// [`MapLinkOrder`].
-fn queue_map_link_order(ev: On<Add, NetEntity>, mut queue: ResMut<MapLinkQueue>) {
+pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut queue: ResMut<MapLinkQueue>) {
     queue.0.push(ev.entity);
 }
 
 /// The map entity list's two ends' keys: head-linked entities take decreasing negative keys,
 /// tail-linked ones increasing positive keys (`0x7c0670`).
 #[derive(Default)]
-struct MapLinkCursor {
+pub(crate) struct MapLinkCursor {
     head: i64,
     tail: i64,
 }
 
 /// Stamp each net entity's [`Arrival`] and [`MapLinkOrder`] the frame it streams in, the link
 /// order in the order the entities were created.
-fn stamp_arrivals(
+pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
     mut cursor: Local<MapLinkCursor>,
