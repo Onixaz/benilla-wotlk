@@ -612,6 +612,7 @@ pub fn parse_m2_render_submeshes(
                 },
                 material_layer: batch.material_layer,
                 index: batch_index,
+                over_solid: !always_transparent,
                 projected: batch.flags & 4 != 0,
             });
             if reads_t2 {

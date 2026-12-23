@@ -53,6 +53,11 @@ pub(crate) const CLOUDS_BIAS: f32 = -6.0e5;
 /// plane before the water pass, the near side after, flipping on submersion. Sort-only:
 /// the mesh lane's far twin zeroes its raster constant.
 pub(crate) const FAR_SIDE_BIAS: f32 = -4.0e4;
+/// The see-through layers over a solid base, which the reference draws in its opaque M2 pass by the
+/// base's blend (`0x821f32`-`0x821f68`): after the sky, which here draws after the opaque world, and
+/// before the far side. The pass draws after the footprints and before the reticle; the absolute
+/// distance of every such draw, with no view-z.
+pub(crate) const SOLID_LAYERS: f32 = -4.99e4;
 /// The water surface: the reference draws ocean, river, WMO liquid, then foam in a fixed slot
 /// between the two transparent halves, never view-z sorted against model transparents. It rides a
 /// `StandardMaterial`, so it is also a depth-test bias (~0.24% pull).
@@ -166,6 +171,9 @@ const _: () = {
     assert!(Rung::RETICLE - Rung::FOOTPRINT > 1.0e3);
     // Below every world transparent at any distance: the deepest is a far-side zfill twin (−8).
     assert!(FAR_SIDE_BIAS - 8.0 + WORLD_VIEW_Z_FLOOR - Rung::RETICLE > 1.0e3);
+    // The solid-base layers: over the footprints, under every world transparent.
+    assert!(SOLID_LAYERS > Rung::FOOTPRINT);
+    assert!(FAR_SIDE_BIAS - 8.0 + WORLD_VIEW_Z_FLOOR - SOLID_LAYERS > 1.0e3);
     // Above the WMO-skybox band at any distance, measured from the band's floor, the ring.
     assert!(Rung::RING + WORLD_VIEW_Z_FLOOR - WMO_SKYBOX_BIAS > 1.0e3);
 };
