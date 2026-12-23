@@ -304,8 +304,9 @@ pub struct ParticleEmitterDef {
     pub follow_scale1: f32,
     pub follow_speed2: f32,
     pub follow_scale2: f32,
-    /// Twinkle (+0x160..+0x16c): the half-size is the over-life size times [`Self::twinkle`], a
-    /// multiplier skipped when `min == max`, so `{0,0}` burns steady at ramp size.
+    /// Twinkle (+0x160..+0x16c): the half-size is the over-life size times [`Self::twinkle`]. The
+    /// loader copies all four fields unconditionally (`0x833f99`, the range by `0x97ac00`), so a
+    /// steady `{0,0}` draws a zero-size quad.
     pub twinkle_speed: f32,
     /// Below 1, a frame whose twinkle noise exceeds it draws no quad (`0x97bed8`).
     pub twinkle_percent: f32,
@@ -434,14 +435,11 @@ impl ParticleEmitterDef {
     pub fn rotates(&self) -> bool {
         self.spin != 0.0 || self.spin_vary != 0.0
     }
-    /// The gated twinkle size multiplier for a noise sample in [0, 1) from the caller's LUT at
-    /// `twinkle_speed · age`: 1 when `min == max`.
+    /// The twinkle size multiplier `min + noise · (max − min)` for a noise sample in [0, 1) from the
+    /// caller's LUT at `twinkle_speed · age` (`0x97bf88`). A degenerate range is the steady `min`,
+    /// not 1: the reference skips only the noise lookup, never the multiply.
     pub fn twinkle(&self, noise: f32) -> f32 {
-        if (self.twinkle_max - self.twinkle_min).abs() < 1e-6 {
-            1.0
-        } else {
-            noise * (self.twinkle_max - self.twinkle_min) + self.twinkle_min
-        }
+        self.twinkle_min + noise * (self.twinkle_max - self.twinkle_min)
     }
 }
 

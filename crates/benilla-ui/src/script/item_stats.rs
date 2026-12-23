@@ -342,7 +342,10 @@ impl ReqFields for LiveReq {
 
 /// The active player's level (`UNIT_FIELD_LEVEL`), read at the call.
 pub(crate) fn player_level() -> u32 {
-    LiveReq::read(|l| l.player_level(), |r| r.level).unwrap_or(0)
+    super::world_loan::read_player_level()
+        .flatten()
+        .or_else(|| fixture(|r| r.level))
+        .unwrap_or(0)
 }
 
 /// [`item_usable`] by item entry: entry 0 and a template not yet answered are usable, as the

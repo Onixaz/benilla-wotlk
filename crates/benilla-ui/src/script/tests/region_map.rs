@@ -142,3 +142,28 @@ fn a_non_widget_receiver_raises_and_names_the_reason() {
         .to_string();
     assert!(err.contains("T[0] identity"), "unexpected error: {err}");
 }
+
+/// `SetSize` sets both axes natively (`0x49d7a0`'s one virtual call, slot `+0x24`): a Lua
+/// function stored over `SetWidth` or `SetHeight` on the wrapper is never called.
+#[test]
+fn set_size_sets_both_axes_through_the_kinds_setters_not_a_lua_override() {
+    let s = vm();
+    s.run(
+        r#"
+        local called = false
+        for _, w in ipairs({ Host, Tex }) do
+            w.SetWidth = function() called = true end
+            w.SetHeight = function() called = true end
+            w:SetSize(31, 17)
+            w.SetWidth, w.SetHeight = nil, nil
+            local width, height = w:GetSize()
+            assert(math.abs(width - 31) < 0.01 and math.abs(height - 17) < 0.01,
+                tostring(width) .. "x" .. tostring(height))
+        end
+        assert(not called, "a Lua override ran")
+        local ok, err = pcall(Host.SetSize, Host, 10)
+        assert(not ok and tostring(err):find("Usage: Host:SetSize%(width, height%)"), tostring(err))
+        "#,
+    )
+    .unwrap();
+}

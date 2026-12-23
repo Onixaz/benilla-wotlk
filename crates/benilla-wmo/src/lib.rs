@@ -33,9 +33,17 @@ pub struct WmoRoot {
 /// One MOMT material (the fields the renderer reads).
 pub struct Material {
     pub flags: u32,
+    /// MOMT+0x04: the batch's effect, an index into the classic (`0xd1c3f0`) or unified
+    /// (`0xd1c3d4`) table filled at `0x7aff1d`: 0 Diffuse, 1 Specular, 2 Metal, 3 Env, 4 Opaque,
+    /// 5 EnvMetal, 6 Composite (unified only). 3, 5 and 6 naming no texture 2 load as 4
+    /// (`0x7d776a`).
+    pub shader: u32,
     pub blend_mode: u32,
     /// Byte offset of texture 1's name in the MOTX blob.
     pub texture_1: u32,
+    /// MOMT+0x18: byte offset of texture 2's name in MOTX, loaded for shaders 3, 5 and 6 alone
+    /// (`0x7d7757`): stage 1 of Env, EnvMetal and Composite.
+    pub texture_2: u32,
     /// The SIDN self-illumination colour (MOMT+0x10, BGRA on disk, RGB here): the client scales it
     /// by the night fraction and adds it as emission on batches with `flags & 0x10`, the windows'
     /// glow at night.
@@ -58,6 +66,14 @@ impl Material {
     pub fn get_texture1_index(&self, texture_offset_index_map: &HashMap<u32, u32>) -> u32 {
         texture_offset_index_map
             .get(&self.texture_1)
+            .copied()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Resolve texture 2 to its index in [`WmoRoot::textures`], `u32::MAX` where it names none.
+    pub fn get_texture2_index(&self, texture_offset_index_map: &HashMap<u32, u32>) -> u32 {
+        texture_offset_index_map
+            .get(&self.texture_2)
             .copied()
             .unwrap_or(u32::MAX)
     }
@@ -157,7 +173,13 @@ pub struct WmoGroup {
     pub vertex_positions: Vec<Vec3>,
     pub vertex_normals: Vec<Vec3>,
     pub texture_coords: Vec<Uv>,
+    /// The second MOTV (MOGP `0x0200_0000`, `0x7d7e6a`): stage 1's coordinates under the
+    /// Composite effect.
+    pub texture_coords2: Vec<Uv>,
     pub vertex_colors: Vec<Color>,
+    /// The second MOCV (MOGP `0x0100_0000`, `0x7d7e8d`): its alpha is the Composite effect's blend
+    /// between the two textures (`MapObjUDiffuse_Comp` passes it as the secondary colour).
+    pub vertex_colors2: Vec<Color>,
     pub vertex_indices: Vec<u16>,
     pub render_batches: Vec<Batch>,
     pub material_info: Vec<MopyEntry>,
@@ -236,7 +258,8 @@ fn parse_root(b: &[u8]) -> Result<WmoRoot> {
                 root.textures = t;
                 root.texture_offset_index_map = m;
             }
-            // A 64-byte MOMT entry: flags@0, shader@4, blend_mode@8, texture_1@12, sidnColor@16.
+            // A 64-byte MOMT entry: flags@0, shader@4, blend_mode@8, texture_1@12, sidnColor@16,
+            // texture_2@0x18.
             b"TMOM" => {
                 for m in p.as_chunks::<64>().0 {
                     // A BGRA colour on disk, so the LE u32 reads B | G<<8 | R<<16 | A<<24.
@@ -244,8 +267,10 @@ fn parse_root(b: &[u8]) -> Result<WmoRoot> {
                     let diff = m.u32_at(0x1c).ok_or(Error::Truncated("MOMT"))?;
                     root.materials.push(Material {
                         flags: m.u32_at(0).ok_or(Error::Truncated("MOMT"))?,
+                        shader: m.u32_at(4).ok_or(Error::Truncated("MOMT"))?,
                         blend_mode: m.u32_at(8).ok_or(Error::Truncated("MOMT"))?,
                         texture_1: m.u32_at(12).ok_or(Error::Truncated("MOMT"))?,
+                        texture_2: m.u32_at(0x18).ok_or(Error::Truncated("MOMT"))?,
                         sidn_rgb: [(sidn >> 16) as u8, (sidn >> 8) as u8, sidn as u8],
                         diff_color: [(diff >> 16) as u8, (diff >> 8) as u8, diff as u8],
                         ground_type: m.u32_at(0x20).ok_or(Error::Truncated("MOMT"))?,
@@ -278,6 +303,11 @@ fn parse_motx(blob: &[u8]) -> (Vec<String>, HashMap<u32, u32>) {
     (textures, map)
 }
 
+/// MOGP flag: the group holds the lighting MOCV.
+const MOGP_VERTEX_COLORS: u32 = 0x4;
+/// MOGP flag: the group holds a second MOCV, the Composite effect's blend.
+const MOGP_VERTEX_COLORS2: u32 = 0x0100_0000;
+
 /// Parse a MOGP payload: a 68-byte header (flags at 8), then the geometry sub-chunks. A payload
 /// shorter than the header is an empty group.
 fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
@@ -289,7 +319,9 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
         vertex_positions: Vec::new(),
         vertex_normals: Vec::new(),
         texture_coords: Vec::new(),
+        texture_coords2: Vec::new(),
         vertex_colors: Vec::new(),
+        vertex_colors2: Vec::new(),
         vertex_indices: Vec::new(),
         render_batches: Vec::new(),
         material_info: Vec::new(),
@@ -305,8 +337,10 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
     if mogp.len() < 68 {
         return Ok(g);
     }
-    // Push, never assign: a repeated sub-chunk concatenates (some WMOs carry a second MOTV, e.g.
-    // KL_PvPBarracks).
+    // MOTV and MOCV come a second time where MOGP `0x0200_0000` / `0x0100_0000` is set, read after
+    // the other sets into streams of their own (`0x7d7e6a`, `0x7d7e8d`): never the first's
+    // continuation.
+    let (mut motv_seen, mut mocv_seen) = (false, false);
     for (magic, s) in chunks(&mogp[68..]) {
         match &magic {
             b"TVOM" => {
@@ -328,8 +362,14 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
                 }
             }
             b"VTOM" => {
+                let into = if motv_seen {
+                    &mut g.texture_coords2
+                } else {
+                    &mut g.texture_coords
+                };
+                motv_seen = true;
                 for c in s.as_chunks::<8>().0 {
-                    g.texture_coords.push(Uv {
+                    into.push(Uv {
                         u: c.f32_at(0).ok_or(Error::Truncated("MOTV"))?,
                         v: c.f32_at(4).ok_or(Error::Truncated("MOTV"))?,
                     });
@@ -354,8 +394,21 @@ fn parse_group(mogp: &[u8]) -> Result<WmoGroup> {
                 }
             }
             b"VCOM" => {
+                // The reference walks the chunks by position, each set gated by its own flag: the
+                // lighting MOCV under MOGP `0x4` (`0x7d7ce1`), the second under `0x0100_0000`
+                // (`0x7d7e8d`). A group with only the second flag holds only the second set, and
+                // a set its flags leave out is never read.
+                let first = !mocv_seen && flags & MOGP_VERTEX_COLORS != 0;
+                let second = (mocv_seen || flags & MOGP_VERTEX_COLORS == 0)
+                    && flags & MOGP_VERTEX_COLORS2 != 0;
+                mocv_seen = true;
+                let into = match (first, second) {
+                    (true, _) => &mut g.vertex_colors,
+                    (false, true) => &mut g.vertex_colors2,
+                    (false, false) => continue,
+                };
                 for c in s.as_chunks::<4>().0 {
-                    g.vertex_colors.push(Color {
+                    into.push(Color {
                         b: c[0],
                         g: c[1],
                         r: c[2],
@@ -468,7 +521,9 @@ mod tests {
         let motx = b"a.blp\0\0b.blp\0";
         let mut momt = vec![0u8; 64];
         momt[8..12].copy_from_slice(&1u32.to_le_bytes()); // blend_mode
+        momt[4..8].copy_from_slice(&3u32.to_le_bytes()); // shader: Env
         momt[12..16].copy_from_slice(&7u32.to_le_bytes()); // texture_1 offset → "b.blp"
+        momt[0x18..0x1c].copy_from_slice(&0u32.to_le_bytes()); // texture_2 offset → "a.blp"
         let mut b = chunk(b"DHOM", &mohd);
         b.extend(chunk(b"XTOM", motx));
         b.extend(chunk(b"TMOM", &momt));
@@ -485,6 +540,11 @@ mod tests {
         );
         assert_eq!(root.materials.len(), 1);
         assert_eq!(root.materials[0].blend_mode, 1);
+        assert_eq!(root.materials[0].shader, 3);
+        assert_eq!(
+            root.materials[0].get_texture2_index(&root.texture_offset_index_map),
+            0
+        );
         assert_eq!(
             root.materials[0].get_texture1_index(&root.texture_offset_index_map),
             1
@@ -506,6 +566,67 @@ mod tests {
         assert_eq!(g.vertex_positions.len(), 1);
         assert_eq!(g.vertex_positions[0].y, 2.0);
         assert_eq!(g.vertex_indices, vec![0, 1, 2]);
+    }
+
+    /// A group with two MOTV and two MOCV (MOGP `0x0300_0004`) keeps each second set apart: the
+    /// first MOCV is the lighting bake, one colour per vertex.
+    #[test]
+    fn a_second_motv_and_mocv_are_kept_apart() {
+        let mut mogp = vec![0u8; 68];
+        mogp[8..12].copy_from_slice(&0x0300_000cu32.to_le_bytes()); // flags
+        let vert = [1.0f32, 2.0, 3.0].map(f32::to_le_bytes).concat();
+        mogp.extend(chunk(b"TVOM", &vert));
+        mogp.extend(chunk(
+            b"VTOM",
+            &[0.25f32, 0.5].map(f32::to_le_bytes).concat(),
+        ));
+        mogp.extend(chunk(b"VCOM", &[1, 33, 54, 255])); // BGRA
+        mogp.extend(chunk(
+            b"VTOM",
+            &[2.0f32, 3.0].map(f32::to_le_bytes).concat(),
+        ));
+        mogp.extend(chunk(b"VCOM", &[0, 0, 0, 77]));
+        let b = chunk(b"PGOM", &mogp);
+        let ParsedWmo::Group(g) = parse(&b).expect("parses") else {
+            panic!("expected a group");
+        };
+        assert_eq!(g.vertex_colors.len(), g.vertex_positions.len());
+        let c = g.vertex_colors[0];
+        assert_eq!((c.r, c.g, c.b, c.a), (54, 33, 1, 255));
+        assert_eq!(g.vertex_colors2[0].a, 77);
+        assert_eq!((g.texture_coords.len(), g.texture_coords[0].u), (1, 0.25));
+        assert_eq!((g.texture_coords2.len(), g.texture_coords2[0].u), (1, 2.0));
+    }
+
+    /// A group flagged for the second MOCV alone (`0x0100_0000` without `0x4`, as Project
+    /// Reforged's `silo_000.wmo`) holds only the blend set: its one MOCV is not a lighting bake.
+    #[test]
+    fn a_lone_second_mocv_is_not_the_lighting_bake() {
+        let mut mogp = vec![0u8; 68];
+        mogp[8..12].copy_from_slice(&0x0100_0008u32.to_le_bytes()); // flags
+        let vert = [1.0f32, 2.0, 3.0].map(f32::to_le_bytes).concat();
+        mogp.extend(chunk(b"TVOM", &vert));
+        mogp.extend(chunk(b"VCOM", &[255, 255, 255, 77])); // BGRA
+        let b = chunk(b"PGOM", &mogp);
+        let ParsedWmo::Group(g) = parse(&b).expect("parses") else {
+            panic!("expected a group");
+        };
+        assert!(g.vertex_colors.is_empty());
+        assert_eq!(g.vertex_colors2.len(), 1);
+        assert_eq!(g.vertex_colors2[0].a, 77);
+    }
+
+    /// A MOCV the group's flags leave out is never read.
+    #[test]
+    fn an_unflagged_mocv_is_not_read() {
+        let mut mogp = vec![0u8; 68];
+        mogp[8..12].copy_from_slice(&0x8u32.to_le_bytes()); // flags
+        mogp.extend(chunk(b"VCOM", &[1, 2, 3, 4]));
+        let b = chunk(b"PGOM", &mogp);
+        let ParsedWmo::Group(g) = parse(&b).expect("parses") else {
+            panic!("expected a group");
+        };
+        assert!(g.vertex_colors.is_empty() && g.vertex_colors2.is_empty());
     }
 
     #[test]

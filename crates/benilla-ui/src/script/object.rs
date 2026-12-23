@@ -754,7 +754,7 @@ pub(super) fn create_frame(
         }
         // The QuestPOIFrame constructor (`0x58ff50`) marks itself explicitly protected.
         if frame_kind == FrameKind::QuestPoiFrame {
-            model.protected_frames.insert(h);
+            model.mark_protected(h);
         }
         if is_model_ffx(&kind) {
             if let Some(KindState::Model(m)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {

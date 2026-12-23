@@ -8,7 +8,9 @@ use benilla_wmo::{parse_wmo, Color, ParsedWmo, WmoGroup, WmoLiquid};
 
 use super::{find_wmo_chunk, parse_wmo_root, WmoRoot};
 use crate::liquid::{LiquidKind, LiquidMesh};
-use crate::models::{remap_submesh, ModelBlend, RenderSubmesh, WmoBatchClass};
+use crate::models::{
+    remap_submesh, Combiner, CombinerShader, ModelBlend, RenderSubmesh, WmoBatchClass, WmoEffect,
+};
 use crate::Chain;
 
 /// MLIQ grid spacing in yards, the reference's (`0x40855555`): the water and magma/slime kernels
@@ -575,22 +577,13 @@ fn white_lerp_byte(ch: u8, t: f64) -> u8 {
     ((s.to_bits() >> 14) & 0xff) as u8
 }
 
-/// The reference's bright-doorway fade, run once per group in place over its MOCV before any draw;
+/// The reference's bright-doorway fade, run once per group in place over the MOCV of its
+/// TRANS-batch vertices (`colors`, a prefix of the group's vertices) before any draw;
 /// transition corridors are authored near-black and rely on it. Per vertex, `dist` is the nearest
 /// [`portal_distance`] over portals to exterior neighbours (`MOGI.flags & 0x48 != 0`): at 0 the
 /// vertex goes white-opaque, under [`DOORWAY_FADE_REACH`] with alpha 0 it is white-lerped by
 /// `t = 1 − 0.15·dist` with alpha `t·255`, else it is untouched. The MOPY pre-pass is gated on a
 /// static flag and a reference capture shows it unrun, so it is not run here.
-fn fix_color_vertex_alpha(
-    colors: &mut [Color],
-    group: &WmoGroup,
-    root: &WmoRoot,
-    header_refs: (u16, u16),
-) {
-    fade_doorway_vertices(colors, group, root, header_refs);
-}
-
-/// The fade's kernel over `colors`, a prefix of the group's vertices.
 fn fade_doorway_vertices(
     colors: &mut [Color],
     group: &WmoGroup,
@@ -659,6 +652,14 @@ pub fn wmo_group_fixed_colors(group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<
     Some(colors.iter().map(|c| [c.b, c.g, c.r, c.a]).collect())
 }
 
+/// Whether an antiportal group's batches draw. The group load turns its triangles into occluders
+/// and zeroes its INT and EXT batch counts (`0x7d81c0`, `0x7d82c9`). The classic drawer without
+/// MOCV loops to the EXT count (`0x7ac9c6`), so it draws none; the classic one with MOCV
+/// (`0x7acfef`) and the unified one loop over every batch.
+fn antiportal_draws(unified: bool, has_mocv: bool) -> bool {
+    unified || has_mocv
+}
+
 /// The group's MOCV as authored, BGRA.
 pub fn wmo_group_raw_colors(group_bytes: &[u8]) -> Option<Vec<[u8; 4]>> {
     let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
@@ -718,19 +719,24 @@ fn trans_vertex_end(group: &WmoGroup, group_bytes: &[u8]) -> usize {
         .map_or(0, |b| usize::from(b.max_index) + 1)
 }
 
-/// The MOCV as the group draws it. The 1.12-derived law fades the authored bytes; under MOHD `0x2`
-/// the 3.3.5a load's fix-up runs first unless MOHD `0x8`, then the fade unless MOHD `0x1`, which in
-/// 3.3.5a walks the TRANS-batch vertices alone (`0x7d78c0`, up to the last one's `maxIndex`).
+/// The MOCV as the group draws it. 12340's load runs the fix-up (`0x7d7380`) on every group with a
+/// MOCV unless MOHD `0x8` (`0x7d7d0c`), whatever MOHD `0x2` says, and the fade at the first draw
+/// unless MOHD `0x1` (`0x7d841d`, `0x7abf80`), walking the TRANS-batch vertices alone (`0x7d78c0`,
+/// up to the last one's `maxIndex`). A root without `0x2` keeps its authored bytes here instead
+/// of the fix-up: its interior shader (`tex·MOCV·(1 + 4·MOCV.a)`) folds the fix-up and Mod2x
+/// together, so the fade runs on the authored bytes of its TRANS vertices.
 fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
     let mut colors = parallel_colors(group)?;
     let refs =
         wmo_group_header(group_bytes).map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count));
     let law = root.light_law();
+    let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
     if law.unified.is_none() {
-        fix_color_vertex_alpha(&mut colors, group, root, refs);
+        if law.doorway_fade {
+            fade_doorway_vertices(&mut colors[..trans_end], group, root, refs);
+        }
         return Some(colors);
     }
-    let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
     if law.mocv_fixup {
         fix_up_mocv(&mut colors, trans_end);
     }
@@ -740,25 +746,35 @@ fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<
     Some(colors)
 }
 
+/// Whether texture 1 repeats in U and V: MOMT flag `0x40` clamps U and `0x80` V. All three drawers
+/// set it (`0x7a959c`, `0x7ac949`, `0x7acc14`) through `0x685d40`, whose bits GL reads as
+/// REPEAT or CLAMP_TO_EDGE (`0x69d66e`).
+fn texture1_wrap(flags: u32) -> (bool, bool) {
+    (flags & 0x40 == 0, flags & 0x80 == 0)
+}
+
 /// Build one group's render submeshes against `root`; empty if the bytes are not a group.
 pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<RenderSubmesh>> {
     let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
         return Ok(Vec::new());
     };
-    // The reference fades once per group, gated on its `+0xbc` done-byte; a group loads once, so
-    // the load is the gate.
+    // The reference fades once per group, gated on its done bit `+0x198 & 2` (`0x7abf80`); a group
+    // loads once, so the load is the gate.
     let colors = fixed_colors(&group, group_bytes, root).unwrap_or_default();
     let law = root.light_law();
-    // An antiportal group's INT and EXT batch counts are zeroed (`0x7d82c9`, `0x7d82cd`, after
-    // the occluders at `0x7d8448`), so only its TRANS batches draw.
-    let antiportal = wmo_group_header(group_bytes).and_then(|h| root.group_name(h.name_offset))
-        == Some("antiportal");
+    let mogp = find_wmo_chunk(group_bytes, b"PGOM");
+    let antiportal = mogp
+        .and_then(|m| m.first_chunk::<4>())
+        .is_some_and(|name| root.is_antiportal(u32::from_le_bytes(*name)));
+    if antiportal && !antiportal_draws(law.unified.is_some(), !group.vertex_colors.is_empty()) {
+        return Ok(Vec::new());
+    }
     let ParsedWmo::Root(root) = &root.parsed else {
         anyhow::bail!("WmoRoot is not a root");
     };
     // MOGP `+0x28`/`+0x2a`: MOBA batches run TRANS, then INT, then EXT, the class deciding an
     // interior group's lighting; a short header reads all EXT.
-    let (trans_n, int_n) = find_wmo_chunk(group_bytes, b"PGOM")
+    let (trans_n, int_n) = mogp
         .filter(|m| m.len() >= 0x2c)
         .map_or((0usize, 0usize), |m| {
             (
@@ -766,6 +782,8 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 u16::from_le_bytes([m[0x2a], m[0x2b]]) as usize,
             )
         });
+    // An antiportal's INT count is zeroed too, so its INT batches draw as EXT.
+    let int_n = if antiportal { 0 } else { int_n };
     let mut out = Vec::new();
     {
         let has_normals = group.vertex_normals.len() == group.vertex_positions.len();
@@ -795,9 +813,6 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
             ([p.x, p.y, p.z], n, uv, c)
         };
         for (bi, batch) in group.render_batches.iter().enumerate() {
-            if antiportal && bi >= trans_n {
-                continue;
-            }
             let class = if bi < trans_n {
                 WmoBatchClass::Trans
             } else if bi < trans_n + int_n {
@@ -823,15 +838,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .and_then(|i| root.textures.get(i as usize))
                 .cloned()
                 .filter(|s| !s.is_empty());
-            let blend = match material.map(|m| m.blend_mode) {
-                Some(0) | None => ModelBlend::Opaque,
-                Some(1) => ModelBlend::AlphaTest,
-                // `MOMT.blendMode` indexes the device blend directly, no M2 remap: 4 is Mod
-                // (DST_COLOR/ZERO), 5 Mod2x (DST_COLOR/SRC_COLOR).
-                Some(4) => ModelBlend::Mod,
-                Some(5) => ModelBlend::Mod2x,
-                Some(_) => ModelBlend::Blend,
-            };
+            let (blend, additive) = wmo_blend(material.map_or(0, |m| m.blend_mode));
             // MOMT flags: UNLIT `0x01` draws an exterior batch fullbright and is ignored by the
             // interior drawer; SIDN `0x10` adds the night-glow colour inside the lit sum; WINDOW
             // `0x20` gives an interior batch the brighter midpoint light.
@@ -842,7 +849,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
             // UNCULLED `0x04`: without it the reference back-face culls the batch. Two-sided cloth
             // is authored as the same faces twice with reversed winding, so drawing both sides
             // z-fights. A WMO has no skeleton: the skin is unused.
-            let (mut submesh, _globals) = remap_submesh(
+            let (mut submesh, globals) = remap_submesh(
                 global_indices.into_iter(),
                 vertex,
                 texture,
@@ -851,12 +858,53 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 interior,
                 emissive,
             );
+            submesh.additive = additive;
             submesh.wmo_batch = Some(class);
             submesh.sidn = (flags & 0x10 != 0)
                 .then(|| material.map(|m| m.sidn_rgb))
                 .flatten();
             submesh.window = flags & 0x20 != 0;
             submesh.wmo_unified = law.unified;
+            (submesh.wrap_x, submesh.wrap_y) = texture1_wrap(flags);
+            let texture2 = material
+                .map(|m| m.get_texture2_index(&root.texture_offset_index_map))
+                .and_then(|i| root.textures.get(i as usize))
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let effect = material.and_then(|m| {
+                wmo_effect(
+                    m.shader,
+                    law.unified.is_some(),
+                    blend,
+                    texture2.is_some(),
+                    group.texture_coords2.len() == group.vertex_positions.len()
+                        && group.vertex_colors2.len() == group.vertex_positions.len(),
+                )
+            });
+            if effect == Some(WmoEffect::Composite) {
+                submesh.uvs2 = globals
+                    .iter()
+                    .map(|&g| {
+                        let t = &group.texture_coords2[g as usize];
+                        [t.u, t.v]
+                    })
+                    .collect();
+                submesh.layer_blend = globals
+                    .iter()
+                    .map(|&g| f32::from(group.vertex_colors2[g as usize].a) / 255.0)
+                    .collect();
+            }
+            submesh.combiner = effect.map(|e| Combiner {
+                shader: CombinerShader::Wmo(e),
+                texture2: texture2.filter(|_| e != WmoEffect::Opaque),
+                skin_slot2: None,
+                // The drawer sets MOMT's clamp flags on texture 1 alone (`0x7a959c`).
+                wrap2: (true, true),
+                stage0_t2: false,
+                // Env's stage 1 is the view-space reflection, generated per vertex.
+                stage1_env: matches!(e, WmoEffect::Env | WmoEffect::EnvMetal),
+                uv1: None,
+            });
             if !has_normals {
                 submesh.normals.clear(); // no MONR: the renderer computes flat normals
             }
@@ -883,6 +931,48 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
         }
     }
     Ok(out)
+}
+
+/// A batch's blend by `MOMT.blendMode`, and whether it adds. The mode indexes the device blend
+/// directly (`0x7a9b51`, `0x7acf7c`), with no M2 remap: 3 is Add (SRC_ALPHA/ONE in the factor
+/// table `0xad8d90`), 4 Mod (DST_COLOR/ZERO), 5 Mod2x (DST_COLOR/SRC_COLOR). An additive batch
+/// takes the scene's fog as any other does: the WMO drawers never ask `0x7a8440` for its black
+/// fog (`0x4`).
+fn wmo_blend(mode: u32) -> (ModelBlend, bool) {
+    match mode {
+        0 => (ModelBlend::Opaque, false),
+        1 => (ModelBlend::AlphaTest, false),
+        3 => (ModelBlend::Blend, true),
+        4 => (ModelBlend::Mod, false),
+        5 => (ModelBlend::Mod2x, false),
+        _ => (ModelBlend::Blend, false),
+    }
+}
+
+/// The effect a batch draws by MOMT shader where it is not Diffuse's, the index into the classic
+/// (`0xd1c3f0`, at `0x7ac957`) or unified (`0xd1c3d4`, at `0x7a95a7`) table, unclamped.
+/// - 1, 2, 4: alpha from the primary colour alone, which shows only off an opaque blend.
+/// - 3, 5, 6 naming no texture 2: loaded as 4 (`0x7d776a`), so Opaque too.
+/// - 6 with texture 2: Composite under the unified drawer with the second MOTV and MOCV.
+///   Deviates: the classic table has no slot 6 (its draw dereferences null, `0x87307d`), and an
+///   index past the table or a Composite without the second sets has no stock effect; Benilla
+///   draws Diffuse.
+fn wmo_effect(
+    shader: u32,
+    unified: bool,
+    blend: ModelBlend,
+    has_texture2: bool,
+    has_layers: bool,
+) -> Option<WmoEffect> {
+    let opaque = (blend != ModelBlend::Opaque).then_some(WmoEffect::Opaque);
+    match shader {
+        1 | 2 | 4 => opaque,
+        3 if has_texture2 => Some(WmoEffect::Env),
+        5 if has_texture2 => Some(WmoEffect::EnvMetal),
+        3 | 5 | 6 if !has_texture2 => opaque,
+        6 if unified && has_texture2 && has_layers => Some(WmoEffect::Composite),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -937,10 +1027,11 @@ mod tests {
         );
     }
 
-    /// An antiportal group draws only its TRANS batches: its INT and EXT batch counts are zeroed
-    /// (`0x7d82c9`, `0x7d82cd`, after `0x7d8448`), while an ordinary group keeps all three.
+    /// An antiportal group's EXT and INT batch counts are zeroed (`0x7d82c9`, `0x7d82cd`), so the
+    /// classic drawer without MOCV draws none of it (`0x7ac730`), while an ordinary group keeps all
+    /// three classes.
     #[test]
-    fn an_antiportal_group_drops_its_int_and_ext_batches() {
+    fn an_antiportal_group_without_mocv_draws_nothing() {
         let mut root_bytes = Vec::new();
         root_bytes.extend(chunk(b"DHOM", &[0u8; 64]));
         root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
@@ -992,11 +1083,19 @@ mod tests {
             "an ordinary group keeps all three batch classes"
         );
         let antiportal = wmo_group_submeshes(&group(5), &root).expect("antiportal submeshes");
-        assert_eq!(
-            antiportal.iter().map(|s| s.wmo_batch).collect::<Vec<_>>(),
-            vec![Some(WmoBatchClass::Trans)],
-            "an antiportal group draws only its TRANS batches"
+        assert!(
+            antiportal.is_empty(),
+            "the classic drawer without MOCV loops to the zeroed EXT count"
         );
+    }
+
+    /// MOMT `0x40` clamps texture 1 in U and `0x80` in V, each on its own.
+    #[test]
+    fn momt_flags_clamp_texture_1() {
+        assert_eq!(texture1_wrap(0x3f), (true, true));
+        assert_eq!(texture1_wrap(0x40), (false, true));
+        assert_eq!(texture1_wrap(0x80), (true, false));
+        assert_eq!(texture1_wrap(0xc0), (false, false));
     }
 
     /// `0x7d7380`: a TRANS vertex halves its RGB and keeps its alpha; any other vertex lifts by
@@ -1018,6 +1117,50 @@ mod tests {
         assert_eq!(rgba(&colors[3]), [50, 1, 127, 255], "alpha 0 only halves");
     }
 
+    /// `MOMT.blendMode` is the device blend: 3 adds, where 2 only blends.
+    #[test]
+    fn momt_blend_3_is_additive() {
+        assert_eq!(wmo_blend(0), (ModelBlend::Opaque, false));
+        assert_eq!(wmo_blend(1), (ModelBlend::AlphaTest, false));
+        assert_eq!(wmo_blend(2), (ModelBlend::Blend, false));
+        assert_eq!(wmo_blend(3), (ModelBlend::Blend, true));
+        assert_eq!(wmo_blend(4), (ModelBlend::Mod, false));
+        assert_eq!(wmo_blend(5), (ModelBlend::Mod2x, false));
+    }
+
+    /// The effect table by MOMT shader: Composite only under the unified drawer and with its
+    /// layers, Env only with texture 2, the alpha-dropping effects only off an opaque blend.
+    #[test]
+    fn momt_shaders_pick_their_effect() {
+        use ModelBlend::{AlphaTest, Opaque};
+        let e = |shader, unified, blend, t2, layers| wmo_effect(shader, unified, blend, t2, layers);
+        assert_eq!(e(0, true, AlphaTest, true, true), None, "Diffuse");
+        assert_eq!(e(1, false, Opaque, false, false), None, "no alpha to drop");
+        assert_eq!(
+            e(2, false, AlphaTest, false, false),
+            Some(WmoEffect::Opaque)
+        );
+        assert_eq!(e(3, false, Opaque, true, false), Some(WmoEffect::Env));
+        assert_eq!(e(5, false, Opaque, true, false), Some(WmoEffect::EnvMetal));
+        assert_eq!(
+            e(3, false, AlphaTest, false, false),
+            Some(WmoEffect::Opaque)
+        );
+        assert_eq!(e(6, true, Opaque, true, true), Some(WmoEffect::Composite));
+        assert_eq!(
+            e(6, false, Opaque, true, true),
+            None,
+            "classic slot 6: no stock effect, Diffuse"
+        );
+        assert_eq!(
+            e(6, true, AlphaTest, false, true),
+            Some(WmoEffect::Opaque),
+            "no texture 2: loaded as 4"
+        );
+        assert_eq!(e(6, true, Opaque, true, false), None, "no second MOTV/MOCV");
+        assert_eq!(e(9, true, Opaque, true, true), None);
+    }
+
     /// Wyrmrest Temple's root carries `0xf`: unified, no fix-up, no doorway fade.
     #[test]
     fn mohd_flags_pick_the_light_law() {
@@ -1030,6 +1173,15 @@ mod tests {
         assert!(classic.mocv_fixup && classic.doorway_fade);
         let unified_faded = WmoLightLaw::from_flags(0x2, amb);
         assert!(unified_faded.mocv_fixup && unified_faded.doorway_fade);
+    }
+
+    /// An antiportal draws nothing in the classic drawer without MOCV, whose loop its zeroed EXT
+    /// count ends at once.
+    #[test]
+    fn an_antiportal_without_mocv_draws_only_unified() {
+        assert!(!antiportal_draws(false, false));
+        assert!(antiportal_draws(false, true));
+        assert!(antiportal_draws(true, false));
     }
 
     /// The 3.3.5a footprint sampler under MOHD `0x2`: `clamp(2·s + ambient)` (`0x7c82d8`).

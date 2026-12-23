@@ -3,7 +3,8 @@
 //! CPU in wgpu's usage trackers whether drawn or not. The builder reserves a handle and parks the
 //! value here; [`realize_bound`] inserts it once a bound entity is view-visible, and a handle every
 //! holder dropped (`AssetEvent::Unused`) takes its parked value with it. A reader that clones a
-//! material before binding it calls [`realize`] first.
+//! material before binding it calls [`realize`] first, or reads it with [`with_material`] to leave
+//! it parked.
 //!
 //! The deadline is the store's event publish, not extraction: `Assets::insert` only queues an
 //! `AssetEvent::Added`, which `Assets::asset_events` publishes in `PostUpdate`, and an asset

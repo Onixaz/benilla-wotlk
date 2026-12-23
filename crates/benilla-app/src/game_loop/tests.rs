@@ -296,6 +296,11 @@ const CENSUS: &[(&str, &str)] = &[
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
     ("benilla_app::game_loop::run_idle", "Idle"),
+    // A held `/reload`'s next slice, in the walk's place (`0x52b043`, inside the UI idle).
+    (
+        "benilla_app::ui_script::lifecycle::continue_reload_load",
+        "Idle",
+    ),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
@@ -3704,4 +3709,50 @@ fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
         .collect();
     missing.sort();
     assert!(missing.is_empty(), "the doodad animate order: {missing:#?}");
+}
+
+/// A UI init in flight holds the loop as the reference's blocking one does (`0x52a980`): a world
+/// entry's holds the timers and the poll, and a `/reload`'s the idle walk too, where only its own
+/// continuation runs; with none in flight everything runs.
+#[test]
+fn a_ui_init_in_flight_holds_the_timers_the_poll_and_a_reloads_idle_walk() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Ran>();
+        app.add_systems(
+            Update,
+            (
+                (|mut r: ResMut<Ran>| r.0.push("timers")).in_set(GameLoop::Timers),
+                (|mut r: ResMut<Ran>| r.0.push("net")).in_set(GameLoop::Net),
+                (|mut r: ResMut<Ran>| r.0.push("held"))
+                    .in_set(IdleStep::Held)
+                    .run_if(idle_held),
+            ),
+        );
+        app.add_systems(IdleWork(IdleHandler::Glue), |mut r: ResMut<Ran>| {
+            r.0.push("glue");
+        });
+    });
+    let mut frame = |held: Option<UiInitInFlight>| {
+        match held {
+            Some(h) => app.world_mut().insert_resource(h),
+            None => {
+                app.world_mut().remove_resource::<UiInitInFlight>();
+            }
+        }
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Ran>().0)
+    };
+    assert_eq!(frame(None), ["timers", "net", "glue"]);
+    assert_eq!(
+        frame(Some(UiInitInFlight { reload: false })),
+        ["glue"],
+        "a world entry's load: the glue idle carries it on"
+    );
+    assert_eq!(
+        frame(Some(UiInitInFlight { reload: true })),
+        ["held"],
+        "a reload's: only its continuation"
+    );
 }

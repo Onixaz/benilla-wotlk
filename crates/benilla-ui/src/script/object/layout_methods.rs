@@ -25,8 +25,9 @@ fn frame_ladder_context(lua: &Lua, h: FrameHandle) -> (String, String) {
 }
 
 /// Populate `m`'s anchor and size methods.
-/// `SetSize(width, height)` (`0x49d7a0`): both axes through the object's own `SetWidth` and
-/// `SetHeight`, after the reference's usage check that both are numbers.
+/// `SetSize(width, height)` (`0x49d7a0`): after the protected gate (`0x49d7d3`) and the usage
+/// check that both are numbers, both axes natively (one virtual call, slot `+0x24`), never
+/// through a Lua override of `SetWidth` or `SetHeight`.
 pub(crate) fn set_size(lua: &Lua, (this, args): (Table, MultiValue)) -> mlua::Result<()> {
     let num = |v: Option<&Value>| -> mlua::Result<Option<f64>> {
         match v {
@@ -44,10 +45,7 @@ pub(crate) fn set_size(lua: &Lua, (this, args): (Table, MultiValue)) -> mlua::Re
             name.as_deref().unwrap_or(UNNAMED)
         )));
     };
-    this.get::<mlua::Function>("SetWidth")?
-        .call::<()>((this.clone(), w))?;
-    this.get::<mlua::Function>("SetHeight")?
-        .call::<()>((this.clone(), h))
+    crate::script::region_map::set_size_axes(lua, &this, w, h)
 }
 
 /// `GetSize()` (`0x49d6f0`): the object's own `GetWidth` and `GetHeight`.

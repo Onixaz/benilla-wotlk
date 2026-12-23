@@ -550,7 +550,7 @@ pub(super) fn build_parts(
                     fade_blend: None, // WMO-display GameObjects do not appear-fade
                     zfill: None,      // so no depth-prime form either
                     blend: sub.blend,
-                    additive: false, // WMO MOMT has no additive mode
+                    additive: sub.additive, // MOMT blendMode 3
                     two_sided: sub.two_sided,
                     billboard: None,         // WMO groups have no billboard bones
                     welded_billboard: false, // so nothing is welded to one

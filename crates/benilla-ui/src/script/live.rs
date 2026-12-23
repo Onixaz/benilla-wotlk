@@ -302,6 +302,10 @@ pub trait LiveState {
         true
     }
 
+    /// Draw the object blips from `path`'s atlas (`SetBlipTexture`), the stock 8×2 cell layout at
+    /// whatever size the file is.
+    fn set_minimap_blips(&mut self, _path: &str) {}
+
     /// `GMTicketCategory.dbc`'s `(id, name)` rows in file order (`0x516aa0`); none without the table.
     fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
         Vec::new()
@@ -3219,6 +3223,8 @@ pub(crate) struct MinimapTestView {
     /// The masks asked for, in order, and whether a load fails.
     pub masks: Vec<String>,
     pub mask_fails: bool,
+    /// The blip atlases `SetBlipTexture` handed the view, in order.
+    pub blips: Vec<String>,
     /// The disc has no mask, as after `SetMaskTexture("")`.
     pub no_mask: bool,
     /// The live zoom indices the view holds, `None` for none.
@@ -3405,6 +3411,10 @@ impl LiveState for TestView {
     fn set_minimap_mask(&mut self, path: &str) -> bool {
         self.minimap.masks.push(path.to_string());
         !self.minimap.mask_fails
+    }
+
+    fn set_minimap_blips(&mut self, path: &str) {
+        self.minimap.blips.push(path.to_string());
     }
 
     fn current_map_record(&self) -> Option<super::MapRecordView> {

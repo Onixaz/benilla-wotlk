@@ -98,13 +98,73 @@ pub(super) const MAX_POINT_LIGHTS: usize = 256;
 /// range, a pool past 300 yd is sub-pixel and fogged, and the cap bounds the per-vertex walk.
 const POINT_PACK_RADIUS: f32 = 300.0;
 
-/// The rooms a point light belongs to: a WMO's MOLT fixture (the groups whose MOLR names it) or a
-/// prop's M2 light (the groups whose MODR names the prop). The reference admits a WMO's props only
-/// in frames the portal walk visits their group, so a culled room's torch registers no light;
-/// [`build_light_data`] drops the light while its rooms are culled. A newtype, since a bare
+/// The rooms a WMO's MOLT fixture belongs to (the groups whose MOLR names it). The reference admits
+/// a WMO's props only in frames the portal walk visits their group, so a culled room's light
+/// registers nothing; `mark_drawn_lights` drops the light while its rooms are culled
+/// ([`crate::wmo_portal::room_admits`], [`LightDrawn`]). A newtype, since a bare
 /// [`crate::wmo_portal::WmoGroupVis`] would enlist the light in `apply_model_visibility`.
 #[derive(Component)]
+#[require(LightDrawn)]
 pub struct LightRooms(pub(crate) crate::wmo_portal::WmoGroupVis);
+
+/// A placed model's light's owner: its distance fade, and the model root the scene culls judge
+/// ([`crate::scene_list::ModelLinks`]), the one its emitters tick by. The light is in the scene in
+/// the frames that model is on the scene animate list ([`LightDrawn`]).
+#[derive(Component, Clone)]
+#[require(LightDrawn)]
+pub struct LightOwner {
+    pub(crate) fade: crate::particles::EmitterFade,
+    /// The placement's anim or cull root; `None` for a placement spawned without one.
+    pub(crate) root: Option<Entity>,
+}
+
+impl LightOwner {
+    /// The owner of a placed map or WMO doodad's lights.
+    pub(crate) fn placed(fade: crate::particles::EmitterFade, root: Option<Entity>) -> Self {
+        Self { fade, root }
+    }
+}
+
+/// Whether a gated light's owner ([`LightOwner`], [`LightRooms`]) is in this frame's scene. The
+/// reference links an M2's lights into its scene light table in the model's update, run for each
+/// model on the scene's list (`0x821bfd`, `0x828b83`), which stamps each light with the frame (`0x828b9c`); its per-frame walk unlinks a
+/// light whose stamp is not this frame's (`0x81e548`, `0x8356f0`). So a light is in the table only
+/// in the frames its model is on the scene animate list, which the culls set for a model they keep
+/// and for one they leave out within 10 yd of the camera (`0x823f10`).
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LightDrawn(pub bool);
+
+/// Is a light in the scene light table? An ungated light (a carried torch, a server object's) always
+/// is; a gated one in the frames its owner is drawn.
+pub fn in_scene_table(gated: bool, drawn: bool) -> bool {
+    !gated || drawn
+}
+
+/// Sets [`LightDrawn`] on each gated light by whether its owner is in the scene this frame: a
+/// model's light by its root's place on the scene animate list ([`crate::scene_list::ModelLinks`]),
+/// a building's fixture by its rooms ([`crate::wmo_portal::room_admits`]).
+#[allow(clippy::type_complexity)]
+fn mark_drawn_lights(
+    links: crate::scene_list::ModelLinks,
+    mut lights: Query<
+        (Option<&LightOwner>, Option<&LightRooms>, &mut LightDrawn),
+        With<WorldPointLight>,
+    >,
+    portals: Query<&crate::wmo_portal::WmoPortalInstance>,
+) {
+    for (owner, rooms, mut marked) in &mut lights {
+        let drawn = match (owner, rooms) {
+            // The model's update links its lights for each model on the list (`0x821bfd`,
+            // `0x828b83`).
+            (Some(o), _) => o.root.is_none_or(|r| links.linked(r)),
+            (None, Some(r)) => {
+                crate::wmo_portal::room_admits(Some(&r.0), portals.get(r.0.instance).ok())
+            }
+            (None, None) => true,
+        };
+        marked.set_if_neq(LightDrawn(drawn));
+    }
+}
 
 /// An authored point light (an M2 light, a WMO MOLT omni, a carried torch) as the packed table
 /// reads it. Not a Bevy `PointLight`: nothing here reads clustered lights, and Bevy would run its
@@ -148,7 +208,8 @@ pub(super) fn register(app: &mut App) {
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
             PostUpdate,
-            build_light_data
+            (mark_drawn_lights, build_light_data)
+                .chain()
                 // The render's lights (`0x4f8ea0`).
                 .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
@@ -211,9 +272,12 @@ fn build_light_data(
     quality: Option<Res<ExtShadowQuality>>,
     viewer: Option<Res<Viewer>>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
-    lights_q: Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
-    // The per-frame portal PVS, for the rooms term.
-    portals: Query<&crate::wmo_portal::WmoPortalInstance>,
+    lights_q: Query<(
+        &WorldPointLight,
+        &GlobalTransform,
+        Option<&LightDrawn>,
+        Option<&crate::doodad_anim::LightAnimClock>,
+    )>,
     mut data: ResMut<WowLightData>,
     time: Res<Time>,
     mut last_dump: Local<f64>,
@@ -269,15 +333,13 @@ fn build_light_data(
     }
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q
         .iter()
-        .filter(|(_, _, rooms)| {
-            // A culled room's light registers nothing in the reference ([`LightRooms`]); a light
-            // that names no rooms always passes.
-            crate::wmo_portal::room_admits(
-                rooms.map(|r| &r.0),
-                rooms.and_then(|r| portals.get(r.0.instance).ok()),
-            )
+        .filter(|(_, _, drawn, clock)| {
+            // A light its visibility hides is unlinked (`0x828aa8`), as is the light of a model
+            // not drawn this frame ([`LightDrawn`]).
+            clock.is_none_or(|c| c.visible())
+                && in_scene_table(drawn.is_some(), drawn.is_some_and(|d| d.0))
         })
-        .filter_map(|(pl, gt, _)| {
+        .filter_map(|(pl, gt, ..)| {
             let p = gt.translation();
             let d2 = p.distance_squared(cam_pos);
             (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
@@ -510,6 +572,87 @@ mod tests {
             "green commits raw: {rgb:?}"
         );
         assert!((rgb[2] - 0.4).abs() < 1e-4, "blue commits raw: {rgb:?}");
+    }
+
+    /// A placed model's light is in the table only in the frames its model is drawn.
+    #[test]
+    fn a_model_light_is_in_the_table_while_its_model_is_drawn() {
+        let mut app = App::new();
+        app.init_resource::<WowLighting>()
+            .init_resource::<crate::dev_state::DebugState>()
+            .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<WowLightData>()
+            .init_resource::<Time>()
+            .add_systems(Update, build_light_data);
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
+        let at = Vec3::new(0.0, 1.5, -5.0);
+        let lamp = app
+            .world_mut()
+            .spawn((
+                crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0),
+                GlobalTransform::from_translation(at),
+                LightOwner::placed(crate::particles::EmitterFade::sphere(1.0, at), None),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().resource::<WowLightData>().0.rows[20][0],
+            0.0,
+            "a model never drawn lights nothing"
+        );
+        app.world_mut().entity_mut(lamp).insert(LightDrawn(true));
+        app.update();
+        assert_eq!(
+            app.world().resource::<WowLightData>().0.rows[20][0],
+            1.0,
+            "drawn, its light is in the table"
+        );
+        app.world_mut().entity_mut(lamp).insert(LightDrawn(false));
+        app.update();
+        assert_eq!(
+            app.world().resource::<WowLightData>().0.rows[20][0],
+            0.0,
+            "no longer drawn, its light leaves the table"
+        );
+    }
+
+    /// A model's light follows its root's place on the scene animate list (`0x821bfd`): linked, it
+    /// is in the table; stopped, it leaves; a placement with no root keeps it.
+    #[test]
+    fn a_model_light_follows_its_roots_animate_link() {
+        let mut app = App::new();
+        app.add_systems(Update, mark_drawn_lights);
+        let root = app
+            .world_mut()
+            .spawn(crate::scene_list::SceneAnimLinked(true))
+            .id();
+        let light = |app: &mut App, root: Option<Entity>| {
+            app.world_mut()
+                .spawn((
+                    crate::terrain_stream::point_light([1.0, 1.0, 1.0], 1.0),
+                    LightOwner::placed(
+                        crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
+                        root,
+                    ),
+                ))
+                .id()
+        };
+        let lamp = light(&mut app, Some(root));
+        let bare = light(&mut app, None);
+        let drawn = |app: &mut App| {
+            app.update();
+            [lamp, bare].map(|e| app.world().get::<LightDrawn>(e).unwrap().0)
+        };
+        assert_eq!(drawn(&mut app), [true, true], "linked");
+        app.world_mut()
+            .entity_mut(root)
+            .insert(crate::scene_list::SceneAnimLinked(false));
+        assert_eq!(drawn(&mut app), [false, true], "stopped");
+        app.world_mut()
+            .entity_mut(root)
+            .insert(crate::scene_list::SceneAnimLinked(true));
+        assert_eq!(drawn(&mut app), [true, true], "linked again");
     }
 
     /// The packed SH block gives `Model2.bls`'s `clamp01(A + D·I·(3 + 16μ + 15μ²)/34)` at each

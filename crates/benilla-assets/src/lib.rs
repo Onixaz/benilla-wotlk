@@ -34,7 +34,7 @@ pub use model::{
     GlobalBone, GlobalSeqChannel, ModelAnimations, ModelAttachment, ModelJoint, ModelMarker,
     ModelSkeleton, ModelSubmesh, PoseBone, PoseClip, PoseNode, PoseSource, PoseTrack, ResolvedAnim,
     ATTRIBUTE_WOW_FADE_SPHERE, ATTRIBUTE_WOW_JOINT_INDEX, ATTRIBUTE_WOW_JOINT_WEIGHT,
-    ATTRIBUTE_WOW_MERGED_SLOT, RIDER_JOINT_BIT,
+    ATTRIBUTE_WOW_LAYER_BLEND, ATTRIBUTE_WOW_MERGED_SLOT, RIDER_JOINT_BIT,
 };
 mod adt;
 mod terrain;

@@ -167,7 +167,7 @@ pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut Mat
 
 /// What a hosted instance reads its sequence from: the host's player, its models, and for a placed
 /// doodad its arm.
-type HostClocks<'w, 's> = Query<
+pub(crate) type HostClocks<'w, 's> = Query<
     'w,
     's,
     (
@@ -180,15 +180,22 @@ type HostClocks<'w, 's> = Query<
 /// Rows per [`sample_mat_anim`] task: a sample is well under a microsecond.
 const SAMPLE_CHUNK: usize = 512;
 
-/// One unfrozen instance's sample, written only where it moved.
-fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
-    // A placed doodad reads its arm, a function of the clock that the re-roll keeps for a parked
-    // host too, as bone 0's armed sequence is (`0x82f0f0`): a stopped player would read slot 0, and
-    // an all-culled placement would park, show slot 0's batches and un-park. A host with no player
-    // yet keeps its last slot at t = 0, a bind-posed model's pose.
-    let doodad_lane = m.doodad_lane;
-    let played = m
-        .host
+/// The sequence slot and clip time an instance samples: its host's, else its last slot (`last`)
+/// on its spawn clock (`now - spawned_at`) when pinned.
+///
+/// A placed doodad (`doodad_lane`) reads its arm, a function of the clock that the re-roll keeps
+/// for a parked host too, as bone 0's armed sequence is (`0x82f0f0`): a stopped player would read
+/// slot 0, and an all-culled placement would park, show slot 0's batches and un-park. A host with
+/// no player yet keeps its last slot at t = 0, a bind-posed model's pose.
+pub(crate) fn instance_clock(
+    hosts: &HostClocks,
+    host: Option<Entity>,
+    doodad_lane: bool,
+    last: Option<usize>,
+    spawned_at: f32,
+    now: f32,
+) -> (Option<usize>, f32) {
+    let played = host
         .and_then(|h| hosts.get(h).ok())
         .and_then(|(p, a, arm)| {
             let armed = arm
@@ -202,11 +209,16 @@ fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
                 });
             armed.or_else(|| p.and_then(|p| playing_seq(p, a)))
         });
-    let (seq, elapsed) = match played {
+    match played {
         Some((seq, t)) => (Some(seq), t),
-        None if m.host.is_some() => (m.seq, 0.0),
-        None => (m.seq, now - m.spawned_at),
-    };
+        None if host.is_some() => (last, 0.0),
+        None => (last, now - spawned_at),
+    }
+}
+
+/// One unfrozen instance's sample, written only where it moved.
+fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
+    let (seq, elapsed) = instance_clock(hosts, m.host, m.doodad_lane, m.seq, m.spawned_at, now);
     // The gseq cursor is sceneNow − attach, the anchor stamped on the first pass.
     let attach = m.gseq_attach.unwrap_or(shared);
     let current = m.anim.sample(seq, elapsed, shared - attach);

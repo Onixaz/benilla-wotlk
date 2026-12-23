@@ -1020,6 +1020,7 @@ fn warm_quad(colors: bool, skinned: bool, uv2: bool) -> RenderSubmesh {
         } else {
             Vec::new()
         },
+        layer_blend: Vec::new(),
         hit_test: false,
         hit_skip: false,
         always_transparent: false,

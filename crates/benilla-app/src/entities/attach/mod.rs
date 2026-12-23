@@ -974,7 +974,7 @@ pub(super) fn attach_entity_visuals(
             // live bone every frame. Their anchors resolve first: the call holds `commands`.
             let light_anchors: std::collections::HashMap<i16, Entity> = model_lights
                 .iter()
-                .filter(|l| l.def.casts())
+                .filter(|l| l.spawns())
                 .filter_map(|l| {
                     let bone = u16::try_from(l.def.bone).ok()?;
                     let rb = skin.as_mut()?;
@@ -983,9 +983,13 @@ pub(super) fn attach_entity_visuals(
                         .map(|a| (l.def.bone, a))
                 })
                 .collect();
-            super::spawn_carried_lights(&mut commands, model_lights, entity, |bone| {
-                light_anchors.get(&bone).copied()
-            });
+            super::spawn_carried_lights(
+                &mut commands,
+                model_lights,
+                entity,
+                Some(entity),
+                |bone| light_anchors.get(&bone).copied(),
+            );
             // Ribbon trails, on the same host-bone ride; each despawns with its owner.
             {
                 for rb in dm.map(|d| d.ribbons.as_slice()).unwrap_or_default() {

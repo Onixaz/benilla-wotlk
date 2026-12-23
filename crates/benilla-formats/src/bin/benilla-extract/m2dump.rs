@@ -1299,7 +1299,7 @@ pub fn m2part(chain: &mut Chain, internal_path: &str) -> Result<()> {
             e.twinkle_min,
             e.twinkle_max,
             if (e.twinkle_max - e.twinkle_min).abs() < 1e-6 {
-                "degenerate — steady at ramp size"
+                "degenerate — steady at min × ramp size"
             } else {
                 "active"
             }

@@ -13,6 +13,7 @@ mod art_extent;
 mod bounds;
 mod collision;
 mod key_anim;
+mod light_anim;
 mod m2_batches;
 mod m2_combiner;
 mod mat_anim;
@@ -28,6 +29,7 @@ pub use bounds::*;
 pub use collision::*;
 pub(crate) use key_anim::{bake_track, Lerp, SeqSlot};
 pub use key_anim::{KeyAnim, SeqLoops};
+pub use light_anim::{parse_m2_light_anims, LightAnim, LightSample};
 pub use m2_batches::*;
 pub use mat_anim::{AlphaAnim, AlphaSeq, RgbAnim, ScalarAnim};
 pub use records::*;
@@ -131,6 +133,7 @@ fn remap_submesh(
             section: None,
             combiner: None,
             uvs2: Vec::new(),
+            layer_blend: Vec::new(),
             sort: None,
             hit_test: false,
             hit_skip: false,

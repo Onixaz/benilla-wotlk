@@ -235,8 +235,8 @@ fn vertex(
     );
     let tmin = pool.params2.x;
     let tmax = pool.params2.y;
-    var twk = noise * (tmax - tmin) + tmin;
-    if (abs(tmax - tmin) < 1e-6) { twk = 1.0; }
+    // `min + noise · (max − min)`, a steady `min` on a degenerate range (`0x97bf88`).
+    let twk = tmin + noise * (tmax - tmin);
     let kk = twk * pool.params.y;
     let half = vec2<f32>(size.x * p.size_mul.x * kk, size.y * p.size_mul.y * kk);
     let cols = pool.counts2.z;

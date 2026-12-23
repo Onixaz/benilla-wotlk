@@ -764,7 +764,7 @@ fn spawn_slot(
         );
     }
     // The item's own M2 point lights (a held torch's glow), riding `root` like the emitters.
-    spawn_carried_lights(commands, &dm.lights, root, |_| None);
+    spawn_carried_lights(commands, &dm.lights, root, None, |_| None);
     // The ribbons sample the item model's own bone state (`0x830785`-`0x83078f`): a flexing prop's
     // the sequence its player plays (BowPull/BowRelease), a resting item's Stand slot 0.
     let ribbon_seq = if flexes {

@@ -281,6 +281,9 @@ pub struct RenderSubmesh {
     /// The second UV set (`T2`), per vertex like [`Self::uvs`]; empty unless [`Self::combiner`]
     /// reads it.
     pub uvs2: Vec<[f32; 2]>,
+    /// The Composite effect's per-vertex blend between its textures, the second MOCV's alpha;
+    /// empty elsewhere.
+    pub layer_blend: Vec<f32>,
     /// The M2 batch's transparent sort key ([`BatchSort`]); `None` on WMO.
     pub sort: Option<BatchSort>,
     /// The mouse trace's doodad test takes this batch (`0x81daf0`, mode 1): material layer 0, batch
@@ -337,6 +340,27 @@ pub enum CombinerShader {
     OpaqueAddAlpha,
     /// `0x8003`, `Combiners_Opaque_AddAlpha_Alpha`.
     OpaqueAddAlphaAlpha,
+    /// A WMO batch's MOMT effect where it is not Diffuse ([`WmoEffect`]).
+    Wmo(WmoEffect),
+}
+
+/// The MapObj effects whose pixel program is not `MapObjDiffuse`'s `2·P·tex`, alpha `P.a·tex.a`
+/// (`shaders\Pixel\*\MapObj*.bls`). Stage 1, where there is one, is MOMT texture 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WmoEffect {
+    /// Specular, Metal and Opaque (MOMT shaders 1, 2, 4), and 3, 5, 6 naming no texture 2:
+    /// `2·P·tex` with alpha `P.a` alone, the texture's dropped. Specular and Metal's vertex
+    /// program writes a highlight to the secondary colour, which none of the pixel programs reads.
+    Opaque,
+    /// Env (3): `2·P·tex0 + tex0.a·tex1`, stage 1 on the view-space reflection
+    /// (`MapObjDiffuse_T1_Refl`); alpha `P.a`.
+    Env,
+    /// EnvMetal (5): `2·P·tex0 + tex0.rgb·tex0.a·tex1`, stage 1 as Env's; alpha `P.a`.
+    EnvMetal,
+    /// Composite (6, the unified drawer's alone): `2·P·lerp(tex1, tex0, w)`, alpha
+    /// `P.a·lerp(tex1, tex0, w).a`, `w` the second MOCV's alpha and stage 1 on the second MOTV
+    /// (`MapObjUDiffuse_Comp`, `MapObjComposite`).
+    Composite,
 }
 
 /// A texture stage's op, the shader word's 3-bit field (`0xaf5a08`).
@@ -396,12 +420,19 @@ impl CombinerShader {
             CombinerShader::OpaqueMod2xNaAlpha => 64,
             CombinerShader::OpaqueAddAlpha => 65,
             CombinerShader::OpaqueAddAlphaAlpha => 66,
+            CombinerShader::Wmo(WmoEffect::Opaque) => 80,
+            CombinerShader::Wmo(WmoEffect::Env) => 81,
+            CombinerShader::Wmo(WmoEffect::EnvMetal) => 82,
+            CombinerShader::Wmo(WmoEffect::Composite) => 83,
         }
     }
 
     /// Whether the shader samples a second texture.
     pub fn two_stages(self) -> bool {
-        !matches!(self, CombinerShader::One(_))
+        !matches!(
+            self,
+            CombinerShader::One(_) | CombinerShader::Wmo(WmoEffect::Opaque)
+        )
     }
 }
 
@@ -486,6 +517,7 @@ impl Default for RenderSubmesh {
             section: None,
             combiner: None,
             uvs2: Vec::new(),
+            layer_blend: Vec::new(),
             sort: None,
             hit_test: false,
             hit_skip: false,

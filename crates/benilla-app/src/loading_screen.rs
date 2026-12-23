@@ -227,6 +227,9 @@ pub(crate) struct LoadingScreen {
     ready_frames: u32,
     /// Bar fill, 0..1, monotonic within a load: the raw residency ratio dips as the view moves.
     displayed: f32,
+    /// The in-game UI load this screen covers, at a world entry or a `/reload`: its part of the
+    /// bar.
+    entry_ui: Option<EntryUiBar>,
     /// Decoded backdrop art by BLP path.
     art_cache: HashMap<String, Handle<Image>>,
     /// Which tip the next raise carries, taken by [`crate::game_tip::drive_game_tip`].
@@ -312,6 +315,7 @@ impl LoadingScreen {
         self.map = map;
         self.ready_frames = 0;
         self.displayed = 0.0; // restart the fill for the new load
+        self.entry_ui = None;
         self.active_since = now;
         self.last_wait_log = now;
         info!("loading screen: up ({reason}, map {map:?})");
@@ -321,6 +325,13 @@ impl LoadingScreen {
     /// [`Self::release_difficulty_change`].
     pub(crate) fn raise_for_difficulty_change(&mut self, map: Option<u32>, now: f32) {
         self.raise("difficulty change", true, map, now);
+    }
+
+    /// `ReloadUI()`'s plain raise over the current map (`0x52b02a` -> `0x40ab70`), with no snap
+    /// to wait for: its UI load fills the whole bar, and the screen clears once it ends.
+    pub(crate) fn raise_for_reload(&mut self, map: Option<u32>, now: f32) {
+        self.raise("ReloadUI", false, map, now);
+        self.entry_ui = Some(EntryUiBar::new(1.0));
     }
 
     /// The map the art resolves from, for tests.
@@ -729,6 +740,45 @@ fn route_quads(
     out.push(sprite(route.arrival, DOCK_HALF, quarter(0.0, 0.0)));
 }
 
+/// The bar's part a world entry's UI load fills, the rest being the world's residency: a world
+/// entry raises the screen with its halving flag set (`0x4d9ecd`), so the fill takes half the UI
+/// load's value (`0x4079d0`, `0.5` at `0x9e2ec4`).
+const ENTRY_UI_SHARE: f32 = 0.5;
+
+/// The in-game UI load under the screen: the share of its files run.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct EntryUiBar {
+    /// The bar's part the load fills: [`ENTRY_UI_SHARE`] at a world entry, all of it at a
+    /// `/reload`, which raises the screen with the flag clear (`0x52b027`), so the fill is the
+    /// load's value alone.
+    share: f32,
+    fraction: f32,
+    /// The load's latch was seen: its end, the latch's going, fills this part.
+    armed: bool,
+}
+
+impl EntryUiBar {
+    fn new(share: f32) -> Self {
+        Self {
+            share,
+            ..Self::default()
+        }
+    }
+
+    /// This frame's reading: the latch up with the load's progress, or the latch gone after it
+    /// was seen, which is the load's end. Before the latch is armed nothing has run.
+    fn track(&mut self, pending: bool, progress: Option<f32>) {
+        if pending {
+            self.armed = true;
+            if let Some(p) = progress {
+                self.fraction = self.fraction.max(p.clamp(0.0, 1.0));
+            }
+        } else if self.armed {
+            self.fraction = 1.0;
+        }
+    }
+}
+
 /// Per frame: observe the lifecycle edges, run the raise and clear rules, resolve the backdrop and
 /// set the bar.
 #[allow(clippy::type_complexity)]
@@ -755,7 +805,12 @@ pub(crate) fn drive_loading_screen(
     // The cover holds until the warm pass has compiled its pipelines.
     warm: Res<crate::pipe_warm::WarmPass>,
     // The world-entry UI load runs behind this cover; the reference's reveal always has the UI up.
-    entry_ui_pending: Option<Res<crate::ui_script::PendingEntryUiLoad>>,
+    // Its progress fills the bar's first part, and a `/reload`'s the whole bar.
+    entry_ui: (
+        Option<Res<crate::ui_script::PendingEntryUiLoad>>,
+        Option<Res<crate::game_loop::UiInitInFlight>>,
+        Option<Res<crate::ui_script::UiLoadProgress>>,
+    ),
     edges: (
         Res<State<crate::char_select::ClientState>>,
         MessageReader<crate::char_select::WorldEntryCommitted>,
@@ -782,6 +837,8 @@ pub(crate) fn drive_loading_screen(
         mut transfer_packets,
     ) = edges;
     let (progress, focus) = (&stream.0, &stream.1);
+    let (entry_ui_pending, ui_in_flight, entry_ui_progress) = entry_ui;
+    let ui_loading = entry_ui_pending.is_some() || ui_in_flight.is_some();
     let now = time.elapsed_secs();
     let (current_map, window, cinematic, mut begun) = context;
     // A started cinematic's fade owns the drop (`0x6e81b8`); its begin drops the screen once per
@@ -804,6 +861,7 @@ pub(crate) fn drive_loading_screen(
     if entered.read().next().is_some() && *state.get() != crate::char_select::ClientState::InWorld {
         let map = roster.as_ref().and_then(|r| r.pending_map());
         screen.raise("world entry", true, map, now);
+        screen.entry_ui = Some(EntryUiBar::new(ENTRY_UI_SHARE));
         // The tip rides this edge alone: the reference's setter has one caller, in the glue's world
         // entry, which neither `SMSG_TRANSFER_PENDING` arm reaches.
         screen.tip_edge = Some(TipEdge::Pick);
@@ -896,7 +954,7 @@ pub(crate) fn drive_loading_screen(
             && !screen.awaiting_snap
             && !player_settling
             && warm.satisfied()
-            && entry_ui_pending.is_none()
+            && !ui_loading
         {
             if screen.count_ready(held) {
                 info!(
@@ -925,7 +983,7 @@ pub(crate) fn drive_loading_screen(
                     screen.awaiting_snap,
                     player_settling,
                     warm.satisfied(),
-                    entry_ui_pending.is_some(),
+                    ui_loading,
                 );
             }
         }
@@ -939,9 +997,22 @@ pub(crate) fn drive_loading_screen(
             &mut assets,
             &mut images,
         );
-        // The bar: zero until the snap lands (residency is still the old place's).
-        if !screen.awaiting_snap {
-            screen.displayed = screen.displayed.max(progress.fraction());
+        // The bar: the UI load first, as the reference's TOC loader reports each file to it
+        // (`0x814340` -> `0x40af90`); then residency, once the load is done and the snap has
+        // landed (until then residency is still the old place's).
+        let (ui_share, ui_done) = match screen.entry_ui.as_mut() {
+            Some(bar) => {
+                bar.track(ui_loading, entry_ui_progress.map(|p| p.0));
+                let (share, done) = (bar.share, bar.fraction >= 1.0);
+                let fill = bar.fraction * share;
+                screen.displayed = screen.displayed.max(fill);
+                (share, done)
+            }
+            None => (0.0, true),
+        };
+        if !screen.awaiting_snap && ui_done {
+            let fill = ui_share + (1.0 - ui_share) * progress.fraction();
+            screen.displayed = screen.displayed.max(fill);
         }
     }
 }
@@ -1414,5 +1485,25 @@ mod tests {
             .iter()
             .filter(|q| q.texture.as_ref() == Some(&sheet))
             .all(|q| q.layer == ScreenLayer::LoadingScreen && q.clip == Some(area)));
+    }
+
+    /// A world entry's UI part of the bar: nothing before the load's latch is armed, its progress
+    /// while the latch stands, and full once the latch it saw is gone.
+    #[test]
+    fn the_entry_ui_part_follows_the_load_and_fills_at_its_end() {
+        let mut bar = EntryUiBar::new(ENTRY_UI_SHARE);
+        bar.track(false, None);
+        assert_eq!(
+            bar.fraction, 0.0,
+            "the raise precedes the latch: nothing ran yet"
+        );
+        bar.track(true, None);
+        assert_eq!(bar.fraction, 0.0, "the latch armed, no slice yet");
+        bar.track(true, Some(0.4));
+        assert_eq!(bar.fraction, 0.4);
+        bar.track(true, Some(0.3));
+        assert_eq!(bar.fraction, 0.4, "monotonic");
+        bar.track(false, None);
+        assert_eq!(bar.fraction, 1.0, "the latch gone: the UI is up");
     }
 }

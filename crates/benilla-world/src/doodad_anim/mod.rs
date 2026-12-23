@@ -19,8 +19,10 @@ use crate::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
 use crate::vis_chain::VisChainOnly;
 
 mod lazy;
+mod light_anim;
 mod mat_anim;
 pub(crate) use lazy::{LazyRig, SkinnedTwin};
+pub use light_anim::{sample_light_anims, LightAnimClock};
 use mat_anim::tick_anim_materials;
 pub use mat_anim::{
     playing_seq, register_entity_uv, register_fx_uv, register_tint, sample_mat_anim, AnimMatPart,
@@ -826,6 +828,11 @@ impl Plugin for DoodadAnimPlugin {
                 .in_set(crate::schedule::WorldWork::Update)
                 .before(crate::model_fade::arm_appear_fade)
                 .before(crate::entity_shade::detect_shade_reclaims),
+        );
+        // Animated lights, sampled ahead of the light pack and the fog (PostUpdate) that read them.
+        app.add_systems(
+            Update,
+            sample_light_anims.in_set(crate::schedule::WorldWork::Update),
         );
         // The scene render's animate (`0x821a20` at `0x79ac13`): the batch's colour-alpha and
         // weight tracks are sampled on the sequence and seek this frame's advance and key

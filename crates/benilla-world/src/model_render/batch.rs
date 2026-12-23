@@ -203,7 +203,10 @@ impl M2BatchMaterials<'_> {
             if !has_anim {
                 return handle;
             }
-            let Some(mut own) = self.materials.get(&handle).cloned() else {
+            // A new material is parked until a binding draws it ([`super::lazy`]): read it there.
+            let Some(mut own) =
+                super::lazy::with_material(&self.materials, handle.id(), WowModelMaterial::clone)
+            else {
                 return handle;
             };
             own.extension.anim_slots.x = f32::from(uv0_t);

@@ -382,7 +382,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             // A held unit's name through the name cache, asked for on a miss (`0x60e824`); the
             // other getters read with no ask.
             let name = name.map(|(guid, name)| {
-                crate::script::read_live(|l| l.unit_name(guid))
+                crate::script::world_loan::read_unit_name(guid)
                     .flatten()
                     .flatten()
                     .or(name)

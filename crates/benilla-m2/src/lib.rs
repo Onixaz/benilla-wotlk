@@ -69,6 +69,26 @@ fn u16s(b: &[u8], at: usize) -> Result<Vec<u16>> {
     records(b, at, 2, |o| u16_at(b, o))
 }
 
+/// The file an M2 texture's name opens: its extension, from the last `.` after the last
+/// backslash (or, with none, the last `/`), replaced by `.blp`, or `.blp` appended where it has
+/// none (`0x4b51c0`, `0x4b8be0`, which the M2 load reaches with load flag `0x08` clear at
+/// `0x83ce94`). Whatever follows the dot goes: a name that ends `.blp\r\n` before its NUL opens the
+/// `.blp`, and a `.tga` name opens its `.blp`. An empty name stays empty: it is no file.
+fn blp_file_name(name: &[u8]) -> Vec<u8> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let slash = name
+        .iter()
+        .rposition(|&c| c == b'\\')
+        .or_else(|| name.iter().rposition(|&c| c == b'/'));
+    let stem = match name.iter().rposition(|&c| c == b'.') {
+        Some(dot) if slash.is_none_or(|s| s < dot) => &name[..dot],
+        _ => name,
+    };
+    [stem, b".blp"].concat()
+}
+
 /// Parse the version-264 model `bytes` with its skin profile 0, `skin`, and the [`anim_paths`]
 /// files in `anims`; a sequence whose `.anim` is missing keeps no keys, which
 /// [`M2Model::dropped`] names.
@@ -171,17 +191,26 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
 
     // Textures: type, flags (`+0x04`, the address mode: bit 0 repeats U, bit 1 V, clear clamps to
     // edge), filename. Cutout cards put UVs outside `0..1` to clamp to their transparent edge.
+    //
+    // The filename is a C string at its offset, read to its NUL whatever its count says
+    // (`0x836b60`, `0x4b9760`): the count only gates it, above 1 a file, 0 or 1 none, which the
+    // client draws as a solid white texture (`0x83ce01`, `0x4b9550`). The load then always opens
+    // a BLP ([`blp_file_name`]).
     let textures = records(b, h264::TEXTURES, 16, |r| {
         let flags = u32_at(b, r + 4)?;
         let (count, ofs) = arr(b, r + 8)?;
-        let raw = b.bytes_at(ofs, count).unwrap_or(&[]);
+        let raw = if count <= 1 {
+            &[][..]
+        } else {
+            b.get(ofs..).unwrap_or(&[])
+        };
         let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
         Ok(M2Texture {
             texture_type: M2TextureType::from_u32(u32_at(b, r)?),
             wrap_x: flags & 0x1 != 0,
             wrap_y: flags & 0x2 != 0,
             filename: M2ArrayString {
-                string: CString::new(&raw[..end]).unwrap_or_default(),
+                string: CString::new(blp_file_name(&raw[..end])).unwrap_or_default(),
             },
         })
     })?;
@@ -203,6 +232,16 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
     })?;
     let texture_lookup_table = u16s(b, h264::TEXTURE_LOOKUP)?;
     let texture_unit_lookup = u16s(b, h264::TEXTURE_UNIT_LOOKUP)?;
+    // The word the file holds just past the texture-unit lookup, which the client reads for a
+    // two-stage batch on the table's last entry: it indexes the loaded file unchecked (`0x836a5e`,
+    // `0x836648`, `0x837820`). An empty table has no pointer there (`0x835e2e`), so no word.
+    let texture_unit_past = {
+        let (count, ofs) = arr(b, h264::TEXTURE_UNIT_LOOKUP)?;
+        (count > 0)
+            .then(|| b.get(ofs + 2 * count..ofs + 2 * count + 2))
+            .flatten()
+            .map(|w| u16::from_le_bytes([w[0], w[1]]))
+    };
     let transparency_lookup = u16s(b, h264::TEXTURE_WEIGHT_LOOKUP)?;
     let texture_transform_lookup = u16s(b, h264::TEXTURE_TRANSFORM_LOOKUP)?;
 
@@ -301,7 +340,10 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
             diffuse_intensity: t.float(at(3), 0.0)?,
             attenuation_start: t.float(at(4), 0.0)?,
             attenuation_end: t.float(at(5), 0.0)?,
-            visibility: t.byte(at(6), 0)?,
+            // An empty array reads its track's default (`0x82b158`): black and intensity 0 above,
+            // visible here (`0x830448`).
+            visibility: t.byte(at(6), 1)?,
+            diffuse_color_resampled: resampled(b, at(2))?,
         })
     })?;
 
@@ -338,6 +380,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         transparency_tracks,
         transparency_lookup,
         texture_unit_lookup,
+        texture_unit_past,
         texture_transforms,
         texture_transform_lookup,
         global_sequences,
@@ -365,6 +408,13 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         bytes,
         anims,
     })
+}
+
+/// Whether 12340 re-samples track `at` on a model already updated at full alpha: more than one
+/// timestamp array, or one array with more than one key (`0x830572` for the diffuse colour).
+fn resampled(b: &[u8], at: usize) -> Result<bool> {
+    let (sets, ofs) = arr(b, at + 4)?;
+    Ok(sets > 1 || (sets == 1 && u32_at(b, ofs)? > 1))
 }
 
 #[cfg(test)]

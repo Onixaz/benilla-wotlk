@@ -347,6 +347,8 @@ pub use ribbons::{parse_m2_ribbon_emitters, RibbonEmitterDef, RibbonTrack, Ribbo
 mod value_track;
 pub use value_track::{TrackValue, ValueTrack};
 mod models;
+pub use models::{parse_m2_light_anims, LightAnim, LightSample};
+
 pub use models::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
@@ -374,7 +376,7 @@ pub use models::{
     M2Attachment, M2Bounds, M2CameraTracks, M2Light, M2Model, M2PaneCamera, M2PortraitCamera,
     ModelAnimation, ModelBlend, ParentArm, ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim,
     ScalarAnim, SeqLoops, ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv,
-    StringAnchors, UvAnim, UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoFog,
+    StringAnchors, UvAnim, UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog,
     WmoGroupHeader, WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo,
     WmoPortalRef, WmoPortals, WmoRoot, ALPHA_KEY_REF, DEGENERATE_RING_FOOTPRINT,
     GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES, VERSION_264,

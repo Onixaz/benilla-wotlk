@@ -8,6 +8,7 @@
 //! cast entry from a `UNIT_SPELLCAST_SENT` listener (`0x80b556` before the GCD arm `0x80b583`).
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use mlua::{AnyUserData, Lua};
 
@@ -125,6 +126,7 @@ struct Pop;
 
 impl Drop for Pop {
     fn drop(&mut self) {
+        forget_reads();
         LOANS.with_borrow_mut(|l| {
             l.live.pop();
             // A panic leaving the outermost loan carries the record itself; the next loan starts clean.
@@ -161,6 +163,7 @@ fn lend_with<W: 'static, R>(
     let mut out = None;
     lua.scope(|scope| {
         let ud = scope.create_any_userdata_ref_mut(host)?;
+        forget_reads();
         LOANS.with_borrow_mut(|l| l.live.push(Loan(ud, access)));
         let _pop = Pop;
         out = f.take().map(|f| f());
@@ -179,6 +182,9 @@ fn lend_with<W: 'static, R>(
 /// `f` over the innermost loan of a `W`, `None` with none lent (or the innermost lends another
 /// type). A borrow of a loan already borrowed panics: the caller holds it across a raise.
 pub fn with_lent<W: 'static, R>(f: impl FnOnce(&mut W) -> R) -> Option<R> {
+    if !READING.get() {
+        forget_reads();
+    }
     let ud = LOANS.with_borrow(|l| l.live.last().map(|Loan(ud, _)| ud.clone()))?;
     match ud.borrow_mut_scoped::<W, R>(f) {
         Ok(r) => Some(r),
@@ -219,9 +225,171 @@ pub(crate) fn live<R>(f: impl FnOnce(&mut dyn LiveState) -> R) -> Option<R> {
     out
 }
 
-/// [`super::read_live`]'s way to the view.
+/// [`super::read_live`]'s way to the view. The read's own borrow of the loan keeps the cached
+/// reads: it writes nothing.
 pub(crate) fn live_ref<R>(f: impl FnOnce(&dyn LiveState) -> R) -> Option<R> {
+    let _reading = Reading::enter();
     live(|l| f(l))
+}
+
+// ── Cached reads ──────────────────────────────────────────────────────────────────────────────
+// 12340 resolves a unit on every call (0x60c2a0: the token at 0x60abf0, the object at 0x4d4db0);
+// each read here builds the host's view over the `World` instead. Within one loan the state only
+// moves through a borrow of the loan, so a read's answer is kept until the next borrow that is not
+// a read's own, or the loan's start or end: a kept answer is the one the read would give.
+
+thread_local! {
+    /// Whether a read's own borrow of the loan is under way.
+    static READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static READS: RefCell<Reads> = RefCell::new(Reads::default());
+}
+
+/// Marks a read's borrow for its length, unwinds included.
+struct Reading(bool);
+
+impl Reading {
+    fn enter() -> Reading {
+        Reading(READING.replace(true))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.set(self.0);
+    }
+}
+
+/// The view's answers to a unit's hop walks, by the hop text, each as the view gave it.
+type HopAnswers = HashMap<Vec<u8>, Option<Option<u64>>>;
+
+/// The answers of the reads made since the loan last moved, each as the view gave it; a read no
+/// view answered is not kept.
+#[derive(Default)]
+struct Reads {
+    /// By base and focus, then by the hop text, so a hit looks up a borrowed slice: no allocation.
+    tokens: HashMap<(super::UnitBase, u64), HopAnswers>,
+    hops: HashMap<u64, HopAnswers>,
+    units: HashMap<u64, Option<Option<super::UnitState>>>,
+    bases: HashMap<super::UnitBase, Option<u64>>,
+    names: HashMap<u64, Option<Option<String>>>,
+    casts: HashMap<(u64, bool), Option<super::UnitCast>>,
+    player_level: HashMap<(), Option<u32>>,
+    /// Whether any map holds an answer, so a forget with none kept touches no map.
+    any: bool,
+}
+
+fn forget_reads() {
+    READS.with_borrow_mut(|r| {
+        if r.any {
+            *r = Reads::default();
+        }
+    });
+}
+
+/// `read` through `map`'s answer for `key`, kept until the loan moves.
+fn cached<K, V>(
+    map: fn(&mut Reads) -> &mut HashMap<K, V>,
+    key: K,
+    read: impl FnOnce() -> Option<V>,
+) -> Option<V>
+where
+    K: std::hash::Hash + Eq,
+    V: Clone,
+{
+    if let Some(hit) = READS.with_borrow_mut(|r| map(r).get(&key).cloned()) {
+        return Some(hit);
+    }
+    let answer = read()?;
+    READS.with_borrow_mut(|r| {
+        r.any = true;
+        map(r).insert(key, answer.clone());
+    });
+    Some(answer)
+}
+
+/// `read` through the answer kept for `text` in the inner map `map` picks, as [`cached`] does.
+fn cached_by_text<V: Clone>(
+    map: impl Fn(&mut Reads) -> &mut HashMap<Vec<u8>, V>,
+    text: &[u8],
+    read: impl FnOnce() -> Option<V>,
+) -> Option<V> {
+    if let Some(hit) = READS.with_borrow_mut(|r| map(r).get(text).cloned()) {
+        return Some(hit);
+    }
+    let answer = read()?;
+    READS.with_borrow_mut(|r| {
+        r.any = true;
+        map(r).insert(text.to_vec(), answer.clone());
+    });
+    Some(answer)
+}
+
+/// [`super::read_live`] of `LiveState::unit_token`, kept until the loan moves.
+pub(crate) fn read_unit_token(
+    base: super::UnitBase,
+    hops: super::Hops<'_>,
+    focus: u64,
+) -> Option<Option<Option<u64>>> {
+    cached_by_text(
+        |r| r.tokens.entry((base, focus)).or_default(),
+        hops.text(),
+        || super::read_live(|l| l.unit_token(base, hops, focus)),
+    )
+}
+
+/// [`super::read_live`] of `LiveState::unit_hops`, kept until the loan moves.
+pub(crate) fn read_unit_hops(guid: u64, hops: super::Hops<'_>) -> Option<Option<Option<u64>>> {
+    cached_by_text(
+        |r| r.hops.entry(guid).or_default(),
+        hops.text(),
+        || super::read_live(|l| l.unit_hops(guid, hops)),
+    )
+}
+
+/// [`super::read_live`] of `LiveState::unit_state`, kept until the loan moves.
+pub(crate) fn read_unit_state(guid: u64) -> Option<Option<Option<super::UnitState>>> {
+    cached(
+        |r| &mut r.units,
+        guid,
+        || super::read_live(|l| l.unit_state(guid)),
+    )
+}
+
+/// [`super::read_live`] of `LiveState::unit_base`, kept until the loan moves: `"player"` and
+/// `"target"` read it in every pair getter.
+pub(crate) fn read_unit_base(base: super::UnitBase) -> Option<Option<u64>> {
+    cached(
+        |r| &mut r.bases,
+        base,
+        || super::read_live(|l| l.unit_base(base)),
+    )
+}
+
+/// [`super::read_live`] of `LiveState::unit_name`, kept until the loan moves.
+pub(crate) fn read_unit_name(guid: u64) -> Option<Option<Option<String>>> {
+    cached(
+        |r| &mut r.names,
+        guid,
+        || super::read_live(|l| l.unit_name(guid)),
+    )
+}
+
+/// [`super::read_live`] of `LiveState::unit_cast`, kept until the loan moves.
+pub(crate) fn read_unit_cast(guid: u64, channel: bool) -> Option<Option<super::UnitCast>> {
+    cached(
+        |r| &mut r.casts,
+        (guid, channel),
+        || super::read_live(|l| l.unit_cast(guid, channel)),
+    )
+}
+
+/// [`super::read_live`] of `LiveState::player_level`, kept until the loan moves.
+pub(crate) fn read_player_level() -> Option<Option<u32>> {
+    cached(
+        |r| &mut r.player_level,
+        (),
+        || super::read_live(|l| l.player_level()),
+    )
 }
 
 #[cfg(test)]

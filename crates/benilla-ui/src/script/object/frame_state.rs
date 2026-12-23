@@ -1073,8 +1073,12 @@ fn children_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
 /// The frame's region ids in link order, the one walk `GetRegions` and `GetNumRegions` share. A
 /// detached region is left out (`SetParent(nil)` unlinks it), and so is the title region, which
 /// never reaches the linker; a Button's label and state textures are in.
+///
+/// A ScrollingMessageFrame lays out its line strings first, which are regions in link order, and
+/// leaves out its font holder ([`crate::script::messageframe::line_strings`]).
 fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
     let h = frame_handle_of(lua, this)?;
+    let lines = crate::script::messageframe::line_strings(lua, h);
     {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
@@ -1086,7 +1090,10 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
         let mut out = Vec::with_capacity(f.regions.len());
         let mut all_minted = true;
         for &r in &f.regions {
-            if Some(r) == title || !model.arena.region(r).is_some_and(|reg| !reg.detached) {
+            if Some(r) == title
+                || !model.arena.region(r).is_some_and(|reg| !reg.detached)
+                || lines.as_ref().is_some_and(|l| Some(r) == l.font_holder)
+            {
                 continue;
             }
             if let Some(&id) = model.region_to_id.get(&r) {
@@ -1114,6 +1121,7 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
         .into_iter()
         .filter(|r| Some(*r) != title)
         .filter(|r| model.arena.region(*r).is_some_and(|reg| !reg.detached))
+        .filter(|r| lines.as_ref().is_none_or(|l| Some(*r) != l.font_holder))
         .collect();
     let out = live.into_iter().map(|r| model.region_id(r)).collect();
     model.set_epoch(quiet);

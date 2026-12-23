@@ -777,17 +777,26 @@ impl AssetLoader for WmoModelLoader {
             group_liquids[gi] = g.liquid;
             group_movement[gi] = g.movement;
             for sub in g.subs {
+                let texture = sub
+                    .texture
+                    .as_deref()
+                    .map(|t| ctx.load::<Image>(crate::texture_url(t, (sub.wrap_x, sub.wrap_y))));
+                // Stage 1 of the Env, EnvMetal and Composite effects: MOMT texture 2.
                 // Lowercased: Bevy's loader lookup is case-sensitive, and an uppercase `.BLP` falls
                 // to type-based resolution, ambiguous with Bevy's own image loader.
-                let texture = sub.texture.as_deref().map(|t| {
-                    ctx.load::<Image>(format!(
-                        "mpq://{}",
-                        t.replace('\\', "/").to_ascii_lowercase()
-                    ))
-                });
+                let texture2 = sub
+                    .combiner
+                    .as_ref()
+                    .and_then(|c| c.texture2.as_deref())
+                    .map(|t| {
+                        ctx.load::<Image>(format!(
+                            "mpq://{}",
+                            t.replace('\\', "/").to_ascii_lowercase()
+                        ))
+                    });
                 submeshes.push(ModelSubmesh {
                     texture,
-                    texture2: None, // a WMO batch draws one stage
+                    texture2,
                     skin_slot: sub.skin_slot,
                     geoset_id: 0,
                     char_slot: None,

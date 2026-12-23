@@ -156,13 +156,15 @@ pub fn spawn_model_entities(
     let rig_root = host.as_ref().map(|h| h.root);
     // The root whose player arms the loader-idle chain, which the sequence-keyed consumers read.
     let arm = host.as_ref().and_then(|h| h.seq.map(|_| h.root));
-    // An emitter- or ribbon-bearing placement with no anim host still gets a root the scene
-    // culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects tick
-    // only while linked.
+    // An emitter-, ribbon- or light-bearing placement with no anim host still gets a root the
+    // scene culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects
+    // tick and its lights link only while it is on the list.
     let synthetic_root = (host.is_none()
         && !dormant
         && !entity_hosted
-        && m2.is_some_and(|(m, _)| !m.emitters.is_empty() || !m.ribbons.is_empty()))
+        && m2.is_some_and(|(m, _)| {
+            !m.emitters.is_empty() || !m.ribbons.is_empty() || m.lights.iter().any(|l| l.spawns())
+        }))
     .then(|| {
         commands
             .spawn((transform, Visibility::default()))

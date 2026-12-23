@@ -302,6 +302,17 @@ fn extract_one(
             if data_ref.is_some_and(|d| d.hidden) {
                 return;
             }
+            // A ScrollingMessageFrame's line strings draw nothing: its paint draws the lines they
+            // stand for from the ring (`UiScript::emit_message_lines`).
+            if region
+                .and_then(|r| model.arena.frame(r.owner))
+                .is_some_and(|f| {
+                    matches!(&f.kind_state,
+                        crate::widget::KindState::ScrollingMessage(s) if s.line_strings.contains(&rh))
+                })
+            {
+                return;
+            }
             // Deviation: the nameplate glow is shown but never drawn, because its additive
             // rim reads as hard edge lines in our linear-blending pipeline; the lit plate
             // brightens its bar instead. It stays a real shown ADD region, as

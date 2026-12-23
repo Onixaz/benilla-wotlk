@@ -1837,3 +1837,228 @@ fn a_login_and_a_reload_load_without_the_lost_target_sound() {
     drop(world);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// With a slice budget the entry load spreads over frames, as the reference repaints its loading
+/// screen from inside its load (`0x40a920`): between slices the VM is out of every feed's reach,
+/// the latch stands (so the feeds wait and the screen holds), and the load's progress rises. The
+/// login is owed only once the last file has run.
+#[test]
+fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_probe("slices");
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut world = booted_world();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(crate::loading_screen::LoadingScreen::default());
+    world.insert_resource(roster_named("Onehunter", 7));
+    world.insert_resource(crate::net::CharPick(tx.into()));
+    world.init_resource::<crate::account_data::ActiveCharacter>();
+    world.insert_resource(super::PendingEntryUiLoad);
+    // A zero budget: one step a frame.
+    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+
+    let mut progress = Vec::new();
+    loop {
+        super::lifecycle::run_pending_entry_load(&mut world);
+        if world.get_resource::<super::PendingEntryUiLoad>().is_none() {
+            break;
+        }
+        assert!(
+            world
+                .get_non_send_resource::<benilla_ui::script::UiScript>()
+                .is_none(),
+            "between slices the VM is parked, out of every feed's reach"
+        );
+        assert!(
+            world.get_resource::<super::LoginOwed>().is_none(),
+            "no login while the load runs"
+        );
+        assert_eq!(
+            world.get_resource::<crate::game_loop::UiInitInFlight>(),
+            Some(&crate::game_loop::UiInitInFlight { reload: false }),
+            "the timers and the poll stand between slices; the idle walk runs on"
+        );
+        progress.push(world.resource::<super::UiLoadProgress>().0);
+        assert!(progress.len() < 100_000, "the load ends");
+    }
+    assert!(
+        progress.len() > 2,
+        "the load spread over frames: {progress:?}"
+    );
+    assert!(
+        progress.windows(2).all(|w| w[0] <= w[1])
+            && progress.iter().all(|p| (0.0..=1.0).contains(p)),
+        "the progress only rises, within 0..1: {progress:?}"
+    );
+    assert_eq!(
+        probe_saw(&world).as_deref(),
+        Some("Onehunter"),
+        "the addon's file ran on the VM that came back"
+    );
+    assert!(
+        world.get_resource::<super::UiLoadProgress>().is_none(),
+        "the progress goes with the load"
+    );
+    assert!(
+        world
+            .get_resource::<crate::game_loop::UiInitInFlight>()
+            .is_none(),
+        "the loop runs again"
+    );
+    assert_eq!(
+        world.get_resource::<super::LoginOwed>(),
+        Some(&super::LoginOwed(7))
+    );
+    super::lifecycle::send_owed_login(&mut world);
+    assert!(rx.try_recv().is_ok(), "the login goes on the next pass");
+
+    drop(world);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The world left while the entry load is between slices: the half-built UI is dropped unfinished
+/// and no login is owed.
+#[test]
+fn leaving_the_world_mid_load_drops_the_load() {
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_probe("slices-left");
+    let mut world = booted_world();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(crate::loading_screen::LoadingScreen::default());
+    world.insert_resource(roster_named("Onehunter", 7));
+    world.init_resource::<crate::account_data::ActiveCharacter>();
+    world.insert_resource(super::PendingEntryUiLoad);
+    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+
+    super::lifecycle::run_pending_entry_load(&mut world);
+    assert!(
+        world.get_resource::<super::UiLoadProgress>().is_some(),
+        "the load is between slices"
+    );
+    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    super::lifecycle::run_pending_entry_load(&mut world);
+    assert!(world.get_resource::<super::PendingEntryUiLoad>().is_none());
+    assert!(world.get_resource::<super::UiLoadProgress>().is_none());
+    assert!(world
+        .get_resource::<crate::game_loop::UiInitInFlight>()
+        .is_none());
+    assert!(world.get_resource::<super::LoginOwed>().is_none());
+    assert_eq!(
+        probe_saw(&world),
+        None,
+        "the half-built UI never reached the world"
+    );
+
+    drop(world);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// With a slice budget a `ReloadUI()` raises the loading screen and loads over frames, as the
+/// reference's reload raises its screen (`0x52b02a`) and blocks its loop inside the UI init: the
+/// call that reloads runs no file, and each later slice runs with the loop held for a reload
+/// (timers, poll and idle walk) and the new VM out of the world. The last slice brings the UI
+/// back, the carried state with it, and the loop runs again.
+#[test]
+fn a_sliced_reload_raises_the_screen_and_holds_the_loop_until_its_ui_is_up() {
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_probe("reload-slices");
+    let mut world = booted_world();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    log_in_as(&mut world, "Onehunter", 1);
+    let first_session = world
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .session();
+    world
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .set_logging_flags(true, false);
+    world.insert_resource(crate::loading_screen::LoadingScreen::default());
+    world.insert_resource(benilla_world::world_map::CurrentMap(530));
+    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+
+    reload(&mut world, crate::char_select::ClientState::InWorld);
+    let screen = world.resource::<crate::loading_screen::LoadingScreen>();
+    assert!(screen.covering(), "the screen is up over the reload");
+    assert_eq!(screen.map(), Some(530), "over the current map");
+    assert_eq!(
+        world.get_resource::<super::UiLoadProgress>(),
+        Some(&super::UiLoadProgress(0.0)),
+        "the reload's own call runs no file"
+    );
+    assert!(world.resource::<crate::game_loop::UiIdleReloaded>().0);
+
+    let mut slices = 0;
+    while world
+        .get_resource::<crate::game_loop::UiInitInFlight>()
+        .is_some()
+    {
+        assert_eq!(
+            world.get_resource::<crate::game_loop::UiInitInFlight>(),
+            Some(&crate::game_loop::UiInitInFlight { reload: true }),
+            "a reload holds the idle walk too"
+        );
+        assert!(
+            world
+                .get_non_send_resource::<benilla_ui::script::UiScript>()
+                .is_none(),
+            "between slices the new VM is out of the world"
+        );
+        assert!(!super::lifecycle::ingame_ui_up_in(&world), "the feeds wait");
+        super::lifecycle::continue_reload_load(&mut world);
+        slices += 1;
+        assert!(slices < 100_000, "the load ends");
+    }
+    assert!(slices > 2, "the load spread over frames: {slices}");
+    assert!(world.get_resource::<super::UiLoadProgress>().is_none());
+    assert!(super::lifecycle::ingame_ui_up_in(&world), "the UI is up");
+    let script = world.non_send_resource::<benilla_ui::script::UiScript>();
+    assert_ne!(script.session(), first_session, "a fresh VM");
+    assert_eq!(
+        script.logging_flags(),
+        (true, false),
+        "the carried state reached the new VM"
+    );
+    assert_eq!(probe_loads(&world), 1, "the addon ran once, on the new VM");
+
+    drop(world);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A quit or a session end while a `/reload` is between slices: the half-built UI is dropped
+/// unsaved (the UI it replaced saved at the reload's start), and the loop is released.
+#[test]
+fn a_session_ending_mid_reload_drops_the_load_and_releases_the_loop() {
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_probe("reload-left");
+    let mut world = booted_world();
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    log_in_as(&mut world, "Onehunter", 1);
+    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+    reload(&mut world, crate::char_select::ClientState::InWorld);
+    super::lifecycle::continue_reload_load(&mut world);
+    assert!(world
+        .get_resource::<crate::game_loop::UiInitInFlight>()
+        .is_some());
+
+    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    super::end_ui_session(&mut world);
+    assert!(world
+        .get_resource::<crate::game_loop::UiInitInFlight>()
+        .is_none());
+    assert!(world.get_resource::<super::UiLoadProgress>().is_none());
+    assert_eq!(
+        probe_saw(&world),
+        None,
+        "the half-built UI never reached the world"
+    );
+
+    drop(world);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
