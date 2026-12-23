@@ -182,6 +182,13 @@ pub(crate) struct AttachPoints<'w, 's> {
 }
 
 impl AttachPoints<'_, '_> {
+    /// The unit model's own place (`0x7446c0`), the root its rig hangs from: a seat's, for one drawn
+    /// on a seat.
+    pub(crate) fn root(&self, entity: Entity) -> Option<Vec3> {
+        let pose = self.poses.get(entity).ok()?;
+        Some(self.globals.get(pose.joints_root).ok()?.translation())
+    }
+
     /// The world point; `fallback` is the unit's position.
     pub(crate) fn point(&self, entity: Entity, attach: u16, fallback: Vec3) -> Vec3 {
         self.anchors

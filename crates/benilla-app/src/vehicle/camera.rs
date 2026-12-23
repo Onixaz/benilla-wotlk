@@ -1002,6 +1002,7 @@ mod tests {
             start_s,
             end_s,
             from: None,
+            stood: None,
             gravity: 0.0,
             arc_scale: 1.0,
         }

@@ -1,4 +1,4 @@
-//! The bubble's world step (`0x56c500`): what fades it, what holds it and where it takes its height.
+//! The bubble's world step (`0x56c500`): what fades it, what holds it and the point it stores.
 
 use std::time::Duration;
 
@@ -7,6 +7,9 @@ use benilla_world::rig_anim::RigPose;
 
 use super::*;
 use crate::entities::BoneAttach;
+use crate::net::GuidIndex;
+use crate::transport::TransportRider;
+use crate::vehicle::{Vehicle, VehicleTables, SEATED};
 
 const SPEAKER: u64 = 7;
 
@@ -18,6 +21,9 @@ fn step_app() -> (App, Entity) {
         .init_resource::<Bubbles>()
         .init_resource::<BubblesActive>()
         .init_resource::<VPlates>()
+        .init_resource::<GuidIndex>()
+        .init_resource::<VehicleTables>()
+        .init_resource::<Time<Real>>()
         .insert_resource(SelfGuid(Some(1)))
         .add_systems(Update, update_bubbles);
     app.world_mut().spawn((SelfPlayer, Transform::default()));
@@ -55,6 +61,17 @@ fn alpha(app: &mut App, frames: usize) -> Option<f32> {
 fn say(app: &mut App) {
     let line = "one two three four";
     spawn_bubble(app.world_mut(), SPEAKER, ChatEventKind::Say, line);
+}
+
+/// The point the last step stored, in thousandths.
+fn point(app: &App) -> Option<Vec3> {
+    let point = app.world().resource::<Bubbles>().live[&SPEAKER].point?;
+    Some((point * 1000.0).round() / 1000.0)
+}
+
+fn place(app: &mut App, entity: Entity, at: Vec3) {
+    let mut frame = app.world_mut().get_mut::<Transform>(entity);
+    frame.as_mut().expect("a unit").translation = at;
 }
 
 fn set_vis(app: &mut App, speaker: Entity, vis: Visibility) {
@@ -139,7 +156,8 @@ fn the_range_is_strict_and_from_our_player() {
 }
 
 /// A speaker whose model is still loading holds its bubble as it is, past its lifetime too, and
-/// gives it no height (`0x56c546` jumps the whole step).
+/// gives it no point (`0x56c546` jumps the whole step); one whose model goes, as a display swap
+/// takes it, holds the point the bubble had, wherever it walks (`0x56c74a`, `0x56c75c`, `0x56c775`).
 #[test]
 fn a_loading_model_holds_the_bubble() {
     let (mut app, speaker) = step_app();
@@ -149,14 +167,85 @@ fn a_loading_model_holds_the_bubble() {
     say(&mut app);
     // Four words last 5 s.
     assert_eq!(alpha(&mut app, 120), Some(0.0));
-    let lift = |app: &App| app.world().resource::<Bubbles>().live[&SPEAKER].lift;
-    assert_eq!(lift(&app), None);
+    assert_eq!(point(&app), None);
     assert!(app.world().resource::<BubblesActive>().0.contains(&speaker));
     app.world_mut().entity_mut(speaker).insert(VisualAttached);
     assert_eq!(alpha(&mut app, 1), None, "its time ran meanwhile");
     say(&mut app);
-    assert!(alpha(&mut app, 1).is_some());
-    assert!(lift(&app).is_some());
+    assert_eq!(alpha(&mut app, 6), Some(1.0));
+    let was = Some(Vec3::new(5.0, 2.5 + LIFT, 0.0));
+    assert_eq!(point(&app), was);
+    app.world_mut()
+        .entity_mut(speaker)
+        .remove::<VisualAttached>();
+    for x in [6.0, 9.0, 30.0] {
+        place(&mut app, speaker, Vec3::new(x, 1.0, x));
+        assert_eq!(alpha(&mut app, 1), Some(1.0), "out of range too");
+        assert_eq!(point(&app), was, "the speaker at {x}");
+    }
+    app.world_mut().entity_mut(speaker).insert(VisualAttached);
+    place(&mut app, speaker, Vec3::new(9.0, 1.0, 0.0));
+    alpha(&mut app, 1).expect("a bubble");
+    assert_eq!(point(&app), Some(Vec3::new(9.0, 3.5 + LIFT, 0.0)));
+}
+
+/// A seated speaker's own frame follows its vehicle only in the world update, behind this step: the
+/// point is on the vehicle where that is now (`0x7483bc`), as high over it as the head is over the
+/// model on its seat (`0x56c738`), not over the ground.
+#[test]
+fn a_seated_speakers_point_is_on_its_vehicle_now() {
+    const CART: u64 = 0xF150_0000_0000_0001;
+    let (mut app, speaker) = step_app();
+    let world = app.world_mut();
+    let vehicle = Vehicle {
+        id: 36,
+        raw_facing: 0.0,
+    };
+    let cart = world
+        .spawn((vehicle, Transform::from_xyz(5.0, 0.0, 0.0)))
+        .id();
+    world.resource_mut::<GuidIndex>().0.insert(CART, cart);
+    // The seat is 4 yd over the cart, and the head 2 over the seat.
+    let seat = Transform::from_xyz(5.0, 4.0, 0.0);
+    let seat = world.spawn(GlobalTransform::from(seat)).id();
+    let head = HashMap::from([(ATTACH_OVERHEAD, (0, Vec3::Y * 2.0))]);
+    world.entity_mut(speaker).insert((
+        Passenger {
+            vehicle: CART,
+            seat: 0,
+            state: SEATED,
+        },
+        TransportRider {
+            transport_guid: CART,
+            local_pos: [0.0, 0.0, 1.0],
+            local_orientation: 0.0,
+            seat: 0,
+        },
+        RigPose::new(seat, &one_joint()),
+        BoneAttach {
+            points: head,
+            markers: HashMap::new(),
+        },
+    ));
+    say(&mut app);
+    for x in [5.0, 8.0, 11.0] {
+        place(&mut app, cart, Vec3::X * x);
+        alpha(&mut app, 1).expect("a bubble");
+        assert_eq!(point(&app), Some(Vec3::new(x, 1.0 + 2.0 + LIFT, 0.0)));
+    }
+}
+
+/// A skeleton of one joint at its root.
+fn one_joint() -> ModelSkeleton {
+    ModelSkeleton {
+        joints: vec![ModelJoint {
+            parent: -1,
+            local_translation: Vec3::ZERO,
+            billboard: None,
+            parent_arm: None,
+        }],
+        ..Default::default()
+    }
 }
 
 /// The height is the posed attachment's over the model (`0x56c736`), 18 or 29 on a mount
@@ -176,8 +265,8 @@ fn the_height_is_the_posed_overhead_attachments() {
     say(&mut app);
     let lift = |app: &mut App| {
         alpha(app, 1).expect("a bubble");
-        let lift = app.world().resource::<Bubbles>().live[&SPEAKER].lift;
-        (lift.expect("a height") * 1000.0).round() / 1000.0
+        let point = point(app).expect("a point");
+        ((point.y - 40.0 - LIFT) * 1000.0).round() / 1000.0
     };
     assert_eq!(lift(&mut app), 2.5, "no attachment 18");
     let mount = app.world_mut().spawn_empty().id();
@@ -186,15 +275,7 @@ fn the_height_is_the_posed_overhead_attachments() {
         .insert(MountChild(mount));
     assert_eq!(lift(&mut app), 3.0, "no attachment 29");
 
-    let skeleton = ModelSkeleton {
-        joints: vec![ModelJoint {
-            parent: -1,
-            local_translation: Vec3::ZERO,
-            billboard: None,
-            parent_arm: None,
-        }],
-        ..Default::default()
-    };
+    let skeleton = one_joint();
     let points = HashMap::from([
         (ATTACH_OVERHEAD, (0, Vec3::Y * 1.5)),
         (ATTACH_OVERHEAD_MOUNTED, (0, Vec3::Y * 2.0)),

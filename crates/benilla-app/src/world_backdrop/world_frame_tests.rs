@@ -839,6 +839,92 @@ fn a_bubble_behind_the_camera_fades_at_its_last_seat() {
     assert_eq!(drawn(&rig, BUBBLES), Some(seated), "seated again");
 }
 
+/// A render projects the point the world step stored (`0x56c3b5`) and never the unit's own place: a
+/// speaker walking on while its model loads leaves its bubble behind (`0x56c546`).
+#[test]
+fn a_loading_speaker_walks_away_from_its_bubble() {
+    #[derive(Resource)]
+    struct Loading(bool);
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, 0.0);
+    rig.app.insert_resource(Loading(false)).add_systems(
+        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+        |loading: Res<Loading>, units: Query<(Entity, &crate::net::Guid)>, mut c: Commands| {
+            for (unit, _) in units.iter().filter(|u| loading.0 && u.1 .0 == NPC) {
+                c.entity(unit).remove::<crate::entities::VisualAttached>();
+            }
+        },
+    );
+    say_shown(&mut rig);
+    let seated = drawn(&rig, BUBBLES).expect("a bubble");
+    let aside = off_camera(&mut rig, 1.0, 0.0, 12.0);
+    rig.app.insert_resource(Loading(true));
+    for _ in 0..3 {
+        creature_at(&mut rig, Some(aside));
+        rig.run(1);
+        assert_eq!(drawn(&rig, BUBBLES), Some(seated), "where it was");
+    }
+    rig.app.insert_resource(Loading(false));
+    rig.run(3);
+    let after = drawn(&rig, BUBBLES).expect("a bubble");
+    assert!(after.min.x > seated.min.x + 20.0, "{seated:?}, {after:?}");
+}
+
+/// The world step reads the unit where the frame's movement left it (`0x6f1490`, ahead of the
+/// paint), so a walking speaker's bubble is over it in the frame that draws it.
+#[test]
+fn a_walking_speakers_bubble_keeps_up_with_it() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, -3.0);
+    say_shown(&mut rig);
+    let from = creature_at(&mut rig, None);
+    let to = off_camera(&mut rig, 3.0, 0.0, 12.0);
+    let [start, end] = [from, to].map(benilla_assets::coords::bevy_to_wow);
+    rig.send(SessionEvent::MonsterMove {
+        guid: NPC,
+        transport: None,
+        seat: -1,
+        start,
+        spline_id: 9,
+        path: vec![start, end],
+        facing: benilla_protocol::MonsterMoveFacing::None,
+        stop: false,
+        duration_ms: 600,
+        flying: true,
+        run_mode: true,
+        arc: None,
+        facing_fixed: false,
+        falling: false,
+        animation: None,
+        cycle: None,
+        spline_flags: 0,
+        waypoints: vec![end],
+    });
+    let mut last = from;
+    let mut walked = 0;
+    for frame in 0..8 {
+        rig.run(1);
+        let at = creature_at(&mut rig, None);
+        walked += u32::from((at - last).length() > 0.3);
+        last = at;
+        let bubble = drawn(&rig, BUBBLES).expect("a bubble").center().x;
+        let world = rig.app.world_mut();
+        let (camera, pose) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<WorldCamera>>()
+            .single(world)
+            .unwrap();
+        // A model without the attachment: 2.5 yd up (`0x746c92`), and 0.7 more (`0x56c769`).
+        let point = at + Vec3::Y * 3.2;
+        let over = camera.world_to_viewport(pose, point).expect("ahead").x;
+        assert!((bubble - over).abs() < 2.0, "{frame}: {bubble} for {over}");
+    }
+    assert!(walked >= 6, "{walked} frames of a walk");
+}
+
 /// The nameplates' levels and colours flags wait for a walk: with no world to draw the render
 /// returns ahead of it and of the clears behind it (`0x4f8f0d`, `0x4f8f1e`; `0x4f90bd`, `0x4f90c4`).
 #[test]

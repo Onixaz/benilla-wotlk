@@ -94,16 +94,19 @@ pub(crate) struct Transit {
     pub(crate) end_s: Option<f64>,
     /// The model's world position and yaw when the state began.
     pub(crate) from: Option<(Vec3, f32)>,
+    /// Where the unit itself stood then.
+    pub(crate) stood: Option<super::place::Stood>,
     pub(crate) gravity: f32,
     pub(crate) arc_scale: f32,
 }
 
 impl Transit {
-    fn at(now: f64) -> Self {
+    fn at(now: f64, stood: Option<super::place::Stood>) -> Self {
         Self {
             start_s: now,
             end_s: None,
             from: None,
+            stood,
             gravity: 0.0,
             arc_scale: 1.0,
         }
@@ -250,6 +253,7 @@ pub(super) struct Tracking<'w, 's> {
     time: Res<'w, Time<Real>>,
     wait: VehicleWaits<'w, 's>,
     positions: Query<'w, 's, &'static GlobalTransform>,
+    places: super::place::UnitPlaces<'w, 's>,
 }
 
 /// The move queue's flush on `unit` (`0x6ed7e0`), its passenger leg (`0x6ed7f9`-`0x6ed829`): a
@@ -281,6 +285,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
         time,
         mut wait,
         positions,
+        places,
     } = tracking;
     let now = time.elapsed_secs_f64();
     // A seat's stop lasts 2 s at most (`0x74af70`).
@@ -452,7 +457,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
             }
         }
         if matches!(to, 1 | 2 | 4 | 5) {
-            let mut t = Transit::at(now);
+            let mut t = Transit::at(now, places.stand(e));
             if let Some(seat) = seat_rec(&seat_side) {
                 if to == 1 {
                     t.end_s = Some(pre_delay_end(now, seat.enter_pre_delay));
@@ -763,6 +768,7 @@ pub(super) fn advance_transits(
     mut stop: ResMut<super::SeatStop>,
     time: Res<Time<Real>>,
     positions: Query<&GlobalTransform>,
+    places: super::place::UnitPlaces,
 ) {
     let now = time.elapsed_secs_f64();
     if units.iter().all(|(.., t)| t.is_none()) {
@@ -835,9 +841,10 @@ pub(super) fn advance_transits(
                     .remove::<Transit>();
             }
             _ => {
+                let motion = Transit::at(end, places.stand(e));
                 commands
                     .entity(e)
-                    .insert((Passenger { state: to, ..*p }, Transit::at(end)));
+                    .insert((Passenger { state: to, ..*p }, motion));
             }
         }
         if guid.0 == me {

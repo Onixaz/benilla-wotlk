@@ -620,6 +620,7 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
             start_s: 0.0,
             end_s: Some(0.0),
             from: None,
+            stood: None,
             gravity: 0.0,
             arc_scale: 0.0,
         },
