@@ -159,8 +159,7 @@ fn app() -> App {
         .add_message::<super::super::BaseRearm>()
         .add_message::<WoundAnim>()
         .add_message::<SheathRequest>()
-        .add_message::<SheathSwapMessage>()
-        .add_message::<super::super::KitPush>();
+        .add_message::<SheathSwapMessage>();
     // A dead-letter net channel; the driver tolerates the dropped receiver.
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx));
@@ -4678,9 +4677,10 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
 }
 
 /// The base-animation lock: a stun root's recompute asks for `Stand(0)` and the play call's guard
-/// on `[unit+0xd58] & 0xc0000` refuses it, so a `Knockdown` (Lash, spell 6607) runs its 2000 ms.
+/// on `[unit+0xa38] & 0xc0000` refuses it, so a `Knockdown` (Lash, spell 6607) runs its 2000 ms.
 mod base_anim_lock {
     use super::*;
+    use crate::creature_anim::driver::play::{BaseArm, Bone};
     use crate::creature_anim::{BaseAnimRecompute, Mode};
 
     /// Nodes of Stand and the locking Knockdown; SpecialUnarmed, which takes no lock, is node 3.
@@ -4985,6 +4985,303 @@ mod base_anim_lock {
             .unwrap()
             .stop(fly_to_ground_node);
         app.update();
+        assert_eq!(
+            main_node(&app, unit),
+            Some(AnimationNodeIndex::new(STAND_NODE as usize))
+        );
+    }
+
+    /// The refusals of `0x7385c0`: death and birth anims pass `0xc0000` (`0x7386a1`-`0x7386c1`) and
+    /// `0x2000` (`0x7386d3`-`0x7386f3`), nothing passes `0x2000000` (`0x7386c7`), and each lock goes
+    /// with its anim's end (`0x73bbd0`).
+    #[test]
+    fn each_lock_refuses_a_plain_anim_and_only_the_tier_lock_a_death_or_a_birth() {
+        let cat = death_catalog();
+        for catalog in [None, Some(&cat.0)] {
+            for (lock, bit, exempt) in [
+                (121, 0x8_0000, true),
+                (192, 0x4_0000, true),
+                (200, 0x4_0000, true),
+                (57, 0x2000, true), // a melee anim
+                (32, 0x2000, true), // a cast anim
+                (458, 0x200_0000, false),
+                (460, 0x200_0000, false),
+            ] {
+                let mut arm = BaseArm::default();
+                arm.set_display(Some(1), |_| true);
+                assert!(!arm.refuses(0, catalog));
+                arm.arm(Bone::Base, lock, catalog);
+                assert_eq!(arm.bits() & !0x40, 0x2_0000 | bit, "{lock}");
+                assert!(arm.refuses(0, catalog), "{lock} refuses Stand");
+                assert!(arm.refuses(lock, catalog), "{lock} refuses itself");
+                for id in [1, 6, 127, 201, 202] {
+                    assert_eq!(arm.refuses(id, catalog), !exempt, "{lock} over {id}");
+                }
+                arm.end(Bone::Base);
+                assert!(!arm.refuses(0, catalog), "{lock} ended");
+            }
+        }
+    }
+
+    /// `0x73813f`-`0x738169`: a melee or cast anim locks only under the model's `0x20000`, which a
+    /// display change re-reads, the locks and the latch going with it (`0x73e6f8`, `0x73e702`).
+    #[test]
+    fn a_melee_or_a_cast_anim_locks_only_a_whole_body_model() {
+        for id in [57, 32] {
+            let mut arm = BaseArm::default();
+            arm.arm(Bone::Base, id, None);
+            assert!(!arm.locked(), "{id} on an ordinary model");
+            arm.set_display(Some(1), |d| d == 1);
+            arm.arm(Bone::Base, id, None);
+            assert!(arm.locked(), "{id}");
+            arm.set_latch(id);
+            arm.set_display(Some(2), |d| d == 1);
+            assert!(!arm.locked() && !arm.whole_body(), "{id}: another display");
+            assert_eq!(arm.latch(), None);
+            arm.arm(Bone::Base, id, None);
+            assert!(!arm.locked(), "{id} on the new model");
+        }
+        let mut arm = BaseArm::default();
+        arm.set_display(Some(1), |_| true);
+        arm.arm(Bone::Base, 60, None);
+        assert!(!arm.locked(), "an emote takes no lock");
+    }
+
+    /// `0x73bc81`-`0x73bcfa`: the latch goes at an anim's end once no bone holds its anim.
+    #[test]
+    fn the_latch_goes_at_an_end_that_leaves_no_bone_on_its_anim() {
+        let mut arm = BaseArm::default();
+        arm.arm(Bone::Base, 0, None);
+        arm.arm(Bone::Key, 61, None);
+        arm.set_latch(61);
+        arm.arm(Bone::Base, 4, None);
+        assert_eq!(arm.latch(), Some(61), "the torso still plays it");
+        arm.end(Bone::Key);
+        assert_eq!(arm.latch(), None);
+        arm.set_latch(61);
+        assert_eq!(arm.latch(), Some(61), "a refused play's latch waits");
+        arm.end(Bone::Base);
+        assert_eq!(arm.latch(), None, "for the next end");
+    }
+
+    fn kit(app: &mut App, unit: Entity, anim_id: u16, seq: u64) {
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id,
+            seq,
+            via_player: false,
+            play: crate::creature_anim::AnimPlayFlags(crate::creature_anim::AnimPlayFlags::LATCHES),
+        });
+    }
+
+    fn drv(app: &App, unit: Entity) -> &AnimDriver {
+        app.world().entity(unit).get::<AnimDriver>().unwrap()
+    }
+
+    /// `0x73b38e`-`0x73b397`: each kit latches after its own play, in arrival order, whatever order
+    /// the messages were written in, a refused play and a wound's (`0x73b380`) too.
+    #[test]
+    fn two_kit_plays_in_a_frame_latch_in_arrival_order() {
+        for (first, second) in [(118, 121), (121, 118), (118, 9)] {
+            let mut app = app();
+            let unit = victim(&mut app);
+            app.update();
+            kit(&mut app, unit, second, 2);
+            kit(&mut app, unit, first, 1);
+            app.update();
+            assert_eq!(drv(&app, unit).special_idle(), Some(second));
+        }
+    }
+
+    const ROWS: [(u16, f32, bool); 8] = [
+        (0, 4.0, true),
+        (1, 1.0, false),
+        (4, 1.0, true),
+        (8, 0.5, false),
+        (57, 1.0, false),
+        (32, 1.0, false),
+        (121, 2.0, false),
+        (458, 1.0, false),
+    ];
+
+    /// Lash (spell 6607): the Knockdown runs its 2000 ms under the stun's recompute, a flinch and a
+    /// move, and its end re-picks over what it refused (`0x73b510`).
+    #[test]
+    fn a_knockdown_runs_its_two_seconds_then_re_picks_what_it_refused() {
+        let mut app = app();
+        let (unit, nodes) = spawn_timed(&mut app, &ROWS);
+        app.update();
+        oneshot(&mut app, unit, 121);
+        recompute(&mut app, unit, 14);
+        app.world_mut().write_message(WoundAnim { entity: unit });
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD,
+            speed: 2.5,
+            ..Default::default()
+        });
+        for _ in 0..19 {
+            advance(&mut app, 100);
+            assert_eq!(main_node(&app, unit), Some(nodes[&121]));
+        }
+        advance(&mut app, 100);
+        app.update();
+        app.update();
+        assert_eq!(main_node(&app, unit), Some(nodes[&4]), "the walk");
+        assert!(!drv(&app, unit).arm.locked());
+    }
+
+    /// A jump refused under the lock picks the fall at the lock's end (`0x724266`), not the hang of
+    /// a jump that never played.
+    #[test]
+    fn a_jump_refused_under_the_lock_falls_at_its_end() {
+        let mut app = app();
+        let unit = knocked_jumper(&mut app);
+        app.update();
+        oneshot(&mut app, unit, 121);
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING | move_flags::FALLING_FAR,
+            vertical_speed: 7.96,
+            ..Default::default()
+        });
+        app.update();
+        app.update();
+        let knockdown = AnimationNodeIndex::new(KNOCKDOWN_NODE as usize);
+        assert_eq!(main_node(&app, unit), Some(knockdown));
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .stop(knockdown);
+        app.update();
+        app.update();
+        assert_eq!(main_node(&app, unit), Some(AnimationNodeIndex::new(6)));
+    }
+
+    /// A death cuts a Knockdown at once (`0x7386b4`) and clears its lock; under a tier transition it
+    /// waits for the transition's end (`0x7386c7`).
+    #[test]
+    fn a_death_passes_a_knockdown_and_waits_out_a_takeoff() {
+        for (lock, cuts) in [(121, true), (458, false)] {
+            let mut app = app();
+            let (unit, nodes) = spawn_timed(&mut app, &ROWS);
+            app.update();
+            oneshot(&mut app, unit, lock);
+            kill(&mut app, unit);
+            app.update();
+            let want = if cuts { 1 } else { lock };
+            assert_eq!(main_node(&app, unit), Some(nodes[&want]), "{lock}");
+            assert_eq!(drv(&app, unit).arm.locked(), !cuts, "{lock}");
+            advance(&mut app, 1100);
+            app.update();
+            assert_eq!(main_node(&app, unit), Some(nodes[&1]), "{lock}: dead");
+            assert!(!drv(&app, unit).arm.locked());
+        }
+    }
+
+    /// A whole-body model (`0x20000`): a cast on the move takes the base, not the torso
+    /// (`0x738aa8`), and holds it against the gait to its end; an ordinary one splits.
+    #[test]
+    fn a_whole_body_model_casts_on_the_base_and_holds_it_to_the_end() {
+        for whole in [true, false] {
+            let mut app = app();
+            let (unit, nodes) = spawn_timed(&mut app, &ROWS);
+            let mut e = app.world_mut().entity_mut(unit);
+            for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
+                c.upper_node = Some(AnimationNodeIndex::new(c.node.index() + 20));
+            }
+            let mut d = e.get_mut::<AnimDriver>().unwrap();
+            d.arm.set_display(Some(1), |_| whole);
+            e.insert(MovementState {
+                flags: move_flags::FORWARD,
+                speed: 2.5,
+                ..Default::default()
+            });
+            app.update();
+            oneshot(&mut app, unit, 32);
+            let at = |app: &App| (main_node(app, unit), drv(app, unit).overlay.is_some());
+            let want = if whole { 32 } else { 4 };
+            assert_eq!(at(&app), (Some(nodes[&want]), !whole), "{whole}");
+            app.world_mut().entity_mut(unit).insert(MovementState {
+                flags: move_flags::FORWARD | move_flags::STRAFE_LEFT,
+                speed: 2.5,
+                ..Default::default()
+            });
+            advance(&mut app, 100);
+            app.update();
+            assert_eq!(at(&app), (Some(nodes[&want]), !whole), "{whole}: a move");
+            advance(&mut app, 1000);
+            app.update();
+            app.update();
+            assert_eq!(main_node(&app, unit), Some(nodes[&4]), "{whole}: the end");
+            assert!(!drv(&app, unit).arm.locked());
+        }
+    }
+
+    /// A cast begun on the move by a whole-body model pins its hold on the base until the next move
+    /// event, which re-picks the gait; a cast anim's lock refuses that one, and its end re-picks
+    /// (`0x73b510`).
+    #[test]
+    fn a_whole_body_models_moving_hold_lasts_to_the_next_event() {
+        for (anim_id, locks) in [(51, false), (32, true)] {
+            let mut app = app();
+            let (unit, _) = spawn_timed(
+                &mut app,
+                &[(0, 4.0, true), (4, 1.0, true), (anim_id, 1.0, true)],
+            );
+            let walk = |flags| MovementState {
+                flags,
+                speed: 2.5,
+                ..Default::default()
+            };
+            let mut e = app.world_mut().entity_mut(unit);
+            let mut d = e.get_mut::<AnimDriver>().unwrap();
+            d.arm.set_display(Some(1), |_| true);
+            e.insert(walk(move_flags::FORWARD));
+            app.update();
+            assert_eq!(gait_of(&app, unit), Some(4));
+            app.world_mut().entity_mut(unit).insert(CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id,
+                spell_id: 20793,
+            });
+            app.update();
+            app.update();
+            assert_eq!(gait_of(&app, unit), Some(anim_id), "the cast's own play");
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(walk(move_flags::FORWARD | move_flags::STRAFE_LEFT));
+            app.update();
+            app.update();
+            let want = if locks { anim_id } else { 4 };
+            assert_eq!(gait_of(&app, unit), Some(want), "{anim_id}: a move");
+            advance(&mut app, 1000);
+            app.update();
+            app.update();
+            assert_eq!(gait_of(&app, unit), Some(4), "{anim_id}: the end");
+        }
+    }
+
+    /// A re-created unit, or a rebuilt model, starts with neither lock nor latch (`0x73f882`,
+    /// `0x73fb01`).
+    #[test]
+    fn a_new_driver_holds_neither_lock_nor_latch() {
+        let mut app = app();
+        let unit = victim(&mut app);
+        kit(&mut app, unit, 121, 1);
+        app.update();
+        assert!(drv(&app, unit).arm.locked());
+        assert_eq!(drv(&app, unit).special_idle(), Some(121));
+        app.world_mut().entity_mut(unit).insert((
+            AnimDriver::default(),
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+        ));
+        app.update();
+        assert!(!drv(&app, unit).arm.locked());
+        assert_eq!(drv(&app, unit).special_idle(), None);
         assert_eq!(
             main_node(&app, unit),
             Some(AnimationNodeIndex::new(STAND_NODE as usize))
@@ -5922,20 +6219,6 @@ fn eater(app: &mut App) -> Entity {
         first_seq: None,
         pose: Default::default(),
     };
-    // Kit 900 plays EmoteEat, as a food aura's periodic visual does.
-    app.insert_resource(super::super::spell_visual::SpellVisuals(
-        benilla_formats::SpellVisualCatalog::from_tables(
-            Default::default(),
-            [(
-                900,
-                benilla_formats::VisualKit {
-                    anim_id: Some(61),
-                    ..Default::default()
-                },
-            )]
-            .into(),
-        ),
-    ));
     app.world_mut()
         .spawn((
             model,
@@ -5946,20 +6229,15 @@ fn eater(app: &mut App) -> Entity {
         .id()
 }
 
-/// The kit push and the anim play `route_cast_visuals` makes of it, in one frame.
+/// The anim play `route_cast_visuals` makes of a server-pushed kit.
 fn push_kit(app: &mut App, unit: Entity, stage: u8) {
-    app.world_mut().write_message(super::super::KitPush {
-        entity: unit,
-        kit_id: 900,
-        seq: 1,
-        stage,
-    });
+    let latches = (stage == 0) as u8 * super::super::AnimPlayFlags::LATCHES;
     app.world_mut().write_message(EmoteAnim {
         entity: unit,
         anim_id: 61,
         seq: 1,
         via_player: false,
-        play: Default::default(),
+        play: super::super::AnimPlayFlags(latches),
     });
 }
 
@@ -7244,7 +7522,8 @@ fn a_looping_seat_upper_start_plays_once_then_hands_the_torso_to_its_loop() {
             AnimDriver::default(),
             MovementState::default(),
             crate::vehicle::SeatPose {
-                lower: [None, Some(121)],
+                // Stand: a Knockdown's lock would refuse the torso's loop (`0x7386a1`).
+                lower: [None, Some(0)],
                 upper: [Some(139), Some(140)],
                 ..Default::default()
             },
@@ -7488,7 +7767,7 @@ fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
     let unit = thrower(&mut app, 0x1_0000);
     throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
     assert_eq!(driver(&app, unit).mode, THROWING);
-    assert_eq!(driver(&app, unit).special_idle, Some(THROW), "latched");
+    assert_eq!(driver(&app, unit).special_idle(), Some(THROW), "latched");
 
     drive(&mut app, unit);
     for _ in 0..4 {
@@ -7499,7 +7778,11 @@ fn an_outranking_vehicle_plays_its_cast_out_over_movement() {
     for _ in 0..12 {
         advance(&mut app, 100);
     }
-    assert_eq!(driver(&app, unit).special_idle, None, "released at its end");
+    assert_eq!(
+        driver(&app, unit).special_idle(),
+        None,
+        "released at its end"
+    );
     assert_eq!(driver(&app, unit).mode, super::super::select::Mode::Gait);
     assert_eq!(driver(&app, unit).playing(), (Some(5), None), "and it runs");
 }
@@ -7588,7 +7871,7 @@ fn every_unit_latches_its_cast_kit_anim() {
         throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
         assert_eq!(driver(&app, unit).mode, THROWING);
         assert_eq!(
-            driver(&app, unit).special_idle,
+            driver(&app, unit).special_idle(),
             Some(THROW),
             "player {self_player}: latched"
         );
@@ -7596,7 +7879,7 @@ fn every_unit_latches_its_cast_kit_anim() {
             advance(&mut app, 100);
         }
         assert_eq!(
-            driver(&app, unit).special_idle,
+            driver(&app, unit).special_idle(),
             None,
             "player {self_player}: released at its end"
         );
@@ -7622,7 +7905,7 @@ fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
         app.update();
         assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
         throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
-        assert_eq!(driver(&app, unit).special_idle, Some(THROW));
+        assert_eq!(driver(&app, unit).special_idle(), Some(THROW));
         let mut seen = Vec::new();
         for _ in 0..15 {
             advance(&mut app, 100);
@@ -7638,7 +7921,7 @@ fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
             vec![THROW, PRECAST],
             "player {self_player}: the throw, then the hold"
         );
-        assert_eq!(driver(&app, unit).special_idle, None);
+        assert_eq!(driver(&app, unit).special_idle(), None);
     }
 }
 
@@ -8570,10 +8853,6 @@ fn spawn_submerger(
     has_birth: bool,
     has_emerge: bool,
 ) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
-    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
-    use bevy::animation::AnimationClip;
-
-    app.insert_resource(death_catalog());
     let mut rows: Vec<(u16, f32, bool)> =
         vec![(0, 4.0, true), (201, 2.367, false), (202, 2.0, true)];
     if has_birth {
@@ -8582,6 +8861,18 @@ fn spawn_submerger(
     if has_emerge {
         rows.push((224, 2.433, false));
     }
+    spawn_timed(app, &rows)
+}
+
+/// A living unit with these `(anim, seconds, looping)` clips on a real graph, so they play out.
+fn spawn_timed(
+    app: &mut App,
+    rows: &[(u16, f32, bool)],
+) -> (Entity, std::collections::HashMap<u16, AnimationNodeIndex>) {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    app.insert_resource(death_catalog());
     let handles: Vec<_> = rows
         .iter()
         .map(|&(_, d, _)| {
@@ -8871,7 +9162,6 @@ fn an_arm_over_a_held_birth_clears_its_bit() {
             .get::<AnimDriver>()
             .unwrap()
             .arm
-            .hold
             .bits()
     };
     assert_eq!(bits(&app), 0x40, "seeded with 0x40 (0x73f882)");
@@ -10326,7 +10616,6 @@ fn hold_bits(app: &App, unit: Entity) -> u32 {
         .get::<AnimDriver>()
         .unwrap()
         .arm
-        .hold
         .bits()
 }
 

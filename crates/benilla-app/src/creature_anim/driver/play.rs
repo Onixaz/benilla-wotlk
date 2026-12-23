@@ -11,61 +11,6 @@ use bevy::prelude::*;
 use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect};
 use super::select::{self, jump_land_pick, Mode, Special};
 
-/// The base-animation lock, the reference's `[unit+0xd58] & (0xc0000 | 0x2000000)` (`0x7385c0`):
-/// while it is held, the unit's animation play returns at once, so a stun's `Stand(0)` recompute
-/// is refused while `Knockdown` runs and a takeoff/landing spline's gait change cannot cut
-/// `ToFly`/`FlyToGround`. The arm helper (`0x737ef0`) sets it on the armed clip's `BehaviorID`
-/// (121 `Knockdown`, 192 `LiftOff`, 200 `Land`, and 458..=460 tier transitions); the
-/// animation-finished callback (`0x73bbd0`) clears it on completion or pre-emption, as does a
-/// model rebuild. Held as the armed id, since a second arm would be refused.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BaseAnimLock(Option<u16>);
-
-impl BaseAnimLock {
-    /// The ids whose arm takes the lock (`0x737ef0`).
-    fn locking(id: u16, catalog: Option<&AnimDataCatalog>) -> bool {
-        let behavior = select::behavior_of(id, catalog);
-        matches!(
-            behavior,
-            select::KNOCKDOWN | select::LIFT_OFF | select::LAND | select::TO_FLY
-                ..=select::TO_GROUND
-        ) || id == select::FLY_TO_GROUND
-    }
-
-    /// Whether a play is refused: an unconditional early return, not a priority test.
-    pub(super) fn refuses(self) -> bool {
-        self.0.is_some()
-    }
-
-    /// The setter, run on the id actually armed and only when the arm happened.
-    fn took(&mut self, id: u16, catalog: Option<&AnimDataCatalog>) {
-        if Self::locking(id, catalog) {
-            self.0 = Some(id);
-        }
-    }
-
-    /// The clearer, keyed on the finished id: run once a frame before anything re-picks the base,
-    /// so a clip that completes or is pre-empted releases it.
-    pub(super) fn release_finished(
-        &mut self,
-        player: &AnimationPlayer,
-        anims: &ModelAnimations,
-        catalog: Option<&AnimDataCatalog>,
-    ) {
-        if let Some(id) = self.0 {
-            if oneshot_finished(player, anims, id, catalog) {
-                self.0 = None;
-            }
-        }
-    }
-
-    /// Drops the lock outright, for the arms the reference never gates: the death pose and the
-    /// mount attach. A model rebuild needs no call: it removes [`AnimDriver`].
-    pub(super) fn release(&mut self) {
-        self.0 = None;
-    }
-}
-
 /// Bit `0x8` of the animation-state word `[unit+0xa38]`: a Birth (behaviour 127) plays on the
 /// base and must end before the next pick (`0x7380ad`).
 const BIRTH_HOLD: u32 = 0x8;
@@ -74,26 +19,17 @@ const SUBMERGE_HOLD: u32 = 0x40_0000;
 /// Bit `0x40`, the stand-state pick enable the submerge and stand-state stages read (`0x71e00d`,
 /// `0x71e1f6`) and the re-pick's stand-state store gates on (`0x73ac9b`).
 const STAND_EDGE: u32 = 0x40;
-
-/// The one-shot hold bits of the animation-state word `[unit+0xa38]`: the arm helper `0x737ef0`
-/// sets `0x8` or `0x400000` on the armed anim's behaviour, the submerge stage claims every pick
-/// while either is set (`0x71dffc`), and the anim end clears it (`0x73b971`, `0x73b934`; an
-/// interrupted one, `0x73be5d`, `0x73be6d`). `held` is the armed id whose end is awaited.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HoldBits {
-    bits: u32,
-    held: Option<u16>,
-}
-
-impl Default for HoldBits {
-    /// The constructor seeds the word `0x70` (`0x73f882`); `0x10` and `0x20` are not carried here.
-    fn default() -> Self {
-        Self {
-            bits: STAND_EDGE,
-            held: None,
-        }
-    }
-}
+/// Bit `0x2000`: a melee or cast anim plays on a [`WHOLE_BODY`] model (`0x738169`).
+const SWING_LOCK: u32 = 0x2000;
+/// Bit `0x20000`: the model's `CreatureModelData.Flags & 0x8` (`0x72db79`, `0x73e6e2`), whose
+/// plays all take the whole body (`0x738aa8`, `0x738d0e`).
+const WHOLE_BODY: u32 = 0x2_0000;
+/// Bit `0x40000`: LiftOff (192) or Land (200) plays (`0x7380db`).
+const TAXI_LOCK: u32 = 0x4_0000;
+/// Bit `0x80000`: Knockdown (121) plays (`0x7380b6`).
+const KNOCKDOWN_LOCK: u32 = 0x8_0000;
+/// Bit `0x2000000`: a tier transition (458 to 460) plays (`0x7380fd`).
+const TIER_LOCK: u32 = 0x200_0000;
 
 /// What a held one-shot's end does (`0x73b510`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,46 +40,162 @@ pub(super) enum HoldEnd {
     Submerge,
 }
 
-impl HoldBits {
-    /// `0x737ef0` on a fresh base arm: the arm interrupts a held one-shot, whose end clears its
-    /// bit without a re-pick (`0x73be5d`, `0x73be6d`), then Birth sets `0x8` (`0x7380ad`) and
-    /// Submerge `0x400000` (`0x7380e7`), keyed on the requested anim's behaviour.
-    fn took(&mut self, requested: u16, catalog: Option<&AnimDataCatalog>) {
-        self.interrupt();
-        let bit = match select::behavior_of(requested, catalog) {
+/// The bone a sequence is armed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Bone {
+    Base,
+    Key,
+}
+
+/// The animation-state word `[unit+0xa38]` and the kit latch `[unit+0xfa4]`. The arm helper
+/// `0x737ef0` sets the bits on the armed anim's behaviour, the base play `0x7385c0` refuses by
+/// them, and the anim end `0x73bbd0` clears the ended anim's bit, played out or cut. A model
+/// rebuild drops both with [`AnimDriver`], as the display change does (`0x73e6f8`, `0x73e702`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BaseArm {
+    bits: u32,
+    /// The anim each [`Bone`] holds until its end, as requested, with the bit it set.
+    held: [Option<(u16, u32)>; 2],
+    /// A type-0 kit's anim, set after its play (`0x73b397`).
+    latch: Option<u16>,
+    /// The display the [`WHOLE_BODY`] bit was read for.
+    display: Option<u32>,
+    /// A mount's model, armed past the helper (`0x739173`), so it sets no bits.
+    pub(super) mount: bool,
+    /// Whether the base was armed this pass.
+    pub(super) armed: bool,
+}
+
+impl Default for BaseArm {
+    /// The constructor seeds the word `0x70` (`0x73f882`; `0x10` and `0x20` are not carried here)
+    /// and the latch -1 (`0x73fb01`).
+    fn default() -> Self {
+        Self {
+            bits: STAND_EDGE,
+            held: [None; 2],
+            latch: None,
+            display: None,
+            mount: false,
+            armed: false,
+        }
+    }
+}
+
+impl BaseArm {
+    /// The bit an anim's arm sets (`0x738095`-`0x738169`) and its end clears.
+    fn bit(&self, id: u16, catalog: Option<&AnimDataCatalog>) -> u32 {
+        match select::behavior_of(id, catalog) {
+            _ if self.mount => 0,
             select::BIRTH => BIRTH_HOLD,
+            select::KNOCKDOWN => KNOCKDOWN_LOCK,
+            select::LIFT_OFF | select::LAND => TAXI_LOCK,
             select::SUBMERGE => SUBMERGE_HOLD,
-            _ => return,
-        };
-        self.bits |= bit;
-        self.held = Some(requested);
+            select::TO_FLY..=select::TO_GROUND | select::FLY_TO_GROUND => TIER_LOCK,
+            // `0x73813f`-`0x738169`.
+            b if self.whole_body() && (select::is_combat_anim(b) || select::is_cast_anim(b)) => {
+                SWING_LOCK
+            }
+            _ => 0,
+        }
     }
 
-    /// An arm outside the base play helper (the death pose, the dismount's Stand) interrupts a
-    /// held one-shot as any arm does (`0x73be5d`, `0x73be6d`).
-    pub(super) fn interrupt(&mut self) {
-        self.bits &= !(BIRTH_HOLD | SUBMERGE_HOLD);
-        self.held = None;
+    /// The base play's refusals of `raw`, the id asked for before any remap: a death or birth anim
+    /// passes `0xc0000` (`0x7386a1`-`0x7386c1`) and `0x2000` (`0x7386d3`-`0x7386f3`), none passes
+    /// `0x2000000` (`0x7386c7`-`0x7386cd`).
+    pub(super) fn refuses(&self, raw: u16, catalog: Option<&AnimDataCatalog>) -> bool {
+        self.bits & TIER_LOCK != 0
+            || self.locked() && {
+                let behavior = select::behavior_of(raw, catalog);
+                !select::is_death_behavior(behavior) && !select::is_birth_behavior(behavior)
+            }
+    }
+
+    /// Whether a plain anim is refused.
+    pub(super) fn locked(&self) -> bool {
+        self.bits & (TAXI_LOCK | KNOCKDOWN_LOCK | TIER_LOCK | SWING_LOCK) != 0
+    }
+
+    /// Whether every play takes the whole body (`0x738aa8`).
+    pub(super) fn whole_body(&self) -> bool {
+        self.bits & WHOLE_BODY != 0
+    }
+
+    /// A display change (`0x73e6dc`-`0x73e702`): the locks, the holds and the latch go, and the new
+    /// model's flag is read.
+    pub(super) fn set_display(&mut self, display: Option<u32>, whole_body: impl Fn(u32) -> bool) {
+        if self.display == display {
+            return;
+        }
+        *self = Self {
+            display,
+            ..Self::default()
+        };
+        if display.is_some_and(whole_body) {
+            self.bits |= WHOLE_BODY;
+        }
+    }
+
+    /// `id` armed on `bone`: the sequence it cuts ends (`0x8269c0`), then its bit is set.
+    pub(super) fn arm(&mut self, bone: Bone, id: u16, catalog: Option<&AnimDataCatalog>) {
+        self.end(bone);
+        let bit = self.bit(id, catalog);
+        self.held[bone as usize] = Some((id, bit));
+        self.bits |= bit;
+        self.armed |= bone == Bone::Base;
+    }
+
+    /// The end of `bone`'s sequence: its bit clears (`0x73bd2e`-`0x73be6d`), and the latch goes
+    /// unless a bone still holds its anim (`0x73bc81`-`0x73bcfa`).
+    pub(super) fn end(&mut self, bone: Bone) {
+        let Some((_, bit)) = self.held[bone as usize].take() else {
+            return;
+        };
+        self.bits &= !bit;
+        if !self
+            .held
+            .iter()
+            .flatten()
+            .any(|&(id, _)| Some(id) == self.latch)
+        {
+            self.latch = None;
+        }
+    }
+
+    /// The dismount's mask, after its Stand (`0x73d9ed`).
+    pub(super) fn dismount(&mut self) {
+        self.bits &= !(SWING_LOCK | KNOCKDOWN_LOCK);
+    }
+
+    /// A type-0 kit's anim latched after its play, a refused one too (`0x73b38e`-`0x73b397`).
+    pub(crate) fn set_latch(&mut self, anim: u16) {
+        self.latch = Some(anim);
+    }
+
+    /// The latched kit anim.
+    pub(crate) fn latch(&self) -> Option<u16> {
+        self.latch
     }
 
     /// The carried bits, for tests.
     #[cfg(test)]
-    pub(super) fn bits(self) -> u32 {
+    pub(super) fn bits(&self) -> u32 {
         self.bits
     }
 
-    /// The held one-shot whose end is awaited.
-    pub(super) fn held(self) -> Option<u16> {
-        self.held
+    /// The held Birth or Submerge whose end is awaited.
+    pub(super) fn held(&self) -> Option<u16> {
+        self.held[Bone::Base as usize]
+            .map(|(id, _)| id)
+            .filter(|_| self.holds())
     }
 
     /// Whether `0x400008` is set, so the submerge stage claims the pick with no id (`0x71dffc`).
-    pub(crate) fn holds(self) -> bool {
+    pub(crate) fn holds(&self) -> bool {
         self.bits & (BIRTH_HOLD | SUBMERGE_HOLD) != 0
     }
 
     /// Whether `0x40` is set (`0x71e00d`).
-    pub(crate) fn stand_edge(self) -> bool {
+    pub(crate) fn stand_edge(&self) -> bool {
         self.bits & STAND_EDGE != 0
     }
 
@@ -152,70 +204,74 @@ impl HoldBits {
         self.bits |= STAND_EDGE;
     }
 
-    /// The held one-shot's end, polled once a frame (`0x73bf23` calls `0x73b510` when the base
-    /// sequence completes): clears its bit and says what follows.
-    pub(super) fn ended(
+    /// The held Birth or Submerge's end, polled once a frame (`0x73bf23` calls `0x73b510` when the
+    /// base sequence completes): clears its bit and says what follows.
+    pub(super) fn hold_ended(
         &mut self,
         player: &AnimationPlayer,
         anims: &ModelAnimations,
         catalog: Option<&AnimDataCatalog>,
     ) -> Option<HoldEnd> {
-        let id = self.held?;
-        if !oneshot_finished(player, anims, id, catalog) {
+        if !oneshot_finished(player, anims, self.held()?, catalog) {
             return None;
         }
-        self.held = None;
-        if self.bits & SUBMERGE_HOLD != 0 {
-            self.bits &= !SUBMERGE_HOLD;
-            Some(HoldEnd::Submerge)
+        let submerge = self.bits & SUBMERGE_HOLD != 0;
+        self.end(Bone::Base);
+        Some(if submerge {
+            HoldEnd::Submerge
         } else {
-            self.bits &= !BIRTH_HOLD;
-            Some(HoldEnd::Birth)
-        }
+            HoldEnd::Birth
+        })
     }
 }
 
-/// The base-play bits of the animation-state word `[unit+0xa38]` that `0x737ef0` sets on a fresh
-/// arm: the base-animation lock and the one-shot hold bits.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BaseArm {
-    pub(super) lock: BaseAnimLock,
-    pub(super) hold: HoldBits,
+/// Whether the base's loop has run the passes its arm rolled.
+pub(super) fn loop_ran_out(
+    drv: &AnimDriver,
+    tr: &AnimationTransitions,
+    player: &AnimationPlayer,
+) -> bool {
+    drv.loop_window.is_some_and(|(node, budget)| {
+        tr.get_main_animation() == Some(node)
+            && player
+                .animation(node)
+                .is_some_and(|a| a.completions() >= budget)
+    })
 }
 
-impl BaseArm {
-    /// Whether the lock refuses a play ([`BaseAnimLock::refuses`]).
-    pub(super) fn refuses(self) -> bool {
-        self.lock.refuses()
+/// Ends the sequences that played out (`0x73bbd0`), but a held Birth or Submerge, whose end is
+/// [`BaseArm::hold_ended`]'s. Whether the base let a lock go, whose end re-picks (`0x73b510`).
+pub(super) fn end_finished(
+    drv: &mut AnimDriver,
+    tr: &AnimationTransitions,
+    player: &AnimationPlayer,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+) -> bool {
+    // Nothing waits on an end.
+    if !drv.arm.locked() && drv.arm.latch.is_none() {
+        return false;
     }
-
-    /// [`BaseAnimLock::release_finished`].
-    pub(super) fn release_finished(
-        &mut self,
-        player: &AnimationPlayer,
-        anims: &ModelAnimations,
-        catalog: Option<&AnimDataCatalog>,
-    ) {
-        self.lock.release_finished(player, anims, catalog);
+    if drv.overlay.is_some_and(|ov| {
+        player
+            .animation(ov.node)
+            .is_none_or(|a| a.is_finished() || ov.looping && a.completions() > 0)
+    }) {
+        drv.arm.end(Bone::Key);
     }
-
-    /// [`BaseAnimLock::release`].
-    pub(super) fn release(&mut self) {
-        self.lock.release();
+    let Some((id, bit)) = drv.arm.held[Bone::Base as usize].filter(|_| !drv.arm.holds()) else {
+        return false;
+    };
+    if !oneshot_finished(player, anims, id, catalog) && !loop_ran_out(drv, tr, player) {
+        return false;
     }
-
-    /// The setters `0x737ef0` runs on an arm that happened: the lock on the armed clip, the hold
-    /// bits on the requested anim.
-    fn took(&mut self, requested: u16, armed: u16, catalog: Option<&AnimDataCatalog>) {
-        self.lock.took(armed, catalog);
-        self.hold.took(requested, catalog);
-    }
+    drv.arm.end(Bone::Base);
+    bit != 0
 }
 
-/// Cross-fades into an already-resolved clip unless the lock refuses, returning whether it armed;
-/// `repeat` is always set, so a reused node keeps no stale count. On `false` the caller must not
-/// record the clip as held: the reference's guard returns before the arm's `[bone+0xf8] = animId`.
-/// `requested` is the anim the play asked for, before the model's fallback.
+/// Cross-fades into an already-resolved clip, past the lock: the caller asks [`BaseArm::refuses`]
+/// first, but for the arms the reference makes past `0x7385c0`. `repeat` is always set, so a reused
+/// node keeps no stale count. `requested` is the anim the play arms, before the model's fallback.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_clip(
     lock: &mut BaseArm,
@@ -226,12 +282,7 @@ pub(super) fn play_clip(
     repeat: RepeatAnimation,
     rate: f32,
     catalog: Option<&AnimDataCatalog>,
-) -> bool {
-    // The guard comes first. `arm` stays ungated: the reference reaches it past the guard from the
-    // dismount, the sheath family and the weapon attach.
-    if lock.refuses() {
-        return false;
-    }
+) {
     arm(
         tr,
         player,
@@ -240,8 +291,7 @@ pub(super) fn play_clip(
         rate,
         Duration::from_secs_f32(c.blend_time.max(0.0)),
     );
-    lock.took(requested, c.anim_id, catalog);
-    true
+    lock.arm(Bone::Base, requested, catalog);
 }
 
 /// Arms a looping clip with no cross-fade, as the dismount teardown calls op4 with `crossFadeFlag =
@@ -282,7 +332,8 @@ pub(super) fn apply_direction(
     }
 }
 
-fn arm(
+/// Cross-fades into `c` over `blend`, touching no bit.
+pub(super) fn arm(
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     c: &AnimClip,
@@ -370,12 +421,15 @@ pub(super) fn model_loop_end<'a>(
 }
 
 /// Resolves `id` through the model's baked fallback and cross-fades into it with its rolls; a loop
-/// publishes its `(node, R)` to `window` for the watchdog, a one-shot clears it.
+/// publishes its `(node, R)` to `window` for the watchdog, a one-shot clears it. The lock tests
+/// `raw`, the id asked for before the override made it `id`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn play(
     lock: &mut BaseArm,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,
     anims: &ModelAnimations,
+    raw: u16,
     id: u16,
     looping: bool,
     relaxed: bool,
@@ -386,7 +440,7 @@ pub(super) fn play(
 ) {
     // The guard returns before the arm helper rolls, so a refused play draws nothing from the one
     // shared random stream.
-    if lock.refuses() {
+    if lock.refuses(raw, catalog) {
         return;
     }
     let dir = resolved(anims, id, catalog);
@@ -399,9 +453,8 @@ pub(super) fn play(
             *window = None;
             roll_oneshot(anims, c, rng)
         };
-        if play_clip(lock, tr, player, c, id, repeat, rate, catalog) {
-            apply_direction(player, c, dir, rate);
-        }
+        play_clip(lock, tr, player, c, id, repeat, rate, catalog);
+        apply_direction(player, c, dir, rate);
     }
 }
 
@@ -617,11 +670,11 @@ pub(super) fn play_requested(
         }
         let looping = override_loops(anims, id, catalog, looping);
         play(
-            lock, tr, player, anims, id, looping, relaxed, rate, catalog, rng, window,
+            lock, tr, player, anims, requested, id, looping, relaxed, rate, catalog, rng, window,
         );
     } else {
         play(
-            lock, tr, player, anims, id, looping, relaxed, rate, catalog, rng, window,
+            lock, tr, player, anims, requested, id, looping, relaxed, rate, catalog, rng, window,
         );
     }
 }

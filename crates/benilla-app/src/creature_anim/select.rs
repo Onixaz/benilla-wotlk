@@ -80,7 +80,7 @@ pub(super) const EMERGE: u16 = 224;
 /// `0x73c083`), where the unit is mounted, so that decline matches the mounted one.
 pub(super) fn submerge_pick(
     anims: &ModelAnimations,
-    hold: super::driver::play::HoldBits,
+    hold: &super::driver::play::BaseArm,
     prev_stand: u8,
     stand: u8,
     torso: Option<u16>,
@@ -1041,7 +1041,17 @@ pub(super) fn is_dead_or_dying(
 ) -> bool {
     catalog
         .and_then(|c| c.behavior(id))
-        .is_some_and(|b| matches!(b, 1 | 6 | 131 | 132 | 466..=468 | 472))
+        .is_some_and(is_death_behavior)
+}
+
+/// The death set (`0x71dde0`), by BehaviorID.
+pub(super) fn is_death_behavior(behavior: u16) -> bool {
+    matches!(behavior, 1 | 6 | 131 | 132 | 466..=468 | 472)
+}
+
+/// The birth set (`0x71db20`), by BehaviorID: Birth, Submerge and Submerged.
+pub(super) fn is_birth_behavior(behavior: u16) -> bool {
+    matches!(behavior, BIRTH | SUBMERGE | SUBMERGED)
 }
 
 /// The first dying kit flagged `0x4` names the dead pose, played raw (`0x724185`); its other bits

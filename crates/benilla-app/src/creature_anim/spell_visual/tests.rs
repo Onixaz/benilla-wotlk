@@ -1239,6 +1239,45 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
     assert_eq!(plays, vec![(53, true)]);
 }
 
+/// A server-pushed kit at stage 0 plays as type 0 (`0x800610`), whose anim latches, a wound's too
+/// though its play is the flinch (`0x73b37b`-`0x73b38e`); at stage 1 none does (`0x8006c0`).
+#[test]
+fn a_pushed_kits_anim_latches_at_stage_0_alone() {
+    let kit = |anim_id| VisualKit {
+        anim_id: Some(anim_id),
+        ..Default::default()
+    };
+    for (stage, anim, plays, wounds) in [
+        (0, 61, vec![(61, true)], 0),
+        (1, 61, vec![(61, false)], 0),
+        (0, 9, vec![(9, true)], 1),
+        (1, 9, vec![], 1),
+    ] {
+        let mut app = app();
+        app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+            Default::default(),
+            [(900, kit(anim))].into(),
+        )));
+        let entity = app.world_mut().spawn_empty().id();
+        app.world_mut().write_message(KitPush {
+            entity,
+            kit_id: 900,
+            seq: 1,
+            stage,
+        });
+        app.update();
+        let got: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<EmoteAnim>>()
+            .drain()
+            .map(|e| (e.anim_id, e.play.latches()))
+            .collect();
+        assert_eq!(got, plays, "stage {stage}, anim {anim}");
+        let flinches = app.world().resource::<Messages<WoundAnim>>().len();
+        assert_eq!(flinches, wounds, "stage {stage}, anim {anim}");
+    }
+}
+
 /// A router app with one dest-targeted spell of this visual row, its kits and effect paths.
 fn ground_app(
     spell_id: u32,

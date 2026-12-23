@@ -1232,7 +1232,7 @@ struct KitPlay {
     caster: Option<Entity>,
     /// The models' reap class.
     class: FxClass,
-    /// A cast kit's play (type 0: the GO's, `0x800dd0`'s trajectory press): its anim carries
+    /// A type-0 play (the GO's, `0x800dd0`'s trajectory press, a stage-0 push): its anim carries
     /// [`AnimPlayFlags::LATCHES`].
     latches: bool,
     /// The cast time the hold-cast compare reads (`0x73b267`), 0 when the play has none.
@@ -1340,11 +1340,13 @@ fn play_kit(
                     // A CombatWound id (8 to 10) lays a severity-0 wound in the blend slot, not the
                     // kit's own id.
                     out.wounds.write(WoundAnim { entity });
-                } else {
-                    let mut play_flags = kit_anim_play(out.spells, visuals, spell_id, kit);
-                    if play.latches {
-                        play_flags.0 |= AnimPlayFlags::LATCHES;
-                    }
+                }
+                let mut play_flags = kit_anim_play(out.spells, visuals, spell_id, kit);
+                if play.latches {
+                    play_flags.0 |= AnimPlayFlags::LATCHES;
+                }
+                // A latching wound's message carries the latch alone (`0x73b380`).
+                if play.latches || !(8..=10).contains(&anim_id) {
                     out.oneshots.write(EmoteAnim {
                         entity,
                         anim_id,
@@ -2684,6 +2686,7 @@ pub(super) fn route_cast_visuals(
                 } else {
                     KitKind::Impact
                 },
+                latches: p.stage == 0,
                 ..KitPlay::DISCRETE
             };
             play_kit(p.entity, 0, kit, play, p.seq, &visuals.0, &mut out);

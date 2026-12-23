@@ -1319,9 +1319,8 @@ pub(crate) struct AnimDriver {
     /// it picks Stand; the global is zeroed after. The state returns at the next re-pick: the Stand
     /// window's end, a move event, or leaving Gait.
     interact_hold: bool,
-    /// The reference's `[unit+0xd58] & 0xc0000`: while Knockdown, LiftOff or Land holds it, base
-    /// requests are refused, so a stun's knockdown survives the root's Stand recompute. Beside it
-    /// the one-shot hold bits of `[unit+0xa38]` (`0x8`, `0x400000`, `0x40`).
+    /// The word `[unit+0xa38]`'s lock and hold bits and the kit latch `[unit+0xfa4]`: a base play is
+    /// refused while a lock holds (`0x73869b`), so a stun's knockdown survives the root's Stand.
     arm: driver::play::BaseArm,
     /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
     /// (`0x73ac30`); between events the pick holds.
@@ -1399,10 +1398,6 @@ pub(crate) struct AnimDriver {
     /// The main node, the base id requested for it and the direction mode its fallback gave it
     /// (`0x826350`), so the per-frame rate write re-resolves only on a change.
     base_dir: Option<(bevy::animation::graph::AnimationNodeIndex, u16, u16)>,
-    /// The special idle (`[unit+0xfa4]`): a type-0 kit's anim, latched after its play
-    /// (`0x73b38e`) until neither the key bone nor bone 0 plays it (`0x73bc81`). A model rebuild
-    /// drops it with the driver, as the display reset does (`0x73e702`).
-    special_idle: Option<u16>,
     /// The [`CastHold::seq`] whose start anim has played out, the cleared start latch.
     start_spent: Option<u64>,
     /// The seat anims last offered, whose change clears the start flags below (`0x7489c0`).
@@ -1499,7 +1494,7 @@ impl AnimDriver {
     /// The latched special idle, which holds a caster's missiles (`0x73442f`) and refuses a
     /// trajectory press of the same kit anim (`0x809f80`).
     pub(crate) fn special_idle(&self) -> Option<u16> {
-        self.special_idle
+        self.arm.latch()
     }
 
     /// A driver whose key bone plays `id` on `node`, for a reader's test.
@@ -1518,10 +1513,9 @@ impl AnimDriver {
     /// A driver with `anim` latched, for a reader's test.
     #[cfg(test)]
     pub(crate) fn latched(anim: u16) -> Self {
-        Self {
-            special_idle: Some(anim),
-            ..Self::default()
-        }
+        let mut drv = Self::default();
+        drv.arm.set_latch(anim);
+        drv
     }
 }
 
@@ -1589,7 +1583,6 @@ impl Default for AnimDriver {
             frozen: None,
             rate_clip: None,
             base_dir: None,
-            special_idle: None,
             start_spent: None,
             seat: None,
             anim_stand_state: 0,

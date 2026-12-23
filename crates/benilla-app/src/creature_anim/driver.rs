@@ -39,15 +39,14 @@ use super::{
 mod grip;
 pub(super) mod mode;
 pub(super) mod play;
-mod special_idle;
 #[cfg(test)]
 mod tests;
 mod wound;
 
 pub(super) use grip::drive_hand_grip;
 use play::{
-    apply_direction, holds_own_clip, model_loop_end, oneshot_finished, play_clip, roll_loop,
-    roll_oneshot,
+    apply_direction, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished, play_clip,
+    roll_loop, roll_oneshot, Bone,
 };
 use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge};
 
@@ -70,6 +69,8 @@ enum OneShotReq {
     /// The id, whether it came through the emote player's armed-id test, and the play flags a kit
     /// passes ([`EmoteAnim::play`]).
     Emote(u16, bool, AnimPlayFlags),
+    /// A type-0 kit's anim, latched right after its play.
+    Latch(u16),
     /// A cast's end re-picking the base ([`BaseRearm`]).
     Rearm,
 }
@@ -77,8 +78,10 @@ enum OneShotReq {
 /// One step of a unit's frame of one-shot calls, in call order.
 #[derive(Clone, Copy)]
 enum Arm {
-    /// The id to play, the raw id the armed test compares, and whether it keeps the weapons out.
-    Play(u16, Option<u16>, bool),
+    /// The id to play, the raw id asked for, whether the armed test compares it, and whether the
+    /// play keeps the weapons out.
+    Play(u16, u16, bool, bool),
+    Latch(u16),
     /// The base re-picked: a live one-shot ends and the next arm of its id starts from time 0.
     Rearm,
 }
@@ -145,6 +148,7 @@ pub(crate) fn oneshot_is_live(
 /// pose into the secondary (`+0x98 → +0xc4`). A fade still above λ = 0.5 is not re-seeded; the
 /// superseded node is dropped.
 fn retire_overlay(drv: &mut AnimDriver, player: &mut AnimationPlayer, total: f32) {
+    drv.arm.end(Bone::Key);
     let out = drv.overlay.take().map(|ov| ov.node);
     if drv.overlay_fade.is_some_and(|f| fade_lambda(&f) > 0.5) {
         if let Some(n) = out {
@@ -165,6 +169,7 @@ fn retire_overlay(drv: &mut AnimDriver, player: &mut AnimationPlayer, total: f32
 /// Drops the key bone's primary and secondary at once, with no fade: the live overlay and the
 /// release fade's outgoing node.
 fn unset_key_bone(drv: &mut AnimDriver, player: &mut AnimationPlayer) {
+    drv.arm.end(Bone::Key);
     if let Some(ov) = drv.overlay.take() {
         player.stop(ov.node);
     }
@@ -216,7 +221,7 @@ fn overlay_fade_upkeep(drv: &mut AnimDriver, player: &mut AnimationPlayer, dt: f
 /// that clip, at its id, rate and elapsed position, onto the key bone with `blendFlag = 0`, so the
 /// torso finishes the cast while the legs take the request. A no-op when the key bone is armed. The
 /// moved clip repeats `Never`, dropping any replay budget; every clip this fires for is authored
-/// `(0, 0)`, so `R = 1`.
+/// `(0, 0)`, so `R = 1`. A whole-body model splits nothing (`0x738aa8`).
 fn transplant_up(
     drv: &mut AnimDriver,
     player: &mut AnimationPlayer,
@@ -225,7 +230,10 @@ fn transplant_up(
     entity: Entity,
     id: u16,
 ) -> bool {
-    if drv.overlay.is_some() || !(select::is_cast_anim(id) || select::is_combat_anim(id)) {
+    if drv.overlay.is_some()
+        || drv.arm.whole_body()
+        || !(select::is_cast_anim(id) || select::is_combat_anim(id))
+    {
         return false;
     }
     let Some(node) = tr.get_main_animation() else {
@@ -258,6 +266,7 @@ fn transplant_up(
         id,
         looping: false,
     });
+    drv.arm.arm(Bone::Key, id, None);
     if benilla_assets::trace::enabled() {
         benilla_assets::trace::line(
             "fct",
@@ -322,6 +331,8 @@ type UnitData = (
             Option<&'static MonsterMoveCue>,
             // The last move event that re-picked (`0x73ed10`).
             Option<&'static MoveEventCue>,
+            // Its display, whose model's flag gives the whole-body bit (`0x72db79`).
+            Option<&'static crate::net::NetEntity>,
         ),
     ),
 );
@@ -396,9 +407,8 @@ pub(super) fn drive_animations(
         ),
         // The units' sheath-swap messages, written after the parallel pass.
         Local<bevy::utils::Parallel<Vec<SheathSwapMessage>>>,
-        // Server-pushed kits and their anims, for the stage-0 special idle latch.
-        MessageReader<super::KitPush>,
-        Option<Res<super::spell_visual::SpellVisuals>>,
+        // The displays' model rows, for the whole-body flag.
+        Option<Res<crate::entities::Creatures>>,
         MessageReader<BaseRearm>,
         // A vehicle's record, for its flag `0x10000`.
         Option<Res<crate::vehicle::VehicleTables>>,
@@ -417,8 +427,7 @@ pub(super) fn drive_animations(
         riders,
         interact,
         mut swaps,
-        mut kit_pushes,
-        visuals,
+        creatures,
         mut rearms,
         vehicle_tables,
     ) = aux;
@@ -473,16 +482,16 @@ pub(super) fn drive_animations(
             .or_default()
             .push((OneShotReq::Rearm, r.seq));
     }
-    // A cast kit's latching play (`0x7453f2`, `0x73b38e`), by unit, last wins.
-    let mut pending_cast_latch: bevy::ecs::entity::EntityHashMap<u16> = default();
     for e in emotes.read() {
-        if e.play.latches() {
-            pending_cast_latch.insert(e.entity, e.anim_id);
+        let reqs = pending.entry(e.entity).or_default();
+        // A latching wound id's play is the flinch, which its kit asked for apart (`0x73b37b`).
+        if !e.play.latches() || !matches!(e.anim_id, 8..=10) {
+            reqs.push((OneShotReq::Emote(e.anim_id, e.via_player, e.play), e.seq));
         }
-        pending
-            .entry(e.entity)
-            .or_default()
-            .push((OneShotReq::Emote(e.anim_id, e.via_player, e.play), e.seq));
+        // The latch follows its own play (`0x73b38e`), before the next kit's.
+        if e.play.latches() {
+            reqs.push((OneShotReq::Latch(e.anim_id), e.seq));
+        }
     }
     // `None` until `AnimationData.dbc` loads; every lookup then resolves to itself.
     let catalog = anim_data.as_deref().map(|d| &d.0);
@@ -538,18 +547,6 @@ pub(super) fn drive_animations(
     for r in recomputes.read() {
         pending_recompute.insert(r.entity, (r.anim_id, r.play));
     }
-    // A stage-0 kit with an anim latches it as the special idle after its play (`0x73b38e`, flag
-    // `0x80`); stage 1 never does. The last push of the frame wins.
-    let mut pending_latch: bevy::ecs::entity::EntityHashMap<u16> = default();
-    for p in kit_pushes.read().filter(|p| p.stage == 0) {
-        if let Some(anim) = visuals
-            .as_deref()
-            .and_then(|v| v.0.kit(p.kit_id))
-            .and_then(|k| k.anim_id)
-        {
-            pending_latch.insert(p.entity, anim);
-        }
-    }
     // Sheath requests by unit; the last sheath-state set wins.
     let mut pending_sheath: bevy::ecs::entity::EntityHashMap<SheathRequest> = default();
     for r in sheath_requests.read() {
@@ -567,8 +564,7 @@ pub(super) fn drive_animations(
         pending_slow: &pending_slow,
         pending_recompute: &pending_recompute,
         pending_sheath: &pending_sheath,
-        pending_latch: &pending_latch,
-        pending_cast_latch: &pending_cast_latch,
+        creatures: creatures.as_deref(),
         vehicle_tables: vehicle_tables.as_deref(),
         catalog,
         net: &net,
@@ -609,8 +605,7 @@ struct UnitCx<'a, 'w, 's> {
     pending_slow: &'a EntityHashSet,
     pending_recompute: &'a EntityHashMap<(u16, AnimPlayFlags)>,
     pending_sheath: &'a EntityHashMap<SheathRequest>,
-    pending_latch: &'a EntityHashMap<u16>,
-    pending_cast_latch: &'a EntityHashMap<u16>,
+    creatures: Option<&'a crate::entities::Creatures>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
@@ -651,8 +646,7 @@ fn drive_unit(
         pending_slow,
         pending_recompute,
         pending_sheath,
-        pending_latch,
-        pending_cast_latch,
+        creatures,
         vehicle_tables,
         catalog,
         net,
@@ -705,6 +699,7 @@ fn drive_unit(
                 mount_anim,
                 monster_move_cue,
                 move_event_cue,
+                net_entity,
             ),
         ),
     ) = item;
@@ -1110,6 +1105,28 @@ fn drive_unit(
         .and_then(|(entry, n)| n.creature_record(entry))
         .map_or(0, |r| r.type_flags);
     let never_sheathe = type_flags & NEVER_SHEATHE != 0;
+    if let Some(creatures) = creatures {
+        drv.arm
+            .set_display(net_entity.and_then(|n| n.display_id), |d| {
+                creatures.plays_whole_body(d)
+            });
+    }
+    drv.arm.armed = false;
+    drv.arm.mount = mount_body.is_some();
+    // The sequences that played out end before anything re-picks. The end of a lock re-picks over
+    // whatever it refused (`0x73b510`): a pose holds at its loop, an arc is chosen anew.
+    if play::end_finished(&mut drv, &tr, &player, anims, catalog) {
+        match drv.mode {
+            Mode::Entering(sp @ select::Special::Pose(_))
+            | Mode::Looping(sp @ select::Special::Pose(_)) => drv.mode = Mode::Entering(sp),
+            Mode::Gait => drv.pick_key = None,
+            Mode::Swing { .. } => {}
+            _ => {
+                drv.mode = Mode::Gait;
+                drv.gait = None;
+            }
+        }
+    }
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
         // `0x73f088`-`0x73f0ba`: a drawn weapon stows for any stand state but 0 or 2 through the
@@ -1162,7 +1179,10 @@ fn drive_unit(
             } else {
                 pose_after(torso).map(|id| (id, AnimPlayFlags::default(), false))
             };
-        if let Some((id, mut play, restart)) = arm {
+        // 12340 bug: a death under a tier transition is refused (`0x7386c7`) and nothing plays it
+        // after (`0x73864f` refuses the successor); here it plays at the transition's end.
+        if let Some((id, mut play, restart)) = arm.filter(|&(id, ..)| !drv.arm.refuses(id, catalog))
+        {
             // The rebuilt model replays its pose with the dying kits' flags (`0x73e7e7`).
             if swap_replay.is_some() && !restart {
                 play.0 |= select::replay_flags(&dying_kits).0;
@@ -1215,8 +1235,7 @@ fn drive_unit(
             if let Some(wd) = drv.wound.take() {
                 player.stop(wd.node);
             }
-            // The death arm interrupts a held Birth or Submerge (`0x73be5d`, `0x73be6d`).
-            drv.arm.hold.interrupt();
+            drv.arm.arm(Bone::Base, id, catalog);
             drv.mode = Mode::Gait;
             drv.gait = Some(id);
             drv.deferred = None; // a normal arm clears the cache
@@ -1239,6 +1258,7 @@ fn drive_unit(
                 active.repeat();
             }
             apply_direction(&mut player, c, dir, 1.0);
+            drv.arm.arm(Bone::Base, id, catalog);
             drv.gait = Some(id);
             replayed = true;
         }
@@ -1254,9 +1274,8 @@ fn drive_unit(
             drv.mode = Mode::Gait;
         }
         // The mount anim plays directly on bone 0 (`0x73d7d5`, through `0x735820`) before the
-        // re-pick (`0x73d8f3`): it interrupts a held Birth or Submerge (`0x73be5d`, `0x73be6d`),
-        // as the teardown's cut does.
-        drv.arm.hold.interrupt();
+        // re-pick (`0x73d8f3`): it cuts what the base held (`0x8269c0`), as the teardown's does.
+        drv.arm.end(Bone::Base);
         if mounted {
             // Only the build blends, and a blended arm snapshots into the secondary, evicting a
             // full-body wound; the teardown skips that copy.
@@ -1275,6 +1294,8 @@ fn drive_unit(
                 rng,
                 &mut drv.loop_window,
             );
+            drv.arm.arm(Bone::Base, STAND, catalog);
+            drv.arm.dismount();
         }
         // Force a fresh pick even for an unchanged id: bone 0 may still hold the displaced
         // one-shot's node.
@@ -1371,7 +1392,7 @@ fn drive_unit(
     let channel_spell = store.map_or(0, |s| s.0.unit_channel_spell());
     let precast = cast_hold.is_some_and(|h| h.spell_id != channel_spell);
     // Read ahead of this frame's plays, as a latch follows its own play (`0x73b38e`).
-    let unsplit = cast_outranks && (precast || drv.special_idle.is_some());
+    let unsplit = cast_outranks && (precast || drv.arm.latch().is_some());
 
     // The per-frame turn poll (`0x73e2e0`-`0x73e3d1`): at stand state 0 with no loot of ours open,
     // refused by what the turn's own play is refused for (`0x71de90`).
@@ -1381,7 +1402,7 @@ fn drive_unit(
         && !unsplit
         && move_event::may_turn(
             &mv,
-            drv.arm.hold.holds() || matches!(drv.mode, Mode::Land { id: 39, .. }),
+            drv.arm.holds() || matches!(drv.mode, Mode::Land { id: 39, .. }),
             drv.torso_anim(&tr, anims)
                 .map(|id| select::behavior_of(id, catalog)),
         );
@@ -1411,11 +1432,6 @@ fn drive_unit(
     // onto the SpineLow overlay beside `mode`, or full-body on the base track. A wound is a
     // per-bone secondary that a blended arm on the same bone overwrites (op4 copies over
     // `+0xc4..`), so plays are tracked per bone; a play on the other bone leaves it.
-    //
-    // The base-animation lock releases on the finished id before anything re-picks the base, so
-    // completion and pre-emption both release it.
-    drv.arm.release_finished(&player, anims, catalog);
-
     let pre_state = (drv.mode, drv.gait);
     let mut base_played = false;
     let mut masked_played = false;
@@ -1461,7 +1477,7 @@ fn drive_unit(
                             swing_anim_main(w.armed_main())
                         };
                         debug!("swing: unit {entity} anim {id} (hitInfo {hit_info:#x})");
-                        Arm::Play(id, None, false)
+                        Arm::Play(id, id, false, false)
                     }
                     // The armed-id test compares the record's own AnimID, before the play
                     // seam's Special remap from the held hands.
@@ -1472,14 +1488,15 @@ fn drive_unit(
                             Some(cat) => anims.resolve_tier(played, tier, cat),
                             None => played,
                         };
-                        Arm::Play(played, via_player.then_some(id), play.keep_weapons())
+                        Arm::Play(played, id, via_player, play.keep_weapons())
                     }
+                    OneShotReq::Latch(id) => Arm::Latch(id),
                     OneShotReq::Rearm => Arm::Rearm,
                 })
                 .collect()
         })
         .unwrap_or_default();
-    requests.extend(defense.map(|id| Arm::Play(id, None, false)));
+    requests.extend(defense.map(|id| Arm::Play(id, id, false, false)));
     // The deferred cache (`+0xd60`): once no one-shot is live, the parked combat clip plays. Fresh
     // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
     // play clears it.
@@ -1488,18 +1505,26 @@ fn drive_unit(
         && !falls
         && live_oneshot(&drv, &player, &tr, anims, catalog).is_none()
     {
-        requests.extend(drv.deferred.take().map(|id| Arm::Play(id, None, false)));
+        requests.extend(
+            drv.deferred
+                .take()
+                .map(|id| Arm::Play(id, id, false, false)),
+        );
     }
     let mut oneshot_keeps = false;
     // A base re-pick since the last arm: the same-id keep below has nothing to keep.
     let mut rearmed = false;
     for req in requests {
-        let (id, armed_test, keeps) = match req {
-            Arm::Play(id, armed_test, keeps) => (id, armed_test, keeps),
+        let (id, raw, armed_test, keeps) = match req {
+            Arm::Play(id, raw, armed_test, keeps) => (id, raw, armed_test, keeps),
+            Arm::Latch(id) => {
+                drv.arm.set_latch(id);
+                continue;
+            }
             Arm::Rearm => {
                 // The base play's head guard: a locked unit re-picks nothing (`0x7385c0`), and a
                 // latched vehicle's re-pick offers nothing.
-                if drv.arm.refuses() || (cast_outranks && drv.special_idle.is_some()) {
+                if drv.arm.locked() || (cast_outranks && drv.arm.latch().is_some()) {
                     continue;
                 }
                 // The cast clear's re-pick (`0x7fec7a`) is an unconditional `0x73ac30` under the
@@ -1524,20 +1549,18 @@ fn drive_unit(
         };
         // The emote player's own test first: an id already armed on the key bone or bone 0 plays
         // nothing, ahead of the lock and the fast path.
-        if let Some(raw) = armed_test {
-            if armed_id(&drv, &player, &tr, anims) == Some(raw) {
-                if benilla_assets::trace::enabled() {
-                    benilla_assets::trace::line(
-                        "fct",
-                        &format!("anim armed-skip unit={entity} id={raw}"),
-                    );
-                }
-                continue;
+        if armed_test && armed_id(&drv, &player, &tr, anims) == Some(raw) {
+            if benilla_assets::trace::enabled() {
+                benilla_assets::trace::line(
+                    "fct",
+                    &format!("anim armed-skip unit={entity} id={raw}"),
+                );
             }
+            continue;
         }
         // The lock first: the play call's head guard returns before routing, the fast path and the
         // dedup, so a locked unit gets no arm and no deferral.
-        if drv.arm.refuses() {
+        if drv.arm.refuses(raw, catalog) {
             continue;
         }
         // The combat fast path: a combat clip over a live combat clip is not armed; the current
@@ -1580,6 +1603,7 @@ fn drive_unit(
         } else {
             mount_body.is_none()
                 && !unsplit
+                && !drv.arm.whole_body()
                 && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked
         };
         // Same-id dedup: an id still playing in its slot is not re-armed (`0x738000`), so an
@@ -1669,6 +1693,7 @@ fn drive_unit(
                 id,
                 looping: false,
             });
+            drv.arm.arm(Bone::Key, id, catalog);
             masked_played = true;
             played_oneshot = Some(id);
             oneshot_keeps = keeps;
@@ -1690,7 +1715,7 @@ fn drive_unit(
                 if window.is_some() {
                     drv.loop_window = window;
                 }
-                if play_clip(
+                play_clip(
                     &mut drv.arm,
                     &mut tr,
                     &mut player,
@@ -1699,9 +1724,8 @@ fn drive_unit(
                     repeat,
                     1.0,
                     catalog,
-                ) {
-                    apply_direction(&mut player, c, dir, 1.0);
-                }
+                );
+                apply_direction(&mut player, c, dir, 1.0);
             }
             drv.mode = Mode::Swing { id, under: special };
             drv.gait = None;
@@ -1720,16 +1744,10 @@ fn drive_unit(
         }
     }
 
-    if let Some(&anim) = pending_latch.get(&entity) {
-        drv.special_idle = Some(anim);
-    }
-    if let Some(&anim) = pending_cast_latch.get(&entity) {
-        drv.special_idle = Some(anim);
-    }
     // The latched cast anim holds bone 0: no base re-pick offers anything over it.
-    let latched = cast_outranks && drv.special_idle.is_some();
+    let latched = cast_outranks && drv.arm.latch().is_some();
     // While the latch holds, the cast and channel kit anim is not offered (`0x7224dc`).
-    let kit_hold = cast_hold.filter(|_| drv.special_idle.is_none());
+    let kit_hold = cast_hold.filter(|_| drv.arm.latch().is_none());
     // The precast start latch: its anim is offered until its one pass ends (`0x73bc77`), then the
     // base re-picks the hold.
     let mut cast_start = kit_hold.and_then(|h| {
@@ -1813,16 +1831,16 @@ fn drive_unit(
                     let (c, fresh) = model_loop_end(anims, armed, relaxed, catalog, rng);
                     if c.node == node {
                         drv.loop_window = Some((node, done + fresh));
-                    } else if play_clip(
-                        &mut drv.arm,
-                        &mut tr,
-                        &mut player,
-                        c,
-                        armed.anim_id,
-                        bevy::animation::RepeatAnimation::Forever,
-                        rate,
-                        catalog,
-                    ) {
+                    } else {
+                        // The model's own re-roll (`0x831fc0`) sets no bit.
+                        play::arm(
+                            &mut tr,
+                            &mut player,
+                            c,
+                            bevy::animation::RepeatAnimation::Forever,
+                            rate,
+                            Duration::from_secs_f32(c.blend_time.max(0.0)),
+                        );
                         drv.loop_window = Some((c.node, fresh));
                     }
                 }
@@ -1835,7 +1853,7 @@ fn drive_unit(
                     .iter()
                     .find(|c| c.node == node)
                     .and_then(|armed| find_resolved(anims, armed.anim_id, catalog));
-                if let Some(head) = head {
+                if let Some(head) = head.filter(|h| !drv.arm.refuses(h.anim_id, catalog)) {
                     let rate = player.animation(node).map_or(1.0, |a| a.speed());
                     let (c, fresh) = roll_loop(anims, head, relaxed, catalog, rng);
                     play_clip(
@@ -1904,6 +1922,7 @@ fn drive_unit(
                 &mut tr,
                 &mut player,
                 anims,
+                select::BIRTH,
                 id,
                 false,
                 false,
@@ -1921,6 +1940,7 @@ fn drive_unit(
                 &mut tr,
                 &mut player,
                 anims,
+                sp.loop_id(),
                 play::base_play_id(sp.loop_id(), override_id, catalog),
                 true,
                 relaxed,
@@ -1944,6 +1964,8 @@ fn drive_unit(
     // An outranking vehicle's precast re-picks its own anim whatever the movement
     // (`0x724330`): no fall, gait or loot ahead of it.
     let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
+    // One play arms the torso, then the base (`0x73954e`, `0x739572`), so the lock is asked once.
+    let before = drv.arm;
     mode::run(
         mode::Frame {
             entity,
@@ -2020,26 +2042,6 @@ fn drive_unit(
         );
     }
 
-    // The special idle's release (`0x73bc81`): kept while the key bone or bone 0 still plays the
-    // latched anim. Deviation: polled each frame, where the reference waits for an animation end
-    // (a one-shot's end, a loop's pass, a replaced clip), so an id that never armed goes at once,
-    // not at the unit's next end, and a loop on one bone keeps it past the pass end that drops it.
-    if let Some(latched) = drv.special_idle {
-        let id = super::resolved_id(anims, latched, catalog);
-        let key_bone = drv.overlay.map(|ov| {
-            let live = player.animation(ov.node).is_some_and(|a| !a.is_finished());
-            (super::resolved_id(anims, ov.id, catalog), live)
-        });
-        let base = tr.get_main_animation().and_then(|node| {
-            let clip = anims.clips.iter().find(|c| c.node == node)?;
-            let live = player.animation(node).is_some_and(|a| !a.is_finished());
-            Some((clip.anim_id, live))
-        });
-        if !special_idle::holds(id, key_bone, base) {
-            drv.special_idle = None;
-        }
-    }
-
     // ── Masked one-shot completion: a finished overlay is not stopped but faded to rest, its held
     // final frame cross-fading onto the base over 150 ms.
     if let Some(ov) = drv.overlay {
@@ -2084,7 +2086,7 @@ fn drive_unit(
             let dir = resolved(anims, id, catalog);
             anims
                 .find(dir.id)
-                .and_then(|c| c.upper_node.map(|node| (id, node, c, dir)))
+                .and_then(|c| c.upper_node.map(|node| (h.anim_id, id, node, c, dir)))
         });
     // With no hold, a seated passenger's torso takes the seat's upper anim (`0x747bd0`), the pick
     // the base chooser ends on (`0x724500`) moved onto the torso over the seat's base
@@ -2109,14 +2111,18 @@ fn drive_unit(
             let dir = resolved(anims, id, catalog);
             anims
                 .find(dir.id)
-                .and_then(|c| c.upper_node.map(|node| (id, node, c, dir)))
+                .and_then(|c| c.upper_node.map(|node| (id, id, node, c, dir)))
         });
     let seat_upper_once = seat_upper
         .map(|(id, ..)| id)
         .filter(|&id| Some(id) == seat_upper_start);
-    let masked_hold = masked_hold.or(seat_upper);
+    // A whole-body model splits nothing onto the torso (`0x738aa8`).
+    let masked_hold = masked_hold.or(seat_upper).filter(|_| !drv.arm.whole_body());
     match (masked_hold, drv.overlay) {
-        (Some((id, node, c, dir)), prior) if prior.is_none_or(|ov| ov.looping && ov.id != id) => {
+        (Some((raw, id, node, c, dir)), prior)
+            if prior.is_none_or(|ov| ov.looping && ov.id != id)
+                && !before.refuses(raw, catalog) =>
+        {
             // Free slot or a stale hold loop: a blended key-bone re-arm.
             retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
             let once = seat_upper_once == Some(id);
@@ -2137,6 +2143,7 @@ fn drive_unit(
                 id,
                 looping: !once,
             });
+            drv.arm.arm(Bone::Key, id, catalog);
             hold_played = Some(id);
         }
         (None, Some(ov)) if ov.looping => {
@@ -2187,7 +2194,8 @@ fn drive_unit(
 
     // A mode or gait change stands in for the mode machine's plays, except under the base-anim
     // lock, where the machine walks its brackets with every play refused.
-    let base_played = base_played || ((drv.mode, drv.gait) != pre_state && !drv.arm.refuses());
+    let changed = (drv.mode, drv.gait) != pre_state;
+    let base_played = base_played || (changed && (drv.arm.armed || !drv.arm.locked()));
     // The weapon-trail latch's edge: the reference's play call is the single animation entry point,
     // so any start counts. Written every pass, so it is this frame's alone.
     drv.started_anim = masked_played || base_played;
@@ -2350,12 +2358,7 @@ fn body_clip_ended(
 ) -> bool {
     match drv.mode {
         Mode::Swing { id, .. } => oneshot_finished(player, anims, id, catalog),
-        _ => drv.loop_window.is_some_and(|(node, budget)| {
-            tr.get_main_animation() == Some(node)
-                && player
-                    .animation(node)
-                    .is_some_and(|a| a.completions() >= budget)
-        }),
+        _ => loop_ran_out(drv, tr, player),
     }
 }
 

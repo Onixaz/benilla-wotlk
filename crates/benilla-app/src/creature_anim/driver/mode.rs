@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use crate::net::{NetCommands, ObjectStore};
 use crate::sound::EmoteSounds;
 
-use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, DEATH, STAND};
+use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, STAND};
 use super::super::{
     anim_kit_flag, move_event, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold,
     MovementState, Wielded,
@@ -266,7 +266,7 @@ pub(super) fn run(
     let base = |id: u16| base_play_id(id, override_id, catalog);
     // A held one-shot's end (`0x73b510`): Submerge clears `0x400000` and plays Submerged (202)
     // (`0x73b934`); Birth clears `0x8` and re-picks (`0x73b971`).
-    match drv.arm.hold.ended(player, anims, catalog) {
+    match drv.arm.hold_ended(player, anims, catalog) {
         Some(HoldEnd::Submerge) => play_direct_base(
             drv,
             tr,
@@ -377,7 +377,7 @@ pub(super) fn run(
             }
             _ => {
                 // `0x73f1a0` sets `0x40` and re-picks.
-                drv.arm.hold.set_stand_edge();
+                drv.arm.set_stand_edge();
                 if plays {
                     drv.mode = Mode::Gait;
                     drv.gait = None;
@@ -398,7 +398,7 @@ pub(super) fn run(
     // itself, over any base, and re-picks nothing (`0x748e2e`); an event behind it picks over it, in
     // a fall none (`0x724250`) but a jump's own play (`0x73ed7f`).
     if let Some(id) = seat_left.flatten().filter(|_| !mounted) {
-        if !drv.arm.refuses() {
+        if !drv.arm.refuses(id, catalog) {
             play_requested(
                 &mut drv.arm,
                 tr,
@@ -479,6 +479,7 @@ pub(super) fn run(
                     tr,
                     player,
                     anims,
+                    sp.loop_id(),
                     base(sp.loop_id()),
                     true,
                     relaxed,
@@ -660,6 +661,7 @@ pub(super) fn run(
                         tr,
                         player,
                         anims,
+                        sp.loop_id(),
                         base(sp.loop_id()),
                         true,
                         relaxed,
@@ -701,7 +703,7 @@ pub(super) fn run(
             // `0x738f0a`-`0x738f88`: a mounted unit's play with the mount animation on both the base
             // and the torso unsets the key bone; the torso play that armed it is that play here.
             if mounted
-                && !drv.arm.refuses()
+                && !drv.arm.refuses(mount_anim, catalog)
                 && drv
                     .gait
                     .is_some_and(|g| resolved(anims, g, catalog).id == mount_anim)
@@ -771,7 +773,7 @@ pub(super) fn run(
             // the pick with no id (`0x71dffc`).
             let submerge = select::submerge_pick(
                 anims,
-                drv.arm.hold,
+                &drv.arm,
                 drv.anim_stand_state,
                 mv.stand_state,
                 torso,
@@ -785,7 +787,7 @@ pub(super) fn run(
             // keeps the held one-shot or the torso's anim as its pick until the next event.
             if let Some(None) = submerge {
                 if drv.gait.is_none() {
-                    drv.gait = drv.arm.hold.held().or(torso);
+                    drv.gait = drv.arm.held().or(torso);
                 }
                 return;
             }
@@ -801,7 +803,7 @@ pub(super) fn run(
                     playing.filter(|&id| select::is_airborne(select::behavior_of(id, catalog)))
                 {
                     drv.gait = Some(id);
-                } else if !drv.arm.refuses() {
+                } else if !drv.arm.refuses(select::FALL, catalog) {
                     drv.mode = enter_special(
                         &mut drv.arm,
                         select::Special::Fall,
@@ -870,7 +872,7 @@ pub(super) fn run(
                 let mut turning = mv;
                 if !move_event::may_turn(
                     &mv,
-                    drv.arm.hold.holds(),
+                    drv.arm.holds(),
                     torso.map(|id| select::behavior_of(id, catalog)),
                 ) {
                     turning.flags &= !(move_flags::LEFT | move_flags::RIGHT);
@@ -880,11 +882,16 @@ pub(super) fn run(
                 // The stationary cast/channel pin (`[unit+0xb4]`), full-body over the Ready and
                 // state-emote idles; a held cast splits onto the torso on `0x2e0000f`
                 // (`0x723fe0`), never the turn bits, so a turning caster keeps the pin.
+                // A whole-body model has no torso split, so a moving cast's own play takes the base
+                // (`0x738aa8`) until the next event re-picks the gait.
+                let whole_body_cast =
+                    drv.arm.whole_body() && prev_key.is_some_and(|k| k.cast != key.cast);
                 let hold_cands;
                 let cands: &[u16] = match cast_hold {
                     Some(h)
                         if !mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)
-                            || casting_over_movement =>
+                            || casting_over_movement
+                            || whole_body_cast =>
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);
@@ -928,6 +935,8 @@ pub(super) fn run(
                 // included, as 12340's `0x7385c0` runs `0x71e400` on every base play: without
                 // `0x800000`, anim above 0 and the state stage's `0x1000`. Deviation: a mounted
                 // rider keeps Mount, where the reference also plays the id on the mount model.
+                // The lock tests the pick ahead of the override.
+                let raw = cands[0];
                 let kit_cands;
                 let kit = kit_override.filter(|k| k.anim.anim_id > 0 && !mounted);
                 let cands: &[u16] = match kit {
@@ -997,14 +1006,10 @@ pub(super) fn run(
                         drv.gait = Some(target);
                     }
                 } else if let Some((c, dir)) = clip {
-                    // The death pose and the mount attach arm past the lock in the reference; here
-                    // they are gait targets, so they drop it first.
-                    if target == DEATH || (mount_attach && target == mount_anim) {
-                        drv.arm.release();
-                    }
-                    // Locked: no roll. The reference re-picks on events, so a per-frame retry would
-                    // drain the shared random stream; it picks on release.
-                    if !drv.arm.refuses() {
+                    // The mount attach arms past the lock (`0x73d7d5`). Locked: no roll. The
+                    // reference re-picks on events, so a per-frame retry would drain the shared
+                    // random stream; it picks on release.
+                    if mount_attach && target == mount_anim || !drv.arm.refuses(raw, catalog) {
                         // Variation (when relaxed) and budget, the watchdog window.
                         let (c, budget) = roll_loop(anims, c, relaxed, catalog, rng);
                         if traced && benilla_assets::trace::enabled() {
@@ -1037,12 +1042,9 @@ pub(super) fn run(
                         };
                         drv.gait_rate = playback_rate(c, mv.rated_speed(), model_scale);
                         let rate = drv.gait_rate;
-                        if play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog) {
-                            apply_direction(player, c, dir, rate);
-                            drv.gait = Some(target);
-                        } else {
-                            drv.loop_window = None;
-                        }
+                        play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog);
+                        apply_direction(player, c, dir, rate);
+                        drv.gait = Some(target);
                     }
                 } else {
                     drv.gait = Some(target); // no clip (bind pose): record it so it does not churn
@@ -1058,7 +1060,7 @@ pub(super) fn run(
 /// A direct base play from the stand-state edge (`0x73f112`, `0x73f18d`, `0x73f199`): the request
 /// through the live override (`0x7385c0`, `0x71e400`) and the unit's tier (`0x73876f`), armed as
 /// the Gait target so a one-shot holds to its end. The base-animation lock's refusals
-/// (`0x7386a1`-`0x7386cd`) leave the mode untouched.
+/// (`0x7386a1`-`0x7386f3`) leave the mode untouched.
 #[allow(clippy::too_many_arguments)]
 fn play_direct_base(
     drv: &mut AnimDriver,
@@ -1081,7 +1083,7 @@ fn play_direct_base(
             None => id,
         }
     };
-    if drv.arm.refuses() {
+    if drv.arm.refuses(requested, catalog) {
         return;
     }
     // A live override already on the base sequence keeps its time (`0x71e4ce`-`0x71e4da`),
@@ -1095,6 +1097,7 @@ fn play_direct_base(
             tr,
             player,
             anims,
+            requested,
             target,
             looping,
             false,

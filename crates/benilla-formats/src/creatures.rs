@@ -335,6 +335,15 @@ impl CreatureCatalog {
             .is_some_and(|m| m.flags & 0x400 != 0)
     }
 
+    /// Whether the model plays every anim on the whole body: `CreatureModelData.Flags & 0x8`
+    /// (`0x72db73`, `0x73e6dc`).
+    pub fn plays_whole_body(&self, display_id: u32) -> bool {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .is_some_and(|m| m.flags & 0x8 != 0)
+    }
+
     /// Whether the model drops hand-attached effects: `CreatureModelData.Flags & 0x10` (`0x6f8d6e`).
     pub fn hides_hand_effects(&self, display_id: u32) -> bool {
         self.display
@@ -1127,6 +1136,17 @@ mod tests {
             [14964, 7541, 7223, 0, 7224, 7225, 7255, 0, 7698, 6255],
             "SW Guard worn-equipment ids in bodyslot order"
         );
+    }
+
+    /// Some creature models carry the whole-body flag, and HumanMale does not.
+    #[test]
+    fn the_whole_body_models_are_creatures() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+        assert!(cat.display.keys().any(|&d| cat.plays_whole_body(d)));
+        assert!(!cat.plays_whole_body(49), "HumanMale");
+        assert!(!cat.plays_whole_body(0), "no display");
     }
 
     #[test]

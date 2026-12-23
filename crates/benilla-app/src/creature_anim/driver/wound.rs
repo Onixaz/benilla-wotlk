@@ -81,7 +81,9 @@ pub(super) fn wound_evict(
 /// whatever plays (op4 `linkFlag=0`), with no mid-swing gate: the base track and the one-shot slot
 /// run on underneath. It calls op4, not the animation play call, so the sheath reconcile and event
 /// scan never see it; it is the frame's last write, as in the packet order. The caller holds the
-/// entry gates; the reference's attached-spell-effect gate is not built.
+/// entry gates; the reference's attached-spell-effect gate is not built. 12340 bug: the secondary's
+/// arm (`0x736714`) also ends the primary it leaves playing (`0x8269c0`), which drops a Knockdown's
+/// lock under a flinch; here the primary's bits stay until it ends.
 pub(super) fn wound_trigger(
     entity: Entity,
     drv: &mut AnimDriver,
