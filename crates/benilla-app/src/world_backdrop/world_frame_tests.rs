@@ -1,6 +1,9 @@
 //! The world in the world frame's rect, on the whole client's schedules and frames: the lens, the
-//! target, the ground and the pick follow a `SetPoint` on the frame that draws it.
+//! target, the ground, the pick and an overlay follow a `SetPoint` on the frame that draws it.
 
+use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH};
+use benilla_protocol::messages::ObjectType;
+use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 use benilla_world::camera_step::{set_camera, window_info, WorldRect, WorldViewRect};
 use benilla_world::ffx_glow::FfxBackdrop;
 use benilla_world::view::WorldCamera;
@@ -10,7 +13,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use super::{RenderScale, WorldBackdrop};
-use crate::ui_pass::PlayerUiCamera;
+use crate::combat_text::CombatTextSpawn;
+use crate::ui_pass::{overlay_z, PlayerUiCamera, UiQuads};
 use crate::ui_script::characterization_tests::Rig;
 use crate::ui_script::live::with_live_world;
 
@@ -197,8 +201,8 @@ fn the_stock_world_frame_draws_and_picks_as_the_whole_window() {
     }
 }
 
-/// `SetPoint` on the world frame moves the lens, the target, the ground and the pick on the frame
-/// that lays it out.
+/// `SetPoint` on the world frame moves the lens, the target, the ground, the pick and a floating
+/// number on the frame that lays it out.
 #[test]
 fn a_set_point_moves_the_world_on_the_frame_that_lays_it_out() {
     let Some(mut rig) = in_world() else {
@@ -448,4 +452,172 @@ fn the_screen_behind_the_rect_is_black() {
     };
     let clear = clear.to_srgba();
     assert_eq!((clear.red, clear.green, clear.blue), (0.0, 0.0, 0.0));
+}
+
+/// A creature's guid.
+const NPC: u64 = 0xF130_0000_0000_0101;
+
+/// The point `ahead` of the world camera, `right` and `up` of its axis, in yards.
+fn off_camera(rig: &mut Rig, right: f32, up: f32, ahead: f32) -> Vec3 {
+    let world = rig.app.world_mut();
+    let mut cams = world.query_filtered::<&Transform, With<WorldCamera>>();
+    let pose = *cams.single(world).unwrap();
+    pose.translation + pose.right() * right + pose.up() * up + pose.forward() * ahead
+}
+
+/// A damage number over a unit of the test's own at `at`.
+fn number(rig: &mut Rig, at: Vec3) {
+    let world = rig.app.world_mut();
+    let anchor = world.spawn(Transform::from_translation(at)).id();
+    world.write_message(CombatTextSpawn {
+        anchor,
+        text: "1234".into(),
+        category: 1,
+        color: None,
+    });
+}
+
+/// The box of the overlays drawn at `keys`.
+fn drawn(rig: &Rig, keys: std::ops::Range<u64>) -> Option<Rect> {
+    let quads = &rig.app.world().resource::<UiQuads>().overlays;
+    quads
+        .iter()
+        .filter(|q| q.layer == crate::screen_layer::ScreenLayer::Ui && keys.contains(&q.z_key))
+        .map(|q| q.rect)
+        .reduce(|a, b| a.union(b))
+}
+
+const NUMBERS: std::ops::Range<u64> = overlay_z::WORLD_TEXT..overlay_z::BUBBLE;
+const BUBBLES: std::ops::Range<u64> = overlay_z::BUBBLE..overlay_z::VPLATE;
+
+/// The shown nameplate's top centre in the window, y down.
+fn plate(rig: &mut Rig) -> Option<Vec2> {
+    let at = with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<Vec<f32>>(
+            r#"for _, f in ipairs({(CharzWorld or WorldFrame):GetChildren()}) do
+                   if f:IsShown() and not f:GetName() and f:GetObjectType() == "Frame" then
+                       local x, k = f:GetCenter(), f:GetEffectiveScale() / 768
+                       return {x * k, 1 - f:GetTop() * k}
+                   end
+               end
+               return {}"#,
+        )
+    })
+    .expect("a VM")
+    .expect("the chunk runs");
+    // Both axes in 768ths of the window's height.
+    (at.len() == 2).then(|| Vec2::new(at[0], at[1]) * 720.0)
+}
+
+/// A creature 12 yards ahead of the camera and `right` of its axis, on the frame that streams it.
+fn creature(rig: &mut Rig, right: f32) {
+    let at = benilla_assets::coords::bevy_to_wow(off_camera(rig, right, 0.0, 12.0));
+    let fields = [
+        (2, 0x9),
+        (FIELD_UNIT_HEALTH, 500),
+        (FIELD_UNIT_MAXHEALTH, 500),
+        (FIELD_UNIT_LEVEL, 30),
+    ];
+    rig.send(SessionEvent::ObjectCreate {
+        guid: NPC,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: at,
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&fields).into_created(ObjectType::Unit),
+    });
+    rig.run(3);
+}
+
+/// A floating number, a chat bubble and a nameplate over a unit land where the rect's projection
+/// puts it, on the frame the rect moves (`0x7e71fe`, `0x56c3be`, `0x71574a`).
+#[test]
+fn the_overlays_land_in_the_rect_on_its_frame() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    // Each overlay's middle across and its foot, with the rect over the whole window and over two
+    // quarters of it: the quarters' aspect is the window's, so each shows the same world.
+    let seen = |rig: &mut Rig, at: &dyn Fn(&mut Rig) -> Option<Vec2>| {
+        [(0.0, 0.0, 1.0), (0.0, 0.0, 0.5), (0.5, 0.5, 1.0)].map(|(left, top, end)| {
+            place(rig, left, top, end, end);
+            rig.run(1);
+            at(rig).expect("the overlay is drawn")
+        })
+    };
+    let check = |what: &str, [whole, first, last]: [Vec2; 3], slack: f32| {
+        assert!(whole.x > 660.0, "{what}: {whole}, right of the middle");
+        assert!(
+            (first.x - whole.x / 2.0).abs() < 1.5,
+            "{what}: {first} for {whole}"
+        );
+        let shift = last - first - Vec2::new(640.0, 360.0);
+        assert!(
+            shift.x.abs() < 1.5 && shift.y.abs() < slack,
+            "{what}: {first}, then {last}"
+        );
+    };
+    let foot = |r: Rect| Vec2::new(r.center().x, r.max.y);
+    creature(&mut rig, 1.0);
+    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
+    let bubble = seen(&mut rig, &|rig| drawn(rig, BUBBLES).map(foot));
+    check("the bubble", bubble, 1.5);
+    let at = off_camera(&mut rig, 1.0, 0.0, 12.0);
+    number(&mut rig, at);
+    let number = seen(&mut rig, &|rig| drawn(rig, NUMBERS).map(foot));
+    // It rises on the clock between two frames.
+    check("the number", number, 12.0);
+    lua(
+        &mut rig,
+        "SetCVar('nameplateShowFriends', '1') SetCVar('nameplateShowEnemies', '1')",
+    );
+    rig.run(2);
+    let plate = seen(&mut rig, &plate);
+    check("the plate", plate, 1.5);
+}
+
+/// A unit off the rect: no nameplate (`0x71574a`) and no floating number across (`0x7e7208`,
+/// `0x7e7210`), the bubble where it stands (`0x56c3be`), and a number above it over the
+/// rect's edge (`0x7e7219`).
+#[test]
+fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, 4.0);
+    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
+    place(&mut rig, 0.0, 0.0, 0.125, 1.0);
+    let beside = off_camera(&mut rig, 4.0, 0.0, 12.0);
+    number(&mut rig, beside);
+    rig.run(1);
+    assert_eq!(drawn(&rig, NUMBERS), None, "off its side");
+    let bubble = drawn(&rig, BUBBLES).expect("a bubble");
+    assert!(bubble.center().x > 160.0, "{bubble:?}, past the rect");
+    lua(
+        &mut rig,
+        "SetCVar('nameplateShowFriends', '1') SetCVar('nameplateShowEnemies', '1')",
+    );
+    rig.run(2);
+    assert_eq!(plate(&mut rig), None);
+    place(&mut rig, 0.0, 0.0, 1.0, 1.0);
+    rig.run(1);
+    assert!(plate(&mut rig).is_some(), "back with the rect");
+
+    place(&mut rig, 0.0, 0.25, 1.0, 1.0);
+    let above = off_camera(&mut rig, 0.0, 14.0, 12.0);
+    number(&mut rig, above);
+    rig.run(1);
+    let number = drawn(&rig, NUMBERS).expect("a number above the rect");
+    assert!(number.max.y < 180.0, "{number:?}, over the rect's top");
 }

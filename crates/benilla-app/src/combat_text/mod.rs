@@ -144,6 +144,7 @@ pub(crate) fn float_combat_text(
     // This frame's Transform, not last frame's propagated GlobalTransform, so the text does not
     // lag a moving camera; the world camera is a root entity, so `GlobalTransform::from` is exact.
     camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
+    view: Res<benilla_world::camera_step::WorldViewRect>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
     // The overhead anchor: the PlayerName attachment, else the bbox fallback.
@@ -169,7 +170,7 @@ pub(crate) fn float_combat_text(
         .single()
         .ok()
         .map(|(c, pose)| (c, GlobalTransform::from(*pose)));
-    let viewport = cam.as_ref().and_then(|(c, _)| c.logical_viewport_size());
+    let rect = cam.as_ref().and_then(|(c, _)| view.on(c));
     // The camera's target (`[cam+0x88]`) while in first person: no text is created over it
     // (`0x7e6049`-`0x7e6063`), and a live one is dropped (`0x7e51da`-`0x7e5214`).
     let first_person =
@@ -262,9 +263,11 @@ pub(crate) fn float_combat_text(
     let (Some((cam, cam_tf)), Some(atlas)) = (cam, atlas.as_mut()) else {
         return; // headless or pre-world: age, draw nothing
     };
-    let Some(viewport) = viewport else {
+    let Some(rect) = rect else {
         return;
     };
+    // The whole screen sizes and bounds the text, whatever the world frame's rect.
+    let viewport = rect.window();
     // The per-frame reset, then seats per unit in creation order (the anchor id here), slots
     // descending: the newest number seats first, the older is pushed.
     bucket.clear();
@@ -280,8 +283,11 @@ pub(crate) fn float_combat_text(
         let life = elapsed_ms / cat.dur_ms;
         // The rise enters world z before projection.
         let world = t.pos + Vec3::Y * (cat.rise * life);
-        let Some(screen) = crate::ui_pass::project_overlay(cam, &cam_tf, world, viewport) else {
-            culled.push(i); // behind the camera or off the viewport
+        // Refused behind the camera or off the world frame's sides alone (`0x7e7208`, `0x7e7210`);
+        // above or below, the seat's bounds take it (`0x7e7219`).
+        let on_screen = rect.project(cam, &cam_tf, world).filter(|p| rect.spans(*p));
+        let Some(screen) = on_screen else {
+            culled.push(i);
             continue;
         };
         // Constant with distance: the worldtext path has no depth term.
@@ -513,6 +519,7 @@ mod tests {
         app.add_plugins(bevy::time::TimePlugin);
         app.init_resource::<UiQuads>();
         app.init_resource::<WorldTexts>();
+        app.init_resource::<benilla_world::camera_step::WorldViewRect>();
         app.add_message::<CombatTextSpawn>();
         app.add_systems(Update, float_combat_text);
         let unit = app.world_mut().spawn(Transform::default()).id();
@@ -645,6 +652,7 @@ mod tests {
             .add_message::<CombatTextSpawn>()
             .init_resource::<WorldTexts>()
             .init_resource::<UiQuads>()
+            .init_resource::<benilla_world::camera_step::WorldViewRect>()
             .add_systems(Update, float_combat_text);
         let unit = app.world_mut().spawn(Transform::default()).id();
         // Fill all 4 slots: 3 damage lines + 1 category-10 threat line.

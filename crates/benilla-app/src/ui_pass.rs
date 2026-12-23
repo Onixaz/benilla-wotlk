@@ -36,6 +36,8 @@ use bevy::shader::ShaderRef;
 use bevy::sprite_render::{Material2d, Material2dKey, Material2dPlugin};
 use bevy::window::PrimaryWindow;
 
+use benilla_world::camera_step::WorldRect;
+
 use crate::screen_layer::ScreenLayer;
 use crate::ui_pass_render::{UiDrawFrame, UiDrawGeom, UiRunDraw, UiRunGpu, UiSlotDraw, UiVertex};
 
@@ -422,21 +424,20 @@ pub(crate) struct UiQuadAppend;
 pub(crate) struct OverlayClear;
 
 /// Project a world point for a world-anchored overlay, with the reference projector's verdict:
-/// `None` does not draw. The reference rejects a point behind the near plane or outside the
-/// WorldFrame's region, which its projection mirrors ÷G44/÷G48 so the aspect cancels: exactly the
-/// viewport, inclusive. A viewport rejection has already written a plausible out-param, so the
-/// verdict must be honoured; plate and world-text callers destroy what they were placing. The chat
-/// bubble does not call this: its seat ignores the verdict, and a bubble slides off with its
-/// speaker.
+/// `None` does not draw. The reference (`0x4f6d20`) rejects a point behind the near plane
+/// (`0x4f6db8`) or outside the world frame's own rect, its edges included ([`WorldRect::holds`]).
+/// A rejection by the rect has already written a plausible out-param, so the verdict must be
+/// honoured: the plate's caller destroys what it was placing. The world text reads only the two
+/// tests across (`0x7e7208`, `0x7e7210`), and the chat bubble's seat ignores the verdict
+/// (`0x56c3be`): a bubble slides off with its speaker.
 pub(crate) fn project_overlay(
     cam: &Camera,
     cam_tf: &GlobalTransform,
     world: Vec3,
-    viewport: Vec2,
+    rect: &WorldRect,
 ) -> Option<Vec2> {
-    // Bevy's `Err` is the near-plane half; `accepts` is the viewport half.
-    let p = cam.world_to_viewport(cam_tf, world).ok()?;
-    accepts(p, viewport).then_some(p)
+    let p = rect.project(cam, cam_tf, world)?;
+    rect.holds(p).then_some(p)
 }
 
 /// `WOW_PROBE_UI_ONE_TEX=1`, for pricing only (it draws wrong): runs split on state flags alone,
@@ -444,10 +445,6 @@ pub(crate) fn project_overlay(
 fn one_texture_probe() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("WOW_PROBE_UI_ONE_TEX").is_some())
-}
-
-fn accepts(p: Vec2, viewport: Vec2) -> bool {
-    (0.0..=viewport.x).contains(&p.x) && (0.0..=viewport.y).contains(&p.y)
 }
 
 /// Owns the player-UI camera and the per-frame quad-to-mesh rebuild.
@@ -1223,9 +1220,13 @@ mod tests {
     #[test]
     fn the_accept_region_is_the_viewport_inclusive() {
         let vp = Vec2::new(1440.0, 810.0);
-        assert!(accepts(Vec2::new(720.0, 405.0), vp));
-        assert!(accepts(Vec2::ZERO, vp), "the corner is in view");
-        assert!(accepts(vp, vp), "so is the far corner");
+        let rect = WorldRect::whole(&benilla_world::camera_step::window_info(&Window {
+            resolution: UVec2::new(1440, 810).into(),
+            ..default()
+        }));
+        assert!(rect.holds(Vec2::new(720.0, 405.0)));
+        assert!(rect.holds(Vec2::ZERO), "the corner is in view");
+        assert!(rect.holds(vp), "so is the far corner");
         for out in [
             Vec2::new(-0.5, 405.0),
             Vec2::new(1440.5, 405.0),
@@ -1233,7 +1234,7 @@ mod tests {
             Vec2::new(720.0, 810.5),
             Vec2::new(1409.0, 1332.0),
         ] {
-            assert!(!accepts(out, vp), "{out:?} is not on screen");
+            assert!(!rect.holds(out), "{out:?} is not on screen");
         }
     }
 

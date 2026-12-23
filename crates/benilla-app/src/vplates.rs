@@ -539,6 +539,7 @@ pub(crate) struct PlateWorld<'w, 's> {
     // With `selection`, the highlight's pair: the watcher's globals.
     hovered: Res<'w, Hovered>,
     camera: Query<'w, 's, (&'static Camera, &'static Transform), With<WorldCamera>>,
+    rect: Res<'w, benilla_world::camera_step::WorldViewRect>,
     window: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     // An owner guid to its unit, for the owned-unit categories.
     index: Res<'w, crate::net::GuidIndex>,
@@ -605,7 +606,7 @@ pub(crate) struct PlateDrive<'w, 's> {
 
 /// What the gate leaves the widget layer to do.
 enum PlateStep {
-    /// No VM: nothing.
+    /// No VM, or no world drawn: nothing.
     Nothing,
     /// No plate may show: each unit of the walk releases its plate.
     Retire,
@@ -726,6 +727,11 @@ fn gate_plates(
         mut last_vp,
         mut stored_pos,
     } = p;
+    // The world render returns ahead of its plate step with no rect to draw (`0x4f8f0d`,
+    // `0x4f8f1e`): the plates stay as they are.
+    if world.rect.0.is_some_and(|r| r.is_empty()) {
+        return PlateStep::Nothing;
+    }
     plates.0.clear();
     bucket.clear();
     // Every early return retires the plates first, or the widgets stay on screen; the reference
@@ -750,10 +756,15 @@ fn gate_plates(
         return refuse_all(&world, Some(&*script), walk);
     }
     let cam_tf = GlobalTransform::from(*cam_pose);
-    let Some(viewport) = cam.logical_viewport_size() else {
+    let Some(rect) = world.rect.on(cam) else {
         stored_pos.clear();
         return refuse_all(&world, Some(&*script), walk);
     };
+    // The whole screen sizes and bounds the plates (`0x615e10`), whatever the world frame's rect.
+    let viewport = rect.window();
+    // A plate's place is from the world frame's bottom left corner, which it is anchored to
+    // (`0x725916`): the projected point has that corner taken off (`0x4f6e5a`, `0x4f6e6c`).
+    let corner = rect.corner();
     let vp = cam.clip_from_view() * cam_tf.to_matrix().inverse();
     let resort_all = *last_vp != Some(vp);
     *last_vp = Some(vp);
@@ -892,8 +903,8 @@ fn gate_plates(
         if !plate_shown(&mode, &subject) {
             continue;
         }
-        // Behind the camera or outside the viewport there is no plate: the plate gate destroys it
-        // before the seat, never clamping it in from off-screen.
+        // Behind the camera or outside the world frame's rect there is no plate: the plate gate
+        // destroys it before the seat, never clamping it in from off-screen.
         let anchor = overhead_anchor(
             entity,
             tf,
@@ -904,7 +915,8 @@ fn gate_plates(
             &anchor_q.4,
         );
         let head = anchor + Vec3::Y * PLATE_LIFT;
-        let Some(proj_screen) = crate::ui_pass::project_overlay(cam, &cam_tf, head, viewport)
+        let Some(proj_screen) = crate::ui_pass::project_overlay(cam, &cam_tf, head, &rect)
+            .map(|p| Vec2::new(p.x - corner.x, p.y + corner.y))
         else {
             continue;
         };
@@ -977,8 +989,8 @@ fn gate_plates(
         };
         // Snap the left edge, not the centre, which an odd width would put between texels; the
         // claim takes the snapped rect, so later plates dodge what is drawn.
-        let top = device_snap(solved.min.y, scale);
-        let left = device_snap(solved.min.x, scale);
+        let top = device_snap(solved.min.y - corner.y, scale) + corner.y;
+        let left = device_snap(solved.min.x + corner.x, scale) - corner.x;
         let plate = Rect::new(left, top, left + pw, top + ph);
         // Trace tag `vpl`, one line per plate per frame: anchor, camera, projected point, solve
         // and snapped rect, so plate jitter can be attributed to one of them.

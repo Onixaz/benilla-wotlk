@@ -476,6 +476,7 @@ fn draw_bubbles(
     bubbles: Res<Bubbles>,
     units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
     camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
+    view: Res<benilla_world::camera_step::WorldViewRect>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
     art: Option<Res<BubbleArt>>,
@@ -514,12 +515,13 @@ fn draw_bubbles(
         // The anchor, from this frame's `Transform` and constants only. A seat behind the camera
         // draws nothing and keeps its state.
         let seat_world = tf.translation + Vec3::Y * (b.lift + LIFT);
-        let Ok(seat) = cam.world_to_viewport(&cam_tf, seat_world) else {
-            refuse("not-on-screen (behind the camera)", guid);
+        let Some(rect) = view.on(cam) else {
+            refuse("no-viewport", guid);
             continue;
         };
-        let Some(viewport) = cam.logical_viewport_size() else {
-            refuse("no-viewport", guid);
+        // Off the world frame's rect it still draws (`0x56c3be` keeps no verdict).
+        let Some(seat) = rect.project(cam, &cam_tf, seat_world) else {
+            refuse("not-on-screen (behind the camera)", guid);
             continue;
         };
         draw_bubble(
@@ -528,7 +530,7 @@ fn draw_bubbles(
             art,
             b,
             seat,
-            viewport,
+            rect.window(),
             scale,
             trace,
             entity,
