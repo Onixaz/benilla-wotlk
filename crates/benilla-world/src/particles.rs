@@ -14,6 +14,7 @@ mod depthdump;
 mod dumps;
 pub(crate) mod emit;
 mod emitdump;
+mod ground_map;
 mod model;
 mod quads;
 pub mod render;
