@@ -688,6 +688,41 @@ mod tests {
                 vec![[0, 1, 2], [0, 2, 3]],
             ),
         ));
+        // The display's row holds the Stand clip's box.
+        app.insert_resource(rows([(BODY, 0.0, [[-0.5, -0.5, 0.0], [0.5, 0.5, 2.0]])]));
+        let unit = app
+            .world_mut()
+            .spawn((
+                net(EntityKind::Unit, BODY, 1.0),
+                standing_model(),
+                Transform::default(),
+                Visibility::Inherited,
+                SceneKept(true),
+            ))
+            .id();
+        (app, unit)
+    }
+
+    /// The scene's body display.
+    const BODY: u32 = 7;
+
+    /// The creature tables with one display per `(id, MountHeight, geometry box)`.
+    fn rows<const N: usize>(rows: [(u32, f32, [[f32; 3]; 2]); N]) -> crate::entities::Creatures {
+        crate::entities::Creatures::from_catalog(benilla_formats::CreatureCatalog::from_geo_boxes(
+            rows,
+        ))
+    }
+
+    fn net(kind: EntityKind, display: u32, scale: f32) -> NetEntity {
+        NetEntity {
+            kind,
+            display_id: Some(display),
+            scale,
+        }
+    }
+
+    /// A model whose Stand clip's box is a yard square and two high.
+    fn standing_model() -> ModelAnimations {
         let mut model = bare_model();
         model.clips.push(benilla_assets::AnimClip {
             anim_id: 0,
@@ -708,21 +743,146 @@ mod tests {
             replay: (0, 0),
             poses_bones: true,
         });
-        let unit = app
+        model
+    }
+
+    /// The descriptor with one field set.
+    fn field(at: u16, value: u32) -> crate::net::ObjectStore {
+        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(at, value)]))
+    }
+
+    /// The blob's box as `[half width, half length, up, down]`, across and along the facing at
+    /// yaw 0; `None` with no box placed.
+    fn blob_box(app: &mut App, owner: Entity) -> Option<[f32; 4]> {
+        app.update();
+        let world = app.world_mut();
+        let (_, key) = world
+            .query::<(&BlobShadow, &ShadowKey)>()
+            .iter(world)
+            .find(|(shadow, _)| shadow.owner == owner)?;
+        let frame = key.placed.then(|| key.frame())?;
+        assert!(
+            (frame.min_x + frame.max_x).abs() < 1e-5 && (frame.min_z + frame.max_z).abs() < 1e-5,
+            "centred on the model's origin"
+        );
+        Some([frame.max_x, frame.max_z, frame.max_y, -frame.min_y])
+    }
+
+    fn assert_box(got: Option<[f32; 4]>, want: [f32; 4], what: &str) {
+        let near = got.is_some_and(|g| g.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-4));
+        assert!(near, "{what}: {got:?}, not {want:?}");
+    }
+
+    /// The walk takes a unit's box from its model row (`0x793aac`, copied at `0x71edb3`-`0x71edd3`),
+    /// and the draw keeps its half extents about the model's origin (`0x7e44b3`-`0x7e44c6`).
+    #[test]
+    fn a_units_blob_box_is_its_model_rows() {
+        let (mut app, unit) = blob_scene();
+        app.insert_resource(rows([(BODY, 0.0, [[-1.0, -0.25, -0.5], [3.0, 0.75, 2.5]])]));
+        assert_box(blob_box(&mut app, unit), [0.5, 2.0, 1.5, 2.5], "yaw 0");
+        app.world_mut().get_mut::<Transform>(unit).unwrap().rotation =
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        assert_box(blob_box(&mut app, unit), [2.0, 0.5, 1.5, 2.5], "yaw 90");
+        // A box with no height is empty (`0x7e4a10`), and a unit with no model row has none.
+        let (mut app, unit) = blob_scene();
+        app.insert_resource(rows([(BODY, 0.0, [[-1.0, -1.0, 1.0], [1.0, 1.0, 1.0]])]));
+        assert!(blob_box(&mut app, unit).is_none(), "flat");
+        let (mut app, unit) = blob_scene();
+        app.insert_resource(rows([]));
+        assert!(blob_box(&mut app, unit).is_none(), "no row");
+    }
+
+    /// The box is scaled (`0x7e458d`), then each corner is held within 5 yd (`0x7e45a8`-`0x7e45f9`).
+    #[test]
+    fn a_large_units_blob_box_is_held_within_five_yards() {
+        let (mut app, unit) = blob_scene();
+        app.insert_resource(rows([(BODY, 0.0, [[-2.0, -1.0, -0.5], [2.0, 1.0, 4.0]])]));
+        app.world_mut().get_mut::<Transform>(unit).unwrap().scale = Vec3::splat(3.0);
+        // The length's 6 and the top's 12 are held at 5; the width's 3 and the bottom's 1.5 stay.
+        let held = [3.0, 5.0, 3.25, 3.25 * 5.0 / 3.0];
+        assert_box(blob_box(&mut app, unit), held, "scale 3");
+    }
+
+    /// While `UNIT_FIELD_MOUNTDISPLAYID` is above 0 (`0x71eddc`), the rider's box rises by the
+    /// mount's `MountHeight` less half its own height (`0x71ee30`-`0x71ee54`) and joins the mount's
+    /// (`0x71ee57`), at the mounted model's scale.
+    #[test]
+    fn a_mounted_units_blob_box_joins_rider_and_mount() {
+        use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+        const MOUNT: u32 = 9;
+        let (mut app, unit) = blob_scene();
+        app.insert_resource(rows([
+            (BODY, 0.0, [[-0.5, -0.5, 0.0], [0.5, 0.5, 2.0]]),
+            (MOUNT, 1.5, [[-2.0, -0.6, -0.1], [1.0, 0.8, 1.8]]),
+        ]));
+        let mount = app
             .world_mut()
             .spawn((
-                NetEntity {
-                    kind: EntityKind::Unit,
-                    display_id: None,
-                    scale: 1.0,
-                },
-                model,
-                Transform::default(),
-                Visibility::Inherited,
-                SceneKept(true),
+                net(EntityKind::Unit, MOUNT, 1.25),
+                standing_model(),
+                crate::entities::mount::MountBody { host: unit },
             ))
             .id();
-        (app, unit)
+        app.world_mut().get_mut::<Transform>(unit).unwrap().scale = Vec3::splat(1.2);
+        app.world_mut().entity_mut(unit).insert((
+            crate::entities::mount::MountChild(mount),
+            field(FIELD_UNIT_MOUNTDISPLAYID, MOUNT),
+        ));
+        // Joined: length -2 to 1, width -0.6 to 0.8, height -0.1 to 2.5, at 1.2 x 1.25.
+        let joined = [1.05, 2.25, 1.95, 3.25];
+        assert_box(blob_box(&mut app, unit), joined, "mounted");
+        // The field cleared while the mount's model stays, as under passengers.
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(field(FIELD_UNIT_MOUNTDISPLAYID, 0));
+        let own = [0.75, 0.75, 1.5, 2.5];
+        assert_box(blob_box(&mut app, unit), own, "field cleared");
+        // Dismounted, standing still.
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::entities::mount::MountChild>();
+        assert_box(blob_box(&mut app, unit), [0.6, 0.6, 1.2, 2.0], "dismounted");
+    }
+
+    /// The scene's body as a corpse with these `CORPSE_FIELD_FLAGS`.
+    fn corpse_scene(flags: u32) -> (App, Entity) {
+        let (mut app, corpse) = blob_scene();
+        app.insert_resource(rows([(BODY, 0.0, [[-3.0, -3.0, 0.0], [3.0, 3.0, 3.0]])]));
+        app.world_mut().entity_mut(corpse).insert((
+            net(EntityKind::Corpse, BODY, 1.0),
+            field(benilla_protocol::field::FIELD_CORPSE_FLAGS, flags),
+        ));
+        (app, corpse)
+    }
+
+    /// The walk finds no unit for a corpse (`0x793a8a`) and draws its blob by the box of the
+    /// model's sequence 0 (`0x793aeb`, `0x793af8`), not by its model row.
+    #[test]
+    fn a_flesh_corpse_casts_a_blob_by_its_stand_box() {
+        let (mut app, corpse) = corpse_scene(0x4);
+        let stand = [0.5, 0.5, 1.0, 5.0 / 3.0];
+        assert_box(blob_box(&mut app, corpse), stand, "flesh");
+        assert!(blob_drawn(&mut app, true), "kept");
+        assert!(!blob_drawn(&mut app, false), "left out");
+    }
+
+    /// A corpse with `CORPSE_FIELD_FLAGS` bit `0x1`, bones, has its map entity made without the
+    /// blob's flag (`0x74383c`-`0x743842`, `0x781ac0`), and a change of the flags makes the entity
+    /// anew (`0x706153`, `0x7061c9`).
+    #[test]
+    fn a_corpse_turned_to_bones_casts_no_blob() {
+        let (mut app, corpse) = corpse_scene(0);
+        assert!(blob_drawn(&mut app, true), "flesh");
+        let mut turned = |flags: u32| {
+            app.world_mut()
+                .entity_mut(corpse)
+                .insert(field(benilla_protocol::field::FIELD_CORPSE_FLAGS, flags));
+            blob_drawn(&mut app, true)
+        };
+        assert!(!turned(0x1), "bones");
+        assert!(turned(0x4), "flesh again");
+        let (mut app, _) = corpse_scene(0x5);
+        assert!(!blob_drawn(&mut app, true), "made as bones");
     }
 
     /// What the scene cull answers for the unit this frame.
@@ -865,11 +1025,7 @@ mod tests {
                     benilla_protocol::field::FIELD_OBJECT_ENTRY,
                     7,
                 )])),
-                NetEntity {
-                    kind,
-                    display_id: None,
-                    scale: 1.0,
-                },
+                net(kind, BODY, 1.0),
             ));
             if mounted {
                 let mount = app.world_mut().spawn_empty().id();

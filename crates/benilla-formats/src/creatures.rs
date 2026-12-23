@@ -64,7 +64,7 @@ pub struct NpcAppearance {
 }
 
 /// One CreatureDisplayInfo row (the parts we use).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DisplayRow {
     model_id: u32,
     /// `ExtendedDisplayInfoID`: the `CreatureDisplayInfoExtra` key; 0 = none.
@@ -83,7 +83,7 @@ struct DisplayRow {
 }
 
 /// One CreatureModelData row (the parts we use).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct ModelRow {
     path: String,
     scale: f32,
@@ -111,8 +111,8 @@ struct ModelRow {
     death_thud_shake: u32,
     /// `MissileCollisionRadius`, `…Push` and `…Raise` (fields 25-27).
     missile_collision: [f32; 3],
-    /// The geometry box's lowest and highest Z (fields 19 and 22, `+0x4c` and `+0x58`).
-    geo_box_z: [f32; 2],
+    /// `GeoBoxMin` and `GeoBoxMax` (fields 17-22, `+0x44`-`+0x58`), raw model units, WoW axes.
+    geo_box: [[f32; 3]; 2],
 }
 
 /// A model's missile hit sphere inputs (`0x6fbff0`), before the unit's scale.
@@ -159,6 +159,27 @@ pub fn compose_unit_model_scale(product: f32, family: Option<f32>, is_pet: bool)
 }
 
 impl CreatureCatalog {
+    /// One display per `(display id, MountHeight, GeoBoxMin and GeoBoxMax)`, all at scale 1.
+    pub fn from_geo_boxes(rows: impl IntoIterator<Item = (u32, f32, [[f32; 3]; 2])>) -> Self {
+        let mut catalog = Self::default();
+        for (id, mount_height, geo_box) in rows {
+            let model = ModelRow {
+                scale: 1.0,
+                mount_height,
+                geo_box,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                scale: 1.0,
+                ..Default::default()
+            };
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
     /// A display's own `creatureModelScale`, the mount scale law: a mounted unit's true scale takes
     /// the mount display's column alone (`0x73d5d0`), without its `modelScale`.
     pub fn display_scale(&self, display_id: u32) -> Option<f32> {
@@ -292,8 +313,8 @@ impl CreatureCatalog {
     /// (`0x717ad0`).
     pub fn stand_height(&self, display_id: u32) -> Option<f32> {
         let row = self.display.get(&display_id)?;
-        let [low, high] = self.models.get(&row.model_id)?.geo_box_z;
-        Some(high - low)
+        let [low, high] = self.models.get(&row.model_id)?.geo_box;
+        Some(high[2] - low[2])
     }
 
     /// A display's missile hit sphere inputs, `CreatureModelData` fields 15 and 25-27.
@@ -545,7 +566,11 @@ pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
                         missile_collision: std::array::from_fn(|i| {
                             f32::from_bits(u32_at(r, 25 + i).unwrap_or(0))
                         }),
-                        geo_box_z: [19, 22].map(|i| f32::from_bits(u32_at(r, i).unwrap_or(0))),
+                        geo_box: [17, 20].map(|corner| {
+                            std::array::from_fn(|i| {
+                                f32::from_bits(u32_at(r, corner + i).unwrap_or(0))
+                            })
+                        }),
                     },
                 );
             }
@@ -831,7 +856,7 @@ mod tests {
             footstep_shake: 0,
             death_thud_shake: 0,
             missile_collision: [0.0; 3],
-            geo_box_z: [0.0; 2],
+            geo_box: [[0.0; 3]; 2],
         }
     }
 
@@ -880,7 +905,7 @@ mod tests {
     fn the_stand_height_is_the_geometry_box_z_extent() {
         let mut cat = CreatureCatalog::default();
         let mut m = model_row(2.0);
-        m.geo_box_z = [-0.5, 3.0];
+        m.geo_box = [[0.0, 0.0, -0.5], [0.0, 0.0, 3.0]];
         cat.models.insert(1, m);
         cat.display.insert(10, display_row(1, 0, 1.5));
         cat.display.insert(30, display_row(99, 0, 1.0));
