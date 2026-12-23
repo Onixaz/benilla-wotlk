@@ -1412,7 +1412,8 @@ mod tests {
     /// - dead guildmate by token (fails mode 3) → falls back to roster by unit's name;
     /// - out-of-range party member by token → falls back to roster by cached name;
     /// - creature token → fails player typemask, falls back to roster → nil;
-    /// - living stranger (different guild) → guild-id compare returns nil with no roster fallback.
+    /// - living stranger (different guild) → guild-id compare returns nil with no roster fallback;
+    /// - empty argument → the target (`0x60b029`), and nil with none.
     #[test]
     fn unit_is_in_my_guild_matches_12340_player_scan_and_roster_fallback() {
         const ME: u64 = 0x10;
@@ -1453,7 +1454,7 @@ mod tests {
         );
         app.world_mut().entity_mut(me).insert(SelfPlayer);
         app.insert_resource(crate::net::SelfGuid(Some(ME)));
-        spawn(
+        let mate_e = spawn(
             &mut app,
             MATE_ALIVE,
             ObjectStore(ObjectFields::from_pairs(&[
@@ -1527,6 +1528,15 @@ mod tests {
 
         // 1. Living guildmate in view by name, off the roster → 1.
         assert!(holds(&mut app, r#"UnitIsInMyGuild("VisibleMate") == 1"#));
+        // No target: the empty argument names nobody and matches no roster row.
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == nil"#));
+        app.insert_resource(Selection {
+            target: Some(mate_e),
+            guid: Some(MATE_ALIVE),
+            ..Default::default()
+        });
+        app.update();
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == 1"#));
         // 2. Dead guildmate by token → mode 3 fails, falls back to roster by name → 1.
         app.insert_resource(Selection {
             target: Some(dead_e),
@@ -1535,6 +1545,7 @@ mod tests {
         });
         app.update();
         assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == 1"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == 1"#));
         // 3. Out-of-range party member by token → cached name on roster → 1.
         assert!(holds(&mut app, r#"UnitIsInMyGuild("party1") == 1"#));
         // 4. Creature token → nil.
@@ -1545,6 +1556,7 @@ mod tests {
         });
         app.update();
         assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == nil"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == nil"#));
         // 5. Living stranger (different guild) → nil even if name appears on roster.
         app.insert_resource(Selection {
             target: Some(stranger_e),
@@ -1553,6 +1565,7 @@ mod tests {
         });
         app.update();
         assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == nil"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == nil"#));
         assert!(holds(&mut app, r#"UnitIsInMyGuild("Stranger") == nil"#));
     }
 

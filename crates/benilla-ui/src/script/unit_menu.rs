@@ -484,7 +484,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, name: Value| {
             let name = string_arg(lua, name, "Usage: UnitIsInMyGuild(\"name\")")?;
             let model = model_of(lua);
-            let token_res = model.resolve_token(&name);
+            // An empty argument is the target (`0x5201e5`, `0x60b029`); the roster walk keeps it raw.
+            let token = if name.is_empty() { "target" } else { &name };
+            let token_res = model.resolve_token(token);
             if let Some(live) = super::read_live(|l| l.unit_in_my_guild(&name, token_res)).flatten()
             {
                 return Ok(match live {
@@ -498,7 +500,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // No live unit store lent (fixture test): compare held alive assistable player, else
             // walk the roster with the token's name or raw argument.
             let ours = model.unit("player").map_or(0, |u| u.guild_id);
-            if let Some(u) = model.unit(&name) {
+            if let Some(u) = model.unit(token) {
                 if u.exists && u.has_object && u.is_player && u.health > 0 && u.can_assist {
                     return Ok(flag(u.guild_id != 0 && u.guild_id == ours));
                 }
@@ -526,7 +528,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::script::UiScript;
+    use crate::script::{UiScript, UnitState};
 
     /// Every gate answers without raising on the arguments the stock menu passes.
     #[test]
@@ -553,5 +555,27 @@ mod tests {
         .unwrap();
         assert!(s.run("GetPartyAssignment('HEALER')").is_err());
         assert!(s.run("UnitIsInMyGuild()").is_err());
+    }
+
+    /// `UnitIsInMyGuild("")` (`0x60c550`) answers for the target, and nil with none (`0x60b029`).
+    #[test]
+    fn an_empty_guild_check_reads_the_target() {
+        let mut s = UiScript::new().unwrap();
+        let unit = |name: &str, guild_id| UnitState {
+            exists: true,
+            has_object: true,
+            is_player: true,
+            can_assist: true,
+            health: 1,
+            name: Some(name.into()),
+            guild_id,
+            ..Default::default()
+        };
+        s.set_unit("player", Some(unit("Me", 42)));
+        s.run("assert(UnitIsInMyGuild('') == nil)").unwrap();
+        s.set_unit("target", Some(unit("Mate", 42)));
+        s.run("assert(UnitIsInMyGuild('') == 1)").unwrap();
+        s.set_unit("target", Some(unit("Stranger", 99)));
+        s.run("assert(UnitIsInMyGuild('') == nil)").unwrap();
     }
 }
