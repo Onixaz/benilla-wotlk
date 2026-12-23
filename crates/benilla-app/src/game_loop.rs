@@ -253,13 +253,12 @@ pub(crate) enum PostPaint {
     /// The world's target, where the world render sets its viewport (`0x681f60` at `0x4f905a` in
     /// `0x4f8ea0` at `0x4fb03d`), then its scene (`0x79a870` at `0x77effe`): the sorted models'
     /// update (`0x793450` at `0x79ab2f`), which models animate, their fade, tilt and the units'
-    /// pre-animate (`0x71fa90` at `0x73dadc`), then the time
-    /// advance (`0x81c9c0` at `0x79ac08`), its key walk and the units' key handlers, then the
-    /// animate (`0x821a20` at `0x79ac13`) sampling, composing and culling the batch alpha and
-    /// posing the bones, Bevy's transform propagation, the cull, the joints, the cards and
-    /// effects on them and the camera-anchored sky, then the models' draw callbacks and the spell
-    /// visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
-    /// [`benilla_world::schedule::WorldWork::Scene`].
+    /// pre-animate (`0x71fa90` at `0x73dadc`), then the time advance (`0x81c9c0` at `0x79ac08`),
+    /// its key walk and the units' key handlers, then the animate (`0x821a20` at `0x79ac13`)
+    /// sampling, composing and culling the batch alpha and posing the bones, Bevy's transform
+    /// propagation, the cull, the joints, the cards and effects on them and the camera-anchored
+    /// sky, then the models' draw callbacks and the spell visuals' lines (`0x823cb0` at
+    /// `0x4f911d`, `0x7f9ec0` at `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
     /// The render, in its steps ([`RenderStep`]).
     Render,

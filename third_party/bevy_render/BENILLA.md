@@ -45,9 +45,10 @@ it: the world camera's lens and view in the world update, right behind the camer
 runs behind the first of these, whose readers would take last frame's lens, and ahead of the last.
 `benilla-world`'s `camera_step` sets the same values in each camera's own step, and the step that
 sizes the world camera's target, in the place of that viewport, stands in Bevy's
-`CameraUpdateSystems` set, so what is ordered after the set runs after it. A program on this fork that adds no such step draws no camera.
-`camera_system` itself is upstream's, kept for the tests: `benilla-app`'s `pass_now::camera_check`
-runs it on copies of the drawing cameras at the end of every rig frame and compares.
+`CameraUpdateSystems` set, so what is ordered after the set runs after it. A program on this fork
+that adds no such step draws no camera. `camera_system` itself is upstream's, kept for the tests:
+`benilla-app`'s `pass_now::camera_check` runs it on copies of the drawing cameras at the end of
+every rig frame and compares.
 
 ## Patch — `src/pipelined_rendering.rs`
 
