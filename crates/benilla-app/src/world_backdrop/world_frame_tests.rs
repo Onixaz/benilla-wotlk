@@ -575,6 +575,19 @@ fn creature(rig: &mut Rig, right: f32) {
         fields: ObjectFields::from_pairs(&fields).into_created(ObjectType::Unit),
     });
     rig.run(3);
+    // The model's box and sphere, which the culls judge a unit by (`0x780240`).
+    let world = rig.app.world_mut();
+    let mut units = world.query::<(Entity, &crate::net::Guid)>();
+    let (npc, _) = units
+        .iter(world)
+        .find(|(_, guid)| guid.0 == NPC)
+        .expect("the creature");
+    world
+        .entity_mut(npc)
+        .insert(benilla_world::scene_list::SceneBounds {
+            bbox: [Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 2.0, 0.5)],
+            radius: 1.0,
+        });
 }
 
 /// The creature's place, after `to` moves it.
