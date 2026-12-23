@@ -333,14 +333,18 @@ impl FactionTable for AppFactions<'_> {
     }
 }
 
+/// The active player's entity in `world`.
+fn active_entity(world: &World) -> Option<Entity> {
+    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let index = world.get_resource::<crate::net::GuidIndex>()?;
+    index.0.get(&guid).copied()
+}
+
 /// The active player's descriptor in `world`.
 fn active_player(world: &World) -> Option<&ObjectFields> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
-    let entity = *world
-        .get_resource::<crate::net::GuidIndex>()?
-        .0
-        .get(&guid)?;
-    world.get::<ObjectStore>(entity).map(|s| &s.0)
+    world
+        .get::<ObjectStore>(active_entity(world)?)
+        .map(|s| &s.0)
 }
 
 /// `f` over the world's list and table, `None` without the store.
@@ -588,14 +592,26 @@ fn faction_combat_text(world: &mut World, text: crate::ui_unit::CombatText) {
     crate::ui_script::live::with_live_world(world, |s| s.fire_event("COMBAT_TEXT_UPDATE", args));
 }
 
+/// The rank-up effect on our player (`0x5d22cc`-`0x5d2319`).
+fn play_rank_up(world: &mut World) {
+    use crate::creature_anim::spell_visual::{reputation_fx, SpellVisuals};
+    let begin = active_entity(world)
+        .zip(world.get_resource::<SpellVisuals>())
+        .and_then(|(me, visuals)| reputation_fx(visuals, me));
+    if let Some(begin) = begin {
+        debug!("anim: a faction's rank rose, the reputation effect plays");
+        world.write_message(begin);
+    }
+}
+
 /// `SMSG_SET_FACTION_STANDING` (`0x5d20a0`), row by row with each line raised at its step, then
-/// the sort, the quest log's update, the reaction refresh, tutorial 15 and `UPDATE_FACTION`.
+/// the sort, the quest log's update, the reaction refresh, the rank-up effect, tutorial 15 and
+/// `UPDATE_FACTION`.
 fn on_standing(In(ev): In<SessionEvent>, world: &mut World) {
     use benilla_formats::faction_flags as flag;
     let SessionEvent::ReputationDelta {
         bonus,
-        // The rank-up effect it gates (`0x5d22bc`-`0x5d2319`) is not played: #1442.
-        show_effect: _,
+        show_effect,
         standings,
     } = ev
     else {
@@ -608,8 +624,8 @@ fn on_standing(In(ev): In<SessionEvent>, world: &mut World) {
     let (female, level) = active_player(world).map_or((false, None), |p| {
         (p.unit_gender() == Some(1), p.unit_level())
     });
-    let (mut sort_owed, mut quests_owed, mut reaction_owed, mut revealed) =
-        (false, false, false, false);
+    let (mut sort_owed, mut quests_owed, mut reaction_owed, mut revealed, mut rose) =
+        (false, false, false, false, false);
     for (row, (list_id, standing)) in standings.into_iter().enumerate() {
         let Some(i) = reputation_slot(list_id, "SMSG_SET_FACTION_STANDING") else {
             continue;
@@ -688,6 +704,8 @@ fn on_standing(In(ev): In<SessionEvent>, world: &mut World) {
                     crate::ui_chat::add_combat_line_now(world, line);
                 }
             }
+            // Any shown rise marks the packet, a revealing one too (`0x5d223c`, `0x5d2252`).
+            rose |= shown && new_rank > old_rank;
             quests_owed = true;
             reaction_owed = true;
         }
@@ -707,6 +725,10 @@ fn on_standing(In(ev): In<SessionEvent>, world: &mut World) {
     // `0x5d22b7`), re-asking the questgivers' status (`0x71f94b`).
     if reaction_owed && held {
         reask_quest_status(world);
+    }
+    // One effect a packet, whichever rows rose (`0x5d22bc`-`0x5d2319`).
+    if rose && show_effect && held {
+        play_rank_up(world);
     }
     // Tutorial 15 for a player of level 10 or more (`0x5d2328`, `0x5d2333`).
     if level.is_some_and(|l| l >= 10) {
