@@ -255,7 +255,7 @@ fn mirror_body(mut commands: Commands, player: Res<Player>, mut q: RideBody) {
     if let Some(mut motion) = motion {
         motion.speed = b.move_speed(false) as f32;
         motion.vertical_speed = p.vel_y;
-        motion.fall = None;
+        motion.fall = p.fall;
         motion.flags = p.move_flags;
         motion.stand_state = 0;
     }
@@ -395,7 +395,10 @@ fn ride_frame(
         now_ms,
         held: false,
         mover,
-        asked: Asked::default(),
+        asked: Asked {
+            fall: player.fall,
+            ..Default::default()
+        },
         events: false,
         waiting: false,
         packet_offset: 0,
@@ -414,6 +417,7 @@ fn ride_frame(
     p.driven
         .step(&mut run, decks, world, target, &|_| false, &|_| true, send);
     let asked = run.asked;
+    player.fall = asked.fall;
     super::move_trace::block("out", now_ms, &player.driven.block);
     super::move_trace::ride(now_ms, player.driven.path.as_ref(), &player.driven.block);
     mirror(player, decks);
@@ -444,7 +448,8 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
     p.flying = bf & benilla_movement::flags::FLYING != 0;
     let falling = bf & benilla_movement::flags::FALLING != 0;
     p.airborne_since = None;
-    p.fall = None;
+    // A fall under way as the path took us goes on to its landing (`0x6eb22a`-`0x6eb24e`).
+    p.fall = crate::creature_anim::FallStart::of(p.fall, &b);
     p.vel_y = if falling {
         -(benilla_movement::fall::fall_speed(&b) as f32)
     } else {
@@ -581,6 +586,7 @@ fn seat_ride_live(player: &mut Player, transform: &Transform, spline: &Spline) {
     player.server_riding = true;
     player.ride_spline_id = spline.id;
     player.move_flags = move_flags::FORWARD;
+    player.fall = None;
 }
 
 /// A monster move on our own body while another unit is the mover, on its own path and queue at
@@ -829,6 +835,32 @@ mod tests {
         assert!(p.move_flags.intersects(move_flags::FORWARD));
         ride_frame(&mut p, t + 100, false, &[], &mut world, &|_| None, &net);
         assert!(done_of(&rx).is_none(), "acked once");
+    }
+
+    /// A path that takes us in mid-jump leaves the jump to its landing: the pick runs as the fall
+    /// ends (`0x6eb22a`-`0x6eb24e`), not as the path starts.
+    #[test]
+    fn a_path_taken_in_mid_jump_keeps_the_jump_until_it_lands() {
+        use crate::creature_anim::FallStart;
+        use benilla_movement::flags::FALLING;
+        let (net, _rx) = net();
+        let mut p = standing(MVec3::new(0.0, 0.0, 0.0));
+        assert!(p.driven.block.start_jump(true));
+        p.fall = Some(FallStart::Jump(1000));
+        take(&mut p, &path(7, [0.0; 3], [10.0, 0.0, 0.0], 2000), &net);
+        assert!(p.server_riding);
+        let (mut world, mut aloft) = (floor, 0);
+        for t in (1050..4000).step_by(50) {
+            ride_frame(&mut p, t, false, &[], &mut world, &|_| None, &net);
+            if p.driven.block.flags & FALLING == 0 {
+                assert_eq!(p.fall, None, "landed");
+                break;
+            }
+            assert_eq!(p.fall, Some(FallStart::Jump(1000)), "aloft at {t}");
+            aloft += 1;
+        }
+        assert!(aloft > 0, "the jump outlives the path's start");
+        assert_eq!(p.driven.block.flags & FALLING, 0, "the jump lands");
     }
 
     /// A path that arrives before we drive is built as of its arrival: a taxi the server resumes
