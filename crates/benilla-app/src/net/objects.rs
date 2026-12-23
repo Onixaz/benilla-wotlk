@@ -29,6 +29,7 @@ use super::{
     NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid, SpeedChangeMessage,
     Spline, UnitMoveModes, UnitSpeeds,
 };
+use crate::creature_anim::move_event::Repicks;
 use benilla_protocol::{CreateSpline, MoverState, TransportPose};
 
 /// `SMSG_GAMEOBJECT_DESPAWN_ANIM`: AnimationData 157 on the one-shot channel. vmangos sends
@@ -561,6 +562,41 @@ fn seed_unit_word(e: Entity, mover: MoverState, init_tier: Option<u8>, commands:
     commands.entity(e).insert(UnitMoveModes(word));
 }
 
+/// Tells `e`'s cue what `told` ran, behind what this frame's packets told before it.
+fn tell(commands: &mut Commands, e: Entity, mut told: Repicks) {
+    if let Some(cue) = told.take() {
+        commands
+            .entity(e)
+            .queue_silenced(
+                move |mut ent: EntityWorldMut| match ent.get_mut::<MoveEventCue>() {
+                    Some(mut held) => held.tell(cue),
+                    None => {
+                        ent.insert(cue);
+                    }
+                },
+            );
+    }
+}
+
+/// Tells `e`'s cue one event that re-picks.
+fn tell_event(commands: &mut Commands, e: Entity) {
+    let mut told = Repicks::default();
+    told.event(true);
+    tell(commands, e, told);
+}
+
+/// The landing of the path a unit still holds, run out or not, as a status over it drops it
+/// (`0x6ed9db`, `0x6f15ff`): a parabola's, on the word `flags`.
+fn dropped_path(body: Option<&UnitBody>, flags: u32) -> Repicks {
+    let mut told = Repicks::default();
+    if let Some((body, p)) = body.and_then(|b| Some((b, b.path.as_ref()?))) {
+        let mut b = body.block;
+        b.flags = flags;
+        told.path_stopped(p.flags, &b);
+    }
+    told
+}
+
 /// A mover's whole state from a `LIVING` create or a `MOVEMENT` block (`0x6f1520`): its speeds,
 /// the path it walks or none, its transport, and its pose; a relayed extrapolation restarts.
 fn apply_mover(
@@ -932,6 +968,11 @@ fn on_object_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         let Some(e) = live.or_else(|| revive(&mut sc, guid, None, Some(pose))) else {
             return;
         };
+        // A block with no path drops the one held, over the word cleared (`0x6f1584`).
+        if spline.is_none() {
+            let told = dropped_path(sc.bodies.get(e).ok(), 0);
+            tell(&mut sc.commands, e, told);
+        }
         apply_mover(
             e,
             guid,
@@ -997,7 +1038,7 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         // own body under another mover re-picks as any unit does (`0x7409e8`), its pose unwritten.
         if matches!(verb, benilla_protocol::RelayVerb::Value(_)) && (driven || ours) {
             if let Some(&e) = sc.index.0.get(&guid).filter(|_| !driven) {
-                sc.commands.entity(e).insert(MoveEventCue::next());
+                tell_event(&mut sc.commands, e);
             }
             return;
         }
@@ -1024,6 +1065,7 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
             &sc.index,
             &sc.self_guid,
             &mut sc.remote,
+            &sc.bodies,
             &mut sc.transforms,
             &mut sc.self_moves,
         );
@@ -1599,10 +1641,6 @@ fn on_flight_spline_sync(
 /// The observer movement-mode family: no ack.
 fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
     if let SessionEvent::SplineMoveMode { guid, mode, apply } = ev {
-        // `0x740ba0` ends in `0x73ac30` at `0x740cc5` for every valid effect on a known unit.
-        if let Some(&e) = sc.index.0.get(&guid) {
-            sc.commands.entity(e).insert(MoveEventCue::next());
-        }
         spline_move_mode(
             guid,
             mode,
@@ -1612,15 +1650,19 @@ fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.modes,
             &mut sc.remote,
         );
+        let Some(&e) = sc.index.0.get(&guid) else {
+            return;
+        };
         // The same verb on a server-moved unit's movement block (`0x740ba0`).
-        if let Some(mut body) = sc
-            .index
-            .0
-            .get(&guid)
-            .and_then(|&e| sc.bodies.get_mut(e).ok())
-        {
+        let mut told = Repicks::default();
+        if let Ok(mut body) = sc.bodies.get_mut(e) {
             unit_body::spline_mode(&mut body, mode, apply, &mut sc.facets.source());
+            told = std::mem::take(&mut body.repick);
         }
+        // `0x740ba0` ends in `0x73ac30` at `0x740cc5` for every valid effect on a known unit, past
+        // the landing its verb ran.
+        told.event(true);
+        tell(&mut sc.commands, e, told);
     }
 }
 
@@ -1657,7 +1699,7 @@ fn on_speed(
             // A spline speed re-picks any unit (`0x740b73`); a move speed's relay raises its own.
             if from_spline {
                 if let Some(&e) = sc.index.0.get(&guid) {
-                    sc.commands.entity(e).insert(MoveEventCue::next());
+                    tell_event(&mut sc.commands, e);
                 }
             }
         }
@@ -1881,6 +1923,7 @@ fn unit_move(
     index: &GuidIndex,
     self_guid: &SelfGuid,
     remote_motion: &mut Query<&mut RemoteMotion>,
+    bodies: &Query<&mut UnitBody>,
     transforms: &mut Query<&mut Transform>,
     self_moves: &mut MessageWriter<crate::net::SelfMoveMessage>,
 ) {
@@ -1891,7 +1934,7 @@ fn unit_move(
         // A server-authored move for our own unit goes through `0x740d30` like any other
         // (`0x741096` re-picks) and applies at arrival here.
         if let Some(&e) = index.0.get(&guid) {
-            commands.entity(e).insert(MoveEventCue::next());
+            tell_event(commands, e);
         }
         trace_relay(
             guid,
@@ -1955,7 +1998,12 @@ fn unit_move(
         // The first move seeds the chain and places the unit; the insert is deferred, so the
         // update sees it next frame.
         let mut rm = RemoteMotion::seeded(&mv, now_ms);
-        // The relay now moves the unit, not a path.
+        // The relay now moves the unit, not a path, which lands dropped (`0x6ed9be`-`0x6ed9db`).
+        let on_path = mv
+            .flags
+            .intersects(crate::creature_anim::move_flags::SPLINE_ENABLED);
+        let held = bodies.get(e).ok().filter(|_| !on_path);
+        let mut told = dropped_path(held, mv.flags.bits());
         commands.entity(e).remove::<UnitBody>();
         let fire_ms = rm
             .relay
@@ -1973,7 +2021,9 @@ fn unit_move(
         let mut body = RemoteBody::seeded(&mv, now_ms as u32);
         body.wrote = Some(benilla_assets::coords::wow_to_bevy(mv.position));
         // Applied at receipt, so it re-picks whatever its opcode (`0x741096`, `0x7409e8`).
-        commands.entity(e).insert((rm, body, MoveEventCue::next()));
+        told.event(true);
+        commands.entity(e).insert((rm, body));
+        tell(commands, e, told);
     }
 }
 

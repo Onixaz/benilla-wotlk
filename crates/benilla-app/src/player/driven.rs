@@ -757,6 +757,7 @@ impl Unit for PlayerUnit<'_> {
         if let Some(p) = self.path.as_mut().filter(|p| p.live()) {
             let id = p.id;
             p.stop(b);
+            self.repick.path_stopped(p.flags, b);
             *self.path = None;
             self.asked.spline_done = Some((id, drop_path(b)));
         }
@@ -1955,6 +1956,53 @@ mod tests {
             let cue = repick.take().expect("told");
             assert_eq!(cue.0 != 0, event, "{what}");
             assert_eq!(cue.1.landed.map(|l| l.loud), loud, "{what}");
+        }
+    }
+
+    /// A path we drive on with no move left on it, as a root leaves it, stops with the update
+    /// (`0x6f0b78`), which lands a parabola (`0x6eae9c`) and tells nothing of another.
+    #[test]
+    fn a_rooted_driven_parabola_lands_as_it_stops() {
+        use benilla_movement::spline::{Path, PARABOLIC};
+        for (flags, want) in [(PARABOLIC, Some((true, mf::ROOT))), (0, None)] {
+            let mut player = crate::player::Player::default();
+            let mut path = Some(Path {
+                flags,
+                duration_ms: 1000,
+                duration_mod: 1.0,
+                ..Default::default()
+            });
+            let mut b = MoveBlock {
+                flags: mf::FORWARD,
+                ..Default::default()
+            };
+            path.as_ref().unwrap().sync(&mut b);
+            b.try_root();
+            let (mut asked, mut deadline) = (Asked::default(), 0);
+            let mut repick = Repicks::default();
+            let mut unit = PlayerUnit {
+                asked: &mut asked,
+                deadline: &mut deadline,
+                decks: &[],
+                repick: &mut repick,
+                path: &mut path,
+                target: &|_| None,
+                liquid: &|_| false,
+                present: &|_| true,
+                events: None,
+                waiting: false,
+                waited: false,
+                packet_offset: 0,
+                send: super::super::movement_net::memory(&mut player),
+                flags2: 0,
+                seat_tail: None,
+            };
+            unit.run_commands(&mut b, 100);
+            assert!(path.is_none(), "{flags:#x}: stopped");
+            let landed = repick.take().map(|c| (c.0, c.1.landed));
+            assert!(landed.is_none_or(|(stamp, _)| stamp == 0), "{flags:#x}");
+            let landed = landed.and_then(|l| l.1).map(|l| (l.loud, l.flags.bits()));
+            assert_eq!(landed, want, "{flags:#x}");
         }
     }
 

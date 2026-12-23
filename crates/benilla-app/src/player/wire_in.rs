@@ -634,14 +634,9 @@ pub(super) fn run_body_queue(
         return;
     }
     // A path run out stops as a unit we do not move stops it, kept marked `0x400` (`0x6eae7c`,
-    // the return at `0x6eaecb`).
+    // the return at `0x6eaecb`); its walk's end has told the landing or the event.
     if let Some((mut path, mut block)) = player.body_path.take() {
-        let old = block.flags;
         path.stop(&mut block);
-        // The move stopped ahead of the landing or the event (`0x6eb0f8`).
-        let mut stopped = block;
-        stopped.force_stop_move();
-        player.body_repick.path_ended(path.flags, old, &stopped);
         player.body_ended = Some(path);
         player.body_block = Some(block);
     }
@@ -3625,17 +3620,13 @@ mod handover_tests {
         }
     }
 
-    /// Our own body's path run out off the mover is an event (`0x6eb1f5`), a parabola's or a falling
-    /// one's end the landing in its place (`0x6eb1bf`-`0x6eb1cc`), its move stopped (`0x6eb0f8`).
+    /// Our own body's path run out off the mover has told its landing or event at its walk's end, so
+    /// its queue tells its own events alone, once each.
     #[test]
-    fn our_undriven_bodys_path_ends_in_an_event_or_a_landing() {
+    fn our_undriven_bodys_queue_tells_no_path_end_again() {
         use super::super::move_queue::{MoveEvent, Queued};
         use benilla_movement::spline::{FALLS, PARABOLIC};
-        for (flags, event, loud) in [
-            (0, true, None),
-            (FALLS, false, Some(false)),
-            (PARABOLIC, false, Some(true)),
-        ] {
+        for flags in [0, FALLS, PARABOLIC] {
             let block = benilla_movement::block::MoveBlock {
                 flags: benilla_movement::flags::FORWARD,
                 ..Default::default()
@@ -3657,10 +3648,8 @@ mod handover_tests {
                 event: event_of,
             });
             run_body_queue(&mut p, 1000, false, &|_| false);
-            let cue = p.body_repick.take().expect("told");
-            assert_eq!(cue.0 != 0, event, "{flags:#x}");
-            let found = cue.1.landed.map(|l| (l.loud, l.flags));
-            assert_eq!(found, loud.map(|l| (l, MoveFlags::empty())), "{flags:#x}");
+            assert!(p.body_ended.is_some(), "{flags:#x}: stopped");
+            assert_eq!(p.body_repick.take(), None, "{flags:#x}");
         }
     }
 

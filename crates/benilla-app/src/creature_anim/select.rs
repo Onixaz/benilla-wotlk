@@ -491,8 +491,9 @@ impl Special {
 }
 
 /// The landing one-shot at touchdown (`0x73d358`-`0x73d3c1`): JumpEnd 39 stopped, none swimming,
-/// flying, backpedaling, walking or at a walking pace, else JumpLandRun 187. A root taken in the fall
-/// waits for its end, which drops the moves ahead of the landing (`0x9884b8`), so it lands in 39.
+/// flying, backpedaling, walking or at a walking pace, else JumpLandRun 187. A root lands in 39: one
+/// taken in a fall waits for its end (`0x98c50d`) and drops the moves ahead of the landing
+/// (`0x9884b8`); one on a path is set at once (`0x98c504`), and the path's stop lands (`0x6eae9c`).
 pub(super) fn jump_land_pick(state: &MovementState, walk: f32) -> Option<u16> {
     use move_flags::*;
     let flags = state.flags;
@@ -1298,16 +1299,15 @@ fn unify_path(
                 | move_flags::DESCENDING
                 | move_flags::FLYING);
         let vz = s.fall_vertical_speed(std::time::Instant::now());
+        // A body's own path says when the fall is over.
+        let falls = path.map_or(vz.is_some(), |p| p.falls);
         return MovementState {
-            vertical_speed: vz.unwrap_or(0.0),
+            vertical_speed: vz.filter(|_| falls).unwrap_or(0.0),
             // A falling path falls (`0x723385`), lands quiet (`0x6eb1a5`) and keeps gravity on
             // (`0x71c735`).
-            air: Some(AirState {
-                falls: vz.is_some(),
-                ..default()
-            }),
+            air: Some(AirState { falls, ..default() }),
             flags: kept
-                | if vz.is_some() {
+                | if falls {
                     move_flags::FALLING
                 } else {
                     MoveFlags::empty()
@@ -1320,7 +1320,11 @@ fn unify_path(
     // at once (`0x73eda7`), a jump JumpStart; its end stops the unit before the landing pick, so
     // a knockback lands in JumpEnd 39 (`0x6eb0b0`, `0x73d383`).
     if let Some(s) = spline.filter(|s| s.arc.is_some()) {
-        if let Some(vz) = s.airborne(std::time::Instant::now()) {
+        // A body's own path says when it is in the air (`0x72338d`-`0x7233a6`), past the arc's end
+        // for one a root holds.
+        let vz = s.airborne(std::time::Instant::now());
+        let up = path.map_or(vz, |p| p.arcs.then(|| vz.unwrap_or(0.0)));
+        if let Some(vz) = up {
             let far = if s.facing_fixed {
                 move_flags::FALLING_FAR
             } else {
@@ -1339,7 +1343,7 @@ fn unify_path(
                 ..default()
             };
         }
-        if s.elapsed_frac() >= 1.0 {
+        if path.is_none() && s.elapsed_frac() >= 1.0 {
             return MovementState {
                 flags: granted | swim,
                 flying,

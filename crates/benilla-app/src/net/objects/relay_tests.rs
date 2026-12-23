@@ -1,7 +1,7 @@
 //! The relayed `MSG_MOVE_*` values against the object layer: a speed or height relay naming the
 //! active mover, the observed collision height and swim-to-fly bit, and the flight spline sync.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::creature_anim::move_flags::{self, MoveFlags};
 use benilla_protocol::{RelayVerb, SessionEvent, SpeedKind};
 use bevy::prelude::*;
 
@@ -349,4 +349,155 @@ fn a_monster_move_stamps_the_repick_cue_and_an_unknown_guid_does_not() {
     let after = world.query::<&MonsterMoveCue>().iter(world).count();
     assert_eq!(after, before, "an unknown guid stamps nothing");
     assert_eq!(world.get::<MonsterMoveCue>(mob).unwrap().0, second);
+}
+
+/// A unit on a parabola a status drops lands on the status's word (`0x6ed9db`), one a movement block
+/// drops on none (`0x6f15fe`), and one a root takes off its path ahead of the packet's own re-pick
+/// (`0x740bed`, then `0x740cc5`); any other path is dropped with no landing.
+#[test]
+fn a_dropped_parabola_lands() {
+    use crate::net::UnitBody;
+    use benilla_movement::spline::{Path, PARABOLIC};
+    use move_flags::{FORWARD, ROOT};
+    let run = |flags: MoveFlags| {
+        let mut ev = relay(MOB, RelayVerb::Pose);
+        if let SessionEvent::UnitMove { flags: f, .. } = &mut ev {
+            *f = flags;
+        }
+        ev
+    };
+    let block = SessionEvent::ObjectMove {
+        guid: MOB,
+        position: [1.0, 2.0, 3.0],
+        orientation: 0.5,
+        mover: benilla_protocol::MoverState {
+            flags: MoveFlags::empty(),
+            flags2: 0,
+            pitch: 0.0,
+        },
+        speeds: Default::default(),
+        transport: None,
+        spline: None,
+    };
+    let root = SessionEvent::SplineMoveMode {
+        guid: MOB,
+        mode: benilla_protocol::messages::SplineMode::Root,
+        apply: true,
+    };
+    let none = MoveFlags::empty();
+    for (ev, event, word) in [
+        (run(FORWARD), true, Some(FORWARD)),
+        (run(FORWARD | move_flags::SPLINE_ENABLED), true, None),
+        (block, false, Some(none)),
+        (root, true, Some(ROOT)),
+    ] {
+        for flags in [PARABOLIC, 0] {
+            let (mut app, _, mob) = world();
+            let world = app.world_mut();
+            let mut path = Path {
+                flags,
+                duration_ms: 1000,
+                duration_mod: 1.0,
+                ..Default::default()
+            };
+            let mut body = UnitBody {
+                listed: true,
+                ..Default::default()
+            };
+            body.block.flags = FORWARD.bits();
+            path.sync(&mut body.block);
+            path.elapsed_ms = 500;
+            body.path = Some(path);
+            world.entity_mut(mob).insert((Transform::default(), body));
+            crate::net::handlers::dispatch(world, vec![ev.clone()]);
+            let found = world.get::<MoveEventCue>(mob).unwrap();
+            let what = format!("{ev:?} {flags:#x}");
+            assert_eq!(found.0 != 0, event, "{what}");
+            let landed = found.1.landed.map(|l| (l.loud, l.flags));
+            let want = word.filter(|_| flags != 0).map(|w| (true, w));
+            assert_eq!(landed, want, "{what}");
+            assert_eq!(found.1.past_landing, event, "{what}");
+        }
+    }
+}
+
+/// The frame's update tells the unit the landing its path's end ran, as it lets the walk go.
+#[test]
+fn a_watched_paths_end_reaches_the_unit_with_its_walks() {
+    use crate::net::motion::{body_monster_move, move_spline_units};
+    use crate::net::{Spline, UnitBody};
+    use benilla_movement::spline::PARABOLIC;
+    use bevy::{camera::visibility::SetViewVisibility, time::Real};
+    let (mut app, _, mob) = world();
+    let world = app.world_mut();
+    // A map with no tile answers every ask.
+    let map = benilla_world::terrain_stream::FacetMap::new(false, |_, _| false);
+    let speeds = benilla_protocol::MoveSpeeds {
+        walk: 2.5,
+        run: 7.0,
+        ..Default::default()
+    };
+    let mut body = UnitBody::created([0.0; 3], 0.0, 0, 0, 0.0, &speeds, None, 0);
+    body_monster_move(
+        &mut body,
+        [0.0; 3],
+        1,
+        false,
+        PARABOLIC,
+        150,
+        &[[1.0, 0.0, 0.0]],
+        benilla_protocol::MonsterMoveFacing::None,
+        Some((16.0, 0)),
+        None,
+        (world.resource::<Time<Real>>().elapsed_secs_f64() * 1000.0) as u32,
+        |_| None,
+        &mut map.source(),
+    );
+    world.insert_resource(map);
+    let walk = Spline {
+        points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
+        start: std::time::Instant::now(),
+        duration: std::time::Duration::from_millis(150),
+        id: 1,
+        grounded: true,
+        deck: None,
+        arc: None,
+        facing_fixed: false,
+        fall_from: None,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        cycle: None,
+    };
+    world
+        .entity_mut(mob)
+        .insert((Transform::default(), body, walk));
+    // Only a drawn unit's move runs the steps that finish a path (`0x6e9e6f`).
+    let part = world
+        .spawn((
+            benilla_world::model_render::ModelPart {
+                kind: benilla_world::model_render::ModelKind::Creature,
+                blend: benilla_formats::ModelBlend::Opaque,
+            },
+            ViewVisibility::default(),
+            ChildOf(mob),
+        ))
+        .id();
+    world.get_mut::<ViewVisibility>(part).unwrap().set_visible();
+    let run = world.register_system(move_spline_units);
+    let mut ran = 0;
+    loop {
+        world.run_system(run).unwrap();
+        let landed = world.get::<MoveEventCue>(mob).unwrap().1.landed;
+        let over = world.get::<Spline>(mob).is_none();
+        assert_eq!(landed.map(|l| l.loud), over.then_some(true), "run {ran}");
+        if over {
+            break;
+        }
+        ran += 1;
+        assert!(ran < 10, "ends");
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_millis(100));
+    }
+    assert!(ran > 1, "flew a while");
 }

@@ -1038,11 +1038,17 @@ fn drive_unit(
     // A landing with an anim (`0x73d320`-`0x73d32e`) ends the arc this frame.
     let was_loud = std::mem::replace(&mut drv.was_loud, air.lands_loud);
     // One told says itself whether it is loud, its fall perhaps not a pass old (`0x73d324`).
-    let mut touchdown = landed.map_or(was_loud && (mv.landed || !(falling || falls)), |l| l.loud);
+    // A path's end is told, so one replaced in the air has no landing (`0x6eb69a`).
+    let walked = mv.path.is_some();
+    let mut touchdown = landed.map_or(
+        was_loud && !walked && (mv.landed || !(falling || falls)),
+        |l| l.loud,
+    );
     // A seat exit's fall lands loud whatever it is, the landing alone clearing its bit
     // (`0x73d2c5`, `0x73d332`), which a fall that ends in the water or in a root leaves.
     let held = move_flags::SWIMMING | move_flags::FLYING | move_flags::ROOT;
-    if drv.fall_loud && (mv.landed || was_falling && !falling && !mv.flags.intersects(held)) {
+    let fell = was_falling && !falling && !walked && !mv.flags.intersects(held);
+    if drv.fall_loud && (mv.landed || fell) {
         drv.fall_loud = false;
         touchdown = true;
     }
@@ -1050,8 +1056,14 @@ fn drive_unit(
                                                             // The unit as its landing found it; with none told, as it is.
     let landing = landed.map_or(mv, |l| {
         let decides = move_flags::ANY_MOVE | move_flags::WALKING | held;
+        // A server-moved unit's word lacks the swim its depth gives it.
+        let derived = if walked {
+            mv.flags & move_flags::SWIMMING
+        } else {
+            move_flags::MoveFlags::empty()
+        };
         MovementState {
-            flags: l.flags & decides | mv.flags & !decides,
+            flags: l.flags & decides | mv.flags & !decides | derived,
             base_speed: Some(l.speed),
             ..mv
         }

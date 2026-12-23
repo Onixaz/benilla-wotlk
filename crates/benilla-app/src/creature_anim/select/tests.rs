@@ -1353,7 +1353,7 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
     };
     let capped = crate::net::PathGait {
         speed: 28.0,
-        backward: false,
+        ..Default::default()
     };
     let v = unify(None, None, Some(&walk), Some(capped), false, None);
     assert_eq!(v.speed, 28.0, "the cap, not the server's 42 yd/s");
@@ -1361,6 +1361,7 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
     let back = crate::net::PathGait {
         speed: 2.5,
         backward: true,
+        ..Default::default()
     };
     let v = unify(None, None, Some(&walk), Some(back), false, None);
     assert_eq!(v.flags & move_flags::DIRECTIONS, move_flags::BACKWARD);
@@ -1402,6 +1403,46 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
     let v = unify(None, None, Some(&arc(1.5, true)), None, false, None);
     assert!(v.flags.is_empty());
     assert_eq!(lands(v.flags), Some(39));
+}
+
+/// A body's own path says whether it is in the air (`0x723385`, `0x72338d`-`0x7233a6`), whatever the
+/// walk's clock: past the arc's end on a path still live, and not before its effect starts.
+#[test]
+fn a_bodys_path_says_when_its_arc_or_fall_is_over() {
+    use std::time::{Duration, Instant};
+    for (arc, frac) in [(true, 0.1), (true, 1.5), (false, 0.1), (false, 3.0)] {
+        let spline = crate::net::Spline {
+            deck: None,
+            arc: arc.then_some(benilla_protocol::SplineArc {
+                vertical_acceleration: 16.0,
+                effect_start_ms: 0,
+            }),
+            facing_fixed: false,
+            fall_from: (!arc).then_some(1.0),
+            points: vec![[0.0, 0.0, 1.0], [-8.0, 0.0, 0.0]],
+            start: Instant::now() - Duration::from_secs_f32(frac),
+            duration: Duration::from_secs(1),
+            id: 1,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            cycle: None,
+        };
+        for up in [true, false] {
+            let path = crate::net::PathGait {
+                speed: 8.0,
+                falls: up && !arc,
+                arcs: up && arc,
+                ..Default::default()
+            };
+            let v = unify(None, None, Some(&spline), Some(path), false, None);
+            let what = format!("arc {arc} at {frac}, up {up}");
+            assert_eq!(v.flags.intersects(move_flags::FALLING), up, "{what}");
+            assert_eq!(v.air.is_some_and(|a| a.falls), up, "{what}");
+            let walks = arc && !up;
+            assert_eq!(v.flags.intersects(move_flags::FORWARD), walks, "{what}");
+        }
+    }
 }
 
 /// A falling path (a corpse's drop) reads FALLING with a falling speed until it lands, a flying

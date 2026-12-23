@@ -126,13 +126,24 @@ impl Repicks {
     }
 
     /// A path of the flags `path` ran out over the word `old`: a falling or a parabolic one lands,
-    /// the parabolic one loud (`0x6eb1bf`-`0x6eb1cc`), any other is an event (`0x6eb1f5`).
+    /// the parabolic one loud (`0x6eb1bf`-`0x6eb1cc`), any other is an event (`0x6eb1f5`). With no
+    /// forward or backward move it does not run out (`0x6eb0e1`), it only [stops](Self::path_stopped).
     pub(crate) fn path_ended(&mut self, path: u32, old: u32, b: &MoveBlock) {
         use benilla_movement::spline::{FALLS, PARABOLIC};
-        if path & (FALLS | PARABOLIC) != 0 {
+        if old & (move_flags::FORWARD | move_flags::BACKWARD).bits() == 0 {
+            self.path_stopped(path, b);
+        } else if path & (FALLS | PARABOLIC) != 0 {
             self.landed(old, b, path & PARABOLIC != 0);
         } else {
             self.event(true);
+        }
+    }
+
+    /// A path of the flags `path` stopped short of running out: a parabolic one lands loud
+    /// (`0x6eae89`-`0x6eae9c`), any other tells nothing.
+    pub(crate) fn path_stopped(&mut self, path: u32, b: &MoveBlock) {
+        if path & benilla_movement::spline::PARABOLIC != 0 {
+            self.landed(0, b, true);
         }
     }
 
@@ -380,6 +391,44 @@ mod tests {
         let mut r = Repicks::default();
         r.path_ended(FALLS, FORWARD, &word(0));
         assert!(r.due(), "a quiet landing whose move stopped re-picks");
+    }
+
+    /// With no forward or backward move a path does not run out (`0x6eb0e1`), it stops: a parabola
+    /// lands (`0x6eae9c`), another tells nothing.
+    #[test]
+    fn a_path_with_no_move_on_it_only_stops() {
+        use benilla_movement::spline::{FALLS, PARABOLIC};
+        const ROOT: u32 = move_flags::ROOT.bits();
+        for (path, loud) in [(0, None), (FALLS, None), (PARABOLIC, Some(true))] {
+            let mut r = Repicks::default();
+            r.path_ended(path, ROOT, &word(ROOT));
+            let cue = r.take();
+            assert!(cue.is_none_or(|c| c.0 == 0), "{path:#x}: no event");
+            let landed = cue.and_then(|c| c.1.landed);
+            assert_eq!(landed.map(|l| l.loud), loud, "{path:#x}");
+        }
+    }
+
+    /// What a frame tells after an earlier telling keeps the landing before its event, and puts its
+    /// landing past the event before it.
+    #[test]
+    fn a_cue_keeps_the_order_of_what_it_is_told() {
+        let event = |cue: &mut crate::net::MoveEventCue| {
+            let mut r = Repicks::default();
+            r.event(true);
+            cue.tell(r.take().expect("told"));
+        };
+        let land = |cue: &mut crate::net::MoveEventCue| {
+            let mut r = Repicks::default();
+            r.stepped(FALLING, &word(0), true);
+            cue.tell(r.take().expect("told"));
+        };
+        let mut cue = crate::net::MoveEventCue::default();
+        land(&mut cue);
+        event(&mut cue);
+        assert!(cue.1.landed.is_some() && cue.1.past_landing);
+        land(&mut cue);
+        assert!(cue.1.landed.is_some() && !cue.1.past_landing);
     }
 
     /// A landing alone leaves an event not yet taken standing.

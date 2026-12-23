@@ -1275,6 +1275,129 @@ fn a_root_taken_in_a_jump_lands_in_jump_end() {
     }
 }
 
+/// A knockback's body mid-arc over 1 s, its walk begun `ago` s ago, and the unit in Fall 40.
+fn knocked(ago: f32) -> (App, Entity) {
+    let (mut app, _, unit) = fighter(Body::Watched);
+    let mut e = app.world_mut().entity_mut(unit);
+    e.remove::<RemoteMotion>().insert(crate::net::UnitBody {
+        block: benilla_movement::block::MoveBlock {
+            flags: move_flags::FORWARD.bits(),
+            flags2: benilla_movement::spline::JUMPED,
+            run_speed: 7.0,
+            ..Default::default()
+        },
+        path: Some(benilla_movement::spline::Path {
+            flags: benilla_movement::spline::PARABOLIC,
+            duration_ms: 1000,
+            ..Default::default()
+        }),
+        listed: true,
+        ..Default::default()
+    });
+    e.insert(crate::net::Spline {
+        points: vec![[0.0; 3], [7.0, 0.0, 0.0]],
+        start: std::time::Instant::now() - std::time::Duration::from_secs_f32(ago),
+        duration: std::time::Duration::from_secs(1),
+        id: 1,
+        grounded: true,
+        deck: None,
+        arc: Some(benilla_protocol::SplineArc {
+            vertical_acceleration: 16.0,
+            effect_start_ms: 0,
+        }),
+        facing_fixed: true,
+        fall_from: None,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        cycle: None,
+    });
+    app.update();
+    app.update();
+    assert_eq!(mode(&app, unit), Mode::Looping(Special::Fall), "{ago}");
+    (app, unit)
+}
+
+/// A watched parabola lands when its path is told to have, not by its walk's clock: past the arc's
+/// end on a live path it falls on, an event in the air keeping its base (`0x724250`); its stop lands
+/// it in 39 (`0x6eae9c`); let go with no landing told (`0x6eb69a`) it plays none.
+#[test]
+fn a_watched_parabola_lands_as_it_is_told() {
+    let end = |app: &mut App, unit: Entity, landed: bool| {
+        let mut e = app.world_mut().entity_mut(unit);
+        e.remove::<crate::net::Spline>();
+        let mut body = e.get_mut::<crate::net::UnitBody>().unwrap();
+        let body = &mut *body;
+        body.path.as_mut().unwrap().stop(&mut body.block);
+        body.block.flags = move_flags::ROOT.bits();
+        let mut told = Repicks::default();
+        if landed {
+            told.path_stopped(benilla_movement::spline::PARABOLIC, &body.block);
+        }
+        told.event(true);
+        e.get_mut::<MoveEventCue>()
+            .unwrap()
+            .tell(told.take().unwrap());
+        app.update();
+    };
+    let (mut app, unit) = knocked(3.0);
+    raise(&mut app, unit);
+    app.update();
+    assert_eq!(mode(&app, unit), Mode::Looping(Special::Fall), "held");
+    for (landed, want) in [(true, Some(39)), (false, None)] {
+        let (mut app, unit) = knocked(0.1);
+        end(&mut app, unit, landed);
+        assert_eq!(landing(&app, unit), want, "told {landed}");
+    }
+}
+
+/// A watched unit whose depth has it swimming lands with no anim (`0x73d35e`), its word without the
+/// bit.
+#[test]
+fn a_watched_unit_lands_in_water_with_no_anim() {
+    for (swims, want) in [(false, Some(39)), (true, None)] {
+        let (mut app, unit) = knocked(0.1);
+        let found = Found {
+            landed: Some(found_landing(MoveFlags::empty(), 0.0, true, false)),
+            ..Default::default()
+        };
+        let mut e = app.world_mut().entity_mut(unit);
+        e.remove::<crate::net::Spline>()
+            .insert(MoveEventCue(0, found));
+        if swims {
+            e.insert(crate::net::CreatureSwimming);
+        }
+        app.update();
+        assert_eq!(landing(&app, unit), want, "swims {swims}");
+    }
+}
+
+/// A seat exit's fall lands loud on the next landing told alone (`0x73d2c5`, `0x73d332`): a watched
+/// path that stops with none keeps the bit.
+#[test]
+fn a_watched_unit_keeps_the_loud_bit_until_a_landing_is_told() {
+    let (mut app, unit) = knocked(0.1);
+    let bit = |app: &App| app.world().get::<AnimDriver>(unit).unwrap().fall_loud;
+    app.world_mut()
+        .get_mut::<AnimDriver>(unit)
+        .unwrap()
+        .fall_loud = true;
+    app.world_mut()
+        .entity_mut(unit)
+        .remove::<crate::net::Spline>();
+    app.update();
+    assert!(bit(&app), "no landing told");
+    let found = Found {
+        landed: Some(found_landing(MoveFlags::empty(), 0.0, false, false)),
+        ..Default::default()
+    };
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(MoveEventCue(0, found));
+    app.update();
+    assert!(!bit(&app));
+    assert_eq!(landing(&app, unit), Some(39), "the quiet one lands loud");
+}
+
 /// An event in the pass a seat's exit ends in runs behind it (`0x74b07a`, then `0x73ede4`): it picks
 /// over the exit's own anim and over none alike, in that pass, but in a fall (`0x724250`).
 #[test]

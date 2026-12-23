@@ -18,6 +18,7 @@ use super::super::{NetEntity, ObjectStore};
 /// goes with every path.
 #[derive(Component, Debug, Clone)]
 #[component(storage = "SparseSet")]
+#[require(MoveEventCue)]
 pub(crate) struct Spline {
     pub(crate) points: Vec<[f32; 3]>,
     pub(crate) start: Instant,
@@ -107,6 +108,7 @@ pub(crate) struct MoveEventCue(
 
 impl MoveEventCue {
     /// A fresh stamp for one event.
+    #[cfg(test)]
     pub(crate) fn next() -> Self {
         Self::finding(Default::default())
     }
@@ -123,12 +125,15 @@ impl MoveEventCue {
     }
 
     /// Takes what an update told of the unit: its last event, or its landing alone (stamp 0), which
-    /// leaves the event it holds.
+    /// leaves the event it holds, ahead of that landing. An event keeps the landing before it.
     pub(crate) fn tell(&mut self, told: Self) {
         if told.0 == 0 {
             self.1.landed = told.1.landed;
+            self.1.past_landing = false;
         } else {
+            let landed = told.1.landed.or(self.1.landed);
             *self = told;
+            self.1.landed = landed;
         }
     }
 }
@@ -586,6 +591,8 @@ pub(in crate::net) fn sample_splines(
         Has<super::UnitBody>,
         // The unit we drive, whose path off a vehicle is the mover's own block's.
         Has<crate::net::Embodied>,
+        &mut MoveEventCue,
+        Option<&super::super::UnitMoveModes>,
     )>,
     mut trace_next: Local<f32>,
     time: Res<Time>,
@@ -597,7 +604,8 @@ pub(in crate::net) fn sample_splines(
     if tick {
         *trace_next = time.elapsed_secs() + SPL_TRACE_SECS;
     }
-    for (entity, mut spline, mut t, swimming, guid, rider, bodied, driven) in &mut q {
+    for (entity, mut spline, mut t, swimming, guid, rider, bodied, driven, mut cue, modes) in &mut q
+    {
         if (bodied || driven) && spline.deck.is_none() {
             continue;
         }
@@ -635,6 +643,7 @@ pub(in crate::net) fn sample_splines(
             }
             if done {
                 commands.entity(entity).try_remove::<Spline>();
+                tell_walked(&spline, swimming, modes, &mut cue);
             }
             continue;
         }
@@ -680,12 +689,41 @@ pub(in crate::net) fn sample_splines(
             }
             // try_: a streamed unit can despawn in the same frame, before the commands apply.
             commands.entity(entity).try_remove::<Spline>();
+            tell_walked(&spline, swimming, modes, &mut cue);
             if !matches!(spline.end_facing, MonsterMoveFacing::None) {
                 commands
                     .entity(entity)
                     .try_insert(super::facing::WalkEndFacing(spline.end_facing));
             }
         }
+    }
+}
+
+/// The end of a walk no movement block runs, told as a block's path running out is (`0x6eb0b0`):
+/// its move stopped (`0x6eb0f8`), a landing or an event.
+fn tell_walked(
+    spline: &Spline,
+    swimming: bool,
+    modes: Option<&super::super::UnitMoveModes>,
+    cue: &mut MoveEventCue,
+) {
+    use benilla_movement::{flags as mf, spline as path};
+    let mut flags = 0;
+    if spline.arc.is_some() {
+        flags |= path::PARABOLIC;
+    }
+    if spline.fall_from.is_some() {
+        flags |= path::FALLS;
+    }
+    let word = modes.map_or(0, |m| m.0.bits()) & !(mf::FORWARD | mf::BACKWARD);
+    let stopped = benilla_movement::block::MoveBlock {
+        flags: word | if swimming { mf::SWIMMING } else { 0 },
+        ..Default::default()
+    };
+    let mut told = crate::creature_anim::move_event::Repicks::default();
+    told.path_ended(flags, mf::FORWARD, &stopped);
+    if let Some(told) = told.take() {
+        cue.tell(told);
     }
 }
 
@@ -1167,6 +1205,38 @@ mod tests {
         let (yaw, pitch, roll) = euler(done);
         assert!((yaw - heading).abs() < 1e-3, "the heading is kept: {yaw}");
         assert_eq!((pitch, roll), (0.0, 0.0), "hovers level");
+    }
+
+    /// A walk no movement block runs tells its end as a block's does (`0x6eb1bf`-`0x6eb1f5`), a deck
+    /// path's too, and nothing before it.
+    #[test]
+    fn a_walks_end_is_told_as_a_paths_is() {
+        for deck in [None, Some(5)] {
+            for (arc, falls, frac, event, loud) in [
+                (true, false, 2.0, false, Some(true)),
+                (false, true, 2.0, false, Some(false)),
+                (false, false, 2.0, true, None),
+                (true, false, 0.1, false, None),
+            ] {
+                let mut app = App::new();
+                app.add_plugins(MinimalPlugins)
+                    .add_systems(Update, sample_splines);
+                let (mut s, _) = spline_at(vec![[0.0, 0.0, 2.0], [5.0, 0.0, 0.0]], true, frac);
+                s.deck = deck;
+                s.arc = arc.then_some(SplineArc {
+                    vertical_acceleration: 0.2,
+                    effect_start_ms: 0,
+                });
+                s.fall_from = falls.then_some(2.0);
+                let e = app.world_mut().spawn((Transform::default(), s)).id();
+                app.update();
+                let cue = app.world().get::<super::MoveEventCue>(e).unwrap();
+                let what = format!("{deck:?} arc {arc} falls {falls} at {frac}");
+                assert_eq!(cue.0 != 0, event, "{what}");
+                assert_eq!(cue.1.landed.map(|l| l.loud), loud, "{what}");
+                assert!(cue.1.landed.is_none_or(|l| l.flags.is_empty()), "{what}");
+            }
+        }
     }
 
     /// A cyclic path never ends: the spline stays and no end facing is owed.
