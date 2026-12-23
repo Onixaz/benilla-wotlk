@@ -9,7 +9,8 @@
 //!   draws second, so the multiply darkens the ring. It lands after terrain and WMO and before
 //!   footprints, M2 opaque, water and both M2 transparent passes, so every transparent paints over
 //!   it: `Rung::SHADOW_SORT`.
-//! - Texture: `Textures\ShadowBlob.blp`, a 32×32 grayscale radial blob under a binary alpha disc.
+//! - Texture: `Textures\ShadowBlob.blp`, a 32×32 grayscale radial blob, white at the edge, its
+//!   first mip alone.
 //!   The reference adds a 64×8 trapezoid ramp on a second stage whose combine is untraced; here the
 //!   ramp is a vertical vertex-alpha fade.
 //! - Box: a unit's is its `CreatureModelData` geometry box, joined with its mount's (`0x793aac`,
@@ -165,9 +166,14 @@ fn blob_mode(quality: Option<Res<benilla_world::ext_shadow::ExtShadowQuality>>) 
     quality.is_none_or(|q| q.0 == 0)
 }
 
-/// Load the shadow disc once.
+/// Load the shadow disc once: clamped, bilinear, its first mip at any distance. The reference makes
+/// it with filter 1 (`0x7e4a63`), linear with no mip filter (`0xad8f4c`); the disc's smaller mips
+/// darken from 160 to 125.
 fn setup_shadow_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let texture = asset_server.load::<Image>(SHADOW_TEXTURE);
+    let texture = asset_server
+        .load_with_settings::<Image, benilla_assets::BlpLoaderSettings>(SHADOW_TEXTURE, |s| {
+            s.variant = benilla_assets::BlpVariant::Effect
+        });
     commands.insert_resource(ShadowAssets { texture });
 }
 
