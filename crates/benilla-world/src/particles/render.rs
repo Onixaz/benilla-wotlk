@@ -324,7 +324,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
             EffectBlend::Opaque => (None, true, "BLEND_OPAQUE"),
             // EGxBlend 1: Opaque's state, its alpha test in the shader (wgpu has no `glAlphaFunc`).
             EffectBlend::AlphaKey => (None, true, "BLEND_ALPHAKEY"),
-            EffectBlend::Multiply => (
+            EffectBlend::Multiply | EffectBlend::Shadow => (
                 Some(BlendState {
                     color: BlendComponent {
                         src_factor: BlendFactor::Dst,
@@ -334,7 +334,11 @@ impl SpecializedRenderPipeline for EffectPipeline {
                     alpha: BlendComponent::OVER,
                 }),
                 false,
-                "BLEND_MULTIPLY",
+                if key.blend == EffectBlend::Shadow {
+                    "BLEND_SHADOW"
+                } else {
+                    "BLEND_MULTIPLY"
+                },
             ),
             EffectBlend::Mod2x => (
                 Some(BlendState {
@@ -1103,6 +1107,20 @@ mod tests {
              (worst {worst_route_over_bias:.2}× across the sweep) — a decal would not need its \
              receiver's matrix"
         );
+    }
+
+    /// The blob shadow's shader has its own arm, which lerps from white to the disc by the vertex
+    /// alpha alone and adds the inverted ramp, saturated (`0x7e3f43`-`0x7e3f88`).
+    #[test]
+    fn the_blob_shadow_adds_its_inverted_ramp() {
+        let shader = include_str!("../shaders/wow_effect.wgsl");
+        for line in [
+            "return vec4<f32>(shadow_shade(disc, in.color.r, in.color.a), 1.0);",
+            "let ramp = clamp(0.5 * min(x, 12.0 - x), 0.0, 1.0);",
+            "return min(mix(vec3<f32>(1.0), disc, alpha) + (1.0 - ramp), vec3<f32>(1.0));",
+        ] {
+            assert!(shader.contains(line), "wow_effect.wgsl must hold `{line}`");
+        }
     }
 
     /// CPU-baked decal verts and GPU-transformed receiver verts differ by a few ulps of the world

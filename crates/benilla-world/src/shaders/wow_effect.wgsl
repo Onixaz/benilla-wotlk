@@ -8,8 +8,9 @@
 // - BLEND_OPAQUE:   (rgb, 1) with blending off.
 // - BLEND_ALPHAKEY: BLEND_OPAQUE behind the alpha test (render state 0x08), a discard below
 //   224/255.
-// - BLEND_MULTIPLY: (rgb·α, α) under (Dst, 1−srcα) = `dst·lerp(1, rgb, α)`, the blob shadow's
-//   modulate-with-fade and ModelBlend::Mod at α = 1.
+// - BLEND_MULTIPLY: (rgb·α, α) under (Dst, 1−srcα) = `dst·lerp(1, rgb, α)`, ModelBlend::Mod at
+//   α = 1.
+// - BLEND_SHADOW:   (shade, 1) under BLEND_MULTIPLY's state, the blob shadow's (`shadow_shade`).
 // - BLEND_MOD2X:    (rgb, 1) under (Dst, Src) = `2·src·dst`, rain's state; reads no alpha.
 //   EffectBlend::ModAdd shares it under (Dst, One), and AlphaDepthWrite shares BLEND_ALPHA.
 
@@ -383,6 +384,20 @@ fn vertex(v: Vertex) -> VertexOutput {
 }
 #endif
 
+#ifdef BLEND_SHADOW
+// The blob shadow's two texture stages. Stage 0 lerps from the white diffuse to the disc by the
+// vertex alpha and never reads the disc's own alpha (`0x7e4904`-`0x7e490f`). Stage 1 adds a 64-wide
+// ramp over the height in the box (`0x7e3f43`-`0x7e3f88`, built at `0x7e3820`): 0 at the bottom
+// and the top, 1 from a sixth to five sixths, inverted, so the disc shrinks and pales towards both
+// ends rather than fading evenly. The sum saturates.
+fn shadow_shade(disc: vec3<f32>, height: f32, alpha: f32) -> vec3<f32> {
+    // Texel i of 64 holds the ramp at 12·i/63 (`0x7e38b3`), and is read at its centre.
+    let x = 12.0 * (64.0 * height - 0.5) / 63.0;
+    let ramp = clamp(0.5 * min(x, 12.0 - x), 0.0, 1.0);
+    return min(mix(vec3<f32>(1.0), disc, alpha) + (1.0 - ramp), vec3<f32>(1.0));
+}
+#endif
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // The target-rect clip; `@builtin(position)` is the framebuffer pixel, a UI tile's atlas texel.
@@ -421,6 +436,10 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         fogged = mix(fog_rgb * sum.a, sum.rgb, factor);
     }
     return vec4<f32>(fogged, 0.0);
+#else
+#ifdef BLEND_SHADOW
+    let disc = textureSample(effect_texture, effect_sampler, in.uv).rgb;
+    return vec4<f32>(shadow_shade(disc, in.color.r, in.color.a), 1.0);
 #else
     let c = textureSampleBias(effect_texture, effect_sampler, in.uv, view.mip_bias) * in.color;
 #ifdef BLEND_ALPHAKEY
@@ -483,6 +502,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(rgb, 1.0);
 #else
     return vec4<f32>(rgb, c.a);
+#endif
 #endif
 #endif
 #endif

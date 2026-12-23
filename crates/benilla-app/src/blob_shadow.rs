@@ -10,16 +10,15 @@
 //!   footprints, M2 opaque, water and both M2 transparent passes, so every transparent paints over
 //!   it: `Rung::SHADOW_SORT`.
 //! - Texture: `Textures\ShadowBlob.blp`, a 32×32 grayscale radial blob, white at the edge, its
-//!   first mip alone.
-//!   The reference adds a 64×8 trapezoid ramp on a second stage whose combine is untraced; here the
-//!   ramp is a vertical vertex-alpha fade.
+//!   first mip alone. A second stage adds a 64×8 trapezoid ramp over the height in the box
+//!   ([`EffectBlend::Shadow`](benilla_world::particles::buffer::EffectBlend::Shadow)).
 //! - Box: a unit's is its `CreatureModelData` geometry box, joined with its mount's (`0x793aac`,
 //!   `0x71ed80`); a corpse's, or a fading body's whose unit is gone, is the drawn model's sequence 0
 //!   box (`0x793aeb`). The draw centres it on the model's origin, scales it and holds each corner
 //!   within 5 yd (`0x7e4480`). The disc spans that box turned with the model
 //!   (`0x7e4792`-`0x7e488d`); the turned box's axis-aligned bounds only gather the ground.
 //!   Vertically `+(h/2)` up and `-(5/3)(h/2)` down about the origin.
-//! - Appearance: multiply (`GL_DST_COLOR/GL_ZERO`, `EffectBlend::Multiply`), white vertices with
+//! - Appearance: multiply (`(DESTCOLOR, ZERO)`, `EffectBlend::Shadow`), white vertices with
 //!   alpha = the model's base alpha (`+0x178`, `0x7e4936`). That carries the appear and despawn
 //!   fades, the first-person fade and the stealth or ghost aura fade, but not the M2 colour and
 //!   texture-weight tracks, exactly like `UnitRenderAlpha`. Unlit, no fog, no depth write; the texture is
@@ -600,7 +599,7 @@ fn push_shadows(
         // Unlit: the scene light is already in the ground it multiplies.
         let mut batch = draw
             .batch(cam, assets.texture.id())
-            .multiply()
+            .shadow()
             .anchored(shadow.key.feet)
             .rung(
                 benilla_world::sky_order::Rung::SHADOW_SORT,
@@ -628,24 +627,19 @@ impl DrawnShadow<'_> {
     fn project(&mut self, decals: &WorldDecal) {
         let frame = self.key.frame();
         let span_v = frame.max_y - frame.min_y;
-        let alpha = self.key.alpha;
         self.verts.0.clear();
-        let hit = span_v > 0.0
-            && decals.project(
-                &mut self.verts.0,
-                &frame,
-                |p| {
-                    // The reference's second-stage ramp, run vertically: inferred from the
-                    // asymmetric vertical reach, its combine being untraced.
-                    alpha * shadow_ramp((p.y - frame.min_y) / span_v)
-                },
-                |_, _| [0.0; 2],
-            );
+        let hit =
+            span_v > 0.0 && decals.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
         if !hit {
             self.verts.0.clear();
         }
         for v in &mut self.verts.0 {
-            v.uv = self.key.disc_uv(Vec3::from(v.pos));
+            let at = Vec3::from(v.pos);
+            v.uv = self.key.disc_uv(at);
+            // The ramp's coordinate (`0x7e2f85`-`0x7e2fa8`): it bends within a tall face, so the
+            // pixels take it, not the vertices.
+            let height = (at.y - self.key.feet.y - frame.min_y) / span_v;
+            v.color = [height, 0.0, 0.0, self.key.alpha];
         }
         self.key.projected = true;
     }
@@ -671,37 +665,9 @@ fn key_changed(a: &ShadowKey, b: &ShadowKey) -> bool {
         || a.mounted != b.mounted
 }
 
-/// The reference's trapezoid alpha ramp: over `x = 12u`, `x/2` below 2, 1 through 10, `(12-x)/2`
-/// after.
-fn shadow_ramp(u: f32) -> f32 {
-    let x = 12.0 * u.clamp(0.0, 1.0);
-    if x < 2.0 {
-        0.5 * x
-    } else if x < 10.0 {
-        1.0
-    } else {
-        (0.5 * (12.0 - x)).max(0.0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Rise to 1 at u=1/6, flat through u=5/6, fall to 0 at u=1.
-    #[test]
-    fn ramp_matches_reference_trapezoid() {
-        assert_eq!(shadow_ramp(0.0), 0.0);
-        assert!((shadow_ramp(1.0 / 12.0) - 0.5).abs() < 1e-6); // x=1 → 0.5
-        assert!((shadow_ramp(1.0 / 6.0) - 1.0).abs() < 1e-6); // x=2 → 1.0
-        assert_eq!(shadow_ramp(0.5), 1.0);
-        assert!((shadow_ramp(5.0 / 6.0) - 1.0).abs() < 1e-6); // x=10 → 1.0
-        assert!((shadow_ramp(11.0 / 12.0) - 0.5).abs() < 1e-6); // x=11 → 0.5
-        assert_eq!(shadow_ramp(1.0), 0.0);
-        // Out-of-range clamps, never negative.
-        assert_eq!(shadow_ramp(-1.0), 0.0);
-        assert_eq!(shadow_ramp(2.0), 0.0);
-    }
 
     fn bare_model() -> ModelAnimations {
         ModelAnimations {
@@ -1201,6 +1167,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The ramp goes by the height in the box (`0x7e2f85`-`0x7e2fa8`): feet on flat ground stand at
+    /// five eighths, where it is full, and a wall that spans the box carries the whole ramp, at the
+    /// unit's alpha at every corner.
+    #[test]
+    fn the_ramp_goes_by_the_height_in_the_box() {
+        let (mut app, _) = blob_scene();
+        for v in blob_verts(&mut app) {
+            assert!((v.color[0] - 0.625).abs() < 1e-5, "{:?}", v.color);
+            assert_eq!(v.color[1..], [0.0, 0.0, 1.0]);
+        }
+        let (mut app, _) = blob_scene();
+        app.world_mut().spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, -9.0, 0.25),
+                    Vec3::new(9.0, -9.0, 0.25),
+                    Vec3::new(0.0, 90.0, 0.25),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        let wall: Vec<EffectVertex> = blob_verts(&mut app)
+            .into_iter()
+            .filter(|v| v.pos[1].abs() > 1e-3)
+            .collect();
+        let at = |end: f32| wall.iter().any(|v| (v.color[0] - end).abs() < 1e-4);
+        assert!(at(0.0) && at(1.0), "both ends of the box");
+        assert!(wall.iter().all(|v| v.color[3] == 1.0), "the unit's alpha");
     }
 
     /// A hidden unit casts none, and one shown again casts on that frame.

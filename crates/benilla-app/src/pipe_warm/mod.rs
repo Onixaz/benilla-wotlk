@@ -710,6 +710,7 @@ fn warm_effect_lane(
             EffectBlend::Opaque,
             EffectBlend::AlphaKey,
             EffectBlend::Multiply,
+            EffectBlend::Shadow,
             EffectBlend::Mod2x,
             EffectBlend::AlphaDepthWrite,
             EffectBlend::ModAdd,
