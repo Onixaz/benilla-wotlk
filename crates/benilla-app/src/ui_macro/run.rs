@@ -68,6 +68,11 @@ impl Program {
         self.commands.first()
     }
 
+    /// Whether the command the resolve reads opens with an option group.
+    pub(crate) fn opens_with_group(&self) -> bool {
+        self.selected().is_some_and(|c| c.text.starts_with('['))
+    }
+
     /// The `/castsequence` argument the resolve hands `QueryCastSequence`, `None` when the command
     /// it reads is another.
     pub(crate) fn sequence(&self) -> Option<&str> {

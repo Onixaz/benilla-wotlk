@@ -473,8 +473,8 @@ fn action_hover_is_brief_without_uber_tooltips() {
     assert!(s.take_errors().is_empty());
 }
 
-/// A macro slot's hover is the reference's: one line, the macro's name in the normal colour (the
-/// reference's normal colour is `0xffffffff`, white); a slot whose macro is gone shows no plate.
+/// The hover of a macro slot without `#showtooltip`: one line, the macro's name in the normal
+/// colour (the reference's normal colour is `0xffffffff`, white); a slot whose macro is gone shows no plate.
 #[test]
 fn action_hover_on_a_macro_slot_shows_its_name_in_white() {
     let mut s = script();
@@ -521,6 +521,128 @@ fn action_hover_on_a_macro_slot_shows_its_name_in_white() {
     "#,
     )
     .unwrap();
+    assert!(s.take_errors().is_empty(), "{:?}", s.take_errors());
+}
+
+/// A macro slot's hover by its record (`0x630d20`), as 12340 answers it live: without
+/// `#showtooltip` the name whatever the macro casts, with it the bound spell as a spell slot shows
+/// it, brief by `UberTooltips` and with the running cooldown, the bound item, the name for a macro
+/// that casts nothing, and no plate for a spell that is not known. A cooldown line or a dynamic
+/// macro answers 1, and the name nil.
+#[test]
+fn action_hover_on_a_macro_slot_shows_what_a_showtooltip_macro_casts() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.register_cvars([("UberTooltips", "1")]);
+    s.run("ITEM_COOLDOWN_TIME_SEC = 'Cooldown remaining: %d sec'")
+        .unwrap();
+    s.set_spell_tooltip(133, fireball());
+    s.set_item_template(
+        6948,
+        ItemTemplateView {
+            name: "Hearthstone".into(),
+            ..Default::default()
+        },
+    );
+    let shows = |item, spell| MacroTooltip {
+        show_tooltip: true,
+        dynamic: false,
+        item,
+        spell,
+    };
+    let records = [
+        MacroTooltip {
+            show_tooltip: false,
+            ..shows(0, 133)
+        },
+        shows(0, 133),
+        shows(6948, 0),
+        shows(0, 0),
+        shows(0, -1),
+        MacroTooltip {
+            dynamic: true,
+            ..shows(0, 133)
+        },
+        MacroTooltip {
+            dynamic: true,
+            ..shows(0, 0)
+        },
+    ];
+    s.set_macros(MacroState {
+        account: (1..=records.len())
+            .map(|i| MacroView {
+                name: format!("macro{i}"),
+                ..Default::default()
+            })
+            .collect(),
+        character: Vec::new(),
+    });
+    let mut view = crate::script::live::TestView::default();
+    for (index, record) in (1u32..).zip(records) {
+        view.macro_tooltips.insert(index, record);
+        s.set_action(
+            index,
+            Some(ActionSlot {
+                kind: 0x40,
+                action: index,
+                ..Default::default()
+            }),
+        );
+    }
+    let mut hover = |s: &mut UiScript, slot: u32| {
+        crate::script::live::lending(&mut view, || {
+            s.run(&format!(
+                r#"
+                local tt = TT or CreateFrame("GameTooltip", "TT")
+                tt:SetOwner(UIParent or CreateFrame("Frame", "UIParent"), "ANCHOR_CENTER")
+                ANSWER = tt:SetAction({slot})
+            "#
+            ))
+            .unwrap();
+        });
+        let shown: bool = s.eval("return TT:IsShown() and true or false").unwrap();
+        let lines = left_lines(s);
+        assert_eq!(shown, !lines.is_empty());
+        (lines, s.eval::<Option<i64>>("return ANSWER").unwrap())
+    };
+    let name = |i: u32| (vec![format!("macro{i}")], None);
+
+    assert_eq!(hover(&mut s, 1), name(1));
+    let (full, answer) = hover(&mut s, 2);
+    assert_eq!((full[0].as_str(), answer), ("Fireball", None));
+    assert!(full.iter().any(|l| l == "30 Mana"), "{full:?}");
+    assert_eq!(
+        s.eval::<String>("return TTTextRight1:GetText()").unwrap(),
+        "Rank 1"
+    );
+    let (item, answer) = hover(&mut s, 3);
+    assert_eq!((item[0].as_str(), answer), ("Hearthstone", None));
+    assert_eq!(hover(&mut s, 4), name(4));
+    assert_eq!(hover(&mut s, 5), (vec![], None));
+    assert_eq!(hover(&mut s, 6).1, Some(1));
+    assert_eq!(hover(&mut s, 7), name(7));
+
+    // The cooldown line sits above the description, and stays in the brief tooltip.
+    let now: f64 = s.eval("return GetTime()").unwrap();
+    s.set_action_state(
+        2,
+        Some(ActionState {
+            cooldown: Some(((now * 1000.0) as i64 - 10_000, 60_000, true)),
+            ..Default::default()
+        }),
+    );
+    let (full, answer) = hover(&mut s, 2);
+    assert_eq!(answer, Some(1));
+    assert!(
+        full[full.len() - 2].starts_with("Cooldown remaining: "),
+        "{full:?}"
+    );
+    assert!(full[full.len() - 1].starts_with("Hurls"), "{full:?}");
+    s.run("SetCVar('UberTooltips', '0')").unwrap();
+    let (brief, answer) = hover(&mut s, 2);
+    assert_eq!((brief.len(), answer), (2, Some(1)), "{brief:?}");
+    assert_eq!(brief[0], "Fireball");
+    assert!(brief[1].starts_with("Cooldown remaining: "), "{brief:?}");
     assert!(s.take_errors().is_empty(), "{:?}", s.take_errors());
 }
 
