@@ -4928,7 +4928,8 @@ mod tests {
     fn interact_unit_covers_token_name_go_mouseover_missing_and_taint() {
         use crate::net::NetEntity;
         use benilla_protocol::field::{
-            FIELD_GAMEOBJECT_BYTES_1, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_UNIT_NPC_FLAGS,
+            FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_GAMEOBJECT_BYTES_1, FIELD_OBJECT_ENTRY,
+            FIELD_OBJECT_TYPE, FIELD_UNIT_NPC_FLAGS,
         };
         use benilla_protocol::EntityKind;
         use benilla_ui::script::UiScript;
@@ -4936,6 +4937,7 @@ mod tests {
         const VENDOR_GUID: u64 = 0xF130_0000_0001_0001;
         const GOSSIP_GUID: u64 = 0xF130_0000_0002_0001;
         const CHEST_GUID: u64 = 0xF110_0000_0003_0001;
+        const CORPSE_GUID: u64 = 0xF101_0000_0000_0001;
 
         let (mut world, _me) = right_click_world();
         // Give `SelfPlayer` a transform and live store at origin so range & cursor checks pass.
@@ -5015,11 +5017,25 @@ mod tests {
                 ]),
             ))
             .id();
+        // Lootable corpse object at 2 yd.
+        let corpse = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Corpse,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(CORPSE_GUID),
+                Transform::from_xyz(0.0, 0.0, 2.0),
+                store(&[(FIELD_OBJECT_TYPE, 0x81), (FIELD_CORPSE_DYNAMIC_FLAGS, 0x1)]),
+            ))
+            .id();
         {
             let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
             index.insert(VENDOR_GUID, vendor);
             index.insert(GOSSIP_GUID, gossip);
             index.insert(CHEST_GUID, chest);
+            index.insert(CORPSE_GUID, corpse);
         }
         {
             let mut names = world.resource_mut::<crate::names::NameCache>();
@@ -5106,6 +5122,17 @@ mod tests {
         assert!(rx
             .try_iter()
             .any(|c| matches!(c, ClientCommand::GameObjUse { guid } if guid == CHEST_GUID)));
+
+        // A tracked corpse is looted (`0x5277b0` takes any object type), and nothing is selected.
+        world.resource_mut::<MouseoverGuid>().0 = Some(CORPSE_GUID);
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("mouseover")"#),
+            Some(1)
+        );
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::Loot { guid } if guid == CORPSE_GUID)));
+        assert_eq!(world.resource::<Selection>().guid, Some(GOSSIP_GUID));
 
         // 5. Missing object and empty `"target"` return nil and send nothing.
         world.resource_mut::<Selection>().target = None;
