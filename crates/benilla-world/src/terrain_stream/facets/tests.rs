@@ -352,7 +352,8 @@ impl FileMap<'_> {
                     .iter()
                     .map(|v| if has { v.height } else { 0.0 })
                     .collect();
-                let l = ChunkLiquid::mclq(&chunk, kind, &hs, b.tile_flags);
+                let l =
+                    ChunkLiquid::mclq(&chunk, kind, &hs, b.tile_flags, b.min_height, b.max_height);
                 chunk.liquids.push(l);
             }
             for i in adt.mh2o_instances(h.index_x, h.index_y) {
@@ -366,6 +367,8 @@ impl FileMap<'_> {
                     i.height,
                     i.exists.clone(),
                     &hs,
+                    i.min_height,
+                    i.max_height,
                 );
                 chunk.liquids.push(l);
             }
@@ -892,6 +895,60 @@ impl FacetModels for NoModels {
     }
 }
 
+/// A placed WMO group's sphere query (`0x7ae670`) returns the centre and radius together, looked
+/// up once on the placement's def.
+#[test]
+fn a_placed_wmos_group_sphere_returns_its_centre_and_radius_together() {
+    struct OneWmo(benilla_assets::WmoModel);
+    impl FacetModels for OneWmo {
+        fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+            None
+        }
+        fn wmo(&self, _: &str) -> Option<&WmoModel> {
+            Some(&self.0)
+        }
+    }
+    let bounds = Bounds::new(Vec3::new(10.0, -5.0, -3.0), Vec3::new(20.0, 5.0, 3.0));
+    let movement = wmo::Model {
+        bounds,
+        group_bounds: vec![bounds],
+        ..Default::default()
+    };
+    let models = OneWmo(benilla_assets::WmoModel {
+        movement: Some(Arc::new(movement.clone())),
+        ..Default::default()
+    });
+    let w = benilla_formats::WmoInstance {
+        model: "world\\wmo\\none.wmo".into(),
+        position: [0.0; 3],
+        rotation: [0.0; 3],
+        unique_id: 2,
+        doodad_set: 0,
+        name_set: 0,
+        flags: 0,
+        raw_position: [0.0; 3],
+    };
+    let mut map = FacetMap::new(true, |_, _| false);
+    map.insert_global_wmo(&w, &models);
+    let (center, radius) = map
+        .wmo_group_sphere(super::GLOBAL_WMO_UID, 0)
+        .expect("the group sphere");
+    let place = wmo::Placement {
+        unique_id: super::GLOBAL_WMO_UID,
+        ..Default::default()
+    };
+    let mut def = PlacedWmo::new(&place, Vec3::default());
+    def.prepare(Arc::new(movement));
+    assert_eq!(
+        (center, radius),
+        def.group_sphere(0).expect("the def's group")
+    );
+    assert!(
+        (radius * radius - 59.0).abs() < 1e-4,
+        "half-diagonal of 10×10×6"
+    );
+}
+
 /// A one-WMO map fails every query until its building is placed (`0x7a57c6` -> `0x7a59f7`), so a
 /// unit created there does not fall through a floor not read yet; once placed it answers.
 #[test]
@@ -973,4 +1030,41 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
     map.set_wmo_objects(&[], &app);
     assert!(!map.holds_wmo_object(GUID));
     assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
+}
+
+/// A def that leaves the map's list leaves the ones behind it in their order, each still found by
+/// its own unique id.
+#[test]
+fn a_def_that_leaves_keeps_the_others_found_by_id() {
+    let mut map = FacetMap::new(false, |_, _| false);
+    let def = |uid: u32, x: f32| {
+        let at = Vec3::new(x, 0.0, 0.0);
+        let mut def = PlacedWmo::new(
+            &wmo::Placement {
+                unique_id: uid,
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+                extents: [[0.0; 3]; 2],
+            },
+            at,
+        );
+        def.groups = vec![wmo::PlacedGroup {
+            bounds: Bounds::new(at, at),
+            ..Default::default()
+        }];
+        def
+    };
+    for (uid, x) in [(7, 1.0), (3, 2.0), (9, 3.0)] {
+        map.push_def(def(uid, x));
+    }
+    map.remove_def(7);
+    let x_of = |uid| map.wmo_group_box(uid, 0).map(|b| b.min.x);
+    assert_eq!(
+        (x_of(7), x_of(3), x_of(9)),
+        (None, Some(2.0), Some(3.0)),
+        "the two behind the gap answer for themselves"
+    );
+    let order: Vec<u32> = map.defs.iter().map(|d| d.unique_id).collect();
+    assert_eq!(order, [3, 9]);
+    assert!(map.wmo_group_box(3, 1).is_none(), "no such group");
 }

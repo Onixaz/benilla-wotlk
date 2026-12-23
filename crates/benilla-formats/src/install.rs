@@ -166,14 +166,29 @@ fn install_from(install_dir: Option<PathBuf>, data: Option<PathBuf>) -> Option<P
     }
 }
 
-/// The install's `Wow.exe`, or `None` when the install root has none: the reference executable the
+/// The install's reference executable, or `None` when the install root has none or only the
+/// running executable under that name (a drop-in binary renamed over the original): the file the
 /// Warden memory checks read, never written and never run.
 pub fn wow_exe() -> Option<PathBuf> {
     let root = wow_install()?;
+    let running = std::env::current_exe().ok();
+    wow_exe_in(&root, running.as_deref())
+}
+
+/// [`wow_exe`] in `root`, with `running` the executable currently executing: that file is never
+/// returned as the reference.
+fn wow_exe_in(root: &Path, running: Option<&Path>) -> Option<PathBuf> {
+    let running = running.and_then(|p| std::fs::canonicalize(p).ok());
+    let is_running = |p: &Path| {
+        matches!(
+            (&running, std::fs::canonicalize(p).ok()),
+            (Some(r), Some(c)) if *r == c
+        )
+    };
     ["Wow.exe", "WoW.exe", "wow.exe"]
         .iter()
         .map(|name| root.join(name))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && !is_running(p))
 }
 
 /// Every place [`wow_exe`] looks, for a skip message.
@@ -379,6 +394,29 @@ mod tests {
             "a stale override must fall through to a real install"
         );
 
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A drop-in binary renamed to the reference executable's file name cannot stand in for the
+    /// reference it replaced: the resolver never returns the running file.
+    #[test]
+    fn the_running_executable_is_never_the_reference_executable() {
+        let tmp = std::env::temp_dir().join(format!("benilla-we-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let wow = tmp.join(concat!("Wow", ".exe"));
+        let drop_in = tmp.join("benilla.exe");
+        std::fs::write(&wow, b"MZ").unwrap();
+        std::fs::write(&drop_in, b"MZ").unwrap();
+        assert_eq!(
+            wow_exe_in(&tmp, Some(&drop_in)),
+            Some(wow.clone()),
+            "the drop-in beside the original reads it"
+        );
+        assert_eq!(
+            wow_exe_in(&tmp, Some(&wow)),
+            None,
+            "a drop-in renamed over the reference must not read itself as the reference"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 

@@ -833,8 +833,47 @@ type PartItem<'a> = (
     bool,
 );
 
-/// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
-/// reactive path passes `None`.
+/// Gives each parked batch the model walk left to the draws its mesh for this frame's fill, the draw
+/// reading the flag and the alpha as it draws (`0x821c7f`, `0x821ea3`-`0x821efd`), on the side of
+/// the water it stands on, which [`classify_water_side`] passes over while it is parked.
+#[allow(clippy::type_complexity)] // `PartItem`'s query
+pub(crate) fn take_up_shown(
+    mut shown: ResMut<crate::scene_draw::ShownParts>,
+    interleave: crate::particles::WaterInterleave,
+    clips: Res<crate::straddle::WaterClips>,
+    mut twins: ResMut<FarSideTwins>,
+    mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut commands: Commands,
+    mut parts: Query<
+        (
+            Entity,
+            &GlobalTransform,
+            Option<&bevy::camera::visibility::RenderLayers>,
+            &mut MeshMaterial3d<WowModelMaterial>,
+            Has<crate::model_fade::DoodadFade>,
+            Has<FarSideOfWater>,
+            Option<&MeshTag>,
+            Has<crate::straddle::StraddlesWater>,
+        ),
+        Without<crate::straddle::StraddleTwinOf>,
+    >,
+) {
+    for batch in shown.unparked() {
+        if let Ok(item) = parts.get_mut(batch) {
+            classify_part(
+                &interleave,
+                &clips,
+                &mut twins,
+                &mut materials,
+                &mut commands,
+                None,
+                item,
+            );
+        }
+        commands.entity(batch).queue_silenced(park::take_up_mesh);
+    }
+}
+
 /// The billboard cards [`classify_water_side`] re-classifies: a card moves with its owner
 /// (`BillboardCard::re_place`, a card write) or along its own translation track; its scale pulse
 /// changes the transform without moving it, and re-classifies nothing.
@@ -880,6 +919,8 @@ impl CardMoves<'_, '_> {
     }
 }
 
+/// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
+/// reactive path passes `None`.
 fn classify_part(
     interleave: &crate::particles::WaterInterleave,
     clips: &crate::straddle::WaterClips,
@@ -1024,26 +1065,40 @@ pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
 /// The model-render lane's registrations.
 pub fn plugin(app: &mut App) {
     sort::plugin(app);
-    // Before `ModelVisSet`, so the authority's pick sees this frame's side, and after the fade
-    // resolve. The self feather is unordered: it composes the same marker and can lag one frame
-    // as the eye crosses the surface.
-    app.init_resource::<FarSideTwins>().add_systems(
-        Update,
-        classify_water_side
-            .after(crate::liquid::SubmersionVerdict)
-            .after(crate::model_fade::apply_render_fade)
-            .before(crate::model_render::ModelVisSet)
-            // The world at the camera (`0x7831a0` at `0x4faadf`).
-            .in_set(crate::schedule::WorldWork::Update),
+    app.init_resource::<crate::scene_draw::ShownParts>();
+    app.init_resource::<crate::ext_shadow::EntityCasts>();
+    // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
+    // its pick sees this frame's side, after the fade resolve, and after the batch's sampled
+    // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`).
+    // The self feather composes the same marker and can lag one frame as the eye crosses the
+    // surface; the liquid verdict is decided in the world update ahead of it.
+    app.configure_sets(
+        PostUpdate,
+        ModelVisSet
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::schedule::ModelAlphaComposeSet),
+    )
+    .configure_sets(
+        PostUpdate,
+        crate::schedule::ModelAlphaComposeSet
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::doodad_anim::sample_mat_anim),
     );
-    // The model-`Visibility` authority, the one writer, after the portal PVS it reads.
+    app.init_resource::<FarSideTwins>().add_systems(
+        PostUpdate,
+        classify_water_side
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::schedule::ModelAlphaComposeSet)
+            .before(ModelVisSet),
+    );
+    // The model-`Visibility` authority, the one writer, after the batch-alpha writers: it skips
+    // a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`); the portal PVS it
+    // reads is decided in the world update ahead of the scene.
     app.add_systems(
-        Update,
-        visibility::apply_model_visibility
-            .after(crate::wmo_portal::WmoPvsSet)
-            .in_set(ModelVisSet)
-            // The shade's election of drawn roots reads the verdict.
-            .before(crate::entity_shade::detect_shade_reclaims),
+        PostUpdate,
+        (visibility::apply_model_visibility, take_up_shown)
+            .chain()
+            .in_set(ModelVisSet),
     );
     // `WOW_VIS_TRACE=<label>` traces one model's placements.
     if let Some(trace) = visibility::VisTrace::from_env() {
@@ -1053,7 +1108,8 @@ pub fn plugin(app: &mut App) {
         PostUpdate,
         visibility::trace_model_visibility
             // An instrument with no 12340 counterpart, with the render that reads the cull.
-            .in_set(crate::schedule::WorldWork::Render),
+            .in_set(crate::schedule::WorldWork::Render)
+            .before(crate::scene_draw::ViewFill),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(
@@ -1063,25 +1119,33 @@ pub fn plugin(app: &mut App) {
             .chain()
             .in_set(crate::schedule::WorldWork::Update),
     );
-    // A material becomes an asset the frame something visible binds it: before the store
-    // publishes its queued `Added` event and before `VisibilityPropagate` clears what it reads.
+    // A material becomes an asset the frame something visible binds it, after the scene animate's
+    // batch-alpha writers that can move a part onto its blend twin (`ModelAlphaSet`): before the
+    // store publishes its queued `Added` event and before the views' fill moves what it
+    // reads, so a twin first bound in the animate draws on that frame.
     app.add_systems(
         PostUpdate,
         lazy::realize_bound
-            // Model streaming, no 12340 counterpart: where the objects' display (`0x4d4b30`) and
-            // the world's update (`0x7831a0`) read their models.
-            .in_set(crate::schedule::WorldWork::Update)
+            // Model streaming, no 12340 counterpart: the realized material is the one the
+            // scene's draws bind.
+            .in_set(crate::schedule::WorldWork::Scene)
+            .after(crate::schedule::ModelAlphaSet)
             .before(bevy::asset::AssetEventSystems)
-            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            .before(crate::scene_draw::ViewFill),
     );
-    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's propagated verdict.
+    // A long-hidden streamed part puts its `Mesh3d` down, and one its body's cull keeps again takes
+    // it up for this frame's walk and draw.
     if park::enabled() {
         app.add_systems(
-            Update,
+            PostUpdate,
             park::park_hidden_parts
-                .after(ModelVisSet)
-                // The world at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update),
+                // Between the scene's culls, which the time advance follows, and the animate's
+                // batch walk (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
+                .in_set(crate::schedule::WorldWork::Scene)
+                .after(crate::schedule::SceneModels)
+                .after(bevy::app::AnimationSystems)
+                .before(crate::schedule::ModelAlphaSet)
+                .before(crate::doodad_anim::sample_mat_anim),
         );
     }
 }
@@ -1145,9 +1209,36 @@ pub struct ForcedProjection;
 
 /// A spawned model submesh's subsystem and blend layer, which the panel toggles on.
 #[derive(Component, Clone, Copy)]
+#[require(crate::scene_list::SceneKept)]
+#[component(on_add = crate::scene_draw::part_lands)]
 pub struct ModelPart {
     pub kind: ModelKind,
     pub blend: ModelBlend,
+}
+
+/// A base model's batch, not an attached model's: its unit root and the model flag `0x4000` the
+/// unit pre-animate copies `UNIT_FIELD_FLAGS_2` bit `0x2` into (`0x73e3e1`-`0x73e3fe`), which the
+/// scene's draw walk tests to skip the model's batches (`0x821c7f`-`0x821c86`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseModelPart {
+    /// The unit root whose `UNIT_FIELD_FLAGS_2` drives the flag.
+    pub unit: Entity,
+    /// The model flag `0x4000`: the visibility authority skips the batch.
+    pub hidden: bool,
+}
+
+/// The unit visibility check's result (`0x730f30`): the base model's flag `0x4000` is set and no
+/// attached model shows (`0x730fa4`-`0x730fd9`), keeping the unit out of the model list
+/// (`0x4f8d57`-`0x4f8e32`, the hit test) and its base model out of the particle list
+/// (`0x4f8e7e`-`0x4f8e8c`, `0x828f05`). With a mount model the handoff writes the world model's
+/// bits from that result (`0x731027`-`0x731082`) and clears hidden (`0x73106a`, `0x731085`).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
+pub struct UnitModelHidden {
+    /// Out of the model list (`0x4f8d57`-`0x4f8e32`).
+    pub hidden: bool,
+    /// The world model's particle-list bit is clear (`0x828f05`).
+    pub particles_off: bool,
 }
 
 /// Why the streamer left this submesh on the entity path, one static label per batch for the
@@ -1157,8 +1248,8 @@ pub struct ModelPart {
 #[component(storage = "SparseSet")]
 pub struct EntityPathWhy(pub &'static str);
 
-/// The model-`Visibility` authority's set, and the ground shade that reads its verdict; the
-/// first-person self hide runs after it and wins.
+/// The model-`Visibility` authority's set: the batch-alpha writers compose before it, and it
+/// skips a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelVisSet;
 

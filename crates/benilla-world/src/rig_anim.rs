@@ -23,6 +23,24 @@ pub use pose::{evaluate_rig_poses, KeyBoneAnim, KeyBoneAnims, RigAnchor, RigFram
 #[component(storage = "SparseSet")]
 pub struct AnimParked;
 
+/// The masked graph nodes a rig plays as a bone's secondary blend (a wound flinch, a retiring
+/// key-bone clip): 12340 keeps a secondary sequence in the bone state's second slot, so the
+/// attachment sample reads only the primary sequence word (`0x82b280`).
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+// Sparse: only a wound flinch or a retiring key-bone clip carries a node.
+#[component(storage = "SparseSet")]
+pub struct SecondaryAnimNodes {
+    /// Live secondary nodes: the wound flinch and the retiring key-bone clip.
+    pub nodes: [Option<bevy::animation::graph::AnimationNodeIndex>; 2],
+}
+
+impl SecondaryAnimNodes {
+    /// Whether `node` plays only as a secondary blend on its bone.
+    pub fn contains(&self, node: bevy::animation::graph::AnimationNodeIndex) -> bool {
+        self.nodes.contains(&Some(node))
+    }
+}
+
 /// [`RigNow::repose`] on a `World`, for an exclusive writer or a queued command, on a held state.
 pub fn repose_now(world: &mut World, holders: &[Entity]) -> bool {
     crate::held_state::with_held::<RigNow, _>(world, |state, world| {

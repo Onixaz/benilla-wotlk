@@ -2335,6 +2335,8 @@ fn attach_item_glow(
             false,
             EffectHost {
                 parent: Some(missile),
+                slot: Some(slot as u16),
+                ..Default::default()
             },
             None,
             materials,

@@ -712,8 +712,7 @@ fn sync_tiles(world: &mut World) {
         Err(e) => warn!("model tiles: the pass did not run: {e}"),
     }
     // The panes draw in this paint (`0x4a8720`), after Bevy's passes: the built tiles, drawing or
-    // parked, take their pose and flags here, and the live tile cameras their lens, viewport and
-    // seen set.
+    // parked, take their pose here, and the live tile cameras their lens and viewport.
     let trees: Vec<Entity> = world
         .non_send_resource::<TileState>()
         .tiles
@@ -727,7 +726,7 @@ fn sync_tiles(world: &mut World) {
         .filter(|(_, c)| c.is_active)
         .map(|(e, _)| e)
         .collect();
-    crate::model_frame::settle_scene_in(world, &trees, &views);
+    crate::model_frame::pose_scene_in(world, &trees, &views);
 }
 
 /// What [`keep_tiles`] hands [`place_tiles`]: the panes that draw, each with its request.
@@ -1646,6 +1645,8 @@ fn build_tile(
             blend: blend_mat,
             bake_blend: None,
             zfill: zfill_mat,
+            always_transparent: sub.geometry.always_transparent,
+            instance_alpha: 1.0,
         });
     }
 
@@ -1742,6 +1743,8 @@ fn build_tile(
                 on_owner_loss: OwnerLoss::Free,
                 // A tile's batches carry no sort key.
                 sort_group: None,
+                // A UI model tile is not in the world's scene animate list.
+                link_root: None,
             },
             EmitClock::Host(root),
         ) else {
@@ -1787,6 +1790,8 @@ mod tests {
             blend: blend.clone(),
             bake_blend: None,
             zfill: None,
+            always_transparent: false,
+            instance_alpha: 1.0,
         };
         let mut tag = MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0));
         let mut vis = Visibility::Inherited;

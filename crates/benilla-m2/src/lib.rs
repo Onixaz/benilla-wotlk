@@ -231,6 +231,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         })
     })?;
     let texture_lookup_table = u16s(b, h264::TEXTURE_LOOKUP)?;
+    let (_, texture_lookup_ofs) = arr(b, h264::TEXTURE_LOOKUP)?;
     let texture_unit_lookup = u16s(b, h264::TEXTURE_UNIT_LOOKUP)?;
     // The word the file holds just past the texture-unit lookup, which the client reads for a
     // two-stage batch on the table's last entry: it indexes the loaded file unchecked (`0x836a5e`,
@@ -262,22 +263,35 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
     let (n, ofs) = arr(b, h264::COLLISION_NORMALS)?;
     let bounding_normals = get_n(b, ofs, n, 12)?.to_vec();
 
-    // Attachments: id `u32`, bone `u16`, position `+0x08`. A record whose id overflows `u16`, or
+    // Attachments: id `u32`, bone `u16`, position `+0x08`, visibility track `+0x14` (`0x28` bytes;
+    // `0x82e550` samples the track's byte at `0x82e5b8`). A record whose id overflows `u16`, or
     // whose bone is out of range, is dropped; real ids stop at 36.
     let raw_attachments = records(b, h264::ATTACHMENTS, 0x28, |r| {
-        Ok((u32_at(b, r)?, u16_at(b, r + 4)?, rd_vec3(b, r + 8)?))
+        Ok((
+            u32_at(b, r)?,
+            u16_at(b, r + 4)?,
+            rd_vec3(b, r + 8)?,
+            t.byte(r + 0x14, 1)?,
+        ))
     })?;
     let mut attachments = Vec::new();
     // AttachLookup indexes the file's records; a dropped one shifts ours, so map file to emitted.
     let emitted_at: Vec<u16> = raw_attachments
         .iter()
-        .map(|&(id, bone, position)| match u16::try_from(id) {
-            Ok(id) if usize::from(bone) < bones.len() => {
-                attachments.push(M2Attachment { id, bone, position });
-                u16::try_from(attachments.len() - 1).unwrap_or(0xffff)
-            }
-            _ => 0xffff,
-        })
+        .map(
+            |(id, bone, position, visibility)| match u16::try_from(*id) {
+                Ok(id) if usize::from(*bone) < bones.len() => {
+                    attachments.push(M2Attachment {
+                        id,
+                        bone: *bone,
+                        position: *position,
+                        visibility: visibility.clone(),
+                    });
+                    u16::try_from(attachments.len() - 1).unwrap_or(0xffff)
+                }
+                _ => 0xffff,
+            },
+        )
         .collect();
     let raw_lookup = u16s(b, h264::ATTACHMENT_LOOKUP)?;
     // The follow camera's pivot height: attachment id 17's file record, through the lookup.
@@ -368,6 +382,7 @@ pub fn parse_m2(bytes: Vec<u8>, skin: &[u8], anims: AnimFiles) -> Result<M2Model
         transparency_lookup,
         texture_unit_lookup,
         texture_unit_past,
+        texture_lookup_ofs,
         texture_transforms,
         texture_transform_lookup,
         global_sequences,

@@ -9,8 +9,6 @@ use std::collections::VecDeque;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::ModelRibbon;
 use benilla_formats::ParticleBlend;
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
-use bevy::camera::Projection;
 use bevy::prelude::*;
 
 use crate::model_render::{EffectKind, EffectSort, SortOrigin};
@@ -63,11 +61,16 @@ pub struct RibbonTrail {
     /// reference's ribbon leg drops the draw below a render-alpha threshold (alpha
     /// `block+0x3c × Model+0x19c`). Whether that alpha also scales the strip is untraced.
     alpha_src: Option<Entity>,
-    /// The placed model's [`crate::particles::EmitterFade`]: the reference ticks and draws a
-    /// model's emitters inside that model's draw step, so a trail takes its quad clouds' draw-set
-    /// gate. Held by value: as a component it would join the particle sim's fade query and, by its
-    /// `WmoGroupVis`, `apply_model_visibility`'s. `None` for an entity-owned trail.
-    fade: Option<crate::particles::EmitterFade>,
+    /// It rides a placed doodad, whose own cull bounds its draw; an entity-owned trail's is bounded
+    /// by the far-clip wall.
+    placed: bool,
+    /// The model root whose scene animate list membership gates the tick (`0x821bfd` ->
+    /// `0x828a00` -> `0x980090` at `0x828e8a`): a placed doodad's
+    /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
+    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone. An attached child
+    /// model under another root is reached only while the parent's attachment visibility track
+    /// shows its slot (`0x82e550` -> `0x82e5b8`, read at `0x828f50`/`0x828f57`).
+    link_root: Option<Entity>,
     /// The frame the committed edges are stored in: world on the ground, the deck while the owning
     /// model rides a transport ([`crate::ride_frame`]). The reference stores and re-projects them
     /// with no `0x100` gate: a trail is always ride-framed, a particle cloud only in world mode.
@@ -75,8 +78,8 @@ pub struct RibbonTrail {
     /// Committed edges, newest last; the live head is added only at draw.
     edges: VecDeque<Edge>,
     accumulator: f32,
-    /// Seconds since spawn: the clip clock the keyed tracks sample, as an effect's ribbons spawn at
-    /// its clip start (a persistent trail's tracks are constant).
+    /// Seconds since spawn: the clip clock a fixed-slot trail's keyed tracks sample, as an
+    /// effect's ribbons spawn at its clip start.
     age: f32,
     texture: Handle<Image>,
     /// The owner-last draw-order rung, added to the sort key; 0 with a [`Self::sort`].
@@ -114,6 +117,15 @@ impl RibbonTrail {
     pub fn shape(&self) -> (ParticleBlend, usize) {
         (self.def.blend, self.edges.len())
     }
+
+    /// The host entity whose playing sequence clocks a [`RibbonSeq::Host`] trail; `None` for a
+    /// fixed slot ([`RibbonSeq::Fixed`]).
+    pub fn seq_host(&self) -> Option<Entity> {
+        match self.seq {
+            RibbonSeq::Host(h) => Some(h),
+            RibbonSeq::Fixed(_) => None,
+        }
+    }
 }
 
 /// What decides a trail's `+0xc0` enable gate: the reference's per-ribbon `block+0xbc` byte,
@@ -122,14 +134,14 @@ impl RibbonTrail {
 pub enum RibbonSeq {
     /// The sequence this entity plays, re-read each frame, since a trap springs or a door opens.
     Host(Entity),
-    /// A fixed `AnimationData.dbc` id for life, such as a worn item's `Stand` (0).
+    /// A fixed file sequence slot for life, such as a worn item's `Stand` (0).
     Fixed(u16),
 }
 
 /// Spawns a trail for one [`ModelRibbon`] riding `owner`: a host-bone joint (`use_pivot` rebases
 /// by the def's baked pivot) or a model or item root. `owner_scale`, the placement's largest scale,
-/// takes [`ModelRibbon::owner_reach`] to world yards for the draw-order rung a trail with no `sort`
-/// (its model instance and origin) takes. `None` without a texture or with degenerate emission. A gated trail still spawns: its gate is sampled live.
+/// takes [`ModelRibbon::owner_reach`] to world yards for the draw-order rung. `None` without a
+/// texture or with degenerate emission. A gated trail still spawns: its gate is sampled live.
 pub fn spawn_ribbon(
     commands: &mut Commands,
     ribbon: &ModelRibbon,
@@ -138,7 +150,36 @@ pub fn spawn_ribbon(
     owner_scale: f32,
     seq: RibbonSeq,
     alpha_src: Option<Entity>,
-    fade: Option<crate::particles::EmitterFade>,
+    placed: bool,
+) -> Option<Entity> {
+    spawn_ribbon_linked(
+        commands,
+        ribbon,
+        owner,
+        use_pivot,
+        owner_scale,
+        seq,
+        alpha_src,
+        placed,
+        None,
+        None,
+    )
+}
+
+/// Spawns a trail as [`spawn_ribbon`] does, and records the model root whose scene animate list
+/// membership gates its tick (`0x821bfd` -> `0x828a00` -> `0x980090`). `sort` is the owning model
+/// instance and its origin, the trail's place among the model's batches; without one the trail
+/// takes the draw-order rung.
+pub fn spawn_ribbon_linked(
+    commands: &mut Commands,
+    ribbon: &ModelRibbon,
+    owner: Entity,
+    use_pivot: bool,
+    owner_scale: f32,
+    seq: RibbonSeq,
+    alpha_src: Option<Entity>,
+    placed: bool,
+    link_root: Option<Entity>,
     sort: Option<(u64, SortOrigin)>,
 ) -> Option<Entity> {
     // `WOW_NO_PARTICLES` turns ribbons off too.
@@ -174,7 +215,8 @@ pub fn spawn_ribbon(
                     owner: Some(owner),
                     seq,
                     alpha_src,
-                    fade,
+                    placed,
+                    link_root,
                     ride: crate::ride_frame::StoredFrame::default(),
                     edges: VecDeque::new(),
                     accumulator: 0.0,
@@ -199,16 +241,18 @@ pub(crate) fn simulate_ribbons(
     mut commands: Commands,
     // Owners only, disjoint from the trail query's `&mut GlobalTransform`.
     transforms: Query<&GlobalTransform, crate::particles::NoEffect>,
-    // The enable gate's clock for a `RibbonSeq::Host`.
-    hosts: Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    // The enable gate's clock for a `RibbonSeq::Host`, at the ribbon's own bone.
+    hosts: crate::scene_list::BoneHostQuery,
     images: Res<Assets<Image>>,
     mut quads: ResMut<EffectQuads>,
     model_alphas: crate::model_fade::ModelAlphas,
     // World lane only: a booth-parked owner's strip is cut by the shader's far-clip wall.
-    world_cam: Query<(Entity, &GlobalTransform, &Frustum, &Projection), With<WorldCamera>>,
+    world_cam: Query<(Entity, &GlobalTransform), With<WorldCamera>>,
     interleave: crate::particles::WaterInterleave,
-    // The draw-set gate's scene inputs, the same bundle `simulate_particles` reads.
-    gates: crate::particles::sim::SceneGates,
+    // The far-clip wall bounds an entity-owned trail's draw.
+    view: Res<crate::view::ViewDistance>,
+    // The model roots' scene animate list membership written by the frame's culls.
+    links: crate::scene_list::ModelLinks,
     rides: crate::ride_frame::RideFrames,
     mut verdict: ResMut<RibbonVerdict>,
     mut trails: Query<
@@ -224,15 +268,15 @@ pub(crate) fn simulate_ribbons(
     >,
 ) {
     *verdict = RibbonVerdict::default();
-    let Ok((cam, cam_tf, frustum, projection)) = world_cam.single() else {
+    let Ok((cam, cam_tf)) = world_cam.single() else {
         return;
     };
     let cam_pos = cam_tf.translation();
     // The owner mesh's far-clip axis, so a trail crosses the wall with its model.
     let cam_fwd = Vec3::from(cam_tf.forward());
-    let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
     let dt = time.delta_secs().min(0.1);
     let now = time.elapsed_secs();
+    let shared_now = time.elapsed_secs_f64();
     for (entity, mut trail, mut entity_tf, mut entity_global) in &mut trails {
         let RibbonTrail {
             def,
@@ -240,7 +284,8 @@ pub(crate) fn simulate_ribbons(
             owner,
             seq,
             alpha_src,
-            fade,
+            placed,
+            link_root,
             ride,
             edges,
             accumulator,
@@ -291,35 +336,28 @@ pub(crate) fn simulate_ribbons(
             None => (None, None),
         };
 
-        // The draw-set gate: the reference ticks a model's emitters inside its draw step, so a
-        // culled model's trail freezes, resuming with one frame's dt. A draining trail never
-        // freezes: frozen, it could never empty and despawn.
-        let admitted = match (head, fade.as_ref()) {
-            (Some(_), Some(f)) => f.in_draw_set(
-                cam_pos,
-                cam_fwd,
-                farclip,
-                // Lateral planes only: the depth bound is `in_draw_set`'s far-clip term.
-                frustum.intersects_sphere(
-                    &CullSphere {
-                        center: f.center.into(),
-                        radius: f.radius,
-                    },
-                    false,
-                ),
-                f.exterior_admitted(&exterior_gate, camera_instance),
-                gates.room_admits(f),
-            ),
-            // Entity-owned: server visibility bounds these, but vmangos streams transports
-            // map-wide, so the far-clip wall applies as to every world-lane emitter. Measured from
-            // the live node: a frozen trail's stale anchor would latch a moving owner out.
-            (Some((node, _)), None) => {
-                crate::view::within_farclip(farclip, cam_pos, cam_fwd, node, 0.0)
+        // The animate-list gate: the reference updates a model's ribbons in the effect pass of a
+        // linked model (`0x821bfd` -> `0x828a00` -> `0x980090` at `0x828e8a`), whose culls also
+        // link a rejected doodad within 10 yd (`0x799a79` -> `0x799aab`); unlinked, a trail
+        // freezes and resumes with one frame's dt. An attached child model's slot byte is the
+        // parent's attachment visibility track (`0x82e550` -> `0x82e5b8`, read at
+        // `0x828f50`/`0x828f57`). A draining trail never freezes: frozen, it could never empty
+        // and despawn.
+        let linked = match (*link_root, head.is_some()) {
+            (_, false) => true,
+            (root, true) => {
+                let attached_shown = |model: Option<Entity>| match (*link_root, model) {
+                    (Some(parent), Some(m)) if parent != m => links.shown(m, shared_now),
+                    _ => true,
+                };
+                root.or(*alpha_src)
+                    .or(*owner)
+                    .is_none_or(|r| links.linked(r))
+                    && attached_shown(*owner)
+                    && attached_shown(*alpha_src)
             }
-            // Draining: never frozen.
-            (None, _) => true,
         };
-        if !admitted {
+        if !linked {
             // Expiry reads the shared clock (`now - born`), so a frozen trail moves `born` on by
             // dt to hold each edge's age.
             for e in edges.iter_mut() {
@@ -327,34 +365,56 @@ pub(crate) fn simulate_ribbons(
             }
             continue;
         }
+        // A linked trail ticks whether the culls kept its model or not, and one they left out draws
+        // nothing: the effect pass updates it (`0x828e8a`) and then tests the model's draw bits
+        // (`0x828eda`, `0x828f05`).
+        let drawn = head.is_none_or(|(node, _)| {
+            link_root
+                .or(*alpha_src)
+                .or(*owner)
+                .is_none_or(|r| links.drawn(r))
+                && (*placed
+                    // Entity-owned: server visibility bounds these, but vmangos streams transports
+                    // map-wide, so the far-clip wall applies as to every world-lane emitter.
+                    // Measured from the live node: a frozen trail's stale anchor would latch a
+                    // moving owner out.
+                    || (owner.is_none_or(|o| links.scene.drawn(o))
+                        && crate::view::within_farclip(view.farclip, cam_pos, cam_fwd, node, 0.0)))
+        });
 
+        // The ribbon's tracks sample its own bone state (`0x830785`-`0x83078f`): the host bone's
+        // slot and clip time for a Host trail, the fixed slot on the trail's age (wrapped by the
+        // slot's loop) for an item or doodad trail, whose bone state keeps advancing its time.
+        *age += dt;
+        let gseq_now = f64::from(*age);
+        let (clock, host_missing) = match *seq {
+            RibbonSeq::Fixed(slot) => (
+                benilla_formats::TrackClock::primary(Some(slot as usize), *age),
+                false,
+            ),
+            RibbonSeq::Host(h) => match hosts.get(h) {
+                Ok(host) => (
+                    crate::scene_list::AttachmentPose::from_host(host)
+                        .bone_play(def.bone, shared_now),
+                    false,
+                ),
+                Err(_) => (benilla_formats::TrackClock::default(), true),
+            },
+        };
         // Heights sample at commit, since the reference stores each edge's vertex pair; colour
         // and alpha sample per frame.
-        *age += dt;
-        let ms = *age * 1000.0;
-        let h_above = def.height_above.sample_ms(ms).max(0.0);
-        let h_below = def.height_below.sample_ms(ms).max(0.0);
+        let h_above = def.height_above.sample_at(clock, gseq_now).max(0.0);
+        let h_below = def.height_below.sample_at(clock, gseq_now).max(0.0);
 
         // The `+0xc0` enable gate, sampled live against the host's sequence. The per-ribbon byte
         // `block+0xbc` is the sampled `visibilityTrack`: 0 from the ctor, 1 from the loader, then
         // each frame `values[k0]`; nothing else writes it and the reference only reads it. A clear
         // byte skips the ribbon's whole draw, not just commits.
         let lit = def.visible.as_ref().is_none_or(|vis| match *seq {
-            RibbonSeq::Fixed(a) => vis.at(a, 0.0),
-            RibbonSeq::Host(h) => match hosts.get(h) {
-                // The playing sequence; a slot with no clip row reads as `Stand` (0).
-                Ok((player, anims)) => {
-                    let (anim, t) = crate::doodad_anim::playing_seq(player, anims)
-                        .and_then(|(slot, t)| {
-                            Some((anims.clips.iter().find(|c| c.seq_index == slot)?.anim_id, t))
-                        })
-                        .unwrap_or((0, 0.0));
-                    vis.at(anim, t)
-                }
-                // No clock yet: the host is still being built. The reference arms a sequence as the
-                // M2 goes live, so this holds dark rather than invent a lit frame.
-                Err(_) => false,
-            },
+            RibbonSeq::Fixed(slot) => vis.at_slot(Some(slot as usize), *age, gseq_now),
+            // No clock yet: the host is still being built. The reference arms a sequence as the
+            // M2 goes live, so this holds dark rather than invent a lit frame.
+            RibbonSeq::Host(_) => !host_missing && vis.at_slot(clock.seq, clock.time, gseq_now),
         });
         let head = lit.then_some(head).flatten();
 
@@ -397,6 +457,11 @@ pub(crate) fn simulate_ribbons(
             }
         }
 
+        // Outside the draw set the trail ticked this frame but draws nothing.
+        if !drawn {
+            continue;
+        }
+
         // The strip, head first: `u` slides with age across the tex-slot cell, `v` spans its band.
         if !images.contains(&*texture) {
             continue;
@@ -415,7 +480,7 @@ pub(crate) fn simulate_ribbons(
             continue;
         }
         let (rows, cols) = (def.tile_rows.max(1), def.tile_cols.max(1));
-        let cell = def.tex_slot.min(rows * cols - 1);
+        let cell = (def.tex_slot.sample_at(clock, gseq_now) as u16).min(rows * cols - 1);
         let (u0, u1) = (
             f32::from(cell % cols) / f32::from(cols),
             f32::from(cell % cols + 1) / f32::from(cols),
@@ -425,8 +490,13 @@ pub(crate) fn simulate_ribbons(
             f32::from(cell / cols + 1) / f32::from(rows),
         );
         // Raw authored RGB and alpha: the effect shader decodes gamma once, texture included.
-        let rgb = def.color.sample_ms(ms);
-        let rgba = [rgb[0], rgb[1], rgb[2], def.alpha.sample_ms(ms).max(0.0)];
+        let rgb = def.color.sample_at(clock, gseq_now);
+        let rgba = [
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            def.alpha.sample_at(clock, gseq_now).max(0.0),
+        ];
         // The sort anchor: the live head, or a draining trail's newest edge. The draw fold maps
         // stored to world (`= A · T · S`); the head is already world.
         let out = |p: Vec3| to_world.map_or(p, |a| a.transform_point3(p));
@@ -525,7 +595,8 @@ pub(crate) fn simulate_ribbons(
     }
 }
 
-/// Registers the per-frame ribbon simulation; the model spawn sites call [`spawn_ribbon`].
+/// Registers the per-frame ribbon simulation; the model spawn sites call [`spawn_ribbon`] or
+/// [`spawn_ribbon_linked`].
 pub struct RibbonPlugin;
 
 impl Plugin for RibbonPlugin {
@@ -545,7 +616,6 @@ impl Plugin for RibbonPlugin {
 #[cfg(test)]
 mod tests {
     use super::gravity_step;
-
     #[test]
     fn gravity_telescopes_to_g_t_squared_at_any_frame_rate() {
         for &g in &[0.5_f32, 1.0, 1.5, 2.0, 5.0, -1.0] {
@@ -591,3 +661,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ribbons_1800_tests.rs"]
+mod tests_1800;
+
+#[cfg(test)]
+#[path = "ribbons_link_tests.rs"]
+mod link_tests;

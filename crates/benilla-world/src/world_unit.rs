@@ -34,7 +34,7 @@ pub struct WorldUnit {
     /// dry land.
     pub height: f32,
     /// The whole-object model-space box the world may cull this body by: from inside a sealed WMO
-    /// room the reference never submits an outdoor object (`crate::exterior_cull`). The game
+    /// room the reference never submits an outdoor object (`crate::scene_list::object_step`). The game
     /// supplies the idle animation's authored CAaBox, unscaled; a body whose model has not resolved
     /// is culled as a degenerate box at its origin, not admitted. `None` is not the world's to
     /// decide: the transport, whose root `Visibility` its own tick writes.
@@ -43,6 +43,10 @@ pub struct WorldUnit {
     /// (`0x7c2e70`) instead of from its feet. `None` for a unit, a player or a body whose model has
     /// not resolved.
     pub link: Option<ObjectLink>,
+    /// Whether the reference head-links this body into its room groups (`0x7c1ff0` at `0x7c201c`):
+    /// a GameObject's object-create flag bit `0x1` sets static flag `0x2` (`0x781ab2`-`0x781ab7`);
+    /// units and dynamic objects tail-link.
+    pub head_links: bool,
 }
 
 /// What a GameObject's room link reads of its model, in model space, unscaled (`0x7438e0`).

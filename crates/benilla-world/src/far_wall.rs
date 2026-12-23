@@ -195,7 +195,7 @@ pub fn plugin(app: &mut App) {
         // The render's draw set (`0x4f8ea0`).
         mint_far_wall_twins
             .in_set(crate::schedule::WorldWork::Render)
-            .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+            .after(crate::scene_draw::ViewFill)
             .after(bevy::asset::AssetEventSystems)
             // It writes the handles read here.
             .after(crate::straddle::sync_straddle_twins),

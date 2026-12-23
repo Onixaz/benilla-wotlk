@@ -115,6 +115,10 @@ pub struct ChunkMesh {
 pub struct ChunkLiquidGrid {
     /// The LiquidType id: [`crate::mclq_liquid_type`] for MCLQ, the instance's for MH2O.
     pub kind: u32,
+    /// The layer's stored height range (`+0x28`, `+0x2c`): the MCLQ block header's (`0x7c5857`) or
+    /// the MH2O instance's (`0x7c5a0f`).
+    pub min_height: f32,
+    pub max_height: f32,
     /// An MCLQ block's tile bytes, eight a row; `None` for an MH2O instance.
     pub cells: Option<[u8; 64]>,
     /// An MH2O instance's first tile column and row and its width and height in tiles.
@@ -774,6 +778,8 @@ pub fn adt_to_tile_mesh(
                     .is_some_and(|f| f.has_height());
                 ChunkLiquidGrid {
                     kind,
+                    min_height: b.min_height,
+                    max_height: b.max_height,
                     cells: Some(b.tile_flags),
                     x_offset: 0,
                     y_offset: 0,
@@ -792,6 +798,8 @@ pub fn adt_to_tile_mesh(
                     .iter()
                     .map(|i| ChunkLiquidGrid {
                         kind: u32::from(i.liquid_type),
+                        min_height: i.min_height,
+                        max_height: i.max_height,
                         cells: None,
                         x_offset: i.x_offset,
                         y_offset: i.y_offset,

@@ -620,6 +620,100 @@ fn spell_flinch_picks_the_wound_by_engagement() {
     assert_eq!(node(idle), Some(2), "unengaged: StandWound(8)");
 }
 
+/// A wound flinch is a secondary blend on its bone (`0x82b280` reads the bone state's primary
+/// sequence word at `+0x44`), so the driver's `SecondaryAnimNodes` write leaves the attachment
+/// record byte sampling the base sequence, not the wound's masked node.
+#[test]
+fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
+    use benilla_world::rig_anim::{AnimParked, SecondaryAnimNodes};
+    use benilla_world::scene_list::{AttachedSlot, AttachmentVisibility, SceneAnimLinked};
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    let mut app = app();
+    app.init_asset::<benilla_assets::WmoModel>();
+    app.init_resource::<benilla_world::view::ViewDistance>();
+    app.add_message::<crate::creature_anim::AnimSoundEvent>();
+    crate::scene_keys::plugin(&mut app);
+
+    let base_node = AnimationNodeIndex::new(1);
+    let wound_node = AnimationNodeIndex::new(2);
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0, 0],
+        ..Default::default()
+    };
+    pose.set_node(base_node, 0, 0);
+    pose.set_node(wound_node, 1, 1 << 2);
+    pose.set_node_seq(base_node, 0);
+    let mut stand = clip(0, 1, true);
+    stand.seq_index = 0;
+    let mut wound = clip(8, 2, false);
+    wound.seq_index = 1;
+    let model = ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![stand, wound],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let constant = |v: f32| benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, v)],
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![Some(constant(1.0)), Some(constant(0.0))])
+        .expect("a loop");
+    let track = AttachmentVisibility(std::sync::Arc::new(
+        benilla_formats::AttachmentVisibility::with_bones(vec![Some((1, loops))]),
+    ));
+    let unit = app
+        .world_mut()
+        .spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimDriver::default(),
+            SecondaryAnimNodes::default(),
+            SceneAnimLinked(true),
+            track,
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            AttachedSlot(0),
+            AnimationPlayer::default(),
+        ))
+        .id();
+    let parked = |app: &App| app.world().entity(child).contains::<AnimParked>();
+    let hidden =
+        |app: &App| app.world().entity(child).get::<Visibility>() == Some(&Visibility::Hidden);
+    app.update();
+    assert!(!parked(&app) && !hidden(&app), "the base sequence shows");
+    app.world_mut().write_message(WoundAnim { entity: unit });
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<SecondaryAnimNodes>(unit)
+            .expect("the driver writes the secondaries")
+            .nodes[0],
+        Some(wound_node),
+        "the real driver write armed the wound node as the bone's secondary"
+    );
+    assert!(
+        !parked(&app) && !hidden(&app),
+        "the record byte samples the base sequence, not the wound's masked secondary"
+    );
+}
+
 /// A CharProc-11 rate-override node refuses every flinch, by its presence: kit 3071 at rate 1.0
 /// closes the gate like a freeze at 0.0.
 #[test]

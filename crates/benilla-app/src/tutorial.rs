@@ -151,16 +151,6 @@ impl Tutorials {
         self.acknowledged = Some(bytes.to_vec());
     }
 
-    /// The bring-up: both banks zeroed if present (the bit count stays).
-    fn world_enter(&mut self) {
-        for bank in [&mut self.fire_once, &mut self.acknowledged]
-            .into_iter()
-            .flatten()
-        {
-            bank.iter_mut().for_each(|b| *b = 0);
-        }
-    }
-
     /// The trigger's head (`0x530840`): no bank A, or its bit set (or past the bank), is nothing
     /// (`0x53084a`, `0x53086f`); off, the bit is set and the tutorial flagged (`0x530889`).
     fn head(&mut self, id: u32) -> Head {
@@ -440,15 +430,15 @@ pub(crate) fn swim_start(commands: &mut Commands) {
     });
 }
 
-/// The world-enter bring-up: the banks zeroed, then the bank captured during the login handshake
-/// applied if there was one, ahead of the entry's own triggers ([`queue_world_enter`]).
+/// The world-enter bring-up: the flags read at character select applied if there were any, ahead of
+/// the entry's own triggers ([`queue_world_enter`]). With none the banks stand as they are: only
+/// the packet (`0x530920`) and the verbs write them, and a server sends it once a connection.
 fn on_world_enter(
     mut entered: MessageReader<EnteredWorldMessage>,
     mut tutorials: ResMut<Tutorials>,
     cvars: Option<Res<crate::cvars::Cvars>>,
 ) {
     for e in entered.read() {
-        tutorials.world_enter();
         // `0x5303a0`: the completed list comes back out of `flaggedTutorials`.
         if let Some(value) = cvars.as_ref().and_then(|c| c.get("flaggedTutorials")) {
             tutorials.completed = benilla_ui::script::decode_tracked(value);
@@ -690,19 +680,27 @@ mod tests {
         );
     }
 
-    /// World enter zeroes present banks and keeps their size; the packet fills both.
+    /// The flags read at character select fill both banks at the world entry; a later entry on the
+    /// same connection brings none and leaves both as they are.
     #[test]
-    fn world_enter_zeroes_and_the_packet_fills() {
-        let mut t = Tutorials::default();
-        t.world_enter();
-        assert!(t.fire_once.is_none(), "no bank: nothing to zero");
-        t.apply_flags(&[0xFFu8; 4]);
-        t.world_enter();
-        let (a, b) = t.bits();
-        assert_eq!(a.unwrap(), &[0u8; 4]);
-        assert_eq!(b.unwrap(), &[0u8; 4]);
-        assert_eq!(bank_bit(a.unwrap(), 31), Some(false));
-        assert_eq!(bank_bit(a.unwrap(), 32), None, "past a 4-byte bank");
+    fn the_world_entry_applies_the_flags_and_keeps_the_banks_without_them() {
+        let mut app = App::new();
+        app.add_message::<EnteredWorldMessage>()
+            .init_resource::<Tutorials>()
+            .add_systems(Update, on_world_enter);
+        let mut enter = |tutorial_flags: Option<Vec<u8>>| {
+            app.world_mut()
+                .write_message(EnteredWorldMessage { tutorial_flags });
+            app.update();
+            let (a, b) = app.world().resource::<Tutorials>().bits();
+            (a.map(<[u8]>::to_vec), b.map(<[u8]>::to_vec))
+        };
+        assert_eq!(enter(None), (None, None), "no packet yet: no bank");
+        let mut flags = vec![0u8; 32];
+        flags[5] = 0x02; // Welcome
+        let filled = (Some(flags.clone()), Some(flags.clone()));
+        assert_eq!(enter(Some(flags)), filled);
+        assert_eq!(enter(None), filled, "back in on the same connection");
     }
 
     /// The verbs read the banks at the call: a `/reload`'s fresh VM reads the same banks with

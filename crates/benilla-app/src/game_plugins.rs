@@ -126,6 +126,7 @@ impl PluginGroup for GamePlugins {
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
             .add(crate::go_difficulty::plugin)
+            .add(crate::occlusion::OcclusionPlugin)
             .add(crate::scene_keys::plugin)
             .add(PlayerPlugin)
             .add(crate::screen_fade::ScreenFadePlugin)
@@ -1222,7 +1223,7 @@ pub(crate) mod schedule_tests {
     // Both are intentional: the observer reacts only to CVar changes, while the limiter must run
     // every frame to enforce the reference client's sleep-based cap.
     const FRAME_FLOOR: &[(&str, usize, usize)] = &[
-        // Counts `gate_doodad_anim`, every frame: a doodad's animation stops while it is not drawn.
+        // Counts `gate_doodad_anim`, every frame: a doodad's animation follows the culls' list.
         // Counts the four destructible-building systems, each gated on its component.
         ("Update", 538, 515),
         // Counts `apply_host_sequence` (ship state -> props), gated on `Changed<HostSequence>`.

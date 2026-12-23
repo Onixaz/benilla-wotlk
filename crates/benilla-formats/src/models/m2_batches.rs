@@ -312,16 +312,28 @@ pub fn parse_m2_render_submeshes(
             continue;
         }
         let tex_record = model
-            .raw_data
-            .texture_lookup_table
-            .get(batch.texture_combo_index as usize)
-            .and_then(|&ti| model.textures.get(ti as usize));
+            .texture_index(batch.texture_combo_index as usize)
+            .and_then(|ti| model.textures.get(ti as usize));
         // The record's address mode (`flags & 0x1/0x2`); repeat without a record.
         let (wrap_x, wrap_y) = tex_record.map_or((true, true), |t| (t.wrap_x, t.wrap_y));
         let (texture, skin_slot, char_slot, icon_slot) = tex_record
             .map(|t| resolve_texture(t, dir, skins))
             .unwrap_or((None, None, None, false));
         let material = model.materials.get(batch.material_index as usize);
+        // A layered batch's transparent pick reads the material its layer count below its own
+        // (`0x821f32`-`0x821f47`); a base blending above AlphaKey is transparent at every alpha
+        // (`0x821f4c`-`0x821f68`).
+        let base_material = if batch.material_layer == 0 {
+            material
+        } else {
+            // 12340 subtracts unchecked (`0x821f3e`); a layer count above the index reads its own.
+            batch
+                .material_index
+                .checked_sub(batch.material_layer)
+                .and_then(|i| model.materials.get(i as usize))
+                .or(material)
+        };
+        let always_transparent = base_material.is_some_and(|m| m.blend_mode.bits() > 1);
         // The one-stage modulate on the first UV set, and an opaque batch's `Combiners_Opaque`,
         // are the plain textured draw; any other effect rides a [`Combiner`].
         let plain = !effect.stage0_t2
@@ -586,6 +598,7 @@ pub fn parse_m2_render_submeshes(
             sub.combiner = combiner.clone();
             sub.hit_test = hit_test;
             sub.hit_skip = hit_skip;
+            sub.always_transparent = always_transparent;
             sub.sort = Some(BatchSort {
                 model_depth: model.global_flags & 0x10 != 0,
                 priority_plane: batch.priority_plane(),
@@ -605,7 +618,12 @@ pub fn parse_m2_render_submeshes(
                 sub.uvs2 = globals
                     .iter()
                     .map(|&g| {
-                        let t = &model.vertices[g as usize].tex_coords2;
+                        let v = &model.vertices[g as usize];
+                        let t = if effect.stage1_t1 {
+                            &v.tex_coords
+                        } else {
+                            &v.tex_coords2
+                        };
                         [t.x, t.y]
                     })
                     .collect();
@@ -746,10 +764,8 @@ pub fn m2_sequence_visible_textures(model: &M2Model, anim_id: u16) -> Option<Vec
             continue;
         }
         let Some(tex) = model
-            .raw_data
-            .texture_lookup_table
-            .get(b.texture_combo_index as usize)
-            .and_then(|&t| model.textures.get(t as usize))
+            .texture_index(b.texture_combo_index as usize)
+            .and_then(|t| model.textures.get(t as usize))
         else {
             continue;
         };

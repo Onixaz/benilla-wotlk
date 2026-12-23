@@ -3,9 +3,9 @@
 //! groups found without reading flags, and the two cross-tabulated.
 //! `cargo run -p benilla-formats --example wmo_antiportal_census`
 //!
-//! 15 shipped groups are batch-less, and no bit singles them out. The 1.12 client has no antiportal
-//! branch on the group flags (the only bits above `0x10000` it tests are `0x40000` and `0x20000`),
-//! so a batch-less group is invisible geometry, not an occluder. Flags are MOGP's own 32 bits at
+//! 15 shipped groups are batch-less, and no bit singles them out: a batch-less group is invisible
+//! geometry, not an occluder. 12340 knows an antiportal by its MOGN name instead (`0x7d842c`), and
+//! such groups do have batches. Flags are MOGP's own 32 bits at
 //! `+0x08`, in every shipped group a superset of the MOGI copy. Output is Blizzard data: never
 //! commit it.
 

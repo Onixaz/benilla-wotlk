@@ -114,6 +114,8 @@ impl BoothInstance {
             // A booth is never interior-classified: its light is the scene's own rig.
             bake_blend: None,
             zfill: twins.zfill.clone(),
+            always_transparent: false,
+            instance_alpha: 1.0,
         })
     }
 }
@@ -241,14 +243,14 @@ impl BoothRig {
     /// Commits the pose buffer onto the booth root with `StageRig`, together, so the world-view
     /// parker never sees a booth `RigPose` without the marker that exempts it.
     /// The bake draws in this paint (`0x4a8720`), after Bevy's passes: its subtree takes its
-    /// transforms, flags and bounds at the sync point that lands it.
+    /// transforms and bounds at the sync point that lands it.
     pub(super) fn finish(self, commands: &mut Commands) {
         if let Some(rig) = self.rig {
             commands.entity(self.root).insert((rig, super::StageRig));
         }
         commands
             .entity(self.root)
-            .queue(crate::model_frame::settle_scene);
+            .queue(crate::model_frame::pose_scene);
     }
 }
 
@@ -343,6 +345,8 @@ pub(super) fn spawn_booth_effects(
                     light_node: None,
                     // The bake ranks its attached models' batches in its own group.
                     sort_group: None,
+                    // A booth model is not in the world's scene animate list.
+                    link_root: None,
                 },
                 benilla_world::particles::EmitClock::Pinned, // an item's effects loop forever
             ) else {
@@ -422,6 +426,8 @@ pub(super) fn spawn_booth_own_emitters(
                 // A booth bake has no appear or despawn ramp and no self-avatar feather.
                 alpha: None,
                 sort_group: Some(root.to_bits()),
+                // A booth model is not in the world's scene animate list.
+                link_root: None,
             },
             // A booth loops its one authored clip forever, as a doodad does.
             benilla_world::particles::EmitClock::Pinned,
@@ -1063,47 +1069,24 @@ pub(super) fn face_booth_billboards(
 /// `0x82f26e`). `A <= 0` hides it, since the reference culls before reading the blend mode; while
 /// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
 /// 1 its steady material.
-/// The alpha field is written alone, keeping the rig slot. A flag change updates the part's view
-/// membership in the same call, after the booth pass's seen set was built. Writes on change only.
+/// The alpha field is written alone, keeping the rig slot. Writes on change only.
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn push_booth_mat_alpha(
     alphas: Res<crate::model_frame::ModelFrameAlphas>,
     mut parts: Query<
         (
-            Entity,
             &BoothMatAlpha,
             Option<&benilla_world::doodad_anim::MatAnim>,
             &mut bevy::mesh::MeshTag,
             &mut Visibility,
-            Option<&ChildOf>,
-            &mut InheritedVisibility,
-            &mut bevy::camera::visibility::ViewVisibility,
-            Option<&bevy::camera::visibility::VisibilityClass>,
-            Option<&RenderLayers>,
             Option<&FadeMaterials>,
             Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
         ),
         With<BoothMatAlpha>,
     >,
-    parents: Query<&InheritedVisibility, Without<BoothMatAlpha>>,
-    mut views: Query<crate::model_frame::SceneViewNode, With<super::BoothCam>>,
 ) {
-    for (
-        entity,
-        marker,
-        anim,
-        mut tag,
-        mut vis,
-        child_of,
-        mut flag,
-        mut seen,
-        class,
-        layers,
-        fm,
-        mat,
-    ) in &mut parts
-    {
+    for (marker, anim, mut tag, mut vis, fm, mat) in &mut parts {
         let anim_alpha = anim.map_or(1.0, |a| a.current);
         let pane_alpha = marker
             .slot
@@ -1116,27 +1099,9 @@ pub(super) fn push_booth_mat_alpha(
         } else {
             Visibility::Hidden
         };
-        let mut toggled = false;
+        // The part draws with its model frame in this paint (`0x4a8720`), which lists it after.
         if *vis != want {
             *vis = want;
-            // The part draws with its model frame in this paint (`0x4a8720`), after Bevy's
-            // visibility propagation: a part, a leaf, takes its flag here.
-            let parent = child_of.and_then(|c| parents.get(c.parent()).ok().copied());
-            let next = crate::pass_now::inherited(&vis, parent);
-            if *flag != next {
-                flag.set_if_neq(next);
-                toggled = true;
-            }
-        }
-        if toggled {
-            crate::model_frame::settle_subject(
-                &mut views,
-                entity,
-                layers,
-                class,
-                flag.get(),
-                &mut seen,
-            );
         }
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
         if tag.0 != bits {
@@ -2119,9 +2084,9 @@ mod tests {
     }
 
     /// A part whose combined alpha rises above or falls to zero enters or leaves the booth
-    /// camera's seen set in the same call, after the booth pass built it.
+    /// camera's visible list in the same frame.
     #[test]
-    fn a_booth_part_visibility_toggle_updates_the_seen_set_in_the_same_call() {
+    fn a_booth_part_visibility_toggle_updates_the_visible_list_in_the_same_frame() {
         use crate::ui_pass::ModelSlot;
         let mut app = App::new();
         app.init_resource::<crate::model_frame::ModelFrameAlphas>();
@@ -2129,7 +2094,14 @@ mod tests {
             .resource_mut::<crate::model_frame::ModelFrameAlphas>()
             .0
             .insert(ModelSlot::Booth("paperdoll"), 1.0);
-        app.add_systems(Update, push_booth_mat_alpha);
+        app.add_systems(
+            Update,
+            (
+                push_booth_mat_alpha,
+                benilla_world::scene_draw::fill_layer_views,
+            )
+                .chain(),
+        );
         let layer = RenderLayers::layer(9);
         let cam = app
             .world_mut()

@@ -74,7 +74,7 @@ fn fire_entity_census(world: &mut World) {
                 .filter_map(|id| components.get_info(*id))
                 .map(|c| c.name().shortname().to_string())
                 .collect();
-            // `vis=y`: bevy's `check_visibility` sweeps these rows once per active camera.
+            // `vis=y`: rows with a draw flag, whose change the renderer's extraction reads.
             let in_vis_population = full.iter().any(|n| n == "ViewVisibility");
             let signal: Vec<String> = full
                 .iter()

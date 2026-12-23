@@ -53,8 +53,8 @@ pub use spawn::{
 };
 // The position queries and the area authority.
 pub use facets::{
-    answer_hash, FacetMap, FacetModels, FacetObject, FacetObjects, FacetTile, FacetWmoObject,
-    FacetWmoObjects, WorldFacets,
+    answer_hash, chunk_add_order, AreaOrder, DoodadChunkRef, FacetMap, FacetModels, FacetObject,
+    FacetObjects, FacetTile, FacetWmoObject, FacetWmoObjects, WorldFacets,
 };
 use queries::update_current_area;
 pub use queries::{
@@ -179,6 +179,8 @@ pub struct Placements {
     /// Bumped wherever a placement or prop gains its [`spawn::Sleeper`]: with
     /// [`Self::spawn_epoch`], the dormant table's inputs. A prop's spawn moves no spawn epoch.
     sleeper_epoch: u64,
+    /// The next WMO placement's place in the map object defs' prepare order (`0x7bf120` tail-links each def at `0x7bf1a5`, `0x7b6110` walks it at `0x7b6135`), stamped at registration.
+    next_placement_order: u32,
 }
 
 impl Placements {
@@ -214,6 +216,11 @@ struct Placement {
     doodad_set: u16,
     /// The MODF name set (WMOs only): the placement's `WMOAreaTable.NameSetID`.
     name_set: u16,
+    /// The MDDF entry's flags (M2 doodads only): flag `0x1` sets the doodad def's flag `0x800`
+    /// (`0x7beda0`/`0x7beda6`), which skips the scene add's distance fade (`0x791d65`/`0x791d6a`).
+    mddf_flags: u16,
+    /// The WMO def's place in the prepare order (`0x7b6110`); zero for an M2 doodad.
+    placement_order: u32,
     /// WMO doodad props, resolved when the root loads and spawned as each M2 arrives.
     doodads: Vec<WmoDoodadInst>,
     /// The building's portal instance, held so later props cull with the group that owns them.
@@ -475,6 +482,7 @@ impl Plugin for TerrainPlugin {
                 merge::log_blob_vis
                     // An instrument with no 12340 counterpart, with the render that reads the cull.
                     .in_set(crate::schedule::WorldWork::Render)
+                    .before(crate::scene_draw::ViewFill)
                     .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )
@@ -506,13 +514,15 @@ impl Plugin for TerrainPlugin {
             )
             // Ungated, so the density tracker never misses a boot-time config apply.
             .add_systems(
-                Update,
-                // The world at the camera (`0x7831a0` at `0x4faadf`): the detail doodads' pools refill
-                // in the scene render (`0x7b2a80` at `0x79a946`), after the objects' shade samples
-                // the same streamer (`0x7a06a0` at `0x7a1e44`, from `0x4faa74`).
+                PostUpdate,
+                // The scene render's head (`0x79a870`): the detail doodads' pools refill
+                // (`0x7b2a80` at `0x79a946`), ahead of the sort-table cull (`0x79a790` at
+                // `0x79aa56`), the sorted models (`0x793450` at `0x79ab2f`) and the time advance
+                // (`0x81c9c0` at `0x79ac08`); the shade sample runs in the world update ahead
+                // (`0x7a06a0` at `0x7a1e44`).
                 rescatter_clutter
-                    .in_set(crate::schedule::WorldWork::Update)
-                    .after(crate::entity_shade::update_ground_shade),
+                    .in_set(crate::schedule::WorldWork::Scene)
+                    .before(crate::schedule::SceneModels),
             )
             .add_systems(
                 Update,
@@ -862,7 +872,19 @@ fn stream_terrain(
         let mut liquid_ents = Vec::new();
         spawn_liquids(
             &mut commands,
-            adt.chunks.iter().flat_map(|c| c.liquids.iter()),
+            adt.chunks.iter().flat_map(|c| {
+                let (mut lo_x, mut lo_y) = (f32::MAX, f32::MAX);
+                let (mut hi_x, mut hi_y) = (f32::MIN, f32::MIN);
+                for p in &c.positions {
+                    lo_x = lo_x.min(p[0]);
+                    lo_y = lo_y.min(p[1]);
+                    hi_x = hi_x.max(p[0]);
+                    hi_y = hi_y.max(p[1]);
+                }
+                let square = [lo_x, lo_y, hi_x, hi_y];
+                let chunk = (tx as u32 * 16 + c.index_x, ty as u32 * 16 + c.index_y);
+                c.liquids.iter().map(move |lq| (lq, square, chunk))
+            }),
             liquid_assets.as_deref(),
             &mut meshes,
             &mut liquid_ents,
@@ -1031,6 +1053,8 @@ fn register_doodad<'a>(
             spawned: false,
             doodad_set: 0, // M2 doodads carry no doodad set
             name_set: 0,
+            mddf_flags: d.flags,
+            placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,
@@ -1049,6 +1073,8 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
         return;
     }
     let handle: Handle<WmoModel> = asset_server.load(wmo_url(&w.model));
+    let placement_order = placements.next_placement_order;
+    placements.next_placement_order += 1;
     placements.by_id.insert(
         w.unique_id,
         Placement {
@@ -1062,6 +1088,8 @@ fn register_wmo(placements: &mut Placements, asset_server: &AssetServer, w: &Wmo
             spawned: false,
             doodad_set: w.doodad_set,
             name_set: w.name_set,
+            mddf_flags: 0, // not an MDDF doodad
+            placement_order,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,
@@ -1505,6 +1533,8 @@ mod straddler_tests {
             spawned: true,
             doodad_set: 0,
             name_set: 0,
+            mddf_flags: 0,
+            placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,

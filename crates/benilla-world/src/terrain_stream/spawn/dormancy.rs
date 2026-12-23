@@ -212,7 +212,6 @@ pub(super) fn entity_tail(
         sort_group,
         host,
         ents.first().copied(),
-        fade,
     );
     for &e in ents.iter() {
         commands.entity(e).insert((**object).clone());
@@ -240,7 +239,43 @@ mod tests {
             center: Vec3::ZERO,
             instance: None,
             room: None,
+            no_fade: false,
         }
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips only the feather; the cull's fade-level
+    /// skip (`0x7999bc`) still cuts the placement past its level's far edge, so it sleeps there.
+    #[test]
+    fn a_no_fade_placement_sleeps_past_its_far_edge() {
+        let mut f = gate(0.5); // fade level 0: far 30 yd
+        f.no_fade = true;
+        assert!(sleepy(&f), "a banded placement still sleeps");
+        assert!(
+            near(Vec3::new(31.0, 0.0, 0.0), &f, WAKE_MARGIN),
+            "inside its band plus the wake margin"
+        );
+        assert!(!near(Vec3::new(100_000.0, 0.0, 0.0), &f, WAKE_MARGIN));
+        assert!(!near(Vec3::new(100_000.0, 0.0, 0.0), &f, SLEEP_MARGIN));
+        let s = Sleeper {
+            mask: Vec::new(),
+            awake: true,
+            live: Vec::new(),
+            fade: f,
+            shade: ShadeSel::Matte,
+            object: Arc::new(WorldObject {
+                kind: crate::model_render::ModelKind::Doodad,
+                label: String::new(),
+                id: 0,
+                detail: String::new(),
+            }),
+            radius: 1.0,
+            center: Vec3::ZERO,
+            anim_bound: None,
+            interior_slot: None,
+        };
+        let row = DormantRow::new(1, None, &s);
+        assert_eq!(row.wake, (30.0 + WAKE_MARGIN) * (30.0 + WAKE_MARGIN));
+        assert_eq!(row.sleep, (30.0 + SLEEP_MARGIN) * (30.0 + SLEEP_MARGIN));
     }
 
     /// The flat judge flips a row exactly where [`near`] does, with the sleep edge's hysteresis.

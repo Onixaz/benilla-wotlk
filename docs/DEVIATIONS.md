@@ -242,6 +242,21 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
   `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
+## Performance gates
+
+Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
+12340 would show on screen, and none stops a rig 12340's culls set animating.
+
+| Where | 12340 | benilla |
+|---|---|---|
+| Static doodads (`crates/benilla-world/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
+| Terrain (`crates/benilla-world/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
+| A kept model's batches (`crates/benilla-world/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
+| A culled rig (`crates/benilla-app/src/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
+| A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
+| A left-out doodad's batches (`crates/benilla-world/src/model_render/visibility.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
+| A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
+
 ## Bugs in 12340
 
 Where 12340's code does something other than what it is written to do, benilla does what the code
@@ -560,6 +575,26 @@ means and records the difference here.
   re-bind).
 - **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
   so targeting a unit mid-cast shows its cast bar at once.
+
+### Occlusion volumes: bounds starting from the zero box
+
+- **12340:** The volume-list build (`0x7cd850` calls `0x7ccd20` once, at `0x7cd87a`) min/maxes each
+  static volume's vertices into the bounding box left in its table entry (`0x00af0048` onward, one
+  box per 0x28-byte entry) rather than starting from a vertex. The boxes are zero in the image, so
+  every box keeps the origin (`0x7ccd50`-`0x7ccdbc` only widens it with the vertices). The
+  frustum box test at `0x7cd8d0` then treats the volume as reaching the origin, and a volume the
+  view frustum misses can still be added when its box spans toward the origin.
+- **benilla:** takes each volume's bounds from its vertices alone (`bounds_of`), so the box is the
+  polygon's own and the frustum test culls it as written.
+
+### Model batch transparency: a layer count above the material index
+
+- **12340:** The scene animate's transparent pick reads a layered batch's base material at the
+  batch's material index minus its layer count (`0x821f32`-`0x821f40`) with no check that the layer
+  count is at most the index. A model whose layer count is larger gets a negative index and reads
+  a blend mode from before the material array (`0x821f4c`). Shipped models keep the layer count at
+  or below the index.
+- **benilla:** a layer count above the index picks the batch's own material.
 
 ### Area query: a Map.dbc row that is absent or out of range
 

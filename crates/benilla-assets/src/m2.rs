@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use benilla_formats::{
-    hand_grip_finger_poses, parse_m2_animations, parse_m2_attachments, parse_m2_bounds,
-    parse_m2_collision_hull, parse_m2_global_sequence_bones, parse_m2_lights,
-    parse_m2_particle_emitters, parse_m2_portrait_camera, parse_m2_render_submeshes,
-    parse_m2_ribbon_emitters, parse_m2_skeleton, CollisionMesh, M2Bounds, M2Light,
-    ParticleEmitterDef,
+    hand_grip_finger_poses, parse_m2_animations, parse_m2_attachment_visibility,
+    parse_m2_attachments, parse_m2_bounds, parse_m2_collision_hull, parse_m2_global_sequence_bones,
+    parse_m2_lights, parse_m2_particle_emitters, parse_m2_portrait_camera,
+    parse_m2_render_submeshes, parse_m2_ribbon_emitters, parse_m2_skeleton, CollisionMesh,
+    M2Bounds, M2Light, ParticleEmitterDef,
 };
 use bevy::animation::graph::AnimationGraph;
 use bevy::asset::io::Reader;
@@ -63,6 +63,9 @@ pub struct M2Model {
     pub sequences: Vec<M2SequenceInfo>,
     /// Attachment points (hands, sheaths), each on its bone.
     pub attachments: Vec<ModelAttachment>,
+    /// Each attachment's visibility track baked per sequence slot (`0x82e550` -> `0x82e5b8`):
+    /// the child walk's slot byte (`0x828f50`).
+    pub attachment_visibility: std::sync::Arc<benilla_formats::AttachmentVisibility>,
     /// The event table's positional markers, queried by 4CC, first match.
     pub markers: Vec<crate::ModelMarker>,
     /// The unit-frame portrait camera, `cameraLookup[0]`, rendered as authored: `lookAt` and the
@@ -441,6 +444,7 @@ impl AssetLoader for M2ModelLoader {
         // Attachments, markers and clip events all take the pivots the joints were built from.
         let attachments =
             build_attachments(&parse_m2_attachments(&m2), &skeleton_pivots(&skeleton_raw));
+        let attachment_visibility = std::sync::Arc::new(parse_m2_attachment_visibility(&m2));
         let markers = crate::model::build_markers(
             &benilla_formats::parse_m2_event_markers(&m2),
             &skeleton_pivots(&skeleton_raw),
@@ -645,9 +649,11 @@ impl AssetLoader for M2ModelLoader {
             // Global-sequence channels alone earn `ModelAnimations` (the `GlobalSeqOnly` tier).
             let global_bones = build_global_bones(&parse_m2_global_sequence_bones(&m2), &skeleton);
             // A model animates if a bone poses, a global sequence runs, or something samples the
-            // sequence clock: emitters, ribbons, or a material's alpha, colour or UV loop.
+            // sequence clock: emitters, ribbons, an attachment's visibility track, or a material's
+            // alpha, colour or UV loop.
             let samples_sequence = !emitters.is_empty()
                 || !ribbons.is_empty()
+                || !attachment_visibility.is_empty()
                 || submeshes
                     .iter()
                     .any(|s| s.alpha_anim.is_some() || s.uv_anim.is_some() || s.rgb_anim.is_some());
@@ -722,6 +728,7 @@ impl AssetLoader for M2ModelLoader {
             idle_seq_bounds,
             sequences: sequence_infos,
             attachments,
+            attachment_visibility,
             markers,
             portrait_camera,
             camera0,

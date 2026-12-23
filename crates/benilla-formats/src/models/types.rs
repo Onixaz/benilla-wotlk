@@ -293,6 +293,10 @@ pub struct RenderSubmesh {
     /// batch flag `0x08`. An entity pick's modes 0 and 4 apply no blend filter, so this, not
     /// [`Self::hit_test`], is all a GameObject's or unit's part is judged by. M2 only.
     pub hit_skip: bool,
+    /// The reference's transparent pick's base-material term: the batch draws in the transparent
+    /// pass at every alpha when the material its layer count below its own (`0x821f32`-`0x821f47`)
+    /// blends above AlphaKey (`0x821f4c`-`0x821f68`).
+    pub always_transparent: bool,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each
@@ -390,8 +394,9 @@ pub struct Combiner {
     pub wrap2: (bool, bool),
     /// Stage 0 reads the second UV set (`Diffuse_T2`).
     pub stage0_t2: bool,
-    /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`), else the second UV set
-    /// (`Diffuse_T1_T2`).
+    /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`), else [`RenderSubmesh::uvs2`]: the
+    /// second UV set (`Diffuse_T1_T2`), or the first over a sphere-mapped stage 0
+    /// (`Diffuse_Env_T2`).
     pub stage1_env: bool,
     /// Stage 1's texture transform, `None` where it holds still or reads the sphere map.
     pub uv1: Option<StageUv>,
@@ -520,6 +525,7 @@ impl Default for RenderSubmesh {
             sort: None,
             hit_test: false,
             hit_skip: false,
+            always_transparent: false,
         }
     }
 }
