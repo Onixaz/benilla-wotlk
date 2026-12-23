@@ -204,6 +204,28 @@ fn state_anim(f: &Frame<'_>) -> Option<u16> {
     })
 }
 
+/// A living seated passenger's picks ahead of its seat's upper anim (`0x7485b0`), each played on
+/// the torso over the seat's lower anim (`0x738e88`-`0x738edb`), in the chooser's order: the loot
+/// kneel (`0x724280`), the Ready idle (`0x71e0d0`), the ranged idle (`0x714f90`), the state emote
+/// (`0x7171c0`). The id asked for, and whether it plays once and holds its last frame: a re-pick
+/// over Loot offers no anim, nor one over the Load (`0x714fc0`).
+pub(super) fn seated_pick(f: &Frame<'_>, drv: &AnimDriver) -> Option<(u16, bool)> {
+    if f.looting {
+        return Some((select::LOOT, true));
+    }
+    if f.engaged {
+        return Some((ready_anim(f.wielded.and_then(|w| w.armed_main())), false));
+    }
+    if select::ranged_idle_gate(f.auto_repeat, drv.sheath_cur) {
+        let load = select::ranged_load_anim(f.wielded.and_then(|w| w.ranged));
+        return Some((load, select::is_ranged_load(load)));
+    }
+    // A Stand asked for goes nowhere (`0x738ec3`).
+    state_anim(f)
+        .filter(|&id| id != STAND)
+        .map(|id| (id, false))
+}
+
 /// Whether a re-pick cuts the full-body one-shot of `mode`: it does, but over a pose, which picks
 /// its own id again.
 pub(super) fn swing_repicks(mode: Mode) -> bool {
@@ -301,7 +323,11 @@ pub(super) fn run(
     }
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
     let key = PickKey::of(&f, drv, player);
-    let prev_key = drv.pick_key;
+    // An end is the event, not the play after it.
+    let prev_key = drv.pick_key.map(|p| PickKey {
+        base_done: p.base_done && key.base_done,
+        ..p
+    });
     // A seat's own change to state 0 re-picks nothing (`0x748e2e`); any other event of the pass runs
     // behind it, as the movement idle follows the passengers' walk that ended the seat (`0x74b07a`).
     let past_seat = !replayed
@@ -751,6 +777,21 @@ pub(super) fn run(
                 drv.anim_stand_state = mv.stand_state;
                 return;
             }
+            // The tier transition's own anim is on the base, and its end is all that came: it plays
+            // the default pick alone (`0x73ba51`).
+            let settling = drv
+                .gait
+                .is_some_and(|g| select::behavior_of(g, catalog) == select::SETTLE);
+            let settled = settling
+                && prev_key.is_some_and(|p| {
+                    !p.base_done
+                        && key.base_done
+                        && key
+                            == PickKey {
+                                base_done: true,
+                                ..p
+                            }
+                });
             let torso = drv.torso_anim(tr, anims);
             // The move events play JumpStart (37) and Fall (40) directly through `0x7385c0`
             // (`0x73ed7f`, `0x73edab`, `0x73eedd`), not the chooser: they cut a held Birth or
@@ -830,7 +871,7 @@ pub(super) fn run(
                 }
                 return;
             }
-            if let Some(sp) = special.filter(|_| !claimed) {
+            if let Some(sp) = special.filter(|_| !claimed && !settled) {
                 drv.mode = enter_special(
                     &mut drv.arm,
                     sp,
@@ -907,6 +948,11 @@ pub(super) fn run(
                     }
                     _ => cands,
                 };
+                let cands = if settled {
+                    select::idle_fallback(&turning)
+                } else {
+                    cands
+                };
                 let load_cands;
                 let cands: &[u16] = match load_pick {
                     Some(id) if cands == select::idle_fallback(&turning) => {
@@ -946,6 +992,11 @@ pub(super) fn run(
                     }
                     None => cands,
                 };
+                // The default pick leaves the tier transition's own anim to its end
+                // (`0x71e385`-`0x71e398`).
+                if settling && !key.base_done && cands == select::idle_fallback(&turning) {
+                    return;
+                }
                 // The first anim-kit effect that qualifies replaces the pick, the submerge stage's
                 // included, as 12340's `0x7385c0` runs `0x71e400` on every base play: without
                 // `0x800000`, anim above 0 and the state stage's `0x1000`. Deviation: a mounted
@@ -1093,12 +1144,13 @@ pub(super) fn stow_for_stand(
     }
 }
 
-/// A direct base play from the stand-state edge (`0x73f112`, `0x73f18d`, `0x73f199`): the request
+/// A direct base play from the stand-state edge (`0x73f112`, `0x73f18d`, `0x73f199`) or a tier
+/// transition's end (`0x73b98c`-`0x73b996`): the request
 /// through the live override (`0x7385c0`, `0x71e400`) and the unit's tier (`0x73876f`), armed as
 /// the Gait target so a one-shot holds to its end. The base-animation lock's refusals
 /// (`0x7386a1`-`0x7386f3`) leave the mode untouched.
 #[allow(clippy::too_many_arguments)]
-fn play_direct_base(
+pub(super) fn play_direct_base(
     drv: &mut AnimDriver,
     tr: &mut AnimationTransitions,
     player: &mut AnimationPlayer,

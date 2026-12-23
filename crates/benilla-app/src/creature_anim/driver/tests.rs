@@ -4956,12 +4956,21 @@ mod base_anim_lock {
             "ToFly must not be cut by the takeoff's 0 -> FORWARD flag edge"
         );
 
-        // Once `ToFly` finishes, the lock releases and the moving gait takes over.
+        // Once `ToFly` finishes, the lock releases for Settle (`0x73b98c`), here a Stand, and its end
+        // for the default pick (`0x73ba51`); the moving gait takes over at the next move event.
         app.world_mut()
             .entity_mut(unit)
             .get_mut::<AnimationPlayer>()
             .unwrap()
             .stop(to_fly_node);
+        app.update();
+        let stand_node = AnimationNodeIndex::new(STAND_NODE as usize);
+        assert_eq!(main_node(&app, unit), Some(stand_node));
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FORWARD | move_flags::LEFT,
+            speed: 7.0,
+            ..Default::default()
+        });
         app.update();
         assert_eq!(main_node(&app, unit), Some(run_node));
 

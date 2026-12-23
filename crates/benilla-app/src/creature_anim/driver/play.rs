@@ -40,6 +40,15 @@ pub(super) enum HoldEnd {
     Submerge,
 }
 
+/// What [`end_finished`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LockEnd {
+    /// A tier transition, whose end plays an anim of its own (`0x73b5ac`-`0x73b5b8`).
+    Tier,
+    /// Any other lock.
+    Other,
+}
+
 /// A vehicle's own seat anim on its base (`0x756f80`), which closes the base play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SeatHold {
@@ -152,6 +161,13 @@ impl BaseArm {
             self.end(Bone::Base);
         }
         left
+    }
+
+    /// The ride loop on the base.
+    fn ride(&self) -> Option<u16> {
+        self.held[Bone::Base as usize]
+            .filter(|_| self.seat == Some(SeatHold::Ride))
+            .map(|(id, _)| id)
     }
 
     /// Whether every play takes the whole body (`0x738aa8`).
@@ -277,17 +293,17 @@ pub(super) fn loop_ran_out(
 }
 
 /// Ends the sequences that played out (`0x73bbd0`), but a held Birth or Submerge, whose end is
-/// [`BaseArm::hold_ended`]'s. Whether the base let a lock go, whose end re-picks (`0x73b510`).
+/// [`BaseArm::hold_ended`]'s. The lock the base let go, whose end re-picks (`0x73b510`).
 pub(super) fn end_finished(
     drv: &mut AnimDriver,
     tr: &AnimationTransitions,
     player: &AnimationPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
-) -> bool {
+) -> Option<LockEnd> {
     // Nothing waits on an end, or the model's clock is stopped.
     if drv.arm.frozen || !drv.arm.locked() && drv.arm.latch.is_none() {
-        return false;
+        return None;
     }
     if drv.overlay.is_some_and(|ov| {
         player
@@ -296,18 +312,56 @@ pub(super) fn end_finished(
     }) {
         drv.arm.end(Bone::Key);
     }
-    let Some((id, bit)) = drv.arm.held[Bone::Base as usize].filter(|_| !drv.arm.holds()) else {
-        return false;
-    };
+    let (id, bit) = drv.arm.held[Bone::Base as usize].filter(|_| !drv.arm.holds())?;
     // A seat's ride loop replays at its end and holds on (`0x747980`).
     if drv.arm.seat == Some(SeatHold::Ride)
         || !oneshot_finished(player, anims, id, catalog) && !loop_ran_out(drv, tr, player)
     {
-        return false;
+        return None;
     }
     let seat = drv.arm.seat.is_some();
     drv.arm.end(Bone::Base);
-    bit != 0 || seat
+    match bit {
+        TIER_LOCK => Some(LockEnd::Tier),
+        _ => (bit != 0 || seat).then_some(LockEnd::Other),
+    }
+}
+
+/// The passengers' ride loops on their vehicle's base, past any lock (`0x756fd7`): a new one at
+/// once, over an enter or exit anim too (`0x748f91`); else the playing one again as its passes run
+/// out (`0x7573c7`), and one an enter or exit cut at that anim's end. 12340 bug, not kept:
+/// that end replays the ended anim in the ride's place (`0x7573c7`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn play_rides(
+    drv: &mut AnimDriver,
+    tr: &mut AnimationTransitions,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    rides: Option<&crate::vehicle::VehicleSeatLoop>,
+    relaxed: bool,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+) {
+    let seated = rides.map_or(&[][..], |r| &r.0);
+    let new = seated.iter().rfind(|r| !drv.rides.0.contains(r));
+    let id = match (new, drv.arm.seat) {
+        (Some(&(_, id)), _) => Some(id),
+        (None, None) => seated.last().map(|&(_, id)| id),
+        (None, Some(SeatHold::Ride)) => drv.arm.ride().filter(|_| drv.gait.is_none()),
+        (None, Some(SeatHold::Transit)) => None,
+    };
+    if drv.rides.0 != seated {
+        drv.rides.0 = seated.to_vec();
+    }
+    let Some(id) = id else {
+        return;
+    };
+    let hold = SeatHold::Ride;
+    if play_seat(drv, tr, player, anims, id, hold, relaxed, catalog, rng) {
+        drv.mode = Mode::Gait;
+        drv.gait = Some(id);
+        drv.deferred = None;
+    }
 }
 
 /// A seat's anim on its vehicle's base (`0x756fd7`), past every lock and as authored.

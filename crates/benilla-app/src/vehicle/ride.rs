@@ -96,6 +96,20 @@ impl VehicleSeatLoop {
     }
 }
 
+/// Ends `seat`'s whole-model ride loop on `vehicle` (`0x7577e0`).
+pub(super) fn end_ride_loop(commands: &mut Commands, vehicle: Entity, seat: u8) {
+    commands.queue(move |world: &mut World| {
+        let Ok(mut e) = world.get_entity_mut(vehicle) else {
+            return;
+        };
+        if e.get_mut::<VehicleSeatLoop>()
+            .is_some_and(|mut l| l.clear(seat))
+        {
+            e.remove::<VehicleSeatLoop>();
+        }
+    });
+}
+
 /// A seat anim column: `-1` and 506, the getters' "no anim", are none.
 fn seat_anim(id: i32) -> Option<u16> {
     u16::try_from(id).ok().filter(|&a| i32::from(a) != NO_ANIM)
@@ -362,18 +376,12 @@ pub(super) fn ride_seats(
                     commands.entity(entity).remove::<(SeatRide, SeatPose)>();
                 }
                 // Only this seat's own ride loop on the vehicle ends with the ride.
-                if let Ok((_, _, _, _, seat_loop, _, bone_anims)) = vehicles.get_mut(r.vehicle) {
-                    if let Some(kb) = r.loop_bone {
-                        if let Some(mut kba) = bone_anims {
-                            kba.stop(kb);
-                        }
-                    } else if let Some(mut seat_loop) = seat_loop {
-                        if seat_loop.clear(r.seat) {
-                            if let Ok(mut ec) = commands.get_entity(r.vehicle) {
-                                ec.remove::<VehicleSeatLoop>();
-                            }
-                        }
+                if let Some(kb) = r.loop_bone {
+                    if let Ok((.., Some(mut kba))) = vehicles.get_mut(r.vehicle) {
+                        kba.stop(kb);
                     }
+                } else {
+                    end_ride_loop(&mut commands, r.vehicle, r.seat);
                 }
                 continue;
             }
@@ -411,6 +419,10 @@ pub(super) fn ride_seats(
                 });
             }
             if state_changed {
+                // The ride's loop ends as the passenger leaves its seated state (`0x748a24`-`0x748aa6`).
+                if r.state == SEATED && r.loop_bone.is_none() {
+                    end_ride_loop(&mut commands, r.vehicle, r.seat);
+                }
                 // Entering the exit's pre-delay (state 4) switches to the exit's anims (`0x747b20`).
                 match pose {
                     Some(pose) => commands.entity(entity).insert(pose),
@@ -585,6 +597,73 @@ mod tests {
                 .is_none(),
             "the rider's visual is built again"
         );
+    }
+
+    /// A passenger whose exit begins ends its ride loop (`0x748a24`-`0x748aa6`), not another's.
+    #[test]
+    fn an_exits_pre_delay_ends_the_ride_loop() {
+        use bevy::ecs::system::RunSystemOnce;
+        const CART: u64 = 0x40d;
+        let mut w = World::new();
+        let cart = w
+            .spawn((
+                Vehicle {
+                    id: 36,
+                    raw_facing: 0.0,
+                },
+                GlobalTransform::default(),
+                VehicleSeatLoop(vec![(0, 111), (1, 112)]),
+            ))
+            .id();
+        let mut index = GuidIndex::default();
+        index.0.insert(CART, cart);
+        w.insert_resource(index);
+        let mut cat = benilla_formats::VehicleCatalog::default();
+        let mut seat_ids = [0; 8];
+        seat_ids[0] = 7;
+        cat.vehicles.insert(
+            36,
+            benilla_formats::VehicleRec {
+                id: 36,
+                seat_ids,
+                ..Default::default()
+            },
+        );
+        cat.seats.insert(7, seat());
+        w.insert_resource(VehicleTables {
+            catalog: std::sync::Arc::new(cat),
+            ..Default::default()
+        });
+        let anchor = w.spawn(SeatAnchor(Entity::PLACEHOLDER)).id();
+        let rider = w
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Player,
+                    display_id: Some(55),
+                    scale: 1.0,
+                },
+                GlobalTransform::default(),
+                Passenger {
+                    vehicle: CART,
+                    seat: 0,
+                    state: SEATED,
+                },
+                SeatRide {
+                    vehicle: cart,
+                    seat: 0,
+                    state: SEATED,
+                    anchor,
+                    local: Transform::default(),
+                    loop_bone: None,
+                },
+            ))
+            .id();
+        for (state, left) in [(SEATED, vec![(0, 111), (1, 112)]), (4, vec![(1, 112)])] {
+            w.entity_mut(rider).get_mut::<Passenger>().unwrap().state = state;
+            w.run_system_once(ride_seats).unwrap();
+            let rides = w.entity(cart).get::<VehicleSeatLoop>().unwrap();
+            assert_eq!(rides.0, left, "state {state}");
+        }
     }
 
     /// A seated unit's frame is the vehicle's as it moves, and our own carries its seat's tail

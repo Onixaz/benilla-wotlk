@@ -387,6 +387,10 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                      (bone {key_bone:?}, fixed {fixed:?}) at {now:.3} s"
                 );
                 wait.play(&mut commands, vehicle, anim, key_bone);
+                // An exit's anim on the whole model ends the seat's ride loop there (`0x7479e0`).
+                if !entering && key_bone.is_none() {
+                    super::ride::end_ride_loop(&mut commands, vehicle, side.seat);
+                }
                 commands.entity(e).insert(TransitWait {
                     start_s: now,
                     until_s: fixed.map(|f| now + f64::from(f)),
@@ -495,6 +499,8 @@ pub(super) struct VehicleWaits<'w, 's> {
             Option<&'static mut benilla_world::rig_anim::KeyBoneAnims>,
         ),
     >,
+    /// The vehicles whose model queues the anim until it loads.
+    loading: Query<'w, 's, (), With<crate::creature_anim::LoadSeat>>,
     anim_data: Option<Res<'w, crate::creature_anim::AnimData>>,
     anim_events: Option<MessageReader<'w, 's, crate::creature_anim::AnimSoundEvent>>,
     seq: Option<ResMut<'w, crate::creature_anim::PlaySeq>>,
@@ -585,8 +591,8 @@ impl VehicleWaits<'_, '_> {
             .is_ok_and(|(drv, player, tr, anims, _)| {
                 crate::creature_anim::oneshot_is_live(drv, player, tr, anims, catalog)
             });
-        // The play lands a frame after it is sent.
-        !live && waited > 0.1
+        // The play lands a frame after it is sent, or as the model loads.
+        !live && !self.loading.contains(w.vehicle) && waited > 0.1
     }
 }
 
@@ -1204,6 +1210,49 @@ mod tests {
         assert!(heard(&mut w)
             .iter()
             .any(|e| e == "UNIT_ENTERED_VEHICLE player true Mechanical  true 5"));
+    }
+
+    /// A server's exit whose seat plays an anim on the whole vehicle: the play ends the seat's own
+    /// ride loop there (`0x7479e0`), and the wait lasts while the vehicle's model loads
+    /// (`0x832ae4`), at most 3 s (`0x748070`).
+    #[test]
+    fn an_exits_vehicle_anim_ends_its_ride_loop_and_waits_out_a_loading_model() {
+        use crate::creature_anim::LoadSeat;
+        use crate::vehicle::VehicleSeatLoop;
+        let advance = |w: &mut World, ms| {
+            w.resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            w.run_system_once(track_passengers).unwrap();
+        };
+        for loading in [false, true] {
+            let (mut w, me, cart) = world();
+            let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
+            let seat = cat.seats.get_mut(&7).unwrap();
+            seat.flags |= 0x8_0000;
+            seat.vehicle_anims = [-1, 107, -1];
+            seat.vehicle_anim_bones = [-1; 3];
+            w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
+            w.entity_mut(me).insert(rider(CART, 0));
+            w.run_system_once(track_passengers).unwrap();
+            w.entity_mut(cart)
+                .insert(VehicleSeatLoop(vec![(0, 111), (1, 112)]));
+            if loading {
+                w.entity_mut(cart).insert(LoadSeat::default());
+            }
+            w.entity_mut(me)
+                .remove::<TransportRider>()
+                .insert(TransitionCue);
+            w.run_system_once(track_passengers).unwrap();
+            assert!(w.entity(me).contains::<TransitWait>());
+            assert_eq!(
+                w.entity(cart).get::<VehicleSeatLoop>().unwrap().0,
+                [(1, 112)]
+            );
+            advance(&mut w, 1000);
+            assert_eq!(w.entity(me).contains::<Passenger>(), loading);
+            advance(&mut w, 2100);
+            assert!(!w.entity(me).contains::<Passenger>());
+        }
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).

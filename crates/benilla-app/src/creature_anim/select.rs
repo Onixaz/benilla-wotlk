@@ -138,6 +138,8 @@ pub(crate) const TO_GROUND: u16 = 460;
 /// FlyToGround (463), whose `AnimationData` BehaviorID is [`TO_GROUND`] and whose length times a
 /// landing (`0x73c8e0`).
 pub(crate) const FLY_TO_GROUND: u16 = 463;
+/// Settle (464), which a tier transition's end plays (`0x73b98c`).
+pub(super) const SETTLE: u16 = 464;
 
 use move_flags::MoveFlags;
 

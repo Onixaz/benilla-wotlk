@@ -35,6 +35,10 @@ const FLY_DEATH: u16 = 230;
 const TO_FLY: u16 = 458;
 const TO_HOVER: u16 = 459;
 const TO_GROUND: u16 = 460;
+const SETTLE: u16 = 464;
+const READY: u16 = 25;
+const LOOT: u16 = 50;
+const LOAD_BOW: u16 = 105;
 
 /// The kits' and gaits' clips; the locking ones last two seconds.
 const CLIPS: [(u16, f32, bool); 37] = [
@@ -113,13 +117,18 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_clips(&[])
+    }
+
+    /// The unit with `more` clips.
+    fn with_clips(more: &[(u16, f32, bool)]) -> Self {
         let mut app = app();
-        let (unit, nodes) = spawn_timed(&mut app, &CLIPS);
+        let (unit, nodes) = spawn_timed(&mut app, &[&CLIPS[..], more].concat());
         let mut e = app.world_mut().entity_mut(unit);
         for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
             c.upper_node = Some(match c.anim_id {
                 EAT => nodes[&EAT_TORSO],
-                _ => AnimationNodeIndex::new(c.node.index() + 40),
+                _ => AnimationNodeIndex::new(c.node.index() + 60),
             });
         }
         e.insert(MovementState::default());
@@ -177,6 +186,48 @@ impl Rig {
 
     fn play(&mut self, anim_id: u16) {
         self.queue(anim_id, false);
+        self.app.update();
+    }
+
+    /// A seat's enter or exit anim, played on this vehicle in the next frame.
+    fn queue_seat(&mut self, anim_id: u16) {
+        self.seq += 1;
+        self.app.world_mut().write_message(EmoteAnim {
+            entity: self.unit,
+            anim_id,
+            seq: self.seq,
+            via_player: false,
+            play: AnimPlayFlags(AnimPlayFlags::SEAT),
+        });
+    }
+
+    fn remove<B: Bundle>(&mut self) {
+        self.app.world_mut().entity_mut(self.unit).remove::<B>();
+    }
+
+    /// The model goes, and [`Rig::load`] brings it back.
+    fn unload(&mut self) {
+        self.remove::<AnimDriver>();
+        self.insert(crate::net::NetEntity {
+            kind: benilla_protocol::EntityKind::Unit,
+            display_id: Some(1),
+            scale: 1.0,
+        });
+    }
+
+    fn load(&mut self) {
+        self.insert((
+            AnimDriver::default(),
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+        ));
+    }
+
+    /// The torso's anim plays out.
+    fn end_torso(&mut self) {
+        let node = self.drv().overlay.unwrap().node;
+        let mut e = self.app.world_mut().entity_mut(self.unit);
+        e.get_mut::<AnimationPlayer>().unwrap().stop(node);
         self.app.update();
     }
 
@@ -919,4 +970,303 @@ fn an_anim_asked_for_while_the_model_loads_plays_once_when_it_is_in() {
             assert_eq!(rig.base(), Some(STAND), "once, moving {moving}");
         }
     }
+}
+
+/// Another passenger's ride loop neither cuts an enter or exit anim (`0x74bf17`, `0x74bfa5`) nor is
+/// lost to it: it takes the base back at that anim's end, ahead of any play of that pass.
+#[test]
+fn a_ride_loop_waits_for_another_passengers_enter_or_exit() {
+    use crate::vehicle::VehicleSeatLoop;
+    for exits in [false, true] {
+        let mut rig = Rig::new();
+        let mut rides = vec![(0, HOLD)];
+        if exits {
+            rides.push((1, SIT));
+        }
+        rig.insert(VehicleSeatLoop(rides));
+        assert_eq!(rig.base(), Some(if exits { SIT } else { HOLD }));
+        rig.queue_seat(LIFT_OFF);
+        rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
+        rig.moves(move_flags::FORWARD);
+        for _ in 0..19 {
+            assert_eq!(rig.base(), Some(LIFT_OFF), "exits {exits}");
+            let mode = rig.drv().mode;
+            assert!(matches!(mode, Mode::Swing { id: LIFT_OFF, .. }), "{mode:?}");
+            advance(&mut rig.app, 100);
+        }
+        for _ in 0..30 {
+            rig.queue(WAVE, false);
+            advance(&mut rig.app, 100);
+            assert_ne!(rig.base(), Some(RUN), "never open");
+            assert_eq!(rig.torso(), None);
+        }
+        assert_eq!(rig.base(), Some(HOLD), "exits {exits}: it resumes");
+    }
+}
+
+/// A passenger's own exit anim, its ride gone with the play (`0x7479e0`), runs to its end and opens
+/// the base; a ride loop taken up meanwhile cuts it at once (`0x748f91`).
+#[test]
+fn a_lone_passengers_exit_runs_out_and_a_new_ride_cuts_it() {
+    use crate::vehicle::VehicleSeatLoop;
+    for boards in [false, true] {
+        let mut rig = Rig::new();
+        rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
+        rig.remove::<VehicleSeatLoop>();
+        rig.queue_seat(LIFT_OFF);
+        rig.app.update();
+        advance(&mut rig.app, 1000);
+        assert_eq!(rig.base(), Some(LIFT_OFF));
+        if boards {
+            rig.insert(VehicleSeatLoop(vec![(1, HOLD)]));
+            assert_eq!(rig.base(), Some(HOLD));
+        }
+        rig.run(1200);
+        assert_eq!(rig.base(), Some(if boards { HOLD } else { STAND }));
+    }
+}
+
+/// One of two riders leaving stops nothing while the other listens (`0x7577e0`): the loop on the
+/// base plays again (`0x7573c7`).
+#[test]
+fn a_ride_loop_outlasts_its_rider_while_another_rides() {
+    use crate::vehicle::VehicleSeatLoop;
+    let mut rig = Rig::new();
+    rig.insert(VehicleSeatLoop(vec![(0, HOLD), (1, SIT)]));
+    rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
+    for _ in 0..30 {
+        assert_eq!(rig.base(), Some(SIT));
+        advance(&mut rig.app, 100);
+    }
+}
+
+/// A seat's anim asked of a loading vehicle is no `[unit+0xb8c]` pick (`0x7395a6`): the model's queue
+/// (`0x832ae4`) plays it in the first pass, over the other plays and the rides already seated, and
+/// it closes the base to its end.
+#[test]
+fn a_seats_anim_asked_for_while_the_vehicle_loads_plays_past_the_first_pick() {
+    use crate::vehicle::VehicleSeatLoop;
+    for rides in [false, true] {
+        let mut rig = Rig::new();
+        rig.unload();
+        if rides {
+            rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
+        }
+        rig.queue(CHEER, false);
+        rig.queue_seat(LIFT_OFF);
+        rig.queue(WAVE, false);
+        rig.app.update();
+        rig.app.update();
+        rig.moves(move_flags::FORWARD);
+        rig.load();
+        for _ in 0..19 {
+            assert_eq!(rig.base(), Some(LIFT_OFF), "rides {rides}");
+            assert!(rig.drv().arm.closed());
+            rig.queue(CHEER, false);
+            advance(&mut rig.app, 100);
+        }
+        let unit = rig.app.world().entity(rig.unit);
+        assert!(unit.get::<super::super::super::LoadSeat>().is_none());
+        rig.insert(MovementState::default());
+        for _ in 0..30 {
+            advance(&mut rig.app, 100);
+        }
+        let want = if rides { HOLD } else { STAND };
+        assert_eq!(rig.base(), Some(want), "its end, rides {rides}");
+    }
+}
+
+/// A tier transition's end plays Settle (464) whatever was refused under it (`0x73b98c`), a run
+/// too, and Settle's end the default pick (`0x73ba51`); a model without one goes to its stand.
+#[test]
+fn a_tier_transitions_end_plays_settle_then_the_default() {
+    for lock in [TO_FLY, TO_HOVER, TO_GROUND] {
+        for runs in [false, true] {
+            let mut rig = Rig::with_clips(&[(SETTLE, 1.0, false)]);
+            rig.play(lock);
+            if runs {
+                rig.moves(move_flags::FORWARD);
+            }
+            for _ in 0..19 {
+                assert_eq!(rig.base(), Some(lock));
+                advance(&mut rig.app, 100);
+            }
+            rig.run(300);
+            for _ in 0..5 {
+                assert_eq!(rig.base(), Some(SETTLE), "after {lock}, runs {runs}");
+                advance(&mut rig.app, 100);
+            }
+            rig.run(600);
+            assert_eq!(rig.base(), Some(STAND), "after Settle, runs {runs}");
+            rig.moves(move_flags::FORWARD | move_flags::LEFT);
+            rig.app.update();
+            assert_eq!(rig.base(), Some(RUN), "the next move");
+        }
+    }
+    let mut rig = Rig::with_clips(&[(SETTLE, 1.0, false)]);
+    rig.play(KNOCKDOWN);
+    rig.run(2000);
+    assert_eq!(rig.base(), Some(STAND), "no other lock's end");
+    rig.play(TO_FLY);
+    for _ in 0..25 {
+        rig.queue(WAVE, false);
+        advance(&mut rig.app, 100);
+        assert_ne!(rig.base(), Some(SETTLE), "a kit of the same pass is later");
+    }
+    assert_eq!(rig.base(), Some(WAVE));
+}
+
+/// A re-pick of the default leaves Settle to play on (`0x71e385`-`0x71e398`); a run, a Ready idle and
+/// a kit cut it, and a cut Settle comes back for nothing.
+#[test]
+fn a_default_re_pick_keeps_settle_and_any_other_cuts_it() {
+    let settling = || {
+        let mut rig = Rig::with_clips(&[(SETTLE, 1.0, false), (READY, 1.0, true)]);
+        rig.play(TO_FLY);
+        rig.run(2100);
+        assert_eq!(rig.base(), Some(SETTLE));
+        rig
+    };
+    let mut rig = settling();
+    let armed = |main| Wielded {
+        main,
+        ..Default::default()
+    };
+    rig.insert(armed(Some((2, 7))));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(SETTLE), "a new weapon's re-pick");
+    rig.insert(armed(None));
+    rig.play(WAVE);
+    assert_eq!(rig.base(), Some(WAVE), "a kit");
+    rig.run(1200);
+    assert_eq!(rig.base(), Some(STAND));
+    let mut rig = settling();
+    rig.moves(move_flags::FORWARD);
+    rig.app.update();
+    assert_eq!(rig.base(), Some(RUN));
+    let mut rig = settling();
+    rig.insert(Engaged(0));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(READY));
+}
+
+/// The rig with the seated picks' clips.
+fn passenger(upper: Option<u16>) -> Rig {
+    let mut rig = Rig::with_clips(&[
+        (READY, 1.0, true),
+        (LOOT, 1.0, false),
+        (LOAD_BOW, 1.0, false),
+    ]);
+    rig.insert(seated(upper));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper));
+    rig
+}
+
+/// A seated passenger's Ready idle, ranged idle, state emote and loot kneel go on its torso over the
+/// seat's lower anim (`0x738e88`-`0x738edb`), ahead of the seat's upper one (`0x7485b0`), which
+/// comes back after.
+#[test]
+fn a_seated_passengers_idles_take_its_torso() {
+    use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
+    let fields = |field, value| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (field, value),
+        ]))
+    };
+    for upper in [None, Some(SEAT_TORSO)] {
+        let mut rig = passenger(upper);
+        rig.insert(Engaged(0));
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(READY)));
+        rig.remove::<Engaged>();
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper), "Ready over");
+
+        rig.app.insert_resource(crate::sound::EmoteSounds(
+            benilla_formats::EmoteSoundCatalog::default()
+                .with_row(7, EAT.into(), 0)
+                .with_row(26, STAND.into(), 0),
+        ));
+        rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 7));
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(EAT)));
+        rig.insert(Engaged(0));
+        assert_eq!(rig.torso(), Some(READY), "ahead of the state emote");
+        rig.remove::<Engaged>();
+        rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 26));
+        assert_eq!(rig.torso(), upper, "a Stand goes nowhere");
+
+        rig.insert((
+            Wielded {
+                ranged: Some((2, 2)),
+                ..Default::default()
+            },
+            crate::creature_anim::AutoRepeatArmed,
+        ));
+        let entity = rig.unit;
+        rig.app
+            .world_mut()
+            .write_message(SheathRequest { entity, state: 2 });
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOAD_BOW)));
+        let once = |rig: &Rig| {
+            let node = rig.drv().overlay.unwrap().node;
+            let e = rig.app.world().entity(rig.unit);
+            let player = e.get::<AnimationPlayer>().unwrap();
+            player.animation(node).unwrap().repeat_mode()
+        };
+        assert_eq!(once(&rig), bevy::animation::RepeatAnimation::Never);
+        rig.insert(fields(FIELD_UNIT_FLAGS, 0x400));
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOOT)));
+        assert_eq!(once(&rig), bevy::animation::RepeatAnimation::Never);
+        rig.insert(hold(HOLD));
+        assert_eq!(rig.torso(), Some(LOOT), "ahead of a hold (`0x724280`)");
+    }
+}
+
+/// The torso's order is the chooser's: a cast hold over the Ready idle (`0x724330`), a kit over both
+/// to its end, which picks again (`0x737c85`); a Knockdown refuses it, and a seat without a lower
+/// anim leaves it to the base.
+#[test]
+fn a_seated_passengers_ready_gives_way_to_a_kit_and_a_hold() {
+    let mut rig = passenger(Some(SEAT_TORSO));
+    rig.insert(Engaged(0));
+    rig.play(WAVE);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(WAVE)));
+    rig.end_torso();
+    assert_eq!(rig.torso(), Some(READY));
+    rig.insert(hold(HOLD));
+    assert_eq!(rig.torso(), Some(HOLD));
+
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.play(KNOCKDOWN);
+    rig.insert((seated(None), Engaged(0)));
+    assert_eq!((rig.base(), rig.torso()), (Some(KNOCKDOWN), None));
+
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.insert((
+        SeatPose {
+            lower: [Some(SIT), None],
+            ..Default::default()
+        },
+        Engaged(0),
+    ));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "an enter");
+}
+
+/// The Ready idle cuts the seat's upper start, which is not spent and plays anew after it.
+#[test]
+fn a_ready_idle_cuts_a_seats_upper_start() {
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.insert(SeatPose {
+        upper: [Some(CHEER), Some(SEAT_TORSO)],
+        ..seated(None)
+    });
+    assert_eq!(rig.torso(), Some(CHEER));
+    rig.insert(Engaged(0));
+    assert_eq!(rig.torso(), Some(READY));
+    rig.remove::<Engaged>();
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(CHEER));
 }

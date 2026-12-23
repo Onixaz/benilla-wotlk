@@ -1426,12 +1426,23 @@ pub(crate) struct AnimDriver {
     dead: bool,
     /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
     load_anim: Option<u16>,
+    /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
+    rides: crate::vehicle::VehicleSeatLoop,
 }
 
 /// The last anim asked of a unit while its model loaded (`[unit+0xb8c]`, `0x738637`), for the base
 /// pick of the model's first pass.
 #[derive(Component, Clone, Copy, Debug)]
 struct LoadAnim(u16);
+
+/// The last seat anim asked of a vehicle while its model loaded, which the model queues
+/// (`0x832ae4`) and never `[unit+0xb8c]`: played by its first pass.
+#[derive(Component, Clone, Debug, Default)]
+pub(crate) struct LoadSeat {
+    anim: u16,
+    /// The ride loops already seated, which it plays over.
+    rides: crate::vehicle::VehicleSeatLoop,
+}
 
 impl AnimDriver {
     /// The torso anim, the key bone's else bone 0's, under half played and dying on a dead unit
@@ -1607,6 +1618,7 @@ impl Default for AnimDriver {
             seat_end: None,
             dead: false,
             load_anim: None,
+            rides: Default::default(),
         }
     }
 }

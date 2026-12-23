@@ -314,8 +314,9 @@ type UnitData = (
             Option<&'static crate::aura_visual::AuraNodes>,
             Has<AnimRateFreeze>,
             Option<&'static crate::entities::mount::MountChild>,
-            // Asked for while the model loaded (`0x738637`).
+            // Asked for while the model loaded (`0x738637`), a seat's apart (`0x832ae4`).
             Option<&'static super::LoadAnim>,
+            Option<&'static super::LoadSeat>,
         ),
         &'static mut UnitAnimRng,
         // A passenger's seat anims (`0x747b20`), a vehicle's seat ride loop and its vehicle.
@@ -427,7 +428,14 @@ pub(super) fn drive_animations(
         // The models whose clock is stopped.
         Query<(), With<AnimRateFreeze>>,
         // The units whose model still loads.
-        Query<(&crate::net::NetEntity, Option<&Wielded>), Without<AnimDriver>>,
+        Query<
+            (
+                &crate::net::NetEntity,
+                Option<&Wielded>,
+                Option<&crate::vehicle::VehicleSeatLoop>,
+            ),
+            Without<AnimDriver>,
+        >,
     ),
     // The session seed each unit's own variation stream is cut from.
     session_rng: Res<benilla_assets::AnimRng>,
@@ -513,16 +521,30 @@ pub(super) fn drive_animations(
     }
     // A play on a unit whose model still loads is kept, the last one, for its first pick (`0x738637`).
     for (&unit, reqs) in &pending {
-        let Ok((net, wielded)) = loading.get(unit) else {
+        let Ok((net, wielded, rides)) = loading.get(unit) else {
             continue;
         };
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
+        // A seat's anim goes past the base play, so the model queues it (`0x756fd7`, `0x832ae4`).
+        let seat = reqs.iter().rev().find_map(|&(req, _)| match req {
+            OneShotReq::Emote(anim, _, play) if play.seat() => Some(super::LoadSeat {
+                anim,
+                rides: rides.cloned().unwrap_or_default(),
+            }),
+            _ => None,
+        });
+        if let Some(seat) = seat {
+            par_commands.command_scope(|mut c| {
+                c.entity(unit).try_insert(seat);
+            });
+        }
         let kept = reqs.iter().filter_map(|&(req, seq)| match req {
             OneShotReq::Swing(hit) => {
                 Some((seq, swing_anim(hit, &wielded.copied().unwrap_or_default())))
             }
+            OneShotReq::Emote(_, _, play) if play.seat() => None,
             OneShotReq::Emote(id, ..) => Some((seq, id)),
             OneShotReq::Latch(_) | OneShotReq::Rearm => None,
         });
@@ -727,7 +749,7 @@ fn drive_unit(
             nock_latched,
             transform,
             move_modes,
-            (aura_nodes, frozen, mount_child, load_anim),
+            (aura_nodes, frozen, mount_child, load_anim, load_seat),
             mut unit_rng,
             (seat_pose, seat_loop, vehicle),
             fresh_spawn,
@@ -1161,10 +1183,13 @@ fn drive_unit(
     let saddled = mounted && !drv.arm.whole_body();
     // The sequences that played out end before anything re-picks. The end of a lock re-picks over
     // whatever it refused (`0x73b510`): a pose holds at its loop, an arc is chosen anew.
-    if play::end_finished(&mut drv, &tr, &player, anims, catalog) {
+    let ended = play::end_finished(&mut drv, &tr, &player, anims, catalog);
+    if ended.is_some() {
         match drv.mode {
             Mode::Entering(sp @ select::Special::Pose(_))
             | Mode::Looping(sp @ select::Special::Pose(_)) => drv.mode = Mode::Entering(sp),
+            // A tier transition's end plays its own anim below, no pick.
+            Mode::Gait if ended == Some(play::LockEnd::Tier) => {}
             Mode::Gait => drv.pick_key = None,
             Mode::Swing { .. } => {}
             _ => {
@@ -1188,6 +1213,34 @@ fn drive_unit(
             }
         };
         drv.pick_key = None;
+    }
+    // A tier transition's end plays Settle (`0x73b98c`-`0x73b996`), ahead of this pass's plays.
+    if ended == Some(play::LockEnd::Tier) && !dead {
+        mode::play_direct_base(
+            &mut drv,
+            &mut tr,
+            &mut player,
+            anims,
+            catalog,
+            rng,
+            select::SETTLE,
+            override_id,
+            override_raw,
+            anim_tier,
+        );
+    }
+    // So does a ride loop take the base back.
+    if ended.is_some() && !dead {
+        play::play_rides(
+            &mut drv,
+            &mut tr,
+            &mut player,
+            anims,
+            seat_loop,
+            relaxed,
+            catalog,
+            rng,
+        );
     }
     // Death overrides every state: the dead pose, armed on an edge and held.
     if dead {
@@ -1549,6 +1602,12 @@ fn drive_unit(
         })
         .unwrap_or_default();
     requests.extend(defense.map(|id| Arm::Play(id, id, false, false)));
+    // The seat anim the model queued while it loaded plays ahead of them, over the rides then seated.
+    if let Some(l) = load_seat {
+        commands.entity(entity).try_remove::<super::LoadSeat>();
+        drv.rides = l.rides.clone();
+        requests.insert(0, Arm::Seat(l.anim));
+    }
     // The deferred cache (`+0xd60`): once no one-shot is live, the parked combat clip plays. Fresh
     // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
     // play clears it.
@@ -1995,7 +2054,7 @@ fn drive_unit(
     // (`0x740068`): Birth when the model owns it (`0x716fe5`), else a pose it streams in with
     // starts at its loop, not its way down (`0x71e22a`). Death and a mount outrank both. Birth is
     // the pick and holds on its `0x8` bit (`0x7380ad`) until its end re-picks (`0x73b971`).
-    if fresh_spawn && !mounted && matches!(drv.mode, Mode::Gait) {
+    if fresh_spawn && !mounted && !drv.arm.closed() && matches!(drv.mode, Mode::Gait) {
         let drv = &mut *drv;
         if anims.owns(select::BIRTH) {
             let id = play::base_play_id(select::BIRTH, override_id, catalog);
@@ -2039,27 +2098,16 @@ fn drive_unit(
         }
     }
 
-    // A passenger's ride loop goes straight onto the base, past any lock (`0x756fd7`).
-    if let Some(id) =
-        ride.filter(|&id| drv.arm.seat != Some(play::SeatHold::Ride) || drv.playing().0 != Some(id))
-    {
-        let hold = play::SeatHold::Ride;
-        if play::play_seat(
-            &mut drv,
-            &mut tr,
-            &mut player,
-            anims,
-            id,
-            hold,
-            relaxed,
-            catalog,
-            rng,
-        ) {
-            drv.mode = Mode::Gait;
-            drv.gait = Some(id);
-            drv.deferred = None;
-        }
-    }
+    play::play_rides(
+        &mut drv,
+        &mut tr,
+        &mut player,
+        anims,
+        seat_loop,
+        relaxed,
+        catalog,
+        rng,
+    );
 
     // The anim asked for while the model loaded is offered until it ends or another base play takes
     // its place (`0x738640`, `0x73bbf7`).
@@ -2084,56 +2132,51 @@ fn drive_unit(
     let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
     // One play arms the torso, then the base (`0x73954e`, `0x739572`), so the lock is asked once.
     let before = drv.arm;
-    mode::run(
-        mode::Frame {
-            entity,
-            anims,
-            catalog,
-            mv,
-            special: special.filter(|_| !casting_over_movement),
-            moving,
-            relaxed,
-            mounted: saddled,
-            mount_anim,
-            mount_attach: mount_edge && saddled,
-            kit_override: kit_override.filter(|_| !mounted),
-            seat_pose,
-            seat_once,
-            load_pick,
-            looting: looting && !casting_over_movement,
-            engaged,
-            falls: falls && !casting_over_movement,
-            touchdown: touchdown && !no_landing,
-            arc_start,
-            replayed,
-            past_landing,
-            landing,
-            seat_left,
-            no_landing,
-            auto_repeat,
-            latched,
-            casting_over_movement,
-            cast_hold: kit_hold,
-            cast_start: cast_start.map(|(_, a)| a),
-            wielded,
-            store,
-            anim_tier,
-            emote_sounds,
-            interacting: interacting || drv.interact_hold,
-            walk,
-            model_scale,
-            is_self,
-            never_sheathe,
-            net,
-            traced,
-            subject: &subject,
-            moved,
-        },
-        &mut drv,
-        &mut tr,
-        &mut player,
-        rng,
-    );
+    let frame = mode::Frame {
+        entity,
+        anims,
+        catalog,
+        mv,
+        special: special.filter(|_| !casting_over_movement),
+        moving,
+        relaxed,
+        mounted: saddled,
+        mount_anim,
+        mount_attach: mount_edge && saddled,
+        kit_override: kit_override.filter(|_| !mounted),
+        seat_pose,
+        seat_once,
+        load_pick,
+        looting: looting && !casting_over_movement,
+        engaged,
+        falls: falls && !casting_over_movement,
+        touchdown: touchdown && !no_landing,
+        arc_start,
+        replayed,
+        past_landing,
+        landing,
+        seat_left,
+        no_landing,
+        auto_repeat,
+        latched,
+        casting_over_movement,
+        cast_hold: kit_hold,
+        cast_start: cast_start.map(|(_, a)| a),
+        wielded,
+        store,
+        anim_tier,
+        emote_sounds,
+        interacting: interacting || drv.interact_hold,
+        walk,
+        model_scale,
+        is_self,
+        never_sheathe,
+        net,
+        traced,
+        subject: &subject,
+        moved,
+    };
+    mode::run(frame, &mut drv, &mut tr, &mut player, rng);
     // A pick still owed reads the halt's move on the next pass.
     if !(drv.mode == Mode::Gait && drv.gait.is_none()) {
         drv.halted_walk = None;
@@ -2239,14 +2282,33 @@ fn drive_unit(
     let seat_upper_once = seat_upper
         .map(|(id, ..)| id)
         .filter(|&id| Some(id) == seat_upper_start);
+    // A seated passenger's own picks go ahead of the seat's upper anim, the loot kneel ahead of the
+    // cast hold too (`0x724280`, `0x724330`).
+    let seated_pick = mode::seated_pick(&frame, &drv)
+        .filter(|_| split.seated_lower)
+        .and_then(|(raw, once)| {
+            let id = play::base_play_id(seat_tier(raw), override_id, catalog);
+            let dir = resolved(anims, id, catalog);
+            let c = anims.find(dir.id)?;
+            Some(((raw, id, c.upper_node?, c, dir), once))
+        });
+    let clamps = seated_pick.filter(|p| p.1).map(|((_, id, ..), _)| id);
+    let seated_pick = seated_pick.map(|p| p.0);
+    let loot = seated_pick.filter(|p| p.0 == select::LOOT);
+    // Any of them cuts the seat's upper start.
+    let start_playing = |ov: &Overlay| {
+        !ov.looping && !drv.seat_upper_spent && drv.seat.and_then(|s| s.upper[0]) == Some(ov.id)
+    };
     // A whole-body model splits nothing onto the torso (`0x738aa8`) but over a seat's lower anim,
     // which takes the base after that test (`0x738e47`-`0x738ee9`).
-    let masked_hold = masked_hold
+    let masked_hold = loot
+        .or(masked_hold)
+        .or(seated_pick)
         .or(seat_upper)
         .filter(|_| !drv.arm.whole_body() || split.seated_lower);
     match (masked_hold, drv.overlay) {
         (Some((raw, id, node, c, dir)), prior)
-            if prior.is_none_or(|ov| ov.looping && ov.id != id)
+            if prior.is_none_or(|ov| ov.id != id && (ov.looping || start_playing(&ov)))
                 && !before.refuses(raw, catalog) =>
         {
             // Free slot or a stale hold loop: a blended key-bone re-arm.
@@ -2254,7 +2316,7 @@ fn drive_unit(
             let once = seat_upper_once == Some(id);
             let active = player.play(node);
             active.replay();
-            if once {
+            if once || clamps == Some(id) {
                 active.set_repeat(bevy::animation::RepeatAnimation::Never);
             } else {
                 active.repeat();
