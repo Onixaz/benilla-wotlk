@@ -134,7 +134,8 @@ pub fn keep_camera(
     }
 }
 
-/// [`keep_camera`] for the world camera at `target`'s size, its lens kept on `rect`'s.
+/// [`keep_camera`] for the world camera on a `target` the whole window's size: its viewport `rect`'s
+/// part of it (`0x4f905a`), its lens kept on the rect's own size.
 pub fn keep_world_camera(
     camera: &mut Mut<Camera>,
     lens: &mut Mut<Projection>,
@@ -143,7 +144,8 @@ pub fn keep_world_camera(
     target: RenderTargetInfo,
     rect: &WorldRect,
 ) {
-    let set = refit(
+    let viewport = rect.viewport(target.physical_size);
+    let mut set = refit(
         camera,
         lens,
         global,
@@ -151,6 +153,8 @@ pub fn keep_world_camera(
         Some(target),
         Some(rect.lens_size()),
     );
+    set.computed.old_viewport_size = viewport.as_ref().map(|v| v.physical_size);
+    set.viewport = viewport;
     if !same_camera(camera, &set) {
         **camera = set;
     }
@@ -250,9 +254,11 @@ pub fn set_world_camera(
 
 /// The camera as a pick unprojects through it (`0x4f9da0`): its lens set again (`0x5fe880` at
 /// `0x4f9e76`) to `rect` (`0x4f9e6f`), so a pick ahead of the world update reads this frame's rect
-/// and field of view. Its target is the window, whose points [`WorldRect::ray`] takes.
+/// and field of view. It draws nothing: its target is the window whole, whose points
+/// [`WorldRect::ray`] takes.
 pub fn pick_camera(camera: &Camera, lens: &Projection, rect: &WorldRect) -> Camera {
     let (mut camera, mut lens) = (camera.clone(), lens.clone());
+    camera.viewport = None;
     fit_camera(
         &mut camera,
         &mut lens,

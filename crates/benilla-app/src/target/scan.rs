@@ -368,22 +368,8 @@ impl TargetScan<'_, '_> {
         };
         let me = self_guid.map(|g| g.0);
         let cam = self.camera.single().ok();
-        // Off-centerness on the pulled-in screen, 0 at the centre and about 1 at a corner, `None`
-        // outside it. Callers project the root + 1 yd, so feet just below the edge still count.
-        let project = |world: Vec3| -> Option<f32> {
-            let (camera, cam_pose) = cam?;
-            let cam_tf = GlobalTransform::from(*cam_pose);
-            let vp = camera.logical_viewport_size()?;
-            let screen = camera.world_to_viewport(&cam_tf, world).ok()?;
-            let x0 = vp.x * FRUSTUM_PULL_SIDES;
-            let x1 = vp.x * (1.0 - FRUSTUM_PULL_SIDES);
-            let y0 = vp.y * FRUSTUM_PULL_TOP;
-            let y1 = vp.y * (1.0 - FRUSTUM_PULL_BOT);
-            if screen.x < x0 || screen.x > x1 || screen.y < y0 || screen.y > y1 {
-                return None;
-            }
-            Some(screen.distance(vp * 0.5) / (vp.length() * 0.5))
-        };
+        // Callers project the root + 1 yd, so feet just below the edge still count.
+        let project = |world: Vec3| cam.and_then(|(camera, pose)| off_centre(camera, pose, world));
         let trace = tab_trace_on();
         let trace_unit = |guid: u64, tf: &Transform, verdict: &str| {
             if !trace {
@@ -1116,6 +1102,23 @@ const PLAYER_FLAGS_COMMENTATOR: u32 = 1 << 19;
 /// `PLAYER_FLAGS` bit 22, an uber commentator (`0x6de9b9`).
 const PLAYER_FLAGS_COMMENTATOR_UBER: u32 = 1 << 22;
 
+/// How far off the centre of the world's pulled-in rect `world` is, 0 at the centre and about 1 at
+/// a corner, `None` outside it: measured in the camera's viewport, the rect's part of its target.
+fn off_centre(camera: &Camera, pose: &Transform, world: Vec3) -> Option<f32> {
+    let view = camera.logical_viewport_rect()?;
+    let vp = view.size();
+    let at = camera.world_to_viewport(&GlobalTransform::from(*pose), world);
+    let screen = at.ok()? - view.min;
+    let x0 = vp.x * FRUSTUM_PULL_SIDES;
+    let x1 = vp.x * (1.0 - FRUSTUM_PULL_SIDES);
+    let y0 = vp.y * FRUSTUM_PULL_TOP;
+    let y1 = vp.y * (1.0 - FRUSTUM_PULL_BOT);
+    if screen.x < x0 || screen.x > x1 || screen.y < y0 || screen.y > y1 {
+        return None;
+    }
+    Some(screen.distance(vp * 0.5) / (vp.length() * 0.5))
+}
+
 /// Project `world` to 12340's screen coordinates (`0x4f6d20`): `[0, 1]` across the window, y-up,
 /// each axis then scaled as the client's NDC-to-DDC step does (`0x47bff0`, scales set at
 /// `0x47bf90`: x by `aspect / sqrt(aspect² + 1)`, y by `1 / sqrt(aspect² + 1)`), with
@@ -1469,25 +1472,14 @@ mod tests {
     /// refused off its rect (`0x4f6d20`).
     #[test]
     fn the_direction_scan_projects_into_the_world_rect() {
-        use benilla_world::camera_step::{set_camera, WorldRect};
+        use benilla_world::camera_step::{pick_camera, WorldRect};
         let info = bevy::camera::RenderTargetInfo {
             physical_size: UVec2::new(1600, 900),
             scale_factor: 1.0,
         };
         let seen = |part: Rect, at: Vec3| {
             let rect = WorldRect::new(&info, part);
-            let (mut camera, mut lens) = (Camera::default(), Projection::default());
-            let size = bevy::camera::RenderTargetInfo {
-                physical_size: rect.ground().size(),
-                scale_factor: 1.0,
-            };
-            set_camera(
-                &mut camera,
-                &mut lens,
-                &GlobalTransform::IDENTITY,
-                &mut bevy::camera::primitives::Frustum::default(),
-                Some(size),
-            );
+            let camera = pick_camera(&Camera::default(), &Projection::default(), &rect);
             let view = WorldViewRect(Some(rect));
             project_direction_screen(&camera, &Transform::IDENTITY, &view, at)
         };
@@ -1504,6 +1496,50 @@ mod tests {
         }
         assert!(seen(whole, beside).is_some());
         assert_eq!(seen(Rect::new(0.0, 0.0, 0.1, 1.0), beside), None);
+    }
+
+    /// TAB's pulled-in screen is the world's rect, wherever it lies in the camera's target.
+    #[test]
+    fn the_tab_scan_measures_from_the_worlds_rect() {
+        let info = bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1600, 900),
+            scale_factor: 1.0,
+        };
+        let seen = |at: Option<(UVec2, UVec2)>, world: Vec3| {
+            let mut camera = Camera {
+                viewport: at.map(|(position, size)| bevy::camera::Viewport {
+                    physical_position: position,
+                    physical_size: size,
+                    ..default()
+                }),
+                ..default()
+            };
+            benilla_world::camera_step::set_camera(
+                &mut camera,
+                &mut Projection::default(),
+                &GlobalTransform::IDENTITY,
+                &mut bevy::camera::primitives::Frustum::default(),
+                Some(info.clone()),
+            );
+            off_centre(&camera, &Transform::IDENTITY, world)
+        };
+        let half = UVec2::new(800, 450);
+        for (world, on) in [
+            (Vec3::new(0.0, 0.0, -10.0), true),
+            (Vec3::new(3.0, 1.0, -10.0), true),
+            (Vec3::new(7.0, 0.0, -10.0), false),
+        ] {
+            let whole = seen(None, world);
+            assert_eq!(whole.is_some(), on, "{world}");
+            for corner in [UVec2::ZERO, half] {
+                let part = seen(Some((corner, half)), world);
+                let same = match (whole, part) {
+                    (Some(a), Some(b)) => (a - b).abs() < 1e-5,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                assert!(same, "{world} at {corner}: {part:?}, not {whole:?}");
+            }
+        }
     }
 
     /// One `commit` through a one-shot system, returning its outcome.

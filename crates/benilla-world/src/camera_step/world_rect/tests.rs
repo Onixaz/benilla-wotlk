@@ -5,7 +5,7 @@ use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::prelude::Transform;
 
 use super::*;
-use crate::camera_step::{pick_camera, set_camera};
+use crate::camera_step::{keep_world_camera, pick_camera, set_camera};
 
 fn window(w: u32, h: u32, factor: f32) -> RenderTargetInfo {
     RenderTargetInfo {
@@ -36,24 +36,94 @@ fn seat() -> GlobalTransform {
         .into()
 }
 
+/// The rect's viewport in a target of `size`.
+fn drawn(rect: &WorldRect, size: UVec2) -> Option<URect> {
+    let v = rect.viewport(size)?;
+    let (min, size) = (v.physical_position, v.physical_size);
+    Some(URect {
+        min,
+        max: min + size,
+    })
+}
+
 fn aspect(clip: bevy::math::Mat4) -> f32 {
     clip.y_axis.y / clip.x_axis.x
 }
 
 /// Each edge rounds to the nearest pixel, the far ones from the near ones (`0x6a99e0`).
 #[test]
-fn the_ground_rounds_as_the_devices_viewport_does() {
+fn the_viewport_rounds_as_the_devices_does() {
+    let size = UVec2::new(1601, 901);
     let r = WorldRect::new(&window(1601, 901, 1.0), frame(0.1, 0.2, 0.9, 0.75));
     // 160.1, 180.2; 1440.9 - 160 = 1280.9; 675.75 - 180 = 495.75.
-    assert_eq!(
-        r.ground(),
-        URect::new(160, 180, 160 + 1281, 180 + 496),
-        "{r:?}"
-    );
+    let at = URect::new(160, 180, 160 + 1281, 180 + 496);
+    assert_eq!(drawn(&r, size), Some(at), "{r:?}");
     assert!(!r.is_whole());
     let whole = WorldRect::whole(&window(1601, 901, 1.5));
-    assert_eq!(whole.ground(), URect::new(0, 0, 1601, 901));
+    assert_eq!(drawn(&whole, size), None, "all of it");
     assert!(whole.is_whole() && !whole.is_empty());
+}
+
+/// A target at a render scale of its own takes the rect's part of itself, inside its bounds and
+/// never without a pixel of a rect that has one.
+#[test]
+fn the_viewport_is_the_rects_part_of_a_scaled_target() {
+    let w = window(1000, 500, 2.0);
+    let half = WorldRect::new(&w, frame(0.25, 0.5, 0.75, 1.0));
+    for (target, at) in [
+        (UVec2::new(1000, 500), URect::new(250, 250, 750, 500)),
+        (UVec2::new(500, 250), URect::new(125, 125, 375, 250)),
+        (UVec2::new(2000, 1000), URect::new(500, 500, 1500, 1000)),
+        (UVec2::new(333, 167), URect::new(83, 84, 250, 167)),
+    ] {
+        assert_eq!(drawn(&half, target), Some(at), "{target}");
+    }
+    let sliver = WorldRect::new(&w, frame(0.999, 0.0, 1.0, 1.0));
+    let thin = drawn(&sliver, UVec2::new(250, 125));
+    assert_eq!(thin, Some(URect::new(249, 0, 250, 125)));
+    let none = WorldRect::new(&w, frame(0.5, 0.0, 0.5, 1.0));
+    assert_eq!(drawn(&none, UVec2::new(1000, 500)), None);
+}
+
+/// The world camera's step sets the viewport and keeps the lens on the rect, so a pick and a
+/// projection are the same whatever part of whatever target the rect rounds to.
+#[test]
+fn the_drawn_camera_picks_and_projects_in_the_rect() {
+    let info = window(1600, 900, 1.0);
+    let rect = WorldRect::new(&info, frame(0.1, 0.25, 0.6, 0.75));
+    let pick = pick_camera(&Camera::default(), &lens(), &rect);
+    let mut world = bevy::prelude::World::new();
+    let cam = world.spawn((Camera::default(), lens(), Frustum::default()));
+    let cam = cam.id();
+    for scale in [1.0, 0.5, 2.0] {
+        let target = RenderTargetInfo {
+            physical_size: (UVec2::new(1600, 900).as_vec2() * scale).as_uvec2(),
+            scale_factor: scale,
+        };
+        let mut e = world.query::<(&mut Camera, &mut Projection, &mut Frustum)>();
+        let (mut camera, mut lens, mut frustum) = e.get_mut(&mut world, cam).unwrap();
+        keep_world_camera(&mut camera, &mut lens, &seat(), &mut frustum, target, &rect);
+        assert!(camera.viewport.is_some(), "{scale}");
+        assert_eq!(camera.clip_from_view(), pick.clip_from_view(), "{scale}");
+        for at in [Vec2::new(200.0, 300.0), Vec2::new(900.0, 600.0)] {
+            let ray = rect.ray(&camera, &seat(), at).expect("inside");
+            let want = rect.ray(&pick, &seat(), at).expect("inside");
+            let off = ray.direction.distance(*want.direction);
+            assert!(off < 1e-5, "{scale}: {at}");
+            let point = ray.origin + *ray.direction * 50.0;
+            let back = rect.project(&camera, &seat(), point).expect("ahead");
+            assert!(
+                back.distance(at) < 0.05,
+                "{scale}: {at} came back at {back}"
+            );
+        }
+    }
+    // The whole window again: no viewport left behind.
+    let mut e = world.query::<(&mut Camera, &mut Projection, &mut Frustum)>();
+    let (mut camera, mut lens, mut frustum) = e.get_mut(&mut world, cam).unwrap();
+    let whole = WorldRect::whole(&info);
+    keep_world_camera(&mut camera, &mut lens, &seat(), &mut frustum, info, &whole);
+    assert!(camera.viewport.is_none());
 }
 
 /// A rect past the screen on every side is the screen (`0x4f5acc`-`0x4f5b3d`), whatever its own
@@ -65,7 +135,8 @@ fn a_rect_past_the_screen_is_clamped_to_it() {
     assert!(past.is_whole());
     assert_eq!(past.size(), Vec2::new(1000.0, 500.0));
     let half = WorldRect::new(&w, frame(-0.25, 0.5, 0.5, 1.5));
-    assert_eq!(half.ground(), URect::new(0, 250, 500, 500));
+    let at = drawn(&half, UVec2::new(1000, 500));
+    assert_eq!(at, Some(URect::new(0, 250, 500, 500)));
     assert_eq!(half.size(), Vec2::new(500.0, 250.0));
 }
 

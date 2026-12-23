@@ -10,11 +10,12 @@
 //!
 //! The world lies in the world frame's own laid-out rect ([`WorldViewRect`], `[frame+0x320]`): the
 //! lens, the picks, the overlays and the draw read that one rect. The world camera's own target is
-//! a size-carrier: a one-byte image at the rect's render size that nothing writes, kept because
+//! a size-carrier: a one-byte image at the window's render size that nothing writes, kept because
 //! Bevy sizes a view's main texture from its target and the camera's logical viewport rides it
-//! ([`retarget_world_camera`]).
+//! ([`retarget_world_camera`]). The rect is the camera's viewport in it (`0x4f905a`), so an addon
+//! that moves the world frame makes no texture, and the effect covers the window (`0x4f9281`).
 //!
-//! [`RenderScale`] renders the world at `rect × scale` while the UI stays native. At exactly 2.0
+//! [`RenderScale`] renders the world at `window × scale` while the UI stays native. At exactly 2.0
 //! the combine's bilinear read is a 2×2 box average, so supersampling needs no filter of its own.
 //! The camera's logical viewport must not move with it ([`render_target_for`]).
 
@@ -60,13 +61,13 @@ impl Default for RenderScale {
     }
 }
 
-/// The backdrop's size and the world camera's target scale factor, for a world of `px` physical
-/// pixels in a window at `window_factor`, rendered at `scale`.
+/// The backdrop's size and the world camera's target scale factor, for a window of `px` physical
+/// pixels at `window_factor`, rendered at `scale`.
 ///
-/// 1. The ratio, never one axis, clamps to [`MAX_RENDER_AXIS`], so the image keeps the world's
+/// 1. The ratio, never one axis, clamps to [`MAX_RENDER_AXIS`], so the image keeps the window's
 ///    aspect.
-/// 2. `size.x / factor`, the camera's logical viewport width, is the world's logical width at any
-///    `scale`: the factor derives from the size built, after the `round()`.
+/// 2. `size.x / factor`, the target's logical width, is the window's at any `scale`: the factor
+///    derives from the size built, after the `round()`, since every pick ray is denominated in it.
 ///
 /// At `scale == 1.0` both are exact in IEEE, so the window's own numbers come back bit for bit.
 fn render_target_for(px: UVec2, window_factor: f32, scale: f32) -> (UVec2, f32) {
@@ -161,8 +162,8 @@ fn setup_backdrop(
     });
 }
 
-/// Keep the target at the world's pixels × [`RenderScale`]; runs before the stamp, whose factor must
-/// pair with this size. An empty rect draws no world and keeps the last target.
+/// Keep the target at `window × `[`RenderScale`]; runs before the stamp, whose factor must pair
+/// with this size. An empty rect draws no world and keeps the last target.
 ///
 /// A rebuild publishes a new asset and removes the old one, never writing through the old handle:
 /// `AssetId<Image>` names a GPU texture, and anything keyed on it would keep the retired texture.
@@ -176,24 +177,18 @@ fn track_render_size(
         return;
     };
     let info = rect.window_info();
-    let (size, _) = render_target_for(rect.ground().size(), info.scale_factor, scale.0);
+    let (size, _) = render_target_for(info.physical_size, info.scale_factor, scale.0);
     if size == backdrop.size {
         return;
     }
     let retired = std::mem::replace(&mut backdrop.image, images.add(new_world_target(size)));
     images.remove(&retired);
     backdrop.size = size;
-    // Logged on every change of the window or the scale: the rendered pixel count is the one term a
-    // probe cannot infer. An addon may move the rect every frame, which only a debug log follows.
-    let line = format!(
+    // Logged on every change: the rendered pixel count is the one term a probe cannot infer.
+    info!(
         "render scale {:.3}: world renders at {}x{} into a {}x{} window",
         scale.0, size.x, size.y, info.physical_size.x, info.physical_size.y
     );
-    if rect.is_whole() {
-        info!("{line}");
-    } else {
-        debug!("{line}");
-    }
 }
 
 /// Point the world camera at the backdrop instead of the swapchain, carrying the window's scale
@@ -201,12 +196,12 @@ fn track_render_size(
 ///
 /// `From<Handle<Image>>` stamps `scale_factor: 1.0`, which on a physical-px image makes the logical
 /// viewport the physical size and throws every pick ray and `world_to_viewport` off by the display
-/// scale. With the window's factor the logical viewport stays the world's rect, and render scale
-/// moves size and factor together. Re-stamped when the image or the factor changes, with the
-/// [`MipBias`] ([`mip_bias`]) inserted on every stamp. The camera's target size follows each frame
-/// where the world render sets its viewport to the rect (`0x681f60` at `0x4f905a`), ahead of the
-/// scene and of Bevy's frusta and visibility; the viewport is the whole target, and the lens stays
-/// on the rect the target's pixels round.
+/// scale. With the window's factor the target's logical size stays the window's, and render scale
+/// moves size and factor together, so projection and picking never see it. Re-stamped when the image
+/// or the factor changes, with the [`MipBias`] ([`mip_bias`]) inserted on every stamp. The camera's
+/// target size and its viewport, the rect's part of the target, follow each frame where the world
+/// render sets its viewport (`0x681f60` at `0x4f905a`), ahead of the scene and of Bevy's frusta and
+/// visibility; the lens stays on the rect the viewport's pixels round.
 #[allow(clippy::type_complexity)] // the camera and what its step sets
 fn retarget_world_camera(
     mut commands: Commands,
@@ -226,9 +221,10 @@ fn retarget_world_camera(
         }
         return;
     };
-    let window_factor = rect.window_info().scale_factor;
+    let window = rect.window_info();
+    let window_factor = window.scale_factor;
     // The built size, not the requested one: `track_render_size` may have clamped.
-    let scale_factor = window_factor * backdrop.size.x as f32 / rect.ground().width() as f32;
+    let scale_factor = window_factor * backdrop.size.x as f32 / window.physical_size.x as f32;
     // The image as well as the factor: a pure window resize rebuilds without moving the factor.
     let want = (backdrop.image.id(), scale_factor);
     for (mut camera, mut lens, global, mut frustum) in &mut views {
@@ -262,8 +258,7 @@ pub(crate) struct SceneBackdrop;
 /// the [`SceneBackdrop`]; with neither it is `None`, and the UI camera clears to transparent rather
 /// than show a stale frame. The scene is named whether or not it draws: the ground takes a source
 /// only on a frame it rendered, so its gate may run after this; so is, in world, the camera an
-/// empty rect switched off, whose switch comes back on after this in the frame the rect does. The
-/// world's ground is its rect in the window ([`FfxBackdrop::rect`]), the scene's the whole of it.
+/// empty rect switched off, whose switch comes back on after this in the frame the rect does.
 fn claim_backdrop(
     state: Res<State<crate::char_select::ClientState>>,
     view: Res<WorldViewRect>,
@@ -278,14 +273,10 @@ fn claim_backdrop(
         .iter()
         .find_map(|(entity, camera)| (camera.is_active || back).then_some(entity));
     let source = world.or_else(|| scenes.iter().next());
-    let rect = view
-        .0
-        .filter(|r| !r.is_whole() && source.is_some_and(|s| cameras.contains(s)))
-        .map(|r| r.ground());
     for mut backdrop in &mut ui {
         // Compare first: a write would trip change detection for nothing.
-        if (backdrop.source, backdrop.rect) != (source, rect) {
-            (backdrop.source, backdrop.rect) = (source, rect);
+        if backdrop.source != source {
+            backdrop.source = source;
         }
     }
 }

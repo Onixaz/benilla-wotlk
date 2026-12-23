@@ -1,5 +1,6 @@
 //! The world in the world frame's rect, on the whole client's schedules and frames: the lens, the
-//! target, the ground, the pick and an overlay follow a `SetPoint` on the frame that draws it.
+//! viewport, the pick and an overlay follow a `SetPoint` on the frame that draws it, in a target
+//! the window sizes.
 
 use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH};
 use benilla_protocol::messages::ObjectType;
@@ -27,11 +28,13 @@ struct World1 {
     aspect: f32,
     clip: Mat4,
     active: bool,
-    /// The world camera's target, and its size's image.
+    /// The world camera's target, its viewport's logical size and the viewport, `None` over all
+    /// the target.
     target: UVec2,
     logical: Vec2,
-    source: bool,
     ground: Option<URect>,
+    /// Whether the UI camera grounds on it.
+    source: bool,
     pick: Option<Vec3>,
 }
 
@@ -109,8 +112,11 @@ fn view(rig: &mut Rig) -> World1 {
         active: camera.is_active,
         target: camera.physical_target_size().expect("a target"),
         logical: camera.logical_viewport_size().expect("a target"),
+        ground: camera.viewport.as_ref().map(|v| URect {
+            min: v.physical_position,
+            max: v.physical_position + v.physical_size,
+        }),
         source: false,
-        ground: None,
         pick: world
             .resource::<crate::target::PickOcclusion>()
             .ray
@@ -126,7 +132,6 @@ fn view(rig: &mut Rig) -> World1 {
         .single(world)
         .expect("one UI camera");
     seen.source = backdrop.source == Some(entity);
-    seen.ground = backdrop.rect;
     seen
 }
 
@@ -159,7 +164,7 @@ fn cast(rig: &mut Rig, at: Vec2) -> Option<Vec3> {
 }
 
 /// The stock world frame: the window's own size, lens, target and picks, bit for bit, at any render
-/// scale, with no viewport of the ground's own.
+/// scale, with no viewport of the camera's own.
 #[test]
 fn the_stock_world_frame_draws_and_picks_as_the_whole_window() {
     let Some(mut rig) = in_world() else {
@@ -201,8 +206,8 @@ fn the_stock_world_frame_draws_and_picks_as_the_whole_window() {
     }
 }
 
-/// `SetPoint` on the world frame moves the lens, the target, the ground, the pick and a floating
-/// number on the frame that lays it out.
+/// `SetPoint` on the world frame moves the lens, the viewport and the pick on the frame that lays it
+/// out.
 #[test]
 fn a_set_point_moves_the_world_on_the_frame_that_lays_it_out() {
     let Some(mut rig) = in_world() else {
@@ -215,7 +220,7 @@ fn a_set_point_moves_the_world_on_the_frame_that_lays_it_out() {
     let seen = frame(&mut rig);
     // 1280 by 720: (0, 180) to (640, 540).
     assert!(near(seen.aspect, 640.0 / 360.0), "{seen:?}");
-    assert_eq!(seen.target, UVec2::new(640, 360));
+    assert_eq!(seen.target, UVec2::new(1280, 720), "the window's");
     assert_eq!(seen.logical, Vec2::new(640.0, 360.0));
     assert_eq!(seen.ground, Some(URect::new(0, 180, 640, 540)));
     assert!(seen.source && seen.active);
@@ -385,8 +390,9 @@ fn a_replaced_world_frame_global_changes_nothing() {
     assert_eq!(seen.ground, Some(URect::new(0, 0, 640, 360)));
 }
 
-/// A window resize, the UI scale and the render scale under a rect of an addon's own: the ground
-/// follows the window, the target follows both, and the lens only the rect.
+/// A window resize, the UI scale and the render scale under a rect of an addon's own: the target
+/// follows the window and the render scale, the viewport its part of the target, and the lens only
+/// the rect.
 #[test]
 fn a_rect_holds_through_a_resize_a_ui_scale_and_a_render_scale() {
     let Some(mut rig) = in_world() else {
@@ -404,13 +410,18 @@ fn a_rect_holds_through_a_resize_a_ui_scale_and_a_render_scale() {
         let u = h / 768.0;
         let (left, top) = (96.0 * u, 192.0 * u);
         let (right, bottom) = (w - 96.0 * u, h - 96.0 * u);
-        let round = |v: f32| (v + 0.5).trunc() as u32;
-        let ground = URect::new(round(left), round(top), round(right), round(bottom));
+        let target = (Vec2::new(w, h) * scale).round();
+        assert_eq!(seen.target, target.as_uvec2(), "{what}");
+        let of = target / Vec2::new(w, h);
+        let min = (Vec2::new(left, top) * of + 0.5).trunc();
+        let size = (Vec2::new(right, bottom) * of - min + 0.5).trunc();
+        let ground = URect {
+            min: min.as_uvec2(),
+            max: (min + size).as_uvec2(),
+        };
         assert_eq!(seen.ground, Some(ground), "{what}");
         let aspect = (right - left) / (bottom - top);
         assert!(near(seen.aspect, aspect), "{what}: {seen:?}, not {aspect}");
-        let target = (ground.size().as_vec2() * scale).round().as_uvec2();
-        assert_eq!(seen.target, target, "{what}");
         seen
     };
     let full = expect(&mut rig, "at rest", 1280.0, 720.0, 1.0);
@@ -433,16 +444,44 @@ fn a_rect_holds_through_a_resize_a_ui_scale_and_a_render_scale() {
     expect(&mut rig, "the resize", 1000.0, 900.0, 0.67);
 }
 
-/// Behind the rect is black (`0x4f8f7e`): the camera the ground draws in clears to it.
+/// A rect an addon shakes every frame moves the viewport alone (`0x4f905a`): the target, with every
+/// texture of the frame's sized by it, is the window's and stands (`0x8c17dd`).
 #[test]
-fn the_screen_behind_the_rect_is_black() {
+fn a_shaking_rect_makes_no_new_target() {
     let Some(mut rig) = in_world() else {
         return;
     };
-    place(&mut rig, 0.25, 0.25, 0.75, 0.75);
-    let seen = frame(&mut rig);
-    assert_eq!(seen.ground, Some(URect::new(320, 180, 960, 540)));
+    let image = |rig: &Rig| rig.app.world().resource::<WorldBackdrop>().image.id();
+    let stock = (frame(&mut rig).target, image(&rig));
+    let mut last = None;
+    for shake in 1..12_u16 {
+        let off = f32::from(shake) / 200.0;
+        // Moved, then moved and stretched.
+        let wide = if shake % 2 == 0 { 1.0 } else { 1.0 + off };
+        place(&mut rig, off, off, wide, 1.0 - off);
+        let seen = frame(&mut rig);
+        assert!(seen.ground.is_some() && seen.ground != last, "{seen:?}");
+        assert_eq!((seen.target, image(&rig)), stock, "{seen:?}");
+        last = seen.ground;
+    }
+}
+
+/// With no world drawn, what the UI draws on is black: the camera of its own clears to it. A world
+/// in part of its target has the rest drawn black in the target, for the effect to read, which its
+/// own clear asks for.
+#[test]
+fn the_screen_without_a_world_is_black() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    place(&mut rig, 0.5, 0.25, 0.5, 0.75);
+    assert!(!frame(&mut rig).active);
     let world = rig.app.world_mut();
+    let own = world
+        .query_filtered::<&Camera, With<WorldCamera>>()
+        .single(world)
+        .unwrap();
+    assert!(matches!(own.clear_color, ClearColorConfig::Default));
     let camera = world
         .query_filtered::<&Camera, With<PlayerUiCamera>>()
         .single(world)

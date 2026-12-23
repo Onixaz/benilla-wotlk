@@ -2190,7 +2190,9 @@ fn apply_self_fade_to_descendants(
     }
 }
 
-/// True if the OS pointer is over the world camera's viewport (the whole window when it has none).
+/// True if the OS pointer is over the world camera's viewport, its part of a target that stands for
+/// the whole window at the render scale (the whole window when it has none): off the world frame a
+/// press is not the world's (`0x495533`).
 fn cursor_in_viewport(window: &Window, camera: &Camera, pointer: Option<Vec2>) -> bool {
     // The headless hover probe's aim stands in for a missing cursor, as in the UI's mouse feed.
     let probe = || crate::target::hover_probe_point().map(|p| p * window.scale_factor());
@@ -2203,6 +2205,10 @@ fn cursor_in_viewport(window: &Window, camera: &Camera, pointer: Option<Vec2>) -
     };
     match &camera.viewport {
         Some(vp) => {
+            let scale = camera.physical_target_size().map_or(Vec2::ONE, |t| {
+                t.as_vec2() / window.physical_size().as_vec2()
+            });
+            let cursor = cursor * scale;
             let min = vp.physical_position.as_vec2();
             let max = min + vp.physical_size.as_vec2();
             cursor.x >= min.x && cursor.y >= min.y && cursor.x < max.x && cursor.y < max.y
@@ -2311,6 +2317,46 @@ mod tests {
         (0..(secs / dt).round() as usize)
             .map(|_| g.advance(target, dt))
             .collect()
+    }
+
+    /// A press off the world's rect is not the world's (`0x495533`), at any render scale and on any
+    /// display, and with no viewport of its own the world takes the whole window's.
+    #[test]
+    fn a_press_is_the_worlds_only_over_its_rect() {
+        for (factor, scale) in [(1.0, 1.0), (1.0, 0.5), (2.0, 1.0), (1.5, 2.0)] {
+            let mut window = Window::default();
+            window.resolution.set_scale_factor(factor);
+            window.resolution.set_physical_resolution(1200, 800);
+            let of = |x: f32, y: f32| (Vec2::new(x, y) * scale).as_uvec2();
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+                physical_size: of(1200.0, 800.0),
+                scale_factor: factor * scale,
+            });
+            let over = |camera: &Camera, x: f32, y: f32| {
+                cursor_in_viewport(&window, camera, Some(Vec2::new(x, y) / factor))
+            };
+            assert!(over(&camera, 3.0, 3.0), "the whole window");
+            camera.viewport = Some(bevy::camera::Viewport {
+                physical_position: of(600.0, 400.0),
+                physical_size: of(400.0, 200.0),
+                ..default()
+            });
+            for (x, y, taken) in [
+                (610.0, 410.0, true),
+                (990.0, 590.0, true),
+                (590.0, 500.0, false),
+                (1010.0, 500.0, false),
+                (800.0, 390.0, false),
+                (800.0, 610.0, false),
+            ] {
+                assert_eq!(
+                    over(&camera, x, y),
+                    taken,
+                    "({x}, {y}) at {factor}, {scale}"
+                );
+            }
+        }
     }
 
     /// The arm's two speeds: in at once on a hit, out over the fixed span on the cosine.

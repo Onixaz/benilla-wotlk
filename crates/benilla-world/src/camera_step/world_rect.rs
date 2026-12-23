@@ -1,7 +1,7 @@
 //! The world's rect in the window: the world frame's laid-out rect, as every reader of the frame's
 //! own copies takes it. The lens, the pick, the draw and the overlays read one [`WorldRect`].
 
-use bevy::camera::{Camera, RenderTargetInfo};
+use bevy::camera::{Camera, RenderTargetInfo, Viewport};
 use bevy::math::{Rect, URect, UVec2, Vec2, Vec3};
 use bevy::prelude::{GlobalTransform, Ray3d, Resource};
 
@@ -67,7 +67,7 @@ impl WorldRect {
     /// with none (`0x4f8f0d`, `0x4f8f1e`), or one under half a pixel, whose viewport has none.
     pub fn is_empty(&self) -> bool {
         let size = self.size();
-        !(size.x > 0.0 && size.y > 0.0) || self.ground().size().min_element() == 0
+        !(size.x > 0.0 && size.y > 0.0) || self.pixels(self.window).size().min_element() == 0
     }
 
     /// The window's size.
@@ -98,22 +98,40 @@ impl WorldRect {
         }
     }
 
-    /// The physical pixels the world is drawn into: the clamped rect as the device rounds a
-    /// viewport (`0x6a99e0`), its corner first and its size from there.
-    pub fn ground(&self) -> URect {
-        let window = self.window.as_vec2();
-        let min = (self.part.min * window + 0.5).trunc();
-        let size = (self.part.max * window - min + 0.5).trunc();
+    /// The pixels of a target of `size` the world is drawn into: the clamped rect as the device
+    /// rounds a viewport (`0x6a99e0`), its corner first and its size from there.
+    fn pixels(&self, size: UVec2) -> URect {
+        let target = size.as_vec2();
+        let min = (self.part.min * target + 0.5).trunc();
+        let size = (self.part.max * target - min + 0.5).trunc();
         URect {
             min: min.as_uvec2(),
             max: min.as_uvec2() + size.as_uvec2(),
         }
     }
 
+    /// The world camera's viewport in a target of `size` standing for the whole window, as the world
+    /// render sets it (`0x4f905a`): `None` over all of it. A target smaller than the window keeps a
+    /// pixel of a rect that has one.
+    pub fn viewport(&self, size: UVec2) -> Option<Viewport> {
+        if self.is_whole() || self.is_empty() {
+            return None;
+        }
+        let at = self.pixels(size);
+        let mut viewport = Viewport {
+            physical_position: at.min,
+            physical_size: at.size().max(UVec2::ONE),
+            ..Default::default()
+        };
+        viewport.clamp_to_size(size);
+        Some(viewport)
+    }
+
     /// The ray `camera` casts through the window's point `cursor`: the point mapped into the
     /// clamped rect (`0x4f645c`-`0x4f6485`), refused outside it and taken on its edges (`0x4f6490`,
     /// `0x4f649d`, `0x4f64ac`, `0x4f64b9`). An empty rect, with no world in it, refuses every point:
-    /// the reference divides by its missing size and lets the quotient by.
+    /// the reference refuses all but one on the edge a rect of no width or height collapsed to,
+    /// whose 0 / 0 fails none of its tests, or between the swapped edges of a turned-round one.
     pub fn ray(&self, camera: &Camera, global: &GlobalTransform, cursor: Vec2) -> Option<Ray3d> {
         if self.is_empty() {
             return None;
@@ -125,13 +143,15 @@ impl WorldRect {
         }
         // Into the camera's own viewport, exactly `cursor` where the rect and the target are the
         // window's.
-        let own = (cursor - self.part.min * window) / self.part.size()
-            * (camera.logical_viewport_size()? / window);
+        let view = camera.logical_viewport_rect()?;
+        let own = (cursor - self.part.min * window) / self.part.size() * (view.size() / window)
+            + view.min;
         camera.viewport_to_world(global, own).ok()
     }
 
     /// Where `camera` puts a world point in the window (`0x4f6d20`), inside the rect or not:
-    /// `None` behind the near plane (`0x4f6db8`) and in an empty rect.
+    /// `None` behind the near plane (`0x4f6db8`) and in an empty rect, whose lens has no aspect
+    /// (`0x607d12`).
     pub fn project(&self, camera: &Camera, global: &GlobalTransform, world: Vec3) -> Option<Vec2> {
         if self.is_empty() {
             return None;
