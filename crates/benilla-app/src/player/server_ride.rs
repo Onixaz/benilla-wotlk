@@ -243,7 +243,7 @@ fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBo
     };
     if let Some(found) = player.driven.repick.take() {
         if let Some(mut cue) = cue {
-            *cue = found;
+            cue.tell(found);
         }
     }
     let p = &*player;

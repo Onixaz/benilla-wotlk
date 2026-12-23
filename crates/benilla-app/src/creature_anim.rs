@@ -1365,6 +1365,8 @@ pub(crate) struct AnimDriver {
     was_falling: bool,
     /// Whether last frame's fall lands with an anim ([`select::AirState::lands_loud`]).
     was_loud: bool,
+    /// Bit `0x1000000` of `[unit+0xa38]`: the fall a seat exit started lands loud (`0x74b9f9`).
+    fall_loud: bool,
     /// The fall stage's own Fall 40 (`0x724266`) is on the base, whatever Special the arc has.
     fall_picked: bool,
     /// Last frame's airborne Special, mounted or not, whose change is a direct play (`0x73ed7f`,
@@ -1575,6 +1577,7 @@ impl Default for AnimDriver {
             last_vertical_speed: 0.0,
             was_falling: false,
             was_loud: false,
+            fall_loud: false,
             fall_picked: false,
             last_arc: None,
             halted_walk: None,

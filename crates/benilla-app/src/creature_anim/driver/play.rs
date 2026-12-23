@@ -679,8 +679,8 @@ pub(super) fn enter_special(
 }
 
 /// Leaves Special `sp`, returning the mode to adopt: a new Special's entry, the land pick after an
-/// airborne state, the gait for a pose cut by movement, else `sp`'s exit one-shot. `past_landing`
-/// is a re-pick that came after the landing.
+/// airborne state, the gait for a pose cut by movement, else `sp`'s exit one-shot. `mv` is the unit
+/// as it landed, `moving` as it is, `past_landing` a re-pick that came after the landing.
 pub(super) fn leave_special(
     lock: &mut BaseArm,
     sp: Special,
@@ -744,9 +744,10 @@ pub(super) fn leave_special(
         )
     } else if matches!(sp, Special::Jump | Special::Fall) {
         // The land pick at touchdown. A backpedal, a walk or a walking pace picks none and the gait
-        // starts at once, as it does over JumpLandRun (187), which holds no bit, when a re-pick came
-        // after the landing (`0x73d3c1`, then `0x741096`).
-        match jump_land_pick(mv, walk).filter(|&id| id != 187 || !past_landing) {
+        // starts at once, as it does when a re-pick came after the landing over JumpLandRun (187),
+        // which holds no bit (`0x73d3c1`, then `0x741096`), or over JumpEnd (39) with a move set:
+        // its bit `0x4` holds the default pick alone (`0x71e36a`), not a move's (`0x717050`).
+        match jump_land_pick(mv, walk).filter(|&id| !past_landing || id == 39 && !moving) {
             Some(id) => {
                 play_requested(
                     lock,

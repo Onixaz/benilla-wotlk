@@ -1,7 +1,7 @@
 //! The base re-picks on the move events alone (`0x73ed10`), for every kind of body.
 
 use super::*;
-use crate::creature_anim::move_event::{Found, Repicks};
+use crate::creature_anim::move_event::{Found, Landed, Repicks};
 use crate::creature_anim::select::{Mode, Special};
 use crate::creature_anim::AirState;
 use crate::net::{ActiveMover, MoveEventCue, RemoteMotion, SelfPlayer};
@@ -789,4 +789,428 @@ fn a_halted_runner_engaged_takes_the_ready_idle() {
     app.world_mut().entity_mut(anim).insert(Engaged(0));
     app.update();
     assert_eq!(gait_of(&app, anim), Some(25));
+}
+
+/// The app's jumper with the clips a fighter and a turner need beside its own.
+fn fighter(kind: Body) -> (App, Entity, Entity) {
+    let (mut app, host, anim) = body(kind);
+    let mut e = app.world_mut().entity_mut(anim);
+    let mut model = e.get_mut::<ModelAnimations>().unwrap();
+    model.clips.push(clip(11, 12, true));
+    model.clips.push(clip(12, 13, true));
+    model.clips.push(clip(25, 14, true));
+    model.clips.push(clip(41, 15, true));
+    model.clips.push(clip(187, 16, false));
+    model.clips[8].upper_node = Some(AnimationNodeIndex::new(17));
+    (app, host, anim)
+}
+
+/// The id a landing's one-shot plays, none in any other mode.
+fn landing(app: &App, unit: Entity) -> Option<u16> {
+    match mode(app, unit) {
+        Mode::Land { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+/// A landing as a block's step finds it.
+fn found_landing(flags: MoveFlags, speed: f32, repicks: bool) -> Landed {
+    Landed {
+        stamp: MoveEventCue::stamp(),
+        flags,
+        speed,
+        repicks,
+    }
+}
+
+/// The landing picks by the word it found (`0x73d358`-`0x73d39f`), not the one the update ends on: a
+/// stop after a running landing drops its 187, which holds no bit, for Stand, a start after a
+/// standing one cuts its JumpEnd (39), whose bit holds no move's pick (`0x717050`), and with no
+/// event behind the later word each plays on.
+#[test]
+fn a_landing_picks_by_the_word_it_found() {
+    let (fwd, none) = (move_flags::FORWARD, MoveFlags::empty());
+    for kind in BODIES {
+        for (at, then, event, land, gait) in [
+            (fwd, none, true, None, Some(0)),
+            (fwd, none, false, Some(187), None),
+            (fwd, fwd, true, None, Some(5)),
+            (none, fwd, true, None, Some(5)),
+            (none, none, true, Some(39), None),
+        ] {
+            let (mut app, host, anim) = fighter(kind);
+            jumps(&mut app, host, at);
+            let found = Found {
+                past_landing: event,
+                walk: None,
+                landed: Some(found_landing(at, 7.0, true)),
+            };
+            moves(&mut app, host, then, 7.0);
+            airs(&mut app, host, 0.0, false, Some(AirState::default()));
+            let cue = if event {
+                MoveEventCue::finding(found)
+            } else {
+                MoveEventCue(0, found)
+            };
+            app.world_mut().entity_mut(host).insert(cue);
+            app.update();
+            let what = format!("{kind:?} {at:?} then {then:?}, event {event}");
+            assert_eq!(landing(&app, anim), land, "{what}");
+            app.update();
+            if land.is_none() {
+                assert_eq!(gait_of(&app, anim), gait, "{what}");
+            }
+        }
+    }
+}
+
+/// The landing's walking pace is its own base speed's (`0x73d39f`), whatever the update ends on.
+#[test]
+fn a_landing_paces_by_the_speed_it_found() {
+    for kind in BODIES {
+        let (mut app, host, anim) = fighter(kind);
+        app.world_mut()
+            .entity_mut(host)
+            .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                walk: 2.5,
+                ..Default::default()
+            }));
+        jumps(&mut app, host, move_flags::FORWARD);
+        paces(&mut app, host, move_flags::FORWARD, 7.0, 7.0);
+        airs(&mut app, host, 0.0, false, Some(AirState::default()));
+        let found = Found {
+            landed: Some(found_landing(move_flags::FORWARD, 5.0, true)),
+            ..Default::default()
+        };
+        app.world_mut()
+            .entity_mut(host)
+            .insert(MoveEventCue(0, found));
+        app.update();
+        assert_eq!(landing(&app, anim), None, "{kind:?}");
+    }
+}
+
+/// The chooser asks the combat stage ahead of the shuffle (`0x7245f7`, `0x72460b`): a fighter
+/// turning in place holds its Ready idle, and one not fighting shuffles.
+#[test]
+fn a_fighter_turning_in_place_holds_its_ready_idle() {
+    for kind in BODIES {
+        for (turn, shuffle) in [(move_flags::LEFT, 11), (move_flags::RIGHT, 12)] {
+            for engaged in [true, false] {
+                let (mut app, host, anim) = fighter(kind);
+                if engaged {
+                    app.world_mut().entity_mut(anim).insert(Engaged(0));
+                }
+                app.update();
+                moves(&mut app, host, turn, 0.0);
+                for _ in 0..3 {
+                    app.update();
+                    let want = if engaged { 25 } else { shuffle };
+                    assert_eq!(gait_of(&app, anim), Some(want), "{kind:?} {turn:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The turn poll asks each frame whether the base is the turn's shuffle (`0x73e3bc`): a swing over a
+/// turner is re-picked in the next one. The fighter's Ready idle replaces it with no copy on the
+/// torso (`0x724046`, `0x73901d`), and the shuffle, a locomotion, moves it up (`0x738ff0`).
+#[test]
+fn a_swing_over_a_turner_is_re_picked_by_the_poll() {
+    for kind in BODIES {
+        for (engaged, gait, torso) in [(true, 25, None), (false, 11, Some(16))] {
+            let (mut app, host, anim) = fighter(kind);
+            if engaged {
+                app.world_mut().entity_mut(anim).insert(Engaged(0));
+            }
+            moves(&mut app, host, move_flags::LEFT, 0.0);
+            app.update();
+            app.update();
+            app.world_mut()
+                .entity_mut(anim)
+                .get_mut::<AnimDriver>()
+                .unwrap()
+                .mode = Mode::Swing {
+                id: 16,
+                under: None,
+            };
+            play_base(&mut app, anim, 10);
+            app.update();
+            app.update();
+            assert_eq!(gait_of(&app, anim), Some(gait), "{kind:?} {engaged}");
+            let drv = app.world().entity(anim).get::<AnimDriver>().unwrap();
+            assert_eq!(drv.overlay.map(|o| o.id), torso, "{kind:?} {engaged}");
+        }
+    }
+}
+
+/// The combat stage hands a parked swing back (`0x71e124`), which parks again over the live one
+/// (`0x7387d1`): a fighter's turn leaves both, and a move or the end of the park does not.
+#[test]
+fn a_parked_swing_keeps_the_live_one_over_a_turn() {
+    for kind in BODIES {
+        for (parked, moving) in [(true, false), (false, false), (true, true)] {
+            let (mut app, host, anim) = fighter(kind);
+            app.world_mut().entity_mut(anim).insert(Engaged(0));
+            app.update();
+            let mut e = app.world_mut().entity_mut(anim);
+            let mut drv = e.get_mut::<AnimDriver>().unwrap();
+            drv.mode = Mode::Swing {
+                id: 16,
+                under: None,
+            };
+            drv.deferred = parked.then_some(16);
+            play_base(&mut app, anim, 10);
+            if moving {
+                moves(&mut app, host, move_flags::FORWARD, 7.0);
+                raise(&mut app, host);
+            } else {
+                moves(&mut app, host, move_flags::LEFT, 0.0);
+            }
+            app.update();
+            let holds = matches!(mode(&app, anim), Mode::Swing { id: 16, .. });
+            assert_eq!(holds, parked && !moving, "{kind:?} {parked} {moving}");
+            let drv = app.world().entity(anim).get::<AnimDriver>().unwrap();
+            assert!(!holds || drv.deferred == Some(16), "{kind:?}: still parked");
+        }
+    }
+}
+
+/// A seat's exit pose, its end's anim `end`.
+fn exit_pose(end: Option<u16>, end_forced: bool) -> crate::vehicle::SeatPose {
+    crate::vehicle::SeatPose {
+        end,
+        end_forced,
+        exits: true,
+        ..Default::default()
+    }
+}
+
+/// Sets `pose` on the body for a frame, then takes it away over the word `flags`.
+fn leaves_seat(
+    app: &mut App,
+    host: Entity,
+    anim: Entity,
+    pose: crate::vehicle::SeatPose,
+    flags: MoveFlags,
+) {
+    app.world_mut().entity_mut(anim).insert(pose);
+    app.update();
+    app.world_mut()
+        .entity_mut(anim)
+        .remove::<crate::vehicle::SeatPose>();
+    moves(app, host, flags, 0.0);
+    app.update();
+}
+
+/// A seat exit in the air plays Fall 40 itself, from rest and with any end anim (`0x74b9e7`-
+/// `0x74b9f4`), and marks its landing loud (`0x74b9f9`, `0x73d332`): JumpEnd with no far fall and no
+/// jump. The mark is the one landing's: the next quiet one plays none.
+#[test]
+fn a_seat_exit_in_the_air_falls_and_lands_loud() {
+    for kind in [Body::Own, Body::Possessed, Body::Watched] {
+        for end in [Some(39), None] {
+            for repicks in [false, true] {
+                let (mut app, host, anim) = fighter(kind);
+                leaves_seat(
+                    &mut app,
+                    host,
+                    anim,
+                    exit_pose(end, false),
+                    move_flags::FALLING,
+                );
+                for _ in 0..3 {
+                    let looping = Mode::Looping(Special::Fall);
+                    assert_eq!(mode(&app, anim), looping, "{kind:?} {end:?}");
+                    assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+                    airs(&mut app, host, -2.0, false, Some(AirState::default()));
+                    app.update();
+                }
+                let touches = |app: &mut App| {
+                    moves(app, host, MoveFlags::empty(), 0.0);
+                    airs(app, host, 0.0, false, Some(AirState::default()));
+                    let found = Found {
+                        landed: Some(found_landing(MoveFlags::empty(), 0.0, repicks)),
+                        ..Default::default()
+                    };
+                    app.world_mut()
+                        .entity_mut(host)
+                        .insert(MoveEventCue(0, found));
+                    app.update();
+                };
+                let events = |app: &App| {
+                    let drv = app.world().entity(anim).get::<AnimDriver>().unwrap();
+                    drv.moves.count
+                };
+                let before = events(&app);
+                touches(&mut app);
+                assert_eq!(landing(&app, anim), Some(39), "{kind:?} {end:?}");
+                assert_eq!(
+                    events(&app),
+                    before,
+                    "{kind:?}: a loud one re-picks nothing"
+                );
+                stop_base(&mut app, anim, 5);
+                app.update();
+                moves(&mut app, host, move_flags::FALLING, 0.0);
+                app.update();
+                touches(&mut app);
+                assert_eq!(landing(&app, anim), None, "{kind:?}: a quiet fall");
+            }
+        }
+    }
+}
+
+/// An event in a seat exit's fall picks as any does (`0x7245a5`): a fall from rest is none to the
+/// chooser yet (`0x723350`), and the landing's mark outlives the anim.
+#[test]
+fn an_event_in_a_seat_exits_fall_re_picks() {
+    let (mut app, host, anim) = fighter(Body::Own);
+    let pose = exit_pose(Some(39), false);
+    leaves_seat(&mut app, host, anim, pose, move_flags::FALLING);
+    airs(&mut app, host, -2.0, false, Some(AirState::default()));
+    raise(&mut app, host);
+    app.update();
+    app.update();
+    assert_eq!(gait_of(&app, anim), Some(0));
+    moves(&mut app, host, MoveFlags::empty(), 0.0);
+    airs(&mut app, host, 0.0, true, Some(AirState::default()));
+    app.update();
+    assert_eq!(landing(&app, anim), Some(39));
+}
+
+/// A seat exit's end in the water is the swim idle 41 (`0x74ba08`-`0x74ba15`), a flyer's and one
+/// with no anim play nothing and re-pick nothing (`0x74ba1f`, `0x74ba26`), and the seat's forcing
+/// flag plays the end's own anywhere (`0x74b9d0`).
+#[test]
+fn a_seat_exits_end_off_the_ground_is_its_own() {
+    let (swim, fly) = (move_flags::SWIMMING, move_flags::FLYING);
+    for (flags, end, forced, plays) in [
+        (swim, Some(39), false, Some(41)),
+        (swim, None, false, Some(41)),
+        (swim, None, true, Some(41)),
+        (swim, Some(39), true, Some(39)),
+        (move_flags::FALLING, Some(39), true, Some(39)),
+        (fly, Some(39), false, None),
+        (MoveFlags::empty(), None, false, None),
+        (MoveFlags::empty(), Some(39), false, Some(39)),
+    ] {
+        let (mut app, host, anim) = fighter(Body::Own);
+        // The exit's own loop, which only a re-pick or the end's play would change.
+        let pose = crate::vehicle::SeatPose {
+            lower: [None, Some(5)],
+            ..exit_pose(end, forced)
+        };
+        leaves_seat(&mut app, host, anim, pose, flags);
+        for _ in 0..2 {
+            let what = format!("{flags:?} end {end:?} forced {forced}");
+            assert_eq!(gait_of(&app, anim), plays.or(Some(5)), "{what}");
+            app.update();
+        }
+    }
+}
+
+/// A passenger in its seat's exit takes no landing play and no landing re-pick (`0x73d2f9`,
+/// `0x73d2fe`).
+#[test]
+fn a_seats_exit_takes_no_landing() {
+    let (mut app, host, anim) = fighter(Body::Own);
+    app.world_mut()
+        .entity_mut(anim)
+        .insert(exit_pose(Some(39), false));
+    app.update();
+    jumps(&mut app, host, move_flags::FORWARD);
+    let count = app
+        .world()
+        .entity(anim)
+        .get::<AnimDriver>()
+        .unwrap()
+        .moves
+        .count;
+    moves(&mut app, host, move_flags::FORWARD, 7.0);
+    airs(&mut app, host, 0.0, true, Some(AirState::default()));
+    let found = Found {
+        landed: Some(found_landing(move_flags::FORWARD, 7.0, true)),
+        ..Default::default()
+    };
+    app.world_mut()
+        .entity_mut(host)
+        .insert(MoveEventCue(0, found));
+    app.update();
+    assert_eq!(landing(&app, anim), None);
+    let drv = app.world().entity(anim).get::<AnimDriver>().unwrap();
+    assert_eq!(drv.moves.count, count, "no re-pick");
+}
+
+/// The seat exit's silent landing under a full-body one-shot leaves the one-shot, in its frame and
+/// after it.
+#[test]
+fn a_seats_exit_lands_silent_under_a_one_shot() {
+    let (mut app, host, anim) = fighter(Body::Own);
+    app.world_mut()
+        .entity_mut(anim)
+        .insert(exit_pose(Some(39), false));
+    app.update();
+    jumps(&mut app, host, MoveFlags::empty());
+    app.world_mut()
+        .entity_mut(anim)
+        .get_mut::<AnimDriver>()
+        .unwrap()
+        .mode = Mode::Swing {
+        id: 57,
+        under: Some(Special::Jump),
+    };
+    play_base(&mut app, anim, 9);
+    lands(&mut app, host, MoveFlags::empty(), None);
+    airs(&mut app, host, 0.0, false, Some(AirState::default()));
+    for _ in 0..2 {
+        let swing = Mode::Swing {
+            id: 57,
+            under: None,
+        };
+        assert_eq!(mode(&app, anim), swing);
+        app.update();
+    }
+}
+
+/// An outranking vehicle's precast takes no landing (`0x73d2e7`), and any other vehicle's does.
+#[test]
+fn an_outranking_vehicles_precast_takes_no_landing() {
+    for (flags, land) in [(0x1_0000, None), (0, Some(39))] {
+        let (mut app, host, anim) = fighter(Body::Own);
+        let mut catalog = benilla_formats::VehicleCatalog::default();
+        catalog.vehicles.insert(
+            447,
+            benilla_formats::VehicleRec {
+                id: 447,
+                flags,
+                ..Default::default()
+            },
+        );
+        let mut tables = crate::vehicle::VehicleTables::default();
+        tables.catalog = std::sync::Arc::new(catalog);
+        app.insert_resource(tables);
+        app.world_mut()
+            .entity_mut(anim)
+            .insert(crate::vehicle::Vehicle {
+                id: 447,
+                raw_facing: 0.0,
+            });
+        jumps(&mut app, host, MoveFlags::empty());
+        app.world_mut().entity_mut(anim).insert(CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 54,
+            spell_id: 66456,
+        });
+        app.update();
+        lands(&mut app, host, MoveFlags::empty(), None);
+        assert_eq!(landing(&app, anim), land, "vehicle flags {flags:#x}");
+        app.update();
+        let casts = gait_of(&app, anim) == Some(54);
+        assert_eq!(casts, land.is_none(), "vehicle flags {flags:#x}");
+    }
 }

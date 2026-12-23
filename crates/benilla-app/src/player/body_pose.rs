@@ -25,7 +25,7 @@ pub(super) fn drive(
     {
         if let Some(found) = player.driven.repick.take() {
             if let Some(mut cue) = cue {
-                *cue = found;
+                cue.tell(found);
             }
         }
         t.translation = player.pos;

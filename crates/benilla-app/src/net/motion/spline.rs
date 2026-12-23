@@ -113,11 +113,23 @@ impl MoveEventCue {
 
     /// A fresh stamp for one event whose pick found `found`.
     pub(crate) fn finding(found: crate::creature_anim::move_event::Found) -> Self {
+        Self(Self::stamp(), found)
+    }
+
+    /// A fresh stamp.
+    pub(crate) fn stamp() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self(
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            found,
-        )
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Takes what an update told of the unit: its last event, or its landing alone (stamp 0), which
+    /// leaves the event it holds.
+    pub(crate) fn tell(&mut self, told: Self) {
+        if told.0 == 0 {
+            self.1.landed = told.1.landed;
+        } else {
+            *self = told;
+        }
     }
 }
 

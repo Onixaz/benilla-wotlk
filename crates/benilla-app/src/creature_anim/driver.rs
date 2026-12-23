@@ -861,7 +861,15 @@ fn drive_unit(
     );
     // The move events since the last pass; the polled turn joins them below.
     let own_event = drv.moves.is_new(move_event);
-    let mut moved = drv.moves.take((move_event, monster_move), mv.path);
+    let landed = drv.moves.landing(found);
+    // A seat's exit leaves its landing no play and no re-pick (`0x73d2f9`, `0x73d2fe`), and a seat
+    // exit's own fall lands loud (`0x73d332`), past the quiet landing's re-pick.
+    let exiting = seat_pose.is_some_and(|p| p.exits);
+    let quiet = landed.is_some_and(|l| l.repicks) && !exiting && !drv.fall_loud;
+    let mut moved = drv
+        .moves
+        .take((move_event, monster_move), landed, quiet, mv.path);
+    mv.landed |= landed.is_some();
     // A halt's last event picks with the forward or backward move still set (`0x6e9a3a`, ahead of
     // `0x6e9a43`); any later event reads the halted word.
     if moved {
@@ -897,33 +905,42 @@ fn drive_unit(
     if seat.is_some() {
         mv.stand_state = 0;
     }
+    let mut seat_left = None;
     if seat != drv.seat {
         // A new seat state clears the start flags and resets a seat-upper start overlay
-        // (`0x7489c0`). An exit leaving its anims owes its end while alive (`0x7489c0`,
-        // `0x74b9c0`): played landed or under the seat's forcing flag, a run's JumpEnd as
-        // JumpLandRun; falling, swimming or flying it leaves the base to the fall or swim.
+        // (`0x7489c0`). An exit's end runs `0x74b9c0` while alive (`0x748d0d`): on the ground or
+        // under the seat's forcing flag it plays its anim, a run's JumpEnd as JumpLandRun; else
+        // Fall 40 in a fall and the swim idle 41 swimming.
         if drv
             .overlay
             .is_some_and(|ov| !ov.looping && drv.seat.and_then(|s| s.upper[0]) == Some(ov.id))
         {
             retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
         }
-        drv.seat_end = match (seat, drv.seat) {
-            (None, Some(last)) if !dead => {
-                let afloat = mv
-                    .flags
-                    .intersects(move_flags::FALLING | move_flags::SWIMMING | move_flags::FLYING);
-                last.end.filter(|_| last.end_forced || !afloat).map(|e| {
-                    // JumpEnd 39 and JumpLandRun 187.
-                    if e == 39 && mv.flags.intersects(move_flags::ANY_MOVE) {
-                        187
-                    } else {
-                        e
-                    }
-                })
+        let left = drv.seat.filter(|s| s.exits || s.end.is_some());
+        let left = left.filter(|_| seat.is_none() && !dead);
+        let forced = |s: &crate::vehicle::SeatPose| s.end_forced && s.end.is_some();
+        let play = left.filter(|s| !forced(s)).map(|_| {
+            if mv.flags.intersects(move_flags::FALLING) {
+                Some(select::FALL) // `0x74b9e7`
+            } else {
+                // `0x74ba08`
+                (mv.flags.intersects(move_flags::SWIMMING)).then_some(select::SWIM_IDLE)
             }
-            _ => None,
-        };
+        });
+        // `0x74ba1f`: a flyer's end plays nothing either.
+        let grounded = play == Some(None) && !mv.flags.intersects(move_flags::FLYING);
+        drv.seat_end = left.filter(|s| grounded || forced(s)).and_then(|s| {
+            s.end.map(|e| {
+                // JumpEnd 39 and JumpLandRun 187 (`0x748d1d`-`0x748d2e`).
+                if e == 39 && mv.flags.intersects(move_flags::ANY_MOVE) {
+                    187
+                } else {
+                    e
+                }
+            })
+        });
+        seat_left = play.filter(|_| drv.seat_end.is_none());
         drv.seat = seat;
         drv.seat_lower_spent = false;
         drv.seat_upper_spent = false;
@@ -1020,7 +1037,24 @@ fn drive_unit(
     let falls = air.falls;
     // A landing with an anim (`0x73d320`-`0x73d32e`) ends the arc this frame.
     let was_loud = std::mem::replace(&mut drv.was_loud, air.lands_loud);
-    let touchdown = was_loud && (mv.landed || !(falling || falls));
+    let mut touchdown = was_loud && (mv.landed || !(falling || falls));
+    // A seat exit's fall lands loud whatever it is, the landing alone clearing its bit
+    // (`0x73d2c5`, `0x73d332`), which a fall that ends in the water or in a root leaves.
+    let held = move_flags::SWIMMING | move_flags::FLYING | move_flags::ROOT;
+    if drv.fall_loud && (mv.landed || was_falling && !falling && !mv.flags.intersects(held)) {
+        drv.fall_loud = false;
+        touchdown = true;
+    }
+    drv.fall_loud |= seat_left == Some(Some(select::FALL)); // `0x74b9f9`
+                                                            // The unit as its landing found it; with none told, as it is.
+    let landing = landed.map_or(mv, |l| {
+        let decides = move_flags::ANY_MOVE | move_flags::WALKING | held;
+        MovementState {
+            flags: l.flags & decides | mv.flags & !decides,
+            base_speed: Some(l.speed),
+            ..mv
+        }
+    });
     if launched || mv.landed || !falls {
         drv.fall_picked = false;
     }
@@ -1030,10 +1064,11 @@ fn drive_unit(
         .filter(|s| matches!(s, select::Special::Jump | select::Special::Fall));
     let arc_start = std::mem::replace(&mut drv.last_arc, arc) != arc || launched || mv.landed;
     let arc_start = arc_start && swap_replay.is_none();
-    // A stationary unit easing its yaw reads as turning, so it shuffles, and each return to Stand
-    // re-rolls the fidget. Gated like the reference's shuffle: no combat or cast. A positive step
-    // is counterclockwise, turning left.
-    if let Some(step) = facing_step.filter(|_| !moving && !engaged && cast_hold.is_none()) {
+    // A stationary unit easing its yaw reads as turning (`0x73e33f`, `0x73e35a`), so it shuffles
+    // where no cast or Ready idle is picked ahead, and each return to Stand re-rolls the fidget. A
+    // positive step is counterclockwise, turning left.
+    let latches = !mv.flags.intersects(move_flags::TURN_LATCH_VOID) && mv.stand_state == 0;
+    if let Some(step) = facing_step.filter(|_| latches) {
         mv.flags |= if step.0 > 0.0 {
             move_flags::LEFT
         } else {
@@ -1328,6 +1363,7 @@ fn drive_unit(
     // The per-frame turn poll (`0x73e2e0`-`0x73e3d1`): at stand state 0 with no loot of ours open,
     // refused by what the turn's own play is refused for (`0x71de90`).
     let polls_turn = mv.stand_state == 0
+        && !mounted
         && !(is_self && looting)
         && !unsplit
         && move_event::may_turn(
@@ -1341,7 +1377,8 @@ fn drive_unit(
     } else {
         move_flags::MoveFlags::empty()
     };
-    moved |= drv.moves.take_turn(turn);
+    let base = drv.playing().0;
+    moved |= drv.moves.polls(turn, base);
 
     // The split test's inputs. A facing ease ([`FacingStep`]) stands for the turn latch, which the
     // reference sets out of movement and at stand state 0.
@@ -1889,6 +1926,8 @@ fn drive_unit(
 
     // ── The mode machine: the base track's decision.
     let mode_before = drv.mode;
+    // A vehicle's outranking anim takes no landing (`0x73d2e7`), nor does a seat's exit.
+    let no_landing = unsplit || exiting;
     // An outranking vehicle's precast re-picks its own anim whatever the movement
     // (`0x724330`): no fall, gait or loot ahead of it.
     let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
@@ -1910,10 +1949,13 @@ fn drive_unit(
             looting: looting && !casting_over_movement,
             engaged,
             falls: falls && !casting_over_movement,
-            touchdown: touchdown && !casting_over_movement,
+            touchdown: touchdown && !no_landing,
             arc_start,
             replayed,
             past_landing,
+            landing,
+            seat_left,
+            no_landing,
             auto_repeat,
             latched,
             casting_over_movement,

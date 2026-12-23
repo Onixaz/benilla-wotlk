@@ -811,8 +811,7 @@ impl Unit for PlayerUnit<'_> {
                 self.repick.event(true);
             }
         }
-        self.repick
-            .stepped(e.flags, b.flags, b.fall_velocity != 0.0);
+        self.repick.stepped(e.flags, b, b.fall_velocity != 0.0);
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
@@ -1432,7 +1431,11 @@ mod tests {
             (mf::FORWARD, mf::FORWARD | 0x200, false, false),
         ] {
             let mut repick = Repicks::default();
-            repick.stepped(old, now, jumped);
+            let b = MoveBlock {
+                flags: now,
+                ..Default::default()
+            };
+            repick.stepped(old, &b, jumped);
             assert_eq!(repick.due(), want, "{old:#x} -> {now:#x} {jumped}");
         }
     }

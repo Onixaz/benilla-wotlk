@@ -26,6 +26,11 @@ pub(super) const SHUFFLE_LEFT: u16 = 11;
 /// See [`SHUFFLE_LEFT`].
 pub(super) const SHUFFLE_RIGHT: u16 = 12;
 
+/// Fall (40), the fall stage's loop and a seat exit's in the air.
+pub(super) const FALL: u16 = 40;
+/// SwimIdle (41), a seat exit's in the water too.
+pub(super) const SWIM_IDLE: u16 = 41;
+
 /// StealthWalk (119), gated with [`STEALTH_STAND`] on `UNIT_FIELD_BYTES_1` byte 3's CREEP bit,
 /// ahead of the whole speed tail and not rate-scaled. Translucency is the stealth aura's own kit
 /// (CharProc 14); this flag is only the pose.
@@ -441,6 +446,11 @@ pub(super) enum Special {
 }
 
 impl Special {
+    /// Whether it is a time in the air, which a landing ends.
+    pub(super) fn is_arc(self) -> bool {
+        matches!(self, Self::Jump | Self::Fall)
+    }
+
     /// The entry one-shot; Fall has none, so its arm here is unreachable.
     pub(super) fn enter(self) -> u16 {
         match self {
@@ -649,13 +659,6 @@ fn claimed_candidates(
             &[4, 0]
         });
     }
-    // Turning in place: the shuffle (11 left, 12 right), on the ground alone (`0x71deae`).
-    if !state.off_the_ground() && f.intersects(LEFT) {
-        return Some(&[SHUFFLE_LEFT, STAND]);
-    }
-    if !state.off_the_ground() && f.intersects(RIGHT) {
-        return Some(&[SHUFFLE_RIGHT, STAND]);
-    }
     // Standing and engaged: the Ready idle, gated on engagement, not the sheath; a swimmer's is the
     // swim idle.
     if let Some(r) = ready {
@@ -666,6 +669,14 @@ fn claimed_candidates(
             28 => &[28, 25, 0],
             _ => &[25, 0],
         });
+    }
+    // Turning in place, behind the Ready idle (`0x7245f7`, then `0x72460b`): the shuffle (11 left, 12
+    // right), on the ground alone (`0x71deae`).
+    if !state.off_the_ground() && f.intersects(LEFT) {
+        return Some(&[SHUFFLE_LEFT, STAND]);
+    }
+    if !state.off_the_ground() && f.intersects(RIGHT) {
+        return Some(&[SHUFFLE_RIGHT, STAND]);
     }
     // Auto-repeat in the ranged stance, ahead of the chair loops.
     if let Some(l) = ranged_load {

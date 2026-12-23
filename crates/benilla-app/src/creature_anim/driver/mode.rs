@@ -17,7 +17,7 @@ use super::super::{
 use super::play::{
     apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id,
     kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
-    play_clip, roll_loop, HoldEnd,
+    play_clip, play_requested, roll_loop, HoldEnd,
 };
 use super::{set_sheath, transplant_up, unset_key_bone};
 
@@ -56,6 +56,13 @@ pub(super) struct Frame<'a> {
     pub(super) replayed: bool,
     /// Whether a move event came after this pass's landing.
     pub(super) past_landing: bool,
+    /// The unit as this pass's landing found it (`0x73d358`-`0x73d39f`), else as it is.
+    pub(super) landing: MovementState,
+    /// A seat exit's end this pass (`0x74b9c0`): the fall or swim anim it plays, `None` for nothing.
+    pub(super) seat_left: Option<Option<u16>>,
+    /// Whether a landing plays nothing: an outranking vehicle's anim (`0x73d2e7`) or a seat's exit
+    /// (`0x73d2f9`, `0x73d2fe`).
+    pub(super) no_landing: bool,
     pub(super) auto_repeat: bool,
     /// An outranking vehicle's latched cast anim: only its own end moves bone 0.
     pub(super) latched: bool,
@@ -230,6 +237,9 @@ pub(super) fn run(
         arc_start,
         replayed,
         past_landing,
+        landing,
+        seat_left,
+        no_landing,
         auto_repeat,
         latched,
         casting_over_movement,
@@ -280,7 +290,7 @@ pub(super) fn run(
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
     let key = PickKey::of(&f, drv, player);
     let prev_key = drv.pick_key;
-    let event = prev_key != Some(key) && !replayed;
+    let event = prev_key != Some(key) && !replayed && seat_left.is_none();
     drv.pick_key = Some(key);
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
     // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
@@ -369,7 +379,48 @@ pub(super) fn run(
         drv.anim_stand_state = mv.stand_state;
         return;
     }
+    // A seat exit's end off the ground plays Fall 40 (`0x74b9f4`) or the swim idle 41 (`0x74ba15`)
+    // itself, over any base, and re-picks nothing (`0x748e2e`).
+    if let Some(id) = seat_left.flatten().filter(|_| !mounted) {
+        if !drv.arm.refuses() {
+            play_requested(
+                &mut drv.arm,
+                tr,
+                player,
+                anims,
+                id,
+                true,
+                relaxed,
+                1.0,
+                catalog,
+                rng,
+                &mut drv.loop_window,
+                override_id,
+                override_raw,
+            );
+            drv.deferred = None;
+            (drv.mode, drv.gait) = if id == select::FALL {
+                (Mode::Looping(select::Special::Fall), None)
+            } else {
+                (Mode::Gait, Some(id))
+            };
+        }
+        drv.anim_stand_state = mv.stand_state;
+        return;
+    }
+    // The combat stage hands a parked combat clip back (`0x71e124`), which parks again over the live
+    // one (`0x7387d1`): a re-pick of a standing fighter leaves the base.
+    let parked = engaged && !moving && !falls && !looting && cast_hold.is_none();
     match drv.mode {
+        Mode::Entering(select::Special::Jump) | Mode::Looping(select::Special::Jump)
+            if no_landing && special.is_none() =>
+        {
+            // A landing that plays nothing (`0x73d2e7`, `0x73d2f9`, `0x73d2fe`) leaves the jump's
+            // anim to its end or the next re-pick.
+            let id = drv.playing().0.filter(|_| !event);
+            drv.mode = Mode::Gait;
+            drv.gait = id;
+        }
         Mode::Entering(sp) => {
             // A swim re-latch lets JumpStart play out and the swim gait resume at its end, as the
             // reference plays it; the byte reading, a cut where the fall ends, does
@@ -387,7 +438,7 @@ pub(super) fn run(
                     special,
                     moving,
                     relaxed,
-                    &mv,
+                    &landing,
                     walk,
                     tr,
                     player,
@@ -422,6 +473,15 @@ pub(super) fn run(
         {
             // The stage's own Fall 40 plays on; the base is airborne, so it picks none (`0x724250`).
         }
+        Mode::Looping(select::Special::Fall)
+            if drv.fall_loud
+                && special.is_none()
+                && !event
+                && mv.flags.intersects(move_flags::FALLING) =>
+        {
+            // A seat exit's Fall 40 over a fall from rest, which is none to the chooser yet, plays
+            // on to its next re-pick (`0x74b9f4`).
+        }
         Mode::Looping(select::Special::Fall) if special.is_none() && !touchdown => {
             // The fall ended with no landing anim: its end re-picks (`0x73d34d`, `0x73ede4`).
             drv.mode = Mode::Gait;
@@ -435,7 +495,7 @@ pub(super) fn run(
                     special,
                     moving,
                     relaxed,
-                    &mv,
+                    &landing,
                     walk,
                     tr,
                     player,
@@ -507,6 +567,9 @@ pub(super) fn run(
         // A cleared anim-kit effect leaves an overridden looping one-shot playing (`0x743b40`,
         // `0x744bd0` only unlink the effect) until the next base play (`0x7385c0`, `0x71e400`).
         Mode::Swing { id, under } => {
+            let silent = no_landing && special.is_none();
+            let under = under.filter(|sp| !(silent && sp.is_arc()));
+            drv.mode = Mode::Swing { id, under };
             // A landing plays over any base (`0x73d387`, `0x73d3c1`).
             let under =
                 under
@@ -520,7 +583,7 @@ pub(super) fn run(
                     (_, Some(next)) => select::is_locomotion(next.enter()),
                     (Some(select::Special::Jump | select::Special::Fall), None) => {
                         // With no landing anim the gait plays at once (`0x73d34d`).
-                        select::jump_land_pick(&mv, walk).map_or_else(
+                        select::jump_land_pick(&landing, walk).map_or_else(
                             || select::gait_is_locomotion(&mv, walk),
                             select::is_locomotion,
                         )
@@ -537,7 +600,7 @@ pub(super) fn run(
                         special,
                         moving,
                         relaxed,
-                        &mv,
+                        &landing,
                         walk,
                         tr,
                         player,
@@ -585,7 +648,9 @@ pub(super) fn run(
                     );
                     drv.mode = Mode::Looping(sp);
                 }
-            } else if oneshot_finished(player, anims, id, catalog) || moved {
+            } else if oneshot_finished(player, anims, id, catalog)
+                || moved && !(parked && drv.deferred.is_some())
+            {
                 // A finished one-shot recomputes the base, fire clips too: bow ids reach the
                 // dispatcher through its deferred site, and 46/49/107 land on slot 22, a base
                 // recompute with no id, so a shooter re-pulls. A move event re-picks the base over
@@ -595,8 +660,14 @@ pub(super) fn run(
                     drv.deferred = None;
                     // Only a locomotion re-arm moves a live cast or combat clip to the key-bone;
                     // Stand and Fall overwrite it, and a finished clip reads as id −1, so it never
-                    // moves.
-                    if !falls && select::gait_is_locomotion(&mv, walk) && !casting_over_movement {
+                    // moves. The loot, the hold and the Ready idle are picked ahead of the shuffle
+                    // and split nothing (`0x724046`, `0x73901d`).
+                    let mut picked = mv;
+                    if engaged || looting || cast_hold.is_some() {
+                        picked.flags &= !(move_flags::LEFT | move_flags::RIGHT);
+                    }
+                    if !falls && select::gait_is_locomotion(&picked, walk) && !casting_over_movement
+                    {
                         transplant_up(drv, player, tr, anims, entity, id);
                     }
                 }
@@ -632,7 +703,7 @@ pub(super) fn run(
                     None,
                     moving,
                     relaxed,
-                    &mv,
+                    &landing,
                     walk,
                     tr,
                     player,

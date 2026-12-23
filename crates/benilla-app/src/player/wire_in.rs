@@ -94,7 +94,12 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
 /// Stamps a move event that re-picks on `unit`.
 fn stamp_repick(world: &mut World, unit: Option<Entity>, cue: crate::net::MoveEventCue) {
     if let Some(mut u) = unit.and_then(|e| world.get_entity_mut(e).ok()) {
-        u.insert(cue);
+        match u.get_mut::<crate::net::MoveEventCue>() {
+            Some(mut held) => held.tell(cue),
+            None => {
+                u.insert(cue);
+            }
+        }
     }
 }
 
@@ -688,7 +693,7 @@ pub(super) fn body_update(
     run_body_queue(&mut player, now_ms, waiting, &liquid);
     if let Some(found) = player.body_repick.take() {
         if let Some(mut cue) = cue {
-            *cue = found;
+            cue.tell(found);
         }
     }
 }

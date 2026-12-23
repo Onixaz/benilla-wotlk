@@ -62,6 +62,8 @@ pub(crate) struct SeatPose {
     pub(crate) upper: [Option<u16>; 2],
     /// An exit's end, played once as the passenger stands back on its own (`0x74b9c0`).
     pub(crate) end: Option<u16>,
+    /// An exit (states 4 and 5), whose end runs `0x74b9c0` with or without an anim of its own.
+    pub(crate) exits: bool,
     /// The seat plays the end even falling, swimming or flying (`flags & 0x200000`).
     pub(crate) end_forced: bool,
     /// Seated (state 3) with a ride lower anim: every one-shot then plays on the torso, so the
@@ -102,7 +104,7 @@ fn seat_anim(id: i32) -> Option<u16> {
 /// The passenger's anims in seat state `state` (`0x747b20`, `0x747bd0`): the enter's (states 1
 /// and 2) where the seat animates the enter (`flags & 0x1`); the ride's (3) where it animates the
 /// ride (`0x2`), with the upper pair under `0x4`; the exit's (4 and 5) where the seat's exit flag
-/// holds (`exit_anims`, `0x74bb60`), always with its end. `None` when the state has none.
+/// holds (`exit_anims`, `0x74bb60`), always with its end, and told even with none of them. `None` when the state has none.
 pub(crate) fn seat_pose(seat: &VehicleSeatRec, state: u8, exit_anims: bool) -> Option<SeatPose> {
     let pair = |start: i32, loop_: i32| [seat_anim(start), seat_anim(loop_)];
     let a = &seat.passenger_anims;
@@ -135,6 +137,7 @@ pub(crate) fn seat_pose(seat: &VehicleSeatRec, state: u8, exit_anims: bool) -> O
                     [None; 2]
                 },
                 end,
+                exits: true,
                 end_forced: end.is_some() && seat.flags & 0x20_0000 != 0,
                 ..SeatPose::default()
             }
@@ -688,7 +691,11 @@ mod tests {
             exit_anims: [-1, -1, -1],
             ..Default::default()
         };
-        assert_eq!(seat_pose(&forced_without_end, 5, false), None);
+        let bare = SeatPose {
+            exits: true,
+            ..Default::default()
+        };
+        assert_eq!(seat_pose(&forced_without_end, 5, false), Some(bare));
     }
 
     /// The passenger's own point lands on the seat's offset, whatever the turn.

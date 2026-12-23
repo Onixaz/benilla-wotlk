@@ -259,8 +259,7 @@ impl Unit for RelayUnit<'_> {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             *self.landed = Some(benilla_movement::fall::drop_below_apex(b));
         }
-        self.repick
-            .stepped(e.flags, b.flags, b.fall_velocity != 0.0);
+        self.repick.stepped(e.flags, b, b.fall_velocity != 0.0);
     }
 
     fn queued(&self) -> Option<Status> {
@@ -285,7 +284,7 @@ impl Unit for RelayUnit<'_> {
             b.write_status(&s);
             // The node's event over the word it finds (`0x7413f0`), then the landing (`0x6f07f6`).
             self.repick.event(queued_relay_repicks(p.mv.verb, before));
-            self.repick.stepped(before, b.flags, jumped);
+            self.repick.stepped(before, b, jumped);
             relayed_verb(b, p.mv.verb);
             let next = self.pending.front_mut().map(|n| {
                 n.armed = true;
@@ -560,7 +559,7 @@ fn move_body(
         }
         // The status lands the unit first (`0x6eb96a`); then, taken at once, any opcode that applied
         // re-picks (`0x741096`, `0x7409e8`).
-        repick.stepped(before, block.flags, jumped);
+        repick.stepped(before, block, jumped);
         repick.event(relayed_verb(block, p.mv.verb));
         block.start_delay_ms = 0;
         let mut unit = RelayUnit {
@@ -734,7 +733,7 @@ pub(in crate::net) fn move_remote_units(
             )
         };
         if let Some(found) = repick.take() {
-            *cue = found;
+            cue.tell(found);
         }
         for mv in &taken {
             apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref());
@@ -1055,6 +1054,29 @@ mod tests {
             assert_eq!(b.flags & mf::FALLING, 0, "landed");
             assert_eq!(cue.map(|c| c.1.past_landing), Some(past), "fire {fire}");
         }
+    }
+
+    /// A landing and the stop behind it in one update: the landing keeps the word and base speed it
+    /// found (`0x73d358`-`0x73d39f`), the stop's event following it.
+    #[test]
+    fn a_landing_packet_keeps_its_word_over_the_stop_behind_it() {
+        let mut b = runner_block();
+        (b.position.z, b.fall_start_z) = (50.0, 50.0);
+        (b.flags, b.fall_velocity) = (mf::FALLING, -7.9);
+        let speed = b.run_speed;
+        let land = mv(move_flags::FORWARD, 0.0, RelayVerb::Pose);
+        let stop = mv(MoveFlags::empty(), 0.0, RelayVerb::Pose);
+        let mut q = VecDeque::from([queued(1000.0, land), queued(1001.0, stop)]);
+        let cue = frame(&mut b, &mut q, 1002, 1003).2.take().expect("told");
+        assert_eq!(
+            b.flags & (mf::FALLING | mf::FORWARD),
+            0,
+            "landed and stopped"
+        );
+        assert_ne!(cue.0, 0, "the stop's event");
+        assert!(cue.1.past_landing);
+        let landed = cue.1.landed.expect("a landing");
+        assert_eq!((landed.flags, landed.speed), (move_flags::FORWARD, speed));
     }
 
     /// Every relay verb.

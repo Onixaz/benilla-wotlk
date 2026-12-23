@@ -1,6 +1,7 @@
 //! The move events that re-pick a unit's base animation (`0x73ed10`): the opcode a move runs
 //! decides, never a changed movement flag or speed.
 
+use benilla_movement::block::MoveBlock;
 use benilla_protocol::{RelayVerb, SpeedKind};
 
 use super::move_flags::{self, MoveFlags};
@@ -75,6 +76,21 @@ pub(crate) struct Found {
     /// The forward or backward move still set, and its base speed: a halt's last event runs ahead
     /// of that move's stop, which is none (`0x6e9a43`).
     pub(crate) walk: Option<(MoveFlags, f32)>,
+    /// The update's landing, whether or not an event came.
+    pub(crate) landed: Option<Landed>,
+}
+
+/// A landing as `0x73d2b0` found the unit, which its anim is picked from whatever the word is by
+/// the update's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Landed {
+    /// Its stamp ([`crate::net::MoveEventCue::stamp`]), 0 before the cue is told.
+    pub(crate) stamp: u64,
+    pub(crate) flags: MoveFlags,
+    /// The base speed (`0x73d39f`).
+    pub(crate) speed: f32,
+    /// A quiet landing's own re-pick (`0x73d34d`).
+    pub(crate) repicks: bool,
 }
 
 /// One update's re-picks of a unit's base, in their order.
@@ -89,20 +105,33 @@ impl Repicks {
     pub(crate) fn event(&mut self, repicks: bool) {
         if repicks {
             self.due = true;
-            self.found = Found {
-                past_landing: true,
-                walk: None,
-            };
+            self.found.past_landing = true;
+            self.found.walk = None;
         }
     }
 
-    /// The word went from `old` to `now` in a step or a status, a landing if a fall ended
+    /// The word went from `old` to the one of `b` in a step or a status, a landing if a fall ended
     /// (`0x73d2b0`), `jumped` one whose fall started with a vertical speed.
-    pub(crate) fn stepped(&mut self, old: u32, now: u32, jumped: bool) {
-        if lands(old, now) {
-            self.due |= landing_repicks(old, now, jumped);
-            self.found = Found::default();
+    pub(crate) fn stepped(&mut self, old: u32, b: &MoveBlock, jumped: bool) {
+        if !lands(old, b.flags) {
+            return;
         }
+        let repicks = landing_repicks(old, b.flags, jumped);
+        let loud = jumped || old & move_flags::FALLING_FAR.bits() != 0;
+        if !loud && self.found.landed.is_some() {
+            // Over the update's earlier landing a quiet one is its re-pick alone (`0x73d34d`).
+            self.event(repicks);
+            return;
+        }
+        self.found = Found {
+            landed: Some(Landed {
+                stamp: 0,
+                flags: MoveFlags::from_bits(b.flags),
+                speed: b.move_speed(false) as f32,
+                repicks,
+            }),
+            ..Default::default()
+        };
     }
 
     /// The halt of the word `flags`, moving at base speed `speed` (`0x6e9980`).
@@ -114,16 +143,24 @@ impl Repicks {
         }
     }
 
-    /// The cue the unit's body takes for them, once; `None` with none due.
+    /// The cue to [tell](crate::net::MoveEventCue::tell) the unit's body, once; `None` with neither
+    /// an event nor a landing.
     pub(crate) fn take(&mut self) -> Option<crate::net::MoveEventCue> {
-        let Self { due, found } = std::mem::take(self);
-        due.then(|| crate::net::MoveEventCue::finding(found))
+        let Self { due, mut found } = std::mem::take(self);
+        if let Some(l) = &mut found.landed {
+            l.stamp = crate::net::MoveEventCue::stamp();
+        }
+        if due {
+            Some(crate::net::MoveEventCue::finding(found))
+        } else {
+            found.landed.map(|_| crate::net::MoveEventCue(0, found))
+        }
     }
 
     /// Whether any is due.
     #[cfg(test)]
     pub(crate) fn due(&self) -> bool {
-        self.due
+        self.due || self.found.landed.is_some_and(|l| l.repicks)
     }
 }
 
@@ -134,6 +171,16 @@ pub(super) fn polled_turn(flags: MoveFlags) -> MoveFlags {
         return MoveFlags::empty();
     }
     flags & (move_flags::LEFT | move_flags::RIGHT)
+}
+
+/// The shuffle of a turn, the left ahead (`0x73e382`-`0x73e3b7`, `0x71e1b1`-`0x71e1d7`).
+fn turn_shuffle(turn: MoveFlags) -> Option<u16> {
+    if turn.intersects(move_flags::LEFT) {
+        Some(super::select::SHUFFLE_LEFT)
+    } else {
+        turn.intersects(move_flags::RIGHT)
+            .then_some(super::select::SHUFFLE_RIGHT)
+    }
 }
 
 /// Whether the unit may play a turn's shuffle (`0x71de90`), the poll's gate and the pick's
@@ -162,10 +209,10 @@ pub(crate) struct MovesSeen {
     seeded: bool,
     /// The stamps of the unit's last move event and monster move.
     cues: (u64, u64),
+    /// The stamp of its last landing.
+    landing: u64,
     /// The path walk's own bits ([`super::MovementState::path`]).
     path: MoveFlags,
-    /// The polled turn (`0x73e3d1`).
-    turn: MoveFlags,
     /// The events so far, which the pick keys on.
     pub(super) count: u64,
 }
@@ -176,20 +223,35 @@ impl MovesSeen {
         self.seeded && self.cues.0 != stamp
     }
 
-    /// Takes the stamps and the path walk of this pass; whether they hold a new event.
-    pub(super) fn take(&mut self, cues: (u64, u64), path: Option<MoveFlags>) -> bool {
+    /// The landing of a cue if it is one not yet taken.
+    pub(super) fn landing(&self, found: Found) -> Option<Landed> {
+        found
+            .landed
+            .filter(|l| self.seeded && l.stamp != self.landing)
+    }
+
+    /// Takes the stamps, the landing and the path walk of this pass; whether they hold a new event,
+    /// `quiet` the landing's own re-pick.
+    pub(super) fn take(
+        &mut self,
+        cues: (u64, u64),
+        landing: Option<Landed>,
+        quiet: bool,
+        path: Option<MoveFlags>,
+    ) -> bool {
         let walked = path.is_some_and(|p| p != self.path);
-        let new = self.seeded && (self.cues != cues || walked);
+        let new = self.seeded && (self.cues != cues || quiet || walked);
         (self.seeded, self.cues, self.path) = (true, cues, path.unwrap_or_default());
+        self.landing = landing.map_or(self.landing, |l| l.stamp);
         self.count += u64::from(new);
         new
     }
 
-    /// Takes the turn this pass polls; whether it is a new one, a turn's end being none
+    /// Takes the turn this pass polls over the anim `base` requested on bone 0; whether it re-picks:
+    /// each pass that anim is not the turn's own shuffle (`0x73e3bc`), a turn's end never
     /// (`0x73e3ac`, which `0x71de90` refuses).
-    pub(super) fn take_turn(&mut self, turn: MoveFlags) -> bool {
-        let new = !turn.is_empty() && turn != self.turn;
-        self.turn = turn;
+    pub(super) fn polls(&mut self, turn: MoveFlags, base: Option<u16>) -> bool {
+        let new = turn_shuffle(turn).is_some_and(|shuffle| base != Some(shuffle));
         self.count += u64::from(new);
         new
     }
@@ -203,31 +265,39 @@ mod tests {
     const FALLING: u32 = move_flags::FALLING.bits();
     const FORWARD: u32 = move_flags::FORWARD.bits();
 
+    fn word(flags: u32) -> MoveBlock {
+        MoveBlock {
+            flags,
+            run_speed: 7.0,
+            ..Default::default()
+        }
+    }
+
     /// The last landing decides what the pick is over, and the last event which one it is.
     #[test]
     fn an_updates_re_picks_know_the_landing_they_follow() {
         let past = |f: &dyn Fn(&mut Repicks)| {
             let mut r = Repicks::default();
             f(&mut r);
-            r.take().map(|c| c.1.past_landing)
+            r.take().map(|c| (c.0 != 0).then_some(c.1.past_landing))
         };
-        let land = |r: &mut Repicks| r.stepped(FALLING | FORWARD, FORWARD, true);
-        assert_eq!(past(&|r| land(r)), None, "its own anim");
+        let land = |r: &mut Repicks| r.stepped(FALLING | FORWARD, &word(FORWARD), true);
+        assert_eq!(past(&|r| land(r)), Some(None), "its own anim, no event");
         assert_eq!(past(&|r| r.event(false)), None);
-        assert_eq!(past(&|r| r.event(true)), Some(true));
+        assert_eq!(past(&|r| r.event(true)), Some(Some(true)));
         assert_eq!(
             past(&|r| {
                 land(r);
                 r.event(true);
             }),
-            Some(true)
+            Some(Some(true))
         );
         assert_eq!(
             past(&|r| {
                 r.event(true);
                 land(r);
             }),
-            Some(false)
+            Some(Some(false))
         );
         assert_eq!(
             past(&|r| {
@@ -235,13 +305,45 @@ mod tests {
                 land(r);
                 r.event(false);
             }),
-            Some(false),
+            Some(Some(false)),
             "an event that re-picks nothing"
         );
         let mut r = Repicks::default();
         r.event(true);
         assert!(r.take().is_some());
         assert_eq!(r.take(), None, "once");
+    }
+
+    /// The landing keeps the word and base speed it found whatever follows (`0x73d358`-`0x73d39f`);
+    /// a quiet one over it is its re-pick alone (`0x73d34d`), a loud one a landing of its own.
+    #[test]
+    fn an_update_tells_the_word_its_landing_found() {
+        const FAR: u32 = move_flags::FALLING_FAR.bits();
+        let mut r = Repicks::default();
+        r.stepped(FALLING | FORWARD, &word(FORWARD), true);
+        r.event(true);
+        r.stepped(FALLING | FORWARD, &word(0), false);
+        let l = r.take().and_then(|c| c.1.landed).expect("told");
+        assert_eq!((l.flags, l.speed), (move_flags::FORWARD, 7.0));
+        r.stepped(FALLING, &word(0), true);
+        r.stepped(FALLING | FAR, &word(FORWARD), false);
+        let l = r.take().and_then(|c| c.1.landed).expect("told");
+        assert_eq!(l.flags, move_flags::FORWARD, "the loud one after it");
+    }
+
+    /// A landing alone leaves an event not yet taken standing.
+    #[test]
+    fn a_landing_leaves_the_event_a_body_holds() {
+        let mut cue = crate::net::MoveEventCue::next();
+        let event = cue.0;
+        let mut r = Repicks::default();
+        r.stepped(FALLING | FORWARD, &word(FORWARD), true);
+        cue.tell(r.take().expect("told"));
+        assert_eq!(cue.0, event);
+        assert!(cue.1.landed.is_some());
+        r.event(true);
+        cue.tell(r.take().expect("told"));
+        assert_ne!(cue.0, event);
     }
 
     /// A halt's event finds the forward or backward move and its speed (`0x6e9a43`), a later one
