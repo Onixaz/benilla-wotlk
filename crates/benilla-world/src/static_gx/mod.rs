@@ -1157,6 +1157,6 @@ mod tests {
             "the fog is weighted by MOCV.a again"
         );
         assert!(src.contains("mix(fog_color.xyz, pass_amb * shade_k, factor)"));
-        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor)"));
+        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_lit, lit_factor)"));
     }
 }

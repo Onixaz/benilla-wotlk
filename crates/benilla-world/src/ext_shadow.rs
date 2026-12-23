@@ -2,7 +2,11 @@
 //!
 //! The reference's shadow cache (`0x875d30` init, `0x875f80` update, `0x874890` bands):
 //! - A dynamic map of radius 20 yd about the viewer, every mode past 0. At modes 1 and 2 only
-//!   PC/NPC bodies cast into it (query flags 3, `0x7bb9d0`); mode 1 is 1024², mode 2 2048².
+//!   PC/NPC bodies cast into it (query flags 1, `0x876218`); mode 1 is 1024², mode 2 2048².
+//! - An indoor map, every mode past 0: the dynamic map's box, holding only the PC/NPC bodies that
+//!   stand indoors (query flags 3, `0x876196`). Interiors read this map alone, whatever the mode, and
+//!   fade it out over the yard above a plane 2 yd over the viewer's feet (`0x8745d0`, `0x81f2a5`,
+//!   `0x7bb670`).
 //! - Past mode 2, three bands of radius 40, 160 and 640 yd (`0xb1d520`) of environment casters
 //!   (terrain, WMOs, doodads). Modes 3 and 4 re-centre a band once the viewer moves more than 2, 4
 //!   or 32 yd (squared distances `0xb1d52c`); mode 5 re-centres them every frame on a 2, 4 and
@@ -15,16 +19,20 @@
 //!   batches alone, so terrain never casts): a map entity (a unit or GameObject) whose bounding
 //!   sphere reaches the band's floor of 0.25, 2 or 10 yd; a WMO group flagged exterior; doodads.
 //!   Modes 3 and 4 split them: the dynamic map takes units and scenery that moves, under 25 yd in
-//!   radius (query flags 5), the bands scenery that stays still (flags 8); a unit is none, a
-//!   GameObject is scenery like a doodad ([`Scenery`]). A building stands still until an object
-//!   moves it, and then it and its props move, whatever their size ([`MovedObject`]). Mode 5 puts
-//!   every caster in every map (flags 13) and lets each band skip what lies wholly inside the
-//!   next-inner map's box, which holds it already.
+//!   radius (query flags 5), the bands scenery that stays still (flags 8). A GameObject counts as
+//!   scenery, like a doodad ([`Scenery`]); a building stands still until an object moves it, and
+//!   then it and its props move, whatever their size ([`MovedObject`]). Mode 5 puts every caster in
+//!   every map (flags 13) and lets each band skip what lies wholly inside the next-inner map's box,
+//!   which holds it already.
+//! - A body or GameObject indoors is in no outdoor map, unless it stands on a doorway's floor; neither
+//!   is one there, nor any in the indoor map, whose feet are more than 4 yd above the viewer's
+//!   (`0x7bbb04`-`0x7bbb26`): the floor above a room casts nothing into it.
 //! - Modes 3 and 4 keep each band's map until its viewer moves past the update distance, double
 //!   buffered and redrawn over 9 or 25 frames; mode 5 redraws every band every frame.
 //!
-//! Here one `DirectionalLight` carries the maps as cascades: cascade 0 the dynamic map, cascades
-//! 1 to 3 the bands. Bevy fits cascades to the camera frustum; [`place_cascades`] replaces them with
+//! Here one `DirectionalLight` carries the outdoor maps as cascades: cascade 0 the dynamic map,
+//! cascades 1 to 3 the bands, the most a light holds. A second carries the indoor map
+//! ([`IndoorMap`]). Bevy fits cascades to the camera frustum; [`place_cascades`] replaces them with
 //! the reference's viewer-centred boxes. The receivers (`wow_shadow.wgsl`) read the cascades
 //! themselves, so nothing of Bevy's PBR shadow lookup runs. At mode 0 no light exists, and Bevy's
 //! light passes stay gated off (`world_plugins`).
@@ -47,6 +55,7 @@ use bevy::light::{
     SimulationLightSystems,
 };
 use bevy::prelude::*;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -54,6 +63,7 @@ use benilla_formats::{ModelBlend, ShadowCast, ShadowRule};
 
 use crate::billboard::BillboardCard;
 use crate::interact::PickMesh;
+use crate::interior::{InteriorAnchor, Standing};
 use crate::model_render::{ModelKind, ModelPart};
 use crate::view::{Viewer, WorldCamera};
 use crate::world_unit::{MovedObject, WorldUnit};
@@ -92,6 +102,9 @@ pub(crate) const BAND_MIN_RADIUS: [f32; 3] = [0.25, 2.0, 10.0];
 /// The largest bounding-sphere radius the dynamic map takes at modes 3 and 4 (`0xa2e868`, where the
 /// query holds flag 4 and not 8: `0x7bb9e7`, `0x7ba90a`). A moving caster past it is in no map.
 pub(crate) const DYN_MAX_RADIUS: f32 = 25.0;
+/// How far above the viewer's feet a body indoors or in a doorway still casts: 2 yd to the cutoff
+/// plane (`0x79abbf`), 2 more to the ceiling the gather tests (`0x7bb81f`).
+pub(crate) const INDOOR_CEILING: f32 = 4.0;
 /// The longest a held band goes undrawn at modes 3 and 4 (module note, "Deviation").
 pub(crate) const BAND_REFRESH_SECS: [f32; 3] = [0.25, 0.5, 1.0];
 /// A held band redraws once the shadow sun turns more than about half a degree from the one it was
@@ -116,7 +129,7 @@ pub fn has_bands(mode: u8) -> bool {
     mode > 2
 }
 
-/// Whether only PC/NPC bodies cast, modes 1 and 2 (query flags 3, `0x875f80`).
+/// Whether only PC/NPC bodies cast, modes 1 and 2 (query flags 1 and 3, `0x875f80`).
 pub fn units_only(mode: u8) -> bool {
     matches!(mode, 1 | 2)
 }
@@ -276,9 +289,17 @@ fn place_entity_casts(
     });
 }
 
-/// The light carrying the maps, while a mode past 0 is set.
+/// A light carrying maps, while a mode past 0 is set.
 #[derive(Component)]
 struct ShadowLight;
+
+/// The [`ShadowLight`] whose one cascade is the indoor map; the other's are the outdoor maps.
+#[derive(Component, Clone, Copy, ExtractComponent)]
+pub(crate) struct IndoorMap;
+
+/// The indoor light's cascade overlap, which tells `wow_shadow.wgsl` the two apart: Bevy orders them
+/// by entity. The outdoor light's is 0, and nothing else reads it.
+const INDOOR_OVERLAP: f32 = 0.5;
 
 /// A band as last drawn at modes 3 and 4: its centre, the shadow sun and when.
 #[derive(Clone, Copy)]
@@ -372,7 +393,10 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<EntityCasts>()
         .init_resource::<HeldBands>()
         .init_resource::<ShadowPlan>()
-        .add_plugins(ExtractResourcePlugin::<ShadowPlan>::default())
+        .add_plugins((
+            ExtractResourcePlugin::<ShadowPlan>::default(),
+            ExtractComponentPlugin::<IndoorMap>::default(),
+        ))
         .add_systems(
             PostUpdate,
             (
@@ -476,17 +500,17 @@ fn check_no_cascade_layers(
     }
 }
 
-/// Spawn, reshape or drop the light on a mode change; a fresh mode re-centres every band.
+/// Spawn, reshape or drop the lights on a mode change; a fresh mode re-centres every band.
 fn sync_shadow_light(
     mut commands: Commands,
     quality: Res<ExtShadowQuality>,
-    mut lights: Query<(Entity, &mut CascadeShadowConfig), With<ShadowLight>>,
+    mut lights: Query<(Entity, &mut CascadeShadowConfig, Has<IndoorMap>), With<ShadowLight>>,
     mut held: ResMut<HeldBands>,
 ) {
     let mode = quality.0.min(SHADOW_MODE_MAX);
     held.0 = [None; 3];
     if mode == 0 {
-        for (light, _) in &lights {
+        for (light, ..) in &lights {
             commands.entity(light).despawn();
         }
         return;
@@ -495,27 +519,35 @@ fn sync_shadow_light(
         size: shadow_map_size(mode),
     });
     // The bounds only size Bevy's cascade list; their values feed nothing of ours.
-    let config = CascadeShadowConfig {
-        bounds: [DYN_RADIUS, BAND_RADIUS[0], BAND_RADIUS[1], BAND_RADIUS[2]][..cascade_count(mode)]
+    let config = |indoor: bool| CascadeShadowConfig {
+        bounds: [DYN_RADIUS, BAND_RADIUS[0], BAND_RADIUS[1], BAND_RADIUS[2]]
+            [..if indoor { 1 } else { cascade_count(mode) }]
             .to_vec(),
-        overlap_proportion: 0.0,
+        overlap_proportion: if indoor { INDOOR_OVERLAP } else { 0.0 },
         minimum_distance: 0.1,
     };
-    if let Ok((_, mut existing)) = lights.single_mut() {
-        *existing = config;
+    if !lights.is_empty() {
+        for (_, mut existing, indoor) in &mut lights {
+            *existing = config(indoor);
+        }
         return;
     }
-    commands.spawn((
-        ShadowLight,
-        // No illuminance: the light only carries the maps, it lights nothing.
-        DirectionalLight {
-            illuminance: 0.0,
-            shadows_enabled: true,
-            ..default()
-        },
-        config,
-        Transform::default(),
-    ));
+    for indoor in [false, true] {
+        let mut light = commands.spawn((
+            ShadowLight,
+            // No illuminance: the light only carries the maps, it lights nothing.
+            DirectionalLight {
+                illuminance: 0.0,
+                shadows_enabled: true,
+                ..default()
+            },
+            config(indoor),
+            Transform::default(),
+        ));
+        if indoor {
+            light.insert(IndoorMap);
+        }
+    }
 }
 
 /// Keep the shadow light's per-view maps extractable. Bevy builds the cascades in `PostUpdate`
@@ -599,7 +631,7 @@ fn place_cascades(
     camera: Query<(Entity, &GlobalTransform), With<WorldCamera>>,
     mut held: ResMut<HeldBands>,
     mut plan: ResMut<ShadowPlan>,
-    mut lights: Query<&mut Cascades, With<ShadowLight>>,
+    mut lights: Query<(&mut Cascades, Has<IndoorMap>), With<ShadowLight>>,
 ) {
     let mode = quality.0.min(SHADOW_MODE_MAX);
     let Some(at) = viewer
@@ -644,15 +676,18 @@ fn place_cascades(
         }
     }
     plan.set_if_neq(next);
-    for mut cascades in &mut lights {
+    for (mut cascades, indoor) in &mut lights {
+        // The indoor map is the dynamic map's box (`0x8760d5` makes the one matrix both draw with).
+        let maps = if indoor { &maps[..1] } else { &maps[..] };
         for view in cascades.cascades.values_mut() {
-            view.clone_from(&maps);
+            view.clear();
+            view.extend_from_slice(maps);
         }
         for (view, _) in &camera {
             cascades
                 .cascades
                 .entry(view)
-                .or_insert_with(|| maps.clone());
+                .or_insert_with(|| maps.to_vec());
         }
     }
 }
@@ -783,18 +818,40 @@ struct Owner {
     unit: bool,
     /// Its bounding-sphere radius, when its box is known.
     radius: Option<f32>,
+    standing: Standing,
+    /// Its feet are at most [`INDOOR_CEILING`] above the viewer's.
+    below: bool,
+}
+
+impl Owner {
+    /// Whether the outdoor maps may take it.
+    fn outdoors(&self) -> bool {
+        match self.standing {
+            Standing::Outdoors => true,
+            Standing::Doorway => self.below,
+            Standing::Indoors => false,
+        }
+    }
+
+    /// Whether the indoor map takes it.
+    fn indoors(&self) -> bool {
+        self.unit && self.standing != Standing::Outdoors && self.below && past_floor(0, self.radius)
+    }
 }
 
 /// Drop from each map the casters the reference's gather leaves out of it (`0x7bb9d0`, `0x7bc890`,
 /// `0x7bcf20`): every one from a held band; a map entity under the map's radius floor; at modes 3
-/// and 4 the ones the split keeps elsewhere ([`ShadowPlan::takes_scenery`]); at mode 5 one wholly
-/// inside the next-inner map's box. A skinned part carries no `Aabb` (`NoFrustumCulling`), and the
-/// caster fill admits it to every cascade, so the owner test must not need one: a held band would otherwise
-/// keep the body where it stood when drawn.
+/// and 4 the ones the split keeps elsewhere ([`ShadowPlan::takes_scenery`]); one indoors from the
+/// outdoor maps, and all but those from the indoor one ([`Owner`]); at mode 5 one wholly inside the
+/// next-inner map's box. A skinned part carries no `Aabb` (`NoFrustumCulling`), and the caster fill
+/// admits it to every cascade, so the owner test must not need one: a held band would otherwise keep
+/// the body where it stood when drawn.
 #[allow(clippy::type_complexity)]
 fn trim_casters(
     plan: Res<ShadowPlan>,
-    mut lights: Query<(&Cascades, &mut CascadesVisibleEntities), With<ShadowLight>>,
+    viewer: Res<Viewer>,
+    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    mut lights: Query<(&Cascades, &mut CascadesVisibleEntities, Has<IndoorMap>), With<ShadowLight>>,
     parts: Query<(
         Option<&Aabb>,
         &GlobalTransform,
@@ -803,7 +860,7 @@ fn trim_casters(
         Option<&BillboardCard>,
     )>,
     parents: Query<&ChildOf>,
-    units: Query<(&WorldUnit, &GlobalTransform)>,
+    units: Query<(&WorldUnit, &GlobalTransform, Option<&InteriorAnchor>)>,
     moved_objects: Query<(), With<MovedObject>>,
 ) {
     // A card is a world root: it belongs with the model it follows.
@@ -822,15 +879,25 @@ fn trim_casters(
             }
         }
     };
+    // With no body the plane is the camera's own height (`0x79abd5`).
+    let ceiling = match viewer.at {
+        Some(at) => at.y + INDOOR_CEILING,
+        None => camera
+            .iter()
+            .next()
+            .map_or(f32::MAX, |t| t.translation().y + INDOOR_CEILING - 2.0),
+    };
     let owner = |mut e: Entity| -> Option<Owner> {
         loop {
-            if let Ok((unit, t)) = units.get(e) {
+            if let Ok((unit, t, anchor)) = units.get(e) {
                 let scale = t.affine().matrix3.col(0).length();
                 return Some(Owner {
                     unit: unit.wades,
                     radius: unit
                         .bound
                         .map(|b| Vec3::from(b.half_extents).length() * unit.scale * scale),
+                    standing: anchor.map_or(Standing::Outdoors, InteriorAnchor::standing),
+                    below: t.translation().y <= ceiling,
                 });
             }
             e = parents.get(e).ok()?.parent();
@@ -845,10 +912,15 @@ fn trim_casters(
         let doodad = part.is_some_and(|p| p.kind == ModelKind::Doodad);
         let rule = mesh.map_or(&still, |m| &m.0.shadow);
         let scenery = || Scenery::of(rule, t.affine().matrix3.col(0).length());
-        // A building's batch by its mesh: an object's building draws as a GameObject. It and its
-        // props go by the building's own flag, whatever moves in them and however large
+        // A building's batch by its mesh: an object's building draws as a GameObject.
+        let building = mesh.is_some_and(|m| m.0.wmo_batch.is_some());
+        // An interior group's batch is in no map (`0x7bca0b`), as in the retained pass.
+        if building && mesh.is_some_and(|m| m.0.interior) {
+            return false;
+        }
+        // It and its props go by the building's own flag, whatever moves in them and however large
         // (`0x7bc8ec`-`0x7bc920`).
-        if mesh.is_some_and(|m| m.0.wmo_batch.is_some()) || doodad && moved(e) {
+        if building || doodad && moved(e) {
             let class = if moved(e) {
                 Scenery::Moving
             } else {
@@ -857,15 +929,26 @@ fn trim_casters(
             return plan.takes_scenery(i, class);
         }
         // A doodad is its own caster, on an object's building too, and no floor holds it; nor a
-        // lift's or a trapdoor's model, which 12340 makes a doodad (`0x711a10`).
+        // lift's or a trapdoor's model, which 12340 makes a doodad (`0x711a10`) and never tests for
+        // a room.
         let owner = if doodad || moved(e) { None } else { owner(e) };
         match owner {
+            Some(o) if !o.outdoors() => false,
             Some(o) if o.unit => plan.takes_unit(i, o.radius),
             Some(o) => past_floor(i, o.radius) && plan.takes_scenery(i, scenery()),
             None => plan.takes_scenery(i, scenery()),
         }
     };
-    for (cascades, mut visible) in &mut lights {
+    for (cascades, mut visible, indoor) in &mut lights {
+        if indoor {
+            for list in visible.entities.values_mut().flatten() {
+                list.entities.retain(|&e| {
+                    let card = parts.get(e).ok().and_then(|p| p.4);
+                    owner(body(e, card)).is_some_and(|o| o.indoors())
+                });
+            }
+            continue;
+        }
         for (view, per_map) in visible.entities.iter_mut() {
             let Some(maps) = cascades.cascades.get(view) else {
                 continue;
@@ -1072,6 +1155,70 @@ mod tests {
         }
         for s in [Scenery::Still, Scenery::Moving, Scenery::MovingLarge] {
             assert_eq!(maps(5, s), [true; 4], "{s:?}");
+        }
+    }
+
+    /// Every mode draws the indoor map beside its outdoor ones, told apart by the word the shader
+    /// tests.
+    #[test]
+    fn every_mode_has_an_indoor_map() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<HeldBands>();
+        world.insert_resource(ExtShadowQuality(1));
+        for mode in [1, 3, 5, 2, 4] {
+            world.insert_resource(ExtShadowQuality(mode));
+            world.run_system_once(sync_shadow_light).unwrap();
+            let mut lights: Vec<(bool, usize, f32)> = world
+                .query_filtered::<(&CascadeShadowConfig, Has<IndoorMap>), With<ShadowLight>>()
+                .iter(&world)
+                .map(|(c, indoor)| (indoor, c.bounds.len(), c.overlap_proportion))
+                .collect();
+            lights.sort_by_key(|l| l.0);
+            assert_eq!(
+                lights,
+                [(false, cascade_count(mode), 0.0), (true, 1, INDOOR_OVERLAP)],
+                "mode {mode}"
+            );
+        }
+        world.insert_resource(ExtShadowQuality(0));
+        world.run_system_once(sync_shadow_light).unwrap();
+        assert_eq!(world.query::<&ShadowLight>().iter(&world).count(), 0);
+        let src = include_str!("../../benilla-assets/src/shaders/wow_shadow.wgsl");
+        let mark: f32 = src
+            .split_once("const INDOOR_MARK: f32 = ")
+            .and_then(|(_, rest)| rest.split_once(';'))
+            .expect("the shader's threshold")
+            .0
+            .parse()
+            .unwrap();
+        assert!((0.0..INDOOR_OVERLAP).contains(&mark) && mark > 0.0);
+    }
+
+    /// The indoor map takes units alone, those indoors and in a doorway, up to 4 yd above the
+    /// viewer; the outdoor maps every map entity but one indoors, and a doorway's under that ceiling.
+    #[test]
+    fn a_body_indoors_casts_in_the_indoor_map_alone() {
+        use Standing::{Doorway, Indoors, Outdoors};
+        for (standing, below, outdoors, indoors) in [
+            (Outdoors, true, true, false),
+            (Outdoors, false, true, false),
+            (Doorway, true, true, true),
+            (Doorway, false, false, false),
+            (Indoors, true, false, true),
+            (Indoors, false, false, false),
+        ] {
+            let body = |unit, radius| Owner {
+                unit,
+                radius,
+                standing,
+                below,
+            };
+            assert_eq!(body(true, Some(1.0)).outdoors(), outdoors, "{standing:?}");
+            assert_eq!(body(true, Some(1.0)).indoors(), indoors, "{standing:?}");
+            assert_eq!(body(false, Some(1.0)).outdoors(), outdoors, "a chest");
+            assert!(!body(false, Some(1.0)).indoors(), "a chest casts none");
+            assert!(!body(true, Some(0.2)).indoors(), "under the floor");
         }
     }
 
@@ -1419,6 +1566,42 @@ mod tests {
         assert_eq!(outdoor_maps(&mut world, 4, chain), NEAR);
     }
 
+    /// A ship's inner rooms are in no map (`0x7bca0b`), as a placed building's are.
+    #[test]
+    fn a_ships_inner_rooms_cast_in_no_map() {
+        let mut world = World::new();
+        let room = benilla_formats::RenderSubmesh {
+            wmo_batch: Some(benilla_formats::WmoBatchClass::Int),
+            interior: true,
+            ..Default::default()
+        };
+        let cabin = batch(&mut world, ModelKind::GameObject, false, 0.0, true);
+        world
+            .entity_mut(cabin)
+            .insert(PickMesh(std::sync::Arc::new(room)));
+        let ship = object(&mut world, 60.0, &[cabin]);
+        world.entity_mut(ship).insert(MovedObject);
+        assert_eq!(outdoor_maps(&mut world, 4, cabin), [false; 4]);
+        assert_eq!(outdoor_maps(&mut world, 5, cabin), [false; 4]);
+    }
+
+    /// An object indoors is in no outdoor map; a lift there still is, as a doodad (`0x7bcf20`).
+    #[test]
+    fn a_lift_indoors_still_casts_outdoors() {
+        let mut world = World::new();
+        let chest = batch(&mut world, ModelKind::GameObject, false, 5.0, false);
+        let floor = batch(&mut world, ModelKind::GameObject, false, 5.0, false);
+        let indoors = object(&mut world, 5.0, &[chest]);
+        let lift = object(&mut world, 5.0, &[floor]);
+        for e in [indoors, lift] {
+            let anchor = InteriorAnchor::for_test(Standing::Indoors);
+            world.entity_mut(e).insert(anchor);
+        }
+        world.entity_mut(lift).insert(MovedObject);
+        assert_eq!(outdoor_maps(&mut world, 4, chest), [false; 4]);
+        assert_eq!(outdoor_maps(&mut world, 4, floor), FAR);
+    }
+
     /// The old model of a rebuilt building outlives its object's visual on an entity of its own,
     /// which is no object: it goes by the mark it was given.
     #[test]
@@ -1533,8 +1716,8 @@ mod tests {
             &Cascades,
             &CascadesFrusta,
             &CascadesVisibleEntities,
-        ), With<ShadowLight>>();
-        let (cascades, frusta, visible) = lights.single(world).expect("one shadow light");
+        ), (With<ShadowLight>, Without<IndoorMap>)>();
+        let (cascades, frusta, visible) = lights.single(world).expect("one outdoor light");
         let maps = cascades.cascades.get(&cam).expect("the camera's cascades");
         assert_eq!(maps.len(), cascade_count(5));
         assert_eq!(frusta.frusta.get(&cam).map(Vec::len), Some(maps.len()));
@@ -1602,8 +1785,8 @@ mod tests {
             &Cascades,
             &CascadesFrusta,
             &CascadesVisibleEntities,
-        ), With<ShadowLight>>();
-        let (cascades, frusta, visible) = lights.single(world).expect("one shadow light");
+        ), (With<ShadowLight>, Without<IndoorMap>)>();
+        let (cascades, frusta, visible) = lights.single(world).expect("one outdoor light");
         assert_eq!(cascades.cascades.get(&booth).map(Vec::len), Some(0));
         assert_eq!(frusta.frusta.get(&booth).map(Vec::len), Some(0));
         assert_eq!(visible.entities.get(&booth).map(Vec::len), Some(0));
@@ -1676,14 +1859,121 @@ mod tests {
 
         let world = app.world_mut();
         assert!(world.resource::<ShadowPlan>().draws(1), "band 0 draws");
-        let mut lights = world.query_filtered::<&CascadesVisibleEntities, With<ShadowLight>>();
-        let visible = lights.single(world).expect("one shadow light");
+        let mut lights = world
+            .query_filtered::<&CascadesVisibleEntities, (With<ShadowLight>, Without<IndoorMap>)>();
+        let visible = lights.single(world).expect("one outdoor light");
         let maps = visible.entities.get(&cam).expect("the camera's casters");
         assert_eq!(maps.len(), cascade_count(4));
         assert!(maps[0].entities.contains(&part), "{:?}", maps[0].entities);
         for band in &maps[1..] {
             assert!(!band.entities.contains(&part), "{:?}", band.entities);
         }
+    }
+
+    /// The caster passes over whole parts at mode 4: which maps hold a placed model that moves, one
+    /// that stands, a unit outdoors and one indoors.
+    #[test]
+    fn each_caster_reaches_its_own_maps() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            bevy::camera::visibility::VisibilityPlugin,
+            bevy::light::LightPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(ExtShadowQuality(4))
+        .insert_resource(crate::lighting::WowLighting {
+            sun_dir: Vec3::new(0.3, -0.8, 0.2).normalize(),
+            ..default()
+        })
+        .insert_resource(Viewer {
+            at: Some(Vec3::ZERO),
+            ..default()
+        });
+        plugin(&mut app);
+        fill_views(&mut app);
+        let world = app.world_mut();
+        world.spawn((
+            WorldCamera,
+            Camera3d::default(),
+            Transform::from_xyz(0.0, 2.0, 8.0),
+        ));
+        let mesh = |world: &mut World, kind, moves, at: Vec3| {
+            let mut sub = benilla_formats::RenderSubmesh::default();
+            sub.shadow.moves = moves;
+            sub.shadow.radius = 1.0;
+            world
+                .spawn((
+                    Mesh3d(Handle::default()),
+                    Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
+                    ModelPart {
+                        kind,
+                        blend: ModelBlend::Opaque,
+                    },
+                    PickMesh(std::sync::Arc::new(sub)),
+                    Transform::from_translation(at),
+                    Visibility::Visible,
+                ))
+                .id()
+        };
+        let banner = mesh(world, ModelKind::Doodad, true, Vec3::ZERO);
+        let crate_ = mesh(world, ModelKind::Doodad, false, Vec3::ZERO);
+        let mut body = |standing, y: f32| {
+            let part = mesh(world, ModelKind::Creature, true, Vec3::ZERO);
+            let unit = world
+                .spawn((
+                    WorldUnit {
+                        wades: true,
+                        character_light: true,
+                        scale: 1.0,
+                        height: 2.0,
+                        bound: Some(Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0))),
+                        link: None,
+                        head_links: false,
+                    },
+                    InteriorAnchor::for_test(standing),
+                    Transform::from_xyz(0.0, y, 0.0),
+                    Visibility::Visible,
+                ))
+                .id();
+            world.entity_mut(part).insert(ChildOf(unit));
+            part
+        };
+        let outside = body(Standing::Outdoors, 0.0);
+        let door = body(Standing::Doorway, 0.0);
+        let inside = body(Standing::Indoors, 0.0);
+        let upstairs = body(Standing::Indoors, 4.5);
+        app.update();
+        app.update();
+        // Past band 0's update distance: band 0 redraws this frame.
+        app.world_mut().resource_mut::<Viewer>().at = Some(Vec3::X * 3.0);
+        app.update();
+
+        let world = app.world_mut();
+        let maps_of = |indoor: bool, world: &mut World| -> Vec<Vec<Entity>> {
+            world
+                .query_filtered::<(&CascadesVisibleEntities, Has<IndoorMap>), With<ShadowLight>>()
+                .iter(world)
+                .find(|(_, i)| *i == indoor)
+                .and_then(|(v, _)| v.entities.values().next())
+                .expect("the camera's casters")
+                .iter()
+                .map(|m| m.entities.to_vec())
+                .collect()
+        };
+        let sorted = |mut v: Vec<Entity>| {
+            v.sort();
+            v
+        };
+        let out = maps_of(false, world);
+        assert_eq!(sorted(out[0].clone()), sorted(vec![banner, outside, door]));
+        assert_eq!(out[1], [crate_], "band 0, redrawn");
+        let indoors = maps_of(true, world);
+        assert_eq!(indoors.len(), 1);
+        assert_eq!(sorted(indoors[0].clone()), sorted(vec![door, inside]));
+        assert!(!indoors[0].contains(&upstairs));
     }
 
     #[derive(Resource)]
@@ -1742,8 +2032,8 @@ mod tests {
             &Cascades,
             &CascadesFrusta,
             &CascadesVisibleEntities,
-        ), With<ShadowLight>>();
-        let (cascades, frusta, visible) = lights.single(world).expect("one shadow light");
+        ), (With<ShadowLight>, Without<IndoorMap>)>();
+        let (cascades, frusta, visible) = lights.single(world).expect("one outdoor light");
         assert!(!cascades.cascades.contains_key(&booth));
         assert!(!frusta.frusta.contains_key(&booth));
         assert!(!visible.entities.contains_key(&booth));

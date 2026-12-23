@@ -357,10 +357,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let folded = select(base.rgb, base.rgb * vc.rgb, has_vc);
     // The pixel combiner: the texel modulated by the interpolated vertex light (`gx_lit_primary`).
     var rgb = folded * in.lit_primary;
+    // The baked pass's part of a TRANS item's `rgb`.
+    var baked = vec3<f32>(0.0);
     if ((in.word & WORD_WMO) != 0u) {
         // The entity path's algebra: (tex×vc)/max(vc, 1/255) is not tex in floats; keep it.
         let tex_rgb = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
         rgb = tex_rgb * in.lit_primary;
+        baked = tex_rgb * vc.rgb * (1.0 - vc.a);
         let interior = (in.word & WORD_INTERIOR) != 0u;
         if (interior && (in.word & WORD_CLASS_INT) != 0u && has_vc) {
             // INT self-illumination, the reference's interior pixel shader (literal 4.0):
@@ -384,6 +387,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     var pass_amb = vec3<f32>(0.0);
     var trans_w = 1.0;
     var shade_k = 1.0;
+    var shade_lit = 1.0;
     let unified = rec.y;
     if ((in.word & WORD_WMO) != 0u && (unified & 16777216u) != 0u) {
         let mocv = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), in.color, has_vc);
@@ -428,14 +432,27 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     // edge-on ease reads the pixel's normal.
     if ((in.word & (WORD_UNLIT | WORD_UNSHADED)) == 0u) {
         let n_lit = wow_normalize(in.world_normal);
+        let cutoff = wow_light.fog_params.z;
+        let cascaded = wow_light.shadow_mode.w > 0.5;
+        let trans = (in.word & WORD_WMO) != 0u && (in.word & WORD_CLASS_TRANS) != 0u;
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
-            (in.word & WORD_INTERIOR) != 0u,
-            wow_light.shadow_mode.w > 0.5,
-            wow_light.fog_params.z,
+            (in.word & WORD_INTERIOR) != 0u || trans,
+            cascaded,
+            cutoff,
         );
         if (shadow < 1.0) {
-            shade_k = wow_shadow::shadow_scale(wow_shadow::grazing_fade(shadow, n_lit));
+            shade_k = wow_shadow::receive_scale(shadow, n_lit);
+        }
+        shade_lit = shade_k;
+        if (trans) {
+            let outdoors =
+                wow_shadow::model_term(in.world_position.xyz, false, cascaded, cutoff);
+            shade_lit = wow_shadow::receive_scale(outdoors, n_lit);
+        }
+        if (shade_lit != shade_k) {
+            rgb = baked * shade_k + (rgb - baked) * shade_lit;
+        } else if (shade_k < 1.0) {
             rgb = rgb * shade_k;
         }
     }
@@ -458,7 +475,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             let lit_factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
             rgb = mix(
                 mix(fog_color.xyz, pass_amb * shade_k, factor),
-                mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor),
+                mix(wow_light.fog_color.xyz, pass_lit * shade_lit, lit_factor),
                 trans_w,
             );
         }

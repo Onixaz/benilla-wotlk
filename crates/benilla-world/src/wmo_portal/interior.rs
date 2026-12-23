@@ -834,9 +834,10 @@ pub enum IndoorVerdict {
     /// Indoors over a baked floor: the hit's barycentric MOCV bytes.
     Baked {
         mocv: [u8; 3],
-        /// How far the floor blends its light toward the outdoors, 255 all the way: the sample's
-        /// alpha on a face with MOPY `0x1` (a TRANS batch's, by a doorway), 0 on any other.
-        outdoor: u8,
+        /// On a face with MOPY `0x1` (a TRANS batch's, by a doorway), how far the floor blends its
+        /// light toward the outdoors, 255 all the way: the sample's alpha. `None` on any other face,
+        /// which the shadow maps tell from a share of 0 (`0x7a0e60`).
+        outdoor: Option<u8>,
     },
 }
 
@@ -1047,12 +1048,12 @@ pub fn indoor_verdict_among<K: Copy>(
 /// The footprint down-ray: the nearest render face below the probe in the interior groups (faces
 /// pre-filtered by the client's BSP mask 0x88), with its group, its barycentric MOCV in bytes (the
 /// reference takes a byte colour) and its outdoor share, the MOCV's alpha where the face's MOPY has
-/// `0x1` (`0x7c833f`) and 0 elsewhere. An exact tie keeps
+/// `0x1` (`0x7c833f`) and `None` elsewhere. An exact tie keeps
 /// the later face, in face order rather than BSP order; no floor was seen with one.
 pub(super) fn footprint_sample(
     model: &WmoModel,
     probe_local: [f32; 3],
-) -> Option<(usize, [u8; 3], u8)> {
+) -> Option<(usize, [u8; 3], Option<u8>)> {
     footprint_scan(model, probe_local, false)
 }
 
@@ -1061,7 +1062,7 @@ pub(super) fn footprint_sample(
 pub(super) fn footprint_sample_above(
     model: &WmoModel,
     probe_local: [f32; 3],
-) -> Option<(usize, [u8; 3], u8)> {
+) -> Option<(usize, [u8; 3], Option<u8>)> {
     footprint_scan(model, probe_local, true)
 }
 
@@ -1071,7 +1072,7 @@ fn footprint_scan(
     model: &WmoModel,
     probe_local: [f32; 3],
     up: bool,
-) -> Option<(usize, [u8; 3], u8)> {
+) -> Option<(usize, [u8; 3], Option<u8>)> {
     let (px, py, pz) = (probe_local[0], probe_local[1], probe_local[2]);
     let mut best: Option<(f32, usize, [f32; 4], bool)> = None;
     for (gi, fp) in model.group_footprints.iter().enumerate() {
@@ -1142,7 +1143,7 @@ fn footprint_scan(
             .get(gi)
             .and_then(Option::as_ref)
             .map_or(bytes, |fp| fp.sample_light(bytes));
-        (gi, light, if mopy { alpha } else { 0 })
+        (gi, light, mopy.then_some(alpha))
     })
 }
 
@@ -1304,7 +1305,7 @@ mod tests {
         );
     }
 
-    /// A floor face's alpha is its outdoor share only where its MOPY has `0x1`.
+    /// A floor face's alpha is its outdoor share only where its MOPY has `0x1`, a share of 0 too.
     #[test]
     fn the_floor_alpha_counts_on_a_transition_face_alone() {
         let mut model = bare_model();
@@ -1316,12 +1317,23 @@ mod tests {
         }
         let middle = [-5.0 + 10.0 / 3.0, -5.0 + 10.0 / 3.0, 2.0];
         model.group_footprints = fps.clone();
-        assert_eq!(footprint_sample(&model, middle), Some((0, [10, 20, 30], 0)));
+        assert_eq!(
+            footprint_sample(&model, middle),
+            Some((0, [10, 20, 30], None))
+        );
         fps[0].as_mut().expect("group 0").mopy_flags = vec![0x1];
+        model.group_footprints = fps.clone();
+        assert_eq!(
+            footprint_sample(&model, middle),
+            Some((0, [10, 20, 30], Some(128)))
+        );
+        for c in &mut fps[0].as_mut().expect("group 0").mocv {
+            c[3] = 0;
+        }
         model.group_footprints = fps;
         assert_eq!(
             footprint_sample(&model, middle),
-            Some((0, [10, 20, 30], 128))
+            Some((0, [10, 20, 30], Some(0)))
         );
     }
 
@@ -1333,7 +1345,7 @@ mod tests {
         // Over group 0's face; the unculled baseline first.
         let probe = [-1.0, -1.0, 2.0];
         let unculled = footprint_sample(&model, probe);
-        assert_eq!(unculled, Some((0, [10, 20, 30], 0)));
+        assert_eq!(unculled, Some((0, [10, 20, 30], None)));
         model.group_footprint_bounds = footprint_tri_bounds(&model.group_footprints);
         assert_eq!(footprint_sample(&model, probe), unculled);
         // Between the groups: both agree on a miss.
@@ -1579,12 +1591,15 @@ mod tests {
         );
         assert_eq!(
             footprint_sample_above(&model, sunk),
-            Some((0, [10, 20, 30], 0)),
+            Some((0, [10, 20, 30], None)),
             "the retry finds the slab it is sunk into, and reads the same bake"
         );
         // From above the legs swap roles: the retry must not become a second downward scan.
         let over = [-1.0, -1.0, 2.0];
-        assert_eq!(footprint_sample(&model, over), Some((0, [10, 20, 30], 0)));
+        assert_eq!(
+            footprint_sample(&model, over),
+            Some((0, [10, 20, 30], None))
+        );
         assert_eq!(
             footprint_sample_above(&model, over),
             None,

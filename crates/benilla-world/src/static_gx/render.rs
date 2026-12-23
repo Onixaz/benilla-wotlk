@@ -1161,8 +1161,8 @@ impl ViewNode for StaticGxShadowNode {
         (lights, _marker): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
-        // Statics cast only past mode 2, whose light carries the bands beside the unit map
-        // (`ext_shadow`, `0x7bb9d0`); modes 1 and 2 are one cascade of units.
+        // Statics cast only past mode 2, whose outdoor light carries the bands beside the dynamic map
+        // (`ext_shadow`, `0x7bb9d0`); modes 1 and 2 are two maps of units.
         if lights.lights.len() < 4 {
             return Ok(());
         }
@@ -1226,6 +1226,14 @@ impl ViewNode for StaticGxShadowNode {
                 continue;
             };
             let cascade = match world.get::<bevy::pbr::LightEntity>(light_view) {
+                // The indoor map takes units alone.
+                Some(bevy::pbr::LightEntity::Directional { light_entity, .. })
+                    if world
+                        .get::<crate::ext_shadow::IndoorMap>(*light_entity)
+                        .is_some() =>
+                {
+                    continue
+                }
                 Some(bevy::pbr::LightEntity::Directional { cascade_index, .. }) => *cascade_index,
                 _ => continue,
             };
