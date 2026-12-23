@@ -1537,8 +1537,8 @@ mod tests {
         );
     }
 
-    /// A Mod2x sheen reads no alpha, so it fades on its steady material while the shader lerps its
-    /// colour toward the blend identity by the tag alpha, the reference's preset-5 fade.
+    /// A Mod2x sheen reads no alpha, so it joins the ramp on its steady material and draws whole once
+    /// the ramp passes the cull.
     #[test]
     fn a_multiply_sheen_joins_the_wearers_ramp_on_its_steady_material() {
         const KIND: ItemModelKind = ItemModelKind::Weapon;
@@ -1614,7 +1614,7 @@ mod tests {
         assert_eq!(fm.blend, steady, "…whose 'twin' is the steady self");
         assert!(
             benilla_world::mesh_tag::alpha_of(tag.0) <= 1.0 / 63.0,
-            "…opening at tag alpha ≈ 0: the shader's identity-lerp makes it contribute nothing",
+            "…opening at tag alpha ≈ 0",
         );
     }
 

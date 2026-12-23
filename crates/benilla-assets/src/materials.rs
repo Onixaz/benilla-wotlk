@@ -916,4 +916,20 @@ mod tests {
         assert!(src.contains("mix(fog_rgb, pass_amb, factor)"));
         assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit, lit_factor)"));
     }
+
+    /// `Combiners_Mod` leaves alpha out of its colour and blends 5 and 6 read none, so a multiply
+    /// batch fades with nothing: it draws whole until it is culled.
+    #[test]
+    fn a_multiply_batch_keeps_its_strength_until_the_cull() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        let at = src
+            .find("// Mod (bit 7) and Mod2x (bit 8) read no source alpha")
+            .expect("the multiply note");
+        let end = src[at..].find("out.color = ").expect("the output");
+        let tail = &src[at..at + end];
+        assert!(
+            !tail.contains("obj_fade") && !tail.contains("mix("),
+            "the instance alpha weakens a multiply batch again: {tail}"
+        );
+    }
 }

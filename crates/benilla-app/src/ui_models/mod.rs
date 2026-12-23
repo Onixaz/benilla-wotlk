@@ -948,7 +948,7 @@ fn keep_tiles(
     Some(KeptTiles { live, names })
 }
 
-/// One tile batch's frame alpha: `A <= 0` hides the batch; otherwise the tag takes `alpha` and the
+/// One tile batch's frame alpha: `A < 0.0001` hides the batch; otherwise the tag takes `alpha` and the
 /// material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
 /// (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at `0x82f1ad`/`0x82f288`).
 fn place_tile_part(
@@ -958,8 +958,8 @@ fn place_tile_part(
     fm: Option<&FadeMaterials>,
     alpha: f32,
 ) {
-    // The `A <= 0` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
-    let want = if alpha > 0.0 {
+    // The `A < 0.0001` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
+    let want = if benilla_formats::batch_draws(alpha) {
         Visibility::Inherited
     } else {
         Visibility::Hidden

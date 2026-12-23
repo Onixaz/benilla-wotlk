@@ -86,7 +86,7 @@ impl BoothInstance {
     }
 
     /// The blend twin while feathering, else `steady`. A Mod/Mod2x batch has no twin and reads no
-    /// alpha; it fades through the shader's identity lerp on the tag alpha instead.
+    /// alpha: it draws whole until the cull.
     fn material(
         self,
         steady: &Handle<WowModelMaterial>,
@@ -124,7 +124,7 @@ impl BoothInstance {
 /// drives: the batch's material alpha, the booth instance alpha and its model frame's pane alpha
 /// (`0x95fb40` -> model `+0x178`). The world's visibility writer culls against the world camera, so
 /// a booth part stays out of it and this marker claims sole `Visibility` authority, including the
-/// reference's `A <= 0` cull, which fires before the blend mode is read.
+/// reference's `A < 0.0001` cull, which fires before the blend mode is read.
 #[derive(Component)]
 pub(super) struct BoothMatAlpha {
     /// The batch's static instance alpha before its material and pane factors.
@@ -1090,7 +1090,7 @@ pub(super) fn face_booth_billboards(
 /// Spends each [`BoothMatAlpha`] part's alpha, as the world's visibility pass does: the sampled
 /// material alpha, the instance alpha and the model frame's pane alpha (`0x95fb40` -> model
 /// `+0x178`, folded into the model's `+0x19c` at `0x82f1ad`/`0x82f288` and `+0x198` at
-/// `0x82f26e`). `A <= 0` hides it, since the reference culls before reading the blend mode; while
+/// `0x82f26e`). `A < 0.0001` hides it, since the reference culls before reading the blend mode; while
 /// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
 /// 1 its steady material.
 /// The alpha field is written alone, keeping the rig slot. Writes on change only.
@@ -1118,7 +1118,7 @@ pub(super) fn push_booth_mat_alpha(
             .unwrap_or(1.0);
         let alpha = marker.base * anim_alpha * pane_alpha;
         // `Inherited`, so a hidden bake root still hides its parts.
-        let want = if alpha > 0.0 {
+        let want = if benilla_formats::batch_draws(alpha) {
             Visibility::Inherited
         } else {
             Visibility::Hidden

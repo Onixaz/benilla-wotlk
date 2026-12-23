@@ -258,8 +258,7 @@ pub fn spawn_model_entities(
             crate::model_render::Stage2::of(sub),
         );
         // The fade's blend twin, the cutout itself when already blended or never fading. A multiply
-        // batch (Mod, Mod2x) keeps its cutout too: it reads no alpha, so the shader fades its
-        // colour toward the blend identity, the reference's preset-5 mechanism.
+        // batch (Mod, Mod2x) keeps its cutout too: it reads no alpha, and draws whole until culled.
         let blend = if steady_interior_prop
             || matches!(
                 sub.blend,

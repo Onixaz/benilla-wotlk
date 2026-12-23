@@ -315,9 +315,9 @@ impl M2BatchMaterials<'_> {
             true,
             &light,
         );
-        // A multiply batch fades by the shader's identity lerp (the reference's preset-5 shape)
-        // and a Blend batch already blends: both are their own twin. The rest twin from the
-        // source blend, so the 224/255 cutout matches the colour pass.
+        // A multiply batch keeps its strength whatever its alpha and a Blend batch already blends:
+        // both are their own twin. The rest twin from the source blend, so the 224/255 cutout
+        // matches the colour pass.
         let own_twin = matches!(
             sub.blend,
             ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x

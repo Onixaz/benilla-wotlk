@@ -99,9 +99,6 @@ pub fn spawn_ground_fx_decal(
         .id()
 }
 
-/// The least alpha a batch draws at (`0x9e8cd0`, tested at `0x821ef0`).
-const MIN_ALPHA: f32 = 1e-4;
-
 /// A sphere around everything the posed quad can project onto: its rect by [`fit_frame`]'s slab.
 fn reach(corners: &[Vec3; 4]) -> Sphere {
     let center = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
@@ -182,7 +179,7 @@ pub(crate) fn update_ground_fx_decals(
             surface_count = surfaces.iter().count();
         }
         let alpha = mat_anim.map_or(1.0, |m| m.current);
-        if alpha < MIN_ALPHA {
+        if !benilla_formats::batch_draws(alpha) {
             continue;
         }
         let pose = joint.affine() * Affine3A::from_mat4(decal.ibp);

@@ -45,10 +45,6 @@ type PartRow = (
     ),
 );
 
-/// The batch's full alpha below which the reference skips it (`0x9e8cd0` compared at
-/// `0x821ef0`-`0x821efd`); an equal value draws.
-const MIN_DRAW_ALPHA: f32 = 0.0001;
-
 /// How many walks a left-out doodad's batch waits for its turn to be judged for its parking, which
 /// waits half a second itself. A performance deviation: 12340 reaches no batch of a model its culls
 /// left out (`0x821a20` walks the linked ones).
@@ -317,7 +313,7 @@ pub(super) fn apply_model_visibility(
             _ => 1.0,
         };
         let alpha = fade_alpha * instance * mat_factor;
-        if alpha < MIN_DRAW_ALPHA {
+        if !benilla_formats::batch_draws(alpha) {
             hide(&mut vis);
             return Walked::Undrawn;
         }

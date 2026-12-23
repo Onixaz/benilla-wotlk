@@ -1,8 +1,8 @@
 //! The material-alpha bake: each M2 batch's colour-alpha and transparency-weight tracks as loops
 //! the runtime samples per instance, one per sequence. The reference's per-batch alpha is
 //! `instanceAlpha × colors[colorIndex].alpha × transparency[transLookup[idx]].weight`, both tracks
-//! evaluated every frame; `A ≤ 0` skips the batch before its blend mode is read, and an opaque
-//! batch with `0 < A < 1` draws blended.
+//! evaluated every frame; `A < 0.0001` skips the batch before its blend mode is read, and an opaque
+//! batch with `A < 0.99999` draws blended.
 
 use benilla_m2::{M2ScalarTrack, M2Vec3Track};
 
@@ -26,6 +26,15 @@ impl KeyAnim<[f32; 3]> {
     pub fn sample(&self, elapsed: f32) -> [f32; 3] {
         self.sample_or(elapsed, [1.0, 1.0, 1.0])
     }
+}
+
+/// The least alpha a batch draws at: the reference skips one below it before its blend mode is read
+/// (`0x9e8cd0`, tested at `0x821ef0`).
+pub const MIN_BATCH_ALPHA: f32 = 1.0e-4;
+
+/// Whether a batch of whole alpha `alpha` draws at all ([`MIN_BATCH_ALPHA`]).
+pub fn batch_draws(alpha: f32) -> bool {
+    alpha >= MIN_BATCH_ALPHA
 }
 
 /// A batch's two alpha factors in one sequence, multiplied at sample time; an absent factor is 1
@@ -93,13 +102,13 @@ impl AlphaAnim {
         &self.per_seq
     }
 
-    /// Whether any sequence can drive the alpha to zero, culling the batch.
+    /// Whether any sequence can cull the batch.
     pub fn ever_hides(&self) -> bool {
         self.per_seq.iter().any(|s| {
             [s.color.as_ref(), s.weight.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|a| a.keys.iter().any(|&(_, v)| v <= 0.0))
+                .any(|a| a.keys.iter().any(|&(_, v)| !batch_draws(v)))
         })
     }
 }

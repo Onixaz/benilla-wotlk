@@ -834,8 +834,7 @@ impl FadeMaterials {
 
 /// The materials a spawning batch fades through. `blend: None` means it cannot feather (a
 /// WMO-display batch), the one reason to spawn opaque during the unit's ramp. A multiply batch
-/// (Mod, Mod2x) passes its steady self: its blend reads no alpha, so `wow_model.wgsl` lerps its
-/// colour toward the blend identity by the tag alpha, as the reference's preset 5 does.
+/// (Mod, Mod2x) passes its steady self: neither its blend nor its program reads the alpha.
 pub struct FadeSet<'a> {
     pub steady: &'a Handle<WowModelMaterial>,
     pub blend: Option<&'a Handle<WowModelMaterial>>,

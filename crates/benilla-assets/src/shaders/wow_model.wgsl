@@ -1094,8 +1094,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
 #endif // WOW_UNLIT_M2
     // An M2 Mod or Mod2x batch draws its texel times the blend identity: the reference zeroes its
     // tint·M2Color term and sets the primary colour to 1.0 (mode 5, `0x8202cb`) or 0.5 (mode 6,
-    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it. Its alpha still
-    // does, through the lerp below.
+    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it, and its program
+    // leaves the alpha out of the colour (below).
     let is_mod = (u32(m.clutter_fade.z) & 128u) != 0u;
     let is_mod2x = (u32(m.clutter_fade.z) & 256u) != 0u;
     if ((is_mod || is_mod2x) && !is_wmo) {
@@ -1160,14 +1160,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     if (is_additive) {
         out_rgb = out_rgb * faded_alpha;
     }
-    // Mod (bit 7) and Mod2x (bit 8) read no source alpha, so the fade rides the colour as in the
-    // reference: texenv preset 5, `mix(prev.rgb, tex.rgb, prev.a)`, with the primary colour forced
-    // to the blend identity (white, or 0.5 grey for Mod2x) and prev.a the instance alpha. The fog
-    // above commutes with this because its white and grey are that identity.
-    if (is_mod || is_mod2x) {
-        let identity = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
-        out_rgb = mix(identity, out_rgb, obj_fade);
-    }
+    // Mod (bit 7) and Mod2x (bit 8) read no source alpha, and `Combiners_Mod` leaves alpha out of
+    // the colour, so a fading batch keeps its whole strength until the cull at 0.0001 (`0x821ef0`),
+    // the Visibility authority's.
     // Raw gamma out: blending happens in gamma like the reference's byte framebuffer; the frame
     // decodes once, in the FFXGlow combine.
     out.color = vec4<f32>(out_rgb, select(faded_alpha, 1.0, opaque_intent));
