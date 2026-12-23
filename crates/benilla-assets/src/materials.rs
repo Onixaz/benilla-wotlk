@@ -940,4 +940,22 @@ mod tests {
             "the instance alpha weakens a multiply batch again: {tail}"
         );
     }
+
+    /// `ValkierWingBlack.blp` is mauve around the feathers, at alpha 0: 12340's alpha test drops
+    /// those texels, so a multiply batch draws them as its blend's identity.
+    #[test]
+    fn a_multiply_batch_skips_its_clear_texels() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        let test = "if ((is_mod || is_mod2x) && !is_wmo && faded_alpha < MULTIPLY_ALPHA_REF) {";
+        let at = src.find(test).expect("the alpha test");
+        assert!(src[at + test.len()..]
+            .trim_start()
+            .starts_with("out_rgb = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);"));
+        let at = src
+            .find("const MULTIPLY_ALPHA_REF: f32 = ")
+            .expect("the reference");
+        let value = &src[at..][..src[at..].find(';').expect("closed")];
+        let value: f32 = value.rsplit(' ').next().unwrap().parse().expect("a float");
+        assert!(0.5 / 255.0 < value && value <= 1.0 / 255.0, "{value}");
+    }
 }

@@ -119,6 +119,8 @@ struct WowLight {
 
 // The M2 cutout alpha-test reference, 224/255; in sync with `materials::VANILLA_ALPHA_KEY_REF`.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
+// The alpha test of a see-through M2 batch, 1/255 (`0xa45564`), less a rounding margin.
+const MULTIPLY_ALPHA_REF: f32 = 0.0039;
 
 // The detail-doodad pass's stage-0 `D3DSAMP_MIPMAPLODBIAS = +0.25`.
 const DETAIL_DOODAD_LOD_BIAS: f32 = 0.25;
@@ -1165,7 +1167,12 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     }
     // Mod (bit 7) and Mod2x (bit 8) read no source alpha, and `Combiners_Mod` leaves alpha out of
     // the colour, so a fading batch keeps its whole strength until the cull at 0.0001 (`0x821ef0`),
-    // the Visibility authority's.
+    // the Visibility authority's. The alpha test every see-through M2 batch has, at 1/255
+    // (`0xa45564`, set at `0x81ff88`), drops a wing sheet's clear texels, whose colour would
+    // multiply here: they draw as the blend's identity, white or 0.5 grey.
+    if ((is_mod || is_mod2x) && !is_wmo && faded_alpha < MULTIPLY_ALPHA_REF) {
+        out_rgb = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
+    }
     // Raw gamma out: blending happens in gamma like the reference's byte framebuffer; the frame
     // decodes once, in the FFXGlow combine.
     out.color = vec4<f32>(out_rgb, select(faded_alpha, 1.0, opaque_intent));
