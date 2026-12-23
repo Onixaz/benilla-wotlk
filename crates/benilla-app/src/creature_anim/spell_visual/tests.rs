@@ -1090,10 +1090,13 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
 fn missile_spawn_defers_iff_the_cast_kit_animates() {
     const ANIMATED: u32 = 133; // Fireball's shape: cast kit with anim 53
     const SILENT: u32 = 134; // same chain, cast kit with no anim
+    const STANDING: u32 = 135; // same chain, cast kit with Stand
     const ANIMATED_VISUAL: u32 = 67;
     const SILENT_VISUAL: u32 = 68;
+    const STANDING_VISUAL: u32 = 69;
     const CAST_KIT: u32 = 38;
     const MUTE_KIT: u32 = 39;
+    const STAND_KIT: u32 = 40;
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
@@ -1144,6 +1147,14 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
                     ..Default::default()
                 },
             ),
+            (
+                STANDING_VISUAL,
+                VisualStages {
+                    cast: STAND_KIT,
+                    missile_gate: 1,
+                    ..Default::default()
+                },
+            ),
         ]),
         HashMap::from([
             (
@@ -1157,6 +1168,13 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
                 MUTE_KIT,
                 VisualKit {
                     anim_id: None,
+                    ..Default::default()
+                },
+            ),
+            (
+                STAND_KIT,
+                VisualKit {
+                    anim_id: Some(0),
                     ..Default::default()
                 },
             ),
@@ -1180,6 +1198,14 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
                     ..Default::default()
                 },
             ),
+            (
+                STANDING,
+                SpellDisplay {
+                    visual: STANDING_VISUAL,
+                    speed: 24.0,
+                    ..Default::default()
+                },
+            ),
         ])),
         ..crate::ui_action::Spells::empty_for_tests()
     });
@@ -1187,7 +1213,12 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
 
     let caster = app.world_mut().spawn_empty().id();
     let target = app.world_mut().spawn_empty().id();
-    for (spell_id, ammo) in [(ANIMATED, None), (SILENT, Some(5)), (SILENT, None)] {
+    for (spell_id, ammo) in [
+        (ANIMATED, None),
+        (SILENT, Some(5)),
+        (SILENT, None),
+        (STANDING, None),
+    ] {
         app.world_mut().write_message(SpellGoTargets {
             list: Vec::new(),
             target_mask: 0x2,
@@ -1222,8 +1253,12 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
     let cube = Some(super::ERROR_CUBE.to_string());
     assert_eq!(
         spawns,
-        vec![(ANIMATED, true, cube), (SILENT, false, None)],
-        "deferred iff the cast kit animates; a missile row with no model flies the error cube; no missile and no ammo, no flight"
+        vec![
+            (ANIMATED, true, cube.clone()),
+            (SILENT, false, None),
+            (STANDING, false, cube)
+        ],
+        "deferred iff the cast kit animates past Stand (`0x80f5b9`); a missile row with no model flies the error cube; no missile and no ammo, no flight"
     );
 
     // The GO's cast kit plays as type 0 (`0x7453f2`): its anim is the one that latches.
@@ -3242,6 +3277,113 @@ fn a_precast_start_anim_rides_the_hold() {
     app.update();
     let h = app.world().entity(unit).get::<CastHold>().expect("held");
     assert_eq!((h.anim_id, h.start_anim, h.seq), (HOLD_ANIM, Some(112), 9));
+}
+
+/// What `edge` plays on a caster whose stages all name `kit_anim`: its one-shots, whether a hold
+/// stands, and its base re-picks. The spell has a cast time.
+fn stage_plays(kit_anim: Option<u16>, edge: CastEventKind) -> (Vec<u16>, bool, usize) {
+    const KIT: u32 = 6353;
+    let mut app = app();
+    app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+        HashMap::from([(
+            VISUAL,
+            VisualStages {
+                precast: KIT,
+                cast: KIT,
+                ..Default::default()
+            },
+        )]),
+        HashMap::from([(
+            KIT,
+            VisualKit {
+                id: KIT,
+                anim_id: kit_anim,
+                ..Default::default()
+            },
+        )]),
+    );
+    app.world_mut()
+        .resource_mut::<crate::ui_action::Spells>()
+        .cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+        0,
+        benilla_formats::SpellCastTime {
+            base_ms: 1500,
+            per_level_ms: 0,
+            minimum_ms: 1500,
+        },
+    )]);
+    let unit = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(cast_event(unit, SPELL, edge));
+    app.update();
+    let plays = emote_anims(&mut app, unit);
+    let held = app.world().entity(unit).contains::<CastHold>();
+    let repicks = app
+        .world_mut()
+        .resource_mut::<Messages<super::BaseAnimRecompute>>()
+        .drain()
+        .count();
+    (plays, held, repicks)
+}
+
+/// A kit's `AnimID` of 0 plays Stand and -1 nothing (`0x73b216`); a precast's Stand plays once and
+/// holds nothing (`0x7fa3aa`, `0x722597`).
+#[test]
+fn a_kit_naming_stand_plays_it_and_one_naming_none_does_not() {
+    for edge in [
+        CastEventKind::Start { visuals: true },
+        CastEventKind::Go { ends_cast: true },
+    ] {
+        assert_eq!(stage_plays(Some(0), edge), (vec![0], false, 0), "{edge:?}");
+        assert_eq!(stage_plays(None, edge), (vec![], false, 0), "{edge:?}");
+    }
+}
+
+/// A channel kit's Stand re-picks the base and holds nothing (`0x72bd70`, `0x73b34b`), unless the
+/// cast kit before it put an anim on the torso (`0x72bd62`).
+#[test]
+fn a_channel_kit_naming_stand_only_repicks_the_base() {
+    for (cast_anim, want) in [(None, 1), (Some(54), 0)] {
+        let mut app = app();
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    cast: 1,
+                    channel: 2,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([(1, cast_anim), (2, Some(0))].map(|(id, anim_id)| {
+                (
+                    id,
+                    VisualKit {
+                        id,
+                        anim_id,
+                        ..Default::default()
+                    },
+                )
+            })),
+        );
+        let unit = app
+            .world_mut()
+            .spawn(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
+                    SPELL,
+                )]),
+            ))
+            .id();
+        app.update();
+        let repicks = app
+            .world_mut()
+            .resource_mut::<Messages<super::BaseAnimRecompute>>()
+            .drain()
+            .filter(|r| r.entity == unit && r.anim_id == 0)
+            .count();
+        assert_eq!(repicks, want, "cast kit {cast_anim:?}");
+        assert!(!app.world().entity(unit).contains::<CastHold>());
+        assert!(emote_anims(&mut app, unit).is_empty());
+    }
 }
 
 /// A dest-location cast whose row flies a missile launches it from the packet's source at the

@@ -5172,8 +5172,8 @@ mod emote_state {
 }
 
 /// The emote player's armed-id test: an id already running on bone 0 is not played again, whether
-/// it is the gait clip or an earlier one-shot; a different id is, and a kit anim takes no such
-/// test.
+/// it is the gait clip or an earlier one-shot; a different id is. A kit's Stand over the idle Stand
+/// arms nothing either (`0x738000`).
 #[test]
 fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
@@ -5244,9 +5244,8 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
     // The gait's own id over itself: nothing arms.
     play(&mut app, 0, true);
     assert_eq!(swing(&app), None, "Stand over Stand is skipped");
-    // A kit anim has no such test: it arms the same id.
     play(&mut app, 0, false);
-    assert_eq!(swing(&app), Some(0), "a kit anim is not skipped");
+    assert_eq!(swing(&app), None, "nor does a kit's Stand arm");
     // A different id arms and runs.
     play(&mut app, 69, true);
     assert_eq!(swing(&app), Some(69), "a different id plays");
@@ -7841,8 +7840,7 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
                 id,
                 VisualKit {
                     id,
-                    anim_id: (anim != 0).then_some(anim),
-                    raw_anim_id: Some(i32::from(anim)),
+                    anim_id: Some(anim),
                     ..Default::default()
                 },
             );
@@ -7860,8 +7858,7 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
             s.kit,
             VisualKit {
                 id: s.kit,
-                anim_id: s.anim.filter(|&a| a != 0),
-                raw_anim_id: Some(s.anim.map_or(-1, i32::from)),
+                anim_id: s.anim,
                 flags: s.kit_flags,
                 ..Default::default()
             },
@@ -9678,4 +9675,169 @@ mod mount_anim_pins {
             }
         }
     }
+}
+
+/// Stand, Run, a cast with its torso twin and a looping dance, each 1 s, on a real graph.
+fn stand_kit_unit(app: &mut App) -> Entity {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    let clips = [(0, true), (5, true), (54, false), (69, true), (54, false)];
+    let handles: Vec<_> = clips
+        .iter()
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut own: Vec<_> = clips[..4]
+        .iter()
+        .zip(&nodes)
+        .map(|(&(id, looping), &node)| AnimClip {
+            node,
+            ..clip(id, 0, looping)
+        })
+        .collect();
+    own[2].upper_node = Some(nodes[4]);
+    let unit = app
+        .world_mut()
+        .spawn((
+            ModelAnimations {
+                graph: graph.clone(),
+                clips: own,
+                ..caster_model()
+            },
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph),
+            AnimDriver::default(),
+            MovementState::default(),
+        ))
+        .id();
+    app.update();
+    unit
+}
+
+fn kit_anim(app: &mut App, unit: Entity, anim_id: u16, play: u8) {
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id,
+        seq: 1,
+        via_player: false,
+        play: super::super::AnimPlayFlags(play),
+    });
+    app.update();
+}
+
+/// The clip on bone 0 and its elapsed time.
+fn base_clip(app: &App, unit: Entity) -> (u16, f32) {
+    let e = app.world().entity(unit);
+    let node = e
+        .get::<AnimationTransitions>()
+        .unwrap()
+        .get_main_animation()
+        .unwrap();
+    let anims = e.get::<ModelAnimations>().unwrap();
+    let id = anims.clips.iter().find(|c| c.node == node).unwrap().anim_id;
+    let player = e.get::<AnimationPlayer>().unwrap();
+    (id, player.animation(node).unwrap().elapsed())
+}
+
+/// A play of the id already on bone 0 arms nothing (`0x738000`), so an idle unit's Stand runs on,
+/// and the state stage's re-pick leaves the gait it picks again alone.
+#[test]
+fn a_kits_stand_leaves_a_standing_or_running_unit_on_its_clock() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    advance(&mut app, 300);
+    kit_anim(&mut app, unit, 0, super::super::AnimPlayFlags::LATCHES);
+    let (id, at) = base_clip(&app, unit);
+    assert!(id == 0 && at > 0.3, "Stand at {at}");
+    assert_eq!(driver(&app, unit).special_idle, None, "no latch stays");
+
+    drive(&mut app, unit);
+    app.update();
+    advance(&mut app, 300);
+    app.world_mut()
+        .write_message(super::super::BaseAnimRecompute {
+            entity: unit,
+            anim_id: 0,
+            play: Default::default(),
+        });
+    app.update();
+    app.update();
+    let (id, at) = base_clip(&app, unit);
+    assert!(id == 5 && at > 0.3, "Run at {at}");
+}
+
+/// The latch a cast kit's Stand takes (`0x73b397`) goes with that play (`0x73bcfa`), not with the
+/// idle Stand after it, or no later cast would show its hold (`0x7224dc`).
+#[test]
+fn a_latched_stand_goes_with_its_own_play() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    kit_anim(&mut app, unit, 54, 0);
+    kit_anim(&mut app, unit, 0, super::super::AnimPlayFlags::LATCHES);
+    assert_eq!(driver(&app, unit).special_idle, Some(0));
+    for _ in 0..5 {
+        advance(&mut app, 300);
+    }
+    assert_eq!(base_clip(&app, unit).0, 0);
+    assert_eq!(driver(&app, unit).special_idle, None);
+}
+
+/// Stand over a cast on the torso does not play: the cast moves down to bone 0 where it was
+/// (`0x739067`).
+#[test]
+fn a_kits_stand_moves_a_torso_cast_down_to_the_base() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    drive(&mut app, unit);
+    app.update();
+    kit_anim(&mut app, unit, 54, 0);
+    assert!(driver(&app, unit).overlay.is_some_and(|ov| ov.id == 54));
+    advance(&mut app, 400);
+    kit_anim(&mut app, unit, 0, 0);
+    let (id, _) = base_clip(&app, unit);
+    let e = app.world().entity(unit);
+    let node = e
+        .get::<AnimationTransitions>()
+        .unwrap()
+        .get_main_animation();
+    let player = e.get::<AnimationPlayer>().unwrap();
+    let at = player.animation(node.unwrap()).unwrap().seek_time();
+    assert!(id == 54 && at > 0.4, "the cast at {at}");
+    assert!(driver(&app, unit).overlay.is_none());
+}
+
+/// A passenger whose seat has a lower anim keeps it under a kit's Stand (`0x738ee2`).
+#[test]
+fn a_kits_stand_leaves_a_seated_passenger_seated() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    // Stand with a torso twin too, as the characters have.
+    let mut body = app.world_mut().entity_mut(unit);
+    let mut anims = body.get_mut::<ModelAnimations>().unwrap();
+    anims.clips[0].upper_node = anims.clips[2].upper_node;
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::vehicle::SeatPose {
+            lower: [None, Some(69)],
+            seated_lower: true,
+            ..Default::default()
+        });
+    app.update();
+    app.update();
+    assert_eq!(base_clip(&app, unit).0, 69);
+    kit_anim(&mut app, unit, 0, 0);
+    assert_eq!(base_clip(&app, unit).0, 69);
+    assert!(driver(&app, unit).overlay.is_none());
 }
