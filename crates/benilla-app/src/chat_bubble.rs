@@ -274,6 +274,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
             lift,
             alpha: 0.0,
             relink: true,
+            seat: None,
         },
     );
 }
@@ -295,6 +296,9 @@ struct Bubble {
     /// The creation's relink flag (`0x56c981`, bit `0x8`): the world step re-inserts it in sorted
     /// order once (`0x56d199`-`0x56d1b1`).
     relink: bool,
+    /// Where the last render put it, from the world frame's bottom left corner, y up, in window
+    /// diagonals, as its anchor holds it (`0x56c4bb`); `None` until one has.
+    seat: Option<Vec2>,
 }
 
 /// The live bubbles by speaker guid, at most one per unit, and the world step's frame-level order.
@@ -470,10 +474,12 @@ fn insert_sorted(order: &mut Vec<u64>, live: &HashMap<u64, Bubble>, guid: u64) {
 }
 
 /// The bubbles' render step (`0x56c340` at the paint's render): project each live bubble's anchor
-/// through this frame's camera in its frame-level order and append its quads.
+/// through this frame's camera in its frame-level order and append its quads. With no world to draw
+/// the render returns ahead of the walk that seats them (`0x4f8f0d`, `0x4f8f1e`; `0x4f9248`), and
+/// each, a frame of the interface, draws where the last one put it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn draw_bubbles(
-    bubbles: Res<Bubbles>,
+    mut bubbles: ResMut<Bubbles>,
     units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
     camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
     view: Res<benilla_world::camera_step::WorldViewRect>,
@@ -502,8 +508,13 @@ fn draw_bubbles(
     let cam_tf = GlobalTransform::from(*cam_pose);
     let scale = window.single().map_or(1.0, Window::scale_factor);
     let trace = std::env::var("WOW_BUBBLE_TRACE").as_deref() == Ok("1");
-    for (rank, &guid) in bubbles.order.iter().enumerate() {
-        let Some(b) = bubbles.live.get(&guid) else {
+    let Some(rect) = view.on(cam) else {
+        return; // no window: nothing draws
+    };
+    let (window, corner) = (rect.window(), rect.corner());
+    let Bubbles { live, order, .. } = &mut *bubbles;
+    for (rank, &guid) in order.iter().enumerate() {
+        let Some(b) = live.get_mut(&guid) else {
             continue; // dropped since the world step
         };
         if b.alpha <= 0.0 {
@@ -515,14 +526,21 @@ fn draw_bubbles(
         // The anchor, from this frame's `Transform` and constants only. A seat behind the camera
         // draws nothing and keeps its state.
         let seat_world = tf.translation + Vec3::Y * (b.lift + LIFT);
-        let Some(rect) = view.on(cam) else {
-            refuse("no-viewport", guid);
-            continue;
-        };
-        // Off the world frame's rect it still draws (`0x56c3be` keeps no verdict).
-        let Some(seat) = rect.project(cam, &cam_tf, seat_world) else {
-            refuse("not-on-screen (behind the camera)", guid);
-            continue;
+        let seat = if rect.is_empty() {
+            let Some(last) = b.seat else {
+                refuse("no world to seat it in", guid);
+                continue;
+            };
+            let at = last * window.length() + corner;
+            Vec2::new(at.x, window.y - at.y)
+        } else {
+            // Off the world frame's rect it still draws (`0x56c3be` keeps no verdict).
+            let Some(at) = rect.project(cam, &cam_tf, seat_world) else {
+                refuse("not-on-screen (behind the camera)", guid);
+                continue;
+            };
+            b.seat = Some((Vec2::new(at.x, window.y - at.y) - corner) / window.length());
+            at
         };
         draw_bubble(
             atlas,
@@ -530,7 +548,7 @@ fn draw_bubbles(
             art,
             b,
             seat,
-            rect.window(),
+            window,
             scale,
             trace,
             entity,
@@ -937,6 +955,7 @@ mod tests {
             lift: 0.0,
             alpha: 1.0,
             relink,
+            seat: None,
         }
     }
 

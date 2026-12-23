@@ -661,6 +661,43 @@ fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     assert!(number.max.y < 180.0, "{number:?}, over the rect's top");
 }
 
+/// With no world to draw the render returns ahead of the walk that seats the bubbles (`0x4f8f0d`,
+/// `0x4f9248`): each stays drawn where the last one anchored it, by the world frame's bottom left
+/// corner (`0x56c4bb`), and one never seated is not drawn.
+#[test]
+fn a_bubble_keeps_its_seat_through_an_empty_rect() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, 1.0);
+    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    // No height, on the window's bottom edge.
+    place(&mut rig, 0.0, 1.0, 1.0, 1.0);
+    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
+    rig.run(2);
+    assert_eq!(drawn(&rig, BUBBLES), None, "never seated");
+    place(&mut rig, 0.0, 0.0, 1.0, 1.0);
+    rig.run(1);
+    let seated = drawn(&rig, BUBBLES).expect("a bubble");
+    place(&mut rig, 0.0, 1.0, 1.0, 1.0);
+    for _ in 0..3 {
+        assert!(!frame(&mut rig).active);
+        assert_eq!(drawn(&rig, BUBBLES), Some(seated), "where it was");
+    }
+    // The corner it is anchored to, a quarter across and up.
+    place(&mut rig, 0.25, 0.75, 0.25, 0.75);
+    rig.run(1);
+    let moved = drawn(&rig, BUBBLES).expect("a bubble");
+    let shift = moved.min - seated.min - Vec2::new(320.0, -180.0);
+    assert!(
+        shift.abs().max_element() < 1.0,
+        "{seated:?}, then {moved:?}"
+    );
+    place(&mut rig, 0.0, 0.0, 1.0, 1.0);
+    rig.run(1);
+    assert_eq!(drawn(&rig, BUBBLES), Some(seated), "seated again");
+}
+
 /// The nameplates' levels and colours flags wait for a walk: with no world to draw the render
 /// returns ahead of it and of the clears behind it (`0x4f8f0d`, `0x4f8f1e`; `0x4f90bd`, `0x4f90c4`).
 #[test]
