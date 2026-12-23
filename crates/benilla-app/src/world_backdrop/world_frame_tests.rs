@@ -604,12 +604,17 @@ fn creature_at(rig: &mut Rig, to: Option<Vec3>) -> Vec3 {
     at.translation
 }
 
-/// A line of the creature's, its bubble in whole, on a clock of 50 ms a frame.
-fn say_shown(rig: &mut Rig) {
+/// A clock of `ms` a frame, whatever the frame takes.
+fn clock(rig: &mut Rig, ms: u64) {
     rig.app
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(ms),
         ));
+}
+
+/// A line of the creature's, its bubble in whole, on a clock of 50 ms a frame.
+fn say_shown(rig: &mut Rig) {
+    clock(rig, 50);
     let say = crate::ui_chat::ChatEventKind::MonsterSay;
     let line = "one two three four five six seven eight nine ten";
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, line);
@@ -655,6 +660,7 @@ fn the_overlays_land_in_the_rect_on_its_frame() {
         );
     };
     let foot = |r: Rect| Vec2::new(r.center().x, r.max.y);
+    clock(&mut rig, 10);
     creature(&mut rig, 1.0);
     let say = crate::ui_chat::ChatEventKind::MonsterSay;
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
@@ -662,6 +668,8 @@ fn the_overlays_land_in_the_rect_on_its_frame() {
     check("the bubble", bubble, 1.5);
     let at = off_camera(&mut rig, 1.0, 0.0, 12.0);
     number(&mut rig, at);
+    // Past the 150 ms its shadow fades in over, which widens the box.
+    rig.run(20);
     let number = seen(&mut rig, &|rig| drawn(rig, NUMBERS).map(foot));
     // It rises on the clock between two frames.
     check("the number", number, 12.0);
