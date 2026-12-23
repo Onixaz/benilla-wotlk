@@ -629,6 +629,8 @@ pub(crate) struct PreviewPart {
     pub(crate) material: Handle<WowModelMaterial>,
     /// The batch's material loops ([`PreviewLoops`]).
     pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
     /// Translucency twins ([`BoothTwins`]), drawn when the bake's instance alpha is below 1.
     pub(crate) twins: BoothTwins,
 }
@@ -645,6 +647,8 @@ pub(crate) struct PreviewRider {
     pub(crate) twins: BoothTwins,
     /// The batch's material loops ([`PreviewLoops`]).
     pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// A booth batch's animated material: its authored alpha (colour alpha × transparency weight), its
@@ -672,11 +676,15 @@ pub(crate) struct PreviewBillboard {
     pub(crate) bone: u16,
     /// The card's pivot in that bone's joint frame (Bevy axes).
     pub(crate) offset: Vec3,
+    /// Its model's origin in the same frame ([`super::BoothBillboardSpec::origin`]).
+    pub(crate) origin: Vec3,
     pub(crate) kind: benilla_formats::BillboardKind,
     /// As [`PreviewPart::twins`].
     pub(crate) twins: BoothTwins,
     /// The batch's material loops ([`PreviewLoops`]).
     pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
     /// The card belongs to a worn item or its glow, not the character itself.
     pub(crate) attached: bool,
 }
@@ -1107,6 +1115,7 @@ pub(super) fn sync_glue_scene(
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
                     attached: false,
+                    origin: Vec3::ZERO,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
@@ -1464,7 +1473,7 @@ pub(super) fn sync_glue_booth(
         let mut booth_parts = Vec::with_capacity(bake.parts.len());
         for p in &bake.parts {
             booth_parts.push(BoothPart {
-                sort: None,
+                sort: p.sort,
                 skinned: p.skinned_mesh.clone(),
                 static_mesh: p.static_mesh.clone(),
                 material: relight(&p.material, &mut scene, &mut booth_light, &mut materials),
@@ -1505,6 +1514,7 @@ pub(super) fn sync_glue_booth(
                     offset: r.offset,
                     twins,
                     alpha_anim: r.loops.alpha.clone(),
+                    sort: r.sort,
                 }
             })
             .collect();
@@ -1515,7 +1525,8 @@ pub(super) fn sync_glue_booth(
                 let material = relight(&b.material, &mut scene, &mut booth_light, &mut materials);
                 let twins = relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials);
                 BoothBillboardSpec {
-                    sort: None,
+                    sort: b.sort,
+                    origin: b.origin,
                     mesh: b.mesh.clone(),
                     mat_anim: lane(&b.loops, &material, &twins, &mut materials),
                     material,
@@ -1743,7 +1754,7 @@ pub(super) fn sync_glue_pet(
         .parts
         .iter()
         .map(|p| BoothPart {
-            sort: None,
+            sort: p.sort,
             skinned: p.skinned_mesh.clone(),
             static_mesh: p.static_mesh.clone(),
             material: relight(&p.material, &mut scene.variants, &mut materials),
@@ -1756,7 +1767,8 @@ pub(super) fn sync_glue_pet(
         .billboards
         .iter()
         .map(|b| BoothBillboardSpec {
-            sort: None,
+            sort: b.sort,
+            origin: b.origin,
             attached: false,
             mesh: b.mesh.clone(),
             material: relight(&b.material, &mut scene.variants, &mut materials),

@@ -299,7 +299,7 @@ pub struct RenderSubmesh {
 /// element's depths and the transparent sort (`0x81ef30`) orders by them: sort depth farther first,
 /// then the priority plane, then the element depth farther first, then the material layer and the
 /// batch index.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BatchSort {
     /// Global flag `0x10`: every batch's sort depth is the model's, so the plane decides within
     /// it. Without it a batch sorts by its own section depth.

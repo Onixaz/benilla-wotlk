@@ -244,6 +244,8 @@ pub(crate) struct PortraitPart {
     pub(crate) twins: BoothTwins,
     /// The batch's material loops, sampled off the booth's own instance.
     pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// Stamped on every bone-rider mesh child (helm, shoulder, held item). A booth seats it under its
@@ -263,6 +265,8 @@ pub(crate) struct PortraitRider {
     pub(crate) twins: BoothTwins,
     /// As [`PortraitPart::loops`], on the attached model's own sequence.
     pub(crate) loops: PreviewLoops,
+    /// As [`PortraitPart::sort`].
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// Stamped on an anchor child for each camera-facing batch a unit wears (the eye-glow, an item's
@@ -282,6 +286,8 @@ pub(crate) struct PortraitBillboard {
     pub(crate) twins: BoothTwins,
     /// As [`PortraitPart::loops`], on the attached model's own sequence.
     pub(crate) loops: PreviewLoops,
+    /// As [`PortraitPart::sort`].
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// Whose model a mirrored camera-facing batch belongs to, which decides its pivot and whether a
@@ -291,10 +297,10 @@ pub(crate) enum PortraitSeat {
     /// A batch of the rigged host model (the eye-glow): its joint frame already bakes the pivot,
     /// and a mount's own card prunes with the mount.
     Body,
-    /// A batch of a rig-less rider (an item, an item glow), at the attach point plus its own
-    /// pivot. Kept whatever the mount state: mounted, the character's joints re-root inside the
-    /// mount.
-    Rider(Vec3),
+    /// A batch of a rig-less rider (an item, an item glow), its model at the attach point and the
+    /// card at its own pivot from there. Kept whatever the mount state: mounted, the character's
+    /// joints re-root inside the mount.
+    Rider { origin: Vec3, pivot: Vec3 },
 }
 
 impl PortraitSeat {
@@ -302,7 +308,15 @@ impl PortraitSeat {
     pub(crate) fn offset(self) -> Vec3 {
         match self {
             PortraitSeat::Body => Vec3::ZERO,
-            PortraitSeat::Rider(at) => at,
+            PortraitSeat::Rider { origin, pivot } => origin + pivot,
+        }
+    }
+
+    /// The model's own origin under the same joint, which its batches sort by.
+    pub(crate) fn origin(self) -> Vec3 {
+        match self {
+            PortraitSeat::Body => Vec3::ZERO,
+            PortraitSeat::Rider { origin, .. } => origin,
         }
     }
 }
@@ -1702,7 +1716,7 @@ fn sync_portraits(
             let booth_parts: Vec<BoothPart> = parts
                 .iter()
                 .map(|p| BoothPart {
-                    sort: None,
+                    sort: p.sort,
                     skinned: p.skinned_mesh.clone(),
                     static_mesh: p.static_mesh.clone(),
                     material: booth_light.studio.variant(&p.material, &mut wow_mats),
@@ -1720,13 +1734,15 @@ fn sync_portraits(
                     offset: r.offset,
                     twins: booth_light.studio.relight(&r.twins, &mut wow_mats),
                     alpha_anim: r.loops.alpha.clone(),
+                    sort: r.sort,
                     mat_anim: false,
                 })
                 .collect();
             let booth_billboards: Vec<BoothBillboardSpec> = billboards
                 .iter()
                 .map(|b| BoothBillboardSpec {
-                    sort: None,
+                    sort: b.sort,
+                    origin: b.seat.origin(),
                     attached: b.seat != PortraitSeat::Body,
                     mesh: b.mesh.clone(),
                     material: booth_light.studio.variant(&b.material, &mut wow_mats),
@@ -2223,7 +2239,7 @@ fn sync_body_booth(
         let booth_parts: Vec<BoothPart> = parts
             .iter()
             .map(|p| BoothPart {
-                sort: None,
+                sort: p.sort,
                 skinned: p.skinned_mesh.clone(),
                 static_mesh: p.static_mesh.clone(),
                 material: booth_light.pane.variant(&p.material, wow_mats),
@@ -2241,13 +2257,15 @@ fn sync_body_booth(
                 offset: r.offset,
                 twins: booth_light.pane.relight(&r.twins, wow_mats),
                 alpha_anim: r.loops.alpha.clone(),
+                sort: r.sort,
                 mat_anim: false,
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = billboards
             .iter()
             .map(|b| BoothBillboardSpec {
-                sort: None,
+                sort: b.sort,
+                origin: b.seat.origin(),
                 attached: b.seat != PortraitSeat::Body,
                 mesh: b.mesh.clone(),
                 material: booth_light.pane.variant(&b.material, wow_mats),
@@ -2793,6 +2811,7 @@ mod tests {
                     material: Handle::default(),
                     twins: BoothTwins::default(),
                     loops: PreviewLoops::default(),
+                    sort: None,
                 },
                 ChildOf(unit),
             ));
@@ -3108,6 +3127,7 @@ mod tests {
             material: Handle::default(),
             twins: BoothTwins::default(),
             loops: PreviewLoops::default(),
+            sort: None,
         }
     }
 
@@ -3125,6 +3145,7 @@ mod tests {
             attach,
             twins: BoothTwins::default(),
             loops: PreviewLoops::default(),
+            sort: None,
         }
     }
 
@@ -3144,6 +3165,7 @@ mod tests {
             attach: Some(attach),
             twins: BoothTwins::default(),
             loops: PreviewLoops::default(),
+            sort: None,
         }
     }
 
@@ -3225,7 +3247,10 @@ mod tests {
         let seat = app.world_mut().spawn(ChildOf(mount)).id();
         app.world_mut().spawn((rider(), ChildOf(seat)));
         app.world_mut().spawn((
-            card(PortraitSeat::Rider(Vec3::new(0.15, 1.58, 0.05))),
+            card(PortraitSeat::Rider {
+                origin: Vec3::new(0.15, 1.58, 0.05),
+                pivot: Vec3::ZERO,
+            }),
             ChildOf(seat),
         ));
         app.world_mut()
@@ -3248,7 +3273,10 @@ mod tests {
         );
         assert_eq!(
             rider,
-            vec![PortraitSeat::Rider(Vec3::new(0.15, 1.58, 0.05))],
+            vec![PortraitSeat::Rider {
+                origin: Vec3::new(0.15, 1.58, 0.05),
+                pivot: Vec3::ZERO
+            }],
             "the item's card survives the mount subtree, like the rider it belongs to",
         );
         assert_eq!(
@@ -3280,6 +3308,7 @@ mod tests {
             attach: Some(attach),
             twins: BoothTwins::default(),
             loops: PreviewLoops::default(),
+            sort: None,
         }
     }
 
@@ -3466,7 +3495,13 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         let unit = app.world_mut().spawn(body_part()).id();
         app.world_mut().spawn((
-            card_at(PortraitSeat::Rider(Vec3::ZERO), Some(HAND_RIGHT)),
+            card_at(
+                PortraitSeat::Rider {
+                    origin: Vec3::ZERO,
+                    pivot: Vec3::ZERO,
+                },
+                Some(HAND_RIGHT),
+            ),
             ChildOf(unit),
         ));
         app.world_mut()

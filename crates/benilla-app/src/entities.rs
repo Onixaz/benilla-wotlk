@@ -418,6 +418,7 @@ impl Creatures {
                     kind: info.kind,
                     attach: None,
                     loops: part.booth_loops(),
+                    sort: part.geometry.sort,
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -428,6 +429,7 @@ impl Creatures {
                     skinned_mesh: part.skinned_mesh.clone(),
                     material: part.material.clone(),
                     loops: part.booth_loops(),
+                    sort: part.geometry.sort,
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -1734,6 +1736,13 @@ mod display_mirror_tests {
         .map(std::sync::Arc::new);
         let dimmed = |bone| crate::entities::display::EntityPart {
             alpha_anim: alpha.clone(),
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(benilla_formats::BatchSort {
+                    priority_plane: 3,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
             ..part(bone)
         };
         dm.parts = Some(vec![dimmed(None), dimmed(Some(17)), part(None)]);
@@ -1755,6 +1764,11 @@ mod display_mirror_tests {
         );
         assert!(cards[0].loops.alpha.is_some() && parts[0].loops.alpha.is_some());
         assert!(parts[1].loops.alpha.is_none(), "an opaque batch has none");
+        let plane = |s: Option<benilla_formats::BatchSort>| s.map(|s| s.priority_plane);
+        assert_eq!(
+            (plane(cards[0].sort), plane(parts[0].sort)),
+            (Some(3), Some(3))
+        );
         assert!(
             cards[0].attach.is_none(),
             "a batch of the host model itself sits in no M2 attachment node"

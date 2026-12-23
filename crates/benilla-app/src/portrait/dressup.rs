@@ -181,7 +181,7 @@ pub(super) fn sync_dressup_booth(
             .parts
             .iter()
             .map(|p| BoothPart {
-                sort: None,
+                sort: p.sort,
                 skinned: p.skinned_mesh.clone(),
                 static_mesh: p.static_mesh.clone(),
                 material: booth_light.pane.variant(&p.material, &mut materials),
@@ -200,6 +200,7 @@ pub(super) fn sync_dressup_booth(
                 offset: r.offset,
                 twins: booth_light.pane.relight(&r.twins, &mut materials),
                 alpha_anim: r.loops.alpha.clone(),
+                sort: r.sort,
                 mat_anim: false,
             })
             .collect();
@@ -207,7 +208,8 @@ pub(super) fn sync_dressup_booth(
             .billboards
             .iter()
             .map(|b| BoothBillboardSpec {
-                sort: None,
+                sort: b.sort,
+                origin: b.origin,
                 attached: b.attached,
                 mesh: b.mesh.clone(),
                 material: booth_light.pane.variant(&b.material, &mut materials),
