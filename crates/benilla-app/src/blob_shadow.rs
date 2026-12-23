@@ -24,12 +24,14 @@
 //!   The reference's `shadowLOD` toggle is not built: always on.
 //! - Mode: drawn only at `extShadowQuality` 0 (`0x7e4a17`); modes 1 to 5 are the shadow maps
 //!   (`benilla_world::ext_shadow`).
-//! - Deviation: the shadow is gated on its body being drawn, though the reference draws one under
-//!   an undrawn body, because benilla's exterior-scene election hides units the reference never
-//!   loads, and their shadows would stay on the floor below.
+//! - Cull: the render draws it from the walk of the entities this frame's cull kept (`0x793980`
+//!   over the list head `0xcdb0a0`, linked at `0x7931f3`-`0x7931f8`; drawn at `0x793ab6` and
+//!   `0x793af8`), and skips a model carrying the flag `0x4000` (`0x7e49fa`).
+//! - Deviation: a unit the exterior-scene election hides casts none, as the reference never loads
+//!   it and its shadow would stay on the floor below.
 //!
-//! Each shadow's triangles are rebuilt only when [`ShadowKey`] moves and copied onto the effect
-//! stream every shown frame.
+//! The world update places each shadow's box; the render projects a drawn one only when its
+//! [`ShadowKey`] moved, and copies its triangles onto the effect stream.
 
 use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
@@ -55,8 +57,8 @@ struct BlobShadow {
     owner: Entity,
 }
 
-/// Last frame's rebuild inputs. `surfaces` counts the decal receivers, so a tile streaming in
-/// under a standing unit still re-arms the rebuild.
+/// The rebuild inputs as the world update left them. `surfaces` counts the decal receivers, so a
+/// tile streaming in under a standing unit still re-arms the rebuild.
 #[derive(Component, Default, Clone, Copy)]
 struct ShadowKey {
     feet: Vec3,
@@ -65,13 +67,48 @@ struct ShadowKey {
     box_max: Vec3,
     alpha: f32,
     surfaces: usize,
-    shown: bool,
+    /// There is a box to draw.
+    placed: bool,
     /// True once a projection ran for these exact inputs (whether ground was hit or not), so a
     /// stationary unit on a non-receiving surface does not re-project every frame.
-    settled: bool,
+    projected: bool,
 }
 
-/// The cached world-space triangles; empty when hidden.
+impl ShadowKey {
+    /// The projection box about the feet.
+    fn frame(&self) -> DecalFrame {
+        // The four horizontal corners through the rotation with the vertical term zeroed, as
+        // the reference's build does, then axis-aligned-bounded.
+        let (bmin, bmax) = (self.box_min, self.box_max);
+        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+        let (mut min_z, mut max_z) = (f32::MAX, f32::MIN);
+        for (x, z) in [
+            (bmin.x, bmin.z),
+            (bmin.x, bmax.z),
+            (bmax.x, bmin.z),
+            (bmax.x, bmax.z),
+        ] {
+            let w = self.rotation * Vec3::new(x, 0.0, z);
+            (min_x, max_x) = (min_x.min(w.x), max_x.max(w.x));
+            (min_z, max_z) = (min_z.min(w.z), max_z.max(w.z));
+        }
+        // Vertically `+(h/2)` up, `-(5/3)(h/2)` down.
+        let half_v = (bmax.y - bmin.y) * 0.5;
+        DecalFrame {
+            center: self.feet,
+            sin: 0.0,
+            cos: 1.0,
+            min_x,
+            max_x,
+            min_z,
+            max_z,
+            min_y: -half_v * (5.0 / 3.0),
+            max_y: half_v,
+        }
+    }
+}
+
+/// The world-space triangles of the last projection; empty over no ground.
 #[derive(Component, Default)]
 struct ShadowVerts(Vec<EffectVertex>);
 
@@ -175,8 +212,8 @@ fn sync_shadows(
     }
 }
 
-/// Re-project each shadow whose inputs moved; clear it when the box degenerates, the fade
-/// reaches zero, or no receiving surface is in the box (the reference's no-ground gate).
+/// Place each shadow whose inputs moved; none is left when the box degenerates or the fade reaches
+/// zero.
 #[allow(clippy::type_complexity)]
 fn update_shadows(
     time: Res<Time>,
@@ -189,16 +226,15 @@ fn update_shadows(
         (
             Ref<Transform>,
             Ref<ModelAnimations>,
-            Has<Embodied>,
             Option<&crate::entities::mount::MountChild>,
+            Option<&crate::net::ObjectStore>,
         ),
         Without<BlobShadow>,
     >,
-    drawn: benilla_world::scene_draw::SceneShown,
     // Mounted, the shadow reads the mount's Stand box at the mount's scale; which box the
     // reference uses for a mounted unit is untraced.
     mount_anims: Query<(&NetEntity, &ModelAnimations), With<crate::entities::mount::MountBody>>,
-    mut shadows: Query<(&BlobShadow, &mut ShadowKey, &mut ShadowVerts)>,
+    mut shadows: Query<(&BlobShadow, &mut ShadowKey)>,
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
     mut census_at: Local<f32>,
@@ -208,43 +244,36 @@ fn update_shadows(
     if census {
         *census_at = now + 1.0;
     }
-    let (mut n_total, mut n_shown, mut n_no_owner, mut n_no_clip, mut n_degen, mut n_no_ground) =
+    let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_clip, mut n_degen) =
         (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
-    // Apart from `n_no_owner`: an undrawn body still has an owner.
-    let mut n_undrawn = 0u32;
     let surface_count = decals.receiver_count();
-    let mut jobs: Vec<ShadowJob> = Vec::new();
-    for (shadow, mut key, mut verts) in &mut shadows {
+    for (shadow, mut key) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, is_self, mount_child)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, mount_child, store)) = owners.get(shadow.owner) else {
             // `sync_shadows` despawns it next frame.
-            hide(&mut key, &mut verts);
+            hide(&mut key);
             n_no_owner += 1;
             continue;
         };
-        // The visibility deviation (module docs): an undrawn owner casts nothing.
-        if !drawn.drawn(shadow.owner) {
-            hide(&mut key, &mut verts);
-            n_undrawn += 1;
+        // The base model's flag `0x4000` skips the draw (`0x7e49fa`), copied from
+        // `UNIT_FIELD_FLAGS_2` bit `0x2` (`0x73e3e1`-`0x73e3fe`); a rider's shadow is its mount's.
+        if mount_child.is_none() && store.is_some_and(|s| s.0.unit_flags2() & 0x2 != 0) {
+            hide(&mut key);
+            n_flagged += 1;
             continue;
         }
-        // Settled: a projected shadow (hit or no-ground miss) of an unmounted owner whose
-        // transform and model stand still, at the same alpha over the same surfaces, would rebuild
-        // to the same record (most units in a city stand). A rider reads its mount's model and
-        // scale, so it still checks `key_changed` below.
+        // Settled: the shadow of an unmounted owner whose transform and model stand still, at the
+        // same alpha over the same surfaces, would place the same box (most units in a city stand).
+        // A rider reads its mount's model and scale, so it still checks `key_changed` below.
         let alpha = unit_alpha.get(shadow.owner);
-        if key.settled
+        if key.placed
             && mount_child.is_none()
             && !unit.is_changed()
             && !anims.is_changed()
             && (key.alpha - alpha).abs() <= 1.0 / 255.0
             && key.surfaces == surface_count
         {
-            if key.shown {
-                n_shown += 1;
-            } else {
-                n_no_ground += 1;
-            }
+            n_placed += 1;
             continue;
         }
         // Until the mount's model lands, the rider's own box stands in.
@@ -257,7 +286,7 @@ fn update_shadows(
         let stand = catalog.as_deref().map_or(0, |c| anims.resolve(0, &c.0).id);
         let clip = anims.find(stand);
         let Some(clip) = clip else {
-            hide(&mut key, &mut verts);
+            hide(&mut key);
             n_no_clip += 1;
             continue;
         };
@@ -273,14 +302,14 @@ fn update_shadows(
             * s;
         if bmax.x - bmin.x <= DEGENERATE_EPS || bmax.z - bmin.z <= DEGENERATE_EPS {
             // The reference's degenerate-box no-op exit: no shadow.
-            hide(&mut key, &mut verts);
+            hide(&mut key);
             n_degen += 1;
             continue;
         }
         // The unit's render alpha from the root (read above), which also tells a pending appear fade
         // (zero) from a settled unit, and carries the first-person fade.
         if alpha <= 0.0 {
-            hide(&mut key, &mut verts);
+            hide(&mut key);
             continue;
         }
         let next = ShadowKey {
@@ -290,160 +319,12 @@ fn update_shadows(
             box_max: bmax,
             alpha,
             surfaces: surface_count,
-            shown: true,
-            settled: true,
+            placed: true,
+            projected: false,
         };
-        if key.settled && !key_changed(&key, &next) {
-            if key.shown {
-                n_shown += 1;
-            } else {
-                n_no_ground += 1;
-            }
-            continue;
-        }
-        // The four horizontal corners through the rotation with the vertical term zeroed, as
-        // the reference's build does, then axis-aligned-bounded.
-        let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
-        let (mut min_z, mut max_z) = (f32::MAX, f32::MIN);
-        for (x, z) in [
-            (bmin.x, bmin.z),
-            (bmin.x, bmax.z),
-            (bmax.x, bmin.z),
-            (bmax.x, bmax.z),
-        ] {
-            let w = unit.rotation * Vec3::new(x, 0.0, z);
-            (min_x, max_x) = (min_x.min(w.x), max_x.max(w.x));
-            (min_z, max_z) = (min_z.min(w.z), max_z.max(w.z));
-        }
-        // Vertically `+(h/2)` up, `-(5/3)(h/2)` down.
-        let half_v = (bmax.y - bmin.y) * 0.5;
-        let frame = DecalFrame {
-            center: unit.translation,
-            sin: 0.0,
-            cos: 1.0,
-            min_x,
-            max_x,
-            min_z,
-            max_z,
-            min_y: -half_v * (5.0 / 3.0),
-            max_y: half_v,
-        };
-        jobs.push(ShadowJob {
-            key,
-            verts,
-            next,
-            frame,
-            box_min: bmin,
-            box_max: bmax,
-            rotation: unit.rotation,
-            debug_self: census && is_self,
-        });
-    }
-    // The projections, the pass's whole cost, are independent: each reads the shared surfaces and
-    // writes only its own record, so several that moved this frame spread over the pool; one or two
-    // run here, as a pool dispatch costs more than they do.
-    let project = |job: &mut ShadowJob| {
-        let frame = &job.frame;
-        let span_v = frame.max_y - frame.min_y;
-        let alpha = job.next.alpha;
-        job.verts.0.clear();
-        let projected = span_v > 0.0
-            && decals.project(
-                &mut job.verts.0,
-                frame,
-                |p| {
-                    // The reference's second-stage ramp, run vertically: inferred from the
-                    // asymmetric vertical reach, its combine being untraced.
-                    alpha * shadow_ramp((p.y - frame.min_y) / span_v)
-                },
-                |x, z| frame.rect_uv(x, z),
-            );
-        *job.key = job.next;
-        job.key.shown = projected;
-        job.key.settled = true;
-        if !projected {
-            job.verts.0.clear();
-        }
-    };
-    if jobs.len() <= INLINE_PROJECTIONS {
-        jobs.iter_mut().for_each(project);
-    } else {
-        benilla_world::fanout::for_each_chunk_mut(&mut jobs, 1, |chunk| {
-            chunk.iter_mut().for_each(project);
-        });
-    }
-    for job in &jobs {
-        if job.key.shown {
-            n_shown += 1;
-        } else {
-            n_no_ground += 1;
-        }
-        if job.debug_self {
-            let (verts, frame, bmin, bmax) = (&job.verts, &job.frame, job.box_min, job.box_max);
-            let (min_x, max_x, min_z, max_z) = (frame.min_x, frame.max_x, frame.min_z, frame.max_z);
-            let unit = Transform::from_translation(job.next.feet).with_rotation(job.rotation);
-            // Where the own shadow's projection went: vertex y against feet y tells the surface
-            // stood on from a receiver below.
-            let (mut y_min, mut y_max) = (f32::MAX, f32::MIN);
-            let (mut x_min, mut x_max) = (f32::MAX, f32::MIN);
-            let (mut z_min, mut z_max) = (f32::MAX, f32::MIN);
-            for v in &verts.0 {
-                y_min = y_min.min(v.pos[1]);
-                y_max = y_max.max(v.pos[1]);
-                x_min = x_min.min(v.pos[0]);
-                x_max = x_max.max(v.pos[0]);
-                z_min = z_min.min(v.pos[2]);
-                z_max = z_max.max(v.pos[2]);
-            }
-            // Emitted XZ extents against the frame rect: a mismatch indicts the projector.
-            debug!(
-                "self shadow world span: x [{:.3}, {:.3}] ({:.3}), z [{:.3}, {:.3}] ({:.3}); \
-                 feet ({:.3}, {:.3}), yaw {:.1} deg",
-                x_min,
-                x_max,
-                x_max - x_min,
-                z_min,
-                z_max,
-                z_max - z_min,
-                unit.translation.x,
-                unit.translation.z,
-                unit.rotation
-                    .to_euler(bevy::math::EulerRot::YXZ)
-                    .0
-                    .to_degrees(),
-            );
-            debug!(
-                "self shadow: feet y {:.3}, box y [{:.3}, {:.3}], {} verts, vert y [{:.3}, \
-                 {:.3}]",
-                unit.translation.y,
-                unit.translation.y + frame.min_y,
-                unit.translation.y + frame.max_y,
-                verts.0.len(),
-                y_min,
-                y_max
-            );
-            // Per-vertex uvs: a span check cannot see a degenerate mapping.
-            let uvs: Vec<String> = verts
-                .0
-                .iter()
-                .map(|v| format!("({:.3},{:.3})", v.uv[0], v.uv[1]))
-                .collect();
-            debug!("self shadow uvs: {}", uvs.join(" "));
-            // On the reference, HumanFemale's footprint is 0.77x0.74 yd, nearly centred.
-            debug!(
-                "self shadow box: bmin {:?} bmax {:?} rect x [{:.3}, {:.3}] z [{:.3}, {:.3}] \
-                 (extent {:.3}x{:.3}, centre offset ({:.3}, {:.3}))",
-                bmin,
-                bmax,
-                min_x,
-                max_x,
-                min_z,
-                max_z,
-                max_x - min_x,
-                max_z - min_z,
-                (min_x + max_x) * 0.5,
-                (min_z + max_z) * 0.5,
-            );
+        n_placed += 1;
+        if !key.placed || key_changed(&key, &next) {
+            *key = next;
         }
     }
     if census && n_total > 0 {
@@ -475,38 +356,146 @@ fn update_shadows(
             })
         });
         debug!(
-            "blob shadows: {n_total} ({n_shown} shown, {n_no_owner} ownerless, {n_undrawn} \
-             undrawn, {n_no_clip} no-clip, {n_degen} degenerate, {n_no_ground} no-ground; \
-             {surface_count} surfaces; texture {tex})"
+            "blob shadows: {n_total} ({n_placed} placed, {n_no_owner} ownerless, {n_flagged} \
+             flagged, {n_no_clip} no-clip, {n_degen} degenerate; {surface_count} surfaces; \
+             texture {tex})"
         );
     }
 }
 
-/// Push every shown shadow onto the stream: one multiply draw per unit at the shadow rung, fog
+/// The own shadow's once-a-second census lines.
+fn log_self_shadow(key: &ShadowKey, frame: &DecalFrame, verts: &[EffectVertex]) {
+    let (bmin, bmax) = (key.box_min, key.box_max);
+    let (min_x, max_x, min_z, max_z) = (frame.min_x, frame.max_x, frame.min_z, frame.max_z);
+    // Where the own shadow's projection went: vertex y against feet y tells the surface
+    // stood on from a receiver below.
+    let (mut y_min, mut y_max) = (f32::MAX, f32::MIN);
+    let (mut x_min, mut x_max) = (f32::MAX, f32::MIN);
+    let (mut z_min, mut z_max) = (f32::MAX, f32::MIN);
+    for v in verts {
+        y_min = y_min.min(v.pos[1]);
+        y_max = y_max.max(v.pos[1]);
+        x_min = x_min.min(v.pos[0]);
+        x_max = x_max.max(v.pos[0]);
+        z_min = z_min.min(v.pos[2]);
+        z_max = z_max.max(v.pos[2]);
+    }
+    // Emitted XZ extents against the frame rect: a mismatch indicts the projector.
+    debug!(
+        "self shadow world span: x [{:.3}, {:.3}] ({:.3}), z [{:.3}, {:.3}] ({:.3}); \
+         feet ({:.3}, {:.3}), yaw {:.1} deg",
+        x_min,
+        x_max,
+        x_max - x_min,
+        z_min,
+        z_max,
+        z_max - z_min,
+        key.feet.x,
+        key.feet.z,
+        key.rotation
+            .to_euler(bevy::math::EulerRot::YXZ)
+            .0
+            .to_degrees(),
+    );
+    debug!(
+        "self shadow: feet y {:.3}, box y [{:.3}, {:.3}], {} verts, vert y [{:.3}, \
+         {:.3}]",
+        key.feet.y,
+        key.feet.y + frame.min_y,
+        key.feet.y + frame.max_y,
+        verts.len(),
+        y_min,
+        y_max
+    );
+    // Per-vertex uvs: a span check cannot see a degenerate mapping.
+    let uvs: Vec<String> = verts
+        .iter()
+        .map(|v| format!("({:.3},{:.3})", v.uv[0], v.uv[1]))
+        .collect();
+    debug!("self shadow uvs: {}", uvs.join(" "));
+    // On the reference, HumanFemale's footprint is 0.77x0.74 yd, nearly centred.
+    debug!(
+        "self shadow box: bmin {:?} bmax {:?} rect x [{:.3}, {:.3}] z [{:.3}, {:.3}] \
+         (extent {:.3}x{:.3}, centre offset ({:.3}, {:.3}))",
+        bmin,
+        bmax,
+        min_x,
+        max_x,
+        min_z,
+        max_z,
+        max_x - min_x,
+        max_z - min_z,
+        (min_x + max_x) * 0.5,
+        (min_z + max_z) * 0.5,
+    );
+}
+
+/// Draw the shadow of every unit this frame's cull kept (`0x793980` over the list head
+/// `0xcdb0a0`), projecting the ones that moved: one multiply draw per unit at the shadow rung, fog
 /// off, the reference's shadow pass state.
+#[allow(clippy::too_many_arguments)] // the projection and the draw, one pass
 fn push_shadows(
+    time: Res<Time>,
     assets: Option<Res<ShadowAssets>>,
     cam: Query<Entity, With<WorldCamera>>,
+    decals: WorldDecal,
+    scene: benilla_world::scene_draw::SceneShown,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
-    shadows: Query<(Entity, &ShadowKey, &ShadowVerts)>,
+    mut shadows: Query<(Entity, &BlobShadow, &mut ShadowKey, &mut ShadowVerts)>,
+    own: Query<(), With<Embodied>>,
+    // The own shadow's once-a-second census, beside [`update_shadows`]'.
+    mut census_at: Local<f32>,
 ) {
     let Some(assets) = assets else { return };
     let Ok(cam) = cam.single() else { return };
-    for (entity, key, verts) in &shadows {
-        if verts.0.is_empty() {
+    let mut drawn: Vec<DrawnShadow> = Vec::new();
+    for (entity, shadow, key, verts) in &mut shadows {
+        if !key.placed || (key.projected && verts.0.is_empty()) || !scene.drawn(shadow.owner) {
+            continue;
+        }
+        drawn.push(DrawnShadow {
+            entity,
+            owner: shadow.owner,
+            key,
+            verts,
+        });
+    }
+    // The projections, the pass's whole cost, are independent: each reads the shared surfaces and
+    // writes only its own record, so several that moved this frame spread over the pool; one or two
+    // run here, as a pool dispatch costs more than they do.
+    let mut moved: Vec<&mut DrawnShadow> = drawn.iter_mut().filter(|d| !d.key.projected).collect();
+    if moved.len() <= INLINE_PROJECTIONS {
+        moved.iter_mut().for_each(|d| d.project(&decals));
+    } else {
+        benilla_world::fanout::for_each_chunk_mut(&mut moved, 1, |chunk| {
+            chunk.iter_mut().for_each(|d| d.project(&decals));
+        });
+    }
+    let now = time.elapsed_secs();
+    let census = now >= *census_at;
+    if census {
+        *census_at = now + 1.0;
+        debug!("blob shadows: {} units drawn", drawn.len());
+    }
+    for shadow in &drawn {
+        if census && own.contains(shadow.owner) {
+            log_self_shadow(&shadow.key, &shadow.key.frame(), &shadow.verts.0);
+        }
+        // No receiving surface in the box: the reference's no-ground gate.
+        if shadow.verts.0.is_empty() {
             continue;
         }
         // Unlit: the scene light is already in the ground it multiplies.
         let mut batch = draw
             .batch(cam, assets.texture.id())
             .multiply()
-            .anchored(key.feet)
+            .anchored(shadow.key.feet)
             .rung(
                 benilla_world::sky_order::Rung::SHADOW_SORT,
                 benilla_world::sky_order::Rung::DECAL_RASTER,
             )
-            .owner(entity);
-        batch.vertices(&verts.0);
+            .owner(shadow.entity);
+        batch.vertices(&shadow.verts.0);
         batch.tris();
     }
 }
@@ -514,26 +503,44 @@ fn push_shadows(
 /// Up to this many re-projections run on the calling thread rather than the pool.
 const INLINE_PROJECTIONS: usize = 2;
 
-/// One shadow to re-project this frame, with what its record becomes.
-struct ShadowJob<'a> {
+/// One shadow this frame draws.
+struct DrawnShadow<'a> {
+    entity: Entity,
+    owner: Entity,
     key: Mut<'a, ShadowKey>,
     verts: Mut<'a, ShadowVerts>,
-    next: ShadowKey,
-    frame: DecalFrame,
-    box_min: Vec3,
-    box_max: Vec3,
-    rotation: Quat,
-    /// The once-a-second own-shadow census lines.
-    debug_self: bool,
 }
 
-/// Clear the record so the next eligible frame rebuilds.
-fn hide(key: &mut Mut<ShadowKey>, verts: &mut Mut<ShadowVerts>) {
-    // An already hidden, unsettled record is left unmarked.
-    if key.shown || key.settled || !verts.0.is_empty() {
-        key.shown = false;
-        key.settled = false;
-        verts.0.clear();
+impl DrawnShadow<'_> {
+    /// Projects the placed box onto the ground.
+    fn project(&mut self, decals: &WorldDecal) {
+        let frame = self.key.frame();
+        let span_v = frame.max_y - frame.min_y;
+        let alpha = self.key.alpha;
+        self.verts.0.clear();
+        let hit = span_v > 0.0
+            && decals.project(
+                &mut self.verts.0,
+                &frame,
+                |p| {
+                    // The reference's second-stage ramp, run vertically: inferred from the
+                    // asymmetric vertical reach, its combine being untraced.
+                    alpha * shadow_ramp((p.y - frame.min_y) / span_v)
+                },
+                |x, z| frame.rect_uv(x, z),
+            );
+        if !hit {
+            self.verts.0.clear();
+        }
+        self.key.projected = true;
+    }
+}
+
+/// Take the box away, so the next eligible frame places it anew.
+fn hide(key: &mut Mut<ShadowKey>) {
+    // One already away is left unmarked.
+    if key.placed {
+        key.placed = false;
     }
 }
 
