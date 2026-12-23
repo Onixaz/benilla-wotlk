@@ -17145,6 +17145,13 @@ fn spawn_building_under_us(rig: &mut Rig) -> Entity {
         .id()
 }
 
+/// Whether the world around our body is in, which ends the settle hold; no stall budget ends it.
+fn set_world_in(rig: &mut Rig, loaded: bool) {
+    let mut player = rig.app.world_mut().resource_mut::<crate::player::Player>();
+    player.settling = !loaded;
+    player.settle_deadline = f32::INFINITY;
+}
+
 /// The minimap draw's indoor edge (`0x5821c5` -> `0x7f5ba0`) writes the flag, then fires
 /// `MINIMAP_UPDATE_ZOOM` inside the draw (`0x7f5d53`), with `GetZoom` reading the new index at it
 /// (`0x7f3b40`). The verdict is re-taken only when x, y or the map moved since the last draw
@@ -17155,6 +17162,7 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     // An outdoor index apart from the indoor one's stock 3.
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
         .expect("a VM")
@@ -17194,6 +17202,49 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
         zoom(&rig.packets(Vec::new(), 1)),
         vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
         "the frame we move outside"
+    );
+}
+
+/// The first verdict after an entry sees the building we stand in: 12340's load blocks
+/// (`0x403c3f` -> `0x781430`, `0x7bfde8` -> `0x7b6b00`) ahead of our create, whose entry starts the
+/// draw (`0x5831c5`). The draws while the world still streams take no verdict, and the one after it
+/// is in fires the one indoor edge, with no move.
+#[test]
+fn an_entry_takes_its_indoor_verdict_once_the_building_is_in() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"SetCVar("minimapZoom", "1") SetCVar("minimapInsideZoom", "4")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 1,
+            position: [1629.36, -4373.39, 31.2564],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    set_world_in(&mut rig, false);
+    let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    assert_eq!(
+        zoom(&rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
+        "the entry's own event"
+    );
+    spawn_building_under_us(&mut rig);
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "the world still streams"
+    );
+    set_world_in(&mut rig, true);
+    assert_eq!(
+        zoom(&rig.packets(Vec::new(), 4)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=4"],
+        "the world is in: one edge, without a move"
     );
 }
 
@@ -17250,6 +17301,7 @@ fn a_hidden_minimap_keeps_the_gossip_point_until_its_next_draw() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run("Minimap:SetZoom(1) MinimapCluster:Hide()")
     })
@@ -17297,6 +17349,7 @@ fn a_shown_minimap_clears_an_arrived_point_after_the_zoom_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
         .expect("a VM")
         .unwrap();
@@ -17340,6 +17393,7 @@ fn a_far_sight_subject_indoors_takes_the_minimap_inside() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
         .expect("a VM")
         .unwrap();
