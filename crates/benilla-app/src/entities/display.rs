@@ -166,7 +166,7 @@ pub(crate) struct DisplayModel {
     pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
     /// The portrait camera is listed but the loader rejected it.
     pub(super) portrait_camera_rejected: bool,
-    /// Camera-table index 1, the rig a `<PlayerModel>` widget renders through; without it the
+    /// `cameraLookup[1]`, the rig a `<PlayerModel>` widget renders through; without it the
     /// reference uses its fixed fallback camera.
     pub(super) pane_camera: Option<benilla_assets::PortraitCamera>,
     /// A bow's `$WTT`/`$WTB` string anchors, `[top, bottom]` as

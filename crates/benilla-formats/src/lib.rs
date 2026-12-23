@@ -361,7 +361,7 @@ pub use models::{
     parse_m2_animation_lookup, parse_m2_animation_summary, parse_m2_animations,
     parse_m2_attachment_visibility, parse_m2_attachments, parse_m2_bounds, parse_m2_camera,
     parse_m2_cch_marker, parse_m2_collision_hull, parse_m2_event_markers,
-    parse_m2_global_sequence_bones, parse_m2_lights, parse_m2_pane_cameras,
+    parse_m2_global_sequence_bones, parse_m2_lights, parse_m2_pane_camera, parse_m2_pane_cameras,
     parse_m2_portrait_camera, parse_m2_render_submeshes, parse_m2_skeleton,
     parse_m2_string_anchors, parse_wmo_fogs, parse_wmo_lights, parse_wmo_portals, parse_wmo_root,
     read_m2, rotation_2x2, shipped_glue_art_extent, skin_path, skin_point, sky_band_time,

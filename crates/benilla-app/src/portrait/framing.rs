@@ -1,7 +1,7 @@
 //! Booth camera placement. Both families use the model's own authored camera and fit nothing:
 //!
 //! - [`frame`]: a round portrait, `cameraLookup[0]` verbatim, else the client's whole-body view.
-//! - [`body_frame`]: a `<PlayerModel>` pane, raw `cameras[1]` verbatim, else the client's fixed
+//! - [`body_frame`]: a `<PlayerModel>` pane, `cameraLookup[1]` verbatim, else the client's fixed
 //!   rig.
 
 use bevy::camera::{CameraProjection, Projection, SubCameraView};
@@ -204,7 +204,7 @@ pub(crate) struct PortraitAnchors {
     pub(crate) camera: Option<benilla_assets::PortraitCamera>,
     /// The portrait camera is listed but was rejected ([`frame`]).
     pub(crate) camera_rejected: bool,
-    /// The body pane's authored camera, raw index 1; `None` uses [`body_frame`]'s fixed rig.
+    /// The body pane's authored camera, `cameraLookup[1]`; `None` uses [`body_frame`]'s fixed rig.
     pub(crate) pane_camera: Option<benilla_assets::PortraitCamera>,
     /// The MD20 header bbox centre, the fixed pane camera's look-at target.
     pub(crate) bbox_center: Vec3,
@@ -342,9 +342,9 @@ pub(super) fn pane_model_scale(display_aspect: f32) -> f32 {
     ((REF * REF + 1.0) / (display_aspect * display_aspect + 1.0)).sqrt()
 }
 
-/// The eye (WoW model space) of the client's fixed pane camera for a model with fewer than two
-/// cameras: the literals 5.5555558 and 2.4166667, aimed at the bbox centre with no normalization,
-/// so a small model renders small.
+/// The eye (WoW model space) of the client's fixed pane camera for a model with no pane camera: the
+/// literals 5.5555558 and 2.4166667, aimed at the bbox centre with no normalization, so a small
+/// model renders small.
 const PANE_FIXED_EYE_WOW: [f32; 3] = [200.0 / 36.0, 0.0, 87.0 / 36.0];
 /// The fixed camera's diagonal fov (radians); also the fov the pipeline-warm pass compiles with.
 pub(super) const PANE_FIXED_FOV: f32 = 0.5;
@@ -352,7 +352,7 @@ pub(super) const PANE_FIXED_FOV: f32 = 0.5;
 const PANE_FIXED_NEAR: f32 = 1.0 / 36.0;
 const PANE_FIXED_FAR: f32 = 5000.0;
 
-/// A `<PlayerModel>` pane's camera rig, the widget's own: the model's raw camera index 1 (the
+/// A `<PlayerModel>` pane's camera rig, the widget's own: the model's `cameraLookup[1]` (the
 /// "characterinfo" camera), else the fixed rig; no fit, no bone, no normalization. Panes look
 /// normalized only because each model's standoff is authored (eye x: GnomeFemale 2.16, HumanMale
 /// 3.66, TaurenMale 4.43, Boar 4.86). Yaw is the caller's, on the model root, as
@@ -380,7 +380,7 @@ pub(super) fn pane_root_scale(a: &PortraitAnchors, display_aspect: f32) -> f32 {
     }
 }
 
-/// The camera a body pane renders through: authored `cameras[1]`, else the fixed rig.
+/// The camera a body pane renders through: authored `cameraLookup[1]`, else the fixed rig.
 pub(super) fn pane_camera(a: &PortraitAnchors) -> benilla_assets::PortraitCamera {
     a.pane_camera.unwrap_or(benilla_assets::PortraitCamera {
         eye: benilla_assets::coords::wow_to_bevy(PANE_FIXED_EYE_WOW),

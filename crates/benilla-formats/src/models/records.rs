@@ -181,13 +181,23 @@ fn accepted_cameras(model: &M2Model) -> usize {
         .count()
 }
 
-/// The unit portrait's camera, `cameraLookup[0]`.
-pub fn parse_m2_portrait_camera(model: &M2Model) -> M2CameraPick {
-    match model.camera_lookup.first() {
+fn pick_camera(model: &M2Model, role: usize) -> M2CameraPick {
+    match model.camera_lookup.get(role) {
         None | Some(0xffff) => M2CameraPick::Unlisted,
         Some(&i) => parse_m2_camera(model, usize::from(i))
             .map_or(M2CameraPick::Rejected, M2CameraPick::Camera),
     }
+}
+
+/// The unit portrait's camera, `cameraLookup[0]`.
+pub fn parse_m2_portrait_camera(model: &M2Model) -> M2CameraPick {
+    pick_camera(model, 0)
+}
+
+/// A `<PlayerModel>` pane's camera, `cameraLookup[1]` (`0x5974a0`). `None` when unlisted or
+/// rejected: the widget tests the camera itself, and builds its fixed one for both.
+pub fn parse_m2_pane_camera(model: &M2Model) -> Option<M2PortraitCamera> {
+    pick_camera(model, 1).camera()
 }
 
 /// One camera record by table index, the glue screens' `Model:SetCamera(idx)` path: their one
