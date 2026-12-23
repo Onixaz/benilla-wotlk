@@ -347,6 +347,16 @@ means and records the difference here.
 - **benilla:** shows it on every tooltip built with a zero requester; a held token, whose requester
   is the player (`0x630789`), still shows none.
 
+### GameObject tooltip: a drop item's late name
+
+- **12340:** A GameObject's tooltip lists the quest drop items the object can hold. When such an
+  item's record is not cached, the builder asks for it with the unit tooltip's callback (`0x626cb7`)
+  where its other lookups leave the GameObject's (`0x61dce0`). The unit callback builds again only
+  for the unit the tooltip shows (`0x61dde1`-`0x61ddf2`), and this one shows none, so the item's
+  line stays missing until the object is hovered again.
+- **benilla:** builds the tooltip again when the record lands, as for the object's other quest
+  lines.
+
 ### Inventory verbs with a slot name
 
 - **12340:** The inventory slot reader (`0x5e7c00`) behind `GetInventoryItemLink`,
