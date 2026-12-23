@@ -241,6 +241,7 @@ pub(super) struct Tracking<'w, 's> {
             Option<&'static Passenger>,
             Has<TransitionCue>,
             Option<&'static super::aim::MoveFlags2>,
+            Has<super::place::RodeBefore>,
         ),
         With<ObjectStore>,
     >,
@@ -328,7 +329,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                 .collect()
         })
         .unwrap_or_default();
-    for (e, guid, rider, held, cue, flags2) in &units {
+    for (e, guid, rider, held, cue, flags2, changed) in &units {
         if released.is_some_and(|r| r != e) {
             continue;
         }
@@ -357,18 +358,27 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                 seat: r.seat as u8,
                 state: SEATED,
             });
+        // The change is taken below, unless a wait begins on it.
+        let taken = |commands: &mut Commands| {
+            if changed {
+                commands.entity(e).remove::<super::place::RodeBefore>();
+            }
+        };
         let held_c = held.copied();
         // A transition under way keeps its course while the transport agrees with it.
         if let Some(h) = held_c {
             let same = |w: &Passenger| w.vehicle == h.vehicle && w.seat == h.seat;
             if matches!(h.state, 1 | 2) && wanted.as_ref().is_some_and(same) {
+                taken(&mut commands);
                 continue;
             }
             if matches!(h.state, 4 | 5) && wanted.is_none() {
+                taken(&mut commands);
                 continue;
             }
         }
         if wanted == held_c {
+            taken(&mut commands);
             continue;
         }
         let seat_rec = |p: &Passenger| {
@@ -404,6 +414,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                 continue;
             }
         }
+        taken(&mut commands);
         let from = held_c.map_or(0, |p| p.state);
         let next = match wanted {
             // `0x749aa0`: a server move animates an enter where the seat does.
@@ -457,7 +468,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
             }
         }
         if matches!(to, 1 | 2 | 4 | 5) {
-            let mut t = Transit::at(now, places.stand(e));
+            let mut t = Transit::at(now, places.stand(e, to));
             if let Some(seat) = seat_rec(&seat_side) {
                 if to == 1 {
                     t.end_s = Some(pre_delay_end(now, seat.enter_pre_delay));
@@ -796,6 +807,14 @@ pub(super) fn advance_transits(
     };
     for (e, guid, p, t) in &units {
         let Some(t) = t else { continue };
+        // The walk that finds a state new takes its start off what it goes along with (`0x74af8a`),
+        // ahead of the state's end.
+        if let Some(stood) = t.stood.and_then(|s| places.carry(s)) {
+            commands.entity(e).insert(Transit {
+                stood: Some(stood),
+                ..*t
+            });
+        }
         let Some(end) = t.end_s.filter(|&end| now >= end) else {
             continue;
         };
@@ -841,7 +860,9 @@ pub(super) fn advance_transits(
                     .remove::<Transit>();
             }
             _ => {
-                let motion = Transit::at(end, places.stand(e));
+                // Its start is taken off in this walk too (`0x74afd1`, `0x74b045`).
+                let stood = places.stand(e, to).and_then(|s| places.carry(s));
+                let motion = Transit::at(end, stood);
                 commands
                     .entity(e)
                     .insert((Passenger { state: to, ..*p }, motion));

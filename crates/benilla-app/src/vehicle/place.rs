@@ -1,14 +1,17 @@
 //! Where a unit stands while it rides a vehicle, read live off the vehicle's own place: a seated
 //! unit's `Transform` follows its vehicle's only in the world update, behind the layer update.
 
+use bevy::ecs::lifecycle::HookContext;
+use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
 use benilla_assets::coords::wow_to_bevy;
+use benilla_protocol::{SessionEvent, SessionEventKind};
 
-use crate::net::GuidIndex;
+use crate::net::{GuidIndex, NetHandlerApp};
 use crate::transport::TransportRider;
 
-use super::passenger::{is_vehicle_transport, Transit};
+use super::passenger::{is_vehicle_transport, Transit, TransitWait};
 use super::transit::blend;
 use super::{Passenger, Vehicle, VehicleTables};
 
@@ -16,9 +19,92 @@ use super::{Passenger, Vehicle, VehicleTables};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Stood {
     at: Vec3,
-    /// What it rode then, and its place off that: from another unit's place, unturned
-    /// (`0x74a2ab`-`0x74a2df`), or in a transport's own frame (`0x74a343`).
-    off: Option<(u64, Vec3)>,
+    /// What that place goes along with, 0 for nothing (`0x748ad8`).
+    on: u64,
+    /// Its place off `on`, once the passengers' walk has taken it (`0x74ad9e`, bit 0x1 at
+    /// `0x74a210`).
+    off: Option<Vec3>,
+}
+
+/// What a unit rode before a packet changed it, until [`super::passenger`] takes the change: a state
+/// begins ahead of the new transport's store (`0x6ec50c`, `0x6ea269`), and a move held for the
+/// vehicle's anim has changed nothing yet (`0x74c040`).
+#[derive(Component)]
+pub(crate) struct RodeBefore {
+    /// The ride it still stands on.
+    ride: Option<TransportRider>,
+    /// Its transport ahead of the last change (`0x748ad3`), 0 for none.
+    last: u64,
+}
+
+/// Keeps `old` as `unit`'s ride ahead of a change to `new`, a transport and seat: only a real change
+/// (`0x6ec414`-`0x6ec424`, `0x6ea1ea`-`0x6ea1f6`) with a vehicle or player on either side
+/// (`0x6ec4a1`-`0x6ec4f9`, `0x6ea1fc`-`0x6ea256`).
+fn keep(world: &mut World, unit: Entity, old: Option<TransportRider>, new: Option<(u64, i8)>) {
+    let last = old.map_or(0, |r| r.transport_guid);
+    if old.map(|r| (r.transport_guid, r.seat)) == new {
+        return;
+    }
+    let Ok(mut unit) = world.get_entity_mut(unit) else {
+        return;
+    };
+    if unit.contains::<TransitWait>() {
+        return; // the move waited on is dropped for this one (`0x74c052`), and never changed it
+    }
+    if let Some(mut before) = unit.get_mut::<RodeBefore>() {
+        before.last = last;
+    } else if is_vehicle_transport(last) || new.is_some_and(|(on, _)| is_vehicle_transport(on)) {
+        unit.insert(RodeBefore { ride: old, last });
+    }
+}
+
+/// [`TransportRider`]'s hook for a unit that rode nothing.
+pub(crate) fn ride_began(mut world: DeferredWorld, ctx: HookContext) {
+    keep_after(&mut world, ctx.entity, None);
+}
+
+/// [`TransportRider`]'s hook for a ride written over or taken off.
+pub(crate) fn ride_left(mut world: DeferredWorld, ctx: HookContext) {
+    let old = world.get::<TransportRider>(ctx.entity).copied();
+    keep_after(&mut world, ctx.entity, old);
+}
+
+/// [`keep`] once the change is in, against the ride it left.
+fn keep_after(world: &mut DeferredWorld, unit: Entity, old: Option<TransportRider>) {
+    world.commands().queue(move |world: &mut World| {
+        let new = world.get::<TransportRider>(unit);
+        let new = new.map(|r| (r.transport_guid, r.seat));
+        keep(world, unit, old, new);
+    });
+}
+
+/// Registered ahead of the object layer, whose monster move writes a riding unit's new transport
+/// over the old in place (`0x73c926`).
+pub(crate) fn keep_rides(app: &mut App) {
+    app.net_handler(SessionEventKind::MonsterMove, on_monster_move);
+}
+
+fn on_monster_move(
+    In(ev): In<SessionEvent>,
+    mut commands: Commands,
+    index: Res<GuidIndex>,
+    riders: Query<&TransportRider>,
+) {
+    let SessionEvent::MonsterMove {
+        guid,
+        transport: Some(on),
+        seat,
+        ..
+    } = ev
+    else {
+        return;
+    };
+    let Some(&unit) = index.0.get(&guid) else {
+        return;
+    };
+    if let Ok(&old) = riders.get(unit) {
+        commands.queue(move |world: &mut World| keep(world, unit, Some(old), Some((on, seat))));
+    }
 }
 
 /// What a unit's place is read from.
@@ -27,7 +113,16 @@ type Riding = (
     Option<&'static TransportRider>,
     Option<&'static Passenger>,
     Option<&'static Transit>,
+    Option<&'static RodeBefore>,
 );
+
+/// What the unit's state still has it on: the ride a change not taken yet left, else its own.
+fn ridden<'a>(
+    rider: Option<&'a TransportRider>,
+    before: Option<&'a RodeBefore>,
+) -> Option<&'a TransportRider> {
+    before.map_or(rider, |b| b.ride.as_ref())
+}
 
 /// Units' places, each through what it rides.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -43,17 +138,18 @@ impl UnitPlaces<'_, '_> {
     /// The unit's position (`0x717fc0`): its own on what it rides, up the chain of vehicles
     /// (`0x717ec0`), each turned to its facing and none scaling. A boat's rider is composed already.
     pub(crate) fn position(&self, entity: Entity) -> Option<Vec3> {
-        let (mut frame, mut rider, ..) = self.units.get(entity).ok()?;
+        let (mut frame, rider, .., before) = self.units.get(entity).ok()?;
+        let mut rider = ridden(rider, before);
         let mut on = Vec3::ZERO;
         for _ in 0..8 {
             let up = rider
                 .filter(|r| is_vehicle_transport(r.transport_guid))
                 .and_then(|r| Some((r, self.units.get(self.entity(r.transport_guid)?).ok()?)));
-            let Some((r, (up_frame, up_rider, ..))) = up else {
+            let Some((r, (up_frame, up_rider, .., up_before))) = up else {
                 break;
             };
             on = wow_to_bevy(r.local_pos) + Quat::from_rotation_y(r.local_orientation) * on;
-            (frame, rider) = (up_frame, up_rider);
+            (frame, rider) = (up_frame, ridden(up_rider, up_before));
         }
         let yaw = frame.rotation.to_euler(EulerRot::YXZ).0;
         Some(frame.translation + Quat::from_rotation_y(yaw) * on)
@@ -63,7 +159,7 @@ impl UnitPlaces<'_, '_> {
     /// pre-delays (`0x7482c0`), from there to its position by the motion's blend in the two motions
     /// (`0x74830e`), its position once seated (`0x7483b5`) and for any other unit (`0x7483cb`).
     pub(crate) fn shown(&self, entity: Entity) -> Option<Vec3> {
-        let (own, _, passenger, transit) = self.units.get(entity).ok()?;
+        let (own, _, passenger, transit, _) = self.units.get(entity).ok()?;
         let Some(p) = passenger else {
             return Some(own.translation);
         };
@@ -78,18 +174,31 @@ impl UnitPlaces<'_, '_> {
         })
     }
 
-    /// Where `entity` stands, held off what it rides (`0x748b4a`, `0x74a200`).
-    pub(super) fn stand(&self, entity: Entity) -> Option<Stood> {
+    /// Where `entity` stands as `state` begins (`0x748b4a`), and what that goes along with: for the
+    /// two pre-delays the unit's transport still unchanged (`0x748ad3`), for the two motions the one
+    /// changed to (`0x748ac0`-`0x748ac9`), its own again behind a pre-delay (`0x74afb1`, `0x74b025`).
+    pub(super) fn stand(&self, entity: Entity, state: u8) -> Option<Stood> {
         let at = self.position(entity)?;
-        let rider = self.units.get(entity).ok()?.1;
-        let off = rider.and_then(|r| {
-            let on = self.entity(r.transport_guid)?;
-            Some((r.transport_guid, self.off(r.transport_guid, on, at)?))
-        });
-        Some(Stood { at, off })
+        let (_, rider, .., before) = self.units.get(entity).ok()?;
+        let on = before
+            .filter(|_| matches!(state, 1 | 4))
+            .map_or_else(|| rider.map_or(0, |r| r.transport_guid), |b| b.last);
+        Some(Stood { at, on, off: None })
     }
 
-    /// `at` off the unit or transport `on`.
+    /// `s` with its place off what it goes along with, taken by the passengers' walk (`0x74ad9e`);
+    /// off nothing held it is zero (`0x74a367`). `None` when it has one (`0x74af7e`).
+    pub(super) fn carry(&self, s: Stood) -> Option<Stood> {
+        if s.off.is_some() {
+            return None;
+        }
+        let off = self.entity(s.on).and_then(|on| self.off(s.on, on, s.at));
+        let off = Some(off.unwrap_or(Vec3::ZERO));
+        Some(Stood { off, ..s })
+    }
+
+    /// `at` off the unit `on`, unturned (`0x74a2ab`-`0x74a2df`), or in a transport's own frame
+    /// (`0x74a343`).
     fn off(&self, guid: u64, on: Entity, at: Vec3) -> Option<Vec3> {
         if is_vehicle_transport(guid) {
             return Some(at - self.position(on)?);
@@ -98,12 +207,12 @@ impl UnitPlaces<'_, '_> {
         Some(deck.rotation.inverse() * (at - deck.translation))
     }
 
-    /// Where it stood, carried by what it rode (`0x747e90`), or in the world with that gone
-    /// (`0x747f1d`).
+    /// Where it stood: in the world until the walk has its place off `on` (`0x7482e9`, `0x748390`)
+    /// and with `on` nothing or gone (`0x747f1d`), else carried by it (`0x747e90`).
     fn stood(&self, s: Stood) -> Vec3 {
-        let carried = s.off.and_then(|(guid, off)| {
-            let on = self.entity(guid)?;
-            if is_vehicle_transport(guid) {
+        let carried = s.off.and_then(|off| {
+            let on = self.entity(s.on)?;
+            if is_vehicle_transport(s.on) {
                 return Some(self.position(on)? + off);
             }
             let deck = self.units.get(on).ok()?.0;
@@ -140,186 +249,5 @@ impl UnitPlaces<'_, '_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use benilla_formats::{VehicleCatalog, VehicleRec, VehicleSeatRec};
-    use bevy::ecs::system::RunSystemOnce;
-
-    use super::*;
-
-    const CART: u64 = 0xF150_0000_0000_0001;
-    const TURRET: u64 = 0xF150_0000_0000_0002;
-
-    fn rider(on: u64, local_pos: [f32; 3], local_orientation: f32) -> TransportRider {
-        TransportRider {
-            transport_guid: on,
-            local_pos,
-            local_orientation,
-            seat: 0,
-        }
-    }
-
-    fn passenger(on: u64, state: u8) -> Passenger {
-        Passenger {
-            vehicle: on,
-            seat: 0,
-            state,
-        }
-    }
-
-    /// A cart at (10, 1, 0) turned a quarter to the left, and a unit whose own frame is stale.
-    fn world() -> (World, Entity, Entity) {
-        let mut w = World::new();
-        let mut cat = VehicleCatalog::default();
-        let vehicle = VehicleRec {
-            id: 36,
-            seat_ids: [7, 0, 0, 0, 0, 0, 0, 0],
-            ..Default::default()
-        };
-        cat.vehicles.insert(36, vehicle);
-        let seat = VehicleSeatRec {
-            id: 7,
-            ..Default::default()
-        };
-        cat.seats.insert(7, seat);
-        w.insert_resource(VehicleTables {
-            catalog: Arc::new(cat),
-            ..Default::default()
-        });
-        w.init_resource::<Time<Real>>();
-        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        let vehicle = Vehicle {
-            id: 36,
-            raw_facing: 0.0,
-        };
-        let cart = w
-            .spawn((
-                vehicle,
-                Transform::from_xyz(10.0, 1.0, 0.0)
-                    .with_rotation(turn)
-                    .with_scale(Vec3::splat(3.0)),
-            ))
-            .id();
-        let mut index = GuidIndex::default();
-        index.0.insert(CART, cart);
-        w.insert_resource(index);
-        let unit = w.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
-        (w, cart, unit)
-    }
-
-    fn shown(w: &mut World, unit: Entity) -> Vec3 {
-        let read = move |places: UnitPlaces| places.shown(unit);
-        let at = w.run_system_once(read).unwrap().expect("a place");
-        (at * 1000.0).round() / 1000.0
-    }
-
-    /// The start pose a state's change takes.
-    fn stand(w: &mut World, unit: Entity) -> Option<Stood> {
-        w.run_system_once(move |places: UnitPlaces| places.stand(unit))
-            .unwrap()
-    }
-
-    /// A seated unit stands at its own place on the vehicle where that is now, turned with it and
-    /// not scaled (`0x717fc0`), whatever its own frame holds; a unit on nothing at its own.
-    #[test]
-    fn a_seated_unit_stands_where_its_vehicle_is_now() {
-        let (mut w, cart, unit) = world();
-        assert_eq!(shown(&mut w, unit), Vec3::new(5.0, 0.0, 0.0));
-        // 2 yd ahead of the cart and 1 up, in WoW's axes; ahead of it is the world's left.
-        w.entity_mut(unit)
-            .insert((rider(CART, [2.0, 0.0, 1.0], 0.0), passenger(CART, 3)));
-        assert_eq!(shown(&mut w, unit), Vec3::new(8.0, 2.0, 0.0));
-        w.get_mut::<Transform>(cart).unwrap().translation.x = 20.0;
-        assert_eq!(shown(&mut w, unit), Vec3::new(18.0, 2.0, 0.0));
-        w.resource_mut::<GuidIndex>().0.clear();
-        assert_eq!(shown(&mut w, unit), Vec3::new(5.0, 0.0, 0.0), "no vehicle");
-    }
-
-    /// A vehicle that rides another carries its passengers through both (`0x717f7a`).
-    #[test]
-    fn a_seat_on_a_seated_vehicle_goes_through_both() {
-        let (mut w, _, unit) = world();
-        let turret = w
-            .spawn((
-                Transform::from_xyz(-50.0, 0.0, 0.0),
-                rider(CART, [2.0, 0.0, 1.0], -std::f32::consts::FRAC_PI_2),
-                passenger(CART, 3),
-            ))
-            .id();
-        w.resource_mut::<GuidIndex>().0.insert(TURRET, turret);
-        w.entity_mut(unit)
-            .insert((rider(TURRET, [0.5, 0.0, 0.0], 0.0), passenger(TURRET, 3)));
-        // The turret faces the world's own forward again.
-        assert_eq!(shown(&mut w, unit), Vec3::new(8.0, 2.0, -0.5));
-    }
-
-    /// An enter: held where it stood through the pre-delay, carried by the vehicle as it moves and
-    /// not as it turns (`0x747ec9`), then to its seat by the blend the last walk left (`0x7482a0`).
-    #[test]
-    fn an_enter_goes_from_where_it_stood_to_the_seat() {
-        let (mut w, cart, unit) = world();
-        // Its path on the cart begins at the world's (5, 0, 0).
-        w.entity_mut(unit)
-            .insert((rider(CART, [5.0, 0.0, -1.0], 0.0), passenger(CART, 1)));
-        let stood = stand(&mut w, unit);
-        let mut transit = Transit {
-            start_s: 0.0,
-            end_s: Some(1.0),
-            from: None,
-            stood,
-            gravity: 0.0,
-            arc_scale: 1.0,
-        };
-        w.entity_mut(unit)
-            .insert((transit, rider(CART, [0.0, 0.0, 1.0], 0.0)));
-        assert_eq!(shown(&mut w, unit), Vec3::new(5.0, 0.0, 0.0));
-        let mut frame = w.get_mut::<Transform>(cart).unwrap();
-        frame.translation.x = 12.0;
-        frame.rotation = Quat::IDENTITY;
-        assert_eq!(shown(&mut w, unit), Vec3::new(7.0, 0.0, 0.0), "carried");
-
-        transit.end_s = None;
-        w.entity_mut(unit).insert((transit, passenger(CART, 2)));
-        assert_eq!(shown(&mut w, unit), Vec3::new(7.0, 0.0, 0.0), "not timed");
-        transit.end_s = Some(1.0);
-        w.entity_mut(unit).insert(transit);
-        for ms in [250, 500] {
-            w.resource_mut::<Time<Real>>()
-                .advance_by(Duration::from_millis(ms));
-        }
-        // 0.75 s in, the last walk at 0.25: a quarter of the way to (12, 2, 0).
-        assert_eq!(shown(&mut w, unit), Vec3::new(8.25, 0.5, 0.0));
-        w.entity_mut(unit).insert(passenger(CART, 3));
-        assert_eq!(shown(&mut w, unit), Vec3::new(12.0, 2.0, 0.0), "seated");
-    }
-
-    /// An exit to the ground: held where it stood, which nothing carries (`0x747f1d`), then to the
-    /// unit's own place.
-    #[test]
-    fn an_exit_goes_from_where_it_stood_to_its_own_place() {
-        let (mut w, cart, unit) = world();
-        let transit = Transit {
-            start_s: 0.0,
-            end_s: Some(1.0),
-            from: None,
-            stood: stand(&mut w, unit),
-            gravity: 0.0,
-            arc_scale: 1.0,
-        };
-        w.entity_mut(unit).insert((
-            transit,
-            passenger(CART, 4),
-            Transform::from_xyz(1.0, 0.0, 0.0),
-        ));
-        w.get_mut::<Transform>(cart).unwrap().translation.x = 12.0;
-        assert_eq!(shown(&mut w, unit), Vec3::new(5.0, 0.0, 0.0));
-        w.entity_mut(unit).insert(passenger(CART, 5));
-        for ms in [500, 100] {
-            w.resource_mut::<Time<Real>>()
-                .advance_by(Duration::from_millis(ms));
-        }
-        assert_eq!(shown(&mut w, unit), Vec3::new(3.0, 0.0, 0.0));
-    }
-}
+#[path = "place_tests.rs"]
+mod tests;

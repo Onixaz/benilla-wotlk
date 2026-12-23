@@ -43,7 +43,9 @@ pub(crate) use passenger::Transit;
 pub(crate) use passenger::{
     flush_transit_wait, party_seat_events, Passenger, TransitWait, TransitionCue, SEATED,
 };
-pub(crate) use place::UnitPlaces;
+#[cfg(test)]
+pub(crate) use place::RodeBefore;
+pub(crate) use place::{keep_rides, ride_began, ride_left, UnitPlaces};
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
 use bevy::prelude::*;

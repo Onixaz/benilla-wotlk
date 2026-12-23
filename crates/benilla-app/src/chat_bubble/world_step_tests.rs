@@ -11,7 +11,7 @@ use super::*;
 use crate::entities::BoneAttach;
 use crate::net::GuidIndex;
 use crate::transport::TransportRider;
-use crate::vehicle::{Vehicle, VehicleTables, SEATED};
+use crate::vehicle::{RodeBefore, Vehicle, VehicleTables, SEATED};
 
 const SPEAKER: u64 = 7;
 
@@ -269,6 +269,8 @@ fn a_seated_speakers_point_is_on_its_vehicle_now() {
             markers: HashMap::new(),
         },
     ));
+    // The poll's seat tracking has taken the ride.
+    world.entity_mut(speaker).remove::<RodeBefore>();
     say(&mut app);
     for x in [5.0, 8.0, 11.0] {
         place(&mut app, cart, Vec3::X * x);
