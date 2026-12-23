@@ -2,9 +2,8 @@
 //! reference's shadow pass and rebuilt here on the shared surface-decal projector.
 //!
 //! - Draw path: the per-frame model-node pass gates and draws through the selection ring's decal
-//!   chain. Its collector flags `0x220122` (`0x7e49a1`) add liquid receivers to the ring's
-//!   `0x200122`; `GroundDecalSurface` has none yet, so the shadow lands on terrain and WMO faces
-//!   only.
+//!   chain. Its collector flags `0x220122` (`0x7e49a1`) add the liquid surfaces to the ring's
+//!   `0x200122`, terrain and WMO faces: a wading unit's shadow lies on the water and on the bed.
 //! - Frame slot: phase 1, among the opaque drains. Per unit the ring ticks first and the shadow
 //!   draws second, so the multiply darkens the ring. It lands after terrain and WMO and before
 //!   footprints, M2 opaque, water and both M2 transparent passes, so every transparent paints over
@@ -44,7 +43,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
-use benilla_world::decal::{DecalFrame, WorldDecal};
+use benilla_world::decal::{DecalFrame, LiquidDecal, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
 
@@ -280,6 +279,7 @@ fn update_shadows(
     shadow_assets: Option<Res<ShadowAssets>>,
     images: Res<Assets<Image>>,
     decals: WorldDecal,
+    liquids: LiquidDecal,
     unit_alpha: benilla_world::model_fade::UnitRenderAlpha,
     index: Res<crate::net::GuidIndex>,
     owners: Query<
@@ -317,7 +317,7 @@ fn update_shadows(
     }
     let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_box) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
-    let surface_count = decals.receiver_count();
+    let surface_count = decals.receiver_count() + liquids.receiver_count();
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
         let Ok((unit, anims, net, mount_child, store, no_blob, fading)) = owners.get(shadow.owner)
@@ -549,7 +549,7 @@ fn push_shadows(
     time: Res<Time>,
     assets: Option<Res<ShadowAssets>>,
     cam: Query<Entity, With<WorldCamera>>,
-    decals: WorldDecal,
+    (decals, liquids): (WorldDecal, LiquidDecal),
     scene: benilla_world::scene_draw::SceneShown,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
     mut shadows: Query<(Entity, &BlobShadow, &mut ShadowKey, &mut ShadowVerts)>,
@@ -576,10 +576,10 @@ fn push_shadows(
     // run here, as a pool dispatch costs more than they do.
     let mut moved: Vec<&mut DrawnShadow> = drawn.iter_mut().filter(|d| !d.key.projected).collect();
     if moved.len() <= INLINE_PROJECTIONS {
-        moved.iter_mut().for_each(|d| d.project(&decals));
+        moved.iter_mut().for_each(|d| d.project(&decals, &liquids));
     } else {
         benilla_world::fanout::for_each_chunk_mut(&mut moved, 1, |chunk| {
-            chunk.iter_mut().for_each(|d| d.project(&decals));
+            chunk.iter_mut().for_each(|d| d.project(&decals, &liquids));
         });
     }
     let now = time.elapsed_secs();
@@ -624,14 +624,14 @@ struct DrawnShadow<'a> {
 
 impl DrawnShadow<'_> {
     /// Projects the placed box onto the ground.
-    fn project(&mut self, decals: &WorldDecal) {
+    fn project(&mut self, decals: &WorldDecal, liquids: &LiquidDecal) {
         let frame = self.key.frame();
         let span_v = frame.max_y - frame.min_y;
         self.verts.0.clear();
-        let hit =
-            span_v > 0.0 && decals.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
-        if !hit {
-            self.verts.0.clear();
+        if span_v > 0.0 {
+            // Each adds what it hits; nothing hit is the reference's no-ground gate.
+            decals.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
+            liquids.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
         }
         for v in &mut self.verts.0 {
             let at = Vec3::from(v.pos);
@@ -1198,6 +1198,24 @@ mod tests {
         let at = |end: f32| wall.iter().any(|v| (v.color[0] - end).abs() < 1e-4);
         assert!(at(0.0) && at(1.0), "both ends of the box");
         assert!(wall.iter().all(|v| v.color[3] == 1.0), "the unit's alpha");
+    }
+
+    /// A wading unit's shadow lies on the water's surface too, not on the bed alone (`0x7e49a1`).
+    #[test]
+    fn the_blob_lies_on_the_water_a_unit_wades_in() {
+        let (mut app, _) = blob_scene();
+        benilla_world::liquid::spawn_test_liquid_face(
+            app.world_mut(),
+            [
+                Vec3::new(-9.0, 0.5, -9.0),
+                Vec3::new(-9.0, 0.5, 27.0),
+                Vec3::new(27.0, 0.5, -9.0),
+            ],
+        );
+        let verts = blob_verts(&mut app);
+        let at = |y: f32| verts.iter().filter(|v| (v.pos[1] - y).abs() < 1e-4).count();
+        assert!(at(0.0) > 0 && at(0.5) > 0, "the bed and the water");
+        assert_eq!(at(0.0) + at(0.5), verts.len());
     }
 
     /// A hidden unit casts none, and one shown again casts on that frame.

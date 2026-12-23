@@ -3,14 +3,16 @@
 //! clipped to it and emitted as world-space [`EffectVertex`] triangles with planar top-down UVs, so
 //! a vertical face smears its texel column as in the reference. They are coplanar with the drawn
 //! surface only through the world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`). Collector flags:
-//! the ring `0x200122`, the blob shadow `0x220122`, which adds liquid; liquid is not a receiver
-//! here yet. The reticle alone also lands on a GameObject's world model ([`ObjectDecal`]).
+//! the ring `0x200122`, the blob shadow `0x220122`, whose `0x20000` adds every liquid surface, of
+//! the terrain (`0x7ce960`) and of the buildings (`0x7c94b0`): [`LiquidDecal`]. The reticle
+//! alone also lands on a GameObject's world model: [`ObjectDecal`].
 
 use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
 use crate::collision::GroundDecalSurface;
+use crate::liquid::LiquidSurface;
 use crate::particles::buffer::EffectVertex;
 
 /// The decal-receiving faces of a GameObject's world model, model-local, on its root entity, whose
@@ -155,6 +157,22 @@ fn for_each_collider_tri(collider: &Collider, gather: &ParryAabb, mut f: impl Fn
         let tri = trimesh.triangle(i);
         f([tri.a, tri.b, tri.c]);
     }
+}
+
+/// [`for_each_collider_tri`] for a trimesh posed by `pose`, `gather` and the triangles in the world:
+/// searched in the trimesh's own frame, by the box around the turned gather box.
+fn for_each_posed_tri(
+    collider: &Collider,
+    pose: &Transform,
+    gather: &ParryAabb,
+    mut f: impl FnMut([Vec3; 3]),
+) {
+    let pose = pose.compute_affine();
+    let to_local = pose.inverse();
+    let corners = gather.vertices().map(|v| to_local.transform_point3(v));
+    for_each_collider_tri(collider, &ParryAabb::from_points(corners), |tri| {
+        f(tri.map(|p| pose.transform_point3(p)));
+    });
 }
 
 /// Clip one triangle to the frame and push what is left.
@@ -352,12 +370,7 @@ impl ObjectDecal<'_, '_> {
         let gather = frame.gather_aabb();
         project_decal(out, &self.world.surfaces, frame, &alpha, &uv);
         for (surface, tf) in &self.objects {
-            // Searched in the model's own frame, by the box around the turned gather box.
-            let pose = tf.compute_affine();
-            let to_local = pose.inverse();
-            let corners = gather.vertices().map(|v| to_local.transform_point3(v));
-            for_each_collider_tri(&surface.0, &ParryAabb::from_points(corners), |tri| {
-                let tri = tri.map(|p| pose.transform_point3(p));
+            for_each_posed_tri(&surface.0, &tf, &gather, |tri| {
                 if faces_up_or_out(tri) {
                     emit_tri(out, tri, frame, &alpha, &uv);
                 }
@@ -376,6 +389,46 @@ impl ObjectDecal<'_, '_> {
         self.objects
             .iter()
             .any(|(s, tf)| s.is_changed() || tf.is_changed())
+    }
+}
+
+/// Projects decals onto the liquid surfaces, which the blob shadow lands on beside the ground.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct LiquidDecal<'w, 's> {
+    /// A building's pool holds its surface in the building's space, a terrain's in the world's. Both
+    /// are roots, so `Transform` is their pose from the frame they spawn on.
+    surfaces: Query<'w, 's, (&'static Collider, &'static Transform), With<LiquidSurface>>,
+}
+
+impl LiquidDecal<'_, '_> {
+    /// [`WorldDecal::project`] over the liquid surfaces' wet cells, added to `out`; `false` when
+    /// none is in the box.
+    pub fn project(
+        &self,
+        out: &mut Vec<EffectVertex>,
+        frame: &DecalFrame,
+        alpha: impl Fn(Vec3) -> f32,
+        uv: impl Fn(f32, f32) -> [f32; 2],
+    ) -> bool {
+        if frame.is_empty() {
+            return false;
+        }
+        let start = out.len();
+        let gather = frame.gather_aabb();
+        for (collider, pose) in &self.surfaces {
+            let mut emit = |tri| emit_tri(out, tri, frame, &alpha, &uv);
+            if *pose == Transform::IDENTITY {
+                for_each_collider_tri(collider, &gather, &mut emit);
+            } else {
+                for_each_posed_tri(collider, pose, &gather, &mut emit);
+            }
+        }
+        out.len() > start
+    }
+
+    /// How many liquid surfaces are resident.
+    pub fn receiver_count(&self) -> usize {
+        self.surfaces.iter().count()
     }
 }
 
@@ -493,6 +546,42 @@ mod tests {
         let (mut out, frame) = (Vec::new(), frame());
         patch.project(&mut out, &surfaces, 2, &frame, |_| 1.0, |x, z| [x, z]);
         assert_eq!(patch.covers.map(|(_, count)| count), Some(2));
+    }
+
+    /// A pool takes the liquid decal where it lies in the world, turned and moved with its building,
+    /// and a pool out of the box takes none.
+    #[test]
+    fn a_buildings_pool_takes_a_liquid_decal_where_it_lies() {
+        use bevy::ecs::system::SystemState;
+        let pool = |pose: Transform| {
+            let mut world = World::new();
+            world.spawn((
+                Collider::trimesh(
+                    vec![
+                        Vec3::new(4.0, 2.0, -1.0),
+                        Vec3::new(4.0, 2.0, 1.0),
+                        Vec3::new(6.0, 2.0, -1.0),
+                    ],
+                    vec![[0, 1, 2]],
+                ),
+                LiquidSurface,
+                pose,
+            ));
+            let mut state: SystemState<LiquidDecal> = SystemState::new(&mut world);
+            let mut out = Vec::new();
+            let decals = state.get(&world);
+            assert_eq!(decals.receiver_count(), 1);
+            let hit = decals.project(&mut out, &frame(), |_| 1.0, |x, z| [x, z]);
+            assert_eq!(hit, !out.is_empty());
+            out
+        };
+        assert!(pool(Transform::IDENTITY).is_empty(), "four yards off");
+        // A quarter turn takes the pool's +x to -z, and the move brings it back to the origin.
+        let turned = Transform::from_xyz(0.0, -1.75, 5.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let out = pool(turned);
+        assert!(!out.is_empty(), "under the decal");
+        assert!(out.iter().all(|v| (v.pos[1] - 0.25).abs() < 1e-5));
     }
 
     /// A storey takes a decal on its floor and its wall, and none on its underside.
