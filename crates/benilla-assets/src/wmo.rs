@@ -9,12 +9,11 @@ use std::sync::Arc;
 use benilla_formats::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
-    accumulate_wmo_group_pick_collision, parse_wmo_lights, parse_wmo_root,
-    wmo_group_antiportal_segments, wmo_group_doodad_refs, wmo_group_footprint_tris,
-    wmo_group_has_liquid_grid, wmo_group_header, wmo_group_light_refs, wmo_group_liquid_mesh,
-    wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh, RenderSubmesh, WmoDoodad,
-    WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoLiquidRule, WmoPortalInfo, WmoPortalRef,
-    WmoRoot,
+    accumulate_wmo_group_pick_collision, parse_wmo_root, wmo_group_antiportal_segments,
+    wmo_group_doodad_refs, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
+    wmo_group_liquid_mesh, wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh,
+    RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLiquidRule, WmoPortalInfo,
+    WmoPortalRef, WmoRoot,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -109,8 +108,6 @@ pub struct WmoModel {
     pub doodads: Vec<WmoDoodad>,
     /// The MODS ranges into [`Self::doodads`]: set 0 always, plus the one a placement picks.
     pub doodad_sets: Vec<WmoDoodadSet>,
-    /// The root's MOLT fixture lights in WMO model space, spawned as point lights.
-    pub lights: Vec<WmoLight>,
     /// Per-group MOGI interior flag and box, in WMO model space.
     pub group_bounds: Vec<WmoGroupInfo>,
     /// Per-MODD lighting base, parallel to [`Self::doodads`]. A MODD doodad never takes the
@@ -136,9 +133,6 @@ pub struct WmoModel {
     pub group_footprint_bounds: Vec<Option<([f32; 3], [f32; 3])>>,
     /// Per-group [`ColumnGrid`] over [`Self::group_footprints`]; `None` when not indexed.
     pub group_footprint_grids: Vec<Option<ColumnGrid>>,
-    /// Per-group MOLR refs into [`Self::lights`]: the rooms a fixture belongs to, and the lamps a
-    /// GameObject's particles take, from its footprint-hit group.
-    pub group_light_refs: Vec<Vec<u16>>,
     /// Per-group MLIQ liquid surface in WMO model space; `None` for a group without one.
     pub group_liquids: Vec<Option<LiquidMesh>>,
     /// Per-group MODR refs into [`Self::doodads`], in file order: the doodads the map links into
@@ -515,7 +509,6 @@ struct ParsedWmoGroup {
     detail_tris: Vec<[[f32; 3]; 3]>,
     subs: Vec<RenderSubmesh>,
     doodad_refs: Vec<u16>,
-    light_refs: Vec<u16>,
     footprints: Option<FootprintTris>,
     liquid: Option<LiquidMesh>,
     movement: Option<Arc<benilla_movement::wmo::Group>>,
@@ -580,7 +573,6 @@ fn parse_wmo_group(
     }
     let subs = wmo_group_submeshes(gbytes, root).map_err(to_io)?;
     let doodad_refs = wmo_group_doodad_refs(gbytes);
-    let light_refs = wmo_group_light_refs(gbytes);
     let footprints = wmo_group_footprint_tris(gbytes, root);
     let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
     let movement = crate::movement::wmo_group(gbytes, u32::from(root.flags())).map(Arc::new);
@@ -600,7 +592,6 @@ fn parse_wmo_group(
         detail_tris,
         subs,
         doodad_refs,
-        light_refs,
         footprints,
         liquid,
         movement,
@@ -719,7 +710,6 @@ impl AssetLoader for WmoModelLoader {
         let mut blend_pos: Vec<[f32; 3]> = Vec::new();
         let mut blend_idx: Vec<u32> = Vec::new();
         let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
-        let mut group_light_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
         let mut group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>> =
             vec![Vec::new(); group_count];
         let mut group_loaded: Vec<bool> = vec![false; group_count];
@@ -763,7 +753,6 @@ impl AssetLoader for WmoModelLoader {
             link_ground[gi] = g.link_ground;
             group_detail_tris[gi] = g.detail_tris;
             group_doodad_refs[gi] = g.doodad_refs;
-            group_light_refs[gi] = g.light_refs;
             group_occluder_segments[gi] = g.occluder_segments;
             group_footprints[gi] = g.footprints;
             group_liquids[gi] = g.liquid;
@@ -887,7 +876,6 @@ impl AssetLoader for WmoModelLoader {
             collision_decal_blended,
             doodads: root.doodads().to_vec(),
             doodad_sets: root.doodad_sets().to_vec(),
-            lights: parse_wmo_lights(&bytes),
             group_bounds: root.group_infos().to_vec(),
             doodad_base,
             doodad_owner,
@@ -898,7 +886,6 @@ impl AssetLoader for WmoModelLoader {
             material_diff_color: root.material_diff_colors(),
             group_footprint_bounds,
             group_footprint_grids,
-            group_light_refs,
             group_liquids,
             group_doodad_refs,
             movement: Some(movement),

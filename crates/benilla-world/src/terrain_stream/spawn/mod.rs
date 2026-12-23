@@ -9,7 +9,7 @@ pub use assemble::{spawn_model_entities, SpawnMode, SpawnedModel};
 pub(crate) use dormancy::Sleeper;
 use dormancy::{entity_tail, SceneTag};
 pub use fx::point_light;
-use fx::{emitter_fade, spawn_lights_for, spawn_wmo_lights_for};
+use fx::{emitter_fade, spawn_lights_for};
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -824,15 +824,8 @@ pub(super) fn spawn_loaded_placements(
                                 .id(),
                         );
                     }
-                    // MOLT lights: they light nearby models and the walls over their baked MOCV.
-                    spawn_wmo_lights_for(
-                        &mut commands,
-                        &m.lights,
-                        &m.group_light_refs,
-                        p.portal_instance,
-                        p.transform,
-                        &mut ents,
-                    );
+                    // The root's MOLT lights are not spawned: 12340 reads the chunk (`0x7d7647`) and
+                    // creates no light from it. A building is lit by its lamps' models.
                     tag_world_object(&mut commands, &ents, &object);
                     p.doodads = resolve_wmo_doodads(m, p.doodad_set, p.transform, &asset_server);
                     ents
@@ -1348,5 +1341,110 @@ mod retire_tests {
         let pl = app.world().resource::<Placements>();
         assert!(pl.by_id[&1].doodads[0].spawned);
         assert_eq!(pl.pending_spawns, 0);
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::super::Placement;
+    use super::*;
+    use crate::lighting::WorldPointLight;
+    use bevy::render::renderer::RenderDevice;
+
+    const CAVE: &str = r"World\wmo\Dungeon\MD_Mountaincave\MD_Mountaincave_Medium_D.wmo";
+
+    /// A mountain cave with four `MOLT` lamps and four torches among its props: the torches' lights
+    /// reach the scene, the chunk's do not.
+    #[test]
+    fn a_building_is_lit_by_its_lamp_models_and_not_by_its_molt_chunk() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = benilla_formats::Chain::open(&data).expect("open the patch chain");
+        let molt = benilla_formats::parse_wmo_lights(&chain.read(CAVE).expect("read the cave"));
+        assert_eq!(molt.iter().filter(|l| l.is_omni()).count(), 4);
+
+        let mut app = App::new();
+        benilla_assets::register_mpq_source(&mut app, &data).expect("open the mpq source");
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Shader>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<WowModelMaterial>()
+            .init_resource::<Placements>()
+            .init_resource::<TerrainStreamer>()
+            .init_resource::<crate::doodad_anim::UvAnimMaterials>()
+            .init_resource::<crate::doodad_anim::TintAnimMaterials>()
+            .init_resource::<crate::mat_anim_table::MatAnimTable>()
+            .init_resource::<PropProbes>()
+            .init_resource::<crate::terrain_stream::StreamActivity>()
+            .init_resource::<crate::terrain_stream::ViewFocus>()
+            .init_resource::<ModelForms>()
+            .init_resource::<HullWelds>()
+            .init_resource::<StaticMerge>();
+        benilla_assets::register_asset_loaders(&mut app);
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        app.insert_resource(crate::lighting::new_shared_light_buffer(
+            &RenderDevice::from(device),
+        ));
+        app.add_systems(
+            Update,
+            (
+                crate::model_forms::furnish_model_forms,
+                spawn_loaded_placements,
+            )
+                .chain(),
+        );
+
+        let model = app
+            .world()
+            .resource::<AssetServer>()
+            .load(benilla_assets::wmo_url(CAVE));
+        let mut pl = app.world_mut().resource_mut::<Placements>();
+        pl.by_id.insert(
+            1,
+            Placement {
+                model: ModelHandle::Wmo(model),
+                transform: Transform::IDENTITY,
+                entities: Vec::new(),
+                spawned: false,
+                doodad_set: 0,
+                name_set: 0,
+                mddf_flags: 0,
+                placement_order: 0,
+                doodads: Vec::new(),
+                portal_instance: None,
+                refs: 1,
+                owner: (0, 0),
+                sleeper: None,
+                probe_slots: Vec::new(),
+            },
+        );
+        pl.pending_spawns = 1;
+        for _ in 0..5000 {
+            app.update();
+            if app.world().resource::<Placements>().pending_spawns == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let pl = app.world().resource::<Placements>();
+        assert_eq!(pl.pending_spawns, 0, "the cave or a prop never landed");
+        assert!(!pl.by_id[&1].doodads.is_empty());
+
+        let mut lights = app.world_mut().query::<(&WorldPointLight, &Transform)>();
+        let at: Vec<Vec3> = lights
+            .iter(app.world())
+            .map(|(_, t)| t.translation)
+            .collect();
+        assert_eq!(at.len(), 4, "one light a torch: {at:?}");
+        for l in &molt {
+            let lamp = wow_to_bevy(l.position);
+            assert!(
+                at.iter().all(|p| p.distance(lamp) > 0.01),
+                "a MOLT lamp reached the scene at {lamp}"
+            );
+        }
     }
 }

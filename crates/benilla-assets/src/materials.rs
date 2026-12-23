@@ -812,6 +812,20 @@ mod tests {
         assert_eq!(body(model), body(gx));
     }
 
+    /// A model keeps its four nearest lamps (`0x834fa9`) and clutter three (`0x8354e2`), in both
+    /// passes.
+    #[test]
+    fn a_model_takes_four_lamps_and_clutter_three() {
+        let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        assert!(model.contains("var slots = 4u;"));
+        let clutter = &model[model
+            .find("if (m.clutter_fade.w > 0.5) {")
+            .expect("clutter")..];
+        assert!(clutter[..clutter.find('}').expect("closed")].contains("slots = 3u;"));
+        assert!(gx.contains("point_light_sum(world, v.normal, v.anchor, 4u)"));
+    }
+
     /// Mode 0 draws no light, and every receive leaves its colour untouched then: the term is 1
     /// before any map is sampled.
     #[test]

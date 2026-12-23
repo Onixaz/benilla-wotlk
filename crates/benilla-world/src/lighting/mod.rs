@@ -17,7 +17,7 @@ pub use blob::LightBlob;
 pub(crate) use character_ambient::unit_ambient;
 pub use character_ambient::CharacterAmbient;
 pub use global_light::{
-    in_scene_table, new_shared_light_buffer, LightDrawn, LightOwner, LightRooms, SharedLightBuffer,
+    in_scene_table, new_shared_light_buffer, LightDrawn, LightOwner, SharedLightBuffer,
     WorldPointLight,
 };
 pub use overrides::LightOverrides;

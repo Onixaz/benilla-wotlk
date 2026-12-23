@@ -350,23 +350,9 @@ fn find_mogp_subchunk<'a>(group_bytes: &'a [u8], magic: &[u8; 4]) -> Option<&'a 
 }
 
 /// A group's MODR list, the MODD indices it owns: the reference creates one doodad per (index,
-/// group) from it, lit by that group's interior class and MOLR lights.
+/// group) from it, lit by that group's interior class.
 pub fn wmo_group_doodad_refs(group_bytes: &[u8]) -> Vec<u16> {
     find_mogp_subchunk(group_bytes, b"RDOM")
-        .map(|c| {
-            c.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|r| u16::from_le_bytes([r[0], r[1]]))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// A group's MOLR list, the MOLT lights its doodads receive; a group without one gives its doodads
-/// no point light at all.
-pub fn wmo_group_light_refs(group_bytes: &[u8]) -> Vec<u16> {
-    find_mogp_subchunk(group_bytes, b"RLOM")
         .map(|c| {
             c.as_chunks::<2>()
                 .0

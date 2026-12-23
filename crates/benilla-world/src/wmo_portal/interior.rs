@@ -38,7 +38,7 @@ use super::seed::{
 };
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
 use crate::scene_list::{GroupLinkOrder, Placed, SceneBounds};
-use crate::terrain_stream::{terrain_height_under, RoomLamp, TerrainStreamer};
+use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::world_unit::ObjectLink;
 
 /// The WMO interior the player is in: the `WMOAreaTable` keys of the group owning the nearest
@@ -831,21 +831,18 @@ pub enum IndoorVerdict {
     OutdoorsOnWmo,
     /// Indoors, but the footprint ray missed every MOCV face: the plain matte variant.
     DayNight,
-    /// Indoors over a baked floor: the hit's barycentric MOCV bytes and the hit group's MOLR lamps
-    /// in world (Bevy) space, colour × intensity.
+    /// Indoors over a baked floor: the hit's barycentric MOCV bytes.
     Baked {
         mocv: [u8; 3],
         /// How far the floor blends its light toward the outdoors, 255 all the way: the sample's
         /// alpha on a face with MOPY `0x1` (a TRANS batch's, by a doorway), 0 on any other.
         outdoor: u8,
-        lamps: Vec<RoomLamp>,
     },
 }
 
 /// A position's interior light verdict: the [`down_ray_claim`] classify runs per placement and the
 /// nearest claim across placements wins, the client's one global nearest hit. An interior winner
-/// runs the footprint ray on that placement's mesh; the MOLR lamps come from the footprint hit's
-/// group, where the reference's link between the two rays is untraced.
+/// runs the footprint ray on that placement's mesh.
 ///
 /// `anchor_world` is the attach's anchor ([`LightAttach`]). Also returns the winning room as
 /// `(key, group)`, or `None` outdoors: the per-(instance, group) render record the attach creates
@@ -927,7 +924,6 @@ pub(super) fn stamp_wmo_footprints(
 /// placement, so each verdict skips the asset lookup and the inverse per building.
 pub struct VerdictBuilding<'a, K> {
     key: K,
-    inst: &'a WmoPortalInstance,
     model: &'a WmoModel,
     local_from_world: bevy::math::Affine3A,
     footprint: Option<WmoFootprint>,
@@ -943,7 +939,6 @@ pub fn verdict_buildings<'a, K: Copy>(
         .filter_map(|(key, inst)| {
             Some(VerdictBuilding {
                 key,
-                inst,
                 model: wmos.get(&inst.handle)?,
                 local_from_world: inst.world_from_local.inverse(),
                 footprint: None,
@@ -963,7 +958,6 @@ pub fn verdict_buildings_stamped<'a>(
         .filter_map(|(key, inst, footprint)| {
             Some(VerdictBuilding {
                 key,
-                inst,
                 model: wmos.get(&inst.handle)?,
                 local_from_world: footprint
                     .map_or_else(|| inst.world_from_local.inverse(), |f| f.local_from_world),
@@ -983,7 +977,7 @@ pub fn indoor_verdict_among<K: Copy>(
 ) -> (IndoorVerdict, Option<(K, usize)>) {
     let probe_world = anchor_world + Vec3::Y * POSITION_PROBE_LIFT;
     let terrain = terrain_height_under(streamer, adt_tiles, probe_world);
-    let mut best: Option<(DownRayClaim, &WmoModel, &WmoPortalInstance, [f32; 3], K)> = None;
+    let mut best: Option<(DownRayClaim, &WmoModel, [f32; 3], K)> = None;
     // The containment lane's upward retry (+1000 yd) runs only when the whole downward pass found
     // nothing, so no claim is arbitrated against one cast the other way.
     for retry_up in [false, true] {
@@ -994,7 +988,7 @@ pub fn indoor_verdict_among<K: Copy>(
             if b.footprint.is_some_and(|f| !f.holds(probe_world)) {
                 continue; // the bounds test below would reject it
             }
-            let (key, inst, model, local_from_world) = (b.key, b.inst, b.model, b.local_from_world);
+            let (key, model, local_from_world) = (b.key, b.model, b.local_from_world);
             let probe_local = bevy_to_wow(local_from_world.transform_point3(probe_world));
             if !column_in_collision_bounds(model.collision_bounds, probe_local, retry_up) {
                 continue; // no face of this building can own the probe column
@@ -1024,11 +1018,11 @@ pub fn indoor_verdict_among<K: Copy>(
                 continue;
             };
             if best.as_ref().is_none_or(|(b, ..)| claim.depth < b.depth) {
-                best = Some((claim, model, inst, probe_local, key));
+                best = Some((claim, model, probe_local, key));
             }
         }
     }
-    let Some((claim, model, inst, probe_local, key)) = best else {
+    let Some((claim, model, probe_local, key)) = best else {
         return (IndoorVerdict::Outdoors, None);
     };
     if claim.outdoor {
@@ -1044,32 +1038,10 @@ pub fn indoor_verdict_among<K: Copy>(
             .then(|| footprint_sample_above(model, probe_local))
             .flatten()
     });
-    let Some((gi, mocv, outdoor)) = sample else {
+    let Some((_, mocv, outdoor)) = sample else {
         return (IndoorVerdict::DayNight, room);
     };
-    let lamps = model
-        .group_light_refs
-        .get(gi)
-        .into_iter()
-        .flatten()
-        .filter_map(|&li| model.lights.get(li as usize))
-        .filter(|l| l.is_omni())
-        .map(|l| RoomLamp {
-            pos: inst
-                .world_from_local
-                .transform_point3(wow_to_bevy(l.position)),
-            color_i: l.color.map(|c| c * l.intensity.max(0.0)),
-            atten_end: l.attenuation_end,
-        })
-        .collect();
-    (
-        IndoorVerdict::Baked {
-            mocv,
-            outdoor,
-            lamps,
-        },
-        room,
-    )
+    (IndoorVerdict::Baked { mocv, outdoor }, room)
 }
 
 /// The footprint down-ray: the nearest render face below the probe in the interior groups (faces
@@ -1258,14 +1230,12 @@ mod tests {
             collision_decal_blended: None,
             doodads: Vec::new(),
             doodad_sets: Vec::new(),
-            lights: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
             material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
-            group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
             group_doodad_refs: Vec::new(),
             movement: None,

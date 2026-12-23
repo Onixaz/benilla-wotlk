@@ -79,15 +79,6 @@ pub(super) const MAX_POINT_LIGHTS: usize = 256;
 /// range, a pool past 300 yd is sub-pixel and fogged, and the cap bounds the per-vertex walk.
 const POINT_PACK_RADIUS: f32 = 300.0;
 
-/// The rooms a WMO's MOLT fixture belongs to (the groups whose MOLR names it). The reference admits
-/// a WMO's props only in frames the portal walk visits their group, so a culled room's light
-/// registers nothing; `mark_drawn_lights` drops the light while its rooms are culled
-/// ([`crate::wmo_portal::room_admits`], [`LightDrawn`]). A newtype, since a bare
-/// [`crate::wmo_portal::WmoGroupVis`] would enlist the light in `apply_model_visibility`.
-#[derive(Component)]
-#[require(LightDrawn)]
-pub struct LightRooms(pub(crate) crate::wmo_portal::WmoGroupVis);
-
 /// A placed model's light's owner: its distance fade, and the model root the scene culls judge
 /// ([`crate::scene_list::ModelLinks`]), the one its emitters tick by. The light is in the scene in
 /// the frames that model is on the scene animate list ([`LightDrawn`]).
@@ -106,7 +97,7 @@ impl LightOwner {
     }
 }
 
-/// Whether a gated light's owner ([`LightOwner`], [`LightRooms`]) is in this frame's scene. The
+/// Whether a gated light's owner ([`LightOwner`]) is in this frame's scene. The
 /// reference links an M2's lights into its scene light table in the model's update, run for each
 /// model on the scene's list (`0x821bfd`, `0x828b83`), which stamps each light with the frame (`0x828b9c`); its per-frame walk unlinks a
 /// light whose stamp is not this frame's (`0x81e548`, `0x8356f0`). So a light is in the table only
@@ -121,33 +112,22 @@ pub fn in_scene_table(gated: bool, drawn: bool) -> bool {
     !gated || drawn
 }
 
-/// Sets [`LightDrawn`] on each gated light by whether its owner is in the scene this frame: a
-/// model's light by its root's place on the scene animate list ([`crate::scene_list::ModelLinks`]),
-/// a building's fixture by its rooms ([`crate::wmo_portal::room_admits`]).
-#[allow(clippy::type_complexity)]
+/// Sets [`LightDrawn`] on each gated light by whether its owner is in the scene this frame, by its
+/// root's place on the scene animate list ([`crate::scene_list::ModelLinks`]).
 fn mark_drawn_lights(
     links: crate::scene_list::ModelLinks,
-    mut lights: Query<
-        (Option<&LightOwner>, Option<&LightRooms>, &mut LightDrawn),
-        With<WorldPointLight>,
-    >,
-    portals: Query<&crate::wmo_portal::WmoPortalInstance>,
+    mut lights: Query<(Option<&LightOwner>, &mut LightDrawn), With<WorldPointLight>>,
 ) {
-    for (owner, rooms, mut marked) in &mut lights {
-        let drawn = match (owner, rooms) {
-            // The model's update links its lights for each model on the list (`0x821bfd`,
-            // `0x828b83`).
-            (Some(o), _) => o.root.is_none_or(|r| links.linked(r)),
-            (None, Some(r)) => {
-                crate::wmo_portal::room_admits(Some(&r.0), portals.get(r.0.instance).ok())
-            }
-            (None, None) => true,
-        };
+    for (owner, mut marked) in &mut lights {
+        // The model's update links its lights for each model on the list (`0x821bfd`,
+        // `0x828b83`).
+        let root = owner.and_then(|o| o.root);
+        let drawn = root.is_none_or(|r| links.linked(r));
         marked.set_if_neq(LightDrawn(drawn));
     }
 }
 
-/// An authored point light (an M2 light, a WMO MOLT omni, a carried torch) as the packed table
+/// An authored point light (an M2 light, a carried torch) as the packed table
 /// reads it. Not a Bevy `PointLight`: nothing here reads clustered lights, and Bevy would run its
 /// light passes over every one each frame.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
