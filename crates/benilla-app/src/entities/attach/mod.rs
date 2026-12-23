@@ -1037,6 +1037,11 @@ pub(super) fn attach_entity_visuals(
                     // set itself.
                     collider_epoch.bump();
                 }
+                if let Some(surface) = dm.and_then(|d| d.decal_surface.clone()) {
+                    commands
+                        .entity(entity)
+                        .insert(benilla_world::decal::PosedDecalSurface(surface));
+                }
             }
         } else {
             // A debug cube (a player cyan, an NPC red, lifted onto the ground) for a display that

@@ -4,7 +4,7 @@
 //! a vertical face smears its texel column as in the reference. They are coplanar with the drawn
 //! surface only through the world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`). Collector flags:
 //! the ring `0x200122`, the blob shadow `0x2f0122`, which adds liquid; liquid is not a receiver
-//! here yet.
+//! here yet. The reticle alone also lands on a GameObject's world model ([`ObjectDecal`]).
 
 use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};
 use avian3d::prelude::Collider;
@@ -12,6 +12,11 @@ use bevy::prelude::*;
 
 use crate::collision::GroundDecalSurface;
 use crate::particles::buffer::EffectVertex;
+
+/// The decal-receiving faces of a GameObject's world model, model-local, on its root entity, whose
+/// `Transform` poses them; [`ObjectDecal`] reads it. It is no physics collider: no trace hits it.
+#[derive(Component)]
+pub struct PosedDecalSurface(pub Collider);
 
 /// A decal's projection box around `center` (the owner's feet): a yaw-rotated rectangle, bounds in
 /// the rotated frame (`x' = dx·cos − dz·sin`, `z' = dz·cos + dx·sin`), times a vertical slab.
@@ -122,16 +127,21 @@ fn for_each_surface_tri(
 ) {
     for collider in surfaces {
         // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
-        let Some(trimesh) = collider.shape().as_trimesh() else {
-            continue;
-        };
-        if !trimesh.local_aabb().intersects(gather) {
-            continue;
-        }
-        for i in trimesh.bvh().intersect_aabb(gather) {
-            let tri = trimesh.triangle(i);
-            f([tri.a, tri.b, tri.c]);
-        }
+        for_each_collider_tri(collider, gather, &mut f);
+    }
+}
+
+/// Every triangle of a trimesh whose bounds meet `gather`, both in the collider's own frame.
+fn for_each_collider_tri(collider: &Collider, gather: &ParryAabb, mut f: impl FnMut([Vec3; 3])) {
+    let Some(trimesh) = collider.shape().as_trimesh() else {
+        return;
+    };
+    if !trimesh.local_aabb().intersects(gather) {
+        return;
+    }
+    for i in trimesh.bvh().intersect_aabb(gather) {
+        let tri = trimesh.triangle(i);
+        f([tri.a, tri.b, tri.c]);
     }
 }
 
@@ -305,6 +315,56 @@ impl WorldDecal<'_, '_> {
     }
 }
 
+/// [`WorldDecal`] with the GameObjects' world models among the receivers, for the ground-targeting
+/// reticle: the reference's collector walks every loaded world model, a GameObject's too
+/// (`0x7a6997`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ObjectDecal<'w, 's> {
+    world: WorldDecal<'w, 's>,
+    objects: Query<'w, 's, (Ref<'static, PosedDecalSurface>, Ref<'static, Transform>)>,
+}
+
+impl ObjectDecal<'_, '_> {
+    /// [`WorldDecal::project`], over the GameObjects' world models too.
+    pub fn project(
+        &self,
+        out: &mut Vec<EffectVertex>,
+        frame: &DecalFrame,
+        alpha: impl Fn(Vec3) -> f32,
+        uv: impl Fn(f32, f32) -> [f32; 2],
+    ) -> bool {
+        if frame.is_empty() {
+            return false;
+        }
+        let start = out.len();
+        let gather = frame.gather_aabb();
+        project_decal(out, &self.world.surfaces, frame, &alpha, &uv);
+        for (surface, tf) in &self.objects {
+            // Searched in the model's own frame, by the box around the turned gather box.
+            let pose = tf.compute_affine();
+            let to_local = pose.inverse();
+            let corners = gather.vertices().map(|v| to_local.transform_point3(v));
+            for_each_collider_tri(&surface.0, &ParryAabb::from_points(corners), |tri| {
+                let tri = tri.map(|p| pose.transform_point3(p));
+                emit_tri(out, tri, frame, &alpha, &uv);
+            });
+        }
+        out.len() > start
+    }
+
+    /// [`WorldDecal::receiver_count`], with the GameObjects' world models.
+    pub fn receiver_count(&self) -> usize {
+        self.world.receiver_count() + self.objects.iter().count()
+    }
+
+    /// Whether a GameObject's world model moved or was built since the caller last ran.
+    pub fn object_changed(&self) -> bool {
+        self.objects
+            .iter()
+            .any(|(s, tf)| s.is_changed() || tf.is_changed())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +490,67 @@ mod tests {
         ];
         let (_, n) = clip_to_frame(tri, &frame());
         assert!(n < 3, "the caller drops it before fanning");
+    }
+
+    /// A GameObject's world model receives a decal where its `Transform` stands it, turned, scaled
+    /// and moved, and only the part in the box.
+    #[test]
+    fn a_posed_surface_receives_where_it_stands() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        // Model-local, 8 long on x and 2 wide on z, its top at y 1.
+        world.spawn((
+            PosedDecalSurface(Collider::trimesh(
+                vec![
+                    Vec3::new(-4.0, 1.0, -1.0),
+                    Vec3::new(4.0, 1.0, -1.0),
+                    Vec3::new(4.0, 1.0, 1.0),
+                    Vec3::new(-4.0, 1.0, 1.0),
+                ],
+                vec![[0, 1, 2], [0, 2, 3]],
+            )),
+            Transform::from_xyz(50.0, 10.0, -30.0)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(2.0)),
+        ));
+        // The model's long axis turned onto z: 4 wide on x, 16 long on z, its top at y 12.
+        let project = |center: Vec3| {
+            move |decals: ObjectDecal| {
+                let frame = DecalFrame {
+                    center,
+                    min_x: -3.0,
+                    max_x: 3.0,
+                    min_z: -3.0,
+                    max_z: 3.0,
+                    ..frame()
+                };
+                let mut out = Vec::new();
+                let hit = decals.project(&mut out, &frame, |_| 1.0, |x, z| [x, z]);
+                assert_eq!(hit, !out.is_empty());
+                out.iter().map(|v| Vec3::from(v.pos)).collect::<Vec<_>>()
+            }
+        };
+        let on = world
+            .run_system_once(project(Vec3::new(50.0, 12.0, -24.0)))
+            .unwrap();
+        let (lo, hi) = on.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| {
+            (lo.min(p), hi.max(p))
+        });
+        assert!(lo.distance(Vec3::new(48.0, 12.0, -27.0)) < 1e-3, "{lo}");
+        assert!(hi.distance(Vec3::new(52.0, 12.0, -22.0)) < 1e-3, "{hi}");
+        // Above it and beside it: nothing to land on.
+        for off in [Vec3::new(50.0, 14.0, -24.0), Vec3::new(60.0, 12.0, -24.0)] {
+            assert!(world.run_system_once(project(off)).unwrap().is_empty());
+        }
+        // Every other decal lands on the map alone.
+        let map_only = |decals: WorldDecal| {
+            let at = DecalFrame {
+                center: Vec3::new(50.0, 12.0, -24.0),
+                ..frame()
+            };
+            let hit = decals.project(&mut Vec::new(), &at, |_| 1.0, |x, z| [x, z]);
+            (hit, decals.receiver_count())
+        };
+        assert_eq!(world.run_system_once(map_only).unwrap(), (false, 0));
     }
 }

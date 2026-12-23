@@ -205,7 +205,9 @@ pub(crate) fn drive_targeting_cursor(
     {
         targeting.can_target_corpse(corpse, &checks)
     } else if targeting.wants(TargetingWants::Location) {
-        // The ground leg. No ground hit (sky, mouselook) is state 0, UnableCast.
+        // The ground leg, a GameObject's world model included (`0x4fa29d`): a location word sends
+        // even a destructible building's there (`0x4fa2cb`-`0x4fa2d2`). No ground hit (sky,
+        // mouselook) is state 0, UnableCast.
         match occlusion.ground_point() {
             Some(point) => {
                 // The terrain track (`0x4f66c0`): an absent caster is out of range (`0x803f2a`).

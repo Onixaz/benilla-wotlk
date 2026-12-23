@@ -94,6 +94,8 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("collision::WalkGround", "record"),
     ("collision::WorldCollision", "record"),
     ("collision::refit_changed_collider_aabbs", "record"),
+    ("decal::ObjectDecal", "record"),
+    ("decal::PosedDecalSurface", "record"),
     ("decal::WorldDecal", "record"),
     ("ext_shadow::ExtShadowQuality", "record"),
     ("doodad_anim::AnimMatPart", "record"),
