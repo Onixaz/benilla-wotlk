@@ -16,7 +16,7 @@ use benilla_assets::AssetSet;
 pub(crate) mod select;
 pub(crate) use select::{
     ease_strafe_yaw, ease_swim_pitch, ease_swim_roll, move_flags, smoothed_swim_rotation,
-    strafe_body_offset, swim_body_rotation, MovementState,
+    strafe_body_offset, swim_body_rotation, FallStart, MovementState,
 };
 use select::{Mode, Special};
 
@@ -1350,14 +1350,9 @@ pub(crate) struct AnimDriver {
     /// The wound flinch, the reference's secondary blend slot (λ 0.75 to 0 over the clip), apart
     /// from `overlay` so a masked swing and a wound coexist.
     wound: Option<Wound>,
-    /// Whether this arc launched upward (a jump) or is a step-off fall, from vertical speed on
-    /// its first airborne frame; the reference carries it as `MSG_MOVE_JUMP`.
-    jump_arc: bool,
-    /// Last frame's vertical speed: a jump out of a one-frame detachment never toggles FALLING,
-    /// so a rise past `JUMP_ARC_MIN_UP` from below also classifies the arc.
-    last_vertical_speed: f32,
-    /// FALLING last frame: marks takeoff and a step-off fall's landing.
-    was_falling: bool,
+    /// What started last frame's fall, whose change marks a landing or a new jump inside the
+    /// frame.
+    fall: Option<select::FallStart>,
     /// The reference's `unit+0xd60`: a combat clip requested over another doubles the playing
     /// clip's rate and parks here until no one-shot is live; any normal arm clears it.
     deferred: Option<u16>,
@@ -1556,9 +1551,7 @@ impl Default for AnimDriver {
             overlay: None,
             overlay_fade: None,
             wound: None,
-            jump_arc: false,
-            last_vertical_speed: 0.0,
-            was_falling: false,
+            fall: None,
             deferred: None,
             loop_window: None,
             gait_rate: 1.0,

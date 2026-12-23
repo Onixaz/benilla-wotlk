@@ -954,7 +954,10 @@ fn control_body(
             now_ms,
             held,
             mover,
-            asked: driven::Asked::default(),
+            asked: driven::Asked {
+                fall: p.fall,
+                ..Default::default()
+            },
             events: true,
             // The mover's passenger record waits on its vehicle's transition anim (`0x748073`).
             waiting: speed_ui.6.single().is_ok_and(|(.., waiting)| waiting),
@@ -1060,7 +1063,7 @@ fn control_after(
     p.modes.pending_root = bf & benilla_movement::flags::PENDING_ROOT != 0;
     let falling = bf & benilla_movement::flags::FALLING != 0;
     p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
-    p.landed = d.run.asked.landing.is_some();
+    p.fall = crate::creature_anim::FallStart::of(d.run.asked.fall, &b);
     p.jump_zspeed = -b.fall_velocity;
     p.vel_y = if falling {
         -(benilla_movement::fall::fall_speed(&b) as f32)

@@ -9,8 +9,8 @@ use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
 
 use super::super::{
-    move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, MovementState, SheathRequest,
-    SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
+    move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, FallStart, MovementState,
+    SheathRequest, SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
 };
 use super::drive_animations;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, MORE_AUDIBLE, NO_FACTION_TOOLTIP};
@@ -1210,6 +1210,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING | move_flags::FORWARD,
         vertical_speed: 9.0,
+        fall: Some(FallStart::Jump(1)),
         speed: 4.7,
         ..Default::default()
     });
@@ -1584,6 +1585,7 @@ fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1594,14 +1596,15 @@ fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {
     );
 }
 
-/// Only a rise past the threshold launches, so a step-off keeps its freeze.
+/// Only the jump event plays JumpStart (`0x73ed7b`), so a fall without one keeps its freeze whatever
+/// its vertical speed.
 #[test]
-fn a_deepening_step_off_fall_never_becomes_a_jump() {
+fn a_fall_with_no_jump_event_never_becomes_a_jump() {
     let mut app = app();
     let unit = jumper(&mut app);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
-    for vz in [-0.65_f32, -3.0, -7.4, -12.0] {
+    for vz in [7.96_f32, 0.6, -0.65, -3.0, -7.4, -12.0] {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags: move_flags::FALLING | move_flags::FORWARD,
             speed: 7.0,
@@ -1617,6 +1620,76 @@ fn a_deepening_step_off_fall_never_becomes_a_jump() {
     }
 }
 
+/// A jump that lands and leaves the ground again between two frames plays JumpStart from its start:
+/// the jump event plays it whatever plays (`0x73ed7b`).
+#[test]
+fn a_new_jump_between_two_frames_plays_a_new_jump_start() {
+    use super::super::select::{Mode, Special};
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update(); // settle: Stand
+    let jump = |event| MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(event)),
+        ..Default::default()
+    };
+    let clip = |app: &mut App| {
+        let transitions = app.world().entity(unit).get::<AnimationTransitions>();
+        let node = transitions.unwrap().get_main_animation().unwrap();
+        let mut e = app.world_mut().entity_mut(unit);
+        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+        let active = player.animation_mut(node).unwrap();
+        let was = active.seek_time();
+        active.seek_to(0.1);
+        was
+    };
+    app.world_mut().entity_mut(unit).insert(jump(1));
+    app.update();
+    clip(&mut app);
+    app.world_mut().entity_mut(unit).insert(jump(1));
+    app.update();
+    assert_eq!(clip(&mut app), 0.1, "the same jump plays on");
+    app.world_mut().entity_mut(unit).insert(jump(2));
+    app.update();
+    assert_eq!(clip(&mut app), 0.0, "the new jump starts it again");
+    assert_eq!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        Mode::Entering(Special::Jump)
+    );
+}
+
+/// A fall with a speed but no jump event, as on a unit first seen in mid-jump, plays no JumpStart and
+/// still lands in the pick (`0x73d320`); our own knockback plays Fall 40 at once (`0x73eda7`).
+#[test]
+fn a_rise_with_no_jump_event_plays_no_jump_start_and_lands() {
+    use super::super::select::{Mode, Special};
+    for (fall, flown) in [
+        (FallStart::Speed, Mode::Gait),
+        (FallStart::Knockback, Mode::Looping(Special::Fall)),
+    ] {
+        let mut app = app();
+        let unit = jumper(&mut app);
+        app.update(); // settle: Stand
+        let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(fall),
+            ..Default::default()
+        });
+        app.update();
+        app.update();
+        assert_eq!(mode(&app), flown, "{fall:?}");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(MovementState::default());
+        app.update();
+        assert!(matches!(mode(&app), Mode::Land { id: 39, .. }), "{fall:?}");
+    }
+}
+
 /// A jump that lands on a slope and slides off again within one frame still lands: 12340 runs its
 /// landing pick per move (`0x73d2b0`), so JumpLandRun plays though the frame ends airborne.
 #[test]
@@ -1629,6 +1702,7 @@ fn a_landing_inside_the_frame_ends_the_jump() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1641,7 +1715,6 @@ fn a_landing_inside_the_frame_ends_the_jump() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: -0.0,
-        landed: true,
         ..Default::default()
     });
     app.update();
@@ -1664,13 +1737,13 @@ fn a_fall_flicker_does_not_cut_the_landing() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD,
         speed: 7.0,
-        landed: true,
         ..Default::default()
     });
     app.update();
@@ -1678,16 +1751,15 @@ fn a_fall_flicker_does_not_cut_the_landing() {
         mode(&app),
         super::super::select::Mode::Land { id: 187, .. }
     ));
-    for (flags, landed) in [
-        (move_flags::FALLING | move_flags::FORWARD, false),
-        (move_flags::FORWARD, true),
-        (move_flags::FORWARD | move_flags::SPLINE_ELEVATION, false),
+    for flags in [
+        move_flags::FALLING | move_flags::FORWARD,
+        move_flags::FORWARD,
+        move_flags::FORWARD | move_flags::SPLINE_ELEVATION,
     ] {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
             speed: 7.0,
             vertical_speed: -0.5,
-            landed,
             ..Default::default()
         });
         app.update();
@@ -1717,6 +1789,7 @@ fn a_jump_in_place_cast_plays_on_the_key_bone_over_the_jump() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9, // an upward launch: a jump arc, in place
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1758,6 +1831,7 @@ fn landing_mid_cast_plays_the_land_pick() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1794,6 +1868,7 @@ fn a_cast_over_the_fall_loop_takes_the_key_bone() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1863,6 +1938,7 @@ fn a_moving_jump_cast_masks_onto_the_overlay() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD | move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         speed: 7.0,
         ..Default::default()
     });
@@ -1914,6 +1990,7 @@ fn a_jump_over_a_live_cast_transplants_it_to_the_torso() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1975,6 +2052,7 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD | move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         speed: 7.0,
         ..Default::default()
     });
@@ -2326,6 +2404,7 @@ fn a_midair_deferred_park_survives_the_level_and_dies_at_the_landing_play() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update(); // Entering(Jump)
@@ -2385,6 +2464,7 @@ fn a_midair_park_is_not_consumed_before_landing() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update(); // Entering(Jump), body otherwise free
@@ -2946,6 +3026,7 @@ fn a_mounted_landing_runs_at_the_gaits_rate_not_at_one_times() {
         flags: move_flags::FORWARD | move_flags::FALLING,
         speed: 14.0,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -4439,6 +4520,7 @@ mod base_anim_lock {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags: move_flags::FALLING,
             vertical_speed: 7.96,
+            fall: Some(FallStart::Jump(1)),
             ..Default::default()
         });
         advance(&mut app, 16);

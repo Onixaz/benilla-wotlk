@@ -255,7 +255,7 @@ fn mirror_body(mut commands: Commands, player: Res<Player>, mut q: RideBody) {
     if let Some(mut motion) = motion {
         motion.speed = b.move_speed(false) as f32;
         motion.vertical_speed = p.vel_y;
-        motion.landed = false;
+        motion.fall = None;
         motion.flags = p.move_flags;
         motion.stand_state = 0;
     }
@@ -444,6 +444,7 @@ fn mirror(p: &mut Player, decks: &[Deck]) {
     p.flying = bf & benilla_movement::flags::FLYING != 0;
     let falling = bf & benilla_movement::flags::FALLING != 0;
     p.airborne_since = None;
+    p.fall = None;
     p.vel_y = if falling {
         -(benilla_movement::fall::fall_speed(&b) as f32)
     } else {
