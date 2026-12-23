@@ -162,15 +162,17 @@ const OVERHEAD_FALLBACK_FACTOR: f32 = 1.25;
 pub(crate) struct OverheadFallback(pub(crate) f32);
 
 /// The client's per-attachment z-bias table (`0xadb630`, ids `0..=49`, `0x746c8d`): how far above
-/// the unit's position a sound plays when its model lacks the attachment asked for.
+/// the unit's position its sounds and its chat bubble take a point when its model lacks the
+/// attachment asked for.
 const ATTACH_Z_BIAS: [f32; 50] = [
     1.0, 1.0, 1.0, 1.5, 1.5, 1.8, 1.8, 0.5, 0.5, 1.0, 1.0, 2.0, 1.5, 1.0, 1.0, 1.0, 1.0, 2.0, 2.5,
     0.0, 2.0, 1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0, 1.5, 1.5, 1.0, 1.0, 1.5, 1.0, 1.0, 2.5,
     1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-/// Where a unit-attached sound plays: the attachment's live world point when the model carries it,
-/// else the unit's position raised by [`ATTACH_Z_BIAS`]. The emote voice `$CSD` asks for 17 and a
+/// A unit attachment's place (`0x746bd0`), which its sounds play at and its chat bubble takes its
+/// height from: the attachment's live world point when the model carries it, else the unit's
+/// position raised by [`ATTACH_Z_BIAS`]. The emote voice `$CSD` asks for 17 and a
 /// whiffed swing's `$CSS` for 1, never the fired event's own point.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AttachPoints<'w, 's> {
@@ -180,7 +182,7 @@ pub(crate) struct AttachPoints<'w, 's> {
 }
 
 impl AttachPoints<'_, '_> {
-    /// The world point; `fallback` is the unit's position, the reference's `GetPosition`.
+    /// The world point; `fallback` is the unit's position.
     pub(crate) fn point(&self, entity: Entity, attach: u16, fallback: Vec3) -> Vec3 {
         self.anchors
             .get(entity)
