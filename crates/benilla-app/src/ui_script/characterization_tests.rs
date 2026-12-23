@@ -620,6 +620,9 @@ impl Rig {
         // The reference's relative moves, one per window message, on every host: the macOS poll
         // would read this machine's mouse.
         app.insert_resource(crate::bindings::RelativeMoves::Messages);
+        // A UI load in one slice however long it takes: the game's 250 ms of wall clock would spread
+        // it over as many frames as the machine is slow, and a rig counts frames.
+        app.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::MAX));
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
