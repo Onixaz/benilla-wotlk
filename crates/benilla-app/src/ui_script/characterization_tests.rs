@@ -8427,6 +8427,133 @@ fn book_updates_fire_from_their_handlers_in_wire_order() {
     );
 }
 
+/// A live learn names a mount or a companion ahead of its companion exit (`0x542699`, `0x5426a5`), so `CastSpellByName` and `/cast` cast it in the same session, from its `COMPANION_LEARNED` on, with no book update, tab flash or placement; an unlearn's remover drops the name (`0x53fb7f` -> `0x53f550`).
+#[test]
+fn a_companion_learned_live_casts_by_name_until_unlearned() {
+    for (spell_id, entry, name) in [(HORSE, 284, "Brown Horse"), (CAT, 7385, "Bombay Cat")] {
+        let Some((mut rig, rx)) = Rig::login_tapped(
+            vec![book(&[FIREBALL_1]), creature_answer(entry, name)],
+            &[OBJECT_TYPE_PLAYER],
+        ) else {
+            return;
+        };
+        let casts = |rig: &mut Rig, chunk: &str| {
+            rx.try_iter().for_each(drop);
+            lua(rig, chunk);
+            rig.run(1);
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    crate::net::ClientCommand::CastSpell { spell_id, .. } => Some(spell_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let by_name = format!("CastSpellByName('{name}')");
+        assert_eq!(casts(&mut rig, &by_name), Vec::<u32>::new(), "not known");
+        lua(
+            &mut rig,
+            &format!(
+                "local f = CreateFrame('Frame') f:RegisterEvent('COMPANION_LEARNED') \
+                 f:SetScript('OnEvent', function() {by_name} end)"
+            ),
+        );
+        rx.try_iter().for_each(drop);
+        let learned = rig.packets(vec![SessionEvent::SpellLearned { spell_id }], 2);
+        let in_event = rx
+            .try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::CastSpell { .. }))
+            .count();
+        assert_eq!(in_event, 1, "{name} casts inside COMPANION_LEARNED");
+        assert_eq!(
+            fired(
+                &learned,
+                &[
+                    "SPELLS_CHANGED",
+                    "LEARNED_SPELL_IN_TAB",
+                    "ACTIONBAR_SLOT_CHANGED",
+                    "COMPANION_LEARNED",
+                ]
+            ),
+            ["COMPANION_LEARNED"]
+        );
+        let refused = |rig: &mut Rig| {
+            rig.packets(
+                vec![SessionEvent::CastResult {
+                    cast_count: 0,
+                    spell_id,
+                    success: false,
+                    reason: Some(0x28),
+                    arg: None,
+                    arg2: None,
+                    wire_reason: Some(0x28),
+                }],
+                1,
+            );
+        };
+        refused(&mut rig);
+        let slash = format!(
+            "local box = ChatFrame1EditBox box:SetText('/cast {name}') ChatEdit_ParseText(box, 1)"
+        );
+        assert_eq!(casts(&mut rig, &slash), [spell_id], "/cast {name}");
+        refused(&mut rig);
+        rig.packets(vec![SessionEvent::SpellRemoved { spell_id }], 2);
+        assert_eq!(casts(&mut rig, &by_name), Vec::<u32>::new(), "unlearned");
+    }
+}
+
+/// A live learn's name add (`0x542699`) by exit: past the hidden and recipe exits (`0x54265c`, `0x542664`), ahead of the companion and `AttributesEx4 & 0x8000` ones (`0x5426a5`, `0x542856`); a learn before our object is named by its init, and a supersede renames.
+#[test]
+fn a_live_learn_names_what_the_registrar_names() {
+    const HERB_GATHERING_1: u32 = 2366;
+    const HERB_GATHERING_2: u32 = 2368;
+    const LINEN_BANDAGE: u32 = 3275;
+    const LANGUAGE_COMMON: u32 = 668;
+    let Some(mut rig) = Rig::login_after(
+        vec![
+            book(&[FIREBALL_1]),
+            SessionEvent::SpellLearned { spell_id: CAT },
+        ],
+        &[OBJECT_TYPE_PLAYER],
+    ) else {
+        return;
+    };
+    let unlisted = |rig: &Rig| {
+        let book = rig.app.world().resource::<crate::ui_spellbook::SpellBook>();
+        let ids = book.live.book.unlisted.iter().map(|s| s.spell_id);
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(unlisted(&rig), [CAT], "learned before our object");
+    let seen = rig.packets(
+        [
+            HERB_GATHERING_1,
+            HORSE,
+            HORSE,
+            LINEN_BANDAGE,
+            LANGUAGE_COMMON,
+        ]
+        .map(|spell_id| SessionEvent::SpellLearned { spell_id })
+        .into(),
+        2,
+    );
+    assert_eq!(
+        fired(&seen, &["SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB"]),
+        Vec::<String>::new()
+    );
+    let live = [HORSE, HERB_GATHERING_1, CAT];
+    assert_eq!(unlisted(&rig), live, "each once, by id");
+    // The next book update lists the same.
+    rig.packets(vec![self_values(&[(FIELD_UNIT_LEVEL, 2)])], 2);
+    assert_eq!(unlisted(&rig), live);
+    rig.packets(
+        vec![SessionEvent::SpellSuperceded {
+            old_spell_id: HERB_GATHERING_1,
+            new_spell_id: HERB_GATHERING_2,
+        }],
+        2,
+    );
+    assert_eq!(unlisted(&rig), [HORSE, HERB_GATHERING_2, CAT]);
+}
+
 /// A live learn's order: book, tab flash, tutorial, placement (`0x542cd4`, `0x542d16`, `0x542d1d`, `0x542de3`).
 #[test]
 fn a_learns_bar_placement_signals_after_the_book_update() {
