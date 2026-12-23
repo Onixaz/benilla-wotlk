@@ -660,3 +660,39 @@ fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     let number = drawn(&rig, NUMBERS).expect("a number above the rect");
     assert!(number.max.y < 180.0, "{number:?}, over the rect's top");
 }
+
+/// The nameplates' levels and colours flags wait for a walk: with no world to draw the render
+/// returns ahead of it and of the clears behind it (`0x4f8f0d`, `0x4f8f1e`; `0x4f90bd`, `0x4f90c4`).
+#[test]
+fn the_nameplate_flags_outlive_an_empty_rect() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, 1.0);
+    lua(
+        &mut rig,
+        "SetCVar('nameplateShowFriends', '1') SetCVar('nameplateShowEnemies', '1')",
+    );
+    rig.run(2);
+    assert!(plate(&mut rig).is_some(), "a plate");
+    let flags = |rig: &mut Rig| {
+        with_live_world(rig.app.world_mut(), |s| {
+            (s.nameplate_levels(), s.nameplate_colours())
+        })
+        .expect("a VM")
+    };
+    assert_eq!(flags(&mut rig), (false, false), "at rest");
+    place(&mut rig, 0.5, 0.0, 0.5, 1.0);
+    rig.run(1);
+    with_live_world(rig.app.world_mut(), |s| {
+        s.set_nameplate_levels(true);
+        s.set_nameplate_colours(true);
+    })
+    .expect("a VM");
+    rig.run(2);
+    assert_eq!(flags(&mut rig), (true, true), "no walk yet");
+    assert!(plate(&mut rig).is_some(), "and the plate stands");
+    place(&mut rig, 0.0, 0.0, 1.0, 1.0);
+    rig.run(1);
+    assert_eq!(flags(&mut rig), (false, false), "walked");
+}

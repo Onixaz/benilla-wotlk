@@ -663,7 +663,9 @@ pub(crate) fn drive_vplates(
         return;
     };
     match step {
-        PlateStep::Nothing => {}
+        // The render returned ahead of the walk, and of the clears behind it (`0x4f8f0d`,
+        // `0x4f8f1e`): the flags wait for the next walk.
+        PlateStep::Nothing => return,
         // Every frame with plates off comes here: an already-retired pool has no plate to hide.
         PlateStep::Retire => {
             if script.nameplates_live() {
@@ -678,8 +680,8 @@ pub(crate) fn drive_vplates(
             });
         }
     }
-    // The levels and colours flags clear after the walk, whatever it did (`0x4f90bb` -> `0x7153a0`,
-    // `0x4f90c2` -> `0x7153c0`).
+    // The levels and colours flags clear behind a walk, whatever it did (`0x4f90bd` -> `0x7153a0`,
+    // `0x4f90c4` -> `0x7153c0`).
     script.set_nameplate_levels(false);
     script.set_nameplate_colours(false);
 }
