@@ -512,6 +512,67 @@ fn frame_depth_alpha_and_save_flag() {
     assert_eq!(s.eval::<i64>("return C:GetDontSavePosition()").unwrap(), 1);
 }
 
+/// Each frame's own and effective alpha bytes, as 12340 answers them for the same calls: a
+/// parent's `SetAlpha` (`0x48ea10`) leaves the child's own alone, and a frame created under a
+/// faded parent or moved to another one inherits (`0x4911b0`).
+#[test]
+fn a_child_keeps_its_own_alpha_and_draws_at_the_product() {
+    let mut s = crate::script::UiScript::new().unwrap();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r##"function N(p)
+            local f = CreateFrame("Frame", nil, p)
+            f:SetWidth(10) f:SetHeight(10) f:SetPoint("CENTER", UIParent)
+            return f
+        end
+        function R(...)
+            local out = {}
+            for i = 1, select("#", ...) do
+                local f = select(i, ...)
+                out[i] = format("%.2f/%.2f", f:GetAlpha() * 255, f:GetEffectiveAlpha() * 255)
+            end
+            return table.concat(out, " ")
+        end
+        A = N(UIParent) B = N(A) C = N(B)
+        B:SetAlpha(0.6) A:SetAlpha(0.5)"##,
+    )
+    .unwrap();
+    let read = |code: &str| s.eval::<String>(code).unwrap();
+    assert_eq!(
+        read("return R(A, B, C)"),
+        "127.00/127.00 153.00/76.00 255.00/76.00"
+    );
+    assert_eq!(read("D = N(A) return R(D)"), "255.00/127.00");
+    assert_eq!(
+        read("C:SetAlpha(0.7) C:SetParent(UIParent) return R(C)"),
+        "178.00/178.00"
+    );
+    assert_eq!(read("C:SetParent(B) return R(C)"), "178.00/53.00");
+    assert_eq!(read("C:SetParent(nil) return R(C)"), "178.00/178.00");
+    assert_eq!(
+        read("A:SetAlpha(1) return R(A, B, D)"),
+        "255.00/255.00 153.00/153.00 255.00/255.00"
+    );
+
+    s.run(
+        r#"T = B:CreateTexture() T:SetTexture("Interface\\Probe\\A") T:SetAllPoints()
+        A:SetAlpha(0.5)"#,
+    )
+    .unwrap();
+    s.resolve();
+    let drawn = s
+        .extract()
+        .into_iter()
+        .find(|q| {
+            matches!(
+                q.content,
+                crate::script::QuadContent::Texture { path: Some(_), .. }
+            )
+        })
+        .expect("the texture's quad");
+    assert_eq!(drawn.alpha, 76.0 / 255.0, "own times inherited");
+}
+
 /// HSV is the widget's own state: stored raw, read raw, and the set fires `OnColorSelect` with the
 /// colour's RGB, as `SetColorRGB` does.
 #[test]

@@ -1275,7 +1275,7 @@ impl Plate {
         let last = model.nameplates.plates[i].last.take();
 
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
-            model.arena.set_alpha(frame, state.alpha);
+            model.arena.set_alpha(frame, (state.alpha * 255.0) as u8);
             visual = true;
         }
 

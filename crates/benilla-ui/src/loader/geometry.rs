@@ -51,7 +51,8 @@ impl Loader<'_> {
         }
         if let Some(alpha) = el.attr("alpha") {
             if let Ok(a) = alpha.parse::<f32>() {
-                let a = a.clamp(0.0, 1.0);
+                // Clamped, then truncated to a byte (`0x49365d`).
+                let a = (a.clamp(0.0, 1.0) * 255.0) as u8;
                 let mut model = self.model();
                 let targets = model.arena.subtree_targets(h);
                 model.paint_mut(&targets).arena.set_alpha(h, a);

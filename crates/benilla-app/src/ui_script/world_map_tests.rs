@@ -61,7 +61,7 @@ fn the_stock_map_loads_and_opens_on_the_players_zone() {
         r#"
         assert(WorldMapFrame.numQuests == 0, "OnLoad ran to its last line")
         assert(math.abs(WorldMapDetailFrame:GetScale() - WORLDMAP_QUESTLIST_SIZE) < 1e-6)
-        assert(PlayerArrowFrame and math.abs(PlayerArrowEffectFrame:GetAlpha() - 0.65) < 1e-3)
+        assert(PlayerArrowFrame and math.abs(PlayerArrowEffectFrame:GetAlpha() - 165 / 255) < 1e-6)
         assert(WorldMapBlobFrame:GetObjectType() == "QuestPOIFrame")
         -- `WorldMapFrame_ResetFrameLevels` lifts the window to 87; its buttons ride along above
         -- its art, as `SetFrameLevel` carries the children (`0x49ea50`).

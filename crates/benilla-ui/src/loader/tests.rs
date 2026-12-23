@@ -3617,7 +3617,7 @@ mod script_args_tests {
             local cr, cg, cb, ca = P.label:GetTextColor()
             local pt, rel, rpt, ox, oy = P.label:GetPoint(1)
             assert(not P:IsShown(), "hidden")
-            assert(math.abs(P:GetAlpha() - 0.5) < 1e-4, "alpha")
+            assert(math.abs(P:GetAlpha() - 127 / 255) < 1e-9, "alpha")
             assert(P:GetFrameStrata() == "DIALOG", "strata")
             assert(P:GetFrameLevel() == 7, "level")
             assert(P:GetID() == 0, "template id is not inherited")

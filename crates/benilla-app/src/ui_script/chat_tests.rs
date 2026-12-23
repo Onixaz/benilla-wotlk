@@ -741,7 +741,7 @@ fn an_idle_dock_stops_rewriting_the_tab_alpha_every_frame() {
 
     let alpha: f64 = s.eval("return ChatFrame1Tab:GetAlpha()").unwrap();
     assert!(
-        (alpha - 0.42).abs() < 1e-6,
+        (alpha - 107.0 / 255.0).abs() < 1e-6,
         "a settled dock must not rewrite its tab alpha — got {alpha}"
     );
 }

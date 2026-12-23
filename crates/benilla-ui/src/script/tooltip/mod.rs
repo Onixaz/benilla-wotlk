@@ -479,7 +479,7 @@ fn full_alpha(model: &mut Model, h: FrameHandle) {
     if let Ok(t) = tip_mut(model, h) {
         t.fade = None;
     }
-    model.arena.set_alpha(h, 1.0);
+    model.arena.set_alpha(h, 255);
 }
 
 /// `FadeOut` (`0x61b290`): a cursor-mode plate takes the tooltip's own hide step at once
@@ -984,11 +984,10 @@ pub(super) fn update(lua: &Lua, h: FrameHandle, elapsed: f32) {
     *left -= elapsed;
     let left = *left;
     if left <= 0.0 {
-        model.arena.set_alpha(h, 1.0);
+        model.arena.set_alpha(h, 255);
         drop(model);
         hide_tooltip(lua, h);
     } else {
-        let byte = (left.min(1.0) * 255.0).trunc();
-        model.arena.set_alpha(h, byte / 255.0);
+        model.arena.set_alpha(h, (left.min(1.0) * 255.0) as u8);
     }
 }

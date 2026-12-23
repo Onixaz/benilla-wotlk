@@ -1736,7 +1736,7 @@ impl UiScript {
             .arena
             .frames_named(name)
             .find(|(_, f)| f.effective_visible)
-            .map(|(_, f)| f.effective_alpha)
+            .map(|(_, f)| f.effective_alpha())
     }
 
     /// Resolve and cache every frame's rect, which `GetWidth`/`GetHeight`/`extract` read, then fire
