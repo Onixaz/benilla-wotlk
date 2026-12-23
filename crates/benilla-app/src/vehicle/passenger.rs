@@ -416,6 +416,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
         }
         taken(&mut commands);
         let from = held_c.map_or(0, |p| p.state);
+        let rowless = wanted.is_none() && places.seat_row_cleared(e);
         let next = match wanted {
             // `0x749aa0`: a server move animates an enter where the seat does.
             Some(w) => {
@@ -426,8 +427,8 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                 Some(Passenger { state, ..w })
             }
             // An exit animates from a seat that allows it, under a server move or a seat
-            // flagged to animate any exit (`flagsB & 0x1000000`).
-            None => held_c.and_then(|h| {
+            // flagged to animate any exit (`flagsB & 0x1000000`); with no row, none (`0x749b35`).
+            None => held_c.filter(|_| !rowless).and_then(|h| {
                 let seat = seat_rec(&h)?;
                 let allowed = cue || seat.flags_b & 0x100_0000 != 0;
                 let voluntary = flags2.is_some_and(|f| f.0 & 0x40 != 0);
@@ -468,7 +469,7 @@ fn track(tracking: Tracking, released: Option<Entity>) {
             }
         }
         if matches!(to, 1 | 2 | 4 | 5) {
-            let mut t = Transit::at(now, places.stand(e, to));
+            let mut t = Transit::at(now, places.begin(e, &seat_side));
             if let Some(seat) = seat_rec(&seat_side) {
                 if to == 1 {
                     t.end_s = Some(pre_delay_end(now, seat.enter_pre_delay));
@@ -490,7 +491,10 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                 });
             }
         }
-        let post = signal(&ctx, guid, from, to, &seat_side, &root, &vehicle_of);
+        let mut post = signal(&ctx, guid, from, to, &seat_side, &root, &vehicle_of);
+        if let Some(t) = post.transition.as_mut().filter(|_| rowless) {
+            t.sound.clear(); // no seat row, no exit sound (`0x7496b4`)
+        }
         commands.queue(move |world: &mut World| post.raise(world));
     }
 }
@@ -861,7 +865,7 @@ pub(super) fn advance_transits(
             }
             _ => {
                 // Its start is taken off in this walk too (`0x74afd1`, `0x74b045`).
-                let stood = places.stand(e, to).and_then(|s| places.carry(s));
+                let stood = places.go_on(e).and_then(|s| places.carry(s));
                 let motion = Transit::at(end, stood);
                 commands
                     .entity(e)
@@ -989,8 +993,8 @@ mod tests {
                 raw_facing: 0.0,
             });
         }
-        w.entity_mut(stranger).insert(rider(OTHER_CART, 0));
         w.insert_resource(index);
+        w.entity_mut(stranger).insert(rider(OTHER_CART, 0));
         w.insert_resource(SelfGuid(Some(ME)));
         let mut cat = VehicleCatalog::default();
         cat.vehicles.insert(
@@ -1186,6 +1190,33 @@ mod tests {
                 "VEHICLE_PASSENGERS_CHANGED",
             ]
         );
+    }
+
+    /// Our player's seat left for the ground has its row's exit sound; left for a boat's deck the row
+    /// is cleared (`0x74b266`) and the sound is empty (`0x7496b4`).
+    #[test]
+    fn a_seat_left_for_a_deck_has_no_exit_sound() {
+        const BOAT: u64 = 0x1FC0_0000_0000_0003;
+        for (deck, sound) in [(false, "Creak"), (true, "")] {
+            let (mut w, me, _) = world();
+            let mut tables = w.resource_mut::<VehicleTables>();
+            let mut cat = (*tables.catalog).clone();
+            cat.seats.get_mut(&7).unwrap().exit_ui_sound_id = 9;
+            tables.catalog = Arc::new(cat);
+            tables.sound_names = Arc::new([(9, "Creak".to_string())].into_iter().collect());
+            w.entity_mut(me)
+                .insert((Transform::default(), rider(CART, 0)));
+            w.run_system_once(track_passengers).unwrap();
+            heard(&mut w);
+            if deck {
+                w.entity_mut(me).insert(rider(BOAT, -1));
+            } else {
+                w.entity_mut(me).remove::<TransportRider>();
+            }
+            w.run_system_once(track_passengers).unwrap();
+            let exited = format!("UNIT_EXITED_VEHICLE player {sound}");
+            assert!(heard(&mut w).contains(&exited), "{exited}");
+        }
     }
 
     /// The control grant during our seat's wait on its vehicle's enter anim: the setter's flush of

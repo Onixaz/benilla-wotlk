@@ -13,7 +13,7 @@ use crate::transport::TransportRider;
 
 use super::passenger::{is_vehicle_transport, Transit, TransitWait};
 use super::transit::blend;
-use super::{Passenger, Vehicle, VehicleTables};
+use super::{Passenger, Vehicle, VehicleTables, SEATED};
 
 /// Where a unit stood as an enter or exit state began (`0x748b4a`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,28 +33,51 @@ pub(crate) struct Stood {
 pub(crate) struct RodeBefore {
     /// The ride it still stands on.
     ride: Option<TransportRider>,
-    /// Its transport ahead of the last change (`0x748ad3`), 0 for none.
+    /// Its transport ahead of the last change its passenger was told of (`0x748ad3`), 0 for none.
     last: u64,
+    /// What that change went to, 0 for nothing and for a vehicle not held (`0x74cfd9`).
+    to: u64,
 }
 
 /// Keeps `old` as `unit`'s ride ahead of a change to `new`, a transport and seat: only a real change
-/// (`0x6ec414`-`0x6ec424`, `0x6ea1ea`-`0x6ea1f6`) with a vehicle or player on either side
-/// (`0x6ec4a1`-`0x6ec4f9`, `0x6ea1fc`-`0x6ea256`).
+/// (`0x6ec414`-`0x6ec424`, `0x6ea1ea`-`0x6ea1f6`) its passenger is told of, with a vehicle or player
+/// on either side (`0x6ec4a1`-`0x6ec4f9`, `0x6ea1fc`-`0x6ea256`).
 fn keep(world: &mut World, unit: Entity, old: Option<TransportRider>, new: Option<(u64, i8)>) {
-    let last = old.map_or(0, |r| r.transport_guid);
     if old.map(|r| (r.transport_guid, r.seat)) == new {
         return;
     }
+    let last = old.map_or(0, |r| r.transport_guid);
+    let on = new.map_or(0, |(on, _)| on);
+    let lost = is_vehicle_transport(on) && !world.resource::<GuidIndex>().0.contains_key(&on);
+    let to = if lost { 0 } else { on };
     let Ok(mut unit) = world.get_entity_mut(unit) else {
         return;
     };
     if unit.contains::<TransitWait>() {
-        return; // the move waited on is dropped for this one (`0x74c052`), and never changed it
+        // The move waited on is dropped for this one (`0x74c052`), and never changed the ride.
+        if let Some(mut before) = unit.get_mut::<RodeBefore>() {
+            before.to = to;
+        }
+        return;
+    }
+    if !is_vehicle_transport(last) && !is_vehicle_transport(on) {
+        return;
+    }
+    let on_vehicle = match unit.get::<RodeBefore>() {
+        Some(before) => is_vehicle_transport(before.to),
+        None => unit.get::<Passenger>().is_some_and(|p| p.state <= SEATED),
+    };
+    if lost && !on_vehicle {
+        return; // no vehicle to leave for one not held (`0x74cfe3`, `0x74cfeb`)
     }
     if let Some(mut before) = unit.get_mut::<RodeBefore>() {
-        before.last = last;
-    } else if is_vehicle_transport(last) || new.is_some_and(|(on, _)| is_vehicle_transport(on)) {
-        unit.insert(RodeBefore { ride: old, last });
+        (before.last, before.to) = (last, to);
+    } else {
+        unit.insert(RodeBefore {
+            ride: old,
+            last,
+            to,
+        });
     }
 }
 
@@ -174,20 +197,49 @@ impl UnitPlaces<'_, '_> {
         })
     }
 
-    /// Where `entity` stands as `state` begins (`0x748b4a`), and what that goes along with: for the
-    /// two pre-delays the unit's transport still unchanged (`0x748ad3`), for the two motions the one
-    /// changed to (`0x748ac0`-`0x748ac9`), its own again behind a pre-delay (`0x74afb1`, `0x74b025`).
-    pub(super) fn stand(&self, entity: Entity, state: u8) -> Option<Stood> {
+    /// Where `entity` stands as a change of ride begins `p`'s state (`0x748b4a`), and what that goes
+    /// along with: for the two pre-delays its transport ahead of the change (`0x748ad3`), for a motion
+    /// what it changed to (`0x748ac0`-`0x748ac9`), a boarder's vehicle and nothing for a leaver, whose
+    /// seat's row a boat takes (`0x74b266`).
+    pub(super) fn begin(&self, entity: Entity, p: &Passenger) -> Option<Stood> {
+        let on = match p.state {
+            1 | 4 => match self.units.get(entity).ok()?.4 {
+                Some(before) => before.last,
+                None => self.own(entity),
+            },
+            2 => p.vehicle,
+            _ => 0,
+        };
+        self.stand(entity, on)
+    }
+
+    /// The same as a pre-delay's end begins its motion: along with the unit's own transport
+    /// (`0x74afb1`, `0x74b025`), which a move held for the vehicle's anim has not changed.
+    pub(super) fn go_on(&self, entity: Entity) -> Option<Stood> {
+        self.stand(entity, self.own(entity))
+    }
+
+    fn stand(&self, entity: Entity, on: u64) -> Option<Stood> {
         let at = self.position(entity)?;
-        let (_, rider, .., before) = self.units.get(entity).ok()?;
-        let on = before
-            .filter(|_| matches!(state, 1 | 4))
-            .map_or_else(|| rider.map_or(0, |r| r.transport_guid), |b| b.last);
         Some(Stood { at, on, off: None })
     }
 
+    /// The unit's own transport (`0x6e6f70`), 0 for none.
+    fn own(&self, entity: Entity) -> u64 {
+        let unit = self.units.get(entity).ok();
+        let ride = unit.and_then(|(_, rider, .., before)| ridden(rider, before));
+        ride.map_or(0, |r| r.transport_guid)
+    }
+
+    /// The change left its seat for a transport that is no vehicle, which clears the seat's row
+    /// (`0x74b219`, `0x74b266`); a change to nothing keeps it (`0x74b213`).
+    pub(super) fn seat_row_cleared(&self, entity: Entity) -> bool {
+        let before = self.units.get(entity).ok().and_then(|unit| unit.4);
+        before.is_some_and(|b| b.to != 0 && !is_vehicle_transport(b.to))
+    }
+
     /// `s` with its place off what it goes along with, taken by the passengers' walk (`0x74ad9e`);
-    /// off nothing held it is zero (`0x74a367`). `None` when it has one (`0x74af7e`).
+    /// off nothing held it is zero (`0x74a367`). `None` when it has one (`0x74af82`).
     pub(super) fn carry(&self, s: Stood) -> Option<Stood> {
         if s.off.is_some() {
             return None;

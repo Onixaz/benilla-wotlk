@@ -1126,6 +1126,7 @@ mod tests {
     fn exiting_on_a_transport_keeps_the_start_in_its_frame() {
         use bevy::ecs::system::SystemState;
         let mut world = World::new();
+        world.init_resource::<GuidIndex>();
         let ship_guid = 0x100;
         let veh_guid = 0x200;
         let ship_pos = Vec3::new(1000.0, 20.0, -500.0);
