@@ -2797,6 +2797,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     // One death run: the combat log's `UNIT_DIED`, then the interact target cleared with its guid,
     // ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
     let death = |sc: &mut Scene| {
+        // The player half first (`0x72923a` -> `0x6dc0f0`): a party member's line.
+        if !own_unit {
+            sc.ui
+                .world(move |world| crate::death::party_member_died(world, guid));
+        }
         // Every unit's death zeroes its attack-sent guid (`0x729241`); our own clears in the
         // player's death ([`crate::death`]).
         if !own_unit {
