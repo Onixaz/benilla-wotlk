@@ -804,21 +804,24 @@ mod tests {
     fn the_static_pass_sums_the_model_lamps_as_the_material_path() {
         let model = include_str!("shaders/wow_model.wgsl");
         let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
-        let body = |src: &str| {
-            let at = src.find("fn point_light_sum(").expect("the sum");
-            let end = at + src[at..].find("\n}").expect("closed");
-            src[at..end].replace('\r', "")
-        };
-        assert_eq!(body(model), body(gx));
+        for name in ["fn lamp_in_cells(", "fn point_light_sum("] {
+            let body = |src: &str| {
+                let at = src.find(name).expect("in both");
+                let end = at + src[at..].find("\n}").expect("closed");
+                src[at..end].replace('\r', "")
+            };
+            assert_eq!(body(model), body(gx));
+        }
     }
 
-    /// A model keeps its four nearest lamps (`0x834fa9`) and clutter three (`0x8354e2`), in both
-    /// passes.
+    /// A model keeps the four nearest lamps of its cells (`0x834fa9`) and clutter three (`0x8354e2`),
+    /// in both passes.
     #[test]
-    fn a_model_takes_four_lamps_and_clutter_three() {
+    fn a_model_takes_four_lamps_of_its_cells_and_clutter_three() {
         let model = include_str!("shaders/wow_model.wgsl");
         let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
         assert!(model.contains("var slots = 4u;"));
+        assert!(model.contains("lamp_in_cells(pos_range.xyz, anchor), slots == 4u"));
         let clutter = &model[model
             .find("if (m.clutter_fade.w > 0.5) {")
             .expect("clutter")..];

@@ -75,7 +75,7 @@ pub fn commit_raw(rgb: [f32; 3]) -> [f32; 3] {
 /// [`build_light_data`] keeps the lights nearest the camera.
 pub(super) const MAX_POINT_LIGHTS: usize = 256;
 
-/// Lights are packed only within this camera distance (yd): a light's effect ends at its 48 yd
+/// Lights are packed only within this camera distance (yd): a lamp reaches no farther than 48 yd
 /// range, a pool past 300 yd is sub-pixel and fogged, and the cap bounds the per-vertex walk.
 const POINT_PACK_RADIUS: f32 = 300.0;
 
@@ -136,7 +136,8 @@ pub struct WorldPointLight {
     pub color: [f32; 3],
     /// `4π × authored intensity`, the `PointLight` convention, which the packer's `/(4π)` undoes.
     pub intensity: f32,
-    /// The nearest-lights selection radius (yd).
+    /// The radius (yd) in which clutter takes the light; a model and the terrain have rules of their
+    /// own, in the shaders.
     pub range: f32,
 }
 

@@ -159,12 +159,29 @@ fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
 }
 
+// Whether a model at `anchor` gathers the lamp at `lamp`. 12340 files each lamp in a 20-yard cell of
+// the world's ground plane (`0x834c70`), and a model walks a block of two cells by two, the ones
+// nearest its origin (`0x81e400`), so a lamp reaches it from 10 to 30 yards along each axis. Height
+// does not count, and neither does the model's size: it passes a radius of 0 (`0x831b2a`). The grid
+// repeats every 1,280 yards, which is left out: a lamp that far adds nothing.
+fn lamp_in_cells(lamp: vec3<f32>, anchor: vec3<f32>) -> bool {
+    // WoW x and y are Bevy −z and −x, and a floor is not symmetric.
+    let first_x = floor(-anchor.z * 0.05 - 0.5);
+    let first_y = floor(-anchor.x * 0.05 - 0.5);
+    let last_x = floor(-anchor.z * 0.05 + 0.5);
+    let last_y = floor(-anchor.x * 0.05 + 0.5);
+    let cell_x = floor(-lamp.z * 0.05);
+    let cell_y = floor(-lamp.x * 0.05);
+    return cell_x >= first_x && cell_x <= last_x && cell_y >= first_y && cell_y <= last_y;
+}
+
 // The point lights at P, the `slots` nearest to the receiving model's own position `anchor`. A
 // model's gather keeps the four nearest by squared distance (`0x834fa9`), and its vertex programs
 // (`Diffuse_T1.bls`) take all four, c17-c24. Clutter is lit by the fixed-function device lights,
-// whose slot 0 is the sun, which leaves three (`0x8354e2`). Range bounds candidacy only; a selected
-// light falls off as `1/(0.7·d + 0.03·d²)` (`0x834a81`), diffuse only, on the submitted normal (no
-// GL_LIGHT_MODEL_TWO_SIDE). static_gx.wgsl has the same function; terrain.wgsl keeps three.
+// whose slot 0 is the sun, which leaves three (`0x8354e2`). The cells, or clutter's range, bound
+// candidacy only; a selected light falls off as `1/(0.7·d + 0.03·d²)` (`0x834a81`), diffuse only, on
+// the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE). static_gx.wgsl has the same function;
+// terrain.wgsl keeps three.
 fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>, slots: u32) -> vec3<f32> {
     let count = u32(wow_light.point_count.x);
     var sel = array<u32, 4>(0u, 0u, 0u, 0u);
@@ -173,7 +190,9 @@ fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>, slots: u32) ->
         let pos_range = wow_light.points[2u * i];
         let dv = pos_range.xyz - anchor;
         let d2 = dot(dv, dv);
-        if (d2 > pos_range.w * pos_range.w || d2 >= sd[slots - 1u]) {
+        // Clutter, which takes three, keeps the lamp's own range.
+        let near = select(d2 <= pos_range.w * pos_range.w, lamp_in_cells(pos_range.xyz, anchor), slots == 4u);
+        if (!near || d2 >= sd[slots - 1u]) {
             continue;
         }
         // Insert by distance; the farthest falls out.
@@ -598,9 +617,9 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     out.instance_index = vertex.instance_index;
 #endif
 
-    // Point lights: none on WMO surfaces, else the four nearest to the instance origin (clutter: the
-    // three nearest to its MCNK chunk). Every model gathers from the one scene list, indoors as out
-    // (`0x831b58`), so a room's props and units take the lamps an outdoor model would.
+    // Point lights: none on WMO surfaces, else the four nearest to the instance origin in its cells
+    // (clutter: the three nearest to its MCNK chunk). Every model gathers from the one scene list,
+    // indoors as out (`0x831b58`), so a room's props and units take the lamps an outdoor model would.
     var point_lit = vec3<f32>(0.0);
     if (m.model_flags.x < 0.5) {
         var anchor = mesh_world_from_local[3].xyz;

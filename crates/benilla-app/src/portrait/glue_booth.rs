@@ -470,8 +470,8 @@ struct SceneRig {
     points: Vec<(Vec3, [f32; 3])>,
 }
 
-/// Range packed with a scene point light: the reference gather has no range gate and keeps the
-/// four nearest (`0x834fa9`).
+/// Range packed with a scene point light. Only clutter reads one, and a glue scene has none: its
+/// models take the four nearest lamps (`0x834fa9`) in their cells, as in the world.
 const SCENE_POINT_RANGE: f32 = 1.0e6;
 
 /// Fold the scene model's lights into a [`SceneRig`]. A directional's to-light direction is its

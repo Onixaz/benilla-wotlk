@@ -10,8 +10,9 @@ use crate::particles;
 /// Unit intensity in the `PointLight` convention, which the packer's `/(4π)` undoes to exactly
 /// `diffuse_color × diffuse_intensity`; `wow_model.wgsl` applies the falloff `1/(0.7d + 0.03d²)`.
 const POINT_LIGHT_INTENSITY: f32 = 4.0 * std::f32::consts::PI;
-/// The nearest-lights selection radius (yd) around the lit unit's anchor, not a cutoff (a GL light has
-/// none; att(48 yd) ≈ 0.01), wide enough to reach a hall's fixtures ~20 yd from its centre.
+/// The radius (yd) around its chunk's centre in which clutter takes a lamp, not a cutoff (a GL light
+/// has none; att(48 yd) ≈ 0.01). A model goes by 12340's cells instead (`lamp_in_cells`) and terrain
+/// by its own reach, both in the shaders.
 const POINT_LIGHT_RANGE: f32 = 48.0;
 
 /// The [`WorldPointLight`] for an authored M2 light, `color` its linear RGB. As in the reference it

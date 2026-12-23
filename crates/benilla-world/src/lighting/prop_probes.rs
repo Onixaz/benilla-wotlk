@@ -337,6 +337,66 @@ mod tests {
         }
     }
 
+    /// Whether the shipped shader's `lamp_in_cells` gathers `lamp` for a model at `at`, both in WoW
+    /// space: naga evaluates the function's own statements as constants.
+    fn gathers(at: [f32; 3], lamp: [f32; 3]) -> bool {
+        let src = include_str!("../shaders/static_gx.wgsl").replace('\r', "");
+        let head = "fn lamp_in_cells(lamp: vec3<f32>, anchor: vec3<f32>) -> bool {\n";
+        let start = src.find(head).expect("the function") + head.len();
+        let body = &src[start..start + src[start..].find("\n}").expect("closed")];
+        let v = |p: [f32; 3]| {
+            let p = benilla_assets::coords::wow_to_bevy(p);
+            format!("vec3<f32>({:?}, {:?}, {:?})", p.x, p.y, p.z)
+        };
+        let module = |want: bool| {
+            let body = body
+                .replace("let ", "const ")
+                .replace("return ", "const got = ");
+            format!(
+                "const lamp = {};\nconst anchor = {};\n{body}\nconst_assert got == {want};\n",
+                v(lamp),
+                v(at)
+            )
+        };
+        let holds = |want: bool| wgpu::naga::front::wgsl::parse_str(&module(want)).is_ok();
+        let (yes, no) = (holds(true), holds(false));
+        assert!(yes != no, "not a constant any more:\n{}", module(true));
+        yes
+    }
+
+    /// 12340's lamp cells: 20 yards a side on the ground plane, the two by two nearest the model's
+    /// origin. Lamps just inside and just outside that block, on each axis and in each sign.
+    #[test]
+    fn a_model_takes_the_lamps_of_the_four_cells_nearest_its_origin() {
+        // In the upper half of a cell the block is the cell and the next one up.
+        let at = [2311.0, -2505.0, 100.0];
+        for (lamp, taken) in [
+            ([2300.1, -2505.0], true),
+            ([2299.9, -2505.0], false),
+            ([2339.9, -2505.0], true),
+            ([2340.1, -2505.0], false),
+            ([2311.0, -2519.9], true),
+            ([2311.0, -2520.1], false),
+            ([2311.0, -2480.1], true),
+            ([2311.0, -2479.9], false),
+        ] {
+            assert_eq!(gathers(at, [lamp[0], lamp[1], 100.0]), taken, "{lamp:?}");
+        }
+        // Two yards back, in the lower half, the lamp 12 yards off is out and one 29 behind is in.
+        let back = [2309.0, -2505.0, 100.0];
+        assert!(gathers(at, [2322.0, -2505.0, 100.0]));
+        assert!(!gathers(back, [2322.0, -2505.0, 100.0]));
+        assert!(gathers(back, [2280.1, -2505.0, 100.0]));
+        assert!(!gathers(at, [2280.1, -2505.0, 100.0]));
+    }
+
+    /// A lamp far above counts: the cells have no height.
+    #[test]
+    fn a_lamp_far_above_a_model_is_still_in_its_cells() {
+        assert!(gathers([5.0, 5.0, 0.0], [5.0, 5.0, 200.0]));
+        assert!(!gathers([5.0, 5.0, 0.0], [45.0, 5.0, 0.0]));
+    }
+
     /// The sum clamps once, after the point lights: a merged direct light may be negative, and a
     /// lamp then fills what it takes away.
     #[test]
