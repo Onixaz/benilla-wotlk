@@ -39,6 +39,15 @@ path), in `max_remaining` (the size hint), in the parallel batcher of
 upstream visits in, ascending archetype id, and an empty archetype yielded nothing before, so the
 items and their order are unchanged. Dense queries, which walk tables, are untouched.
 
+## Patch — `src/schedule/schedule.rs`
+
+`ScheduleGraph` gains `remove_unbuilt_systems_in_set`: it takes a set's systems out of a schedule
+that has not been built, walking the declared hierarchy, and keeps the orders that ran through them.
+Upstream's `remove_systems_in_set` builds the schedule first, which moves every system out of the
+graph, so the next build's passes read an empty system list; benilla's `EngineAroundRender` pass
+orders the engine's systems around the render from that list. The client takes Bevy's visibility
+passes out of `PostUpdate` with it (`crates/benilla-world/src/scene_draw.rs`).
+
 ## Warning fix — `src/world/identifier.rs`
 
 `WorldId::new` calls `try_update` where upstream calls `fetch_update`, the same call under its
@@ -46,7 +55,7 @@ new name, which the pinned toolchain warns on; behaviour is unchanged.
 
 ## How to check
 
-`diff -ru <registry>/bevy_ecs-0.18.1/src third_party/bevy_ecs/src` shows the patch in those four
+`diff -ru <registry>/bevy_ecs-0.18.1/src third_party/bevy_ecs/src` shows the patch in those five
 files and the warning fix, nothing else; every other file is byte-identical to the registry crate.
 The crate's own `cargo test --lib` gives the same result patched and as published (805 pass in
 both; three error-reporting tests fail in both outside a workspace). `benilla-world`'s

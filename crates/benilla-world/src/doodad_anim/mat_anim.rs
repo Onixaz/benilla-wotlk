@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use benilla_assets::ModelAnimations;
 
 /// Per-submesh animated material alpha: the batch's per-sequence colour-alpha and weight loops,
-/// sampled into [`Self::current`]. The visibility authority multiplies that into the render-alpha
-/// `MeshTag` and hides the batch at 0, the reference's `A ≤ 0` cull.
+/// sampled into [`Self::current`]. The visibility authority multiplies that with the instance
+/// alpha into the render-alpha `MeshTag` and skips the batch below the reference's 0.0001 floor
+/// (`0x821ea3`-`0x821efd`, `0x9e8cd0`).
 #[derive(Component)]
 // Sparse: only alpha-animated batches carry it, and a column would split every part layout in two.
 #[component(storage = "SparseSet")]
@@ -146,7 +147,8 @@ pub fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<
 /// Sample every instance: a hosted one on its host's sequence and clip clock, a pinned one on its
 /// spawn clock; frozen ones keep their t = 0 sample. Hidden instances sample too, as the reference
 /// evaluates the tracks every frame regardless of the cull, or a batch born at weight 0 would stay
-/// hidden. Runs before the visibility authority.
+/// hidden. Runs in the scene's animate after the advance and key handlers, before the visibility
+/// authority.
 pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut MatAnim>) {
     let now = time.elapsed_secs();
     // The scene clock in f64: a long-uptime f32 drifts whole milliseconds.

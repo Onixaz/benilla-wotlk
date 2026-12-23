@@ -13,6 +13,8 @@ workspace = true
 # features and their `dev` is forwarded here, or unification would put it back in a player build.
 default = ["dev"]
 dev = ["benilla-formats/dev", "benilla-assets/dev"]
+# Test-only constructors for dependent crates' tests, enabled by their dev-dependency.
+test-support = []
 
 [dependencies]
 avian3d = "0.6"

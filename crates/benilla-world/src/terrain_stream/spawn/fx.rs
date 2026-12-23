@@ -56,6 +56,7 @@ pub(super) fn spawn_lights_for(
     lights: &[ModelLight],
     transform: Transform,
     owner: &particles::EmitterFade,
+    root: Option<Entity>,
     out: &mut Vec<Entity>,
 ) {
     for light in lights {
@@ -77,7 +78,7 @@ pub(super) fn spawn_lights_for(
         };
         commands
             .entity(e)
-            .insert(crate::lighting::LightOwner::placed(owner.clone()));
+            .insert(crate::lighting::LightOwner::placed(owner.clone(), root));
         if let Some(anim) = &light.anim {
             commands
                 .entity(e)
@@ -167,6 +168,8 @@ pub(super) fn spawn_emitters_for(
                 // An animated doodad's rig goes only when its placement unloads, the model's end,
                 // so the pool is freed rather than left draining at the old spot.
                 on_owner_loss: particles::OwnerLoss::Free,
+                // The placement's anim or cull root: the scene animate list decides its tick.
+                link_root: host.map(|h| h.root),
                 ..default()
             },
             // A placed doodad re-rolls its variation every play window, so its emitters read the
@@ -191,8 +194,6 @@ pub(super) fn spawn_ribbons_for(
     transform: Transform,
     host: Option<&super::assemble::PlacementHost>,
     fallback_owner: Option<Entity>,
-    // The emitters' gate, carried because a joint or submesh owner states no fade sphere or rooms.
-    fade: &particles::EmitterFade,
 ) {
     let arm = host.and_then(|h| h.arm);
     for rb in ribbons {
@@ -205,7 +206,7 @@ pub(super) fn spawn_ribbons_for(
         };
         // The `+0xc0` enable gate reads the live sequence, as the emitters do; an unanimated
         // placement has no clock and rests in `Stand`.
-        crate::ribbons::spawn_ribbon(
+        crate::ribbons::spawn_ribbon_linked(
             commands,
             rb,
             owner,
@@ -217,7 +218,8 @@ pub(super) fn spawn_ribbons_for(
             ),
             // No model-alpha source: a placed prop / effect instance is always drawn.
             None,
-            Some(fade.clone()),
+            true,
+            host.map(|h| h.root),
         );
     }
 }

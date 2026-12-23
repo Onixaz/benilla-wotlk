@@ -1,6 +1,5 @@
 use avian3d::prelude::SpatialQuery;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use bevy::camera::primitives::{Frustum, Sphere as CullSphere};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::Projection;
 use bevy::prelude::*;
@@ -262,9 +261,18 @@ fn birth_age(is_burst: bool, dt: f32, rng: &mut u32) -> f32 {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Owners<'w, 's> {
     transforms: Query<'w, 's, &'static GlobalTransform, crate::particles::NoEffect>,
-    visibility: Query<'w, 's, &'static InheritedVisibility>,
     /// The transport the owner's model rides, if any: world-mode particles' stored frame.
     rides: crate::ride_frame::RideFrames<'w, 's>,
+    /// The model roots' scene animate list membership written by the frame's culls.
+    links: crate::scene_list::ModelLinks<'w, 's>,
+    /// The unit visibility check's hidden result on the model an emitter belongs to: the world
+    /// model's particle-list bit is clear (`0x4f8e7e`-`0x4f8e8c`, or the mount handoff's
+    /// `0x731027`-`0x731082`).
+    model_hidden: Query<'w, 's, &'static crate::model_render::UnitModelHidden>,
+    /// Models that have animated at full alpha (`0x828f7b` sets `model+0x90`).
+    full_alpha: Query<'w, 's, &'static crate::model_fade::ModelAnimatedFullAlpha>,
+    /// Every live entity, so a host that despawned is never armed.
+    live: Query<'w, 's, Entity>,
 }
 
 impl Owners<'_, '_> {
@@ -273,41 +281,24 @@ impl Owners<'_, '_> {
         self.transforms.get(owner).ok().map(|gt| gt.translation())
     }
 
-    /// Is the owner's model undrawn (last propagate's verdict)? An unreadable owner is not hidden.
-    fn hidden(&self, owner: Entity) -> bool {
-        matches!(self.visibility.get(owner), Ok(v) if !v.get())
-    }
-}
-
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct SceneGates<'w, 's> {
-    view: Res<'w, crate::view::ViewDistance>,
-    exterior_windows: Res<'w, crate::wmo_portal::ExteriorWindows>,
-    camera_claim: Res<'w, crate::wmo_portal::CameraInteriorClaim>,
-    portals: Query<'w, 's, &'static crate::wmo_portal::WmoPortalInstance>,
-}
-
-impl SceneGates<'_, '_> {
-    /// The far-clip wall, the exterior gate and the camera's placement for
-    /// [`EmitterFade::in_draw_set`]; build once per walk.
-    pub(crate) fn scene(
-        &self,
-        cam: Option<(&GlobalTransform, &Projection)>,
-    ) -> (f32, crate::exterior_cull::ExteriorGate, Option<Entity>) {
-        (
-            self.view.farclip,
-            crate::exterior_cull::ExteriorGate::build(&self.exterior_windows, cam),
-            self.camera_claim.0.map(|c| c.room.instance),
-        )
+    /// Does the scene draw the owner's model? An unreadable owner is drawn.
+    fn drawn(&self, owner: Entity) -> bool {
+        self.links.scene.drawn(owner)
     }
 
-    /// The room term: does the emitter's live placement admit its room?
-    pub(crate) fn room_admits(&self, fade: &EmitterFade) -> bool {
-        fade.room_admitted(
-            fade.room
-                .as_ref()
-                .and_then(|r| self.portals.get(r.instance).ok()),
-        )
+    /// Is the model's particle-list bit clear (`0x730fd3`, `0x731027`-`0x731082`)?
+    fn model_hidden(&self, model: Entity) -> bool {
+        self.model_hidden.get(model).is_ok_and(|h| h.particles_off)
+    }
+
+    /// Has this model already animated at full alpha (`model+0x90`)? A despawned model reads false.
+    fn animated_full_alpha(&self, model: Entity) -> bool {
+        self.full_alpha.contains(model)
+    }
+
+    /// Is this host model still alive? A despawned model runs no animate pass (`0x828f7b`).
+    fn model_alive(&self, model: Entity) -> bool {
+        self.live.contains(model)
     }
 }
 
@@ -446,12 +437,11 @@ fn scene_frozen(booth: Option<bool>, owner_frozen: bool, draining: bool) -> bool
 pub(super) fn simulate_particles(
     // Paired to stay inside Bevy's 16-parameter limit.
     (time, tuning): (Res<Time>, Res<ParticleTuning>),
-    // The draw-set gate's scene inputs: the far-clip wall, the exterior-window test (the camera's
-    // own room exempt) and the portal PVS of the rooms inside a building.
-    gates: SceneGates,
+    // The far-clip wall bounds an entity-owned emitter's draw.
+    view: Res<crate::view::ViewDistance>,
     interleave: WaterInterleave,
     mut commands: Commands,
-    cam: Query<(Entity, &GlobalTransform, &Frustum, &Camera, &Projection), With<WorldCamera>>,
+    cam: Query<(Entity, &GlobalTransform, &Camera, &Projection), With<WorldCamera>>,
     owners: Owners,
     // Model-particle instances, hidden with their frozen emitter.
     mut child_draws: Query<
@@ -491,12 +481,12 @@ pub(super) fn simulate_particles(
             Without<ChildDraw>,
         ),
     >,
-    // A hosted emitter's sequence: its host's live `AnimationPlayer` slot and clip time.
-    hosts: Query<(&AnimationPlayer, &benilla_assets::ModelAnimations)>,
+    // A hosted emitter's clock: its host's live bone state at the emitter's own bone.
+    hosts: crate::scene_list::BoneHostQuery,
     mut dumps: super::dumps::Dumps,
     mut scratch: Local<WalkScratch>,
 ) {
-    let Ok((world_cam, cam_tf, frustum, camera, projection)) = cam.single() else {
+    let Ok((world_cam, cam_tf, camera, projection)) = cam.single() else {
         return;
     };
     // Clamped so a load hitch cannot fling every particle out in one step.
@@ -514,16 +504,12 @@ pub(super) fn simulate_particles(
     let cam_up = cam_rot * Vec3::Y;
     // The far-clip axis the owner doodad's own cull uses, so the two cross the wall together.
     let cam_fwd = Vec3::from(cam_tf.forward());
-    // Built once per walk, the same values the model visibility gate uses.
-    let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
-    let cam_key = (cam_pos, cam_rot, farclip.to_bits(), camera_instance);
-    let static_gate_still = matches!(exterior_gate, crate::exterior_cull::ExteriorGate::Open)
-        && scratch.last_cam == Some(cam_key);
-    scratch.last_cam = Some(cam_key);
+    let farclip = view.farclip;
     let eye_submerged = interleave.eye_submerged();
     let water_dirty = interleave.surfaces_changed();
     let dump_frame = dumps.depth_frame(time.elapsed_secs());
     let emit_dump = dumps.emit.due(time.elapsed_secs());
+    let shared_now = time.elapsed_secs_f64();
 
     // The walk runs on the compute pool: an emitter's step reads the shared world and writes
     // only its own row. Hiding a frozen pool's model instances, despawns and the drawn pools are
@@ -544,123 +530,6 @@ pub(super) fn simulate_particles(
                 light_override,
                 lit_by,
             )| {
-                // Static, already-gated world emitters outdoors cannot un-gate while the camera
-                // and farclip are unchanged.
-                if static_gate_still
-                    && emitter.gated
-                    && emitter.owner.is_none()
-                    && fade.is_some()
-                    && layers.is_none()
-                    && !emitter.draining
-                {
-                    return;
-                }
-                // The camera the quads face, the LOD measures from and the draw targets: a booth-layered
-                // emitter's booth camera, else the world camera.
-                let booth = layers
-                    .filter(|l| !l.intersects(&RenderLayers::default()))
-                    .and_then(|l| booth_cams.iter().find(|(_, _, cl, ..)| cl.intersects(l)));
-                let is_booth = booth.is_some();
-                // A frozen scene holds pool and age, pushes no quads, and hides model instances once.
-                if scene_frozen(
-                    booth.map(|(_, _, _, c)| c.is_active),
-                    emitter.frozen,
-                    emitter.draining,
-                ) {
-                    if !emitter.gated {
-                        emitter.gated = true;
-                        for slot in &emitter.model_instances {
-                            for (e, _) in &slot.meshes {
-                                scratch.hides.borrow_local_mut().push(*e);
-                            }
-                        }
-                    }
-                    return;
-                }
-                if is_booth {
-                    emitter.gated = false;
-                }
-                let (draw_cam, e_cam_pos, e_right, e_up) = match booth {
-                    Some((cam_entity, tf, ..)) => {
-                        let (_, rot, _) = tf.to_scale_rotation_translation();
-                        (cam_entity, tf.translation(), rot * Vec3::X, rot * Vec3::Y)
-                    }
-                    None => (world_cam, cam_pos, cam_right, cam_up),
-                };
-                // The draw-set gate: the reference ticks an emitter only while its owner doodad is in
-                // the frame's worklist, by frustum sphere and distance-fade cutoff (the sphere is
-                // `[rec+0x68]`). Outside it pool and age freeze (`[obj+0x88]` accumulates nothing) and
-                // resume with one frame's dt. The far-clip term is needed: our projection's far plane
-                // is past `farclip`, and a level-4 owner fades only past 1200 yd.
-                if let Some(f) = fade.as_ref() {
-                    let in_set = f.in_draw_set(
-                        cam_pos,
-                        cam_fwd,
-                        farclip,
-                        // Lateral planes only: the depth bound is the farclip term.
-                        frustum.intersects_sphere(
-                            &CullSphere {
-                                center: f.center.into(),
-                                radius: f.radius,
-                            },
-                            false,
-                        ),
-                        // From inside a WMO, a doodad outside is not in the worklist.
-                        f.exterior_admitted(&exterior_gate, camera_instance),
-                        // The window admits a whole building, not the sealed room the prop stands in.
-                        gates.room_admits(f),
-                    );
-                    if !in_set {
-                        // Frozen: nothing pushed is nothing drawn; model instances hide once.
-                        if !emitter.gated {
-                            emitter.gated = true;
-                            for slot in &emitter.model_instances {
-                                for (e, _) in &slot.meshes {
-                                    scratch.hides.borrow_local_mut().push(*e);
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    emitter.gated = false;
-                } else if !is_booth && !emitter.draining {
-                    // Entity-owned emitters carry no `EmitterFade`, and vmangos streams transports
-                    // map-wide, so the far-clip wall applies to them too: the reference ticks particles
-                    // only in the animate step of a model the frame draws. Exempt: booth emitters (their
-                    // own camera), draining ones (a frozen pool never empties), a vanished owner (it
-                    // drains). The subject is the owner's live position.
-                    let subject = match emitter.owner {
-                        Some(o) => owners.at(o),
-                        None => Some(emitter.anchor_pos),
-                    };
-                    // And the owner's own draw verdict: an emitter is a world root, so a hide on its
-                    // model's hierarchy never reaches it.
-                    let owner_hidden = emitter.owner.is_some_and(|o| owners.hidden(o));
-                    if let Some(at) = subject {
-                        if owner_hidden
-                            || !crate::view::within_farclip(farclip, cam_pos, cam_fwd, at, 0.0)
-                        {
-                            if !emitter.gated {
-                                emitter.gated = true;
-                                for slot in &emitter.model_instances {
-                                    for (e, _) in &slot.meshes {
-                                        scratch.hides.borrow_local_mut().push(*e);
-                                    }
-                                }
-                            }
-                            return;
-                        }
-                        emitter.gated = false;
-                    }
-                }
-                // The draw alpha this cloud's particles take, computed before the field walk
-                // borrows the emitter: the model's render alpha (`+0x178` into model `+0x198` at
-                // `0x82f26e`, clamped into `emitter+0x130` at `0x830c05`), the distance fade, or
-                // the model frame's pane alpha on a UI pane.
-                let draw_alpha = emitter.draw_alpha(
-                    emitter.alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
-                    fade.map_or(1.0, |f| f.distance_alpha(cam_pos)),
-                );
                 let ParticleEmitter {
                     def,
                     ride,
@@ -668,9 +537,9 @@ pub(super) fn simulate_particles(
                     owner,
                     on_owner_loss,
                     draining,
-                    alpha_src: _,
+                    alpha_src,
                     alpha,
-                    pane_alpha: _,
+                    pane_alpha,
                     anchor,
                     anchor_pos,
                     particles,
@@ -681,6 +550,8 @@ pub(super) fn simulate_particles(
                     inherit_accum,
                     inherit_vel,
                     gate_prev,
+                    params_now,
+                    rate_now,
                     age,
                     host,
                     seq,
@@ -694,45 +565,21 @@ pub(super) fn simulate_particles(
                     children,
                     geometry: _,
                     model_instances,
-                    gated: _,
-                    frozen: _,
+                    link_root,
+                    gated,
+                    frozen,
                     clip,
                     gpu_template,
                 } = &mut *emitter;
-                // The water test's model frame, before `anchor` is shadowed: the instance root. A joint
-                // owner only seeds the room walk, as a joint's transform is not the instance matrix.
-                let water_model = (*anchor).or(*owner);
-                let water_gt = (*anchor).and_then(|e| owners.transforms.get(e).ok().copied());
-                let water_bound = *water_bound;
-                *age += dt;
-                let (clock_seq, elapsed_s) = match *host {
-                    Some(h) => match hosts
-                        .get(h)
-                        .ok()
-                        .and_then(|(p, a)| crate::doodad_anim::playing_seq(p, a))
-                    {
-                        Some((s, t)) => {
-                            *seq = Some(s);
-                            (Some(s), t)
-                        }
-                        None => (*seq, 0.0),
-                    },
-                    None => (*seq, *age),
-                };
-                // The global-sequence cursor: the spawn age is `sceneNow − attach`.
-                let gseq_now = f64::from(*age);
-                // `anchored` is world mode (file flag `0x10` clear); see [`Particle`].
-                let anchored = !def.model_space();
-
                 // 0. Track a streamed owner's transform; once it is gone, free or drain per
-                //    `on_owner_loss`.
+                //    `on_owner_loss`, whatever the animate list or a freeze says: the reference
+                //    frees a model's emitters in its destructor.
                 if let Some(o) = *owner {
                     match owners.transforms.get(o) {
                         Ok(gt) => *placement = gt.compute_transform(),
                         Err(_) => {
                             *owner = None;
                             match *on_owner_loss {
-                                // The reference frees a model's emitters in its destructor: nothing drains.
                                 OwnerLoss::Free => {
                                     for slot in model_instances.iter() {
                                         for (e, _) in &slot.meshes {
@@ -761,6 +608,141 @@ pub(super) fn simulate_particles(
                         }
                     }
                 }
+                // The scene animate list's membership: a linked model's emitters tick
+                // (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`); unlinked they freeze. An
+                // attached child model's slot byte is the parent's attachment visibility track
+                // (`0x82e550` -> `0x82e5b8`, read at `0x828f50`/`0x828f57`, called at `0x828f5e`).
+                let root = (*link_root).or(*anchor).or(*owner);
+                let linked = root.is_none_or(|r| owners.links.linked(r))
+                    && match (*link_root, *anchor) {
+                        (Some(parent), Some(model)) if parent != model => {
+                            owners.links.shown(model, shared_now)
+                        }
+                        _ => true,
+                    };
+                // A placed doodad's gated emitter stays gated while no cull links its model.
+                if *gated
+                    && !linked
+                    && owner.is_none()
+                    && fade.is_some()
+                    && layers.is_none()
+                    && !*draining
+                {
+                    return;
+                }
+                // The camera the quads face, the LOD measures from and the draw targets: a booth-layered
+                // emitter's booth camera, else the world camera.
+                let booth = layers
+                    .filter(|l| !l.intersects(&RenderLayers::default()))
+                    .and_then(|l| booth_cams.iter().find(|(_, _, cl, ..)| cl.intersects(l)));
+                let is_booth = booth.is_some();
+                // A frozen scene holds pool and age, pushes no quads, and hides model instances once.
+                if scene_frozen(booth.map(|(_, _, _, c)| c.is_active), *frozen, *draining) {
+                    if !*gated {
+                        *gated = true;
+                        for slot in model_instances.iter() {
+                            for (e, _) in &slot.meshes {
+                                scratch.hides.borrow_local_mut().push(*e);
+                            }
+                        }
+                    }
+                    return;
+                }
+                // Unlinked: the owner model is not in this frame's scene animate list, so the
+                // reference's effect pass (`0x821bfd` -> `0x828a00`) never reaches it; pool and age
+                // freeze (`[obj+0x88]` accumulates nothing) and resume with one frame's dt. A
+                // draining pool never freezes, or it could never empty.
+                if !linked && !*draining {
+                    if !*gated {
+                        *gated = true;
+                        for slot in model_instances.iter() {
+                            for (e, _) in &slot.meshes {
+                                scratch.hides.borrow_local_mut().push(*e);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if is_booth {
+                    *gated = false;
+                }
+                let (draw_cam, e_cam_pos, e_right, e_up) = match booth {
+                    Some((cam_entity, tf, ..)) => {
+                        let (_, rot, _) = tf.to_scale_rotation_translation();
+                        (cam_entity, tf.translation(), rot * Vec3::X, rot * Vec3::Y)
+                    }
+                    None => (world_cam, cam_pos, cam_right, cam_up),
+                };
+                // A linked model's emitters tick whether the culls kept it or not, and one they left
+                // out draws nothing: the effect pass updates them (`0x828eca`) and then tests the
+                // model's draw bits (`0x828eda`, `0x828f05`). Its model instances hide once.
+                let drawn = if fade.is_some() {
+                    // A placed doodad's: its model's own cull.
+                    root.is_none_or(|r| owners.links.drawn(r))
+                } else if !is_booth && !*draining {
+                    // Entity-owned emitters carry no `EmitterFade`, and vmangos streams transports
+                    // map-wide, so the far-clip wall bounds their draw too. Exempt: booth emitters
+                    // (their own camera), draining ones (a frozen pool never empties), a vanished
+                    // owner (it drains). The subject is the owner's live position.
+                    let subject = match *owner {
+                        Some(o) => owners.at(o),
+                        None => Some(*anchor_pos),
+                    };
+                    // And the owner's own draw verdict and its model's: an emitter is a world root,
+                    // so no hide or cull on its model's hierarchy reaches it.
+                    let model_drawn = owner.is_none_or(|o| owners.drawn(o))
+                        && root.is_none_or(|r| owners.links.drawn(r));
+                    // The unit visibility check's hidden result clears the base model's
+                    // particle-list bit (`0x4f8e7e`-`0x4f8e8c`), so its own emitters draw nothing.
+                    let model_hidden = alpha_src.is_some_and(|a| owners.model_hidden(a));
+                    subject.is_none_or(|at| {
+                        model_drawn
+                            && !model_hidden
+                            && crate::view::within_farclip(farclip, cam_pos, cam_fwd, at, 0.0)
+                    })
+                } else {
+                    true
+                };
+                if drawn {
+                    *gated = false;
+                } else if !*gated {
+                    *gated = true;
+                    for slot in model_instances.iter() {
+                        for (e, _) in &slot.meshes {
+                            scratch.hides.borrow_local_mut().push(*e);
+                        }
+                    }
+                }
+                // The water test's model frame, before `anchor` is shadowed: the instance root. A joint
+                // owner only seeds the room walk, as a joint's transform is not the instance matrix.
+                let water_model = (*anchor).or(*owner);
+                let water_gt = (*anchor).and_then(|e| owners.transforms.get(e).ok().copied());
+                let water_bound = *water_bound;
+                *age += dt;
+                // The tracks sample the emitter's own bone state (array at model+0x94, stride 0xac, indexed at `0x82d377`/`0x82d37d`): primary slot/time, plus the secondary slot/time and blend factor the float tracks mix by (`0x82b3ca`-`0x82b447`).
+                let clock = match *host {
+                    Some(h) => match hosts.get(h) {
+                        Ok(host) => {
+                            let clock = crate::scene_list::AttachmentPose::from_host(host)
+                                .bone_play(def.bone, shared_now);
+                            match clock.seq {
+                                Some(s) => {
+                                    *seq = Some(s);
+                                    clock
+                                }
+                                None => benilla_formats::TrackClock::primary(*seq, 0.0),
+                            }
+                        }
+                        Err(_) => benilla_formats::TrackClock::primary(*seq, 0.0),
+                    },
+                    None => benilla_formats::TrackClock::primary(*seq, *age),
+                };
+                let (clock_seq, elapsed_s) = (clock.seq, clock.time);
+                // The global-sequence cursor: the spawn age is `sceneNow − attach`.
+                let gseq_now = f64::from(*age);
+                // `anchored` is world mode (file flag `0x10` clear); see [`Particle`].
+                let anchored = !def.model_space();
+
                 if *draining
                     && particles.is_empty()
                     && children.iter().all(|c| c.particles.is_empty())
@@ -773,8 +755,31 @@ pub(super) fn simulate_particles(
                     scratch.despawns.borrow_local_mut().push(entity);
                     return;
                 }
-                // Dormant: nothing live, nothing draining, not emitting at this clock. Judged after the
-                // owner-loss and drain blocks and the clock, which must run every frame.
+                // The draw alpha this cloud's particles take: the model's render alpha (`+0x178`
+                // into model `+0x198` at `0x82f26e`, clamped into `emitter+0x130` at `0x830c05`),
+                // the distance fade, or the model frame's pane alpha on a UI pane.
+                *alpha = super::emitter_alpha(
+                    alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
+                    fade.map_or(1.0, |f| f.distance_alpha(cam_pos)),
+                    *pane_alpha,
+                );
+                // The model's animate pass arms `model+0x90` once it runs at full alpha
+                // (`0x828f6d` compares `+0x198` with 1.0, `0x828f7b` stores 1), per model, not per
+                // emitter: its own emitters hold every track sample while the enable byte is zero
+                // (`0x82d3e3`-`0x82d3f3`). A child cloud belongs to the recursion model its emitter
+                // created (`0x97aeb0` -> `0x97ae00`), which never joins the animate list.
+                let host_model = (*alpha_src).or(*anchor).or(*link_root).or(*owner);
+                let model_host = host_model.unwrap_or(entity);
+                if owners.model_alive(model_host)
+                    && *alpha >= 1.0
+                    && !owners.animated_full_alpha(model_host)
+                {
+                    scratch.armed.borrow_local_mut().push(model_host);
+                }
+                let model_armed = owners.animated_full_alpha(model_host);
+                // Dormant: the reference's effect pass skips an inactive emitter (`0x830c2f`,
+                // `+0x85` clear): nothing live, not draining and not emitting at this clock, which
+                // must run every frame.
                 if particles.is_empty()
                     && !*draining
                     && children.iter().all(|c| c.particles.is_empty())
@@ -782,7 +787,6 @@ pub(super) fn simulate_particles(
                 {
                     return;
                 }
-                *alpha = draw_alpha;
                 // The model's live translation, or the last known while the pool drains.
                 match *anchor {
                     Some(a) => {
@@ -881,8 +885,19 @@ pub(super) fn simulate_particles(
 
                 // Every track samples per frame on the current sequence's clock: a hosted emitter's
                 // host's playing sequence and clip time, else its slot on the spawn-age clock. Births
-                // read the frame's values (Frost Nova's radius grows with its ring).
-                let now = def.params.sample(clock_seq, elapsed_s, gseq_now);
+                // read the frame's values (Frost Nova's radius grows with its ring). A zero enable
+                // byte once the model has animated at full alpha holds every sampled track
+                // (`0x82d3e3`-`0x82d3f3`).
+                let gate_on = def.timing.emitting(clock_seq, elapsed_s, gseq_now);
+                let (now, base_rate) = if model_armed && !gate_on {
+                    (*params_now, *rate_now)
+                } else {
+                    let now = def.params.sample_at(clock, gseq_now);
+                    let rate = def.timing.rate_at(clock, gseq_now);
+                    *params_now = now;
+                    *rate_now = rate;
+                    (now, rate)
+                };
 
                 // 1. Integrate the live pool ([`integrate_particle`]): up is WoW +Z in model mode and Bevy
                 //    +Y in world mode; gravity is read live each frame, as the reference does.
@@ -913,8 +928,8 @@ pub(super) fn simulate_particles(
                 //    (file +0x1dc) gates new births only. The reference's one particle distance
                 //    mechanism is this emission LOD: × clamp(1 − (camDist − 50)·0.02, 0.25, 1), then ×
                 //    `particleDensity`.
-                let emitting = !*draining && def.timing.emitting(clock_seq, elapsed_s, gseq_now);
-                let rate = vary_rate(def, def.timing.rate(clock_seq, elapsed_s, gseq_now), rng);
+                let emitting = !*draining && gate_on;
+                let rate = vary_rate(def, base_rate, rng);
                 let dist_lod = (1.0 - (placement.translation.distance(e_cam_pos) - 50.0) * 0.02)
                     .clamp(0.25, 1.0);
                 let burst = accumulate_emission(
@@ -1004,18 +1019,14 @@ pub(super) fn simulate_particles(
                     particles.push(rolls.particle(def, now.lifespan, pos, vel, age, phase));
                 }
 
-                // 2b. Children drive off the post-birth pool on their own tracks, slot 0 on
-                //     the parent's age; a draining parent stops driving them.
+                // 2b. Children drive off the post-birth pool with the values their emitters were
+                //     built with: their recursion model never animates (`0x97aeb0` creates it
+                //     through the scene, `0x97ae00` takes up to 4 emitters and sets flag 0x1), so
+                //     no track is ever sampled for them. A draining parent stops driving them.
                 for child in children.iter_mut() {
-                    // A child cloud is its own fresh instance: its gseq cursor is its own age.
-                    let c_emitting =
-                        !*draining && child.def.timing.emitting(None, *age, f64::from(*age));
-                    let c_rate = vary_rate(
-                        &child.def,
-                        child.def.timing.rate(None, *age, f64::from(*age)),
-                        &mut child.rng,
-                    );
-                    let c_now = child.def.params.sample(None, *age, f64::from(*age));
+                    let c_emitting = !*draining;
+                    let (c_now, c_rate_base) = (child.built_params, child.built_rate);
+                    let c_rate = vary_rate(&child.def, c_rate_base, &mut child.rng);
                     drive_child(
                         child,
                         &c_now,
@@ -1038,6 +1049,11 @@ pub(super) fn simulate_particles(
                         child.def.lifespan_vary,
                     );
                     integrate_pool(&mut child.particles, &c_env);
+                }
+
+                // Linked but outside the draw set: the pool ticked this frame, nothing draws.
+                if *gated {
+                    return;
                 }
 
                 // 3. Expand each pool once its texture is resident, never the fallback. The anchor is
@@ -1259,6 +1275,12 @@ pub(super) fn simulate_particles(
     }
     for e in scratch.despawns.drain() {
         commands.entity(e).despawn();
+    }
+    for e in scratch.armed.drain() {
+        // `try_insert`: the host may carry a same-frame despawn already queued.
+        commands
+            .entity(e)
+            .try_insert(crate::model_fade::ModelAnimatedFullAlpha);
     }
     // Index every walked job by `(entity, thread_slot, item_idx)` and sort the 16-byte keys
     // instead of moving 600-byte job structs; the per-thread Vecs keep their allocations.
@@ -1551,12 +1573,12 @@ pub(super) struct WalkScratch {
     hides: bevy::utils::Parallel<Vec<Entity>>,
     /// Emitters, and their instances, freed or drained empty this frame.
     despawns: bevy::utils::Parallel<Vec<Entity>>,
+    /// Host models that completed an animate at full alpha this frame (`0x828f7b`).
+    armed: bevy::utils::Parallel<Vec<Entity>>,
     /// The drawn pools, with their draws.
     walked: bevy::utils::Parallel<Vec<(ExpandJob, CommitJob)>>,
     /// Reusable entity-sorted `(entity, thread_idx, item_idx)` keys indexing [`Self::walked`].
     order: Vec<(Entity, u32, u32)>,
-    /// Last frame's `(cam_pos, cam_rot, farclip_bits, camera_instance)` for stationary cull skip.
-    last_cam: Option<(Vec3, Quat, u32, Option<Entity>)>,
     /// Per-range GPU particle pack tasks, split so large emitters fan out across threads.
     gpu_slices: Vec<GpuPackSlice>,
     /// CPU-expanded draws waiting on Pass 3.

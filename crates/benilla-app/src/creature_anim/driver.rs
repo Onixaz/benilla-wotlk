@@ -274,6 +274,7 @@ type UnitData = (
     &'static mut AnimationPlayer,
     &'static mut AnimationTransitions,
     &'static mut AnimDriver,
+    Option<&'static mut benilla_world::rig_anim::SecondaryAnimNodes>,
     Option<&'static Spline>,
     Option<&'static RemoteMotion>,
     Option<&'static MovementState>,
@@ -666,6 +667,7 @@ fn drive_unit(
         mut player,
         mut tr,
         mut drv,
+        secondaries,
         spline,
         remote,
         movement,
@@ -2144,6 +2146,19 @@ fn drive_unit(
         && nock_latched
     {
         commands.entity(entity).remove::<super::NockLatch>();
+    }
+    // A wound flinch and a retiring key-bone clip play the bone's secondary blend; the attachment
+    // sample reads the bone state's primary sequence only (`0x82b280`).
+    if let Some(mut secondaries) = secondaries {
+        let want = benilla_world::rig_anim::SecondaryAnimNodes {
+            nodes: [
+                drv.wound.map(|wd| wd.node),
+                drv.overlay_fade.and_then(|f| f.out),
+            ],
+        };
+        if *secondaries != want {
+            *secondaries = want;
+        }
     }
 }
 

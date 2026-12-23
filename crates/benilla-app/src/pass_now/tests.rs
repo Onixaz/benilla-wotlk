@@ -1,13 +1,8 @@
 //! Each helper against the Bevy pass it stands for: the helper sets the value, the pass then runs
 //! on the same input, and the two agree.
 
-use std::any::TypeId;
-
 use bevy::camera::primitives::{Aabb, Frustum};
-use bevy::camera::visibility::{
-    RenderLayers, ViewVisibility, VisibilityClass, VisibilityPlugin, VisibilitySystems,
-    VisibleEntities,
-};
+use bevy::camera::visibility::{VisibilityPlugin, VisibilitySystems};
 use bevy::camera::{
     Camera, ImageRenderTarget, PerspectiveProjection, Projection, RenderTarget, Viewport,
 };
@@ -16,7 +11,7 @@ use bevy::transform::{TransformPlugin, TransformSystems};
 
 use super::*;
 
-/// Bevy's transform and visibility passes, with the frusta, on their own.
+/// Bevy's transform, bounds and frustum passes, on their own.
 fn pass_app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -61,7 +56,7 @@ fn the_pose_walk_matches_the_transform_pass() {
     let world = app.world_mut();
     *world.get_mut::<Transform>(root).unwrap() = tf(-4.0, 0.5, 7.0, 2.0, 1.5);
     *world.get_mut::<Transform>(leaf).unwrap() = tf(1.0, 1.0, 1.0, 0.1, 3.0);
-    settle_tree_in(world, root);
+    place_tree_in(world, root);
     let ours: Vec<GlobalTransform> = [root, child, leaf, other]
         .iter()
         .map(|e| *app.world().get::<GlobalTransform>(*e).unwrap())
@@ -230,216 +225,10 @@ fn a_window_camera_takes_a_resolution_written_straight_into_the_window() {
     );
 }
 
-fn class() -> VisibilityClass {
-    {
-        let mut c = VisibilityClass::default();
-        c.push(TypeId::of::<Mesh3d>());
-        c
-    }
-}
-
-fn subject(app: &mut App, at: Vec3, layer: usize, vis: Visibility) -> Entity {
-    app.world_mut()
-        .spawn((
-            Transform::from_translation(at),
-            vis,
-            class(),
-            Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
-            RenderLayers::layer(layer),
-        ))
-        .id()
-}
-
-fn view_camera(app: &mut App, layer: usize) -> Entity {
-    app.world_mut()
-        .spawn((
-            Camera::default(),
-            Projection::from(PerspectiveProjection {
-                fov: 0.8,
-                aspect_ratio: 1.0,
-                near: 0.1,
-                far: 50.0,
-                ..default()
-            }),
-            Transform::from_xyz(0.0, 0.0, 10.0),
-            Frustum::default(),
-            VisibleEntities::default(),
-            RenderLayers::layer(layer),
-        ))
-        .id()
-}
-
-fn seen_set(w: &World, cam: Entity) -> Vec<Entity> {
-    let mut set = w
-        .get::<VisibleEntities>(cam)
-        .unwrap()
-        .get(TypeId::of::<Mesh3d>())
-        .to_vec();
-    set.sort();
-    set
-}
-
-/// A view moved, switched on, and its subjects moved, hidden and shown after the check: its set
-/// and each subject's flag equal the check's own.
+/// A subtree spawned after the passes and placed: its transforms and bounds equal the passes' own.
 #[test]
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn the_view_check_matches_the_visibility_check() {
+fn a_placed_spawn_matches_the_passes() {
     let mut app = pass_app();
-    let cam = view_camera(&mut app, 3);
-    let other = view_camera(&mut app, 0);
-    let a = subject(&mut app, Vec3::ZERO, 3, Visibility::Inherited);
-    let b = subject(
-        &mut app,
-        Vec3::new(30.0, 0.0, 0.0),
-        3,
-        Visibility::Inherited,
-    );
-    let c = subject(&mut app, Vec3::new(1.0, 1.0, 0.0), 3, Visibility::Hidden);
-    let d = subject(
-        &mut app,
-        Vec3::new(0.0, -1.0, 0.0),
-        0,
-        Visibility::Inherited,
-    );
-    // In the moved view's frustum, off its layer.
-    let _off_layer = subject(
-        &mut app,
-        Vec3::new(25.0, -1.0, 0.0),
-        0,
-        Visibility::Inherited,
-    );
-    app.world_mut().get_mut::<Camera>(cam).unwrap().is_active = false;
-    app.update();
-    let world = app.world_mut();
-    world.get_mut::<Camera>(cam).unwrap().is_active = true;
-    *world.get_mut::<Transform>(cam).unwrap() = Transform::from_xyz(25.0, 0.0, 10.0);
-    *world.get_mut::<Visibility>(c).unwrap() = Visibility::Inherited;
-    *world.get_mut::<Visibility>(a).unwrap() = Visibility::Hidden;
-    *world.get_mut::<Transform>(b).unwrap() = Transform::from_xyz(26.0, 1.0, 0.0);
-    for e in [cam, a, b, c, d] {
-        settle_tree_in(world, e);
-    }
-    world
-        .run_system_once(
-            move |mut views: Query<(
-                &Camera,
-                &Projection,
-                &GlobalTransform,
-                &mut Frustum,
-                Option<&RenderLayers>,
-                &mut VisibleEntities,
-            )>,
-                  mut subjects: Query<Subject, (With<RenderLayers>, Without<Camera>)>| {
-                let (camera, projection, global, mut frustum, layers, mut visible) =
-                    views.get_mut(cam).unwrap();
-                *frustum = frustum_of(projection, global);
-                let view = View {
-                    frustum: &frustum,
-                    layers,
-                    no_cpu_culling: false,
-                };
-                check_view(camera, &view, &mut visible, &mut subjects);
-            },
-        )
-        .unwrap();
-    let flags = |w: &World| [a, b, c, d].map(|e| w.get::<ViewVisibility>(e).unwrap().get());
-    let ours = (
-        seen_set(app.world(), cam),
-        seen_set(app.world(), other),
-        flags(app.world()),
-    );
-    app.update();
-    let bevy = (
-        seen_set(app.world(), cam),
-        seen_set(app.world(), other),
-        flags(app.world()),
-    );
-    assert_eq!(ours.0, bevy.0);
-    assert_eq!(ours.1, bevy.1);
-    // A subject only the moved view sees: its flag is the check's.
-    assert_eq!([ours.2[1], ours.2[2]], [bevy.2[1], bevy.2[2]]);
-    assert_eq!(ours.2[0], bevy.2[0], "the hidden subject's flag drops");
-}
-
-/// One subject moved into and out of every active view: its place in each set and its flag equal
-/// the check's own.
-#[test]
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn the_subject_check_matches_the_visibility_check() {
-    let mut app = pass_app();
-    let near = view_camera(&mut app, 0);
-    let far = view_camera(&mut app, 0);
-    app.world_mut()
-        .get_mut::<Transform>(far)
-        .unwrap()
-        .translation
-        .x = 40.0;
-    // Over the subject, on another layer.
-    let off_layer = view_camera(&mut app, 5);
-    let s = subject(&mut app, Vec3::ZERO, 0, Visibility::Inherited);
-    let _fixed = subject(&mut app, Vec3::new(0.5, 0.0, 0.0), 0, Visibility::Inherited);
-    app.update();
-    for to in [
-        Vec3::new(40.0, 0.0, 0.0),
-        Vec3::new(400.0, 0.0, 0.0),
-        Vec3::ZERO,
-    ] {
-        let world = app.world_mut();
-        world.get_mut::<Transform>(s).unwrap().translation = to;
-        world
-            .run_system_once(
-                move |mut views: Query<ViewNode>,
-                      mut subjects: Query<
-                    (
-                        &Transform,
-                        &mut GlobalTransform,
-                        &InheritedVisibility,
-                        &mut ViewVisibility,
-                        Option<&VisibilityClass>,
-                        Option<&RenderLayers>,
-                        Option<&Aabb>,
-                    ),
-                    Without<Camera>,
-                >| {
-                    let (local, mut global, flag, mut seen, class, layers, aabb) =
-                        subjects.get_mut(s).unwrap();
-                    *global = propagated(None, local);
-                    let subject = Seen {
-                        inherited: flag.get(),
-                        layers,
-                        aabb,
-                        global: &global,
-                        no_frustum_culling: false,
-                    };
-                    check_subject(&mut views, s, &subject, class, &mut seen);
-                },
-            )
-            .unwrap();
-        let w = app.world();
-        let ours = (
-            seen_set(w, near),
-            seen_set(w, far),
-            seen_set(w, off_layer),
-            w.get::<ViewVisibility>(s).unwrap().get(),
-        );
-        app.update();
-        let w = app.world();
-        let bevy = (
-            seen_set(w, near),
-            seen_set(w, far),
-            seen_set(w, off_layer),
-            w.get::<ViewVisibility>(s).unwrap().get(),
-        );
-        assert_eq!(ours, bevy, "at {to}");
-    }
-}
-
-/// A subtree spawned after the passes and settled: its transforms, flags, bounds and places in
-/// the views equal the passes' own.
-#[test]
-fn a_settled_spawn_matches_the_passes() {
-    let mut app = pass_app();
-    let cam = view_camera(&mut app, 0);
     let mesh = app
         .world_mut()
         .resource_mut::<Assets<Mesh>>()
@@ -478,24 +267,21 @@ fn a_settled_spawn_matches_the_passes() {
                     ChildOf(root),
                 ))
                 .id();
-            commands.entity(root).queue(settle);
+            commands.entity(root).queue(place);
             [root, a, b, c]
         })
         .unwrap();
     let snap = |w: &World| {
-        let per: Vec<_> = spawned
+        spawned
             .iter()
             .map(|e| {
                 let n = w.entity(*e);
                 (
                     *n.get::<GlobalTransform>().unwrap(),
-                    *n.get::<InheritedVisibility>().unwrap(),
-                    n.get::<ViewVisibility>().unwrap().get(),
                     n.get::<Aabb>().copied(),
                 )
             })
-            .collect();
-        (per, seen_set(w, cam))
+            .collect::<Vec<_>>()
     };
     let ours = snap(app.world());
     app.update();

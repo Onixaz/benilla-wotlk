@@ -218,12 +218,13 @@ fn insert_pick_marker(
 
 impl<'a> PartMaterials<'a> {
     /// This batch's [`FadeSet`], the handles the appear and despawn ramps feather through.
-    pub(super) fn fade_set(&self) -> FadeSet<'a> {
+    pub(super) fn fade_set(&self, always_transparent: bool) -> FadeSet<'a> {
         FadeSet {
             steady: self.steady,
             blend: self.fade_blend,
             bake_blend: self.bake_blend,
             zfill: self.zfill,
+            always_transparent,
         }
     }
 }
@@ -288,7 +289,7 @@ pub(super) fn spawn_part(
         Some(o) => o.borrow(),
         None => part_materials(part, dress.char_mats),
     };
-    let set = mats.fade_set();
+    let set = mats.fade_set(part.geometry.always_transparent);
     // A fresh part spawns on its blend twin at alpha ≈0 and a joiner at the ramp's current alpha,
     // so neither flashes for a frame before `apply_render_fade` ramps linearly (`0x743e10`).
     let effective = PartFade::resolve(dress.fade, &set);
@@ -338,6 +339,14 @@ pub(super) fn spawn_part(
         child.insert(group);
     }
     insert_pick_marker(&mut child, dress.kind, part.geometry.hit_skip);
+    // The unit's base model batches carry its flag `0x4000` hide (`0x73e3e1`-`0x73e3fe`); an
+    // attached model's do not.
+    if matches!(dress.kind, ModelKind::Creature) {
+        child.insert(benilla_world::model_render::BaseModelPart {
+            unit: dress.unit,
+            hidden: false,
+        });
+    }
     // Every part gets a tag, the instance slot and the live alpha: the slot is the instance's
     // identity (the tint reads it), not a skinning detail.
     child.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
@@ -350,8 +359,8 @@ pub(super) fn spawn_part(
     }
     if dress.rigged && part.skinned_mesh.is_some() {
         // The reference elects one sphere per object each frame, never one per batch, so the root's
-        // election owns the view cull (`exterior_cull`) and `NoFrustumCulling` keeps Bevy's
-        // per-part test away. The `Aabb` then serves only the picker: the idle's authored CAaBox,
+        // verdict owns the view cull (`0x793060`) and `NoFrustumCulling` keeps the view fill's
+        // box test away. The `Aabb` then serves only the picker: the idle's authored CAaBox,
         // else the build-time bind box, which `calculate_bounds` leaves alone on a
         // `NoFrustumCulling` entity.
         let picker_aabb = dress.idle_aabb.or(part.aabb);
@@ -405,7 +414,7 @@ fn spawn_billboard_part(
         Some(o) => o.borrow(),
         None => part_materials(part, dress.char_mats),
     };
-    let set = mats.fade_set();
+    let set = mats.fade_set(part.geometry.always_transparent);
     let anchor = commands
         .spawn((
             Transform::default(),
@@ -461,6 +470,12 @@ fn spawn_billboard_part(
         card.insert(sort);
     }
     insert_pick_marker(&mut card, dress.kind, part.geometry.hit_skip);
+    if matches!(dress.kind, ModelKind::Creature) {
+        card.insert(benilla_world::model_render::BaseModelPart {
+            unit: dress.unit,
+            hidden: false,
+        });
+    }
     // The unit's instance slot, though the card is never skinned: a tinted unit tints its cards.
     card.insert(MeshTag(benilla_world::mesh_tag::spawn_tag(
         dress.inst_slot,

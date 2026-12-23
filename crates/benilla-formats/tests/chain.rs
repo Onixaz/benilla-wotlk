@@ -110,7 +110,7 @@ fn the_trigger_creature_still_carries_the_attachments_its_visible_self_rides() {
     let bytes = benilla_formats::read_m2(&chain, "Creature\\InvisibleStalker\\InvisibleStalker.m2")
         .expect("read InvisibleStalker.m2");
     let attach = benilla_formats::parse_m2_attachments(&bytes);
-    let at = |id: u16| attach.iter().find(|a| a.id == id).copied();
+    let at = |id: u16| attach.iter().find(|a| a.id == id).cloned();
 
     let hand = at(1).expect("HandRight (1) — the drawn mainhand, where the axe hangs");
     assert!(

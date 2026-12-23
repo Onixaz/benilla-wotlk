@@ -519,9 +519,9 @@ pub(crate) fn log_blob_vis(
         &GlobalTransform,
         Option<&Aabb>,
         &Visibility,
-        &InheritedVisibility,
         &ViewVisibility,
     )>,
+    shown: crate::scene_draw::SceneShown,
 ) {
     static UIDS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
     let uids = UIDS.get_or_init(|| {
@@ -534,7 +534,7 @@ pub(crate) fn log_blob_vis(
         return;
     }
     *last = now;
-    for (e, obj, xf, aabb, vis, inh, view) in &q {
+    for (e, obj, xf, aabb, vis, view) in &q {
         if obj.label != "static-merge" && !uids.contains(&obj.id) {
             continue;
         }
@@ -554,7 +554,7 @@ pub(crate) fn log_blob_vis(
             h.x,
             h.y,
             h.z,
-            inh.get(),
+            shown.shown(e),
             view.get(),
         );
     }
@@ -741,6 +741,8 @@ mod tests {
             spawned: true,
             doodad_set: 0,
             name_set: 0,
+            mddf_flags: 0,
+            placement_order: 0,
             doodads: Vec::new(),
             portal_instance,
             refs: 1,

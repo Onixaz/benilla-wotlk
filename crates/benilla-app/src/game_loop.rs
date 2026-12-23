@@ -253,10 +253,11 @@ pub(crate) enum PostPaint {
     /// `0x77effe`): the sorted models' update (`0x793450` at `0x79ab2f`), which models animate,
     /// their fade, tilt and the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
     /// advance (`0x81c9c0` at `0x79ac08`), its key walk and the units' key handlers, then the
-    /// animate (`0x821a20` at `0x79ac13`) posing the bones, Bevy's transform propagation, the cull,
-    /// the joints, the cards and effects on them and the camera-anchored sky, then the models' draw
-    /// callbacks and the spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at
-    /// `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
+    /// animate (`0x821a20` at `0x79ac13`) sampling, composing and culling the batch alpha and
+    /// posing the bones, Bevy's transform propagation, the cull, the joints, the cards and
+    /// effects on them and the camera-anchored sky, then the models' draw callbacks and the spell
+    /// visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
+    /// [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
     /// The render, in its steps ([`RenderStep`]).
     Render,
@@ -692,11 +693,10 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain(),
         );
-        // The scene's shows and hides land ahead of Bevy's visibility pass, which the render reads.
+        // The scene's culls, shows and hides land ahead of the views' fill, which the render reads.
         app.configure_sets(
             PostUpdate,
-            PostPaint::Scene
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            PostPaint::Scene.before(benilla_world::scene_draw::ViewFill),
         );
         app.configure_sets(
             PostUpdate,
@@ -709,6 +709,14 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain()
                 .in_set(PostPaint::Render),
+        );
+        // The model frames', booths' and minimap's views list what the steps above built.
+        app.configure_sets(
+            PostUpdate,
+            benilla_world::scene_draw::LayerFill
+                .in_set(PostPaint::Render)
+                .after(RenderStep::Layers)
+                .before(RenderStep::Read),
         );
         app.add_systems(
             Update,
@@ -1113,7 +1121,7 @@ pub(crate) fn fixture_paint_tail(app: &mut App, scene: &[bevy::ecs::schedule::In
 /// the frame's drawn set; the plates seated ahead of the UI's batches; the append lane and the
 /// glue pane's scene where the batches render; the loading cover and the fade; the instruments
 /// last.
-fn map_post_sets(app: &mut App) {
+pub(crate) fn map_post_sets(app: &mut App) {
     use benilla_world::water_fx;
     app.configure_sets(
         PostUpdate,
@@ -1123,8 +1131,8 @@ fn map_post_sets(app: &mut App) {
             // The scene render (`0x79a870`): the units' pre-animate in the sorted models
             // (`0x71fa90` at `0x73dadc`, from `0x793450` at `0x79ab2f`), the time advance
             // (`0x81c9c0` at `0x79ac08`) that steps the clocks and walks the keys, the units' key
-            // handlers inside that walk, then the animate (`0x821a20` at `0x79ac13`) that poses off
-            // them.
+            // handlers inside that walk, then the animate (`0x821a20` at `0x79ac13`) that poses
+            // and samples the batch alpha off them and composes it.
             (
                 crate::creature_anim::UnitPreAnimate
                     .after(benilla_world::schedule::SceneModels)

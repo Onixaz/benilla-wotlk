@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_world::model_fade::apply_render_fade;
+use benilla_world::scene_list::MapLinkOrder;
 use benilla_world::schedule::WorldStage;
 
 /// The per-display model cache: a display id's [`DisplayModel`] and its spawn parts.
@@ -322,6 +322,12 @@ impl Creatures {
         self.catalog.stand_height(display_id)
     }
 
+    /// A unit's box from its display's and its mount's model rows, `[min, max]` before scale, in
+    /// WoW model axes (`0x71ed80`).
+    pub(crate) fn unit_box(&self, display: Option<u32>, mount: Option<u32>) -> [[f32; 3]; 2] {
+        self.catalog.unit_box(display, mount)
+    }
+
     /// A display's footprint-decal parameters (yards, pre-scale); `None` leaves no prints.
     pub(crate) fn footprint(&self, display_id: u32) -> Option<benilla_formats::FootprintParams> {
         self.catalog.footprint(display_id)
@@ -513,12 +519,71 @@ pub(crate) struct CharCreate(pub(crate) CharCreateCatalog);
 #[component(storage = "SparseSet")]
 pub(crate) struct Arrival(pub(crate) f32);
 
-/// Stamp each net entity's [`Arrival`] the frame it streams in.
-fn stamp_arrivals(
+/// A unit whose map entity was made without the flag `0x800`, which the blob shadow's walk tests
+/// (`0x793a8e`): its template's `type_flags` had `0x2000000` as it was created (`0x743863`).
+#[derive(Component)]
+pub(crate) struct NoBlobShadow;
+
+/// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
+/// observer pushes them so the map link sequence keeps 12340's create order.
+#[derive(Resource, Default)]
+pub(crate) struct MapLinkQueue(Vec<Entity>);
+
+/// Note each new wire entity as it is created, in order, for [`stamp_arrivals`] to stamp its
+/// [`MapLinkOrder`].
+pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut queue: ResMut<MapLinkQueue>) {
+    queue.0.push(ev.entity);
+}
+
+/// The map entity list's two ends' keys: head-linked entities take decreasing negative keys,
+/// tail-linked ones increasing positive keys (`0x7c0670`).
+#[derive(Default)]
+pub(crate) struct MapLinkCursor {
+    head: i64,
+    tail: i64,
+}
+
+/// Stamp each net entity's [`Arrival`], [`MapLinkOrder`] and [`NoBlobShadow`] the frame it streams
+/// in, the link order in the order the entities were created.
+pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
+    mut cursor: Local<MapLinkCursor>,
+    queued: Option<ResMut<MapLinkQueue>>,
+    names: Option<Res<crate::names::NameCache>>,
+    nets: Query<(&NetEntity, Option<&crate::net::ObjectStore>)>,
     arrived: Query<Entity, (Added<NetEntity>, Without<Arrival>)>,
 ) {
+    if let Some(mut queued) = queued {
+        for entity in queued.0.drain(..) {
+            let Ok((net, store)) = nets.get(entity) else {
+                continue;
+            };
+            // Only a creature has a template record (`[unit+0x964]`, `0x72db11`); without one the flags are 0.
+            let type_flags = (net.kind == EntityKind::Unit)
+                .then(|| store.and_then(|s| s.0.object_entry()).zip(names.as_deref()))
+                .flatten()
+                .and_then(|(entry, n)| n.creature_record(entry))
+                .map_or(0, |r| r.type_flags);
+            // GameObjects, dynamic objects and units whose template `type_flags` has `0x400000`
+            // head-link the map entity list; other units and corpses tail-link it (`0x7c0670`,
+            // `0x743760`, `0x715d90`).
+            let heads = matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject)
+                || type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0;
+            let order = if heads {
+                cursor.head -= 1;
+                cursor.head
+            } else {
+                cursor.tail += 1;
+                cursor.tail
+            };
+            commands.entity(entity).try_insert(MapLinkOrder(order));
+            // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
+            if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {
+                commands.entity(entity).try_insert(NoBlobShadow);
+            }
+        }
+    }
     let now = time.elapsed_secs();
     for entity in &arrived {
         commands.entity(entity).insert(Arrival(now));
@@ -697,6 +762,7 @@ fn publish_world_units(
                 )
             }),
             link: link.map(|l| l.0),
+            head_links: net.kind == EntityKind::GameObject,
         };
         // Written only on a real change: its readers are change-detected.
         let same = current.is_some_and(|c| {
@@ -706,6 +772,7 @@ fn publish_world_units(
                 && c.height == want.height
                 && c.bound == want.bound
                 && c.link == want.link
+                && c.head_links == want.head_links
         });
         if !same {
             commands.entity(entity).insert(want);
@@ -730,12 +797,33 @@ fn publish_world_units(
     }
 }
 
+/// The unit pre-animate's systems (`0x73dab0`): the tint (`0x720db0` at `0x73dc1a`) and the
+/// base-model hide (`0x73e3e1`-`0x73e3fe`) in the sorted models' update.
+pub(crate) struct UnitPreAnimatePlugin;
+
+impl Plugin for UnitPreAnimatePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PostUpdate,
+            (
+                crate::aura_visual::apply_aura_tint.in_set(crate::creature_anim::UnitPreAnimate),
+                // The unit pre-animate's base-model hide (`0x73dab0` tail), ahead of the scene's
+                // draw walk (`0x821a20`).
+                apply_unit_base_model_hide.in_set(crate::creature_anim::UnitPreAnimate),
+            ),
+        );
+    }
+}
+
 /// Loads the display catalogs at startup and each frame gives every net entity its visual.
 pub(crate) struct EntitiesPlugin;
 
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<MapLinkQueue>()
+            .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
+        app.add_plugins(UnitPreAnimatePlugin);
         mount::register(app);
         mirror_image::register(app);
         live_display::register(app);
@@ -959,20 +1047,19 @@ impl Plugin for EntitiesPlugin {
             // the sorted models' update, ahead of the scene's animate (`0x79ac13`).
             conform::conform_units.in_set(benilla_world::schedule::SceneModels),
         )
-        // After every steady-state writer of the render-alpha field, before the self-avatar
-        // feather that overrides it. The model visibility it follows is the world's step, so the
-        // unit's alpha and the aura layer after it run there, not in the objects' display.
+        // The scene render's animate (`0x821a20` at `0x79ac13`): the unit's batch alpha on the
+        // colour alpha × weight the animate sampled, before the aura layer, the self feather and
+        // the visibility authority's skip of the composed product (`0x821ea3`-`0x821efd`).
         .add_systems(
-            Update,
+            PostUpdate,
             apply_unit_mat_alpha
-                .in_set(crate::game_loop::WorldStep::World)
-                .after(benilla_world::interior::classify_entity_interior)
-                .after(benilla_world::model_render::ModelVisSet)
-                .after(apply_render_fade)
+                .in_set(benilla_world::schedule::ModelAlphaComposeSet)
+                .after(benilla_world::model_fade::apply_render_fade)
                 .before(crate::player::apply_self_model_fade),
         )
-        // The aura CharProc layer (`crate::aura_visual`), after the steady-state alpha writers so
-        // its override lands, before the self feather, which folds the aura factor in itself.
+        // The aura CharProc layer's state (`crate::aura_visual`): in the world update, before the
+        // advance and the sorted models' pre-animate, so a rate freeze holds its clocks, the
+        // proc-15 fade due fires and the ramp's declared alpha publishes this frame.
         .add_systems(
             Update,
             (
@@ -980,22 +1067,28 @@ impl Plugin for EntitiesPlugin {
                 // base.
                 crate::aura_visual::refresh_base_alpha,
                 crate::aura_visual::drain_aura_procs,
-                // The kit plays' flash and fade, then this frame's flash colour and fade returns.
+                // The kit plays' flash and fade, then this frame's flash colour, each due fade
+                // return (`0x73dc1f`-`0x73dc46`, armed by `0x744030` at `0x73dc4e`) and the alpha
+                // application that follows it (`0x743ec0` at `0x73dc63`), off the one node list.
                 crate::aura_visual::play_body_procs,
                 crate::aura_visual::tick_body_procs,
-                // The unit's pre-animate updates its tint (`0x720db0` at `0x73dc1a`), then its fade
-                // (`0x744030` at `0x73dc4e`), off the one node list.
-                (
-                    crate::aura_visual::apply_aura_tint,
-                    crate::aura_visual::apply_aura_alpha,
-                )
-                    .chain(),
             )
                 .chain()
                 .in_set(crate::game_loop::WorldStep::World)
-                .after(apply_unit_mat_alpha)
+                // The objects' display arms an appear (`0x4d4b30` at `0x4faa74`) before the
+                // pre-animate absorbs it into the one ramp (`0x744030` at `0x73dc4e`).
+                .after(benilla_world::model_fade::arm_appear_fade)
                 // A missile's targeting kit plays and clears its procs in the visuals set.
-                .after(EntityVisualsSet)
+                .after(EntityVisualsSet),
+        )
+        // The scene render's animate: the aura layer's fade (`0x744030` at `0x73dc4e`) composed
+        // with the batch's sampled colour alpha, after the unit lane's tag write and before the
+        // self feather that folds the aura factor in itself and the visibility authority.
+        .add_systems(
+            PostUpdate,
+            crate::aura_visual::apply_aura_alpha
+                .in_set(benilla_world::schedule::ModelAlphaComposeSet)
+                .after(apply_unit_mat_alpha)
                 .before(crate::player::apply_self_model_fade),
         );
     }
@@ -1507,10 +1600,71 @@ fn update_display_models(
     }
 }
 
+/// Copy each unit's `UNIT_FIELD_FLAGS_2` bit `0x2` into its base model's flag `0x4000`
+/// (`0x73e3e1`-`0x73e3fe`), which the scene's draw walk tests to skip the model's batches
+/// (`0x821c7f`-`0x821c86`); attached models draw on their own. The unit visibility check reads
+/// that flag: with no attached model shown it sets hidden (`0x730fa4`-`0x730fd9`), keeping the
+/// unit out of the model list (`0x4f8d57`-`0x4f8e32`) and its base model out of the particle list
+/// (`0x4f8e35`-`0x4f8e8c`, `0x828f05`). With a mount model the handoff writes the world model's
+/// bits from that verdict (`0x731027`-`0x731082`) and clears the unit's hidden verdict
+/// (`0x73106a`, `0x731085`), so the unit stays in the model list while its own emitters stay out.
+fn apply_unit_base_model_hide(
+    mut commands: Commands,
+    units: Query<(&crate::net::ObjectStore, &NetEntity, Has<mount::MountChild>)>,
+    mut parts: Query<&mut benilla_world::model_render::BaseModelPart>,
+    attached: Query<
+        (&benilla_world::model_fade::ParentModel, &Visibility),
+        Without<benilla_world::scene_list::DetachedModel>,
+    >,
+    mut verdicts: Query<&mut benilla_world::model_render::UnitModelHidden>,
+) {
+    for mut verdict in &mut verdicts {
+        if verdict.hidden || verdict.particles_off {
+            verdict.hidden = false;
+            verdict.particles_off = false;
+        }
+    }
+    for mut part in &mut parts {
+        let hidden = units.get(part.unit).is_ok_and(|(store, net, _)| {
+            matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+                && store.0.unit_flags2() & 0x2 != 0
+        });
+        if part.hidden != hidden {
+            part.hidden = hidden;
+        }
+        if !hidden || verdicts.get(part.unit).is_ok_and(|v| v.particles_off) {
+            continue;
+        }
+        // `0x730fad`-`0x730fd1` walks the attached models; none shown sets hidden (`0x730fd3`).
+        let shown = attached
+            .iter()
+            .any(|(parent, vis)| parent.0 == part.unit && *vis != Visibility::Hidden);
+        if shown {
+            continue;
+        }
+        let mounted = units.get(part.unit).is_ok_and(|(_, _, mounted)| mounted);
+        let value = benilla_world::model_render::UnitModelHidden {
+            hidden: !mounted,
+            particles_off: true,
+        };
+        match verdicts.get_mut(part.unit) {
+            Ok(mut verdict) => {
+                if *verdict != value {
+                    *verdict = value;
+                }
+            }
+            Err(_) => {
+                commands.entity(part.unit).try_insert(value);
+            }
+        }
+    }
+}
+
 /// Write a unit part's animated colour alpha into its `MeshTag` alpha field, the dimming factor of
-/// the per-batch `A = instanceAlpha × colourAlpha × weight`; the `A ≤ 0` cull is the `Visibility`
-/// authority's. Written verbatim, never multiplied in, after the interior classifier; a part under
-/// an appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
+/// the per-batch `A = instanceAlpha × colourAlpha × weight`; the `Visibility` authority skips the
+/// batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers compose it. Written
+/// verbatim, never multiplied in, after the interior classifier; a part under an appear or despawn
+/// fade is `apply_render_fade`'s, which folds the factor in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     mut parts: Query<
@@ -1545,6 +1699,12 @@ fn apply_unit_mat_alpha(
         info!("unit material alpha: {culled} batch(es) culled at A <= 0 (the first frame any did)");
     }
 }
+
+#[cfg(test)]
+mod alpha_1819_tests;
+
+#[cfg(test)]
+mod scene_alpha_tests;
 
 #[cfg(test)]
 mod world_unit_tests {
@@ -1662,6 +1822,100 @@ mod world_unit_tests {
                 .is_none(),
             "the marker is reconciled off, not left behind"
         );
+    }
+
+    /// A unit and a GameObject entering the map take the map entity list's two ends (`0x7c0670`):
+    /// the GameObject head-links (`0x743760`'s flags 11 bit 3) and takes a decreasing key, the unit
+    /// tail-links and takes an increasing one, across frames.
+    #[test]
+    fn new_units_and_game_objects_take_the_map_entity_lists_two_ends() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<MapLinkQueue>()
+            .add_observer(queue_map_link_order)
+            .add_systems(Update, stamp_arrivals);
+        let order = |app: &App, e: Entity| {
+            app.world()
+                .get::<benilla_world::scene_list::MapLinkOrder>(e)
+                .map(|o| o.0)
+        };
+        let unit1 = app.world_mut().spawn(net(EntityKind::Unit, 1.0)).id();
+        app.update();
+        let go1 = app.world_mut().spawn(net(EntityKind::GameObject, 1.0)).id();
+        app.update();
+        let unit2 = app.world_mut().spawn(net(EntityKind::Unit, 1.0)).id();
+        app.update();
+        assert_eq!(order(&app, unit1), Some(1), "the first tail-linked entity");
+        assert_eq!(
+            order(&app, go1),
+            Some(-1),
+            "the head-linked GameObject goes in front of it"
+        );
+        assert_eq!(
+            order(&app, unit2),
+            Some(2),
+            "the next tail-linked entity goes behind"
+        );
+    }
+
+    /// A unit whose creature template's `type_flags` has bit `0x400000` head-links the map entity
+    /// list (`0x715d90`, `0x743760`'s flag 8 at `0x7c0670`), as a GameObject does; a unit with no
+    /// record or the bit clear tail-links it.
+    #[test]
+    fn a_unit_with_the_template_flag_head_links_the_map_entity_list() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<MapLinkQueue>()
+            .init_resource::<crate::names::NameCache>()
+            .add_observer(queue_map_link_order)
+            .add_systems(Update, stamp_arrivals);
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .insert_creature(
+                7,
+                Some(crate::names::CreatureRecord {
+                    type_flags: 0x40_0000,
+                    ..Default::default()
+                }),
+            );
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .insert_creature(
+                8,
+                Some(crate::names::CreatureRecord {
+                    type_flags: 0,
+                    ..Default::default()
+                }),
+            );
+        let order = |app: &App, e: Entity| {
+            app.world()
+                .get::<benilla_world::scene_list::MapLinkOrder>(e)
+                .map(|o| o.0)
+        };
+        let store = |entry: u32| {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_OBJECT_ENTRY,
+                entry,
+            )]))
+        };
+        let plain = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), store(9)))
+            .id();
+        app.update();
+        let head = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), store(7)))
+            .id();
+        app.update();
+        let clear = app
+            .world_mut()
+            .spawn((net(EntityKind::Unit, 1.0), store(8)))
+            .id();
+        app.update();
+        assert_eq!(order(&app, plain), Some(1), "no record: tail-linked");
+        assert_eq!(order(&app, head), Some(-1), "the flagged unit head-links");
+        assert_eq!(order(&app, clear), Some(2), "the bit clear: tail-linked");
     }
 }
 
@@ -1813,5 +2067,149 @@ mod attach_bias_tests {
         assert_eq!(ATTACH_Z_BIAS[18], 2.5);
         // Out of range reads as no lift, matching the reference's `0 ≤ id < 0x25` guard.
         assert_eq!(ATTACH_Z_BIAS.get(0x25), None);
+    }
+}
+
+#[cfg(test)]
+mod map_link_walk_tests {
+    use super::*;
+    use crate::creature_anim::AnimSoundEvent;
+    use benilla_assets::coords::wow_to_bevy;
+    use benilla_world::view::{ViewDistance, WorldCamera};
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node 0.
+    fn keyed_clip() -> benilla_assets::ModelAnimations {
+        benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node: AnimationNodeIndex::new(0),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: vec![benilla_assets::ClipEvent {
+                    time: 0.5,
+                    ident: *b"$TST",
+                    data: 0,
+                    bone: 0,
+                    offset: Vec3::ZERO,
+                    point: Vec3::ZERO,
+                }]
+                .into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: false,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// Two animated GameObjects 40 yd ahead of a camera facing WoW +X, in one bucket, whose wire
+    /// creates land `first` then the other; the `$TST` keys the scene walk fires, in order.
+    fn fired_after_creates(first_is_a: bool) -> (Entity, Entity, Vec<Entity>) {
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<benilla_assets::WmoModel>();
+        app.init_resource::<ViewDistance>()
+            .init_resource::<MapLinkQueue>()
+            .init_resource::<crate::scene_keys::AnimateList>()
+            .init_resource::<benilla_world::scene_list::GroupCulls>()
+            .init_resource::<benilla_world::scene_doodads::SceneDoodads>()
+            .init_resource::<benilla_world::ext_shadow::EntityCasts>()
+            .init_resource::<benilla_world::occlusion::OcclusionQueries>()
+            .init_resource::<benilla_world::wmo_portal::SortPortalView>()
+            .add_message::<AnimSoundEvent>()
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(200),
+            ))
+            .add_observer(queue_map_link_order)
+            .add_systems(Update, stamp_arrivals)
+            .add_systems(
+                PostUpdate,
+                (
+                    crate::scene_keys::cull_scene_anim_list,
+                    crate::scene_keys::fire_scene_anim_keys,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::from(
+                Transform::IDENTITY.looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y),
+            ),
+            Projection::Perspective(bevy::camera::PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 1.0,
+                near: 0.1,
+                far: 1000.0,
+                ..default()
+            }),
+        ));
+        let node = AnimationNodeIndex::new(0);
+        let mut go = |y: f32| {
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            app.world_mut()
+                .spawn((
+                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    keyed_clip(),
+                    player,
+                    GlobalTransform::from_translation(wow_to_bevy([40.0, y, 0.0])),
+                ))
+                .id()
+        };
+        let a = go(0.0);
+        let b = go(1.0);
+        // The wire creates, in order: each enters the map entity list as it is created.
+        let order = if first_is_a { [a, b] } else { [b, a] };
+        for e in order {
+            app.world_mut().entity_mut(e).insert(NetEntity {
+                kind: EntityKind::GameObject,
+                display_id: None,
+                scale: 1.0,
+            });
+        }
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            for e in [a, b] {
+                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+                player.animation_mut(node).unwrap().pause().seek_to(t);
+            }
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        (a, b, fired)
+    }
+
+    /// Two GameObjects in one bucket fire in the map entity list's order whichever entity is which: each create head-links the list (`0x7c0670` via `0x781a10`'s flag bit 3), the bucket walk takes the list from its head (`0x7b5590`), head-linking each into the bucket (`0x792f46`), and the key walk runs that set order backwards, so the later create fires first.
+    #[test]
+    fn the_later_created_game_object_in_a_bucket_fires_its_keys_first() {
+        let (a, b, fired) = fired_after_creates(true);
+        assert_eq!(fired, [b, a], "b was created last, at the list's head");
+        let (a, b, fired) = fired_after_creates(false);
+        assert_eq!(fired, [a, b], "a was created last, at the list's head");
     }
 }

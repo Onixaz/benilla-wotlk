@@ -774,7 +774,7 @@ fn drive_ship_props(
                         at[0],
                         at[1],
                         at[2],
-                        host.is_some_and(|h| h.active),
+                        host.is_some_and(|h| h.drawn),
                         clips.join(" ")
                     ),
                 );

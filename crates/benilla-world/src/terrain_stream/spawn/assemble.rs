@@ -16,6 +16,7 @@ use crate::mesh_tag::alpha_bits;
 use crate::model_fade::DoodadFade;
 use crate::model_render::{model_material, MaterialCache, ShadeSel};
 use crate::model_render::{ModelKind, ModelPart};
+use crate::vis_chain::VisChainOnly;
 use benilla_assets::materials::WowModelMaterial;
 
 /// What one placement's anim host armed, for the fx spawned beside its submeshes.
@@ -155,8 +156,26 @@ pub fn spawn_model_entities(
     let rig_root = host.as_ref().map(|h| h.root);
     // The root whose player arms the loader-idle chain, which the sequence-keyed consumers read.
     let arm = host.as_ref().and_then(|h| h.seq.map(|_| h.root));
+    // An emitter-, ribbon- or light-bearing placement with no anim host still gets a root the
+    // scene culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects
+    // tick and its lights link only while it is on the list.
+    let synthetic_root = (host.is_none()
+        && !dormant
+        && !entity_hosted
+        && m2.is_some_and(|(m, _)| {
+            !m.emitters.is_empty() || !m.ribbons.is_empty() || m.lights.iter().any(|l| l.spawns())
+        }))
+    .then(|| {
+        commands
+            .spawn((transform, Visibility::default()))
+            .vis_chain_only()
+            .id()
+    });
     if let Some(h) = &host {
         out.push(h.root);
+    }
+    if let Some(root) = synthetic_root {
+        out.push(root);
     }
     let mut skinned_meshes: Vec<Entity> = Vec::new();
     // The parts with a `SkinnedTwin`, which the lazy rig's wake promotes to skinned.
@@ -289,8 +308,12 @@ pub fn spawn_model_entities(
                 // A projected batch stays an entity, for the `projectedTextures` gate.
                 || sub.geometry.sort.is_some_and(|s| s.projected),
             interior_prop: interior_probe,
+            // A batch the base material makes transparent at every alpha stays on the entity
+            // path, where its blend twin draws it in the transparent pass (`0x821f4c`).
             order_free: matches!(sub.blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-                && !sub.additive,
+                && !sub.additive
+                && !sub.geometry.always_transparent,
+            // An infinite size is WMO group geometry, which never fades.
             never_fade: !fade.size.is_finite(),
         };
         // A merged fader stays in the reference's fading state, the blend twin with per-vertex
@@ -357,6 +380,7 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
+                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -402,6 +426,7 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
+                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -637,8 +662,10 @@ pub fn spawn_model_entities(
                         size: fade.size,
                         local_center: Vec3::ZERO,
                         sphere: Some((fade.center, fade.radius)),
+                        no_fade: fade.no_fade,
                         cutout,
                         blend,
+                        always_transparent: sub.geometry.always_transparent,
                     },
                     probe: probe_slot.is_some(),
                     anim_mat: sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
@@ -739,7 +766,7 @@ pub fn spawn_model_entities(
         }
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
-        // which the visibility authority composes into the tag and the A ≤ 0 cull.
+        // which the visibility authority composes into the tag and the full-alpha floor skip.
         if sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
             || sub.rgb_anim.as_ref().is_some_and(|a| a.period > 0.0)
             || seq_owner.is_some()
@@ -765,8 +792,10 @@ pub fn spawn_model_entities(
                 size: fade.size,
                 local_center: fade_center,
                 sphere: (!entity_hosted).then_some((fade.center, fade.radius)),
+                no_fade: fade.no_fade,
                 cutout,
                 blend,
+                always_transparent: sub.geometry.always_transparent,
             });
         }
         // A following card despawns with its owner and must stay a world root: keep it out.
@@ -812,9 +841,11 @@ pub fn spawn_model_entities(
             // loader's var-0 seed, the reference's two-stage load.
             window_hi: f32::NEG_INFINITY,
             anim_id: h.anim_id,
-            // Born parked: the spawn frame's default `Visibility` is not yet a verdict, so the
-            // first real one decides the slot.
+            // Born unlinked and undrawn: this frame's culls and draw gate decide the state.
+            linked: false,
+            kept: true,
             active: false,
+            drawn: false,
             parked_at: now,
             fade_out: None,
         });
@@ -841,6 +872,28 @@ pub fn spawn_model_entities(
         let root = h.root;
         let anchors = h.finish(commands);
         PlacementHost { anchors, root, arm }
+    });
+    let placement_host = placement_host.or_else(|| {
+        let root = synthetic_root?;
+        commands.entity(root).insert(DoodadAnimHost {
+            meshes: Vec::new(),
+            fade: fade.clone(),
+            clip: None,
+            armed_at: 0.0,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            linked: false,
+            kept: true,
+            active: false,
+            drawn: false,
+            parked_at: 0.0,
+            fade_out: None,
+        });
+        Some(PlacementHost {
+            anchors: Vec::new(),
+            root,
+            arm: None,
+        })
     });
     SpawnedModel {
         entities: out,

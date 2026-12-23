@@ -544,8 +544,7 @@ impl Plugin for BillboardPlugin {
                     // The view's frustum (`0x984240` at `0x79a8d4`) and the scene's cull
                     // (`0x79a790` at `0x79aa56`) come first in the scene render.
                     .after(VisibilitySystems::UpdateFrusta)
-                    .after(crate::exterior_cull::ExteriorCullSet)
-                    .before(VisibilitySystems::CheckVisibility),
+                    .before(crate::scene_draw::ViewFill),
                 (
                     SceneStep::Pose,
                     SceneStep::Effects,
@@ -936,7 +935,7 @@ mod tests {
             .world_mut()
             .spawn((
                 GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
             ))
             .id();
         let info = BillboardInfo {

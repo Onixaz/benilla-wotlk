@@ -394,16 +394,16 @@ fn unit_has_health(store: &ObjectStore) -> bool {
 fn posed_parts<'a>(
     kids: &Children,
     parts: &'a PosedParts,
+    shown: &benilla_world::scene_draw::SceneShown,
     is_self: bool,
 ) -> Vec<(&'a Mesh3d, &'a benilla_world::rig_palette::RigPart)> {
     kids.iter()
+        .filter(|&c| !is_self || shown.drawn(c))
         .filter_map(|c| parts.get(c).ok())
-        .filter(|(_, _, drawn, pick_mesh, mat_anim)| {
-            (!is_self || drawn.is_none_or(|v| v.get()))
-                && pick_mesh.is_none_or(|pm| !pm.0.hit_skip)
-                && mat_anim.is_none_or(|m| m.current > 0.0)
+        .filter(|(_, _, pick_mesh, mat_anim)| {
+            pick_mesh.is_none_or(|pm| !pm.0.hit_skip) && mat_anim.is_none_or(|m| m.current > 0.0)
         })
-        .map(|(mesh, part, _, _, _)| (mesh, part))
+        .map(|(mesh, part, _, _)| (mesh, part))
         .collect()
 }
 
@@ -420,8 +420,8 @@ type UnitRoots<'w, 's> = Query<
         Option<&'static ObjectStore>,
         Option<&'static Children>,
         Option<&'static crate::entities::mount::MountChild>,
-        Option<&'static InheritedVisibility>,
         Option<&'static HeldAttached>,
+        Option<&'static benilla_world::model_render::UnitModelHidden>,
     ),
     With<Guid>,
 >;
@@ -436,7 +436,6 @@ type ModelBoundsQuery<'w, 's> = Query<
         Option<&'static AnimDriver>,
         Option<&'static AnimationTransitions>,
         Option<&'static crate::entities::IdleSeqBounds>,
-        Option<&'static InheritedVisibility>,
     ),
 >;
 
@@ -448,7 +447,6 @@ type PosedParts<'w, 's> = Query<
     (
         &'static Mesh3d,
         &'static benilla_world::rig_palette::RigPart,
-        Option<&'static InheritedVisibility>,
         Option<&'static benilla_world::interact::PickMesh>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
     ),
@@ -476,10 +474,10 @@ type BoxParts<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
         &'static ChildOf,
         &'static Aabb,
         &'static GlobalTransform,
-        Option<&'static InheritedVisibility>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
     ),
     With<CreaturePickPart>,
@@ -500,6 +498,8 @@ pub(super) struct HitUnits<'w, 's> {
     parts: PosedParts<'w, 's>,
     /// The box fallback: every `CreaturePickPart`, the fallback cube included.
     boxes: BoxParts<'w, 's>,
+    /// What the scene drew last frame.
+    shown: benilla_world::scene_draw::SceneShown<'w, 's>,
     /// A unit model's billboard batches, world roots that follow a joint or anchor under it, with
     /// their animated material alpha.
     #[allow(clippy::type_complexity)]
@@ -633,13 +633,17 @@ impl HitUnits<'_, '_> {
                 }
             }
         }
-        for (entity, is_self, gt, net, store, children, mount_child, drawn, held) in &self.roots {
+        for (entity, is_self, gt, net, store, children, mount_child, held, hidden) in &self.roots {
             if !state.is_candidate(entity, net.kind, is_self, store) {
                 continue;
             }
             // Not drawn, not clickable. Checked before `faithful.insert`, so an undrawn unit is out
             // by this rule, not by its exclusion from the box fallback.
-            if !drawn.is_none_or(|v| v.get()) {
+            if !self.shown.drawn(entity) {
+                continue;
+            }
+            // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): the hit test never sees it.
+            if hidden.is_some_and(|h| h.hidden) {
                 continue;
             }
             let Some(children) = children else { continue };
@@ -682,11 +686,11 @@ impl HitUnits<'_, '_> {
             // clickable through its mount or rider and a partless trigger creature through its
             // held weapon.
             for root in pick_model_roots(entity, worn, mount_child.map(|mc| mc.0)) {
-                let bounds_row = self.model_bounds.get(root).ok();
-                if bounds_row.is_some_and(|(_, _, _, _, vis)| vis.is_some_and(|v| !v.get())) {
+                if !self.shown.drawn(root) {
                     continue;
                 }
-                let seq_bounds = bounds_row.and_then(|(anims, drv, tr, idle, _)| {
+                let bounds_row = self.model_bounds.get(root).ok();
+                let seq_bounds = bounds_row.and_then(|(anims, drv, tr, idle)| {
                     anims
                         .and_then(|a| {
                             drv.and_then(|d| d.active_anim())
@@ -715,7 +719,7 @@ impl HitUnits<'_, '_> {
                 let Ok(kids) = self.child_sets.get(root) else {
                     continue;
                 };
-                let sk = posed_parts(kids, &self.parts, is_self);
+                let sk = posed_parts(kids, &self.parts, &self.shown, is_self);
                 // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
                 // A model whose every skinned batch is at alpha 0 stays in the list with none: its
                 // billboard batches may still be drawn (a dead ghost's hood, `Ghost.m2`).
@@ -779,9 +783,9 @@ impl HitUnits<'_, '_> {
     ) -> (Option<BoxHit>, Option<BoxHit>) {
         let mut best_primary: Option<(f32, Entity)> = None;
         let mut best_low: Option<(f32, Entity)> = None;
-        for (child_of, aabb, gt, drawn, mat_anim) in &self.boxes {
+        for (part, child_of, aabb, gt, mat_anim) in &self.boxes {
             // Not drawn or zero animated alpha: not clickable (`0x81daf0`).
-            if !drawn.is_none_or(|v| v.get()) || mat_anim.is_some_and(|m| m.current <= 0.0) {
+            if !self.shown.drawn(part) || mat_anim.is_some_and(|m| m.current <= 0.0) {
                 continue;
             }
             let parent = child_of.parent();
@@ -792,6 +796,13 @@ impl HitUnits<'_, '_> {
                 continue;
             };
             let root = self.roots.get(parent).ok();
+            // Out of the world frame's model list (`0x4f8da9`-`0x4f8e32`): no box pick either.
+            if root
+                .as_ref()
+                .is_some_and(|root| root.8.is_some_and(|h| h.hidden))
+            {
+                continue;
+            }
             let is_self = root.as_ref().is_some_and(|root| root.1);
             let root_gt = root.map(|r| r.2).unwrap_or(gt);
             let store = root.and_then(|root| root.4);
@@ -799,7 +810,7 @@ impl HitUnits<'_, '_> {
                 continue;
             }
             // If the unrigged model carries sequence bounds, enforce `0x81cff0` here too.
-            if let Ok((anims, drv, tr, idle, _)) = self.model_bounds.get(parent) {
+            if let Ok((anims, drv, tr, idle)) = self.model_bounds.get(parent) {
                 let seq_bounds = anims
                     .and_then(|a| {
                         drv.and_then(|d| d.active_anim())
@@ -1719,11 +1730,13 @@ mod tests {
                 ))
                 .id()
         };
-        let shown = part(&mut world, InheritedVisibility::VISIBLE);
-        part(&mut world, InheritedVisibility::HIDDEN);
+        let shown = part(&mut world, Visibility::Inherited);
+        part(&mut world, Visibility::Hidden);
         let count = move |is_self: bool| {
-            move |kids: Query<&Children>, parts: PosedParts| {
-                posed_parts(kids.get(root).expect("the parts"), &parts, is_self).len()
+            move |kids: Query<&Children>,
+                  parts: PosedParts,
+                  shown: benilla_world::scene_draw::SceneShown| {
+                posed_parts(kids.get(root).expect("the parts"), &parts, &shown, is_self).len()
             }
         };
         assert_eq!(world.run_system_once(count(false)).unwrap(), 2);
@@ -1732,7 +1745,7 @@ mod tests {
             1,
             "ours: only the drawn part"
         );
-        world.entity_mut(shown).insert(InheritedVisibility::HIDDEN);
+        world.entity_mut(shown).insert(Visibility::Hidden);
         assert_eq!(
             world.run_system_once(count(true)).unwrap(),
             0,
@@ -1899,7 +1912,7 @@ mod tests {
                     scale: 1.0,
                 },
                 GlobalTransform::from_translation(root),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 foe(),
                 anims,
                 AnimDriver::playing_gait(0),
@@ -1925,7 +1938,7 @@ mod tests {
             ChildOf(unit),
             Mesh3d(mesh),
             benilla_world::rig_palette::RigPart(unit),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         // The palette is written from the joints' globals, as each frame's compose leaves them.
         app.update();
@@ -2068,7 +2081,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             GlobalTransform::default(),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
     }
 
@@ -2088,7 +2101,7 @@ mod tests {
                     scale: 1.0,
                 },
                 GlobalTransform::default(),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
             ))
             .id();
         pick_box(&mut world, me);
@@ -2103,6 +2116,287 @@ mod tests {
         assert_eq!(hover(&mut world, false), None, "not ours to pick");
         assert_eq!(hover(&mut world, true), Some(me), "a word that takes us");
         assert_eq!(hover(&mut world, false), None, "and not once it ends");
+    }
+
+    /// A unit with `UNIT_FIELD_FLAGS_2` bit `0x2` set and its base model present: the visibility
+    /// check keeps it out of the world frame's model list (`0x4f8da9`-`0x4f8e32`) while no
+    /// attached model shows, so the hit test never sees it; a shown attachment or a cleared bit
+    /// puts it back.
+    #[test]
+    fn a_flags2_unit_with_no_shown_attachment_leaves_the_pick() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        pick_world_in(app.world_mut());
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        crate::game_loop::map_post_sets(&mut app);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0));
+        let unit = app
+            .world_mut()
+            .spawn((
+                Guid(10),
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                at,
+                Visibility::Inherited,
+                store(0x2),
+            ))
+            .id();
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        app.world_mut().spawn((
+            ChildOf(unit),
+            CreaturePickPart,
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            at,
+            Visibility::Inherited,
+        ));
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        app.update();
+        app.update();
+        assert_eq!(pick(&mut app), None, "hidden, the hit test never sees it");
+        let attached = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                benilla_world::model_fade::ParentModel(unit),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "an attached model showing keeps the unit in the model list"
+        );
+        *app.world_mut()
+            .get_mut::<Visibility>(attached)
+            .expect("the attached root's visibility") = Visibility::Hidden;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no shown attachment takes the unit out again"
+        );
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0).0;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "clearing bit 0x2 restores the pick"
+        );
+    }
+
+    /// A unit with skinned parts takes the posed pick; with `UNIT_FIELD_FLAGS_2` bit `0x2` set
+    /// and no attached model shown the visibility check leaves it out of the world frame's model
+    /// list (`0x4f8da9`-`0x4f8e32`), so the posed pick never sees it either.
+    #[test]
+    fn a_flags2_skinned_unit_with_no_shown_attachment_leaves_the_posed_pick() {
+        let mut app = skinned_app();
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        let unit = skinned_unit(&mut app, on_ray, on_ray);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        assert_eq!(pick(&mut app), Some(unit), "the skinned unit picks");
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0x2).0;
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        app.update();
+        app.update();
+        assert_eq!(pick(&mut app), None, "hidden, the posed pick drops it");
+        let attached = app
+            .world_mut()
+            .spawn((
+                Visibility::Inherited,
+                benilla_world::model_fade::ParentModel(unit),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "a shown attached model keeps the posed pick"
+        );
+        *app.world_mut()
+            .get_mut::<Visibility>(attached)
+            .expect("the attached root's visibility") = Visibility::Hidden;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no shown attachment takes it out again"
+        );
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0).0;
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "clearing bit 0x2 restores the posed pick"
+        );
+    }
+
+    /// A mounted unit with `UNIT_FIELD_FLAGS_2` bit `0x2` set and no attached model shown: the
+    /// mount handoff clears the hidden verdict (`0x73106a`, `0x731085`), so the unit stays in the
+    /// world frame's model list, picked through its mount's model; losing the mount hides it and
+    /// the box fallback drops it.
+    #[test]
+    fn a_mounted_flags2_unit_with_no_shown_attachment_stays_in_the_pick() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        pick_world_in(app.world_mut());
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        crate::game_loop::map_post_sets(&mut app);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let at = GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0));
+        let unit = app
+            .world_mut()
+            .spawn((
+                Guid(10),
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                at,
+                Visibility::Inherited,
+                store(0x2),
+            ))
+            .id();
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        app.world_mut().spawn((
+            ChildOf(unit),
+            CreaturePickPart,
+            Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
+            at,
+            Visibility::Inherited,
+        ));
+        let mount = app.world_mut().spawn(ChildOf(unit)).id();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::entities::mount::MountChild(mount));
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        app.update();
+        app.update();
+        let hidden = |app: &App| {
+            app.world()
+                .get::<benilla_world::model_render::UnitModelHidden>(unit)
+                .is_some_and(|h| h.hidden)
+        };
+        assert!(!hidden(&app), "mounted, the unit stays in the model list");
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::entities::mount::MountChild>();
+        app.update();
+        assert!(hidden(&app), "no mount, the hidden verdict comes back");
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no mount, the hidden verdict takes it out again"
+        );
+    }
+
+    /// A skinned unit with a mount child and `UNIT_FIELD_FLAGS_2` bit `0x2` set, no attached model
+    /// shown: the mount handoff clears the hidden verdict (`0x73106a`, `0x731085`), so the posed
+    /// pick still sees it; removing the mount hides it again.
+    #[test]
+    fn a_mounted_flags2_skinned_unit_with_no_shown_attachment_stays_in_the_posed_pick() {
+        let mut app = skinned_app();
+        app.init_resource::<benilla_world::instance_tint::InstanceTints>();
+        app.add_plugins(crate::entities::UnitPreAnimatePlugin);
+        let on_ray = Vec3::new(0.0, 0.0, 2.0);
+        let unit = skinned_unit(&mut app, on_ray, on_ray);
+        let store = |flags2: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                flags2,
+            )]))
+        };
+        let pick = |app: &mut App| {
+            app.world_mut()
+                .run_system_cached(update_hover)
+                .expect("the pick runs");
+            app.world().resource::<Hovered>().target
+        };
+        app.world_mut().get_mut::<ObjectStore>(unit).unwrap().0 = store(0x2).0;
+        app.world_mut().spawn((
+            ChildOf(unit),
+            benilla_world::model_render::BaseModelPart {
+                unit,
+                hidden: false,
+            },
+        ));
+        let mount = app.world_mut().spawn(ChildOf(unit)).id();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::entities::mount::MountChild(mount));
+        app.update();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            Some(unit),
+            "mounted, the posed pick sees the unit"
+        );
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::entities::mount::MountChild>();
+        app.update();
+        assert_eq!(
+            pick(&mut app),
+            None,
+            "no mount, the hidden verdict drops it again"
+        );
     }
 
     /// A corpse is a candidate outside targeting (`0x5c` carries flag `0x40`); while targeting,
@@ -2132,7 +2426,7 @@ mod tests {
                         scale: 1.0,
                     },
                     GlobalTransform::default(),
-                    InheritedVisibility::VISIBLE,
+                    Visibility::Inherited,
                     corpse,
                 ))
                 .id();
@@ -2207,7 +2501,7 @@ mod tests {
                     scale: 1.0,
                 },
                 at,
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 store,
             ))
             .id();
@@ -2216,7 +2510,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             at,
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         body
     }
@@ -3276,7 +3570,7 @@ mod tests {
                     scale: 1.0,
                 },
                 GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0)),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 fx::corpse(fx::HUMAN, true),
             ))
             .id();
@@ -3285,7 +3579,7 @@ mod tests {
             CreaturePickPart,
             Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 5.0)),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
         ));
         let chest = object_at(&mut world, 20, Vec3::ZERO);
         assert_eq!(

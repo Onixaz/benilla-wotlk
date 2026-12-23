@@ -170,7 +170,9 @@ struct GxItemProp {
     slot: Option<u16>,
 }
 
-/// One fader placement's exile seed and state, keyed by uniqueId and released by owner tile.
+/// One fader placement's exile seed and state, keyed by uniqueId and released by owner tile. A
+/// placement with def flag `0x800` skips the feather (`0x791d65`/`0x791d6a`): it stays steady to
+/// its far edge and goes gone beyond (`0x791d5a`, the cull's `0x7999bc` skip), never exiled.
 struct GxFader {
     owner: (i32, i32),
     uid: u32,
@@ -179,6 +181,8 @@ struct GxFader {
     transform: Transform,
     /// The placed box's largest side, which picks the fade level.
     size: f32,
+    /// Def flag `0x800` skips the feather: steady at alpha 1.0 to the far edge, gone beyond.
+    no_fade: bool,
     local_center: Vec3,
     /// World box centre, which the scan measures the camera's distance to.
     center: Vec3,
@@ -360,6 +364,9 @@ pub struct GxPropBatch {
 pub struct GxFadeSeed {
     /// The placed box's largest side in yards; selects the fade level.
     pub size: f32,
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather (`0x791d5a` alpha 1.0) up to the
+    /// level's far edge; the cull (`0x7999bc`) cuts it beyond.
+    pub no_fade: bool,
     /// Model-local bbox centre; the fade distance is measured to its world image.
     pub local_center: Vec3,
     /// The placement's world bounding-sphere radius, about the centre's world image: its exiled
@@ -557,6 +564,7 @@ impl StaticGx {
                 object: b.object.clone(),
                 transform: b.transform,
                 size: seed.size,
+                no_fade: seed.no_fade,
                 local_center: seed.local_center,
                 center: b.transform.transform_point(seed.local_center),
                 radius: seed.radius,
@@ -709,10 +717,10 @@ impl Plugin for StaticGxPlugin {
         info!("static-gx: ARMED (default; WOW_STATIC_GX=0 opts out) — retained static-world pass");
         app.init_resource::<StaticGx>().add_systems(
             PostUpdate,
-            // Bake, scene walk, publish; after `CheckVisibility`, which is load-bearing. A spawned
+            // Bake, scene walk, publish; after the views' fill, which is load-bearing. A spawned
             // exile flushed by an earlier sync point would be visible before bevy_pbr ticked its
             // specialization, a render panic (`bevy_pbr-0.18.1/material.rs:1061`); after it, the
-            // exile shows the next frame, ticked. The shadow-map casters' check (`ext_shadow`) is
+            // exile shows the next frame, ticked. The shadow-map casters' fill (`ext_shadow`) is
             // the same trap (`light.rs:1856`), so after it too. `chain_ignore_deferred` adds no
             // sync points.
             (
@@ -724,7 +732,7 @@ impl Plugin for StaticGxPlugin {
                 // The render's static world pass (`0x4f8ea0`).
                 .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                .after(crate::scene_draw::ViewFill)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         );
         render::build(app);
@@ -878,6 +886,7 @@ mod tests {
         let g = tri([0.0; 3]);
         let mk_seed = || GxFadeSeed {
             size: 0.8,
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -972,6 +981,7 @@ mod tests {
     fn seed() -> GxFadeSeed {
         GxFadeSeed {
             size: 0.8,
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -1061,6 +1071,7 @@ mod tests {
         a.owner = (1, 1);
         a.fade = Some(GxFadeSeed {
             size: 0.8,
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),

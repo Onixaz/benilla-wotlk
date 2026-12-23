@@ -247,12 +247,15 @@ pub struct M2Header {
 /// One attachment point (`M2Attachment`, `0x28` bytes), `id` narrowed to `u16`. On character
 /// models `position` equals the attach bone's pivot. Ids: 0 shield (left forearm), 1 right hand,
 /// 2 left hand, 26/27 right/left back sheath, 28 shield back, 30/31 lower back, 32/33 hips.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct M2Attachment {
     pub id: u16,
     pub bone: u16,
     /// Model-space position, raw WoW axes like [`M2Bone::pivot`].
     pub position: [f32; 3],
+    /// The attachment's visibility track at record `+0x14` (`0x82e550` evaluates it at `0x82e5b8`);
+    /// a byte key is nonzero while the attachment shows, and a track without keys is visible.
+    pub visibility: M2ScalarTrack,
 }
 
 /// The positional half of an animation-event record: found by 4CC, first match, and moved by
