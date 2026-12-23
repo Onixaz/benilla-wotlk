@@ -428,10 +428,10 @@ pub(super) fn zone_audio(
     // returns, so the stop is not deferred to the reveal.
     apply_cinematic_shot(zone, config.cinematic_shot, now);
 
-    // The loading cover kills the world soundscape, as the reference's loading screen sits over
-    // a torn-down world; resetting `area`/`interior` makes the reveal a fresh zone entry.
+    // The loading screen's raise (`0x40ab70`) stops no sound: what plays runs on under it, its
+    // fades with it, until the drop ([`stop_at_screen_drop`]). Nothing new starts here.
     if config.world_hold {
-        stop_world_soundscape(zone, "loading cover");
+        feed_streams(zone, &config, now, f64::from(real.delta_secs()));
         return;
     }
 
@@ -548,7 +548,11 @@ pub(super) fn zone_audio(
         }
     }
 
-    // ---- per-frame volumes (sliders are live) ----
+    feed_streams(zone, &config, now, f64::from(real.delta_secs()));
+}
+
+/// The playing streams' frame: the volumes (sliders are live), the bed's fade-in and the watches.
+fn feed_streams(zone: &mut ZoneAudio, config: &SoundConfig, now: f64, real_dt: f64) {
     if let Some(h) = &mut zone.music {
         h.set_volume(
             mixer::amp_to_db(config.category_amp(SoundCategory::Music) * zone.music_kit_vol),
@@ -557,7 +561,7 @@ pub(super) fn zone_audio(
     }
     // A track fading out on a dropped handle is not watched.
     if let Some(h) = &zone.music {
-        zone.music_watch.feed(h, f64::from(real.delta_secs()));
+        zone.music_watch.feed(h, real_dt);
     }
     // The incoming leg of the ambience crossfade.
     let ambience_gain = fade_in_gain(&mut zone.ambience_fade_in, now);
@@ -572,7 +576,7 @@ pub(super) fn zone_audio(
         );
     }
     if let Some(h) = &zone.ambience {
-        zone.ambience_watch.feed(h, f64::from(real.delta_secs()));
+        zone.ambience_watch.feed(h, real_dt);
     }
 }
 
@@ -837,10 +841,11 @@ fn drop_lua_music(zone: &mut ZoneAudio) {
     zone.lua_music_watch.reset();
 }
 
-/// Stop-all-music (`0x4c93b0`), reached from the music enable (`0x4d15e4`) and a cinematic's start
-/// (`0x52648a`): the zone slot goes at once (`0x4c93b8`, immediate), its kit is forgotten and the
-/// next start is due now; the Lua slot fades over 0.5 s and its flag clears (`0x4c93d1`,
-/// `0x4c93dc`). The zone's own music row survives, so music coming back starts it at once.
+/// Stop-all-music (`0x4c93b0`), reached from the music enable (`0x4d15e4`), a cinematic's start
+/// (`0x52648a`) and the loading screen's drop (`0x409605`): the zone slot goes at once (`0x4c93b8`,
+/// immediate), its kit is forgotten and the next start is due now; the Lua slot fades over 0.5 s
+/// and its flag clears (`0x4c93d1`, `0x4c93dc`). The zone's own music row survives, so music coming
+/// back starts it at once.
 fn stop_all_music(zone: &mut ZoneAudio, now: f64) {
     if let Some(mut h) = zone.music.take() {
         h.stop(mixer::declick());
@@ -853,18 +858,27 @@ fn stop_all_music(zone: &mut ZoneAudio, now: f64) {
     stop_lua_music(zone);
 }
 
-/// The ambience enable's stop (`0x4d1584` -> `0x4c85f0`): the bed goes at once and its kit is
-/// forgotten, so the selector opens it afresh when ambience is back on.
+/// The ambience stop (`0x4c85f0`), reached from the ambience enable (`0x4d1584`) and the loading
+/// screen's drop (`0x40960a`): the bed goes at once and its kit is forgotten, so the selector opens
+/// it afresh.
 fn stop_zone_ambience(zone: &mut ZoneAudio) {
     if let Some(mut h) = zone.ambience.take() {
         h.stop(mixer::declick());
-        info!("ambience: stopped, ambience is off");
+        info!("ambience: stopped");
     }
     zone.ambience_opening = None;
     zone.ambience_watch.reset();
     zone.ambience_kit = 0;
     zone.ambience_kit_vol = 1.0;
     zone.ambience_fade_in = None;
+}
+
+/// The loading screen's drop (`0x409550`) stops all music (`0x409605`) and the ambience
+/// (`0x40960a`); the scheduler goes cold, so the next update is a fresh zone entry.
+pub(super) fn stop_at_screen_drop(zone: &mut ZoneAudio, now: f64) {
+    stop_all_music(zone, now);
+    stop_zone_ambience(zone);
+    stop_world_soundscape(zone, "loading screen down");
 }
 
 /// The music and ambience enables' callbacks, inside the set (`0x7668ec`): a write that leaves the
@@ -1251,12 +1265,11 @@ fn server_sounds(
 /// `intro_last` and the RNG survive a relog, as process-global statics do in the reference.
 fn leave_world(mut zone: NonSendMut<ZoneAudio>) {
     stop_world_soundscape(&mut zone, "left world");
-    // The Lua slot only here: a loading cover leaves the caller's track playing.
     drop_lua_music(&mut zone);
 }
 
-/// Stop the beds and reset the scheduler to cold, on leaving the world or under the loading
-/// cover. Idempotent.
+/// Stop the beds and reset the scheduler to cold, on leaving the world, at the loading screen's
+/// drop or at a sound restart. Idempotent.
 fn stop_world_soundscape(zone: &mut ZoneAudio, reason: &str) {
     // Fast enough to read as a cut, long enough not to pop.
     const WORLD_TEARDOWN_FADE_MS: u64 = 250;
@@ -1369,6 +1382,63 @@ pub(crate) fn zone_sound_mix(world: &World) -> Option<(u32, u32)> {
     world
         .get_non_send_resource::<ZoneAudio>()
         .map(|zone| (zone.zone_music, zone.ambience_kit))
+}
+
+/// The scheduler's slots, for the zone-update tests: the music's, the bed's and the Lua track's
+/// playback state, and when the next track is due.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(crate) struct TestSlots {
+    pub(crate) music: Option<kira::sound::PlaybackState>,
+    pub(crate) ambience: Option<kira::sound::PlaybackState>,
+    pub(crate) lua_music: Option<kira::sound::PlaybackState>,
+    pub(crate) next_track_at: Option<f64>,
+}
+
+#[cfg(test)]
+pub(crate) fn test_slots(world: &World) -> TestSlots {
+    let zone = world.non_send_resource::<ZoneAudio>();
+    TestSlots {
+        music: zone.music.as_ref().map(|h| h.state()),
+        ambience: zone.ambience.as_ref().map(|h| h.state()),
+        lua_music: zone.lua_music.as_ref().map(|h| h.state()),
+        next_track_at: zone.next_track_at,
+    }
+}
+
+/// Fill the three slots with looping streams on a mock device, as if the scheduler's selection and
+/// a `PlayMusic` had started them.
+#[cfg(test)]
+pub(crate) fn test_play_slots(
+    world: &mut World,
+) -> kira::AudioManager<kira::backend::mock::MockBackend> {
+    let mut manager = mixer::tests::mock_manager();
+    let mut play = || {
+        let wav = mixer::tests::pcm16_wav(22_050, 2, 4, 20_000, |i| i as i16);
+        let len = wav.len() as u64;
+        let data = mixer::stream_from_source(std::io::Cursor::new(wav), len).expect("a stream");
+        manager.play(data.loop_region(..)).expect("play")
+    };
+    let mut zone = world.non_send_resource_mut::<ZoneAudio>();
+    zone.music = Some(play());
+    zone.next_track_at = None;
+    zone.ambience = Some(play());
+    zone.ambience_opening = None;
+    zone.lua_music = Some(play());
+    zone.lua_music_path = Some(r"Sound\Music\a.mp3".into());
+    manager
+}
+
+/// Run the zone track out on its mock device.
+#[cfg(test)]
+pub(crate) fn test_end_music(
+    world: &mut World,
+    manager: &mut kira::AudioManager<kira::backend::mock::MockBackend>,
+) {
+    let mut zone = world.non_send_resource_mut::<ZoneAudio>();
+    let h = zone.music.as_mut().expect("a zone track");
+    h.stop(mixer::declick());
+    assert!(mixer::tests::plays_out(manager, h), "the track ends");
 }
 
 #[cfg(test)]
@@ -2290,5 +2360,73 @@ mod tests {
         c.music_enabled = true;
         c.enabled = false;
         assert!(!c.music_on(false) && !c.ambience_on(false));
+    }
+
+    /// The loading screen's raise (`0x40ab70`) stops no stream; its drop (`0x409550`) cuts the zone
+    /// track and the bed (`0x409605`, `0x40960a`), fades the Lua track over 0.5 s and clears its flag
+    /// (`0x4c93d1`, `0x4c93dc`). Timed on the mock device's own clock.
+    #[test]
+    fn the_loading_screen_keeps_the_streams_and_its_drop_stops_them() {
+        use crate::loading_screen::LoadingScreen;
+        let (mut device, mut app) = enable_rig();
+        app.insert_resource(LoadingScreen::test_covering())
+            .add_systems(bevy::prelude::PreUpdate, crate::sound::feed_world_hold);
+        // 128 frames a block at 22,050 Hz.
+        let mut advance = |secs: f64| {
+            for _ in 0..(secs * 22_050.0 / 128.0).ceil() as usize {
+                device.backend_mut().on_start_processing();
+                device.backend_mut().process();
+            }
+            device.backend_mut().on_start_processing();
+            device.main_track().num_sounds()
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(advance(1.0), 3, "every stream plays on under the screen");
+        let z = zone(&app);
+        for h in [&z.music, &z.ambience, &z.lua_music] {
+            assert_eq!(h.as_ref().map(|h| h.state()), Some(PlaybackState::Playing));
+        }
+
+        app.insert_resource(LoadingScreen::default());
+        app.update();
+        let z = zone(&app);
+        assert!(z.music.is_none() && z.ambience.is_none() && z.lua_music.is_none());
+        assert!(!z.lua_slot_live(), "the Lua flag is clear");
+        assert_eq!(
+            (z.zone_music, z.ambience_kit, z.area),
+            (0, 0, None),
+            "the next update is a fresh zone entry"
+        );
+        assert_eq!(advance(0.4), 1, "the Lua track alone is still fading");
+        assert_eq!(advance(0.2), 0, "and is gone after its 0.5 s");
+    }
+
+    /// The drop stops what the screen covered, never a `PlayMusic` of the frame it drops in or later.
+    #[test]
+    fn a_play_after_the_loading_screens_drop_is_not_stopped() {
+        use crate::loading_screen::LoadingScreen;
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<()>::default())
+            .init_resource::<crate::sound::SoundConfig>()
+            .insert_non_send_resource(ZoneAudio::default())
+            .insert_resource(LoadingScreen::test_covering())
+            .add_systems(bevy::prelude::PreUpdate, crate::sound::feed_world_hold)
+            .add_systems(
+                bevy::prelude::Update,
+                |mut zone: bevy::prelude::NonSendMut<ZoneAudio>,
+                 config: bevy::prelude::Res<crate::sound::SoundConfig>| {
+                    if !config.world_hold {
+                        play(&mut zone);
+                    }
+                },
+            );
+        app.update();
+        app.insert_resource(LoadingScreen::default());
+        app.update();
+        assert!(zone(&app).lua_slot_live(), "the drop's own frame");
+        app.update();
+        assert!(zone(&app).lua_slot_live(), "and the next");
     }
 }
