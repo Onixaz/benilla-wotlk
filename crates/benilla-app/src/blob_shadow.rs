@@ -15,9 +15,10 @@
 //!   ramp is a vertical vertex-alpha fade.
 //! - Box: a unit's is its `CreatureModelData` geometry box, joined with its mount's (`0x793aac`,
 //!   `0x71ed80`); a corpse's, or a fading body's whose unit is gone, is the drawn model's sequence 0
-//!   box (`0x793aeb`). The draw centres it on the model's origin, scales it, holds each corner
-//!   within 5 yd (`0x7e4480`), then yaw-rotates and axis-aligned-bounds it. Vertically `+(h/2)` up
-//!   and `-(5/3)(h/2)` down about the origin.
+//!   box (`0x793aeb`). The draw centres it on the model's origin, scales it and holds each corner
+//!   within 5 yd (`0x7e4480`). The disc spans that box turned with the model
+//!   (`0x7e4792`-`0x7e488d`); the turned box's axis-aligned bounds only gather the ground.
+//!   Vertically `+(h/2)` up and `-(5/3)(h/2)` down about the origin.
 //! - Appearance: multiply (`GL_DST_COLOR/GL_ZERO`, `EffectBlend::Multiply`), white vertices with
 //!   alpha = the model's base alpha (`+0x178`, `0x7e4936`). That carries the appear and despawn
 //!   fades, the first-person fade and the stealth or ghost aura fade, but not the M2 colour and
@@ -84,7 +85,20 @@ struct ShadowKey {
 }
 
 impl ShadowKey {
-    /// The projection box about the feet.
+    /// The disc's texture coordinate at a world point: `u` from the box's right side to its left,
+    /// `v` from its front to its back. The reference scales by the axis-aligned bounds, turns a
+    /// quarter about the vertical (`0x7e2eb0`), takes the bounds' scale back and only then turns
+    /// into the model's axes and divides by the box (`0x7e4804`-`0x7e488d`), so a tilted model's
+    /// height enters turned too.
+    fn disc_uv(&self, at: Vec3) -> [f32; 2] {
+        let frame = self.frame();
+        let d = at - self.feet - Vec3::Y * ((frame.min_y + frame.max_y) * 0.5);
+        let turned = self.rotation.inverse() * Vec3::new(-d.z, d.y, d.x);
+        let size = self.box_max - self.box_min;
+        [0.5 - turned.z / size.x, 0.5 - turned.x / size.z]
+    }
+
+    /// The box the ground is gathered in, about the feet.
     fn frame(&self) -> DecalFrame {
         // The four horizontal corners through the rotation with the vertical term zeroed, as
         // the reference's build does, then axis-aligned-bounded.
@@ -625,10 +639,13 @@ impl DrawnShadow<'_> {
                     // asymmetric vertical reach, its combine being untraced.
                     alpha * shadow_ramp((p.y - frame.min_y) / span_v)
                 },
-                |x, z| frame.rect_uv(x, z),
+                |_, _| [0.0; 2],
             );
         if !hit {
             self.verts.0.clear();
+        }
+        for v in &mut self.verts.0 {
+            v.uv = self.key.disc_uv(Vec3::from(v.pos));
         }
         self.key.projected = true;
     }
@@ -1151,6 +1168,39 @@ mod tests {
                 .all(|v| Vec3::from(v.pos).distance(at) < 2.0),
             "under the unit"
         );
+    }
+
+    /// The vertices the frame drew the unit's blob with.
+    fn blob_verts(app: &mut App) -> Vec<EffectVertex> {
+        assert!(blob_drawn(app, true), "drawn");
+        app.world()
+            .resource::<benilla_world::particles::buffer::EffectQuads>()
+            .verts
+            .clone()
+    }
+
+    /// The disc spans the unit's own box turned with it (`0x7e4792`-`0x7e488d`), not the
+    /// axis-aligned bounds of the turned box: a long body at 45 degrees keeps a narrow shadow.
+    #[test]
+    fn the_disc_lies_along_its_unit() {
+        // 4 yd long, 1 yd wide.
+        let long = [[-2.0, -0.5, 0.0], [2.0, 0.5, 2.0]];
+        for yaw in [0.0_f32, 0.5, std::f32::consts::FRAC_PI_4, 2.0] {
+            let (mut app, unit) = blob_scene();
+            app.insert_resource(rows([(BODY, 0.0, long)]));
+            let turn = Quat::from_rotation_y(yaw);
+            app.world_mut().get_mut::<Transform>(unit).unwrap().rotation = turn;
+            let (front, left) = (turn * Vec3::NEG_Z, turn * Vec3::NEG_X);
+            for v in blob_verts(&mut app) {
+                let at = Vec3::from(v.pos);
+                let want = [0.5 + at.dot(left), 0.5 - at.dot(front) / 4.0];
+                assert!(
+                    (v.uv[0] - want[0]).abs() < 1e-4 && (v.uv[1] - want[1]).abs() < 1e-4,
+                    "yaw {yaw}: {:?} at {at}, not {want:?}",
+                    v.uv
+                );
+            }
+        }
     }
 
     /// A hidden unit casts none, and one shown again casts on that frame.
