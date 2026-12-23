@@ -3,7 +3,7 @@
 //!
 //! One law lights every entity M2 (the light node's model set): indoors, the node's attach rays
 //! onto the WMO render mesh and bakes the hit's barycentric MOCV (floor-168 / cap-96) on the fixed
-//! interior axis, folded here into an SH probe; its lamps are the scene's, as outdoors. Indoors is the
+//! interior axis, written here as a probe; its lamps are the scene's, as outdoors. Indoors is the
 //! lighting class (`[node+0xc]`: outdoor iff `MOGI & 0x48`), not the zone-text bit, which calls
 //! `0x40`-only streets indoors. One verdict per unit, at its anchor.
 
@@ -72,7 +72,7 @@ impl WmoResidency {
 pub(crate) enum InteriorKind {
     /// A part with no bake variant: indoors it keeps the day/night matte at gain 1.0.
     Matte,
-    /// The footprint-MOCV bake: `material` is the prop-lane variant, which evaluates the SH probe
+    /// The footprint-MOCV bake: `material` is the prop-lane variant, which evaluates the probe
     /// the `MeshTag` slot names, and `center` the M2 vertex-box centre (model-local), from which
     /// the model's lit particles measure the room's lamps.
     Bake {
@@ -344,8 +344,8 @@ fn bake_ambient(ambient: Vec3, unit_factor: Option<f32>) -> [f32; 3] {
     }
 }
 
-/// Lights each entity part by where its anchor stands: outside, the global SH × the ramped
-/// intensity byte; in a room, the footprint bake folded into the anchor's own SH probe, or the
+/// Lights each entity part by where its anchor stands: outside, the scene light × the ramped
+/// intensity byte; in a room, the footprint bake folded into the anchor's own probe, or the
 /// day/night matte. An anchor rays again only when it moves or a building streams; its parts are
 /// written only when its law changes, or through [`InteriorReauthor`].
 #[allow(clippy::type_complexity)]
@@ -921,7 +921,7 @@ fn resolve_anchor_law(
                                     lamps,
                                     ref_point,
                                 },
-                                // A particle draw takes the fixed-function curve, not the SH one.
+                                // The constant a particle draw takes, its only normal being up.
                                 ParticleLight(emitter_light),
                                 NodeAmbient(words.0),
                             ));
@@ -1012,7 +1012,7 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
 
         let mut world = classifier_world();
-        let coeffs = [Vec4::ZERO; 7];
+        let coeffs = [Vec4::ZERO; crate::lighting::PROBE_ROWS];
 
         // The anchor's live slot, and a freed one its part still remembers.
         let live = world
@@ -1286,7 +1286,7 @@ mod tests {
         let generation = world.resource::<WmoResidency>().generation;
         let slot = world
             .resource_mut::<PropProbes>()
-            .alloc_owned([Vec4::ZERO; 7])
+            .alloc_owned([Vec4::ZERO; crate::lighting::PROBE_ROWS])
             .unwrap();
         let anchor = world
             .spawn((
@@ -1434,7 +1434,7 @@ mod tests {
         let mut world = classifier_world();
         let slot = world
             .resource_mut::<PropProbes>()
-            .alloc_owned([Vec4::ZERO; 7])
+            .alloc_owned([Vec4::ZERO; crate::lighting::PROBE_ROWS])
             .unwrap();
         let generation = world.resource::<WmoResidency>().generation;
         let anchor = world
@@ -1587,7 +1587,7 @@ mod tests {
     fn slot_seat_survives_a_despawned_anchor_and_releases_the_orphan() {
         let mut world = World::new();
         world.init_resource::<PropProbes>();
-        let coeffs = [Vec4::ZERO; 7];
+        let coeffs = [Vec4::ZERO; crate::lighting::PROBE_ROWS];
 
         let alive = world.spawn_empty().id();
         let slot_a = world

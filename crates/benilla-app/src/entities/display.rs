@@ -39,7 +39,7 @@ pub(super) struct EntityPart {
     /// The M2 variant the interior classifier ([`benilla_world::interior`]) swaps to inside a WMO
     /// room: the plain day/night matte, sun ×1.0. A WMO part's interior is baked into `material`.
     pub(super) material_interior: Option<Handle<WowModelMaterial>>,
-    /// The interior-prop variant, whose `MeshTag` the shader reads as an SH-probe slot. Units and
+    /// The interior-prop variant, whose `MeshTag` the shader reads as a probe slot. Units and
     /// GameObjects alike take it: the reference registers every entity M2 with one entity-node
     /// fill, so one law lights them all indoors.
     pub(super) material_interior_bake: Option<Handle<WowModelMaterial>>,

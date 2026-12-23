@@ -1569,7 +1569,7 @@ mod straddler_tests {
         let slots: Vec<u16> = (0..n)
             .map(|i| {
                 probes
-                    .alloc([Vec4::splat(i as f32 + 1.0); 7])
+                    .alloc([Vec4::splat(i as f32 + 1.0); crate::lighting::PROBE_ROWS])
                     .expect("room in the table")
             })
             .collect();

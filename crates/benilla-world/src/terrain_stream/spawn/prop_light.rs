@@ -1,4 +1,4 @@
-//! WMO prop lighting: a placed prop's resolved light and the interior SH and particle folds.
+//! WMO prop lighting: a placed prop's resolved light and the interior and particle folds.
 
 use std::sync::Arc;
 
@@ -60,8 +60,7 @@ pub struct RoomLamp {
 
 /// The fixed-function light at world up that every lit particle of a model in a WMO room takes. A
 /// particle batch (TYPE 4) goes through a draw path that binds no vertex program, so it takes the
-/// device-light commit: `max(N·L, 0)` over the room's committed words, not
-/// [`fold_interior_probe`]'s SH lobe. Slot 0 is the committed diffuse (the commit rebuilds
+/// device-light commit: the models' own `max(N·L, 0)` over the room's committed words. Slot 0 is the committed diffuse (the commit rebuilds
 /// `1.25·P − 0.25·DC`, and one directional has `P == DC`), with `N·L` 0.9 on the fixed axis; slots
 /// 1..4 are the four nearest MOLT points ([`nearest_lights`]), diffuse only, under
 /// `1/(0.7d + 0.03d²)`. Unclamped: GL clamps the lit colour, the product, which the particle sim
@@ -72,7 +71,7 @@ pub fn interior_light_up(
     ref_point: Vec3,
     lights: &[RoomLamp],
 ) -> [f32; 3] {
-    // Toward-light, Bevy space: the axis the SH fold puts the diffuse word on.
+    // Toward-light, Bevy space: the axis the diffuse word is on.
     let axis = Vec3::new(-0.30822, 0.9, -0.30822).normalize();
     let mut lit = Vec3::from_array(ambient) + Vec3::from_array(diffuse) * axis.y.max(0.0);
     for (dist, l) in nearest_lights(ref_point, lights) {
@@ -104,11 +103,14 @@ fn nearest_lights(ref_point: Vec3, lights: &[RoomLamp]) -> Vec<(f32, &RoomLamp)>
     near
 }
 
-/// An interior light as its 7-row SH probe.
-pub fn fold_interior_probe(ambient: [f32; 3], diffuse: [f32; 3]) -> [bevy::math::Vec4; 7] {
+/// An interior light as its probe: the two words, the diffuse on the fixed axis (`0xaeedf0`).
+pub fn fold_interior_probe(
+    ambient: [f32; 3],
+    diffuse: [f32; 3],
+) -> [bevy::math::Vec4; crate::lighting::PROBE_ROWS] {
     // Toward-light, Bevy space: wow (0.30822, 0.30822, 0.9) → (−y, z, −x).
-    let lobes = [(Vec3::new(-0.30822, 0.9, -0.30822), diffuse)];
-    crate::lighting::prop_probe_coeffs(ambient, &lobes)
+    let to_light = Vec3::new(-0.30822, 0.9, -0.30822);
+    crate::lighting::prop_probe_rows(ambient, diffuse, to_light)
 }
 
 #[cfg(test)]
@@ -149,7 +151,7 @@ mod tests {
         assert_eq!(taken, [1.0, 2.0, 3.0, 4.0]);
     }
 
-    /// With N world up, `max(N·L, 0)` has no wrap-around, unlike the SH lobe.
+    /// With N world up, `max(N·L, 0)` has no wrap-around.
     #[test]
     fn a_room_light_below_the_emitter_contributes_nothing() {
         let lamp = |y: f32| RoomLamp {

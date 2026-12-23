@@ -87,7 +87,7 @@ pub fn spawn_model_entities(
     object: &Arc<crate::interact::WorldObject>,
     // The MCSH terrain shade at the base; WMO group geometry and interior props ignore it.
     shade: ShadeSel,
-    // An interior M2 prop's SH-probe slot, carried in `MeshTag` on every batch, cards included.
+    // An interior M2 prop's probe slot, carried in `MeshTag` on every batch, cards included.
     interior_slot: Option<u16>,
     // The placement's draw-set gate, shared with its emitters, ribbons, lights and anim host: a
     // meshless prop's only verdict. `None` on the entity-hosted lane, as a mover has no baked
@@ -216,7 +216,7 @@ pub fn spawn_model_entities(
         // A billboard card culls by its `0x04` flag like any batch: the bone turns +X to the viewer
         // and the cull is GL_BACK/CCW, so a −X card is meant to go unseen.
         let two_sided = sub.two_sided;
-        // An interior M2 prop's batches carry its SH-probe slot, cards included: the reference
+        // An interior M2 prop's batches carry its probe slot, cards included: the reference
         // shades every batch of an object through one light node.
         let interior_probe = !is_wmo && interior_slot.is_some();
         // Only a non-card interior batch is steady; a card still fades with its lamp.

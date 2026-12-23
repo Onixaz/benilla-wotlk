@@ -59,11 +59,10 @@ const WORD_WINDOW: u32 = 1 << 26;
 // The batch authors vertex colours. White passes every lane unchanged except INT's
 // ×(1 + 4·MOCV.a) self-illumination, which a colourless entity batch skips, so it keys on this.
 const WORD_HAS_VC: u32 = 1 << 27;
-// `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site. Not `WORD_SHADE_LIT`, so
-// lifting the shader's `min(I, 1)` cap leaves this at 1.0.
+// `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site.
 const WORD_MATTE: u32 = 1 << 28;
 // An interior M2 prop is WORD_INTERIOR with WORD_WMO clear, the entity shader's `interior_prop =
-// flags.z && !flags.x`: SH-probe light from its record slot, interior fog.
+// flags.z && !flags.x`: probe light from its record slot, interior fog.
 
 /// On unless `WOW_STATIC_GX=0`; read once, and the plugin registers nothing when off.
 pub fn enabled() -> bool {
@@ -163,7 +162,7 @@ struct GxItem {
     fader: Option<u32>,
 }
 
-/// A WMO-prop item's referrer set (an index into [`GxCell::sets`]) and folded SH-probe slot;
+/// A WMO-prop item's referrer set (an index into [`GxCell::sets`]) and folded probe slot;
 /// `None` takes exterior light, as on the entity path.
 struct GxItemProp {
     set: u16,
@@ -350,7 +349,7 @@ pub struct GxBatch<'a> {
 }
 
 /// The prop half of [`GxBatch`]: the building's instance entity (region key, PVS source and
-/// lifetime), the rooms naming the prop (empty: always admitted) and its SH-probe slot.
+/// lifetime), the rooms naming the prop (empty: always admitted) and its probe slot.
 pub struct GxPropBatch {
     pub instance: Entity,
     pub groups: Arc<[u16]>,
@@ -385,7 +384,7 @@ pub enum GxSite<'a> {
     /// A WMO placement's group geometry, with the per-batch group map (`WmoModel::submesh_group`).
     Wmo { instance: Entity, groups: &'a [u16] },
     /// A WMO doodad prop: the building's instance entity, the rooms that name the prop and its
-    /// SH-probe slot. A placement without an instance has no PVS key and is declined.
+    /// probe slot. A placement without an instance has no PVS key and is declined.
     Prop {
         instance: Entity,
         groups: &'a Arc<[u16]>,

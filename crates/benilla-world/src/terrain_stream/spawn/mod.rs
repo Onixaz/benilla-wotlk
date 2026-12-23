@@ -893,7 +893,7 @@ pub(super) fn spawn_loaded_placements(
                 portal_instance,
                 Some(&d.groups),
             );
-            // An interior prop's light, folded once into its SH probe: the reference refolds at
+            // An interior prop's light, folded once into its probe: the reference refolds at
             // each light commit, but every input here is static.
             let interior_slot = match &d.light {
                 PropLight::Exterior => None,

@@ -16,8 +16,8 @@
 //! point; vmangos streams transports map-wide, so the far-clip wall in the particle sim is what
 //! bounds the deck lanterns. M2 point lights are children at the prop-local position.
 //!
-//! An indoor-group prop takes the interior SH-probe lane, folded once through the host's spawn
-//! pose. That stays exact on a mover: the ambient word has no direction and the diffuse lobe rides
+//! An indoor-group prop takes the interior probe lane, folded once through the host's spawn
+//! pose. That stays exact on a mover: the ambient word has no direction and the diffuse word rides
 //! a fixed world axis.
 
 use benilla_assets::coords::{wmo_doodad_local, wow_to_bevy};

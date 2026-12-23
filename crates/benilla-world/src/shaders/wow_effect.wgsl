@@ -23,13 +23,8 @@ struct WowLight {
     light_spec: vec4<f32>,
     fog_color: vec4<f32>,  // rgb row-7 fog (gamma); w = enable (>0.5)
     fog_params: vec4<f32>, // x=start y=end z=shadow cutoff w=farclip wall
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    sh_c16: vec4<f32>,
+    _unused: array<vec4<f32>, 6>,
+    shadow_mode: vec4<f32>,
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
 };

@@ -112,7 +112,7 @@ pub struct WowModelKey {
     /// out, the fill cost of the glue scenes' blended sheets.
     unlit_m2: bool,
     /// The authored-rig lane (`sun_scale.x` ≥ 1.5, off-world models): `WOW_RIG_LANE` compiles out
-    /// the world lobes and the shadow receive.
+    /// the world light and the shadow receive.
     rig: bool,
     /// The blend twin's re-applied cutout (`clutter_fade.z` bit 10).
     twin_cutout: bool,
@@ -414,7 +414,7 @@ impl Material for WowModelMaterial {
                 }
             }
             attrs.push(crate::ATTRIBUTE_WOW_FADE_SPHERE.at_shader_location(12));
-            // An interior-prop blob's baked SH-probe slot replaces the per-entity MeshTag payload.
+            // An interior-prop blob's baked probe slot replaces the per-entity MeshTag payload.
             if layout.0.contains(crate::ATTRIBUTE_WOW_MERGED_SLOT) {
                 descriptor.vertex.shader_defs.push("WOW_MERGED_SLOT".into());
                 if let Some(fragment) = descriptor.fragment.as_mut() {

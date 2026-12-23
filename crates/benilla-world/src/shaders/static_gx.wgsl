@@ -17,21 +17,16 @@ struct WowLight {
     light_spec: vec4<f32>,
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    sh_c16: vec4<f32>,
+    _unused: array<vec4<f32>, 6>,
+    shadow_mode: vec4<f32>,
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
     wmo_fog_color: vec4<f32>,
     wmo_fog_params: vec4<f32>,
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // lighting::prop_probes: 8192 slots of 7 rows; the buffer's later regions are not mirrored.
-    prop_probes: array<vec4<f32>, 57344>,
+    // lighting::prop_probes: 8192 slots of 3 rows; the buffer's later regions are not mirrored.
+    prop_probes: array<vec4<f32>, 24576>,
 }
 @group(0) @binding(32) var<storage, read> wow_light: WowLight;
 
@@ -191,7 +186,7 @@ fn gx_lit_primary(
     color: vec4<f32>,
 ) -> vec3<f32> {
     // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference).
-    // A zero normal lights with the DC terms alone.
+    // A zero normal lights with the ambient alone.
     let n_lit = wow_normalize(normal);
     let L = -normalize(wow_light.light_sun.xyz);
     let ndotl = max(dot(n_lit, L), 0.0);
@@ -234,7 +229,7 @@ fn gx_lit_primary(
         let lit_int_base = select(lit_nl, lit_window, window);
         // Interior batch classes: INT is unlit (the bake is the room's light), TRANS lerps lit
         // to bake by MOCV alpha, EXT is plain lit_nl. Exterior groups take lit_nl at sun scale 1,
-        // no terrain shade and no SH lobe (prog 198/VS 151).
+        // no terrain shade (prog 198/VS 151).
         var lit_wmo_interior = vec3<f32>(1.0);
         if (class_trans) {
             lit_wmo_interior = mix(vec3<f32>(1.0), lit_int_base, trans_a);
@@ -256,57 +251,22 @@ fn gx_lit_primary(
         // GL_COLOR_MATERIAL: MOCV multiplies the lit terms inside the clamp; emission adds beside.
         return clamp(vc.rgb * (lit_wmo + point_lit) + sidn_e, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
-    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
-    if ((word & WORD_INTERIOR) != 0u) {
-        // ---- interior M2 props: wow_model.wgsl's interior-prop branch ----
-        // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse);
-        // its soft wrap is the reference's, not a hard max(N·L, 0).
-        let probe = 7u * ((rec.w >> 1u) & 0x1fffu);
-        let n1 = vec4<f32>(n_lit, 1.0);
-        let lit_prop = clamp(
-            vec3<f32>(
-                dot(wow_light.prop_probes[probe + 0u], n1)
-                    + dot(wow_light.prop_probes[probe + 3u], quad)
-                    + wow_light.prop_probes[probe + 6u].x * x2y2,
-                dot(wow_light.prop_probes[probe + 1u], n1)
-                    + dot(wow_light.prop_probes[probe + 4u], quad)
-                    + wow_light.prop_probes[probe + 6u].y * x2y2,
-                dot(wow_light.prop_probes[probe + 2u], n1)
-                    + dot(wow_light.prop_probes[probe + 5u], quad)
-                    + wow_light.prop_probes[probe + 6u].z * x2y2,
-            ),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        return clamp(lit_prop + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    // ---- exterior ADT doodads and exterior MODD props ----
-    // Model2.bls order-2 SH sun lobe at intensity 0.5 Shaded (MCSH), 1.0 Matte, 2.5 Lit.
-    // Deviation: the `min(I, 1)` cap, as in wow_model.wgsl, since lifting it takes sun-facing
-    // surfaces past 1.0; Matte keeps its own bit so it stays 1.0 if the cap goes.
+    // ---- models: wow_model.wgsl's one direct light, then the points, in one clamp ----
+    // An exterior doodad takes the sun at intensity 0.5 Shaded (MCSH) or 1.0 Matte; Lit's 2.5 is
+    // held at 1, as in wow_model.wgsl.
     let shade_t = select(1.0, 0.0, (word & WORD_SHADE_LIT) != 0u);
     let intensity = min(select(mix(2.5, 0.5, shade_t), 1.0, (word & WORD_MATTE) != 0u), 1.0);
-    let sun_dc = wow_light.grade.yzw * intensity;
-    let sun_lobe = vec3<f32>(
-        wow_light.sh_c10_r.w + sun_dc.x
-            + intensity
-                * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
-                    + wow_light.sh_c16.x * x2y2),
-        wow_light.sh_c10_g.w + sun_dc.y
-            + intensity
-                * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
-                    + wow_light.sh_c16.y * x2y2),
-        wow_light.sh_c10_b.w + sun_dc.z
-            + intensity
-                * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
-                    + wow_light.sh_c16.z * x2y2),
-    );
-    let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
-    // Sun disabled (light_sun.w) falls back to the FFP matte, like the entity path.
-    let lit = select(lit_nl, lit_doodad, wow_light.light_sun.w > 0.5);
-    // FFP combine: the light sum saturates first, then the texture modulates it.
-    return clamp(lit + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
+    var ambient = wow_light.light_ambient.rgb;
+    var direct = wow_light.light_diffuse.rgb * intensity;
+    var nl = ndotl;
+    if ((word & WORD_INTERIOR) != 0u) {
+        // An interior M2 prop: its probe's ambient, direct colour and axis.
+        let probe = 3u * ((rec.w >> 1u) & 0x1fffu);
+        ambient = wow_light.prop_probes[probe].rgb;
+        direct = wow_light.prop_probes[probe + 1u].rgb;
+        nl = max(dot(n_lit, wow_light.prop_probes[probe + 2u].xyz), 0.0);
+    }
+    return clamp(ambient + direct * nl + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
@@ -439,7 +399,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
             (in.word & WORD_INTERIOR) != 0u,
-            wow_light.sh_c16.w > 0.5,
+            wow_light.shadow_mode.w > 0.5,
             wow_light.fog_params.z,
         );
         if (shadow < 1.0) {
