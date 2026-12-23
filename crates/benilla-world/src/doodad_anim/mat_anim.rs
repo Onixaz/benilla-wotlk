@@ -42,6 +42,8 @@ pub struct MatAnim {
     gseq_attach: Option<f64>,
     /// The last sampled combined factor (colour-alpha × weight), read by the visibility authority.
     pub current: f32,
+    /// The unit lane drew the batch through its blend twin for [`Self::current`] last frame.
+    pub blended: bool,
 }
 
 impl MatAnim {
@@ -63,6 +65,7 @@ impl MatAnim {
             doodad_lane: false,
             gseq_attach: None,
             current,
+            blended: false,
         }
     }
 

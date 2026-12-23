@@ -640,7 +640,7 @@ pub fn apply_render_fade(
         // The cutout ignores `α`; a part without `FadeMaterials` still ramps, never hanging hidden.
         if let Some(fm) = fm {
             let want = crate::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(lit, crate::model_render::is_partial_alpha(alpha)),
                 far_side,
                 &far_twins,
             );
@@ -801,6 +801,22 @@ pub struct FadeMaterials {
     /// distance fade and the batch's colour alpha for the reference's product
     /// `A = model alpha × colourAlpha × weight` (`0x821ea3`-`0x821efd`). `1.0` when nothing faded.
     pub instance_alpha: f32,
+}
+
+/// The materials of a batch no fade writes, whose own alpha can be partial: a spell effect's or a
+/// lit interior prop's, drawn through its blend twin while that alpha is under 0.99999
+/// (`0x821f52`-`0x821f68`). The visibility authority picks; a part with [`FadeMaterials`] or
+/// [`DoodadFade`] picks from those instead.
+#[derive(Component, Clone)]
+// Sparse: a handful of batches carry it, and a column would split their tables.
+#[component(storage = "SparseSet")]
+pub struct AlphaTwin {
+    pub steady: Handle<WowModelMaterial>,
+    pub blend: Handle<WowModelMaterial>,
+    /// The depth-prime twin, as [`FadeMaterials::zfill`].
+    pub zfill: Option<Handle<WowModelMaterial>>,
+    /// As [`FadeMaterials::always_transparent`].
+    pub always_transparent: bool,
 }
 
 impl FadeMaterials {

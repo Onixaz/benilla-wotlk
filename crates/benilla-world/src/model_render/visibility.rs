@@ -29,7 +29,10 @@ type PartRow = (
     Option<&'static mut MeshMaterial3d<WowModelMaterial>>,
     Option<&'static Aabb>,
     Option<&'static WmoGroupVis>,
-    Option<&'static crate::doodad_anim::MatAnim>,
+    (
+        Option<&'static crate::doodad_anim::MatAnim>,
+        Option<&'static crate::model_fade::AlphaTwin>,
+    ),
     Option<&'static BaseModelPart>,
     Has<crate::exterior_cull::ExteriorScene>,
     Has<super::FarSideOfWater>,
@@ -190,7 +193,7 @@ pub(super) fn apply_model_visibility(
         mat,
         aabb,
         group_vis,
-        mat_anim,
+        (mat_anim, alpha_twin),
         base_model,
         exterior,
         far_side,
@@ -363,7 +366,10 @@ pub(super) fn apply_model_visibility(
                 tag.0 = bits;
             }
         }
-        if let Some(f) = fade {
+        if let Some((steady, blend, always_transparent)) = fade
+            .map(|f| (&f.cutout, &f.blend, f.always_transparent))
+            .or(alpha_twin.map(|t| (&t.steady, &t.blend, t.always_transparent)))
+        {
             if let Some(mut mat) = mat {
                 // The reference sorts a batch into the transparent pass on its full alpha
                 // (`A = fade × colourAlpha × weight`, `0x821a20`), not on the distance fade alone,
@@ -373,8 +379,8 @@ pub(super) fn apply_model_visibility(
                 // The transparent pick reads the full product `A` (`0x821f4c`-`0x821f68`), and a
                 // base material blending above AlphaKey is transparent at every alpha
                 // (`0x821f32`-`0x821f4c`).
-                let blended = f.always_transparent || is_partial_alpha(alpha);
-                let base = if blended { &f.blend } else { &f.cutout };
+                let blended = always_transparent || is_partial_alpha(alpha);
+                let base = if blended { blend } else { steady };
                 // A feathering doodad beyond the water plane takes its pick's far twin
                 // (`sky_order::FAR_SIDE_BIAS`); an opaque draw settles by depth. A twin not
                 // built yet keeps the base until next frame.
@@ -949,9 +955,16 @@ mod tests {
 
     /// A steady doodad batch whose alpha sits below 1 (`BF2_OilSlick_02`, a constant 0.2) draws
     /// its blend twin at rest, as the reference's transparent pass takes it; at full alpha it
-    /// keeps the authored material.
+    /// keeps the authored material. So does a batch no fade writes, a spell effect's or a lit
+    /// interior prop's, by its [`crate::model_fade::AlphaTwin`].
     #[test]
     fn a_partial_alpha_batch_blends_at_rest() {
+        for fades in [true, false] {
+            partial_alpha_at_rest(fades);
+        }
+    }
+
+    fn partial_alpha_at_rest(fades: bool) {
         let mut app = App::new();
         app.init_resource::<DebugState>()
             .init_resource::<Time>()
@@ -994,7 +1007,12 @@ mod tests {
                 MeshTag(0),
                 MeshMaterial3d(cutout.clone()),
                 crate::doodad_anim::MatAnim::new(constant(0.2), 0.0, true),
-                crate::model_fade::DoodadFade {
+            ))
+            .id();
+        if fades {
+            app.world_mut()
+                .entity_mut(part)
+                .insert(crate::model_fade::DoodadFade {
                     size: 1.0,
                     local_center: Vec3::ZERO,
                     sphere: None,
@@ -1002,9 +1020,17 @@ mod tests {
                     cutout: cutout.clone(),
                     blend: blend.clone(),
                     always_transparent: false,
-                },
-            ))
-            .id();
+                });
+        } else {
+            app.world_mut()
+                .entity_mut(part)
+                .insert(crate::model_fade::AlphaTwin {
+                    steady: cutout.clone(),
+                    blend: blend.clone(),
+                    zfill: None,
+                    always_transparent: false,
+                });
+        }
         let material = |app: &App| {
             app.world()
                 .entity(part)

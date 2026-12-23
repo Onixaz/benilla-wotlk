@@ -595,6 +595,28 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
         ))
         .id();
 
+    // A helm whose solid shell the file holds at 0.6: it blends with the unit whole too.
+    let shell = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+        color: Some(benilla_formats::ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 0.6)],
+        }),
+        weight: None,
+    }]);
+    let helm = app
+        .world_mut()
+        .spawn((
+            fm.clone(),
+            MeshTag(0),
+            MeshMaterial3d(cutout.clone()),
+            benilla_world::doodad_anim::MatAnim::resting(std::sync::Arc::new(shell.unwrap())),
+            ChildOf(joint),
+        ))
+        .id();
+
     // `MinimalPlugins`' clock barely advances per update, so the ramp is ended on its own clock.
     app.update();
     {
@@ -643,6 +665,15 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
             "released back to the part's steady law"
         );
     }
+    assert_eq!(
+        app.world()
+            .entity(helm)
+            .get::<MeshMaterial3d<benilla_assets::materials::WowModelMaterial>>()
+            .unwrap()
+            .0,
+        blend,
+        "the helm's own alpha keeps its twin past the release"
+    );
     assert!(
         !app.world()
             .entity(root)

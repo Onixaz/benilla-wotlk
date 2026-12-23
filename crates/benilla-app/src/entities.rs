@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use benilla_assets::materials::WowModelMaterial;
 use benilla_assets::{M2Model, WmoModel};
 use benilla_formats::{
     load_creature_catalog, load_gameobject_catalog, load_item_display_catalog, CharCreateCatalog,
@@ -1665,16 +1666,24 @@ fn apply_unit_base_model_hide(
 }
 
 /// Write a unit part's animated colour alpha into its `MeshTag` alpha field, the dimming factor of
-/// the per-batch `A = instanceAlpha × colourAlpha × weight`; the `Visibility` authority skips the
-/// batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers compose it. Written
-/// verbatim, never multiplied in, after the interior classifier; a part under an appear or despawn
-/// fade is `apply_render_fade`'s, which folds the factor in.
+/// the per-batch `A = instanceAlpha × colourAlpha × weight`, and draw it through its blend twin
+/// while that alpha is under 0.99999, a solid batch too (`0x821f52`-`0x821f68`); the `Visibility`
+/// authority skips the batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers
+/// compose it. Written verbatim, never multiplied in, after the interior classifier; a part under an
+/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
+    far_twins: Res<benilla_world::model_render::FarSideTwins>,
     mut parts: Query<
         (
-            &benilla_world::doodad_anim::MatAnim,
+            &mut benilla_world::doodad_anim::MatAnim,
             &mut bevy::mesh::MeshTag,
+            Option<(
+                &benilla_world::model_fade::FadeMaterials,
+                &mut MeshMaterial3d<WowModelMaterial>,
+                Option<&benilla_world::interior::InteriorLit>,
+                Has<benilla_world::model_render::FarSideOfWater>,
+            )>,
         ),
         (
             Without<benilla_world::model_fade::RenderFade>,
@@ -1684,7 +1693,7 @@ fn apply_unit_mat_alpha(
     mut logged: Local<bool>,
 ) {
     let mut culled = 0usize;
-    for (anim, mut tag) in &mut parts {
+    for (mut anim, mut tag, materials) in &mut parts {
         if !anim.composes_unit_tag() {
             continue;
         }
@@ -1694,6 +1703,25 @@ fn apply_unit_mat_alpha(
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, anim.current);
         if tag.0 != bits {
             tag.0 = bits;
+        }
+        // Written while partial, against a law change's steady write, and once more on the way
+        // back: at full alpha the material is the other writers'.
+        let partial = benilla_world::model_render::is_partial_alpha(anim.current);
+        if !partial && !anim.blended {
+            continue;
+        }
+        if anim.blended != partial {
+            anim.blended = partial;
+        }
+        if let Some((fm, mut mat, lit, far_side)) = materials {
+            let want = benilla_world::model_render::far_resolved(
+                fm.material_for(lit, partial),
+                far_side,
+                &far_twins,
+            );
+            if mat.0 != *want {
+                mat.0 = want.clone();
+            }
         }
     }
     // Logged once, the first frame a unit batch reaches the `A <= 0` cull; the debug panel's
@@ -1924,12 +1952,99 @@ mod world_unit_tests {
 }
 
 #[cfg(test)]
+mod own_alpha_tests {
+    use super::*;
+    use benilla_formats::{AlphaAnim, AlphaSeq, ScalarAnim};
+    use benilla_world::doodad_anim::MatAnim;
+    use benilla_world::model_fade::FadeMaterials;
+    use bevy::mesh::MeshTag;
+
+    fn constant(alpha: f32) -> std::sync::Arc<AlphaAnim> {
+        let weight = Some(ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, alpha)],
+        });
+        let anim = AlphaAnim::new(vec![AlphaSeq {
+            color: None,
+            weight,
+        }]);
+        std::sync::Arc::new(anim.expect("a constant is worth carrying"))
+    }
+
+    /// The motorcycle's glass and `Helm_Magic_B_01`'s solid shell: 12340 blends a solid batch below
+    /// an alpha of 0.99999 (`0x821f52`-`0x821f68`), on a unit and on an item alike, and draws it
+    /// solid again at it. At full alpha the lane leaves the material to its other writers.
+    #[test]
+    fn a_solid_unit_or_item_batch_draws_its_blend_twin_at_a_partial_alpha() {
+        let mut app = App::new();
+        app.init_resource::<benilla_world::model_render::FarSideTwins>()
+            .add_systems(Update, apply_unit_mat_alpha);
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000b1");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b0000000-0000-4000-8000-0000000000b2");
+        let other: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("d0000000-0000-4000-8000-0000000000b3");
+        let unit = app.world_mut().spawn_empty().id();
+        for anim in [
+            MatAnim::following(constant(0.6), unit),
+            MatAnim::resting(constant(0.6)),
+        ] {
+            let part = app
+                .world_mut()
+                .spawn((
+                    anim,
+                    MeshTag(0),
+                    MeshMaterial3d(cutout.clone()),
+                    FadeMaterials {
+                        cutout: cutout.clone(),
+                        blend: blend.clone(),
+                        bake_blend: None,
+                        zfill: None,
+                        always_transparent: false,
+                        instance_alpha: 1.0,
+                    },
+                ))
+                .id();
+            let mut drawn = |alpha: f32| {
+                app.world_mut().get_mut::<MatAnim>(part).unwrap().current = alpha;
+                app.update();
+                app.world()
+                    .get::<MeshMaterial3d<WowModelMaterial>>(part)
+                    .unwrap()
+                    .0
+                    .clone()
+            };
+            assert_eq!(drawn(0.6), blend);
+            assert_eq!(drawn(0.99998), blend);
+            assert_eq!(drawn(0.99999), cutout);
+            app.world_mut()
+                .get_mut::<MeshMaterial3d<WowModelMaterial>>(part)
+                .unwrap()
+                .0 = other.clone();
+            app.update();
+            assert_eq!(
+                app.world()
+                    .get::<MeshMaterial3d<WowModelMaterial>>(part)
+                    .unwrap()
+                    .0,
+                other,
+                "another writer's fade stands"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod display_mirror_tests {
     use super::*;
     use crate::portrait::PortraitSeat;
 
     /// One synthetic batch, plain or camera-facing on `bone`.
-    fn part(billboard: Option<u16>) -> crate::entities::display::EntityPart {
+    pub(super) fn part(billboard: Option<u16>) -> crate::entities::display::EntityPart {
         crate::entities::display::EntityPart {
             mesh: Handle::default(),
             geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh::default()),

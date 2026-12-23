@@ -2070,7 +2070,10 @@ pub(crate) fn apply_self_model_fade(
             }
             if let Some(mut mat) = mat {
                 let want = benilla_world::model_render::far_resolved(
-                    fm.material_for(lit, alpha < 1.0),
+                    fm.material_for(
+                        lit,
+                        benilla_world::model_render::is_partial_alpha(authored * alpha),
+                    ),
                     far_side,
                     &far_twins,
                 );
@@ -2130,7 +2133,7 @@ fn apply_self_fade_to_descendants(
                 tag.0 = bits;
             }
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, false),
+                fm.material_for(lit, benilla_world::model_render::is_partial_alpha(authored)),
                 far_side,
                 far_twins,
             );
