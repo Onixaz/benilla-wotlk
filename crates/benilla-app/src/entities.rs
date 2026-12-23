@@ -513,6 +513,11 @@ pub(crate) struct CharCreate(pub(crate) CharCreateCatalog);
 #[component(storage = "SparseSet")]
 pub(crate) struct Arrival(pub(crate) f32);
 
+/// A unit whose map entity was made without the flag `0x800`, which the blob shadow's walk tests
+/// (`0x793a8e`): its template's `type_flags` had `0x2000000` as it was created (`0x743863`).
+#[derive(Component)]
+pub(crate) struct NoBlobShadow;
+
 /// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
 /// observer pushes them so the map link sequence keeps 12340's create order.
 #[derive(Resource, Default)]
@@ -532,8 +537,8 @@ pub(crate) struct MapLinkCursor {
     tail: i64,
 }
 
-/// Stamp each net entity's [`Arrival`] and [`MapLinkOrder`] the frame it streams in, the link
-/// order in the order the entities were created.
+/// Stamp each net entity's [`Arrival`], [`MapLinkOrder`] and [`NoBlobShadow`] the frame it streams
+/// in, the link order in the order the entities were created.
 pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
@@ -548,18 +553,17 @@ pub(crate) fn stamp_arrivals(
             let Ok((net, store)) = nets.get(entity) else {
                 continue;
             };
+            // Only a creature has a template record (`[unit+0x964]`, `0x72db11`); without one the flags are 0.
+            let type_flags = (net.kind == EntityKind::Unit)
+                .then(|| store.and_then(|s| s.0.object_entry()).zip(names.as_deref()))
+                .flatten()
+                .and_then(|(entry, n)| n.creature_record(entry))
+                .map_or(0, |r| r.type_flags);
             // GameObjects, dynamic objects and units whose template `type_flags` has `0x400000`
             // head-link the map entity list; other units and corpses tail-link it (`0x7c0670`,
             // `0x743760`, `0x715d90`).
             let heads = matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject)
-                || (net.kind == EntityKind::Unit
-                    && store
-                        .and_then(|s| s.0.object_entry())
-                        .zip(names.as_deref())
-                        .and_then(|(entry, n)| n.creature_record(entry))
-                        .is_some_and(|r| {
-                            r.type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0
-                        }));
+                || type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0;
             let order = if heads {
                 cursor.head -= 1;
                 cursor.head
@@ -568,6 +572,10 @@ pub(crate) fn stamp_arrivals(
                 cursor.tail
             };
             commands.entity(entity).try_insert(MapLinkOrder(order));
+            // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
+            if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {
+                commands.entity(entity).try_insert(NoBlobShadow);
+            }
         }
     }
     let now = time.elapsed_secs();

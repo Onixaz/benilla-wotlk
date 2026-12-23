@@ -26,7 +26,8 @@
 //!   (`benilla_world::ext_shadow`).
 //! - Cull: the render draws it from the walk of the entities this frame's cull kept (`0x793980`
 //!   over the list head `0xcdb0a0`, linked at `0x7931f3`-`0x7931f8`; drawn at `0x793ab6` and
-//!   `0x793af8`), and skips a model carrying the flag `0x4000` (`0x7e49fa`).
+//!   `0x793af8`). It skips an entity made without the flag `0x800` (`0x793a8e`), a submerged unit
+//!   (`0x793a9d`) and a model carrying the flag `0x4000` (`0x7e49fa`).
 //! - Deviation: a unit the exterior-scene election hides casts none, as the reference never loads
 //!   it and its shadow would stay on the floor below.
 //!
@@ -48,6 +49,8 @@ use benilla_world::view::WorldCamera;
 const SHADOW_TEXTURE: &str = "mpq://textures/shadowblob.blp";
 /// Each box corner component is clamped into ±5 yd pre-scale.
 const BOX_CLAMP: f32 = 5.0;
+/// The stand state the walk casts no blob for (`0x793a9d`).
+const SUBMERGED: u8 = 9;
 /// The reference's degenerate-box epsilon.
 const DEGENERATE_EPS: f32 = 2.384e-7;
 
@@ -228,6 +231,7 @@ fn update_shadows(
             Ref<ModelAnimations>,
             Option<&crate::entities::mount::MountChild>,
             Option<&crate::net::ObjectStore>,
+            Has<crate::entities::NoBlobShadow>,
         ),
         Without<BlobShadow>,
     >,
@@ -249,12 +253,19 @@ fn update_shadows(
     let surface_count = decals.receiver_count();
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, mount_child, store)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, mount_child, store, no_blob)) = owners.get(shadow.owner) else {
             // `sync_shadows` despawns it next frame.
             hide(&mut key);
             n_no_owner += 1;
             continue;
         };
+        // The walk skips an entity made without the flag `0x800` (`0x793a8e`) and a unit whose
+        // `UNIT_FIELD_BYTES_1` byte 0 is 9, submerged (`0x793a9d`); a rider's are its own.
+        if no_blob || store.is_some_and(|s| s.0.unit_stand_state() == SUBMERGED) {
+            hide(&mut key);
+            n_flagged += 1;
+            continue;
+        }
         // The base model's flag `0x4000` skips the draw (`0x7e49fa`), copied from
         // `UNIT_FIELD_FLAGS_2` bit `0x2` (`0x73e3e1`-`0x73e3fe`); a rider's shadow is its mount's.
         if mount_child.is_none() && store.is_some_and(|s| s.0.unit_flags2() & 0x2 != 0) {

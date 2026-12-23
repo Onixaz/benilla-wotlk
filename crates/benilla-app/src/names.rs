@@ -31,6 +31,7 @@ use crate::query_cache::QueryCache;
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
 ///
 /// The names of `0x1`-`0x40` follow vmangos `CreatureDefines.h:146-152`.
@@ -57,6 +58,11 @@ pub(crate) mod type_flags {
     /// `0x400000`: the unit head-links the map entity list (`0x743760` passes flag 8 to `0x7c0670`,
     /// read through `0x715d90`) and links into every overlapping interior group (`0x7c2f80`).
     pub(crate) const HEADS_MAP_ENTITY_LIST: u32 = 0x40_0000;
+
+    /// `0x2000000`: the unit's map entity is made without the blob shadow's flag (`0x715db0`, read
+    /// at `0x743863`).
+    pub(crate) const CASTS_NO_BLOB: u32 = 0x200_0000;
+
     /// `0x10000000`: the sheath setter `0x736d30` refuses a state change when no-send is 0
     /// (`0x736dde`-`0x736deb`), so a stand-state stow leaves its weapon drawn.
     pub(crate) const NEVER_SHEATHE: u32 = 0x10000000;
