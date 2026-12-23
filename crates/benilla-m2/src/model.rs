@@ -370,11 +370,30 @@ pub struct M2Model {
     /// What the timeline could not hold ([`Tracks264::dropped`]), one entry per kind.
     pub dropped: Vec<String>,
     /// The `.m2` and its `.anim` files, which the emitter readers walk.
+    /// The texture lookup's file offset, for [`Self::texture_index`].
+    pub(crate) texture_lookup_ofs: usize,
     pub(crate) bytes: Vec<u8>,
     pub(crate) anims: AnimFiles,
 }
 
 impl M2Model {
+    /// The texture lookup's entry `idx`, as the client reads it from the loaded file with no bounds
+    /// check (`0x81f4f5`, `0x835ed9`): past the table is whatever word the file holds there, and
+    /// only the texture it names is checked against the texture count (`0x81f4fc`). `None` past the
+    /// file's end or for an empty table, which has no pointer.
+    pub fn texture_index(&self, idx: usize) -> Option<u16> {
+        let table = &self.raw_data.texture_lookup_table;
+        if let Some(&v) = table.get(idx) {
+            return Some(v);
+        }
+        if table.is_empty() {
+            return None;
+        }
+        let at = self.texture_lookup_ofs.checked_add(idx.checked_mul(2)?)?;
+        let w = self.bytes.get(at..at.checked_add(2)?)?;
+        Some(u16::from_le_bytes([w[0], w[1]]))
+    }
+
     /// The texture-unit lookup's entry `idx`, as the client reads it from the loaded file with no
     /// bounds check: one past the table is the file's next word ([`Self::texture_unit_past`]).
     /// A two-stage batch on the table's last entry reads it for stage 1 (`0x836a5e`, `0x836648`,
