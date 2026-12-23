@@ -1771,6 +1771,74 @@ fn a_dropped_track_leaves_a_newer_pick_standing() {
     );
 }
 
+/// The track publishes an object of any type (`0x51f82d`, ahead of the type switch at `0x51f882`):
+/// `InteractUnit("mouseover")` takes a hovered GameObject and corpse as they are (`0x527f4d`), the
+/// token names units only (`0x60aefa`), and `UPDATE_MOUSEOVER_UNIT` is the unit arm's alone
+/// (`0x51f8c6`). A bone pile with nothing to take fails its highlight test (`0x706590`), so nothing
+/// is published (`0x4f836f`).
+#[test]
+fn the_track_publishes_a_gameobject_and_a_corpse() {
+    use benilla_protocol::field::FIELD_CORPSE_FLAGS;
+    use benilla_protocol::ObjectFields;
+
+    const CHEST: u64 = 0xF110_0000_0000_0004;
+    const CORPSE: u64 = 0xF101_0000_0000_0003;
+    const BONES: u64 = 0xF101_0000_0000_0005;
+    let (mut app, pal) = named_hover_app();
+    app.init_resource::<crate::ui_party::GroupState>();
+    let chest = spawn_unit(&mut app, CHEST, 0x21);
+    let corpse = spawn_unit(&mut app, CORPSE, 0x81);
+    let bones = spawn_unit(&mut app, BONES, 0x81);
+    app.world_mut()
+        .entity_mut(bones)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(FIELD_CORPSE_FLAGS, 0x1)]));
+    let on_corpse = |entity: Entity, guid: u64| Hovered {
+        corpse: Some(entity),
+        corpse_guid: Some(guid),
+        distance: 10.0,
+        ..Default::default()
+    };
+    let on_chest = HoveredObject {
+        target: Some(chest),
+        guid: Some(CHEST),
+        distance: 5.0,
+    };
+    let none = HoveredObject::default();
+    // The published guid, `InteractUnit`'s object, the token's unit and the events so far.
+    let seen = |app: &mut App| {
+        let published = app.world().resource::<crate::target::MouseoverGuid>().0;
+        let vm = app.world().non_send_resource::<UiScript>().share();
+        let used =
+            crate::target::resolve_interact_unit(app.world_mut(), vm, "mouseover".into(), false);
+        let crate::target::InteractResolve::Target(used) = used else {
+            panic!("our object is held");
+        };
+        (
+            published,
+            used,
+            eval(app, r#"return UnitExists("mouseover")"#),
+            plates(app).2,
+        )
+    };
+
+    hover(&mut app, Hovered::default(), on_chest);
+    assert_eq!(seen(&mut app), (Some(CHEST), Some(chest), None, Some(0)));
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(seen(&mut app), (Some(PAL), Some(pal), Some(1), Some(1)));
+    hover(&mut app, Hovered::default(), on_chest);
+    assert_eq!(seen(&mut app), (Some(CHEST), Some(chest), None, Some(1)));
+    hover(&mut app, on_corpse(corpse, CORPSE), none);
+    assert_eq!(seen(&mut app), (Some(CORPSE), Some(corpse), None, Some(1)));
+    hover(&mut app, on_corpse(bones, BONES), none);
+    assert_eq!(seen(&mut app), (None, None, None, Some(1)));
+    hover(&mut app, on_corpse(corpse, CORPSE), none);
+    hover(&mut app, Hovered::default(), none);
+    assert_eq!(seen(&mut app), (None, None, None, Some(1)));
+}
+
 /// A GameObject whose template is in flight still gets its plate at the pick (`0x51f97b` ->
 /// `0x626720`), named "" (`0x70cdf0`) and cleared of `PAL`, so `PAL`'s name callback no longer
 /// rebuilds anything (`0x512acc`); back on `PAL` the plate is set and `UPDATE_MOUSEOVER_UNIT` fires
