@@ -252,10 +252,9 @@ fn the_landing_pick_reads_the_moves_and_the_pace() {
     assert_eq!(lands(FORWARD | SWIMMING), None);
     assert_eq!(lands(FLYING), None);
     assert_eq!(lands(FORWARD | FLYING), None);
-    // Rooted, no clip: a root caught mid-air ends the fall there, and the reference sends no land
-    // packet, the one this dispatcher runs on.
-    assert_eq!(lands(ROOT), None);
-    assert_eq!(lands(ROOT | FORWARD), None);
+    // A root taken in the fall has dropped the moves by the landing (`0x9884b8`), whose word test
+    // asks swimming and flying alone (`0x73d35e`).
+    assert_eq!(lands(ROOT), Some(39));
 }
 
 #[test]

@@ -7216,6 +7216,8 @@ fn an_exit_leaving_its_anims_plays_its_end() {
         speed: 7.0,
         ..Default::default()
     });
+    // The run's start came ahead of the exit's end, or its event would pick over it (`0x73ede4`).
+    app.update();
     app.world_mut()
         .entity_mut(running)
         .remove::<crate::vehicle::SeatPose>();

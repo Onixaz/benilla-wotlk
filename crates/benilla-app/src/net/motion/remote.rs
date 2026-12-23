@@ -259,7 +259,7 @@ impl Unit for RelayUnit<'_> {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             *self.landed = Some(benilla_movement::fall::drop_below_apex(b));
         }
-        self.repick.stepped(e.flags, b, b.fall_velocity != 0.0);
+        self.repick.stepped(e.flags, b, e.fell_with_speed);
     }
 
     fn queued(&self) -> Option<Status> {
@@ -1077,6 +1077,44 @@ mod tests {
         assert!(cue.1.past_landing);
         let landed = cue.1.landed.expect("a landing");
         assert_eq!((landed.flags, landed.speed), (move_flags::FORWARD, speed));
+        assert!(landed.loud, "a jump's (`0x73d324`)");
+    }
+
+    /// A jump and its landing taken in one update land loud (`0x73d324`), a fall from rest quiet;
+    /// so does a step's landing by the fall it began with (`0x5fede0` at `0x762f91`).
+    #[test]
+    fn a_fall_that_ends_in_its_own_update_says_how_it_lands() {
+        for (vz, loud) in [(-7.9, true), (0.0, false)] {
+            let mut b = runner_block();
+            (b.position.z, b.fall_start_z) = (50.0, 50.0);
+            let mut jump = mv(move_flags::FALLING, 0.0, RelayVerb::Pose);
+            jump.jump = Some(benilla_protocol::JumpInfo {
+                zspeed: vz,
+                ..Default::default()
+            });
+            let land = mv(MoveFlags::empty(), 0.0, RelayVerb::Pose);
+            let mut q = VecDeque::from([queued(1000.0, jump), queued(1000.0, land)]);
+            let cue = frame(&mut b, &mut q, 1002, 1003).2.take().expect("told");
+            assert_eq!(cue.1.landed.map(|l| l.loud), Some(loud), "{vz}");
+            let (mut taken, mut landed) = (Vec::new(), None);
+            let mut repick = Repicks::default();
+            let mut unit = RelayUnit {
+                pending: &mut VecDeque::new(),
+                taken: &mut taken,
+                landed: &mut landed,
+                repick: &mut repick,
+                traced: None,
+                noted: String::new(),
+            };
+            let e = StepEvents {
+                flags: mf::FALLING,
+                fell_with_speed: loud,
+                ..Default::default()
+            };
+            unit.step_events(&mut runner_block(), &e);
+            let cue = repick.take().expect("told");
+            assert_eq!(cue.1.landed.map(|l| l.loud), Some(loud), "{vz} stepped");
+        }
     }
 
     /// Every relay verb.

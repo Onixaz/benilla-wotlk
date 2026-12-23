@@ -1037,7 +1037,8 @@ fn drive_unit(
     let falls = air.falls;
     // A landing with an anim (`0x73d320`-`0x73d32e`) ends the arc this frame.
     let was_loud = std::mem::replace(&mut drv.was_loud, air.lands_loud);
-    let mut touchdown = was_loud && (mv.landed || !(falling || falls));
+    // One told says itself whether it is loud, its fall perhaps not a pass old (`0x73d324`).
+    let mut touchdown = landed.map_or(was_loud && (mv.landed || !(falling || falls)), |l| l.loud);
     // A seat exit's fall lands loud whatever it is, the landing alone clearing its bit
     // (`0x73d2c5`, `0x73d332`), which a fall that ends in the water or in a root leaves.
     let held = move_flags::SWIMMING | move_flags::FLYING | move_flags::ROOT;

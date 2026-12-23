@@ -804,14 +804,13 @@ impl Unit for PlayerUnit<'_> {
         // `0x6eb0b6`: only a step with no ms left finishes the path.
         if let Some(p) = self.path.as_mut().filter(|_| e.left == 0) {
             if p.finish(b, |g| (self.target)(g)).is_some() {
-                let id = p.id;
+                let (id, flags) = (p.id, p.flags);
                 *self.path = None;
                 self.asked.spline_done = Some((id, drop_path(b)));
-                // The path's end stops the move, an event of its own (`0x6eb1f5`).
-                self.repick.event(true);
+                self.repick.path_ended(flags, e.flags, b);
             }
         }
-        self.repick.stepped(e.flags, b, b.fall_velocity != 0.0);
+        self.repick.stepped(e.flags, b, e.fell_with_speed);
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
@@ -1899,6 +1898,64 @@ mod tests {
             seat_tail: None,
         };
         !unit.set_transport(&mut b, 0) && b.transport == guid
+    }
+
+    /// The path we drive on runs out in an event (`0x6eb1f5`), a parabola or a falling one in the
+    /// landing in its place (`0x6eb1bf`-`0x6eb1cc`).
+    #[test]
+    fn a_driven_paths_end_is_an_event_or_a_landing() {
+        use benilla_movement::spline::{Path, ENDED, FALLS, PARABOLIC};
+        // With no path run out (`None`), a step's landing goes by the fall it began with
+        // (`0x5fede0` at `0x762f91`).
+        for (path, fell, event, loud) in [
+            (Some(0), false, true, None),
+            (Some(FALLS), false, false, Some(false)),
+            (Some(PARABOLIC), false, false, Some(true)),
+            (None, false, false, Some(false)),
+            (None, true, false, Some(true)),
+        ] {
+            let mut b = MoveBlock {
+                flags: mf::FORWARD,
+                ..Default::default()
+            };
+            let falling = if path.is_none() { mf::FALLING } else { 0 };
+            let mut path = path.map(|flags| Path {
+                flags: flags | ENDED,
+                ..Default::default()
+            });
+            let what = format!("{:?} {fell}", path.as_ref().map(|p| p.flags));
+            let (mut asked, mut deadline) = (Asked::default(), 0);
+            let mut repick = Repicks::default();
+            let mut player = crate::player::Player::default();
+            let mut unit = PlayerUnit {
+                asked: &mut asked,
+                deadline: &mut deadline,
+                decks: &[],
+                repick: &mut repick,
+                path: &mut path,
+                target: &|_| None,
+                liquid: &|_| false,
+                present: &|_| true,
+                events: None,
+                waiting: false,
+                waited: false,
+                packet_offset: 0,
+                send: super::super::movement_net::memory(&mut player),
+                flags2: 0,
+                seat_tail: None,
+            };
+            let e = benilla_movement::resolve::StepEvents {
+                flags: mf::FORWARD | falling,
+                left: 0,
+                fell_with_speed: fell,
+                ..Default::default()
+            };
+            unit.step_events(&mut b, &e);
+            assert!(path.is_none(), "{what}: finished");
+            let cue = repick.take().expect("told");
+            assert_eq!(cue.0 != 0, event, "{what}");
+            assert_eq!(cue.1.landed.map(|l| l.loud), loud, "{what}");
+        }
     }
 
     /// Leaving is refused inside the WMO's hull and taken outside it; a hull with no planes holds

@@ -290,7 +290,22 @@ pub(super) fn run(
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
     let key = PickKey::of(&f, drv, player);
     let prev_key = drv.pick_key;
-    let event = prev_key != Some(key) && !replayed && seat_left.is_none();
+    // A seat's own change to state 0 re-picks nothing (`0x748e2e`); any other event of the pass runs
+    // behind it, as the movement idle follows the passengers' walk that ended the seat (`0x74b07a`).
+    let past_seat = !replayed
+        && prev_key.is_none_or(|p| {
+            key != PickKey {
+                seat_pose: key.seat_pose,
+                seat_once: key.seat_once,
+                base_done: p.base_done && key.base_done,
+                ..p
+            }
+        });
+    let event = if seat_left.is_some() {
+        past_seat
+    } else {
+        prev_key != Some(key) && !replayed
+    };
     drv.pick_key = Some(key);
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
     // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
@@ -380,7 +395,8 @@ pub(super) fn run(
         return;
     }
     // A seat exit's end off the ground plays Fall 40 (`0x74b9f4`) or the swim idle 41 (`0x74ba15`)
-    // itself, over any base, and re-picks nothing (`0x748e2e`).
+    // itself, over any base, and re-picks nothing (`0x748e2e`); an event behind it picks over it, in
+    // a fall none (`0x724250`) but a jump's own play (`0x73ed7f`).
     if let Some(id) = seat_left.flatten().filter(|_| !mounted) {
         if !drv.arm.refuses() {
             play_requested(
@@ -400,13 +416,19 @@ pub(super) fn run(
             );
             drv.deferred = None;
             (drv.mode, drv.gait) = if id == select::FALL {
+                drv.fall_picked = falls && !arc_start;
                 (Mode::Looping(select::Special::Fall), None)
             } else {
                 (Mode::Gait, Some(id))
             };
+            if event && !falls {
+                (drv.mode, drv.gait) = (Mode::Gait, None);
+            }
         }
-        drv.anim_stand_state = mv.stand_state;
-        return;
+        if !event {
+            drv.anim_stand_state = mv.stand_state;
+            return;
+        }
     }
     // The combat stage hands a parked combat clip back (`0x71e124`), which parks again over the live
     // one (`0x7387d1`): a re-pick of a standing fighter leaves the base.
@@ -916,8 +938,16 @@ pub(super) fn run(
                     None => cands,
                 };
                 // A live seated passenger's lower anim replaces the base pick (`0x7385c0`).
+                // An exit's end is one play (`0x74ba30`): an event's pick replaces it, but the default
+                // one over JumpEnd, whose bit `0x4` holds (`0x7380c2`, `0x71e36a`).
+                let ends = drv.seat_end.filter(|_| past_seat && seat_once.is_some());
+                let ended =
+                    ends.is_some_and(|e| e != 39 || cands != select::idle_fallback(&turning));
+                if ended {
+                    drv.seat_end = None;
+                }
                 let seat_cands;
-                let cands: &[u16] = match seat_pose {
+                let cands: &[u16] = match seat_pose.filter(|_| !ended) {
                     Some(anim) => {
                         seat_cands = [anim, STAND];
                         &seat_cands

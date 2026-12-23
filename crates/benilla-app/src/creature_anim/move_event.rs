@@ -45,9 +45,14 @@ pub(crate) fn queued_relay_repicks(verb: RelayVerb, flags: u32) -> bool {
 /// Whether a quiet landing that took the word `old` to `now` re-picks by its moves: `0x40f` differs
 /// (`0x73d33f`-`0x73d34d`). A far fall's (`0x73d329`), or a `jumped` one's (`0x73d320`), plays its
 /// own anim.
-pub(crate) fn landing_repicks(old: u32, now: u32, jumped: bool) -> bool {
-    let (far, moves) = (move_flags::FALLING_FAR.bits(), 0x40f);
-    lands(old, now) && !jumped && old & far == 0 && (old ^ now) & moves != 0
+fn landing_repicks(old: u32, now: u32, jumped: bool) -> bool {
+    !lands_loud(old, jumped) && (old ^ now) & 0x40f != 0
+}
+
+/// Whether the landing from the word `old` plays an anim: a `jumped` one (`0x73d324`) or a far
+/// fall's (`0x73d329`).
+fn lands_loud(old: u32, jumped: bool) -> bool {
+    jumped || old & move_flags::FALLING_FAR.bits() != 0
 }
 
 /// Whether the fall of the word `old` ended by the word `now`.
@@ -89,6 +94,8 @@ pub(crate) struct Landed {
     pub(crate) flags: MoveFlags,
     /// The base speed (`0x73d39f`).
     pub(crate) speed: f32,
+    /// Whether it plays an anim (`0x73d324`, `0x73d329`): a jump's, a parabola's or a far fall's.
+    pub(crate) loud: bool,
     /// A quiet landing's own re-pick (`0x73d34d`).
     pub(crate) repicks: bool,
 }
@@ -113,11 +120,26 @@ impl Repicks {
     /// The word went from `old` to the one of `b` in a step or a status, a landing if a fall ended
     /// (`0x73d2b0`), `jumped` one whose fall started with a vertical speed.
     pub(crate) fn stepped(&mut self, old: u32, b: &MoveBlock, jumped: bool) {
-        if !lands(old, b.flags) {
-            return;
+        if lands(old, b.flags) {
+            self.landed(old, b, jumped);
         }
+    }
+
+    /// A path of the flags `path` ran out over the word `old`: a falling or a parabolic one lands,
+    /// the parabolic one loud (`0x6eb1bf`-`0x6eb1cc`), any other is an event (`0x6eb1f5`).
+    pub(crate) fn path_ended(&mut self, path: u32, old: u32, b: &MoveBlock) {
+        use benilla_movement::spline::{FALLS, PARABOLIC};
+        if path & (FALLS | PARABOLIC) != 0 {
+            self.landed(old, b, path & PARABOLIC != 0);
+        } else {
+            self.event(true);
+        }
+    }
+
+    /// The landing of the word `old` in the one of `b` (`0x73d2b0`).
+    fn landed(&mut self, old: u32, b: &MoveBlock, jumped: bool) {
         let repicks = landing_repicks(old, b.flags, jumped);
-        let loud = jumped || old & move_flags::FALLING_FAR.bits() != 0;
+        let loud = lands_loud(old, jumped);
         if !loud && self.found.landed.is_some() {
             // Over the update's earlier landing a quiet one is its re-pick alone (`0x73d34d`).
             self.event(repicks);
@@ -128,6 +150,7 @@ impl Repicks {
                 stamp: 0,
                 flags: MoveFlags::from_bits(b.flags),
                 speed: b.move_speed(false) as f32,
+                loud,
                 repicks,
             }),
             ..Default::default()
@@ -325,10 +348,38 @@ mod tests {
         r.stepped(FALLING | FORWARD, &word(0), false);
         let l = r.take().and_then(|c| c.1.landed).expect("told");
         assert_eq!((l.flags, l.speed), (move_flags::FORWARD, 7.0));
+        assert!(l.loud, "the jump's, not the quiet one's over it");
+        r.stepped(FALLING, &word(0), false);
+        let l = r.take().and_then(|c| c.1.landed).expect("told");
+        assert!(!l.loud);
         r.stepped(FALLING, &word(0), true);
         r.stepped(FALLING | FAR, &word(FORWARD), false);
         let l = r.take().and_then(|c| c.1.landed).expect("told");
         assert_eq!(l.flags, move_flags::FORWARD, "the loud one after it");
+        assert!(l.loud, "far");
+    }
+
+    /// A path that ran out lands if it fell or flew a parabola, the parabola loud whatever the word
+    /// says of a fall (`0x6eb1bf`-`0x6eb1cc`); any other's end is an event (`0x6eb1f5`).
+    #[test]
+    fn a_paths_end_lands_or_is_an_event() {
+        use benilla_movement::spline::{FALLS, PARABOLIC};
+        for (path, old, event, loud) in [
+            (0, FORWARD, true, None),
+            (FALLS, FORWARD, false, Some(false)),
+            (PARABOLIC, FORWARD, false, Some(true)),
+            (PARABOLIC, FORWARD | FALLING, true, Some(true)),
+        ] {
+            let mut r = Repicks::default();
+            r.path_ended(path, old, &word(0));
+            r.stepped(old, &word(0), false);
+            let cue = r.take().expect("told");
+            assert_eq!(cue.0 != 0, event, "{path:#x} {old:#x}");
+            assert_eq!(cue.1.landed.map(|l| l.loud), loud, "{path:#x} {old:#x}");
+        }
+        let mut r = Repicks::default();
+        r.path_ended(FALLS, FORWARD, &word(0));
+        assert!(r.due(), "a quiet landing whose move stopped re-picks");
     }
 
     /// A landing alone leaves an event not yet taken standing.

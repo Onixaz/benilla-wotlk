@@ -636,10 +636,14 @@ pub(super) fn run_body_queue(
     // A path run out stops as a unit we do not move stops it, kept marked `0x400` (`0x6eae7c`,
     // the return at `0x6eaecb`).
     if let Some((mut path, mut block)) = player.body_path.take() {
+        let old = block.flags;
         path.stop(&mut block);
+        // The move stopped ahead of the landing or the event (`0x6eb0f8`).
+        let mut stopped = block;
+        stopped.force_stop_move();
+        player.body_repick.path_ended(path.flags, old, &stopped);
         player.body_ended = Some(path);
         player.body_block = Some(block);
-        player.body_repick.event(true); // `0x6eb1f5`
     }
     let mut block = player.body_block.unwrap_or_default();
     while let Some(q) = if waiting {
@@ -3618,6 +3622,45 @@ mod handover_tests {
             p.body_queue.enqueue(Queued { time: 100, event });
             run_body_queue(&mut p, 100, false, &|_| false);
             assert_eq!(p.body_repick.due(), want, "{event:?}");
+        }
+    }
+
+    /// Our own body's path run out off the mover is an event (`0x6eb1f5`), a parabola's or a falling
+    /// one's end the landing in its place (`0x6eb1bf`-`0x6eb1cc`), its move stopped (`0x6eb0f8`).
+    #[test]
+    fn our_undriven_bodys_path_ends_in_an_event_or_a_landing() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use benilla_movement::spline::{FALLS, PARABOLIC};
+        for (flags, event, loud) in [
+            (0, true, None),
+            (FALLS, false, Some(false)),
+            (PARABOLIC, false, Some(true)),
+        ] {
+            let block = benilla_movement::block::MoveBlock {
+                flags: benilla_movement::flags::FORWARD,
+                ..Default::default()
+            };
+            let path = benilla_movement::spline::Path {
+                flags,
+                duration_ms: 500,
+                duration_mod: 1.0,
+                ..Default::default()
+            };
+            let mut p = Player {
+                foreign_mover: Some(EYE),
+                body_path: Some((path, block)),
+                ..Default::default()
+            };
+            let event_of = MoveEvent::Facing(1.0);
+            p.body_queue.enqueue(Queued {
+                time: 1000,
+                event: event_of,
+            });
+            run_body_queue(&mut p, 1000, false, &|_| false);
+            let cue = p.body_repick.take().expect("told");
+            assert_eq!(cue.0 != 0, event, "{flags:#x}");
+            let found = cue.1.landed.map(|l| (l.loud, l.flags));
+            assert_eq!(found, loud.map(|l| (l, MoveFlags::empty())), "{flags:#x}");
         }
     }
 

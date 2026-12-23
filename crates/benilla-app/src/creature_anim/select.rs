@@ -491,13 +491,12 @@ impl Special {
 }
 
 /// The landing one-shot at touchdown (`0x73d358`-`0x73d3c1`): JumpEnd 39 stopped, none swimming,
-/// flying, backpedaling, walking or at a walking pace, else JumpLandRun 187. A rooted arc end is no
-/// landing: a root stops the fall in mid-air and the reference sends no land packet (gating opcode
-/// `0xc9`), the packet this dispatcher runs on.
+/// flying, backpedaling, walking or at a walking pace, else JumpLandRun 187. A root taken in the fall
+/// waits for its end, which drops the moves ahead of the landing (`0x9884b8`), so it lands in 39.
 pub(super) fn jump_land_pick(state: &MovementState, walk: f32) -> Option<u16> {
     use move_flags::*;
     let flags = state.flags;
-    if flags.intersects(SWIMMING | FLYING | ROOT) {
+    if flags.intersects(SWIMMING | FLYING) {
         None
     } else if !flags.intersects(ANY_MOVE) {
         Some(39)
@@ -580,7 +579,7 @@ pub(super) fn base_candidates(
 /// The idle fallback, the chain's last resolver (`0x71e340`): the swim idle on `SWIMMING` or
 /// `FLYING`, else the prowl idle, else Hover (193) for a body held off the ground
 /// ([`MovementState::hovers`]), else Stand.
-fn idle_fallback(state: &MovementState) -> &'static [u16] {
+pub(super) fn idle_fallback(state: &MovementState) -> &'static [u16] {
     if state
         .flags
         .intersects(move_flags::SWIMMING | move_flags::FLYING)

@@ -814,11 +814,12 @@ fn landing(app: &App, unit: Entity) -> Option<u16> {
 }
 
 /// A landing as a block's step finds it.
-fn found_landing(flags: MoveFlags, speed: f32, repicks: bool) -> Landed {
+fn found_landing(flags: MoveFlags, speed: f32, loud: bool, repicks: bool) -> Landed {
     Landed {
         stamp: MoveEventCue::stamp(),
         flags,
         speed,
+        loud,
         repicks,
     }
 }
@@ -843,7 +844,7 @@ fn a_landing_picks_by_the_word_it_found() {
             let found = Found {
                 past_landing: event,
                 walk: None,
-                landed: Some(found_landing(at, 7.0, true)),
+                landed: Some(found_landing(at, 7.0, true, false)),
             };
             moves(&mut app, host, then, 7.0);
             airs(&mut app, host, 0.0, false, Some(AirState::default()));
@@ -879,7 +880,7 @@ fn a_landing_paces_by_the_speed_it_found() {
         paces(&mut app, host, move_flags::FORWARD, 7.0, 7.0);
         airs(&mut app, host, 0.0, false, Some(AirState::default()));
         let found = Found {
-            landed: Some(found_landing(move_flags::FORWARD, 5.0, true)),
+            landed: Some(found_landing(move_flags::FORWARD, 5.0, true, false)),
             ..Default::default()
         };
         app.world_mut()
@@ -1031,7 +1032,7 @@ fn a_seat_exit_in_the_air_falls_and_lands_loud() {
                     moves(app, host, MoveFlags::empty(), 0.0);
                     airs(app, host, 0.0, false, Some(AirState::default()));
                     let found = Found {
-                        landed: Some(found_landing(MoveFlags::empty(), 0.0, repicks)),
+                        landed: Some(found_landing(MoveFlags::empty(), 0.0, false, repicks)),
                         ..Default::default()
                     };
                     app.world_mut()
@@ -1131,7 +1132,7 @@ fn a_seats_exit_takes_no_landing() {
     moves(&mut app, host, move_flags::FORWARD, 7.0);
     airs(&mut app, host, 0.0, true, Some(AirState::default()));
     let found = Found {
-        landed: Some(found_landing(move_flags::FORWARD, 7.0, true)),
+        landed: Some(found_landing(move_flags::FORWARD, 7.0, false, true)),
         ..Default::default()
     };
     app.world_mut()
@@ -1212,5 +1213,219 @@ fn an_outranking_vehicles_precast_takes_no_landing() {
         app.update();
         let casts = gait_of(&app, anim) == Some(54);
         assert_eq!(casts, land.is_none(), "vehicle flags {flags:#x}");
+    }
+}
+
+/// Whatever the last pass saw, a landing told loud plays its anim (`0x73d324`, `0x73d329`), a jump
+/// begun and landed inside one update too, and one told quiet plays none.
+#[test]
+fn a_landing_says_itself_whether_it_is_loud() {
+    let (fwd, none) = (move_flags::FORWARD, MoveFlags::empty());
+    for kind in BODIES {
+        for (flags, loud, land) in [
+            (fwd, true, Some(187)),
+            (none, true, Some(39)),
+            (fwd, false, None),
+            (none, false, None),
+        ] {
+            let (mut app, host, anim) = fighter(kind);
+            moves(&mut app, host, flags, 7.0);
+            airs(&mut app, host, 0.0, false, Some(AirState::default()));
+            app.update();
+            app.update();
+            let found = Found {
+                landed: Some(found_landing(flags, 7.0, loud, false)),
+                ..Default::default()
+            };
+            app.world_mut()
+                .entity_mut(host)
+                .insert(MoveEventCue(0, found));
+            app.update();
+            assert_eq!(landing(&app, anim), land, "{kind:?} {flags:?} loud {loud}");
+        }
+    }
+}
+
+/// A root taken in a jump waits for its end, which drops the moves and roots the body ahead of the
+/// landing (`0x9884b1`-`0x9884c2`), so the landing is JumpEnd 39 (`0x73d383`).
+#[test]
+fn a_root_taken_in_a_jump_lands_in_jump_end() {
+    for kind in BODIES {
+        let (mut app, host, anim) = fighter(kind);
+        jumps(&mut app, host, move_flags::FORWARD);
+        let mut block = benilla_movement::block::MoveBlock {
+            flags: (move_flags::FORWARD | move_flags::FALLING).bits(),
+            fall_velocity: -7.96,
+            run_speed: 7.0,
+            ..Default::default()
+        };
+        block.try_root();
+        let old = block.flags;
+        block.stop_falling();
+        let mut repick = Repicks::default();
+        repick.stepped(old, &block, true);
+        moves(&mut app, host, MoveFlags::from_bits(block.flags), 0.0);
+        airs(&mut app, host, 0.0, false, Some(AirState::default()));
+        let cue = repick.take().expect("a landing");
+        app.world_mut().entity_mut(host).insert(cue);
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(landing(&app, anim), Some(39), "{kind:?}");
+        }
+    }
+}
+
+/// An event in the pass a seat's exit ends in runs behind it (`0x74b07a`, then `0x73ede4`): it picks
+/// over the exit's own anim and over none alike, in that pass, but in a fall (`0x724250`).
+#[test]
+fn an_event_in_the_pass_a_seat_exit_ends_in_re_picks() {
+    let (fwd, swim, fly) = (
+        move_flags::FORWARD,
+        move_flags::SWIMMING,
+        move_flags::FLYING,
+    );
+    let none = MoveFlags::empty();
+    // The seat holds a loop (12) no pick here takes.
+    for (flags, end, event, plays) in [
+        (fwd, None, true, Some(5)),
+        (fwd, None, false, Some(12)),
+        (none, None, true, Some(0)),
+        (fly, None, true, Some(41)),
+        (fly, None, false, Some(12)),
+        (swim, None, true, Some(41)),
+        (move_flags::FALLING, None, true, Some(0)),
+        // A run cuts the end's 187, which holds no bit; JumpEnd's holds the default pick off.
+        (fwd, Some(39), true, Some(5)),
+        (fwd, Some(39), false, Some(187)),
+        (none, Some(39), true, Some(39)),
+        (none, Some(16), true, Some(0)),
+    ] {
+        let (mut app, host, anim) = fighter(Body::Own);
+        let pose = crate::vehicle::SeatPose {
+            lower: [None, Some(12)],
+            ..exit_pose(end, false)
+        };
+        app.world_mut().entity_mut(anim).insert(pose);
+        app.update();
+        assert_eq!(gait_of(&app, anim), Some(12));
+        app.world_mut()
+            .entity_mut(anim)
+            .remove::<crate::vehicle::SeatPose>();
+        moves(&mut app, host, flags, 7.0);
+        if event {
+            raise(&mut app, host);
+        }
+        for _ in 0..2 {
+            app.update();
+            let what = format!("{flags:?} end {end:?} event {event}");
+            assert_eq!(gait_of(&app, anim), plays, "{what}");
+        }
+    }
+}
+
+/// The events that are no move's re-pick there too: engagement (`0x6e286d`), in the exit's
+/// last pass or while its end plays.
+#[test]
+fn an_engagement_as_a_seat_exit_ends_re_picks() {
+    for end in [None, Some(39)] {
+        for late in [false, true] {
+            let (mut app, _, anim) = fighter(Body::Own);
+            let pose = crate::vehicle::SeatPose {
+                lower: [None, Some(12)],
+                ..exit_pose(end, false)
+            };
+            app.world_mut().entity_mut(anim).insert(pose);
+            app.update();
+            app.world_mut()
+                .entity_mut(anim)
+                .remove::<crate::vehicle::SeatPose>();
+            if late {
+                app.update();
+                assert_eq!(gait_of(&app, anim), end.or(Some(12)));
+            }
+            app.world_mut().entity_mut(anim).insert(Engaged(0));
+            for _ in 0..2 {
+                app.update();
+                assert_eq!(gait_of(&app, anim), Some(25), "end {end:?} late {late}");
+            }
+        }
+    }
+}
+
+/// A one-shot's end re-picked before the exit's last pass is no event of that pass, whose silent word
+/// picks nothing (`0x748e2e`).
+#[test]
+fn a_one_shot_ended_before_a_seat_exit_is_no_event_of_it() {
+    let (mut app, host, anim) = fighter(Body::Own);
+    app.world_mut()
+        .entity_mut(anim)
+        .insert(exit_pose(None, false));
+    app.update();
+    let mut e = app.world_mut().entity_mut(anim);
+    e.get_mut::<AnimDriver>().unwrap().gait = Some(16);
+    app.update();
+    assert_eq!(gait_of(&app, anim), Some(0), "its end re-picks");
+    app.world_mut()
+        .entity_mut(anim)
+        .remove::<crate::vehicle::SeatPose>();
+    moves(&mut app, host, move_flags::FORWARD, 7.0);
+    app.update();
+    assert_eq!(gait_of(&app, anim), Some(0));
+}
+
+/// A seat exit in a jump's arc plays Fall 40 over the jump, which holds to the landing with an event
+/// or without (`0x724250`); a jump begun behind the exit plays its own (`0x73ed7f`).
+#[test]
+fn a_seat_exit_in_a_jump_falls_unless_the_jump_starts_behind_it() {
+    for (before, event) in [(true, false), (true, true), (false, true)] {
+        let (mut app, host, anim) = fighter(Body::Own);
+        app.world_mut()
+            .entity_mut(anim)
+            .insert(exit_pose(None, false));
+        app.update();
+        if before {
+            jumps(&mut app, host, MoveFlags::empty());
+        }
+        app.world_mut()
+            .entity_mut(anim)
+            .remove::<crate::vehicle::SeatPose>();
+        moves(&mut app, host, move_flags::FALLING, 0.0);
+        airs(&mut app, host, 7.0, false, Some(ARC));
+        if event {
+            raise(&mut app, host);
+        }
+        for _ in 0..3 {
+            app.update();
+            let want = if before {
+                Mode::Looping(Special::Fall)
+            } else {
+                Mode::Entering(Special::Jump)
+            };
+            assert_eq!(mode(&app, anim), want, "before {before} event {event}");
+        }
+        lands(&mut app, host, MoveFlags::empty(), None);
+        assert_eq!(landing(&app, anim), Some(39));
+    }
+}
+
+/// A far fall as the exit ends keeps the exit's Fall 40 over an event (`0x724250`).
+#[test]
+fn an_event_in_a_fall_leaves_the_seat_exits_fall() {
+    let (mut app, host, anim) = fighter(Body::Own);
+    app.world_mut()
+        .entity_mut(anim)
+        .insert(exit_pose(None, false));
+    app.update();
+    app.world_mut()
+        .entity_mut(anim)
+        .remove::<crate::vehicle::SeatPose>();
+    let far = move_flags::FALLING | move_flags::FALLING_FAR;
+    moves(&mut app, host, far, 0.0);
+    airs(&mut app, host, -20.0, false, Some(ARC));
+    raise(&mut app, host);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall));
+        assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
     }
 }
