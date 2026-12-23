@@ -2191,6 +2191,8 @@ fn quest_progress_in_both_packet_orders() {
                 civilian: false,
                 racial_leader: false,
                 modifiers: (1.0, 1.0),
+                kill_credits: [0; 2],
+                quest_items: [0; 6],
                 movement_id: 0,
             },
             kill_quest_template(),
@@ -2411,6 +2413,8 @@ fn progress_completed_and_confirm_fire_in_their_packets_turn() {
                 civilian: false,
                 racial_leader: false,
                 modifiers: (1.0, 1.0),
+                kill_credits: [0; 2],
+                quest_items: [0; 6],
                 movement_id: 0,
             },
             kill_quest_template(),
@@ -4719,6 +4723,8 @@ fn creature_answer(entry: u32, name: &str) -> SessionEvent {
         civilian: false,
         racial_leader: false,
         modifiers: (0.0, 0.0),
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id: 0,
     }
 }
@@ -5840,6 +5846,8 @@ fn family_answer(entry: u32, pet_family: u32) -> SessionEvent {
         civilian,
         racial_leader,
         modifiers,
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id,
     }
 }
@@ -15166,6 +15174,8 @@ fn creature_name(entry: u32, name: &str) -> SessionEvent {
         civilian: false,
         racial_leader: false,
         modifiers: (1.0, 1.0),
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id: 0,
     }
 }
@@ -16368,6 +16378,7 @@ fn a_game_object_answer_sends_the_held_entry() {
             open_text: String::new(),
             close_text: String::new(),
             data: [0; 24],
+            quest_items: [0; 6],
         },
         &[
             "COMBAT_LOG_EVENT SWING_DAMAGE Crate 3 | clnum=1",

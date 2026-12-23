@@ -3,6 +3,7 @@
 mod progress;
 pub(crate) mod rows;
 pub(crate) mod tooltip;
+pub(crate) mod tracked;
 
 use crate::ui_items::{count_of, InventoryScope};
 #[cfg(test)]
@@ -363,6 +364,31 @@ fn creature_line(
     })
 }
 
+/// The cached name of an objective's creature or GameObject, asked on a miss.
+fn objective_name<'a>(
+    creature_or_go: u32,
+    names: &'a NameCache,
+    gos: Option<&'a crate::go_templates::GameObjectTemplates>,
+    commands: &NetCommands,
+    miss: &dyn Fn(QuestAsk),
+) -> Option<&'a str> {
+    if creature_or_go == 0 {
+        return None;
+    }
+    let entry = creature_or_go & !GO_OBJECTIVE_BIT;
+    let (name, ask) = if creature_or_go & GO_OBJECTIVE_BIT != 0 {
+        let name = gos.and_then(|g| g.name_by_entry(entry, commands));
+        (name, QuestAsk::GameObject(entry))
+    } else {
+        let name = names.resolve_creature(entry, 0, commands);
+        (name, QuestAsk::Creature(entry))
+    };
+    if name.is_none() {
+        miss(ask);
+    }
+    name
+}
+
 /// One required-item line, for `ReqItemId[i] > 0` unless it is the quest's own source item and
 /// one is enough (`0x5e16d9`). `bag_count` is the live inventory count, as an item has no slot
 /// counter; the name comes from the item cache alone.
@@ -631,26 +657,8 @@ fn build_objectives(
     }
     // Creature or GameObject: the counter index is the array index, empty elements included.
     for (i, obj) in template.objectives.iter().enumerate() {
-        let is_go = obj.creature_or_go & GO_OBJECTIVE_BIT != 0;
-        let name = match (obj.creature_or_go, is_go) {
-            (0, _) => None,
-            (entry, false) => {
-                let name = names.resolve_creature(entry, 0, commands);
-                if name.is_none() {
-                    miss(QuestAsk::Creature(entry));
-                }
-                name.map(str::to_string)
-            }
-            (entry, true) => {
-                let entry = entry & !GO_OBJECTIVE_BIT;
-                let name = extras.gos.and_then(|g| g.name_by_entry(entry, commands));
-                if name.is_none() {
-                    miss(QuestAsk::GameObject(entry));
-                }
-                name.map(str::to_string)
-            }
-        };
-        if let Some(line) = creature_line(obj, log_slot.counters[i], name.as_deref(), get) {
+        let name = objective_name(obj.creature_or_go, names, extras.gos, commands, miss);
+        if let Some(line) = creature_line(obj, log_slot.counters[i], name, get) {
             objectives.push(line);
         }
     }

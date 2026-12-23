@@ -39,23 +39,42 @@ pub struct QuestTooltipRead {
     pub waits: Vec<QuestRecord>,
 }
 
+/// A logged quest a creature or GameObject counts for: its title and the lines of each hit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackedQuest {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+/// A creature's or GameObject's quests in log order, as the caches answer at the call.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackedQuests {
+    pub quests: Vec<TrackedQuest>,
+    /// The records looked up and still in flight.
+    pub waits: Vec<QuestRecord>,
+}
+
 impl super::UiScript {
-    /// Tooltip `h`'s callback on a found item or creature record (`0x61de20`): it builds again for the quest it shows now, if any (`0x61de2d`).
+    /// Tooltip `h`'s callback on a found record: the quest (`0x61de20`), unit (`0x61ddd0`) or GameObject (`0x61dce0`) it shows now, if any, is built again, the GameObject by the world track that built it.
     pub fn quest_tooltip_callback(&mut self, h: FrameHandle) {
-        let quest_id = {
+        let (id, quest_id) = {
             let mut model = self.model_mut();
             model.quest_tooltip_waits.remove(&h);
-            tip_mut(&mut model, h).map_or(0, |t| t.quest_id)
+            let id = model.frame_id(h);
+            let Ok(t) = tip_mut(&mut model, h) else {
+                return;
+            };
+            t.object_stale = t.object_guid.is_some();
+            (id, t.quest_id)
         };
         if quest_id == 0 {
-            return;
-        }
-        if let Err(e) = rebuild(&self.lua, h, quest_id) {
+            self.rebuild_unit_tooltip(id);
+        } else if let Err(e) = rebuild(&self.lua, h, quest_id) {
             self.push_error(e);
         }
     }
 
-    /// A cache record landed (`0x61de20`, found): every tooltip whose build missed it builds again for the quest it shows.
+    /// A cache record landed: every tooltip whose build missed it runs its callback.
     pub fn quest_record_landed(&mut self, record: QuestRecord) {
         let waiting: Vec<FrameHandle> = {
             let model = self.model_ref();
@@ -70,18 +89,7 @@ impl super::UiScript {
                 .collect()
         };
         for h in waiting {
-            let quest_id = {
-                let mut model = self.model_mut();
-                model.quest_tooltip_waits.remove(&h);
-                tip_mut(&mut model, h).map_or(0, |t| t.quest_id)
-            };
-            // The callback builds only a tooltip still showing a quest (`0x61de2d`).
-            if quest_id == 0 {
-                continue;
-            }
-            if let Err(e) = rebuild(&self.lua, h, quest_id) {
-                self.push_error(e);
-            }
+            self.quest_tooltip_callback(h);
         }
     }
 }
@@ -90,6 +98,62 @@ fn rebuild(lua: &Lua, h: FrameHandle, quest_id: u32) -> mlua::Result<()> {
     let id = crate::script::model_mut_of(lua).frame_id(h);
     let this = frame_wrapper(lua, id)?;
     set_quest(lua, &this, quest_id)
+}
+
+/// Leave tooltip `h`'s callback on each record its build missed: an item's or creature's on that cache's list (`0x622984`, `0x622a62`), the others here.
+fn leave_waits(model: &mut super::Model, h: FrameHandle, waits: Vec<QuestRecord>) {
+    let mut kept_waits = Vec::new();
+    for w in waits {
+        match w {
+            QuestRecord::Item(item) => {
+                super::item_stats::wait_item_record(
+                    model,
+                    item,
+                    super::ItemRecordWait::QuestTooltip(h),
+                );
+                kept_waits.push(w);
+            }
+            QuestRecord::Creature(entry) => {
+                if !super::write_live(|l| l.wait_quest_creature(entry, h)).unwrap_or(false) {
+                    kept_waits.push(w);
+                }
+            }
+            other => kept_waits.push(other),
+        }
+    }
+    if !kept_waits.is_empty() {
+        model.quest_tooltip_waits.insert(h, kept_waits);
+    }
+}
+
+/// The quest block of a unit's (`0x621e66`-`0x622203`) or GameObject's tooltip (`0x626aa5`-`0x626d4a`), with `showQuestTrackingTooltips` on: each logged quest `guid` counts for, folded rows included, its title once in gold and each hit under it in white.
+pub(super) fn append_tracked_quests(lua: &Lua, this: &Table, guid: u64) -> mlua::Result<()> {
+    let h = frame_handle_of(lua, this)?;
+    let rows: Vec<(u32, u8)> = {
+        let model = crate::script::model_mut_of(lua);
+        if super::quest_watch::cvar_int(&model, "showquesttrackingtooltips") == 0 {
+            return Ok(());
+        }
+        model
+            .quest_log
+            .iter()
+            .filter(|r| !r.is_header)
+            .map(|r| (r.quest_id, r.slot))
+            .collect()
+    };
+    let get = |key: &str| crate::strings::global(lua, key);
+    let Some(read) = super::write_live(|l| l.tracked_quests(guid, &rows, &get)).flatten() else {
+        return Ok(());
+    };
+    leave_waits(&mut crate::script::model_mut_of(lua), h, read.waits);
+    for quest in read.quests {
+        append_line(lua, this, (quest.title, GOLD), None, false)?;
+        for line in quest.lines {
+            // The format is the binary's own (`0xa2533c`), not a GlobalString.
+            append_line(lua, this, (format!(" - {line}"), WHITE), None, false)?;
+        }
+    }
+    Ok(())
 }
 
 /// The builder: the title, the active line for a quest in the log, the objectives paragraph and
@@ -108,29 +172,7 @@ pub(super) fn set_quest(lua: &Lua, this: &Table, quest_id: u32) -> mlua::Result<
             view: None,
             waits: vec![QuestRecord::Quest(quest_id)],
         });
-        // An item or creature record's ask leaves the tooltip's callback on that cache's list (`0x622984`, `0x622a62`).
-        let mut kept_waits = Vec::new();
-        for w in waits {
-            match w {
-                QuestRecord::Item(item) => {
-                    super::item_stats::wait_item_record(
-                        &mut model,
-                        item,
-                        super::ItemRecordWait::QuestTooltip(h),
-                    );
-                    kept_waits.push(w);
-                }
-                QuestRecord::Creature(entry) => {
-                    if !super::write_live(|l| l.wait_quest_creature(entry, h)).unwrap_or(false) {
-                        kept_waits.push(w);
-                    }
-                }
-                other => kept_waits.push(other),
-            }
-        }
-        if !kept_waits.is_empty() {
-            model.quest_tooltip_waits.insert(h, kept_waits);
-        }
+        leave_waits(&mut model, h, waits);
         let active = super::quest_log::quest_row_of(&model, quest_id).is_some();
         (view, active)
     };
@@ -167,7 +209,7 @@ pub(super) fn set_quest(lua: &Lua, this: &Table, quest_id: u32) -> mlua::Result<
 mod tests {
     use std::collections::HashMap;
 
-    use super::{QuestRecord, QuestTooltipRead, QuestTooltipView};
+    use super::{QuestRecord, QuestTooltipRead, QuestTooltipView, TrackedQuest, TrackedQuests};
     use crate::script::{LiveState, UiScript};
 
     /// The caches as a test sets them between calls.
@@ -193,6 +235,22 @@ mod tests {
 
         fn far_sight(&self) -> bool {
             false
+        }
+
+        fn tracked_quests(
+            &mut self,
+            guid: u64,
+            rows: &[(u32, u8)],
+            _get: &dyn Fn(&str) -> Option<String>,
+        ) -> Option<TrackedQuests> {
+            let quests = rows.iter().map(|&(id, slot)| TrackedQuest {
+                title: format!("Quest {id}"),
+                lines: vec![format!("slot {slot} of {guid}"), "more".into()],
+            });
+            Some(TrackedQuests {
+                quests: quests.collect(),
+                waits: Vec::new(),
+            })
         }
 
         fn quest_tooltip(
@@ -314,6 +372,67 @@ mod tests {
             assert_eq!(
                 s.eval::<String>("return TTextLeft1:GetText()").unwrap(),
                 "other"
+            );
+        });
+    }
+
+    /// A unit's quest block sits after "Leader" (`0x621e61`) and before the looters (`0x62221e`): each quest row in log order, a folded one last and a header skipped, the title gold (`0xad2d2c`) and its hits white (`0xad2d30`); with `showQuestTrackingTooltips` 0 there is none (`0x621ebd`).
+    #[test]
+    fn a_units_quests_sit_between_leader_and_the_looters() {
+        use crate::script::{QuestLogRow, UnitState};
+        let (mut s, mut caches_v) = tip();
+        s.register_cvars([("showQuestTrackingTooltips", "1")]);
+        s.set_unit(
+            "target",
+            Some(UnitState {
+                exists: true,
+                guid: 7,
+                name: Some("Wolf".into()),
+                pvp: true,
+                racial_leader: true,
+                dead: true,
+                looter: Some("Pal".into()),
+                ..Default::default()
+            }),
+        );
+        let row = |quest_id, slot, is_header, hidden| QuestLogRow {
+            quest_id,
+            slot,
+            is_header,
+            hidden,
+            ..Default::default()
+        };
+        s.set_quest_log_rows(vec![
+            row(0, 0, true, false),
+            row(33, 4, false, false),
+            row(18, 1, false, true),
+        ]);
+        s.run(
+            r#"
+            LOOT = "Loot"
+            function lines()
+                T:SetOwner(Owner, "ANCHOR_PRESERVE")
+                T:SetUnit("target")
+                local out = {}
+                for i = 1, T:NumLines() do
+                    local fs = _G["TTextLeft" .. i]
+                    local _, _, blue = fs:GetTextColor()
+                    out[i] = fs:GetText() .. (blue < 0.5 and "*" or "")
+                end
+                return table.concat(out, "|")
+            end
+            "#,
+        )
+        .unwrap();
+        crate::script::live::lending(&mut caches_v, || {
+            assert_eq!(
+                s.eval::<String>("return lines()").unwrap(),
+                "Wolf*|PvP|Leader|Quest 33*| - slot 4 of 7| - more|Quest 18*| - slot 1 of 7| - more|Loot: Pal"
+            );
+            s.run(r#"SetCVar("showQuestTrackingTooltips", 0)"#).unwrap();
+            assert_eq!(
+                s.eval::<String>("return lines()").unwrap(),
+                "Wolf*|PvP|Leader|Loot: Pal"
             );
         });
     }

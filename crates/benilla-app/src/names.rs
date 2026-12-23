@@ -231,6 +231,10 @@ pub(crate) struct CreatureRecord {
     /// The template's health and power multipliers (`0x71b8d0`, `0x71b960`).
     pub(crate) health_modifier: f32,
     pub(crate) power_modifier: f32,
+    /// The entries a kill also counts for, 0 for none (`+0x1c`).
+    pub(crate) kill_credits: [u32; 2],
+    /// The quest items it can drop, up to the first 0 (`+0x40`).
+    pub(crate) quest_items: [u32; 6],
     /// `CreatureMovementInfo.dbc` id, the smooth-facing chase rate's row (`0x735f60`).
     pub(crate) movement_id: u32,
 }
@@ -878,6 +882,8 @@ pub(crate) mod net {
             civilian,
             racial_leader,
             modifiers,
+            kill_credits,
+            quest_items,
             movement_id,
         } = ev
         {
@@ -894,6 +900,7 @@ pub(crate) mod net {
                 civilian,
                 racial_leader,
                 (display_id, modifiers, movement_id),
+                (kill_credits, quest_items),
                 &mut names,
             );
             // The asking units' callback on the record (`0x72cde0`), its tooltip leg; a unit's lookup links none here, so it runs ahead of the list as before.
@@ -958,6 +965,7 @@ pub(crate) mod net {
         civilian: bool,
         racial_leader: bool,
         (display_id, (health_modifier, power_modifier), movement_id): (u32, (f32, f32), u32),
+        (kill_credits, quest_items): ([u32; 2], [u32; 6]),
         names: &mut NameCache,
     ) {
         names.insert_creature(
@@ -975,6 +983,8 @@ pub(crate) mod net {
                 display_id,
                 health_modifier,
                 power_modifier,
+                kill_credits,
+                quest_items,
                 movement_id,
             }),
         );

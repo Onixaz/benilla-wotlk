@@ -124,6 +124,8 @@ fn creature_answer(entry: u32, name: &str, display_id: u32) -> SessionEvent {
         civilian: false,
         racial_leader: false,
         modifiers: (0.0, 0.0),
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id: 0,
     }
 }

@@ -292,6 +292,11 @@ pub struct TooltipState {
     /// The corpse this tooltip shows (stored at `0x622458`), which its owner's name callback
     /// (`0x61dd20`) builds again; cleared with the content.
     pub corpse_guid: Option<u64>,
+    /// The GameObject this tooltip shows (`+0x330`, stored at `0x626778`).
+    pub object_guid: Option<u64>,
+    /// A record that object's quest lines missed has landed, so its plate is due a rebuild
+    /// (`0x61dce0`).
+    pub object_stale: bool,
     /// The guid of the destructible building whose health this tooltip's bar shows, set by the
     /// GameObject plate (`0x626720`); its `GAMEOBJECT_BYTES_1` byte-3 watcher (`0x61bf80`)
     /// re-drives the bar.

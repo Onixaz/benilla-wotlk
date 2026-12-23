@@ -408,7 +408,9 @@ pub use petition::{
 };
 pub use quest_log::QuestRequest;
 pub use tabard::{emblem_mask_path, EMBLEM_MASK_TOKEN, TABARD_COUNTS, TABARD_CREATION_COST};
-pub use tooltip_quest::{QuestRecord, QuestTooltipRead, QuestTooltipView};
+pub use tooltip_quest::{
+    QuestRecord, QuestTooltipRead, QuestTooltipView, TrackedQuest, TrackedQuests,
+};
 pub use unit_cast::UnitCast;
 pub use video_pairs::VIDEO_PAIR_CVARS;
 pub use worldmap_arrow::ARROW_MODEL;

@@ -1203,6 +1203,22 @@ impl LiveState for LiveView<'_, '_> {
         self.quest_tooltip.read(quest_id, get)
     }
 
+    fn tracked_quests(
+        &mut self,
+        guid: u64,
+        rows: &[(u32, u8)],
+        get: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<benilla_ui::script::TrackedQuests> {
+        let subject = crate::ui_quest_log::tracked::Subject::of(
+            guid,
+            crate::ui_items::ObjectLookup::object(self, guid)?,
+            self.names.as_deref()?,
+            self.go_templates.as_deref(),
+        )?;
+        let expiries = self.lent.expiries.as_deref();
+        self.quest_rows.tracked(&subject, rows, get, expiries)
+    }
+
     fn quest_poi_lines(
         &self,
         quest_id: u32,
