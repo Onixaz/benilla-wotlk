@@ -1,0 +1,78 @@
+# `/claim` in an issue comment assigns its author and adds the "in progress" label; `/unclaim`,
+# from an assignee or a maintainer, takes both off. A contributor cannot set labels themselves.
+name: Claim an issue
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  claim:
+    if: >-
+      !github.event.issue.pull_request && github.event.issue.state == 'open' &&
+      (startsWith(github.event.comment.body, '/claim') ||
+      startsWith(github.event.comment.body, '/unclaim'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # One at a time per issue, so two claims cannot both find it free.
+    concurrency:
+      group: claim-${{ github.event.issue.number }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.comment.user.login }}
+          ROLE: ${{ github.event.comment.author_association }}
+          COMMENT: ${{ github.event.comment.id }}
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          read -r command _ <<<"${BODY//$'\r'/}" || true
+          issue="repos/$REPO/issues/$NUMBER"
+          say() { gh issue comment "$NUMBER" -R "$REPO" --body "$1"; }
+          thumbs_up() { gh api "repos/$REPO/issues/comments/$COMMENT/reactions" -f content=+1 --silent; }
+
+          # As the issue is now, not as it was when the comment came in.
+          taken=$(gh api "$issue" --jq 'any(.labels[]; .name == "in progress")')
+          assignees=$(gh api "$issue" --jq '.assignees[].login')
+          mine=false
+          if grep -qxF -- "$AUTHOR" <<<"$assignees"; then mine=true; fi
+
+          case "$command" in
+          /claim)
+            if [ "$taken" = true ]; then
+              if [ "$mine" = true ]; then thumbs_up; exit 0; fi
+              say "@$AUTHOR this one is already in progress${assignees:+ (${assignees//$'\n'/, })}, please pick another."
+              exit 0
+            fi
+            # GitHub ignores a name it cannot assign without an error, so read the answer.
+            now=$(gh api "$issue/assignees" -f "assignees[]=$AUTHOR" --jq '.assignees[].login')
+            grep -qxF -- "$AUTHOR" <<<"$now" || { echo "could not assign $AUTHOR"; exit 1; }
+            gh issue edit "$NUMBER" -R "$REPO" --add-label "in progress"
+            thumbs_up
+            ;;
+          /unclaim)
+            case "$ROLE" in
+            OWNER | MEMBER | COLLABORATOR) leaving=$assignees ;;
+            *)
+              if [ "$mine" != true ]; then
+                say "@$AUTHOR you have not claimed this one, so there is nothing to undo."
+                exit 0
+              fi
+              leaving=$AUTHOR
+              ;;
+            esac
+            for login in $leaving; do
+              gh api -X DELETE "$issue/assignees" -f "assignees[]=$login" --silent
+            done
+            # Still in progress while someone else is on it.
+            left=$(gh api "$issue" --jq '.assignees | length')
+            if [ "$taken" = true ] && [ "$left" = 0 ]; then
+              gh issue edit "$NUMBER" -R "$REPO" --remove-label "in progress"
+            fi
+            thumbs_up
+            ;;
+          esac
