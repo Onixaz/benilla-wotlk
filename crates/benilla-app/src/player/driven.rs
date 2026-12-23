@@ -17,6 +17,8 @@ use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
+use crate::creature_anim::FallStart;
+
 /// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
 pub(super) const HEARTBEAT_MS: u32 = 500;
 
@@ -97,6 +99,9 @@ pub(super) struct Asked {
     pub(super) transport: Option<u64>,
     /// The landing's drop from the fall's highest point and whether it is soft.
     pub(super) landing: Option<(f64, bool)>,
+    /// What started the fall under way, from the last frame's on: a jump or a knockback sets it, a
+    /// landing ends it.
+    pub(super) fall: Option<FallStart>,
     /// The landing goes out as `MSG_MOVE_FALL_LAND` in place of the step's move message.
     pub(super) fall_land: bool,
     /// A step started a fall or its far latch (`0x6eb311`).
@@ -310,6 +315,9 @@ impl PlayerUnit<'_> {
                 }
             };
             if ran {
+                if e.event == E::Jump {
+                    self.asked.fall = Some(FallStart::Jump(time));
+                }
                 let st = self.status(b, time);
                 sent = self.send.send_queued_event(
                     &mut self.asked.ran,
@@ -528,6 +536,7 @@ impl PlayerUnit<'_> {
                 let l = k.launch;
                 b.launch(MVec2::new(l.cos_angle, l.sin_angle), l.xy_speed, l.zspeed);
                 self.asked.launched = true;
+                self.asked.fall = Some(FallStart::Knockback);
             }
             // A teleport is applied at its receipt; the executor sends its echo.
             A::Teleport(_) => {}
@@ -801,6 +810,7 @@ impl Unit for PlayerUnit<'_> {
         }
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
+            self.asked.fall = None;
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
             self.asked.fall_land = benilla_movement::fall::landing_reported(b);
         }
@@ -808,6 +818,16 @@ impl Unit for PlayerUnit<'_> {
             || (b.flags & mf::FALLING_FAR != 0 && e.flags & mf::FALLING_FAR == 0)
         {
             self.asked.fell = true;
+        }
+        // A step out of the water is the jump event, but on a live path (`0x6eb33d`-`0x6eb39b`).
+        if e.flags & mf::SWIMMING != 0
+            && b.flags & mf::SWIMMING == 0
+            && !self
+                .path
+                .as_ref()
+                .is_some_and(benilla_movement::spline::Path::live)
+        {
+            self.asked.fall = Some(FallStart::Jump(e.time));
         }
     }
 }
@@ -1205,7 +1225,9 @@ impl Driven {
 
 #[cfg(test)]
 mod tests {
-    use super::{deck_matrix, Asked, Deck, Driven, Intent, MVec3, MoveBlock, PlayerUnit, Unit};
+    use super::{
+        deck_matrix, Asked, Deck, Driven, FallStart, Intent, MVec3, MoveBlock, PlayerUnit, Unit,
+    };
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
@@ -1654,6 +1676,117 @@ mod tests {
         );
         assert!(waiting.asked.spline_done.is_none());
         assert_eq!(later.driven.deadline, 1200);
+    }
+
+    /// Our jump event starts a jump (`0x73ed7b`) where it runs; one the body refuses starts none.
+    #[test]
+    fn our_jump_event_starts_the_jump_animation() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let fall = |flags| {
+            let mut player = crate::player::Player::default();
+            let mut b = MoveBlock {
+                flags,
+                ..Default::default()
+            };
+            let mut queue = super::super::move_queue::MoveQueue::default();
+            queue.enqueue(Queued {
+                time: 100,
+                event: MoveEvent::Jump,
+            });
+            let (mut asked, mut deadline, mut path) = (Asked::default(), 0, None);
+            let mut unit = PlayerUnit {
+                asked: &mut asked,
+                deadline: &mut deadline,
+                decks: &[],
+                path: &mut path,
+                target: &|_| None,
+                liquid: &|_| false,
+                present: &|_| true,
+                events: Some(&mut queue),
+                waiting: false,
+                waited: false,
+                packet_offset: 0,
+                send: super::super::movement_net::memory(&mut player),
+                flags2: 0,
+                seat_tail: None,
+            };
+            unit.run_events(&mut b, 100);
+            asked.fall
+        };
+        assert_eq!(fall(0), Some(FallStart::Jump(100)));
+        assert_eq!(fall(mf::ROOT), None);
+        assert_eq!(fall(mf::FALLING), None, "already in the air");
+    }
+
+    /// A rising swimmer's step that meets the surface jumps with no queued event (`0x760f63`), and
+    /// the step raises the jump event (`0x6eb39b`).
+    #[test]
+    fn a_step_out_of_the_water_starts_the_jump_animation() {
+        use benilla_movement::math::{Bounds, Facet, Plane};
+        let mut water = |_: &Bounds, _: &Bounds, q: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
+            if q == benilla_movement::query::LIQUID {
+                f.push(Facet {
+                    plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), 0.0),
+                    v: [
+                        MVec3::new(-1000.0, -1000.0, 0.0),
+                        MVec3::new(1000.0, -1000.0, 0.0),
+                        MVec3::new(0.0, 1000.0, 0.0),
+                    ],
+                });
+                i.push(1);
+            }
+            true
+        };
+        let mut p = crate::player::Player::default();
+        let b = &mut p.driven.block;
+        b.swim_speed = 4.7;
+        b.run_speed = 7.0;
+        b.collision_radius = 0.3;
+        b.collision_height = 2.0;
+        b.step_height = 1.0;
+        b.position = MVec3::new(0.0, 0.0, -4.0);
+        b.start_swim();
+        b.start_vertical(true);
+        p.driven.last_ms = Some(1000);
+        for now_ms in (1050..4000).step_by(50) {
+            let mut run = super::Run {
+                now_ms,
+                held: false,
+                mover: benilla_movement::query::Mover {
+                    locally_controlled: true,
+                    active_mover: true,
+                    ghost: false,
+                },
+                asked: Asked::default(),
+                events: true,
+                waiting: false,
+                packet_offset: 0,
+                flags2: 0,
+                seat_tail: None,
+                stage: super::Stage::Start,
+            };
+            let send = super::super::movement_net::SendMemory {
+                angles: &mut p.reported_angles,
+                turn: &mut p.deferred_turn,
+                pitch: &mut p.deferred_pitch,
+            };
+            p.driven.step(
+                &mut run,
+                &[],
+                &mut water,
+                &|_| None,
+                &|_| true,
+                &|_| true,
+                send,
+            );
+            if p.driven.block.flags & mf::SWIMMING == 0 {
+                assert_ne!(p.driven.block.flags & mf::FALLING, 0, "in the air");
+                assert!(matches!(run.asked.fall, Some(FallStart::Jump(_))));
+                return;
+            }
+            assert_eq!(run.asked.fall, None, "still under the surface");
+        }
+        panic!("the swimmer met the surface");
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).

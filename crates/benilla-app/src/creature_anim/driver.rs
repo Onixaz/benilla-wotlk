@@ -26,7 +26,8 @@ use crate::sound::EmoteSounds;
 
 use super::select::{
     self, current_special, defense_anim, is_swing_id, route_mounted, route_oneshot,
-    swing_anim_main, swing_anim_off, unify, Mode, OneShotRoute, DEATH, DEFAULT_WALK_SPEED, STAND,
+    swing_anim_main, swing_anim_off, unify, FallStart, Mode, OneShotRoute, Special, DEATH,
+    DEFAULT_WALK_SPEED, STAND,
 };
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
@@ -58,10 +59,6 @@ const ONESHOT_OVERLAY_WEIGHT: f32 = 8.0;
 /// The key-bone fade-to-rest: a finished one-shot's held final frame fades back to bone 0 over a
 /// fixed 150 ms (op4 `param_3 = -1`), not the clip's own blendTime.
 const ONESHOT_RELEASE_FADE: f32 = 0.150;
-
-/// Launch vertical speed (yd/s, up) above which an airborne arc is a jump (the 37/38 bracket), not
-/// a step-off fall; a jump launches near 7.96 up, a step-off at zero or below.
-const JUMP_ARC_MIN_UP: f32 = 0.5;
 
 /// A one-shot play request from this frame's messages, resolved to an anim id per unit.
 #[derive(Clone, Copy)]
@@ -964,14 +961,8 @@ fn drive_unit(
     // predicted: the crouch lands with the server's aura.
     mv.stealthed = store.is_some_and(|s| s.0.unit_is_stealthed());
     let moving = mv.flags.intersects(move_flags::ANY_MOVE);
-    // An arc's launch vertical speed splits a jump (the JumpStart/Jump bracket) from a step-off
-    // fall, which has no bracket and keeps the gait frozen while `airborne_frozen` holds.
     let falling = mv.flags.intersects(move_flags::FALLING);
-    let was_falling = std::mem::replace(&mut drv.was_falling, falling);
-    // The arc starts at the launch, not only at FALLING's rising edge: on broken ground a jump
-    // can land and relaunch within one frame with FALLING set throughout.
-    let prev_vertical = std::mem::replace(&mut drv.last_vertical_speed, mv.vertical_speed);
-    let launched = mv.vertical_speed > JUMP_ARC_MIN_UP && prev_vertical <= JUMP_ARC_MIN_UP;
+    let last_fall = std::mem::replace(&mut drv.fall, mv.fall);
     // Resting: Gait mode, nothing in flight or pending, grounded and still.
     if anim_cost {
         cost_rows.fetch_add(1, Ordering::Relaxed);
@@ -985,8 +976,7 @@ fn drive_unit(
             && cast_hold.is_none()
             && !moving
             && !falling
-            && !was_falling
-            && !launched
+            && last_fall.is_none()
             && !pending.contains_key(&entity)
             && !pending_wound.contains_key(&entity)
             && !pending_defense.contains_key(&entity)
@@ -995,14 +985,6 @@ fn drive_unit(
         {
             cost_resting.fetch_add(1, Ordering::Relaxed);
         }
-    }
-    // A landing inside the frame ends the arc even when a later move fell again (`0x73d2b0` runs
-    // per move); the new fall is classified afresh.
-    if mv.landed {
-        drv.jump_arc = false;
-    }
-    if falling && (!was_falling || launched || mv.landed) {
-        drv.jump_arc = mv.vertical_speed > JUMP_ARC_MIN_UP;
     }
     // The airborne freeze: keep the current clip iff `FALLING && (FALLING_FAR || vz ≠ 0)`; a
     // walk-off's first vz == 0 substep may re-pick. It also gates the deferred-cache consumer: a
@@ -1222,11 +1204,28 @@ fn drive_unit(
         };
 
     // No Special claims a mounted rider: the jump arc plays on the mount child.
-    let special = if mounted {
-        None
-    } else {
-        current_special(&mv, drv.jump_arc)
-    };
+    let special = if mounted { None } else { current_special(&mv) };
+    match last_fall {
+        // A jump that landed and left the ground again between frames plays JumpStart anew: the
+        // jump event plays it whatever plays (`0x73ed7b`).
+        Some(FallStart::Jump(_)) if special == Some(Special::Jump) && mv.fall != last_fall => {
+            match &mut drv.mode {
+                Mode::Entering(Special::Jump) | Mode::Looping(Special::Jump) => {
+                    drv.mode = Mode::Gait;
+                }
+                Mode::Swing { under, .. } if *under == Some(Special::Jump) => *under = None,
+                _ => {}
+            }
+            drv.last_special = None;
+        }
+        // A fall that started with a speed lands in the pick with no jump before it (`0x73d320`).
+        Some(FallStart::Speed)
+            if mv.fall.is_none() && special.is_none() && !mounted && drv.mode == Mode::Gait =>
+        {
+            drv.mode = Mode::Looping(Special::Fall);
+        }
+        _ => {}
+    }
     // The chain calls loot before standState, after the airborne freeze: a looting unit kneels
     // rather than sits, but still jumps.
     let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
