@@ -353,6 +353,9 @@ pub(crate) struct Player {
     /// The facing and pitch of the last movement packet sent, which a facing or pitch report must
     /// leave by 0.1 rad (`0x71ae80`).
     pub(super) reported_angles: super::movement_net::ReportedAngles,
+    /// The last movement packet sent said we fall (`[+0xa30] & 0x80`, `0x71f030`), so the next
+    /// landing is reported whatever its drop (`0x73d4b8`).
+    pub(super) told_falling: bool,
     /// A full-speed pitcher's deferred pitch report (`0x721ac0`).
     pub(super) deferred_pitch: super::movement_net::DeferredStart,
     /// A full-speed turner's deferred turn report (`0x7219f0`).

@@ -160,20 +160,23 @@ pub(crate) struct DeferredStart {
     announced: bool,
 }
 
-/// What the move sender keeps between its messages: the angles the last one carried and the
-/// full-speed mover's two deferred starts.
+/// What the move sender keeps between its messages: the angles the last one carried, whether it
+/// said the mover falls, and the full-speed mover's two deferred starts.
 pub(super) struct SendMemory<'a> {
     pub(super) angles: &'a mut ReportedAngles,
+    pub(super) told_falling: &'a mut bool,
     pub(super) turn: &'a mut DeferredStart,
     pub(super) pitch: &'a mut DeferredStart,
 }
 
 impl SendMemory<'_> {
     /// What a message records as it goes (`0x71f0c0`): its facing, its pitch where it carries one,
-    /// and whether a turn or pitch bit went out (`0x71f1a7`, `0x71f1b7`).
+    /// whether it said the mover falls (`0x71f030`, `0x71f048`), and whether a turn or pitch bit
+    /// went out (`0x71f1a7`, `0x71f1b7`).
     pub(super) fn record(&mut self, st: &WireStatus, flags2: u16) {
         self.angles
             .stamp(st.facing, st.pitch, pitches(st.flags, flags2));
+        *self.told_falling = st.flags.intersects(move_flags::FALLING);
         self.pitch.announced |= st.flags.intersects(move_flags::PITCHES);
         self.turn.announced |= st.flags.intersects(TURN);
     }
@@ -482,6 +485,7 @@ pub(super) fn stream(
 pub(super) fn memory(player: &mut Player) -> SendMemory<'_> {
     SendMemory {
         angles: &mut player.reported_angles,
+        told_falling: &mut player.told_falling,
         turn: &mut player.deferred_turn,
         pitch: &mut player.deferred_pitch,
     }
@@ -736,6 +740,7 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
     player.last_heartbeat = now;
     let pitched = pitches(player.move_flags, flags2);
     player.reported_angles.stamp(facing, pitch, pitched);
+    player.told_falling = player.move_flags.intersects(move_flags::FALLING);
 }
 
 /// `CMSG_MOVE_TIME_SKIPPED`: the milliseconds the mover advanced through without integrating. The
@@ -810,6 +815,7 @@ pub(super) fn park_mover(sender: &Sender<ClientCommand>, player: &mut Player) {
         time: None,
     });
     player.move_flags = MoveFlags::empty();
+    player.told_falling = false;
     player
         .reported_angles
         .stamp(facing, pitch, flags2 & ALWAYS_PITCHES != 0);
@@ -1138,6 +1144,7 @@ pub(super) fn ack_undriven(
                 pose.pitch,
                 pitches(words.0, words.1),
             );
+            host.player().told_falling = words.0.intersects(move_flags::FALLING);
         }
         if ack.syncs() {
             host.sync(matches!(ack, OwedAck::Teleport(_)));

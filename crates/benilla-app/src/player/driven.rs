@@ -605,6 +605,7 @@ pub(super) fn run_queue_among(
         packet_offset: 0,
         send: super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         },
@@ -649,6 +650,7 @@ pub(super) fn flush_server(
         packet_offset,
         send: super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         },
@@ -812,7 +814,9 @@ impl Unit for PlayerUnit<'_> {
             // `0x73d3fd`, `0x73d40c`: the landing's softness and its drop, read as it lands.
             self.asked.fall = None;
             self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
-            self.asked.fall_land = benilla_movement::fall::landing_reported(b);
+            // `0x73d4b8`: a landing the server was told a fall ahead of is reported at any drop.
+            self.asked.fall_land =
+                *self.send.told_falling || benilla_movement::fall::landing_reported(b);
         }
         if (b.flags & mf::FALLING != 0 && e.flags & mf::FALLING == 0)
             || (b.flags & mf::FALLING_FAR != 0 && e.flags & mf::FALLING_FAR == 0)
@@ -1472,6 +1476,7 @@ mod tests {
         let mut first = run(1000);
         let send = super::super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
@@ -1501,6 +1506,7 @@ mod tests {
         let mut second = run(1250);
         let send = super::super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
@@ -1519,6 +1525,7 @@ mod tests {
         let mut third = run(1500);
         let send = super::super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
@@ -1573,6 +1580,7 @@ mod tests {
         let mut behind = run(997);
         let send = super::super::movement_net::SendMemory {
             angles: &mut p.reported_angles,
+            told_falling: &mut p.told_falling,
             turn: &mut p.deferred_turn,
             pitch: &mut p.deferred_pitch,
         };
@@ -1643,6 +1651,7 @@ mod tests {
                 &|_| true,
                 super::super::movement_net::SendMemory {
                     angles: &mut p.reported_angles,
+                    told_falling: &mut p.told_falling,
                     turn: &mut p.deferred_turn,
                     pitch: &mut p.deferred_pitch,
                 },
@@ -1767,6 +1776,7 @@ mod tests {
             };
             let send = super::super::movement_net::SendMemory {
                 angles: &mut p.reported_angles,
+                told_falling: &mut p.told_falling,
                 turn: &mut p.deferred_turn,
                 pitch: &mut p.deferred_pitch,
             };
@@ -1787,6 +1797,102 @@ mod tests {
             assert_eq!(run.asked.fall, None, "still under the surface");
         }
         panic!("the swimmer met the surface");
+    }
+
+    /// A spirit released where it stands: the unroot's ack says we fall (`0x98c550` at `0x6f0574`)
+    /// and the update lands the body at no drop. The landing is reported all the same
+    /// (`0x73d4b8`), or the server holds us falling and refuses a logout; one it was told no fall
+    /// ahead of needs a drop over 1/36 yd (`0x73d4cc`).
+    #[test]
+    fn a_landing_after_a_told_fall_is_reported_at_no_drop() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::{OwedAck, Sent};
+        use crate::creature_anim::move_flags;
+        use benilla_movement::math::{Bounds, Facet, Plane};
+        let mut floor = |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
+            f.push(Facet {
+                plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), 0.0),
+                v: [
+                    MVec3::new(-1000.0, -1000.0, 0.0),
+                    MVec3::new(1000.0, -1000.0, 0.0),
+                    MVec3::new(0.0, 1000.0, 0.0),
+                ],
+            });
+            i.push(1);
+            true
+        };
+        let mut land = |player: &mut crate::player::Player| {
+            let b = &mut player.driven.block;
+            b.collision_radius = 0.3;
+            b.collision_height = 2.0;
+            b.step_height = 1.0;
+            b.update_anchors(false);
+            player.driven.last_ms = Some(1000);
+            let mut run = super::Run {
+                now_ms: 1016,
+                held: false,
+                mover: benilla_movement::query::Mover {
+                    locally_controlled: true,
+                    active_mover: true,
+                    ghost: true,
+                },
+                asked: Asked::default(),
+                events: true,
+                waiting: false,
+                packet_offset: 0,
+                flags2: 0,
+                seat_tail: None,
+                stage: super::Stage::Start,
+            };
+            while !player.driven.step(
+                &mut run,
+                &[],
+                &mut floor,
+                &|_| None,
+                &|_| false,
+                &|_| true,
+                super::super::movement_net::SendMemory {
+                    angles: &mut player.reported_angles,
+                    told_falling: &mut player.told_falling,
+                    turn: &mut player.deferred_turn,
+                    pitch: &mut player.deferred_pitch,
+                },
+            ) {
+                // The unroot's ack stopped it for the mover sync.
+                assert!(run.asked.sync_at.take().is_some());
+            }
+            assert_eq!(player.driven.block.flags & mf::FALLING, 0, "it landed");
+            assert!(run.asked.landing.is_some());
+            run.asked
+        };
+
+        let mut released = crate::player::Player::default();
+        released.driven.block.flags = mf::ROOT;
+        released.driven.queue.enqueue(Queued {
+            time: 1000,
+            event: MoveEvent::Server(OwedAck::Mode {
+                msg: crate::net::MoveModeMessage {
+                    guid: 7,
+                    counter: 2,
+                    mode: benilla_protocol::MoveMode::Root,
+                    apply: false,
+                    arrival: 0,
+                },
+                flipped: move_flags::ROOT,
+                before: move_flags::ROOT,
+                before2: 0,
+            }),
+        });
+        let asked = land(&mut released);
+        assert!(matches!(asked.ran[0].kind, Sent::Ack(OwedAck::Mode { .. })));
+        assert!(asked.ran[0].status.flags.contains(move_flags::FALLING));
+        assert!(asked.fall_land, "the server was told of the fall");
+
+        let mut untold = crate::player::Player::default();
+        assert!(untold.driven.block.start_falling(0.0));
+        let asked = land(&mut untold);
+        assert!(asked.ran.is_empty());
+        assert!(!asked.fall_land, "nothing told and no drop");
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
