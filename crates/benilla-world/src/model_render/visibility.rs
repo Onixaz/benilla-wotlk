@@ -1447,4 +1447,177 @@ mod tests {
             "the instance alpha release shows the parked part under a still camera"
         );
     }
+
+    /// What held a parked batch's alpha at zero.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Held {
+        Instance,
+        Flag,
+        Track,
+        Card,
+    }
+
+    /// How its body leaves the scene and comes back, or that it never left.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Away {
+        Never,
+        LeftOut,
+        Hidden,
+    }
+
+    /// The park and the walk, in the scene's order, under a camera that never moves.
+    fn parking_app() -> App {
+        let mut app = visibility_base();
+        app.add_systems(
+            Update,
+            (
+                super::super::park::park_hidden_parts,
+                apply_model_visibility,
+            )
+                .chain(),
+        );
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::IDENTITY,
+            Projection::default(),
+        ));
+        app
+    }
+
+    /// A body with one batch held undrawn until it parked.
+    fn parked_batch(app: &mut App, held: Held) -> (Entity, Entity) {
+        let root = app
+            .world_mut()
+            .spawn((Visibility::Inherited, crate::scene_list::SceneKept(true)))
+            .id();
+        // As an attached model's anchor: a card follows a node under the root.
+        let joint = app
+            .world_mut()
+            .spawn((Visibility::Inherited, ChildOf(root)))
+            .id();
+        let mut batch = app
+            .world_mut()
+            .spawn((part_bundle(), Mesh3d(Handle::default())));
+        match held {
+            Held::Card => {
+                let info = BillboardInfo {
+                    bone: 0,
+                    pivot: Vec3::ZERO,
+                    kind: BillboardKind::Spherical,
+                    scale_anim: None,
+                    seq_translations: vec![],
+                };
+                batch.insert((BillboardCard::following(&info, joint), fade_materials(0.0)));
+            }
+            Held::Instance => {
+                batch.insert((ChildOf(joint), fade_materials(0.0)));
+            }
+            Held::Flag => {
+                let hidden = true;
+                batch.insert((ChildOf(joint), BaseModelPart { unit: root, hidden }));
+            }
+            Held::Track => {
+                batch.insert((ChildOf(joint), constant_alpha(0.0)));
+            }
+        }
+        let batch = batch.id();
+        for _ in 0..40 {
+            app.update();
+        }
+        assert!(!meshed(app, batch), "{held:?}: parked");
+        (root, batch)
+    }
+
+    fn meshed(app: &App, batch: Entity) -> bool {
+        app.world().entity(batch).contains::<Mesh3d>()
+    }
+
+    fn release(app: &mut App, batch: Entity, held: Held) {
+        let mut batch = app.world_mut().entity_mut(batch);
+        match held {
+            Held::Instance | Held::Card => {
+                batch.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+            }
+            Held::Flag => batch.get_mut::<BaseModelPart>().unwrap().hidden = false,
+            Held::Track => {
+                batch.insert(constant_alpha(1.0));
+            }
+        }
+    }
+
+    fn turn(app: &mut App, root: Entity, away: Away, back: bool) {
+        let mut root = app.world_mut().entity_mut(root);
+        match away {
+            Away::Never => return,
+            Away::LeftOut => root.insert(crate::scene_list::SceneKept(back)),
+            Away::Hidden => root.insert(if back {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            }),
+        };
+    }
+
+    /// The draw reads the model flag (`0x821c7f`) and the alpha (`0x821ea3`-`0x821efd`) on the
+    /// frame it draws: a parked batch released while its body was left out or hidden, on the very
+    /// frame it is back or while it never left, has its mesh and goes to the draws on the first
+    /// frame both allow it, the camera still.
+    #[test]
+    fn a_released_batch_draws_on_the_frame_its_body_is_back() {
+        let mut late = Vec::new();
+        for held in [Held::Instance, Held::Flag, Held::Track, Held::Card] {
+            for (away, released_away) in [
+                (Away::LeftOut, true),
+                (Away::LeftOut, false),
+                (Away::Hidden, true),
+                (Away::Hidden, false),
+                (Away::Never, false),
+            ] {
+                let mut app = parking_app();
+                let (root, batch) = parked_batch(&mut app, held);
+                turn(&mut app, root, away, false);
+                app.update();
+                if released_away {
+                    release(&mut app, batch, held);
+                }
+                for _ in 0..3 {
+                    app.update();
+                }
+                if !released_away {
+                    release(&mut app, batch, held);
+                }
+                turn(&mut app, root, away, true);
+                app.update();
+                let left = app
+                    .world_mut()
+                    .resource_mut::<crate::scene_draw::ShownParts>()
+                    .left();
+                if !meshed(&app, batch) || left != [(batch, true)] {
+                    late.push((held, away, released_away));
+                }
+            }
+        }
+        assert!(late.is_empty(), "not drawn that frame: {late:?}");
+    }
+
+    /// A body that comes back with its batch held still hides it, and the batch puts its mesh down
+    /// again after the same wait: the frames between judge no parked batch.
+    #[test]
+    fn a_body_back_with_its_batch_held_still_parks_it_again() {
+        for held in [Held::Instance, Held::Flag, Held::Track, Held::Card] {
+            for away in [Away::LeftOut, Away::Hidden] {
+                let mut app = parking_app();
+                let (root, batch) = parked_batch(&mut app, held);
+                turn(&mut app, root, away, false);
+                app.update();
+                turn(&mut app, root, away, true);
+                for _ in 0..40 {
+                    app.update();
+                }
+                let vis = *app.world().entity(batch).get::<Visibility>().unwrap();
+                assert_eq!(vis, Visibility::Hidden, "{held:?}, {away:?}");
+                assert!(!meshed(&app, batch), "{held:?}, {away:?}: parked again");
+            }
+        }
+    }
 }

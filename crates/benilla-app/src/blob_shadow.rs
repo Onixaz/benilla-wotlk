@@ -634,4 +634,153 @@ mod tests {
         // A scale-2 unit's clamped box still doubles.
         assert_eq!(clamped * 2.0, Vec3::new(-10.0, 0.0, 6.0));
     }
+
+    /// The frame's blob systems about a cull that keeps the unit when `Keep` says so, over a flat
+    /// receiving ground.
+    fn blob_scene() -> (App, Entity) {
+        use benilla_world::particles::buffer::{begin_effect_frame, EffectQuads};
+        use benilla_world::scene_list::SceneKept;
+        fn cull(keep: Res<Keep>, mut units: Query<&mut SceneKept, With<NetEntity>>) {
+            for mut kept in &mut units {
+                kept.set_if_neq(SceneKept(keep.0));
+            }
+        }
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<benilla_world::view::Viewer>()
+            .init_resource::<EffectQuads>()
+            .insert_resource(ShadowAssets {
+                texture: Handle::default(),
+            })
+            .insert_resource(Keep(true))
+            .add_systems(Update, (sync_shadows, update_shadows).chain())
+            .add_systems(PostUpdate, (cull, begin_effect_frame, push_shadows).chain());
+        app.world_mut().spawn(WorldCamera);
+        let q = 50.0;
+        app.world_mut().spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-q, 0.0, -q),
+                    Vec3::new(q, 0.0, -q),
+                    Vec3::new(q, 0.0, q),
+                    Vec3::new(-q, 0.0, q),
+                ],
+                vec![[0, 1, 2], [0, 2, 3]],
+            ),
+        ));
+        let mut model = bare_model();
+        model.clips.push(benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node: Default::default(),
+            looping: true,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 1.0,
+            bounds_min: Vec3::new(-0.5, 0.0, -0.5),
+            bounds_max: Vec3::new(0.5, 2.0, 0.5),
+            events: Default::default(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: true,
+        });
+        let unit = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                model,
+                Transform::default(),
+                Visibility::Inherited,
+                SceneKept(true),
+            ))
+            .id();
+        (app, unit)
+    }
+
+    /// What the scene cull answers for the unit this frame.
+    #[derive(Resource)]
+    struct Keep(bool);
+
+    /// Whether the frame drew a blob, the scene cull keeping the unit or not.
+    fn blob_drawn(app: &mut App, keep: bool) -> bool {
+        app.insert_resource(Keep(keep));
+        app.update();
+        let quads = app
+            .world()
+            .resource::<benilla_world::particles::buffer::EffectQuads>();
+        !quads.draws.is_empty()
+    }
+
+    /// The blob draws from the walk of the entities this frame's cull kept (`0x793980` over the
+    /// list head `0xcdb0a0`, linked at `0x7931f3`-`0x7931f8`): a unit left out last frame and kept
+    /// this one draws its blob this frame, and one left out this frame draws none.
+    #[test]
+    fn the_blob_follows_this_frames_cull() {
+        let (mut app, unit) = blob_scene();
+        let kept = [true, false, false, true, false];
+        let drawn = kept.map(|kept| blob_drawn(&mut app, kept));
+        assert_eq!(drawn, kept, "each frame by its own cull");
+        // Moved while left out: the blob lands where the unit stands.
+        let at = Vec3::new(20.0, 0.0, 5.0);
+        app.world_mut()
+            .get_mut::<Transform>(unit)
+            .unwrap()
+            .translation = at;
+        assert!(!blob_drawn(&mut app, false), "left out, moving");
+        assert!(blob_drawn(&mut app, true), "kept again, moved");
+        let quads = app
+            .world()
+            .resource::<benilla_world::particles::buffer::EffectQuads>();
+        assert!(
+            quads
+                .verts
+                .iter()
+                .all(|v| Vec3::from(v.pos).distance(at) < 2.0),
+            "under the unit"
+        );
+    }
+
+    /// A hidden unit casts none, and one shown again casts on that frame.
+    #[test]
+    fn a_hidden_unit_casts_no_blob() {
+        let (mut app, unit) = blob_scene();
+        assert!(blob_drawn(&mut app, true), "shown");
+        app.world_mut().entity_mut(unit).insert(Visibility::Hidden);
+        assert!(!blob_drawn(&mut app, true), "hidden");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(Visibility::Inherited);
+        assert!(blob_drawn(&mut app, true), "shown again");
+    }
+
+    /// The blob's draw tests the model's flag `0x4000` (`0x7e49fa`), the unit's
+    /// `UNIT_FIELD_FLAGS_2` bit `0x2` (`0x73e3e1`-`0x73e3fe`): a flagged base model casts none.
+    #[test]
+    fn a_flagged_base_model_casts_no_blob() {
+        let (mut app, unit) = blob_scene();
+        let flags = |app: &mut App, bits: u32| {
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(crate::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_FLAGS_2,
+                        bits,
+                    )]),
+                ));
+        };
+        flags(&mut app, 0x2);
+        assert!(!blob_drawn(&mut app, true), "bit 0x2");
+        flags(&mut app, 0);
+        assert!(blob_drawn(&mut app, true), "cleared");
+    }
 }
