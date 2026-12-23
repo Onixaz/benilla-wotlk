@@ -703,6 +703,7 @@ mod tests {
             .init_resource::<Assets<Image>>()
             .init_resource::<benilla_world::view::Viewer>()
             .init_resource::<EffectQuads>()
+            .init_resource::<crate::net::GuidIndex>()
             .insert_resource(ShadowAssets {
                 texture: Handle::default(),
             })
@@ -918,6 +919,129 @@ mod tests {
         assert!(turned(0x4), "flesh again");
         let (mut app, _) = corpse_scene(0x5);
         assert!(!blob_drawn(&mut app, true), "made as bones");
+    }
+
+    /// The scene's body with a wide model row, holding `fields`, its blob placed as a live unit's.
+    fn wide_scene(fields: &[(u16, u32)]) -> (App, Entity) {
+        let (mut app, unit) = blob_scene();
+        app.insert_resource(rows([(BODY, 0.0, [[-3.0, -3.0, 0.0], [3.0, 3.0, 3.0]])]));
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(fields),
+            ));
+        (app, unit)
+    }
+
+    /// The blob box of the scene's Stand clip at scale 1.
+    const STAND: [f32; 4] = [0.5, 0.5, 1.0, 5.0 / 3.0];
+    /// The blob box of [`wide_scene`]'s model row.
+    const WIDE: [f32; 4] = [3.0, 3.0, 1.5, 2.5];
+
+    /// A unit's disable leaves its map entity fading (`0x743dcc`) and frees its guid (`0x4d6fe8`),
+    /// so the walk finds no unit for it (`0x793a8a`) and draws by the box of the drawn model's
+    /// sequence 0 (`0x793aeb`), row or no row.
+    #[test]
+    fn a_torn_down_units_blob_box_is_its_stand_box() {
+        let (mut app, unit) = wide_scene(&[]);
+        assert_box(blob_box(&mut app, unit), WIDE, "live");
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        assert_box(blob_box(&mut app, unit), STAND, "torn down");
+        assert!(blob_drawn(&mut app, true), "kept");
+        assert!(!blob_drawn(&mut app, false), "left out");
+        let (mut app, unit) = wide_scene(&[]);
+        app.insert_resource(rows([]));
+        assert!(blob_box(&mut app, unit).is_none(), "live, no row");
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        assert_box(blob_box(&mut app, unit), STAND, "torn down, no row");
+    }
+
+    /// A mounted unit's map entity draws the mount's model (`0x6e6f80`), so torn down its blob goes
+    /// by the mount's sequence 0 (`0x793aeb`).
+    #[test]
+    fn a_torn_down_mounted_units_blob_box_is_its_mounts_stand_box() {
+        use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+        let (mut app, unit) = wide_scene(&[(FIELD_UNIT_MOUNTDISPLAYID, BODY)]);
+        let mut model = standing_model();
+        model.clips[0].bounds_min = Vec3::new(-0.8, 0.0, -1.6);
+        model.clips[0].bounds_max = Vec3::new(0.8, 2.4, 1.6);
+        let mount = app
+            .world_mut()
+            .spawn((
+                net(EntityKind::Unit, BODY, 1.25),
+                model,
+                crate::entities::mount::MountBody { host: unit },
+            ))
+            .id();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::entities::mount::MountChild(mount));
+        let live = blob_box(&mut app, unit).expect("live");
+        assert!((live[0] - 3.75).abs() < 1e-4, "live: {live:?}");
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        let stand = [1.0, 2.0, 1.5, 2.5];
+        assert_box(blob_box(&mut app, unit), stand, "torn down");
+    }
+
+    /// The stand state is a found unit's (`0x793a9d`): a submerged unit torn down casts a blob. The
+    /// entity's flag `0x800` (`0x793acf`) and the model's `0x4000` (`0x7e49fa`) still hold it back.
+    #[test]
+    fn a_torn_down_unit_casts_a_blob_whatever_its_stand_state() {
+        use benilla_protocol::field::{FIELD_UNIT_BYTES_1, FIELD_UNIT_FLAGS_2};
+        let (mut app, unit) = wide_scene(&[(FIELD_UNIT_BYTES_1, 9)]);
+        assert!(!blob_drawn(&mut app, true), "submerged");
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        assert!(blob_drawn(&mut app, true), "submerged, torn down");
+
+        let (mut app, unit) = wide_scene(&[]);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::entities::NoBlobShadow);
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        assert!(!blob_drawn(&mut app, true), "made without the flag");
+
+        let (mut app, unit) = wide_scene(&[(FIELD_UNIT_FLAGS_2, 0x2)]);
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        assert!(!blob_drawn(&mut app, true), "the model's flag");
+    }
+
+    /// The walk looks the entity's guid up as it draws (`0x793a80`), so a body fading out beside its
+    /// unit made again goes by the new unit's box and stand state (`0x793a9d`, `0x793aac`).
+    #[test]
+    fn a_fading_body_beside_its_unit_made_again_goes_by_the_new_unit() {
+        use benilla_protocol::field::{FIELD_OBJECT_GUID, FIELD_UNIT_BYTES_1};
+        const GUID: u32 = 0xB0B;
+        let (mut app, body) = wide_scene(&[(FIELD_OBJECT_GUID, GUID)]);
+        crate::net::tear_down(app.world_mut().entity_mut(body));
+        assert_box(blob_box(&mut app, body), STAND, "alone");
+        let fresh = |stand: u32| {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_GUID, GUID),
+                (FIELD_UNIT_BYTES_1, stand),
+            ]))
+        };
+        let unit = app
+            .world_mut()
+            .spawn((
+                net(EntityKind::Unit, BODY, 1.0),
+                standing_model(),
+                Transform::default(),
+                fresh(0),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(u64::from(GUID), unit);
+        assert_box(blob_box(&mut app, body), WIDE, "made again");
+        app.world_mut().entity_mut(unit).insert(fresh(9));
+        assert!(blob_box(&mut app, body).is_none(), "submerged");
+        app.world_mut()
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .remove(&u64::from(GUID));
+        crate::net::tear_down(app.world_mut().entity_mut(unit));
+        assert_box(blob_box(&mut app, body), STAND, "gone again");
     }
 
     /// What the scene cull answers for the unit this frame.
