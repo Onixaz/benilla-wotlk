@@ -343,6 +343,8 @@ pub(super) fn spawn_booth_effects(
                     alpha: Some(host),
                     // The booth's own light buffer is bound below, never a world light node.
                     light_node: None,
+                    // The bake ranks its attached models' batches in its own group.
+                    sort_group: None,
                     // A booth model is not in the world's scene animate list.
                     link_root: None,
                 },
@@ -423,6 +425,7 @@ pub(super) fn spawn_booth_own_emitters(
                 on_owner_loss: benilla_world::particles::OwnerLoss::Free,
                 // A booth bake has no appear or despawn ramp and no self-avatar feather.
                 alpha: None,
+                sort_group: Some(root.to_bits()),
                 // A booth model is not in the world's scene animate list.
                 link_root: None,
             },

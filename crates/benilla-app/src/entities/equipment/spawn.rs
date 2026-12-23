@@ -751,6 +751,7 @@ fn spawn_slot(
                 alpha: Some(root),
                 // The wearer's light node, aliased into each attached model.
                 light_node: Some(entity),
+                sort_group: Some(root.to_bits()),
                 // The wearer's scene animate list membership gates the item's emitters.
                 link_root: Some(entity),
             },
@@ -785,6 +786,10 @@ fn spawn_slot(
             // Entity-owned, no placed doodad.
             false,
             Some(entity),
+            Some((
+                root.to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(root),
+            )),
         );
     }
     // Last, so every `anchor_for` above is already registered in it.
@@ -2504,6 +2509,7 @@ mod tests {
             dm.ribbons = vec![benilla_assets::ModelRibbon {
                 def: benilla_formats::RibbonEmitterDef {
                     bone: 0,
+                    priority_plane: 0,
                     position: [0.0; 3],
                     texture: None,
                     blend: benilla_formats::ParticleBlend::Add,
@@ -2714,6 +2720,7 @@ mod tests {
         dm.ribbons = vec![benilla_assets::ModelRibbon {
             def: benilla_formats::RibbonEmitterDef {
                 bone: 0,
+                priority_plane: 0,
                 position: [0.0; 3],
                 texture: None,
                 blend: benilla_formats::ParticleBlend::Add,

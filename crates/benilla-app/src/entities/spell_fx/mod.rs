@@ -424,6 +424,7 @@ pub(crate) fn attach_effect_visuals(
                 alpha: Some(root),
                 // Every `Spells\` emitter sets the unlit bit; a lit one would take the scene light.
                 light_node: None,
+                sort_group: Some(root.to_bits()),
                 link_root,
             },
             // Rate and enable windows follow the current sequence, as the animate kernel samples
@@ -453,6 +454,10 @@ pub(crate) fn attach_effect_visuals(
             // Entity-owned, no placed doodad.
             false,
             link_root,
+            Some((
+                root.to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(root),
+            )),
         );
     }
     // Insert `RigPose` last so every `anchor_for` above is already registered in it.

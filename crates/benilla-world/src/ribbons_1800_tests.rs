@@ -50,6 +50,7 @@ fn test_ribbon_model(texture: Handle<Image>) -> ModelRibbon {
     ModelRibbon {
         def: benilla_formats::RibbonEmitterDef {
             bone: 0,
+            priority_plane: 0,
             position: [0.0; 3],
             texture: None,
             blend: ParticleBlend::Add,
@@ -246,6 +247,7 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
                 None,
                 false,
                 None,
+                None,
             )
         })
         .unwrap()
@@ -346,6 +348,7 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
                 None,
                 false,
                 None,
+                None,
             )
         })
         .unwrap()
@@ -439,6 +442,7 @@ fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
                 RibbonSeq::Host(host),
                 None,
                 false,
+                None,
                 None,
             )
         })
@@ -539,6 +543,7 @@ fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
                 RibbonSeq::Host(host),
                 None,
                 false,
+                None,
                 None,
             )
         })

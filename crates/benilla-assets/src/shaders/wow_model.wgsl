@@ -1092,13 +1092,14 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     }
 #endif
 #endif // WOW_UNLIT_M2
-    // An M2 Mod or Mod2x batch draws the bare texel: the reference zeroes its tint·M2Color term and
-    // forces the primary colour to the blend identity, so neither the
-    // animated M2Color nor the body tint reaches it. Its alpha still does, through the lerp below.
+    // An M2 Mod or Mod2x batch draws its texel times the blend identity: the reference zeroes its
+    // tint·M2Color term and sets the primary colour to 1.0 (mode 5, `0x8202cb`) or 0.5 (mode 6,
+    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it. Its alpha still
+    // does, through the lerp below.
     let is_mod = (u32(m.clutter_fade.z) & 128u) != 0u;
     let is_mod2x = (u32(m.clutter_fade.z) & 256u) != 0u;
     if ((is_mod || is_mod2x) && !is_wmo) {
-        rgb = base.rgb;
+        rgb = base.rgb * select(1.0, 0.5, is_mod2x);
     }
 
     // Linear fog by planar eye depth, as in terrain.wgsl. Per-batch colour policy (`clutter_fade.z`

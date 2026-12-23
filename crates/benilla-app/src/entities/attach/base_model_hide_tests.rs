@@ -280,6 +280,7 @@ fn spawn_emitter_for(app: &mut App, unit: Entity) -> Entity {
                     alpha: Some(unit),
                     light_node: Some(unit),
                     on_owner_loss: OwnerLoss::Free,
+                    sort_group: Some(unit.to_bits()),
                     link_root: Some(unit),
                 },
                 EmitClock::Pinned,

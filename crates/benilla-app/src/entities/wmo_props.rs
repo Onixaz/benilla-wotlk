@@ -411,6 +411,7 @@ pub(super) fn spawn_wmo_gameobject_props(
             let SpawnedModel {
                 entities: ents,
                 host,
+                sort_group,
                 ..
             } = spawn_model_entities(
                 &mut commands,
@@ -505,6 +506,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             // reach its emitters.
                             light_node: None,
                             alpha: None,
+                            sort_group: Some(sort_group),
                             // The host GameObject's scene animate list membership gates the prop.
                             link_root: Some(entity),
                         },
@@ -539,6 +541,10 @@ pub(super) fn spawn_wmo_gameobject_props(
                         // Entity-owned, no placed doodad.
                         false,
                         Some(entity),
+                        Some((
+                            sort_group,
+                            benilla_world::model_render::SortOrigin::Entity(root),
+                        )),
                     )
                     .is_some()
                     {

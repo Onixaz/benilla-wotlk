@@ -149,6 +149,7 @@ pub(super) fn spawn_emitters_for(
     commands: &mut Commands,
     emitters: &[ModelEmitter],
     transform: Transform,
+    sort_group: u64,
     host: Option<&super::assemble::PlacementHost>,
     fade: &particles::EmitterFade,
     out: &mut Vec<Entity>,
@@ -168,6 +169,7 @@ pub(super) fn spawn_emitters_for(
                 // An animated doodad's rig goes only when its placement unloads, the model's end,
                 // so the pool is freed rather than left draining at the old spot.
                 on_owner_loss: particles::OwnerLoss::Free,
+                sort_group: Some(sort_group),
                 // The placement's anim or cull root: the scene animate list decides its tick.
                 link_root: host.map(|h| h.root),
                 ..default()
@@ -192,6 +194,7 @@ pub(super) fn spawn_ribbons_for(
     commands: &mut Commands,
     ribbons: &[benilla_assets::ModelRibbon],
     transform: Transform,
+    sort_group: u64,
     host: Option<&super::assemble::PlacementHost>,
     fallback_owner: Option<Entity>,
 ) {
@@ -220,6 +223,10 @@ pub(super) fn spawn_ribbons_for(
             None,
             true,
             host.map(|h| h.root),
+            Some((
+                sort_group,
+                crate::model_render::SortOrigin::Fixed(transform.translation),
+            )),
         );
     }
 }

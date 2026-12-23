@@ -85,6 +85,15 @@ pub struct EffectMeta {
     params_has_clips: bool,
 }
 
+impl EffectMeta {
+    /// Draw `i`'s key in its model's transparent order and its water-side bias; `None` for one
+    /// that sorts on its own anchor.
+    pub(crate) fn sort_of(&self, i: u32) -> Option<(&crate::model_render::EffectSort, f32)> {
+        let draw = self.draws.get(i as usize)?;
+        Some((draw.sort.as_ref()?, draw.bias))
+    }
+}
+
 /// One per-draw uniform row: the fog policy and the target-pixel clip (`clip.z <= clip.x`: none).
 #[derive(Clone, Copy, bevy::render::render_resource::ShaderType)]
 struct EffectParams {

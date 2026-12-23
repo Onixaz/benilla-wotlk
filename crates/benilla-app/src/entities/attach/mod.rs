@@ -963,6 +963,7 @@ pub(super) fn attach_entity_visuals(
                             // The entity is the light node, filled whether or not a batch reads
                             // it; a lit emitter consumes it as a lit batch does.
                             light_node: Some(entity),
+                            sort_group: Some(entity.to_bits()),
                             link_root,
                         },
                         // Rate and enable read the instance's playing sequence.
@@ -1011,6 +1012,10 @@ pub(super) fn attach_entity_visuals(
                         // Entity-owned, no placed doodad.
                         false,
                         link_root,
+                        Some((
+                            entity.to_bits(),
+                            benilla_world::model_render::SortOrigin::Entity(entity),
+                        )),
                     );
                 }
             }

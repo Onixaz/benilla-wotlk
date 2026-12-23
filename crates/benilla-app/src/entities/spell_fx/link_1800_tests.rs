@@ -55,6 +55,7 @@ fn ribbon_def() -> benilla_formats::RibbonEmitterDef {
     let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
     benilla_formats::RibbonEmitterDef {
         bone: 0,
+        priority_plane: 0,
         position: [0.0; 3],
         texture: None,
         blend: benilla_formats::ParticleBlend::Add,

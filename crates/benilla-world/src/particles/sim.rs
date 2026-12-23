@@ -557,6 +557,7 @@ pub(super) fn simulate_particles(
                     seq,
                     rng,
                     owner_reach,
+                    sort_group,
                     size_scale,
                     water_bound,
                     texture,
@@ -1126,12 +1127,26 @@ pub(super) fn simulate_particles(
                         ),
                     );
                 }
-                let bias = super::owner_last_bias(*owner_reach)
-                    + if far {
-                        crate::sky_order::FAR_SIDE_BIAS
-                    } else {
-                        0.0
-                    };
+                // The place among the model's batches, by the emitter's own plane; a child pool takes
+                // its own plane at the parent's depth (`0x822ce3`).
+                let sort = |plane: i16| {
+                    sort_group.map(|group| crate::model_render::EffectSort {
+                        group,
+                        origin: *anchor_pos,
+                        center: ride.to_world(emitter_world),
+                        plane,
+                        kind: crate::model_render::EffectKind::Particles,
+                    })
+                };
+                let bias = if sort_group.is_some() {
+                    0.0
+                } else {
+                    super::owner_last_bias(*owner_reach)
+                } + if far {
+                    crate::sky_order::FAR_SIDE_BIAS
+                } else {
+                    0.0
+                };
                 // `$WOW_EMIT_DUMP`, here so `live` counts this frame's births.
                 if emit_dump {
                     dumps_cell
@@ -1173,6 +1188,7 @@ pub(super) fn simulate_particles(
                     lighting: EffectLighting::None,
                     anchor,
                     bias,
+                    sort: sort(def.priority_plane),
                     raster_bias: 0,
                     raster_slope: 0.0,
                     cam_relative: false,
@@ -1199,6 +1215,7 @@ pub(super) fn simulate_particles(
                         lighting: EffectLighting::None,
                         anchor,
                         bias,
+                        sort: sort(child.def.priority_plane),
                         raster_bias: 0,
                         raster_slope: 0.0,
                         cam_relative: false,

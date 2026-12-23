@@ -11,6 +11,7 @@ use benilla_assets::ModelRibbon;
 use benilla_formats::ParticleBlend;
 use bevy::prelude::*;
 
+use crate::model_render::{EffectKind, EffectSort, SortOrigin};
 use crate::particles::buffer::{EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
 use crate::view::WorldCamera;
 
@@ -81,8 +82,10 @@ pub struct RibbonTrail {
     /// effect's ribbons spawn at its clip start.
     age: f32,
     texture: Handle<Image>,
-    /// The owner-last draw-order rung its model's quad clouds take, added to the sort key.
+    /// The owner-last draw-order rung, added to the sort key; 0 with a [`Self::sort`].
     bias: f32,
+    /// The owning model instance and its origin: the trail's place among the model's batches.
+    sort: Option<(u64, SortOrigin)>,
     /// The owner model's bound sphere: the water-plane side is the model's, never the head's.
     water_bound: (Vec3, f32),
 }
@@ -159,11 +162,14 @@ pub fn spawn_ribbon(
         alpha_src,
         placed,
         None,
+        None,
     )
 }
 
 /// Spawns a trail as [`spawn_ribbon`] does, and records the model root whose scene animate list
-/// membership gates its tick (`0x821bfd` -> `0x828a00` -> `0x980090`).
+/// membership gates its tick (`0x821bfd` -> `0x828a00` -> `0x980090`). `sort` is the owning model
+/// instance and its origin, the trail's place among the model's batches; without one the trail
+/// takes the draw-order rung.
 pub fn spawn_ribbon_linked(
     commands: &mut Commands,
     ribbon: &ModelRibbon,
@@ -174,6 +180,7 @@ pub fn spawn_ribbon_linked(
     alpha_src: Option<Entity>,
     placed: bool,
     link_root: Option<Entity>,
+    sort: Option<(u64, SortOrigin)>,
 ) -> Option<Entity> {
     // `WOW_NO_PARTICLES` turns ribbons off too.
     if std::env::var_os("WOW_NO_PARTICLES").is_some() {
@@ -215,8 +222,12 @@ pub fn spawn_ribbon_linked(
                     accumulator: 0.0,
                     age: 0.0,
                     texture,
-                    // A model's emitters draw after its batches: the quad clouds' rung and reach.
-                    bias: crate::particles::owner_last_bias(ribbon.owner_reach * owner_scale),
+                    bias: if sort.is_some() {
+                        0.0
+                    } else {
+                        crate::particles::owner_last_bias(ribbon.owner_reach * owner_scale)
+                    },
+                    sort,
                     water_bound: ribbon.water_bound,
                 },
             ))
@@ -281,6 +292,7 @@ pub(crate) fn simulate_ribbons(
             age,
             texture,
             bias,
+            sort,
             water_bound,
         } = &mut *trail;
 
@@ -554,6 +566,23 @@ pub(crate) fn simulate_ribbons(
                     } else {
                         0.0
                     },
+                sort: sort.map(|(group, origin)| {
+                    // Both depths are the model's (`0x822712`).
+                    let origin = match origin {
+                        SortOrigin::Fixed(at) => at,
+                        SortOrigin::Entity(e) => transforms
+                            .get(e)
+                            .map_or(anchor, GlobalTransform::translation),
+                        SortOrigin::Part => anchor,
+                    };
+                    EffectSort {
+                        group,
+                        origin,
+                        center: origin,
+                        plane: def.priority_plane,
+                        kind: EffectKind::Ribbon,
+                    }
+                }),
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
