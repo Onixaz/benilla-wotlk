@@ -24,8 +24,8 @@ pub(super) struct BoothPart {
     pub(super) twins: BoothTwins,
     /// Whether the builder registered this batch's material on the UV and tint lane. It records the
     /// registration, never re-tests the asset: the marker and the registration must be one fact.
-    /// True only for the glue scenes, which animate texture transforms per frame (over `md+0x74`);
-    /// portraits and panes are stills.
+    /// True for the glue scenes and the body panes, which animate texture transforms per frame (over
+    /// `md+0x74`); a round portrait is a still.
     pub(super) mat_anim: bool,
     /// The batch's transparent sort key, ranked inside its booth model.
     pub(super) sort: Option<benilla_formats::BatchSort>,
@@ -156,6 +156,8 @@ pub(super) struct BoothRider {
     pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
     /// As [`BoothPart::mat_anim`]: the material is on the UV and tint lane.
     pub(super) mat_anim: bool,
+    /// As [`BoothPart::sort`]; an attached model's origin is its own.
+    pub(super) sort: Option<benilla_formats::BatchSort>,
 }
 
 /// One camera-facing batch headed into a booth bake: the undead or night-elf eye glow, or an
@@ -168,6 +170,9 @@ pub(super) struct BoothBillboardSpec {
     /// The card pivot's offset under the bone's joint (Bevy axes); `ZERO` for a batch of the
     /// rigged model itself, whose joint already holds the pivot.
     pub(super) offset: Vec3,
+    /// An attached model's own origin under the same joint, which its batches sort by; unread for
+    /// a batch of the rigged model.
+    pub(super) origin: Vec3,
     pub(super) kind: BillboardKind,
     /// A card takes the instance alpha like every other batch of the model.
     pub(super) twins: BoothTwins,
@@ -457,6 +462,25 @@ pub(super) enum BoothMotion {
     Loop,
 }
 
+/// An attached model's batch alpha as `(static alpha, tag alpha, sampler)`. Live, the batch runs on
+/// its own clock; a still folds the loop's first frame into the static alpha, or the frame a
+/// portrait is shot on would pick a glow's phase.
+fn attached_alpha(
+    anim: Option<&std::sync::Arc<benilla_formats::AlphaAnim>>,
+    instance: BoothInstance,
+    motion: BoothMotion,
+) -> (f32, f32, Option<benilla_world::doodad_anim::MatAnim>) {
+    let Some(anim) = anim else {
+        return (instance.alpha, instance.alpha, None);
+    };
+    let mat_anim = benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
+    let tag_alpha = mat_anim.current * instance.alpha;
+    match motion {
+        BoothMotion::Frozen => (tag_alpha, tag_alpha, None),
+        BoothMotion::Loop => (instance.alpha, tag_alpha, Some(mat_anim)),
+    }
+}
+
 /// Spawns a booth bake under `root`: a fresh throwaway instance posed at Stand, never the unit's
 /// live pose.
 ///
@@ -650,21 +674,16 @@ pub(super) fn spawn_booth_model(
             layer.clone(),
             ChildOf(anchor),
         ));
+        insert_sort(&mut child, r.sort, root, SortOrigin::Part);
         if r.mat_anim {
             child.insert(benilla_world::doodad_anim::AnimMatPart);
         }
         // An attached model composes onto its parent's colour and alpha.
-        let mut tag_alpha = instance.alpha;
-        let mat_anim = r.alpha_anim.as_ref().map(|anim| {
-            let mat_anim =
-                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-            tag_alpha = mat_anim.current * instance.alpha;
-            mat_anim
-        });
+        let (base, tag_alpha, mat_anim) = attached_alpha(r.alpha_anim.as_ref(), instance, motion);
         child.insert((
             bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
             BoothMatAlpha {
-                base: instance.alpha,
+                base,
                 slot: pane_slot,
             },
         ));
@@ -681,6 +700,13 @@ pub(super) fn spawn_booth_model(
         let Some(anchor) = booth_rig.anchor(commands, bb.bone) else {
             continue;
         };
+        // A worn item's card ranks with that item's meshes, at the item's origin and not the body's.
+        let origin = if bb.attached && bb.sort.is_some() {
+            let at = Transform::from_translation(bb.origin);
+            commands.spawn((at, layer.clone(), ChildOf(anchor))).id()
+        } else {
+            root
+        };
         let mut card = commands.spawn((
             Mesh3d(bb.mesh.clone()),
             MeshMaterial3d(instance.material(&bb.material, &bb.twins)),
@@ -689,28 +715,26 @@ pub(super) fn spawn_booth_model(
             ChildOf(anchor),
             BoothBillboard { kind: bb.kind },
         ));
-        insert_sort(&mut card, bb.sort, root, SortOrigin::Entity(root));
+        insert_sort(&mut card, bb.sort, root, SortOrigin::Entity(origin));
         if bb.mat_anim {
             card.insert(benilla_world::doodad_anim::AnimMatPart);
         }
-        let mut tag_alpha = instance.alpha;
-        let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
-            // A card of the model itself fades with its pose; an attached model's rests on its
-            // own sequence.
-            let mat_anim =
-                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-            let mat_anim = if bb.attached {
-                mat_anim
-            } else {
-                mat_anim.following_host(Some(root))
-            };
-            tag_alpha = mat_anim.current * instance.alpha;
-            mat_anim
-        });
+        // A card of the model itself fades with its pose; an attached model's rests on its own
+        // sequence.
+        let (base, tag_alpha, mat_anim) = if bb.attached {
+            attached_alpha(bb.alpha_anim.as_ref(), instance, motion)
+        } else {
+            let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
+                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
+                    .following_host(Some(root))
+            });
+            let sampled = mat_anim.as_ref().map_or(1.0, |m| m.current);
+            (instance.alpha, sampled * instance.alpha, mat_anim)
+        };
         card.insert((
             bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
             BoothMatAlpha {
-                base: instance.alpha,
+                base,
                 slot: pane_slot,
             },
         ));
@@ -1157,6 +1181,32 @@ mod tests {
         )
     }
 
+    /// An item glow fading in over a second reads its first frame in a round portrait, whenever the
+    /// portrait is shot, and runs in a live pane.
+    #[test]
+    fn a_still_takes_an_attached_models_first_frame() {
+        let fade = std::sync::Arc::new(
+            benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: None,
+                weight: Some(benilla_formats::ScalarAnim {
+                    period: 1.0,
+                    step: false,
+                    wrap: true,
+                    gseq: false,
+                    keys: vec![(0.0, 0.25), (1.0, 1.0)],
+                }),
+            }])
+            .expect("a keyed fade is worth carrying"),
+        );
+        let ghost = BoothInstance { alpha: 0.5 };
+        let (base, tag, sampler) = attached_alpha(Some(&fade), ghost, BoothMotion::Frozen);
+        assert_eq!((base, tag), (0.125, 0.125));
+        assert!(sampler.is_none(), "nothing moves it off the first frame");
+        let (base, tag, sampler) = attached_alpha(Some(&fade), ghost, BoothMotion::Loop);
+        assert_eq!((base, tag), (0.5, 0.125));
+        assert!(sampler.is_some());
+    }
+
     fn booth_marker(slot: Option<crate::ui_pass::ModelSlot>) -> BoothMatAlpha {
         BoothMatAlpha { base: 1.0, slot }
     }
@@ -1450,6 +1500,109 @@ mod tests {
                 .entity(*e)
                 .contains::<bevy::camera::visibility::NoFrustumCulling>()),
             "…and the static twin keeps the ordinary test — its own box IS where it draws"
+        );
+    }
+
+    /// Every see-through batch reaches the sort with its key (`0x81ef30`): the body's by the booth
+    /// root, a worn item's mesh and card alike by the item's own origin, or a helm's glow and its
+    /// crystal would rank at two depths and never by plane.
+    #[test]
+    fn a_booth_batch_ranks_at_its_own_models_origin() {
+        use benilla_world::model_render::M2BatchSort;
+        let mut app = App::new();
+        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let key = |priority_plane| benilla_formats::BatchSort {
+            model_depth: true,
+            priority_plane,
+            ..Default::default()
+        };
+        let part = BoothPart {
+            skinned: None,
+            static_mesh: Handle::default(),
+            material: Handle::default(),
+            alpha_anim: None,
+            twins: BoothTwins::default(),
+            mat_anim: false,
+            sort: Some(key(1)),
+        };
+        let helm = Vec3::new(0.1, 1.7, 0.0);
+        let rider = BoothRider {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            bone: 0,
+            offset: helm,
+            twins: BoothTwins::default(),
+            alpha_anim: None,
+            mat_anim: false,
+            sort: Some(key(2)),
+        };
+        let card = |attached, plane| BoothBillboardSpec {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            bone: 0,
+            offset: if attached { helm + Vec3::Y } else { Vec3::ZERO },
+            origin: if attached { helm } else { Vec3::ZERO },
+            kind: BillboardKind::Spherical,
+            twins: BoothTwins::default(),
+            alpha_anim: None,
+            mat_anim: false,
+            sort: Some(key(plane)),
+            attached,
+        };
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let mut palettes = app
+            .world_mut()
+            .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+            .expect("just inserted");
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, app.world());
+            spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &[part],
+                &[rider],
+                Some((&skeleton, &Handle::default(), None)),
+                None,
+                BoothMotion::Loop,
+                [false, false],
+                &[card(false, 3), card(true, 4)],
+                BoothInstance::default(),
+            )
+            .finish(&mut commands);
+        }
+        queue.apply(app.world_mut());
+        let mut sorts = app.world_mut().query::<(&M2BatchSort, &Transform)>();
+        let mut found: Vec<_> = sorts
+            .iter(app.world())
+            .map(|(s, at)| {
+                assert_eq!(s.group, root.to_bits());
+                let origin = match s.origin {
+                    SortOrigin::Part => at.translation,
+                    SortOrigin::Entity(e) => app.world().get::<Transform>(e).unwrap().translation,
+                    SortOrigin::Fixed(p) => p,
+                };
+                (s.key.priority_plane, origin)
+            })
+            .collect();
+        found.sort_by_key(|(plane, _)| *plane);
+        assert_eq!(
+            found,
+            [(1, Vec3::ZERO), (2, helm), (3, Vec3::ZERO), (4, helm)]
         );
     }
 

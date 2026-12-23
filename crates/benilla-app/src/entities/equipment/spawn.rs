@@ -72,8 +72,11 @@ impl SeatWriters<'_, '_> {
                 c.attach = Some(attach);
                 c.seat = match c.seat {
                     crate::portrait::PortraitSeat::Body => crate::portrait::PortraitSeat::Body,
-                    crate::portrait::PortraitSeat::Rider(at) => {
-                        crate::portrait::PortraitSeat::Rider(at + delta)
+                    crate::portrait::PortraitSeat::Rider { origin, pivot } => {
+                        crate::portrait::PortraitSeat::Rider {
+                            origin: origin + delta,
+                            pivot,
+                        }
                     }
                 };
             }
@@ -565,6 +568,8 @@ fn spawn_slot(
                     bone,
                     offset,
                     attach: Some(hs.attach),
+                    loops: part.booth_loops(),
+                    sort: part.geometry.sort,
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -631,9 +636,14 @@ fn spawn_slot(
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
                 bone,
-                seat: crate::portrait::PortraitSeat::Rider(offset + info.pivot),
+                seat: crate::portrait::PortraitSeat::Rider {
+                    origin: offset,
+                    pivot: info.pivot,
+                },
                 kind: info.kind,
                 attach: Some(hs.attach),
+                loops: part.booth_loops(),
+                sort: part.geometry.sort,
                 twins: crate::portrait::BoothTwins {
                     blend: part.fade_blend.clone(),
                     zfill: part.zfill.clone(),
@@ -1398,7 +1408,10 @@ mod tests {
         assert_eq!(published[0].bone, 3, "the BODY bone, not the item's bone 1");
         assert_eq!(
             published[0].seat,
-            crate::portrait::PortraitSeat::Rider(ATTACH + PIVOT),
+            crate::portrait::PortraitSeat::Rider {
+                origin: ATTACH,
+                pivot: PIVOT,
+            },
             "a rig-less rider's card carries attach + its own pivot",
         );
 
