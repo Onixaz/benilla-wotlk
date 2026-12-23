@@ -1564,8 +1564,10 @@ pub(super) fn fire_fx_anim_events(
     // An attached child skipped by the parent's attachment pass (its parent outside the animate
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
-    // The instance root's world frame and rig, the frame its event records are authored in.
-    globals: Query<&GlobalTransform>,
+    // The instance root's world frame and rig, the frame its event records are authored in, composed
+    // through its parents at the fire as the key walk does (`0x830dc0` at `0x83110b`): a root spawned
+    // this frame has no propagated one yet.
+    placed: crate::pass_now::PlacedNow,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
     mut last: Local<EntityHashMap<FxWalk>>,
@@ -1667,15 +1669,14 @@ pub(super) fn fire_fx_anim_events(
             }
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
-            let Ok(root_world) = globals.get(root) else {
+            let Some(root_world) = placed.global(root) else {
                 continue;
             };
+            let pose = poses.get(root).ok();
+            let joints = pose.and_then(|p| placed.global(p.joints_root));
             let frame = crate::creature_anim::EventFrame {
-                world: root_world,
-                rig: poses
-                    .get(root)
-                    .ok()
-                    .and_then(|p| Some((p, globals.get(p.joints_root).ok()?))),
+                world: &root_world,
+                rig: pose.zip(joints.as_ref()),
             };
             let callback = match life {
                 Some(FxAnimLife::Birth(_)) => Some(FxCallback::State),
@@ -1946,6 +1947,129 @@ mod tests {
             .iter()
             .map(|i| (i.persistent, i.root))
             .collect()
+    }
+
+    /// A key at `t = 0` fires once, on its instance's spawn frame and at the owner's attachment,
+    /// ahead of the propagation that first carries the new root there: `Achievement_OnRoot.m2`'s
+    /// `$SND(12891)`.
+    #[test]
+    fn a_key_at_zero_fires_once_on_the_spawn_frame_at_the_owner() {
+        use benilla_assets::{AnimClip, ClipEvent, ModelAnimations, ModelJoint, ModelSkeleton};
+        use benilla_world::rig_anim::RigPose;
+        use bevy::animation::graph::AnimationNodeIndex;
+
+        const TAG: u16 = 0xf;
+        let skeleton = |at: Vec3| ModelSkeleton {
+            joints: vec![ModelJoint {
+                parent: -1,
+                local_translation: at,
+                billboard: None,
+                parent_arm: None,
+            }],
+            head_bone: None,
+            spine_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let node = AnimationNodeIndex::new(1);
+        // The effect's one bone and, off it, its one key.
+        let (bone, key) = (Vec3::new(0.0, 0.5, 0.0), Vec3::new(3.0, 0.0, 0.0));
+        let clip = AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            node,
+            looping: false,
+            duration: 1.9,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: vec![ClipEvent {
+                time: 0.0,
+                ident: *b"$SND",
+                data: 12891,
+                bone: 0,
+                offset: key,
+                point: bone + key,
+            }]
+            .into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: true,
+        };
+        let (mut app, unit, _) = standing(&[]);
+        app.add_message::<AnimSoundEvent>()
+            .init_resource::<benilla_assets::AnimRng>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(33),
+            ))
+            .add_systems(Update, fire_fx_anim_events.after(attach_spell_fx));
+        // The clock's first update has no delta, and the spawn frame's window is one delta long.
+        app.update();
+        let pending = FxInstance {
+            root: None,
+            tag: TAG,
+            ..instance(Entity::PLACEHOLDER, false)
+        };
+        app.world_mut().resource_mut::<SpellFx>().models.insert(
+            pending.path.clone(),
+            DisplayModel {
+                parts: Some(Vec::new()),
+                skeleton: skeleton(bone),
+                animations: Some(ModelAnimations {
+                    graph: Handle::default(),
+                    clips: vec![clip],
+                    hand_close: [None, None],
+                    playable_animation_lookup: Vec::new(),
+                    animation_lookup: Vec::new(),
+                    global_bones: Vec::new(),
+                    first_seq: None,
+                    pose: std::sync::Arc::default(),
+                }),
+                ..crate::entities::display::empty_shell()
+            },
+        );
+        // The owner stands turned and far from the world's origin, its attachment on a raised bone.
+        let place = Transform::from_xyz(-588.5, 660.9, -5808.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let (joint, point) = (Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 0.0, 0.25));
+        app.world_mut().entity_mut(unit).insert((
+            place,
+            GlobalTransform::from(place),
+            RigPose::new(unit, &skeleton(joint)),
+            BoneAttach {
+                points: HashMap::from([(TAG, (0u16, point))]),
+                markers: HashMap::new(),
+            },
+            crate::entities::VisualAttached,
+            FxAttached {
+                instances: vec![pending],
+            },
+        ));
+        let fired = |app: &mut App| -> Vec<Vec3> {
+            app.update();
+            app.world_mut()
+                .resource_mut::<Messages<AnimSoundEvent>>()
+                .drain()
+                .map(|e| {
+                    assert_eq!((e.entity, e.data), (unit, 12891));
+                    e.pos.expect("a fired key carries its point")
+                })
+                .collect()
+        };
+
+        let first = fired(&mut app);
+        let want = place.transform_point(joint + point + bone + key);
+        assert_eq!(first.len(), 1, "it fires on the spawn frame");
+        assert!(
+            first[0].distance(want) < 1e-2,
+            "fired at {}, want {want}",
+            first[0]
+        );
+        assert!(fired(&mut app).is_empty(), "and only once");
     }
 
     /// The reference's rebuild drains every effect node and re-creates what persists.
