@@ -251,6 +251,11 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the world frame's laid-out rect off the model",
     ),
     (
+        "chat_bubble.rs",
+        "update_bubbles",
+        "reads the hidden-interface flag off the model",
+    ),
+    (
         "nameplates.rs",
         "drive_nameplates",
         "reads the name build's flag tags and medal lines raw off the VM's globals at the build (`0x819d40`)",

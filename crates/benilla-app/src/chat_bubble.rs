@@ -9,6 +9,7 @@
 //! - Anchor: unit z + height + 0.7, bottom-seated, growing upward. The height is the posed overhead
 //!   attachment's over the model. The world step takes the point (`0x56c6f5`-`0x56c775`) and every
 //!   render projects it as it stands (`0x56c3b5`).
+//! - Shown while the interface is, else hidden with its time and fade running on (`0x56c559`).
 //! - Fade: in while the last render drew the speaker (`0x56c5ca`) and it is within 25 yd
 //!   (`0x56c5e9`), else out.
 //! - Stacking: the live list sits in show-time order, oldest at the head (`0x56cde0`), and takes
@@ -271,6 +272,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
             born: now,
             duration: duration_secs(words, is_self),
             point: None,
+            shown: true,
             drawn: None,
             alpha: 0.0,
             relink: true,
@@ -292,6 +294,8 @@ struct Bubble {
     /// Its world point as the last world step stored it (`0x56c74a`, `0x56c75c`, `0x56c775`);
     /// `None` until one finds the model loaded, and no render seats the bubble before (`[+0x2dc]`).
     point: Option<Vec3>,
+    /// Whether the last world step showed its frame (`0x56c564`) or hid it (`0x56c56b`).
+    shown: bool,
     /// Whether the last render that drew a world drew the speaker; `None` before the first read.
     drawn: Option<bool>,
     /// Fade alpha 0..1, ramped toward the eligibility verdict.
@@ -372,9 +376,10 @@ type Speaker = (
 );
 
 /// The chat bubbles' world step (`0x4fa057` -> `0x56d050`), in the world frame's work after its
-/// `OnUpdate`: ramp each bubble's fade against its lifetime, the speaker's last draw and the 25 yd
-/// re-test, take its point, drop the dead ones, publish [`BubblesActive`], and re-insert the
-/// relinked bubbles when the camera moved or one is new (`0x56d071`-`0x56d1b1`).
+/// `OnUpdate`: show or hide each bubble with the interface, ramp its fade against its lifetime, the
+/// speaker's last draw and the 25 yd re-test, take its point, drop the dead ones, publish
+/// [`BubblesActive`], and re-insert the relinked bubbles when the camera moved or one is new
+/// (`0x56d071`-`0x56d1b1`).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
 fn update_bubbles(
     mut bubbles: ResMut<Bubbles>,
@@ -385,6 +390,7 @@ fn update_bubbles(
     camera: Query<(&Transform, Option<&Camera>), With<WorldCamera>>,
     attach: AttachPoints,
     places: UnitPlaces,
+    script: Option<NonSend<benilla_ui::script::UiScript>>,
     time: Res<Time>,
 ) {
     // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
@@ -411,6 +417,8 @@ fn update_bubbles(
     let now = time.elapsed_secs();
     let step = time.delta_secs() / FADE_SECS;
     let me = self_q.single().ok().and_then(|e| places.position(e));
+    // `[0xac80a8]`, on until a script turns it off.
+    let ui_shown = script.is_none_or(|s| s.world_ui_visible());
     // The typed sender lookup, a linear scan of the small streamed set.
     let find = |guid: u64| units.iter().find(|u| u.1 .0 == guid);
     if bubbles.live.is_empty() {
@@ -439,6 +447,7 @@ fn update_bubbles(
             active.0.insert(entity);
             continue;
         }
+        b.shown = ui_shown;
         // The speaker's position (`0x56c59a`), a passenger's through its enter and exit (`0x56c588`).
         let Some(at) = places.shown(entity) else {
             continue;
@@ -583,7 +592,8 @@ fn draw_bubbles(
         if let Some(at) = at {
             b.seat = Some((Vec2::new(at.x, window.y - at.y) - corner) / window.length());
         }
-        if b.alpha <= 0.0 {
+        // A hidden one is seated all the same (`0x56c37a` tests its place alone).
+        if b.alpha <= 0.0 || !b.shown {
             continue;
         }
         let last = |seat: Vec2| {
@@ -1008,6 +1018,7 @@ mod tests {
             born,
             duration: 1.0,
             point: Some(Vec3::ZERO),
+            shown: true,
             drawn: Some(true),
             alpha: 1.0,
             relink,

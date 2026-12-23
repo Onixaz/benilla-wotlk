@@ -925,6 +925,39 @@ fn a_walking_speakers_bubble_keeps_up_with_it() {
     assert!(walked >= 6, "{walked} frames of a walk");
 }
 
+/// Alt-Z hides the bubbles with the interface and shows them again (`0x56c559`), over the unit where
+/// it is by then; a hidden one's fade runs on.
+#[test]
+fn a_hidden_interface_draws_no_bubble() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, 0.0);
+    say_shown(&mut rig);
+    let seated = drawn(&rig, BUBBLES).expect("a bubble");
+    lua(&mut rig, "SetUIVisibility(false)");
+    let aside = off_camera(&mut rig, 1.0, 0.0, 12.0);
+    for _ in 0..3 {
+        creature_at(&mut rig, Some(aside));
+        rig.run(1);
+        assert_eq!(drawn(&rig, BUBBLES), None, "hidden");
+    }
+    lua(&mut rig, "SetUIVisibility(true)");
+    rig.run(1);
+    assert_eq!(bubble_alpha(&rig), 1.0, "shown in whole");
+    let after = drawn(&rig, BUBBLES).expect("a bubble");
+    assert!(after.min.x > seated.min.x + 20.0, "{seated:?}, {after:?}");
+
+    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    lua(&mut rig, "SetUIVisibility(false)");
+    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
+    rig.run(8);
+    assert_eq!(drawn(&rig, BUBBLES), None, "a new line's too");
+    lua(&mut rig, "SetUIVisibility(true)");
+    rig.run(1);
+    assert_eq!(bubble_alpha(&rig), 1.0, "its fade ran hidden");
+}
+
 /// The nameplates' levels and colours flags wait for a walk: with no world to draw the render
 /// returns ahead of it and of the clears behind it (`0x4f8f0d`, `0x4f8f1e`; `0x4f90bd`, `0x4f90c4`).
 #[test]

@@ -1,4 +1,5 @@
-//! The bubble's world step (`0x56c500`): what fades it, what holds it and the point it stores.
+//! The bubble's world step (`0x56c500`): what fades it, what holds it, what hides it and the point
+//! it stores.
 
 use std::time::Duration;
 
@@ -187,6 +188,46 @@ fn a_loading_model_holds_the_bubble() {
     place(&mut app, speaker, Vec3::new(9.0, 1.0, 0.0));
     alpha(&mut app, 1).expect("a bubble");
     assert_eq!(point(&app), Some(Vec3::new(9.0, 3.5 + LIFT, 0.0)));
+}
+
+/// `SetUIVisibility` hides and shows the bubble's frame at each step (`0x56c559`): hidden, its fade
+/// runs on, its point follows and it goes at its time's end; a loading model keeps the last answer,
+/// its test being ahead (`0x56c546`).
+#[test]
+fn a_hidden_interface_hides_the_bubble_and_its_fade_runs_on() {
+    let (mut app, speaker) = step_app();
+    let script = benilla_ui::script::UiScript::new().expect("a VM");
+    app.insert_non_send_resource(script);
+    let visible = |app: &mut App, on: bool| {
+        let world = app.world_mut();
+        world
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+            .run(&format!("SetUIVisibility({on})"))
+            .expect("the verb");
+    };
+    let shown = |app: &App| app.world().resource::<Bubbles>().live[&SPEAKER].shown;
+    say(&mut app);
+    assert_eq!(alpha(&mut app, 2), Some(0.4));
+    assert!(shown(&app));
+    visible(&mut app, false);
+    place(&mut app, speaker, Vec3::X * 7.0);
+    assert_eq!(alpha(&mut app, 4), Some(1.0), "in, hidden");
+    assert!(!shown(&app));
+    assert_eq!(point(&app).map(|p| p.x), Some(7.0));
+
+    app.world_mut()
+        .entity_mut(speaker)
+        .remove::<VisualAttached>();
+    visible(&mut app, true);
+    alpha(&mut app, 2).expect("a bubble");
+    assert!(!shown(&app), "a loading model keeps it");
+    app.world_mut().entity_mut(speaker).insert(VisualAttached);
+    alpha(&mut app, 1).expect("a bubble");
+    assert!(shown(&app));
+
+    visible(&mut app, false);
+    // Four words last 5 s, then 250 ms out.
+    assert_eq!(alpha(&mut app, 120), None, "its time ran hidden");
 }
 
 /// A seated speaker's own frame follows its vehicle only in the world update, behind this step: the
