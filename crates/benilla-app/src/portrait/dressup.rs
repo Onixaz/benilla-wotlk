@@ -185,8 +185,7 @@ pub(super) fn sync_dressup_booth(
                 skinned: p.skinned_mesh.clone(),
                 static_mesh: p.static_mesh.clone(),
                 material: booth_light.pane.variant(&p.material, &mut materials),
-                // Not built, as in the glue preview.
-                alpha_anim: None,
+                alpha_anim: p.loops.alpha.clone(),
                 twins: booth_light.pane.relight(&p.twins, &mut materials),
                 mat_anim: false,
             })
@@ -200,7 +199,7 @@ pub(super) fn sync_dressup_booth(
                 bone: r.bone,
                 offset: r.offset,
                 twins: booth_light.pane.relight(&r.twins, &mut materials),
-                alpha_anim: None,
+                alpha_anim: r.loops.alpha.clone(),
                 mat_anim: false,
             })
             .collect();
@@ -209,14 +208,14 @@ pub(super) fn sync_dressup_booth(
             .iter()
             .map(|b| BoothBillboardSpec {
                 sort: None,
-                attached: false,
+                attached: b.attached,
                 mesh: b.mesh.clone(),
                 material: booth_light.pane.variant(&b.material, &mut materials),
                 bone: b.bone,
                 offset: b.offset,
                 kind: b.kind,
                 twins: booth_light.pane.relight(&b.twins, &mut materials),
-                alpha_anim: None,
+                alpha_anim: b.loops.alpha.clone(),
                 mat_anim: false,
             })
             .collect();

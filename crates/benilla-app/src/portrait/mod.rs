@@ -242,6 +242,8 @@ pub(crate) struct PortraitPart {
     pub(crate) material: Handle<WowModelMaterial>,
     /// The batch's fade and depth-prime twins, so a model frame alpha below 1 draws it blended.
     pub(crate) twins: BoothTwins,
+    /// The batch's material loops, sampled off the booth's own instance.
+    pub(crate) loops: PreviewLoops,
 }
 
 /// Stamped on every bone-rider mesh child (helm, shoulder, held item). A booth seats it under its
@@ -259,6 +261,8 @@ pub(crate) struct PortraitRider {
     pub(crate) attach: Option<u16>,
     /// As [`PortraitPart::twins`].
     pub(crate) twins: BoothTwins,
+    /// As [`PortraitPart::loops`], on the attached model's own sequence.
+    pub(crate) loops: PreviewLoops,
 }
 
 /// Stamped on an anchor child for each camera-facing batch a unit wears (the eye-glow, an item's
@@ -276,6 +280,8 @@ pub(crate) struct PortraitBillboard {
     pub(crate) attach: Option<u16>,
     /// As [`PortraitPart::twins`].
     pub(crate) twins: BoothTwins,
+    /// As [`PortraitPart::loops`], on the attached model's own sequence.
+    pub(crate) loops: PreviewLoops,
 }
 
 /// Whose model a mirrored camera-facing batch belongs to, which decides its pivot and whether a
@@ -1700,8 +1706,7 @@ fn sync_portraits(
                     skinned: p.skinned_mesh.clone(),
                     static_mesh: p.static_mesh.clone(),
                     material: booth_light.studio.variant(&p.material, &mut wow_mats),
-                    // `None`: a mirrored part does not carry the batch's alpha loops.
-                    alpha_anim: None,
+                    alpha_anim: p.loops.alpha.clone(),
                     twins: booth_light.studio.relight(&p.twins, &mut wow_mats),
                     mat_anim: false,
                 })
@@ -1714,7 +1719,7 @@ fn sync_portraits(
                     bone: r.bone,
                     offset: r.offset,
                     twins: booth_light.studio.relight(&r.twins, &mut wow_mats),
-                    alpha_anim: None,
+                    alpha_anim: r.loops.alpha.clone(),
                     mat_anim: false,
                 })
                 .collect();
@@ -1722,14 +1727,14 @@ fn sync_portraits(
                 .iter()
                 .map(|b| BoothBillboardSpec {
                     sort: None,
-                    attached: false,
+                    attached: b.seat != PortraitSeat::Body,
                     mesh: b.mesh.clone(),
                     material: booth_light.studio.variant(&b.material, &mut wow_mats),
                     bone: b.bone,
                     offset: b.seat.offset(),
                     kind: b.kind,
                     twins: booth_light.studio.relight(&b.twins, &mut wow_mats),
-                    alpha_anim: None,
+                    alpha_anim: b.loops.alpha.clone(),
                     mat_anim: false,
                 })
                 .collect();
@@ -2222,7 +2227,7 @@ fn sync_body_booth(
                 skinned: p.skinned_mesh.clone(),
                 static_mesh: p.static_mesh.clone(),
                 material: booth_light.pane.variant(&p.material, wow_mats),
-                alpha_anim: None,
+                alpha_anim: p.loops.alpha.clone(),
                 twins: booth_light.pane.relight(&p.twins, wow_mats),
                 mat_anim: false,
             })
@@ -2235,7 +2240,7 @@ fn sync_body_booth(
                 bone: r.bone,
                 offset: r.offset,
                 twins: booth_light.pane.relight(&r.twins, wow_mats),
-                alpha_anim: None,
+                alpha_anim: r.loops.alpha.clone(),
                 mat_anim: false,
             })
             .collect();
@@ -2243,14 +2248,14 @@ fn sync_body_booth(
             .iter()
             .map(|b| BoothBillboardSpec {
                 sort: None,
-                attached: false,
+                attached: b.seat != PortraitSeat::Body,
                 mesh: b.mesh.clone(),
                 material: booth_light.pane.variant(&b.material, wow_mats),
                 bone: b.bone,
                 offset: b.seat.offset(),
                 kind: b.kind,
                 twins: booth_light.pane.relight(&b.twins, wow_mats),
-                alpha_anim: None,
+                alpha_anim: b.loops.alpha.clone(),
                 mat_anim: false,
             })
             .collect();
@@ -2787,6 +2792,7 @@ mod tests {
                     skinned_mesh: None,
                     material: Handle::default(),
                     twins: BoothTwins::default(),
+                    loops: PreviewLoops::default(),
                 },
                 ChildOf(unit),
             ));
@@ -2811,6 +2817,104 @@ mod tests {
         let booths = open.world().resource::<Booths>();
         let tabard = booths.0.get(TABARD_SLOT).expect("the tabard booth exists");
         assert!(tabard.snap.is_some(), "an open pane builds its tabard rig");
+    }
+
+    /// An open tabard pane on a unit wearing `parts`, with its children in `parts`' order.
+    fn open_pane(parts: Vec<PortraitPart>) -> (App, Vec<Entity>) {
+        let mut app = App::new();
+        // As Bevy's visibility plugin registers in the app: the alpha writer takes a part's flags.
+        app.register_required_components::<Mesh3d, Visibility>();
+        let layer = RenderLayers::layer(TABARD_LAYER);
+        let root = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
+            .id();
+        let mut booths = Booths::default();
+        booths.0.insert(
+            TABARD_SLOT.to_string(),
+            Booth::new(layer, root, BoothTarget::Frame),
+        );
+        let mut panes = BoothPanes::default();
+        panes.0.insert(TABARD_SLOT.to_string(), 1.0);
+        app.insert_resource(booths)
+            .insert_resource(panes)
+            .init_resource::<PortraitImages>()
+            .init_resource::<BoothLight>()
+            .init_resource::<TabardBooth>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<Assets<WowModelMaterial>>()
+            .init_resource::<GxAspect>()
+            .init_resource::<crate::model_frame::ModelFrameAlphas>();
+        let unit = app.world_mut().spawn(crate::net::SelfPlayer).id();
+        for part in parts {
+            app.world_mut().spawn((part, ChildOf(unit)));
+        }
+        app.add_systems(
+            Update,
+            (sync_tabard_pane, booth::push_booth_mat_alpha).chain(),
+        );
+        app.update();
+        let kids = app.world().get::<Children>(root).expect("the pane's parts");
+        let mut kids: Vec<Entity> = kids.iter().collect();
+        // The look's walk pops a unit's children last first.
+        kids.reverse();
+        (app, kids)
+    }
+
+    /// A batch whose Stand alpha is `alpha`.
+    fn dimmed(alpha: f32) -> PreviewLoops {
+        PreviewLoops {
+            alpha: benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: None,
+                weight: Some(benilla_formats::ScalarAnim {
+                    period: 0.0,
+                    step: true,
+                    wrap: true,
+                    gseq: false,
+                    keys: vec![(0.0, alpha)],
+                }),
+            }])
+            .map(std::sync::Arc::new),
+            ..Default::default()
+        }
+    }
+
+    /// Every batch's own alpha reaches the pane (`0x821e40`): the banshee's second face is 0 in Stand
+    /// and culls, the blood elf's eye glow is 0.2 and draws through its blend twin.
+    #[test]
+    fn a_mirrored_batch_keeps_its_own_alpha() {
+        let blend = mat(7);
+        let worn = |loops: PreviewLoops| PortraitPart {
+            twins: BoothTwins {
+                blend: Some(blend.clone()),
+                zfill: None,
+            },
+            loops,
+            ..body_part()
+        };
+        let (app, kids) = open_pane(vec![
+            worn(dimmed(0.0)),
+            worn(dimmed(0.2)),
+            worn(PreviewLoops::default()),
+        ]);
+        let [face, glow, skin] = kids[..] else {
+            panic!("three parts, not {}", kids.len());
+        };
+        let vis = |e: Entity| *app.world().get::<Visibility>(e).unwrap();
+        let drawn = |e: Entity| {
+            let m = app.world().get::<MeshMaterial3d<WowModelMaterial>>(e);
+            m.unwrap().0.id()
+        };
+        let alpha = |e: Entity| {
+            let tag = app.world().get::<bevy::mesh::MeshTag>(e).unwrap();
+            benilla_world::mesh_tag::alpha_of(tag.0)
+        };
+        assert_eq!(vis(face), Visibility::Hidden);
+        assert_eq!(vis(glow), Visibility::Inherited);
+        assert!((alpha(glow) - 0.2).abs() <= 1.0 / 63.0, "{}", alpha(glow));
+        assert_eq!(drawn(glow), blend.id());
+        assert_eq!(vis(skin), Visibility::Inherited);
+        assert_eq!(drawn(skin), Handle::<WowModelMaterial>::default().id());
     }
 
     #[test]
@@ -3003,6 +3107,7 @@ mod tests {
             skinned_mesh: None,
             material: Handle::default(),
             twins: BoothTwins::default(),
+            loops: PreviewLoops::default(),
         }
     }
 
@@ -3019,6 +3124,7 @@ mod tests {
             kind: benilla_formats::BillboardKind::Spherical,
             attach,
             twins: BoothTwins::default(),
+            loops: PreviewLoops::default(),
         }
     }
 
@@ -3037,6 +3143,7 @@ mod tests {
             offset: Vec3::new(0.21, 1.42, 0.06),
             attach: Some(attach),
             twins: BoothTwins::default(),
+            loops: PreviewLoops::default(),
         }
     }
 
@@ -3172,6 +3279,7 @@ mod tests {
             offset: Vec3::ZERO,
             attach: Some(attach),
             twins: BoothTwins::default(),
+            loops: PreviewLoops::default(),
         }
     }
 

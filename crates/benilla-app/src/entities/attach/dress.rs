@@ -315,6 +315,7 @@ pub(super) fn spawn_part(
             static_mesh: part.mesh.clone(),
             skinned_mesh: part.skinned_mesh.clone(),
             material: mats.steady.clone(),
+            loops: part.booth_loops(),
             twins: crate::portrait::BoothTwins {
                 blend: set.blend.cloned(),
                 zfill: set.zfill.cloned(),
@@ -421,6 +422,7 @@ fn spawn_billboard_part(
                 kind: info.kind,
                 // Not an attachment's sub-model: the reference's attach reset cannot reach it.
                 attach: None,
+                loops: part.booth_loops(),
                 twins: crate::portrait::BoothTwins {
                     blend: set.blend.cloned(),
                     zfill: set.zfill.cloned(),

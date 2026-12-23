@@ -524,6 +524,7 @@ fn spawn_slot(
                     bone,
                     offset,
                     attach: Some(hs.attach),
+                    loops: part.booth_loops(),
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -593,6 +594,7 @@ fn spawn_slot(
                 seat: crate::portrait::PortraitSeat::Rider(offset + info.pivot),
                 kind: info.kind,
                 attach: Some(hs.attach),
+                loops: part.booth_loops(),
                 twins: crate::portrait::BoothTwins {
                     blend: part.fade_blend.clone(),
                     zfill: part.zfill.clone(),

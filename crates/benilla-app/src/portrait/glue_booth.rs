@@ -627,8 +627,8 @@ pub(crate) struct PreviewPart {
     pub(crate) static_mesh: Handle<Mesh>,
     pub(crate) skinned_mesh: Option<Handle<Mesh>>,
     pub(crate) material: Handle<WowModelMaterial>,
-    /// The batch's animated material alpha: `None` from the character assembly, set for a pet.
-    pub(crate) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// The batch's material loops ([`PreviewLoops`]).
+    pub(crate) loops: PreviewLoops,
     /// Translucency twins ([`BoothTwins`]), drawn when the bake's instance alpha is below 1.
     pub(crate) twins: BoothTwins,
 }
@@ -647,9 +647,9 @@ pub(crate) struct PreviewRider {
     pub(crate) loops: PreviewLoops,
 }
 
-/// A rider's or card's animated material: its authored alpha (colour alpha × transparency weight),
-/// its time-varying tint and its texture transform, each sampled off the attached model's own
-/// sequence on the glue scene's clock, as in the world (`0x82f0f0` at `0x82e6fd`).
+/// A booth batch's animated material: its authored alpha (colour alpha × transparency weight), its
+/// time-varying tint and its texture transform, each sampled off its own model's sequence, as in
+/// the world (`0x82f0f0` at `0x82e6fd`).
 #[derive(Clone, Default)]
 pub(crate) struct PreviewLoops {
     pub(crate) alpha: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
@@ -1469,8 +1469,7 @@ pub(super) fn sync_glue_booth(
                 static_mesh: p.static_mesh.clone(),
                 material: relight(&p.material, &mut scene, &mut booth_light, &mut materials),
                 twins: relight_twins(&p.twins, &mut scene, &mut booth_light, &mut materials),
-                // `None`: the character assembly does not carry its alpha loops.
-                alpha_anim: None,
+                alpha_anim: p.loops.alpha.clone(),
                 mat_anim: false,
             });
         }
@@ -1748,7 +1747,7 @@ pub(super) fn sync_glue_pet(
             skinned: p.skinned_mesh.clone(),
             static_mesh: p.static_mesh.clone(),
             material: relight(&p.material, &mut scene.variants, &mut materials),
-            alpha_anim: p.alpha_anim.clone(),
+            alpha_anim: p.loops.alpha.clone(),
             twins: relight_twins(&p.twins, &mut scene.variants, &mut materials),
             mat_anim: false,
         })
@@ -1765,7 +1764,7 @@ pub(super) fn sync_glue_pet(
             offset: b.offset,
             kind: b.kind,
             twins: relight_twins(&b.twins, &mut scene.variants, &mut materials),
-            alpha_anim: None,
+            alpha_anim: b.loops.alpha.clone(),
             mat_anim: false,
         })
         .collect();

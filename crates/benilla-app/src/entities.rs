@@ -417,6 +417,7 @@ impl Creatures {
                     seat: crate::portrait::PortraitSeat::Body,
                     kind: info.kind,
                     attach: None,
+                    loops: part.booth_loops(),
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -426,6 +427,7 @@ impl Creatures {
                     static_mesh: part.mesh.clone(),
                     skinned_mesh: part.skinned_mesh.clone(),
                     material: part.material.clone(),
+                    loops: part.booth_loops(),
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -1719,7 +1721,22 @@ mod display_mirror_tests {
     #[test]
     fn a_display_mirror_carries_every_batch_and_splits_the_camera_facing_ones() {
         let mut dm = crate::entities::display::empty_shell();
-        dm.parts = Some(vec![part(None), part(Some(17)), part(None)]);
+        let alpha = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+            color: None,
+            weight: Some(benilla_formats::ScalarAnim {
+                period: 0.0,
+                step: true,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, 0.2)],
+            }),
+        }])
+        .map(std::sync::Arc::new);
+        let dimmed = |bone| crate::entities::display::EntityPart {
+            alpha_anim: alpha.clone(),
+            ..part(bone)
+        };
+        dm.parts = Some(vec![dimmed(None), dimmed(Some(17)), part(None)]);
         let c = creatures(4449, dm);
 
         let (parts, cards) = c.display_mirror(4449).expect("the model is built");
@@ -1736,6 +1753,8 @@ mod display_mirror_tests {
             "a creature's own batch is the host model's — its bone's booth joint already bakes the \
              pivot, so it takes no rider offset"
         );
+        assert!(cards[0].loops.alpha.is_some() && parts[0].loops.alpha.is_some());
+        assert!(parts[1].loops.alpha.is_none(), "an opaque batch has none");
         assert!(
             cards[0].attach.is_none(),
             "a batch of the host model itself sits in no M2 attachment node"

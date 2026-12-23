@@ -107,6 +107,17 @@ impl EntityPart {
             stage1: benilla_world::doodad_anim::UvLoops::stage1_of(&self.geometry),
         }
     }
+
+    /// The batch's material loops as a booth takes them: its authored alpha, its time-varying tint
+    /// and its texture transform, as the world's attach reads them off the same part.
+    pub(super) fn booth_loops(&self) -> crate::portrait::PreviewLoops {
+        let uv = self.uv_loops();
+        crate::portrait::PreviewLoops {
+            alpha: self.alpha_anim.clone(),
+            rgb: self.rgb_anim.clone().filter(|a| a.period > 0.0),
+            uv: uv.animates().then(|| std::sync::Arc::new(uv)),
+        }
+    }
 }
 
 /// Everything needed to render one display id, built once and shared by its entities; `parts` is

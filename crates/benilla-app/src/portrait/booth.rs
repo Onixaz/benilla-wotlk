@@ -448,6 +448,25 @@ pub(super) enum BoothMotion {
     Loop,
 }
 
+/// An attached model's batch alpha as `(static alpha, tag alpha, sampler)`. Live, the batch runs on
+/// its own clock; a still folds the loop's first frame into the static alpha, or the frame a
+/// portrait is shot on would pick a glow's phase.
+fn attached_alpha(
+    anim: Option<&std::sync::Arc<benilla_formats::AlphaAnim>>,
+    instance: BoothInstance,
+    motion: BoothMotion,
+) -> (f32, f32, Option<benilla_world::doodad_anim::MatAnim>) {
+    let Some(anim) = anim else {
+        return (instance.alpha, instance.alpha, None);
+    };
+    let mat_anim = benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
+    let tag_alpha = mat_anim.current * instance.alpha;
+    match motion {
+        BoothMotion::Frozen => (tag_alpha, tag_alpha, None),
+        BoothMotion::Loop => (instance.alpha, tag_alpha, Some(mat_anim)),
+    }
+}
+
 /// Spawns a booth bake under `root`: a fresh throwaway instance posed at Stand, never the unit's
 /// live pose.
 ///
@@ -645,17 +664,11 @@ pub(super) fn spawn_booth_model(
             child.insert(benilla_world::doodad_anim::AnimMatPart);
         }
         // An attached model composes onto its parent's colour and alpha.
-        let mut tag_alpha = instance.alpha;
-        let mat_anim = r.alpha_anim.as_ref().map(|anim| {
-            let mat_anim =
-                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-            tag_alpha = mat_anim.current * instance.alpha;
-            mat_anim
-        });
+        let (base, tag_alpha, mat_anim) = attached_alpha(r.alpha_anim.as_ref(), instance, motion);
         child.insert((
             bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
             BoothMatAlpha {
-                base: instance.alpha,
+                base,
                 slot: pane_slot,
             },
         ));
@@ -684,24 +697,22 @@ pub(super) fn spawn_booth_model(
         if bb.mat_anim {
             card.insert(benilla_world::doodad_anim::AnimMatPart);
         }
-        let mut tag_alpha = instance.alpha;
-        let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
-            // A card of the model itself fades with its pose; an attached model's rests on its
-            // own sequence.
-            let mat_anim =
-                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-            let mat_anim = if bb.attached {
-                mat_anim
-            } else {
-                mat_anim.following_host(Some(root))
-            };
-            tag_alpha = mat_anim.current * instance.alpha;
-            mat_anim
-        });
+        // A card of the model itself fades with its pose; an attached model's rests on its own
+        // sequence.
+        let (base, tag_alpha, mat_anim) = if bb.attached {
+            attached_alpha(bb.alpha_anim.as_ref(), instance, motion)
+        } else {
+            let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
+                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
+                    .following_host(Some(root))
+            });
+            let sampled = mat_anim.as_ref().map_or(1.0, |m| m.current);
+            (instance.alpha, sampled * instance.alpha, mat_anim)
+        };
         card.insert((
             bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
             BoothMatAlpha {
-                base: instance.alpha,
+                base,
                 slot: pane_slot,
             },
         ));
@@ -1187,6 +1198,32 @@ mod tests {
             }])
             .expect("a dimming constant is worth carrying"),
         )
+    }
+
+    /// An item glow fading in over a second reads its first frame in a round portrait, whenever the
+    /// portrait is shot, and runs in a live pane.
+    #[test]
+    fn a_still_takes_an_attached_models_first_frame() {
+        let fade = std::sync::Arc::new(
+            benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: None,
+                weight: Some(benilla_formats::ScalarAnim {
+                    period: 1.0,
+                    step: false,
+                    wrap: true,
+                    gseq: false,
+                    keys: vec![(0.0, 0.25), (1.0, 1.0)],
+                }),
+            }])
+            .expect("a keyed fade is worth carrying"),
+        );
+        let ghost = BoothInstance { alpha: 0.5 };
+        let (base, tag, sampler) = attached_alpha(Some(&fade), ghost, BoothMotion::Frozen);
+        assert_eq!((base, tag), (0.125, 0.125));
+        assert!(sampler.is_none(), "nothing moves it off the first frame");
+        let (base, tag, sampler) = attached_alpha(Some(&fade), ghost, BoothMotion::Loop);
+        assert_eq!((base, tag), (0.5, 0.125));
+        assert!(sampler.is_some());
     }
 
     fn booth_marker(slot: Option<crate::ui_pass::ModelSlot>) -> BoothMatAlpha {
