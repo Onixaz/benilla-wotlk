@@ -1149,6 +1149,36 @@ mod tests {
         assert!(!cat.plays_whole_body(0), "no display");
     }
 
+    /// The whole-body flag is bit `0x8` of the model row's second word (`0x72db73`), whatever the
+    /// row's other bits, for every display.
+    #[test]
+    fn a_display_plays_on_the_whole_body_by_bit_0x8_of_its_model_row() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        // The table's first two words by row, read off the file itself: a 20-byte header, then rows.
+        let mut words = |path: &str| -> Vec<[u32; 2]> {
+            let bytes = chain.read_file(path).expect("read table");
+            let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            let (rows, size) = (u32_at(4) as usize, u32_at(12) as usize);
+            (0..rows)
+                .map(|r| [u32_at(20 + r * size), u32_at(24 + r * size)])
+                .collect()
+        };
+        let flags: HashMap<u32, u32> = words(CREATURE_MODEL_DATA)
+            .into_iter()
+            .map(|[id, flags]| (id, flags))
+            .collect();
+        let displays = words(CREATURE_DISPLAY_INFO);
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+        for [display, model] in displays {
+            assert_eq!(
+                cat.plays_whole_body(display),
+                flags.get(&model).is_some_and(|f| f & 0x8 != 0),
+                "display {display}"
+            );
+        }
+    }
+
     #[test]
     fn the_breathless_models_are_the_ones_with_no_breath() {
         let data = crate::wow_data_or_skip!();

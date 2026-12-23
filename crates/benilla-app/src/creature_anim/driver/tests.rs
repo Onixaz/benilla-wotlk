@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
 
+mod base_refusals;
 mod move_events;
 
 use super::super::{
