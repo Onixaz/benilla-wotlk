@@ -1129,6 +1129,8 @@ fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
     if !ui_loaded {
         return;
     }
+    // The target clear and the auto-repeat cancel (`0x528f3b`-`0x528f76`); the game's destroy has no object manager left (`0x406601`).
+    crate::ui_focus::shutdown_clear_target(world, root == ShutdownRoot::Reload);
     // The focus clear (`0x528f89` -> `0x51ff20`), then the trade cancel (`0x528f91` -> `0x704040`).
     crate::ui_script::safe_world::lend(world, |script| script.set_focus_guid(0));
     if let Some(net) = world.get_resource::<crate::net::NetCommands>() {

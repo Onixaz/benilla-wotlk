@@ -125,6 +125,27 @@ fn clear_target(world: &mut World, guid: u64) {
     }
 }
 
+/// The UI shutdown's target leg (`0x528f3b`-`0x528f76`), nothing without a target: the target kept
+/// as the last one (`0x528f58`), its clear (`0x528f63` -> `0x5241b0`), then the auto-repeat cancel
+/// with its send (`0x528f76`). With no object manager (`held` false) the clear only zeroes the
+/// target (`0x5241b7`, `0x52428b`); the loot it would close is the world leave's (`0x528cd8`).
+pub(crate) fn shutdown_clear_target(world: &mut World, held: bool) {
+    let Some(mut selection) = world.get_resource_mut::<crate::target::Selection>() else {
+        return;
+    };
+    let Some(guid) = selection.guid else {
+        return;
+    };
+    selection.last = Some(guid);
+    if held {
+        clear_target(world, guid);
+    } else {
+        selection.target = None;
+        selection.guid = None;
+    }
+    cancel_auto_repeat(world);
+}
+
 /// The auto-repeat cancel with its send (`0x807560`, argument 1), its `STOP_AUTOREPEAT_SPELL`
 /// fired at the step with the `World` lent.
 fn cancel_auto_repeat(world: &mut World) {
