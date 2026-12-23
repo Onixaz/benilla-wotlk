@@ -6,9 +6,8 @@
 //!   overhead name, [`BubblesActive`]), and the local player is within 25 yd (3-D). Self is not
 //!   excluded. A new line replaces the old bubble, never queues.
 //! - Removal: the plate's bind (`0x725739`) and the unit's disable (`0x7350ee`) drop the bubble.
-//! - Anchor: unit z + height × model scale + 0.7, bottom-seated, growing upward. The height is the
-//!   Stand sequence box's Z extent from the model header, not the posed attachment the overhead
-//!   name reads, latched once per chat line.
+//! - Anchor: unit z + height + 0.7, bottom-seated, growing upward. The height is the posed overhead
+//!   attachment's over the model, taken at each world step (`0x56c6f5`-`0x56c76f`).
 //! - Fade: in while the last render drew the speaker (`0x56c5ca`) and it is within 25 yd
 //!   (`0x56c5e9`), else out.
 //! - Stacking: the live list sits in show-time order, oldest at the head (`0x56cde0`), and takes
@@ -29,8 +28,9 @@ use benilla_ui::layout::Rect as GxRect;
 use benilla_ui::script::{inset_atlas_bleed, pieces, Backdrop, Insets};
 use benilla_ui::script::{JustifyH, JustifyV, Outline};
 
-use crate::entities::StandBoxHeight;
-use crate::net::{Embodied, Guid, NetEntity, SelfGuid};
+use crate::entities::mount::MountChild;
+use crate::entities::{AttachPoints, VisualAttached, ATTACH_OVERHEAD, ATTACH_OVERHEAD_MOUNTED};
+use crate::net::{Guid, NetEntity, SelfGuid, SelfPlayer};
 use crate::ui_chat::{default_color, ChatEventKind};
 use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
 use crate::ui_text::{layout_text_quads, measure_text, FontSpec, Justify, TextSeat, UiFontAtlas};
@@ -61,7 +61,7 @@ const BG_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Background";
 const EDGE_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Backdrop";
 const TAIL_TEXTURE: &str = "Interface\\Tooltips\\ChatBubble-Tail";
 
-/// The 0.7 yd lift over the anchor height.
+/// The 0.7 yd lift over the anchor height (`0x56c769`).
 const LIFT: f32 = 0.7;
 /// The spawn and per-frame range gate, 25 yd squared (`[0xa104b0]`, read at `0x7200ce` and in the
 /// per-frame update at `0x56c5e9`).
@@ -236,7 +236,8 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     {
         return refuse("v-plate-on-speaker");
     }
-    let mut me = world.query_filtered::<&Transform, (With<Embodied>, crate::portrait::NotBooth)>();
+    let mut me =
+        world.query_filtered::<&Transform, (With<SelfPlayer>, crate::portrait::NotBooth)>();
     let Ok(self_tf) = me.single(world).copied() else {
         return refuse("no-local-player");
     };
@@ -248,9 +249,6 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
         .get_resource::<SelfGuid>()
         .is_some_and(|s| s.0 == Some(sender_guid));
     let c = default_color(kind);
-    // The one-time height query (scaled by `[unit+0x90]`). A model with no bounds reads 0 and the
-    // bubble sits 0.7 above the feet, as in the reference.
-    let lift = world.get::<StandBoxHeight>(entity).map_or(0.0, |h| h.0) * tf.scale.y;
     let now = world.get_resource::<Time>().map_or(0.0, Time::elapsed_secs);
     let Some(mut bubbles) = world.get_resource_mut::<Bubbles>() else {
         return;
@@ -270,7 +268,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
             ],
             born: now,
             duration: duration_secs(words, is_self),
-            lift,
+            lift: None,
             drawn: None,
             alpha: 0.0,
             relink: true,
@@ -289,8 +287,9 @@ struct Bubble {
     born: f32,
     /// The steady window after the fade-in ([`duration_secs`]).
     duration: f32,
-    /// Stand-box height × model scale, latched at spawn as the reference does (`bubble+0x354`).
-    lift: f32,
+    /// The overhead attachment's height over the model at the last world step (`[+0x2d8]`); `None`
+    /// until one finds the model loaded, and no render seats the bubble before (`[+0x2dc]`).
+    lift: Option<f32>,
     /// Whether the last render that drew a world drew the speaker; `None` before the first read.
     drawn: Option<bool>,
     /// Fade alpha 0..1, ramped toward the eligibility verdict.
@@ -358,21 +357,31 @@ fn load_bubble_art(
     });
 }
 
+/// A speaker at the world step: its place, whether the last scene cull left it out, whether its
+/// model is loaded and whether it is mounted.
+type Speaker = (
+    Entity,
+    &'static Guid,
+    &'static Transform,
+    &'static GlobalTransform,
+    Option<&'static Visibility>,
+    Has<VisualAttached>,
+    Has<MountChild>,
+);
+
 /// The chat bubbles' world step (`0x4fa057` -> `0x56d050`), in the world frame's work after its
 /// `OnUpdate`: ramp each bubble's fade against its lifetime, the speaker's last draw and the 25 yd
-/// re-test, drop the dead ones, publish [`BubblesActive`], and re-insert the relinked bubbles when
-/// the camera moved or one is new (`0x56d071`-`0x56d1b1`).
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
+/// re-test, take its height, drop the dead ones, publish [`BubblesActive`], and re-insert the
+/// relinked bubbles when the camera moved or one is new (`0x56d071`-`0x56d1b1`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
 fn update_bubbles(
     mut bubbles: ResMut<Bubbles>,
     mut active: ResMut<BubblesActive>,
     vplates: Res<VPlates>,
-    units: Query<
-        (Entity, &Guid, &Transform, Option<&Visibility>),
-        (With<NetEntity>, crate::portrait::NotBooth),
-    >,
-    self_q: Query<&Transform, (With<Embodied>, crate::portrait::NotBooth)>,
+    units: Query<Speaker, (With<NetEntity>, crate::portrait::NotBooth)>,
+    self_q: Query<&Transform, (With<SelfPlayer>, crate::portrait::NotBooth)>,
     camera: Query<(&Transform, Option<&Camera>), With<WorldCamera>>,
+    attach: AttachPoints,
     time: Res<Time>,
 ) {
     // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
@@ -407,14 +416,24 @@ fn update_bubbles(
     }
     let mut dead = Vec::new();
     for (guid, b) in bubbles.live.iter_mut() {
-        let Some((entity, _, tf, vis)) = find(*guid) else {
+        let Some((entity, _, tf, placed, vis, loaded, mounted)) = find(*guid) else {
             dead.push(*guid); // the speaker despawned, and its bubble with it
+            continue;
+        };
+        // With no player of ours the bubble goes (`0x56c506`).
+        let Some(self_tf) = self_tf else {
+            dead.push(*guid);
             continue;
         };
         // The plate's bind removes the unit's bubble (`0x72572e`-`0x725742`); a plated speaker is
         // refused a new one above, so a bubble under a live plate is one the bind found.
         if vplates.0.contains(&entity) {
             dead.push(*guid);
+            continue;
+        }
+        // A model still loading holds the bubble as it is, its lifetime with it (`0x56c546`).
+        if !loaded {
+            active.0.insert(entity);
             continue;
         }
         // The speaker's place in the last scene cull (`0x56c5ca` -> `0x77f0b0`): set on every body
@@ -432,8 +451,7 @@ fn update_bubbles(
             }
         } else {
             // Undrawn (`0x56c5d4`) or not within 25 yd (`0x56c5f4`) fades out, both back fade in.
-            let near = self_tf
-                .is_some_and(|s| (tf.translation - s.translation).length_squared() <= MAX_DIST_SQ);
+            let near = (tf.translation - self_tf.translation).length_squared() < MAX_DIST_SQ;
             let eligible = b.drawn == Some(true) && near;
             b.alpha = if eligible {
                 (b.alpha + step).min(1.0)
@@ -441,6 +459,15 @@ fn update_bubbles(
                 (b.alpha - step).max(0.0)
             };
         }
+        // The posed attachment 18, 29 on a mount, over the model's own height
+        // (`0x56c6fa`-`0x56c744`).
+        let point = if mounted {
+            ATTACH_OVERHEAD_MOUNTED
+        } else {
+            ATTACH_OVERHEAD
+        };
+        let feet = placed.translation();
+        b.lift = Some(attach.point(entity, point, feet).y - feet.y);
         // The name stays suppressed while the bubble exists, faded or not (`+0xc3c` ≠ 0).
         active.0.insert(entity);
     }
@@ -537,8 +564,11 @@ fn draw_bubbles(
         let Some((entity, _, tf)) = find(guid) else {
             continue; // the speaker despawned since the world step
         };
-        // The anchor, from this frame's `Transform` and constants only.
-        let seat_world = tf.translation + Vec3::Y * (b.lift + LIFT);
+        let Some(lift) = b.lift else {
+            continue; // no model yet, and no place (`0x56c37a`)
+        };
+        // The anchor, from this frame's `Transform` and the world step's height.
+        let seat_world = tf.translation + Vec3::Y * (lift + LIFT);
         // Off the world frame's rect it is seated all the same: `0x56c3c3` tests the projection's
         // four side flags as one word, and no point is past all four sides. Behind the camera the
         // projection leaves that word unwritten (`0x4f6db8`), a bug: here it is no new seat.
@@ -970,7 +1000,7 @@ mod tests {
             color: [0.0; 3],
             born,
             duration: 1.0,
-            lift: 0.0,
+            lift: Some(0.0),
             drawn: Some(true),
             alpha: 1.0,
             relink,
@@ -1053,6 +1083,7 @@ mod tests {
             },
             Guid(8),
             Transform::from_xyz(0.0, 0.0, 5.0),
+            VisualAttached,
         ));
         say(&mut app, 8);
         app.world_mut()
@@ -1095,7 +1126,7 @@ mod tests {
             .init_resource::<UiQuads>()
             .insert_resource(SelfGuid(Some(1)))
             .add_systems(Update, update_bubbles);
-        app.world_mut().spawn((Embodied, Transform::default()));
+        app.world_mut().spawn((SelfPlayer, Transform::default()));
         let speaker = app
             .world_mut()
             .spawn((
@@ -1106,6 +1137,7 @@ mod tests {
                 },
                 Guid(7),
                 Transform::from_xyz(5.0, 0.0, 0.0),
+                VisualAttached,
             ))
             .id();
         (app, speaker)

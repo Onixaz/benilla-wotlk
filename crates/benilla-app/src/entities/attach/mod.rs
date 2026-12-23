@@ -925,10 +925,6 @@ pub(super) fn attach_entity_visuals(
             commands.entity(entity).insert(super::OverheadFallback(
                 dm.map(|d| d.bbox_z_local).unwrap_or(0.0),
             ));
-            // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
-            commands.entity(entity).insert(super::StandBoxHeight(
-                dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),
-            ));
             // The selection ring's model-local radius, scaled by the unit's scale.
             commands.entity(entity).insert(SelectionRadius(
                 dm.map(|d| d.ground_radius_local).unwrap_or(0.0),

@@ -155,13 +155,6 @@ pub(crate) fn overhead_slot(attach: &BoneAttach, mounted: bool) -> Option<u16> {
 /// content at `feet + scale × bbox_z × 1.25`.
 const OVERHEAD_FALLBACK_FACTOR: f32 = 1.25;
 
-/// The Stand sequence's box height (model-local, pre-scale), the chat bubble's anchor alone. The
-/// reference reads it from the model file's header with no pose, once per chat line (cached at
-/// bubble `+0x354`), while the name's anchor is the posed attachment.
-#[derive(Component)]
-#[component(storage = "SparseSet")]
-pub(crate) struct StandBoxHeight(pub(crate) f32);
-
 /// The model's bbox z-extent (model-local, pre-scale) for [`overhead_anchor`]'s fallback; `0.0`
 /// until the model loads, which anchors at the feet as the client does with no model.
 #[derive(Component)]
