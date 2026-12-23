@@ -9,6 +9,8 @@
 //! - Anchor: unit z + height × model scale + 0.7, bottom-seated, growing upward. The height is the
 //!   Stand sequence box's Z extent from the model header, not the posed attachment the overhead
 //!   name reads, latched once per chat line.
+//! - Fade: in while the last render drew the speaker (`0x56c5ca`) and it is within 25 yd
+//!   (`0x56c5e9`), else out.
 //! - Stacking: the live list sits in show-time order, oldest at the head (`0x56cde0`), and takes
 //!   frame levels 2, 3, 4… from the head (`0x56d215`), so the newest speaker's card stacks on top.
 //!
@@ -17,9 +19,6 @@
 //!
 //! Deviation: sizes ride the plates' damped diagonal basis ([`plate_basis`]), not the unbounded
 //! reference law, so bubble text and plate text keep one em at every window size.
-//!
-//! Not built: the reference also fades a bubble whose speaker's model data is not resident or whose
-//! scene-entity flag is clear; only distance is re-tested here.
 
 use std::collections::HashMap;
 
@@ -272,6 +271,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
             born: now,
             duration: duration_secs(words, is_self),
             lift,
+            drawn: None,
             alpha: 0.0,
             relink: true,
             seat: None,
@@ -291,6 +291,8 @@ struct Bubble {
     duration: f32,
     /// Stand-box height × model scale, latched at spawn as the reference does (`bubble+0x354`).
     lift: f32,
+    /// Whether the last render that drew a world drew the speaker; `None` before the first read.
+    drawn: Option<bool>,
     /// Fade alpha 0..1, ramped toward the eligibility verdict.
     alpha: f32,
     /// The creation's relink flag (`0x56c981`, bit `0x8`): the world step re-inserts it in sorted
@@ -357,22 +359,29 @@ fn load_bubble_art(
 }
 
 /// The chat bubbles' world step (`0x4fa057` -> `0x56d050`), in the world frame's work after its
-/// `OnUpdate`: ramp each bubble's fade against its lifetime and the 25 yd re-test, drop the dead
-/// ones, publish [`BubblesActive`], and re-insert the relinked bubbles when the camera moved or
-/// one is new (`0x56d071`-`0x56d1b1`).
+/// `OnUpdate`: ramp each bubble's fade against its lifetime, the speaker's last draw and the 25 yd
+/// re-test, drop the dead ones, publish [`BubblesActive`], and re-insert the relinked bubbles when
+/// the camera moved or one is new (`0x56d071`-`0x56d1b1`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn update_bubbles(
     mut bubbles: ResMut<Bubbles>,
     mut active: ResMut<BubblesActive>,
     vplates: Res<VPlates>,
-    units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::portrait::NotBooth)>,
+    units: Query<
+        (Entity, &Guid, &Transform, Option<&Visibility>),
+        (With<NetEntity>, crate::portrait::NotBooth),
+    >,
     self_q: Query<&Transform, (With<Embodied>, crate::portrait::NotBooth)>,
-    camera: Query<&Transform, With<WorldCamera>>,
+    camera: Query<(&Transform, Option<&Camera>), With<WorldCamera>>,
     time: Res<Time>,
 ) {
     // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
     // world step counts as a move (the stored flag starts clear).
-    let cam_pos = camera.single().ok().map(|t| t.translation);
+    let camera = camera.single().ok();
+    let cam_pos = camera.map(|(t, _)| t.translation);
+    // Whether the last render drew a world: one that did not (`0x4f8f0d`, `0x4f8f1e`) ran no cull,
+    // and each speaker's verdict stands.
+    let culled = camera.is_none_or(|(_, c)| c.is_none_or(|c| c.is_active));
     let cam_moved = match cam_pos {
         Some(p) => {
             let moved = !bubbles.seen_camera || bubbles.last_camera != Some(p);
@@ -391,14 +400,14 @@ fn update_bubbles(
     let step = time.delta_secs() / FADE_SECS;
     let self_tf = self_q.single().ok();
     // The typed sender lookup, a linear scan of the small streamed set.
-    let find = |guid: u64| units.iter().find(|(_, g, _)| g.0 == guid);
+    let find = |guid: u64| units.iter().find(|u| u.1 .0 == guid);
     if bubbles.live.is_empty() {
         bubbles.order.clear();
         return;
     }
     let mut dead = Vec::new();
     for (guid, b) in bubbles.live.iter_mut() {
-        let Some((entity, _, tf)) = find(*guid) else {
+        let Some((entity, _, tf, vis)) = find(*guid) else {
             dead.push(*guid); // the speaker despawned, and its bubble with it
             continue;
         };
@@ -408,6 +417,12 @@ fn update_bubbles(
             dead.push(*guid);
             continue;
         }
+        // The speaker's place in the last scene cull (`0x56c5ca` -> `0x77f0b0`): set on every body
+        // (`0x792ecc`, `0x7930ee`, `0x7932db`) and cleared on a kept one (`0x79314a`, `0x793362`),
+        // by the frustum the world's rect fits. The body election leaves it on the root.
+        if culled || b.drawn.is_none() {
+            b.drawn = Some(vis != Some(&Visibility::Hidden));
+        }
         if now >= b.born + b.duration + FADE_SECS {
             // The permanent fade-out; at 0 the frame recycles (`0x56c6b3`-`0x56c6b5`).
             b.alpha -= step;
@@ -416,9 +431,10 @@ fn update_bubbles(
                 continue;
             }
         } else {
-            // The 25 yd gate, re-tested every frame: out of range fades out, back in fades in.
-            let eligible = self_tf
+            // Undrawn (`0x56c5d4`) or not within 25 yd (`0x56c5f4`) fades out, both back fade in.
+            let near = self_tf
                 .is_some_and(|s| (tf.translation - s.translation).length_squared() <= MAX_DIST_SQ);
+            let eligible = b.drawn == Some(true) && near;
             b.alpha = if eligible {
                 (b.alpha + step).min(1.0)
             } else {
@@ -476,7 +492,8 @@ fn insert_sorted(order: &mut Vec<u64>, live: &HashMap<u64, Bubble>, guid: u64) {
 /// The bubbles' render step (`0x56c340` at the paint's render): project each live bubble's anchor
 /// through this frame's camera in its frame-level order and append its quads. With no world to draw
 /// the render returns ahead of the walk that seats them (`0x4f8f0d`, `0x4f8f1e`; `0x4f9248`), and
-/// each, a frame of the interface, draws where the last one put it.
+/// one that projects behind the camera is not seated anew (`0x56c3c7`): each, a frame of the
+/// interface, draws where the last render put it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn draw_bubbles(
     mut bubbles: ResMut<Bubbles>,
@@ -517,30 +534,28 @@ fn draw_bubbles(
         let Some(b) = live.get_mut(&guid) else {
             continue; // dropped since the world step
         };
-        if b.alpha <= 0.0 {
-            continue;
-        }
         let Some((entity, _, tf)) = find(guid) else {
             continue; // the speaker despawned since the world step
         };
-        // The anchor, from this frame's `Transform` and constants only. A seat behind the camera
-        // draws nothing and keeps its state.
+        // The anchor, from this frame's `Transform` and constants only.
         let seat_world = tf.translation + Vec3::Y * (b.lift + LIFT);
-        let seat = if rect.is_empty() {
-            let Some(last) = b.seat else {
-                refuse("no world to seat it in", guid);
-                continue;
-            };
-            let at = last * window.length() + corner;
-            Vec2::new(at.x, window.y - at.y)
-        } else {
-            // Off the world frame's rect it still draws (`0x56c3be` keeps no verdict).
-            let Some(at) = rect.project(cam, &cam_tf, seat_world) else {
-                refuse("not-on-screen (behind the camera)", guid);
-                continue;
-            };
+        // Off the world frame's rect it is seated all the same: `0x56c3c3` tests the projection's
+        // four side flags as one word, and no point is past all four sides. Behind the camera the
+        // projection leaves that word unwritten (`0x4f6db8`), a bug: here it is no new seat.
+        let at = rect.project(cam, &cam_tf, seat_world);
+        if let Some(at) = at {
             b.seat = Some((Vec2::new(at.x, window.y - at.y) - corner) / window.length());
-            at
+        }
+        if b.alpha <= 0.0 {
+            continue;
+        }
+        let last = |seat: Vec2| {
+            let at = seat * window.length() + corner;
+            Vec2::new(at.x, window.y - at.y)
+        };
+        let Some(seat) = at.or(b.seat.map(last)) else {
+            refuse("never seated", guid);
+            continue;
         };
         draw_bubble(
             atlas,
@@ -775,6 +790,9 @@ impl Plugin for ChatBubblePlugin {
 }
 
 #[cfg(test)]
+mod world_step_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -953,6 +971,7 @@ mod tests {
             born,
             duration: 1.0,
             lift: 0.0,
+            drawn: Some(true),
             alpha: 1.0,
             relink,
             seat: None,

@@ -428,8 +428,8 @@ pub(crate) struct OverlayClear;
 /// (`0x4f6db8`) or outside the world frame's own rect, its edges included ([`WorldRect::holds`]).
 /// A rejection by the rect has already written a plausible out-param, so the verdict must be
 /// honoured: the plate's caller destroys what it was placing. The world text reads only the two
-/// tests across (`0x7e7208`, `0x7e7210`), and the chat bubble's seat ignores the verdict
-/// (`0x56c3be`): a bubble slides off with its speaker.
+/// tests across (`0x7e7208`, `0x7e7210`), and the chat bubble is seated wherever the point is ahead
+/// of the camera (`0x56c3c3`): its speaker out of the rect's view fades it (`0x56c5ca`).
 pub(crate) fn project_overlay(
     cam: &Camera,
     cam_tf: &GlobalTransform,

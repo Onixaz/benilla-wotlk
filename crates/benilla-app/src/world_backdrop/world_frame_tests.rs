@@ -577,6 +577,42 @@ fn creature(rig: &mut Rig, right: f32) {
     rig.run(3);
 }
 
+/// The creature's place, after `to` moves it.
+fn creature_at(rig: &mut Rig, to: Option<Vec3>) -> Vec3 {
+    let world = rig.app.world_mut();
+    let mut units = world.query::<(&crate::net::Guid, &mut Transform)>();
+    let (_, mut at) = units
+        .iter_mut(world)
+        .find(|(guid, _)| guid.0 == NPC)
+        .expect("the creature");
+    if let Some(to) = to {
+        at.translation = to;
+    }
+    at.translation
+}
+
+/// A line of the creature's, its bubble in whole, on a clock of 50 ms a frame.
+fn say_shown(rig: &mut Rig) {
+    rig.app
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(50),
+        ));
+    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    let line = "one two three four five six seven eight nine ten";
+    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, line);
+    rig.run(8);
+    assert_eq!(bubble_alpha(rig), 1.0, "a bubble in whole");
+}
+
+/// The drawn bubble's alpha, its text's: 0 with none drawn.
+fn bubble_alpha(rig: &Rig) -> f32 {
+    let quads = &rig.app.world().resource::<UiQuads>().overlays;
+    quads
+        .iter()
+        .find(|q| BUBBLES.contains(&q.z_key))
+        .map_or(0.0, |q| q.color[3])
+}
+
 /// A floating number, a chat bubble and a nameplate over a unit land where the rect's projection
 /// puts it, on the frame the rect moves (`0x7e71fe`, `0x56c3be`, `0x71574a`).
 #[test]
@@ -626,16 +662,16 @@ fn the_overlays_land_in_the_rect_on_its_frame() {
 }
 
 /// A unit off the rect: no nameplate (`0x71574a`) and no floating number across (`0x7e7208`,
-/// `0x7e7210`), the bubble where it stands (`0x56c3be`), and a number above it over the
-/// rect's edge, which only the screen bounds (`0x7e7292`-`0x7e72ea`).
+/// `0x7e7210`), and a number above it over the rect's edge, which only the screen bounds
+/// (`0x7e7292`-`0x7e72ea`). Its bubble is seated where it stands (`0x56c3c3`) and fades there, the
+/// scene cull having left the speaker out (`0x56c5d4`, `0x79310e`).
 #[test]
 fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     let Some(mut rig) = in_world() else {
         return;
     };
     creature(&mut rig, 4.0);
-    let say = crate::ui_chat::ChatEventKind::MonsterSay;
-    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
+    say_shown(&mut rig);
     place(&mut rig, 0.0, 0.0, 0.125, 1.0);
     let beside = off_camera(&mut rig, 4.0, 0.0, 12.0);
     number(&mut rig, beside);
@@ -643,6 +679,28 @@ fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     assert_eq!(drawn(&rig, NUMBERS), None, "off its side");
     let bubble = drawn(&rig, BUBBLES).expect("a bubble");
     assert!(bubble.center().x > 160.0, "{bubble:?}, past the rect");
+    let mut last = 1.0;
+    // The cull of the render behind the first frame, then 250 ms at 50 a frame.
+    for _ in 0..4 {
+        rig.run(1);
+        let alpha = bubble_alpha(&rig);
+        assert!(alpha < last, "{alpha} behind {last}");
+        assert_eq!(drawn(&rig, BUBBLES), Some(bubble), "where it stands");
+        last = alpha;
+    }
+    rig.run(2);
+    assert_eq!(drawn(&rig, BUBBLES), None, "faded out");
+    // A new line of a speaker the scene leaves out never shows (`0x56c5fd`).
+    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
+    for _ in 0..8 {
+        rig.run(1);
+        assert_eq!(drawn(&rig, BUBBLES), None, "never in");
+    }
+    place(&mut rig, 0.0, 0.0, 1.0, 1.0);
+    rig.run(8);
+    assert_eq!(bubble_alpha(&rig), 1.0, "back with the rect");
+    place(&mut rig, 0.0, 0.0, 0.125, 1.0);
     lua(
         &mut rig,
         "SetCVar('nameplateShowFriends', '1') SetCVar('nameplateShowEnemies', '1')",
@@ -746,6 +804,38 @@ fn a_bubble_keeps_its_seat_through_an_empty_rect() {
     );
     place(&mut rig, 0.0, 0.0, 1.0, 1.0);
     rig.run(1);
+    assert_eq!(drawn(&rig, BUBBLES), Some(seated), "seated again");
+}
+
+/// A speaker behind the camera is given no new seat (`0x56c3c7`): its bubble fades where the last
+/// render put it, over 250 ms, and is seated again ahead of it.
+#[test]
+fn a_bubble_behind_the_camera_fades_at_its_last_seat() {
+    let Some(mut rig) = in_world() else {
+        return;
+    };
+    creature(&mut rig, 1.0);
+    say_shown(&mut rig);
+    let seated = drawn(&rig, BUBBLES).expect("a bubble");
+    let ahead = creature_at(&mut rig, None);
+    let behind = off_camera(&mut rig, 0.0, 0.0, -4.0);
+    let mut last = 1.0;
+    // The cull of the render behind the first frame, then 250 ms at 50 a frame.
+    for frame in 0..5 {
+        creature_at(&mut rig, Some(behind));
+        rig.run(1);
+        assert_eq!(drawn(&rig, BUBBLES), Some(seated), "frame {frame}");
+        let alpha = bubble_alpha(&rig);
+        assert!(alpha < last || frame == 0, "{alpha} behind {last}");
+        last = alpha;
+    }
+    for _ in 0..2 {
+        creature_at(&mut rig, Some(behind));
+        rig.run(1);
+    }
+    assert_eq!(drawn(&rig, BUBBLES), None, "faded out");
+    creature_at(&mut rig, Some(ahead));
+    rig.run(8);
     assert_eq!(drawn(&rig, BUBBLES), Some(seated), "seated again");
 }
 
