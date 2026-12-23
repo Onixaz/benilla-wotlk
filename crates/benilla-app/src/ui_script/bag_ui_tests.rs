@@ -439,7 +439,7 @@ fn a_click_place_and_a_drag_each_move_a_bag_item_into_an_empty_slot() {
     let (x6, y6) = centre_of(&mut s, &b6);
     s.mouse_move(x1, y1);
     s.mouse_button(x1, y1, "LeftButton", true);
-    s.mouse_move(x1 + 8.0, y1 + 8.0);
+    s.mouse_move(x1 + 16.0, y1 + 16.0);
     s.mouse_move(x6, y6);
     assert!(
         s.mouse_button(x6, y6, "LeftButton", false),

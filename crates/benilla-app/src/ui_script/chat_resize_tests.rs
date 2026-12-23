@@ -65,13 +65,13 @@ fn reveal(s: &mut UiScript) {
     frames(s, 45, 0.016);
 }
 
-/// A tab drag: press, cross the 4px threshold (`OnDragStart` → `StartMoving`), move, release. The
-/// release lands on the next frame, when the tab's `FCFTab_OnUpdate` sees the button up.
+/// A tab drag: press, cross the threshold, 18.4 here (`OnDragStart` → `StartMoving`), move,
+/// release. The release lands on the next frame, when the tab's `FCFTab_OnUpdate` sees the button up.
 fn drag_tab(s: &mut UiScript, dx: f32, dy: f32) {
     reveal(s);
     let (tx, ty) = centre(s, "ChatFrame1Tab");
     s.mouse_button(tx, ty, "LeftButton", true);
-    s.mouse_move(tx + 5.0, ty);
+    s.mouse_move(tx + 20.0, ty);
     s.mouse_move(tx + dx, ty + dy);
     s.mouse_button(tx + dx, ty + dy, "LeftButton", false);
     frames(s, 1, 0.016);
@@ -244,21 +244,21 @@ fn the_tab_drag_moves_an_unlocked_window_and_a_locked_one_stays_put() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut s = chat_ui();
     let start = left(&mut s);
-    drag_tab(&mut s, 80.0, 0.0);
+    drag_tab(&mut s, 95.0, 0.0);
     assert_eq!(left(&mut s), start, "a locked window does not drag");
 
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
     reveal(&mut s);
     let (tx, ty) = centre(&mut s, "ChatFrame1Tab");
     s.mouse_button(tx, ty, "LeftButton", true);
-    s.mouse_move(tx + 5.0, ty);
-    s.mouse_move(tx + 80.0, ty);
+    s.mouse_move(tx + 20.0, ty);
+    s.mouse_move(tx + 95.0, ty);
     assert_eq!(
         left(&mut s),
         start + 75.0,
         "the window followed the cursor from where the drag started"
     );
-    s.mouse_button(tx + 80.0, ty, "LeftButton", false);
+    s.mouse_button(tx + 95.0, ty, "LeftButton", false);
     frames(&mut s, 1, 0.016);
     s.mouse_move(tx + 400.0, ty);
     assert_eq!(
@@ -284,7 +284,7 @@ fn a_clamped_window_drags_from_where_it_is_drawn() {
         "the clamp holds it: {anchored} vs {drawn}"
     );
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
-    drag_tab(&mut s, 80.0, 0.0);
+    drag_tab(&mut s, 95.0, 0.0);
     assert_eq!(f64::from(left(&mut s)), drawn + 75.0);
 }
 
@@ -296,12 +296,12 @@ fn a_moved_window_is_user_placed_and_the_managed_pass_skips_it() {
     s.run("UIParent_ManageFramePositions()").unwrap();
     let seated = left(&mut s);
     s.run("FCF_SetLocked(ChatFrame1, nil)").unwrap();
-    drag_tab(&mut s, 120.0, 0.0);
+    drag_tab(&mut s, 135.0, 0.0);
     let moved = left(&mut s);
     assert_eq!(
         moved,
         seated + 115.0,
-        "120 less the 5px spent on the threshold"
+        "135 less the 20 spent on the threshold"
     );
     assert!(
         s.eval::<bool>("return ChatFrame1:IsUserPlaced()").unwrap(),
