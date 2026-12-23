@@ -1129,7 +1129,7 @@ fn kit_effect_flags(
 }
 
 /// The anim the spell's own first `SpellVisual` row's cast kit names (`0x745230`'s cast-kit read
-/// at `0x73b224`): a positive anim, else `None`.
+/// at `0x73b224`): a positive anim (`0x73b24c`), else `None`.
 fn cast_kit_anim(
     spells: &crate::ui_action::Spells,
     visuals: &SpellVisualCatalog,
@@ -2337,7 +2337,8 @@ fn play_precast_kit(
     let start_anim = kit.start_anim.filter(|&a| a > 0);
     // Deviation: a start-only kit offers nothing after its start (`0x722599`); its hold falls to
     // Stand rather than the idle pick.
-    if let Some(anim_id) = kit.anim_id.or(start_anim.map(|_| 0)) {
+    let held = kit.anim_id.filter(|&a| a > 0);
+    if let Some(anim_id) = held.or(start_anim.map(|_| super::select::STAND)) {
         commands.entity(entity).try_insert(CastHold {
             anim_id,
             spell_id,
@@ -2347,6 +2348,21 @@ fn play_precast_kit(
             play: AnimPlayFlags::from_kit(kit.flags),
         });
         pending.insert(entity, Some(spell_id));
+    } else if kit.anim_id.is_some()
+        && spells
+            .catalog
+            .get(spell_id)
+            .is_some_and(|d| spells.cast_time_ms(d, d.base_level, &Default::default()) > 0)
+    {
+        // Stand plays once, and only under a cast time (`0x73b352`-`0x73b389`): it neither sets the
+        // hold (`0x7fa3aa`) nor is offered as one (`0x722597`).
+        out.oneshots.write(EmoteAnim {
+            entity,
+            anim_id: super::select::STAND,
+            seq,
+            via_player: false,
+            play: kit_anim_play(spells, visuals, spell_id, kit),
+        });
     }
     if let Some(kit_sound) = kit.sound {
         out.sounds.write(SpellKitSound::Play {
@@ -2388,7 +2404,18 @@ fn play_channel_kit(
         hold_kit(out, entity, spell_id, what);
         return;
     }
-    if let Some(anim_id) = kit.anim_id {
+    if kit.anim_id == Some(super::select::STAND) {
+        // A channel kit is a state play (`0x72bd70`): Stand is never offered as its hold
+        // (`0x722597`), so it only re-picks the base (`0x73b34b`), and not over the anim the GO's
+        // cast kit put on the torso (`0x72bd62`).
+        if cast_kit_anim(out.spells, visuals, spell_id).is_none() {
+            out.recomputes.write(BaseAnimRecompute {
+                entity,
+                anim_id: super::select::STAND,
+                play: kit_anim_play(out.spells, visuals, spell_id, kit),
+            });
+        }
+    } else if let Some(anim_id) = kit.anim_id {
         // Fallible: a unit mid-stream-out is un-indexed but still in this query.
         commands.entity(entity).try_insert(CastHold {
             anim_id,
@@ -3146,11 +3173,11 @@ pub(super) fn route_cast_visuals(
             // An out-of-table ordinal reads adjacent `.rdata` in the reference; here, the base.
             let dest_tag = stages.and_then(|s| s.missile_dest_attachment());
             let missile_sound = stages.and_then(|s| s.missile_sound);
-            // The release gate (inverted).
+            // The release gate (inverted): only an anim above Stand holds the missile (`0x80f5b9`).
             let awaits_release = stages
                 .filter(|s| s.cast != 0)
                 .and_then(|s| visuals.0.kit(s.cast))
-                .is_some_and(|k| k.anim_id.is_some());
+                .is_some_and(|k| k.anim_id.is_some_and(|a| a > 0));
             let base = MissileSpawn {
                 caster: go.caster,
                 spell_id: go.spell_id,
@@ -3471,7 +3498,7 @@ fn mount_anim_of(
     if kit_id == 0 {
         return None;
     }
-    visuals.kit(kit_id)?.anim_id_at_least_zero()
+    visuals.kit(kit_id)?.anim_id
 }
 
 /// Arm and reap each aura slot's state kit (stage 2) off the unit's [`UnitAuras`], per slot as
