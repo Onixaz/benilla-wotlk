@@ -322,6 +322,12 @@ impl Creatures {
         self.catalog.stand_height(display_id)
     }
 
+    /// A unit's box from its display's and its mount's model rows, `[min, max]` before scale, in
+    /// WoW model axes (`0x71ed80`).
+    pub(crate) fn unit_box(&self, display: Option<u32>, mount: Option<u32>) -> [[f32; 3]; 2] {
+        self.catalog.unit_box(display, mount)
+    }
+
     /// A display's footprint-decal parameters (yards, pre-scale); `None` leaves no prints.
     pub(crate) fn footprint(&self, display_id: u32) -> Option<benilla_formats::FootprintParams> {
         self.catalog.footprint(display_id)

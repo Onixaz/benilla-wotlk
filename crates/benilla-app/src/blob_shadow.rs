@@ -1,9 +1,10 @@
-//! The unit blob shadow: the dark oval under every player, NPC and creature, drawn by the
+//! The unit blob shadow: the dark oval under every player, NPC, creature and corpse, drawn by the
 //! reference's shadow pass and rebuilt here on the shared surface-decal projector.
 //!
 //! - Draw path: the per-frame model-node pass gates and draws through the selection ring's decal
-//!   chain. Its collector flags `0x2f0122` add liquid receivers to the ring's; `GroundDecalSurface`
-//!   has none yet, so the shadow lands on terrain and WMO faces only.
+//!   chain. Its collector flags `0x220122` (`0x7e49a1`) add liquid receivers to the ring's
+//!   `0x200122`; `GroundDecalSurface` has none yet, so the shadow lands on terrain and WMO faces
+//!   only.
 //! - Frame slot: phase 1, among the opaque drains. Per unit the ring ticks first and the shadow
 //!   draws second, so the multiply darkens the ring. It lands after terrain and WMO and before
 //!   footprints, M2 opaque, water and both M2 transparent passes, so every transparent paints over
@@ -11,17 +12,17 @@
 //! - Texture: `Textures\ShadowBlob.blp`, a 32×32 grayscale radial blob under a binary alpha disc.
 //!   The reference adds a 64×8 trapezoid ramp on a second stage whose combine is untraced; here the
 //!   ramp is a vertical vertex-alpha fade.
-//! - Box: the `playableAnimationLookup[0]` sequence's box (Stand, fixed per model, not the playing
-//!   sequence), clamped into ±5 per axis pre-scale (a cap, never a floor), scaled, yaw-rotated and
-//!   axis-aligned-bounded. Vertically `+(h/2)` up and `-(5/3)(h/2)` down about the origin. A zero
-//!   horizontal box draws nothing.
+//! - Box: a unit's is its `CreatureModelData` geometry box, joined with its mount's (`0x793aac`,
+//!   `0x71ed80`); a corpse's is its model's sequence 0 box (`0x793aeb`). The draw centres it on the
+//!   model's origin, scales it, holds each corner within 5 yd (`0x7e4480`), then yaw-rotates and
+//!   axis-aligned-bounds it. Vertically `+(h/2)` up and `-(5/3)(h/2)` down about the origin.
 //! - Appearance: multiply (`GL_DST_COLOR/GL_ZERO`, `EffectBlend::Multiply`), white vertices with
-//!   alpha = the model's base alpha (`+0x180`). That carries the appear and despawn fades, the
-//!   first-person fade and the stealth or ghost aura fade, but not the M2 colour and texture-weight
-//!   tracks, exactly like `UnitRenderAlpha`. Unlit, no fog, no depth write; the texture is
+//!   alpha = the model's base alpha (`+0x178`, `0x7e4936`). That carries the appear and despawn
+//!   fades, the first-person fade and the stealth or ghost aura fade, but not the M2 colour and
+//!   texture-weight tracks, exactly like `UnitRenderAlpha`. Unlit, no fog, no depth write; the texture is
 //!   `Rgba8Unorm`, so the multiply runs on raw bytes as the reference's does.
-//! - Registration: units, players and corpses cast one; game objects and dynamic objects never do.
-//!   The reference's `shadowLOD` toggle is not built: always on.
+//! - Registration: units, players and flesh corpses cast one; bones (`0x743840`), game objects and
+//!   dynamic objects never do. The reference's `shadowLOD` toggle is not built: always on.
 //! - Mode: drawn only at `extShadowQuality` 0 (`0x7e4a17`); modes 1 to 5 are the shadow maps
 //!   (`benilla_world::ext_shadow`).
 //! - Cull: the render draws it from the walk of the entities this frame's cull kept (`0x793980`
@@ -47,11 +48,12 @@ use benilla_world::view::WorldCamera;
 
 /// The reference's shadow disc.
 const SHADOW_TEXTURE: &str = "mpq://textures/shadowblob.blp";
-/// Each box corner component is clamped into ±5 yd pre-scale.
+/// Each component of the scaled box's corners is held within 5 yd (`0x7e45a8`-`0x7e45f9`).
 const BOX_CLAMP: f32 = 5.0;
 /// The stand state the walk casts no blob for (`0x793a9d`).
 const SUBMERGED: u8 = 9;
-/// The reference's degenerate-box epsilon.
+/// The least half width, half length and height drawn, in model units (`0x7e44db`, `0x7e44ec`,
+/// `0x7e4501`).
 const DEGENERATE_EPS: f32 = 2.384e-7;
 
 /// One unit's shadow record, a top-level entity despawned with its owner.
@@ -70,6 +72,8 @@ struct ShadowKey {
     box_max: Vec3,
     alpha: f32,
     surfaces: usize,
+    /// Placed by the mount's box and scale, which a dismount takes back.
+    mounted: bool,
     /// There is a box to draw.
     placed: bool,
     /// True once a projection ran for these exact inputs (whether ground was hit or not), so a
@@ -166,8 +170,8 @@ fn setup_shadow_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(ShadowAssets { texture });
 }
 
-/// Keep one shadow record per player or unit whose animated model has built; despawn the ones
-/// whose owner went. Corpses, which the reference also shadows (module docs), get none here.
+/// Keep one shadow record per player, unit or corpse whose animated model has built; despawn the
+/// ones whose owner went.
 #[allow(clippy::type_complexity)] // the filtered spawn-gate query, commented inline
 fn sync_shadows(
     mut commands: Commands,
@@ -204,7 +208,11 @@ fn sync_shadows(
         }
     }
     for (owner, net) in &units {
-        if !matches!(net.kind, EntityKind::Player | EntityKind::Unit) || shadowed.contains(&owner) {
+        let casts = matches!(
+            net.kind,
+            EntityKind::Player | EntityKind::Unit | EntityKind::Corpse
+        );
+        if !casts || shadowed.contains(&owner) {
             continue;
         }
         commands.spawn((
@@ -215,12 +223,40 @@ fn sync_shadows(
     }
 }
 
+/// The box the blob is drawn by (`0x7e4480`) from `raw` in model space: its half extents about the
+/// model's origin across and along (`0x7e44b3`-`0x7e44c6`), its own bottom and top, scaled
+/// (`0x7e458d`), then held within [`BOX_CLAMP`]. `None` for an empty box (`0x70bd20`).
+fn shadow_box([min, max]: [Vec3; 2], scale: f32) -> Option<[Vec3; 2]> {
+    let half = (max - min) * 0.5;
+    if half.x < DEGENERATE_EPS || half.z < DEGENERATE_EPS || max.y - min.y < DEGENERATE_EPS {
+        return None;
+    }
+    let corner = |x: f32, y: f32, z: f32| {
+        (Vec3::new(x, y, z) * scale).clamp(Vec3::splat(-BOX_CLAMP), Vec3::splat(BOX_CLAMP))
+    };
+    Some([
+        corner(-half.x, min.y, -half.z),
+        corner(half.x, max.y, half.z),
+    ])
+}
+
+/// A WoW-axes box in Bevy model space, an inverted axis left inverted.
+fn to_model_space([min, max]: [[f32; 3]; 2]) -> [Vec3; 2] {
+    let (a, b) = (
+        benilla_assets::coords::wow_to_bevy(min),
+        benilla_assets::coords::wow_to_bevy(max),
+    );
+    // Both horizontal axes turn round.
+    [Vec3::new(b.x, a.y, b.z), Vec3::new(a.x, b.y, a.z)]
+}
+
 /// Place each shadow whose inputs moved; none is left when the box degenerates or the fade reaches
 /// zero.
 #[allow(clippy::type_complexity)]
 fn update_shadows(
     time: Res<Time>,
     catalog: Option<Res<AnimData>>,
+    creatures: Option<Res<crate::entities::Creatures>>,
     shadow_assets: Option<Res<ShadowAssets>>,
     images: Res<Assets<Image>>,
     decals: WorldDecal,
@@ -229,15 +265,21 @@ fn update_shadows(
         (
             Ref<Transform>,
             Ref<ModelAnimations>,
+            Ref<NetEntity>,
             Option<&crate::entities::mount::MountChild>,
             Option<&crate::net::ObjectStore>,
             Has<crate::entities::NoBlobShadow>,
         ),
         Without<BlobShadow>,
     >,
-    // Mounted, the shadow reads the mount's Stand box at the mount's scale; which box the
-    // reference uses for a mounted unit is untraced.
-    mount_anims: Query<(&NetEntity, &ModelAnimations), With<crate::entities::mount::MountBody>>,
+    // The mounts whose model has landed.
+    mounts: Query<
+        &NetEntity,
+        (
+            With<crate::entities::mount::MountBody>,
+            With<ModelAnimations>,
+        ),
+    >,
     mut shadows: Query<(&BlobShadow, &mut ShadowKey)>,
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
@@ -248,75 +290,76 @@ fn update_shadows(
     if census {
         *census_at = now + 1.0;
     }
-    let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_clip, mut n_degen) =
-        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_box) =
+        (0u32, 0u32, 0u32, 0u32, 0u32);
     let surface_count = decals.receiver_count();
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
-        let Ok((unit, anims, mount_child, store, no_blob)) = owners.get(shadow.owner) else {
+        let Ok((unit, anims, net, mount_child, store, no_blob)) = owners.get(shadow.owner) else {
             // `sync_shadows` despawns it next frame.
             hide(&mut key);
             n_no_owner += 1;
             continue;
         };
-        // The walk skips an entity made without the flag `0x800` (`0x793a8e`) and a unit whose
-        // `UNIT_FIELD_BYTES_1` byte 0 is 9, submerged (`0x793a9d`); a rider's are its own.
-        if no_blob || store.is_some_and(|s| s.0.unit_stand_state() == SUBMERGED) {
+        let corpse = net.kind == EntityKind::Corpse;
+        let skipped = if corpse {
+            // Bones are made without the flag `0x800` (`0x743840`, `0x793acf`), and a flags change
+            // makes the entity anew (`0x7061c9`), so the live bit is the entity's.
+            store.is_some_and(|s| s.0.corpse_is_bones())
+        } else {
+            // The walk skips a unit made without the flag `0x800` (`0x793a8e`) and one whose
+            // `UNIT_FIELD_BYTES_1` byte 0 is 9, submerged (`0x793a9d`); a rider's are its own.
+            no_blob || store.is_some_and(|s| s.0.unit_stand_state() == SUBMERGED)
+        };
+        if skipped {
             hide(&mut key);
             n_flagged += 1;
             continue;
         }
         // The base model's flag `0x4000` skips the draw (`0x7e49fa`), copied from
         // `UNIT_FIELD_FLAGS_2` bit `0x2` (`0x73e3e1`-`0x73e3fe`); a rider's shadow is its mount's.
-        if mount_child.is_none() && store.is_some_and(|s| s.0.unit_flags2() & 0x2 != 0) {
+        if !corpse && mount_child.is_none() && store.is_some_and(|s| s.0.unit_flags2() & 0x2 != 0) {
             hide(&mut key);
             n_flagged += 1;
             continue;
         }
-        // Settled: the shadow of an unmounted owner whose transform and model stand still, at the
-        // same alpha over the same surfaces, would place the same box (most units in a city stand).
-        // A rider reads its mount's model and scale, so it still checks `key_changed` below.
+        // Settled: the shadow of an unmounted owner whose transform, model and display stand still,
+        // at the same alpha over the same surfaces, would place the same box (most units in a city
+        // stand). A rider reads its mount's scale, so it still checks `key_changed` below.
         let alpha = unit_alpha.get(shadow.owner);
         if key.placed
+            && !key.mounted
             && mount_child.is_none()
             && !unit.is_changed()
             && !anims.is_changed()
+            && !net.is_changed()
             && (key.alpha - alpha).abs() <= 1.0 / 255.0
             && key.surfaces == surface_count
         {
             n_placed += 1;
             continue;
         }
-        // Until the mount's model lands, the rider's own box stands in.
-        let (anims, extra_scale) = match mount_child.and_then(|mc| mount_anims.get(mc.0).ok()) {
-            Some((mnet, manims)) => (manims, mnet.scale),
-            None => (anims.into_inner(), 1.0),
+        // Until the mount's model lands, the rider stands on its feet by its own box.
+        let mount = mount_child.and_then(|mc| mounts.get(mc.0).ok());
+        let raw = if corpse {
+            // Sequence 0's box (`0x793aeb`), by the same fallback a missing one takes (`0x82cf1e`).
+            let stand = catalog.as_deref().map_or(0, |c| anims.resolve(0, &c.0).id);
+            anims.find(stand).map(|c| [c.bounds_min, c.bounds_max])
+        } else {
+            // The mount's row joins only while `UNIT_FIELD_MOUNTDISPLAYID` is above 0 (`0x71eddc`).
+            let seated = store.is_some_and(|s| s.0.unit_mount_display_id() as i32 > 0);
+            let mount = mount.filter(|_| seated).and_then(|m| m.display_id);
+            creatures
+                .as_deref()
+                .map(|c| to_model_space(c.unit_box(net.display_id, mount)))
         };
-        // The box is `playableAnimationLookup[0]`'s sequence, Stand, fixed per model; `resolve(0)`
-        // walks the same table, so a Stand-less model gets the reference's substitute.
-        let stand = catalog.as_deref().map_or(0, |c| anims.resolve(0, &c.0).id);
-        let clip = anims.find(stand);
-        let Some(clip) = clip else {
+        // Mounted, the drawn model is the mount's, at its scale.
+        let scale = (unit.scale.x * mount.map_or(1.0, |m| m.scale)).max(0.0);
+        let Some([box_min, box_max]) = raw.and_then(|raw| shadow_box(raw, scale)) else {
             hide(&mut key);
-            n_no_clip += 1;
+            n_no_box += 1;
             continue;
         };
-        // Clamp into ±5 pre-scale, then scale.
-        let s = (unit.scale.x * extra_scale).max(0.0);
-        let bmin = clip
-            .bounds_min
-            .clamp(Vec3::splat(-BOX_CLAMP), Vec3::splat(BOX_CLAMP))
-            * s;
-        let bmax = clip
-            .bounds_max
-            .clamp(Vec3::splat(-BOX_CLAMP), Vec3::splat(BOX_CLAMP))
-            * s;
-        if bmax.x - bmin.x <= DEGENERATE_EPS || bmax.z - bmin.z <= DEGENERATE_EPS {
-            // The reference's degenerate-box no-op exit: no shadow.
-            hide(&mut key);
-            n_degen += 1;
-            continue;
-        }
         // The unit's render alpha from the root (read above), which also tells a pending appear fade
         // (zero) from a settled unit, and carries the first-person fade.
         if alpha <= 0.0 {
@@ -326,10 +369,11 @@ fn update_shadows(
         let next = ShadowKey {
             feet: unit.translation,
             rotation: unit.rotation,
-            box_min: bmin,
-            box_max: bmax,
+            box_min,
+            box_max,
             alpha,
             surfaces: surface_count,
+            mounted: mount.is_some(),
             placed: true,
             projected: false,
         };
@@ -368,7 +412,7 @@ fn update_shadows(
         });
         debug!(
             "blob shadows: {n_total} ({n_placed} placed, {n_no_owner} ownerless, {n_flagged} \
-             flagged, {n_no_clip} no-clip, {n_degen} degenerate; {surface_count} surfaces; \
+             flagged, {n_no_box} without a box; {surface_count} surfaces; \
              texture {tex})"
         );
     }
@@ -564,6 +608,7 @@ fn key_changed(a: &ShadowKey, b: &ShadowKey) -> bool {
         || (a.box_max - b.box_max).abs().max_element() > POS_EPS
         || (a.alpha - b.alpha).abs() > 1.0 / 255.0
         || a.surfaces != b.surfaces
+        || a.mounted != b.mounted
 }
 
 /// The reference's trapezoid alpha ramp: over `x = 12u`, `x/2` below 2, 1 through 10, `(12-x)/2`
@@ -641,16 +686,6 @@ mod tests {
         app.world_mut().entity_mut(unit).remove::<ModelAnimations>();
         app.update();
         assert!(owners(&mut app).is_empty(), "the unit's model left");
-    }
-
-    /// The ±5 clamp is a pre-scale cap, not a floor.
-    #[test]
-    fn box_clamp_caps_pre_scale() {
-        let raw = Vec3::new(-7.0, 0.0, 3.0);
-        let clamped = raw.clamp(Vec3::splat(-BOX_CLAMP), Vec3::splat(BOX_CLAMP));
-        assert_eq!(clamped, Vec3::new(-5.0, 0.0, 3.0));
-        // A scale-2 unit's clamped box still doubles.
-        assert_eq!(clamped * 2.0, Vec3::new(-10.0, 0.0, 6.0));
     }
 
     /// The frame's blob systems about a cull that keeps the unit when `Keep` says so, over a flat
