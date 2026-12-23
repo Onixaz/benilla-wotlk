@@ -90,8 +90,9 @@ struct WowLight {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var<storage, read> wow_light: WowLight;
 
-// The M2 alpha-key reference, 224/255, the caster's alpha test as the main pass's.
-const VANILLA_ALPHA_KEY: f32 = 0.8784314;
+// The casters' alpha-key reference, 128/255 (`0x82da8f`): lower than the main pass's 224/255, so a
+// leaf casts wider than it draws.
+const CASTER_ALPHA_KEY: f32 = 0.5019608;
 
 // The gather's alpha floor (`0x834660`).
 const CASTER_ALPHA_MIN: f32 = 0.55;
@@ -216,17 +217,13 @@ fn alpha_test(in: ShadowVsOut) {
 #ifdef VERTEX_UVS_A
     let cutout = (u32(m.clutter_fade.z) & 1024u) != 0u || m.alpha_params.x >= 0.0;
     if (cutout) {
+        // Mipped by the map's own texel, as the reference binds the batch's texture.
         let a = select(
             1.0,
-            textureSampleLevel(
-                wow_base_texture,
-                wow_base_sampler,
-                in.uv,
-                0.0,
-            ).a,
+            textureSample(wow_base_texture, wow_base_sampler, in.uv).a,
             m.alpha_params.y > 0.5,
         );
-        if (a < VANILLA_ALPHA_KEY) {
+        if (a < CASTER_ALPHA_KEY) {
             discard;
         }
     }

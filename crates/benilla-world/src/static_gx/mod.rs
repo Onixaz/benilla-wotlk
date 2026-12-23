@@ -1116,6 +1116,35 @@ mod tests {
         assert!(gx.cells.is_empty() && gx.world.cells.is_empty());
     }
 
+    /// Every caster lane tests its alpha key at 128/255 (`0x82da8f`), not at the drawing's 224/255,
+    /// and reads the texture mipped.
+    #[test]
+    fn a_leaf_casts_from_half_alpha() {
+        for (src, pass) in [
+            (
+                include_str!("../shaders/static_gx.wgsl"),
+                "fn fragment_shadow(",
+            ),
+            (
+                include_str!("../../../benilla-assets/src/shaders/wow_model_shadow.wgsl"),
+                "fn alpha_test(",
+            ),
+        ] {
+            let key: f32 = src
+                .split_once("const CASTER_ALPHA_KEY: f32 = ")
+                .and_then(|(_, rest)| rest.split_once(';'))
+                .expect("the casters' key")
+                .0
+                .parse()
+                .unwrap();
+            assert!((key - 128.0 / 255.0).abs() < 1e-6, "{pass} {key}");
+            let body = &src[src.find(pass).expect(pass)..];
+            let body = &body[..body.find("\n}").expect("closed")];
+            assert!(body.contains("a < CASTER_ALPHA_KEY"), "{pass}");
+            assert!(!body.contains("SampleLevel"), "{pass} reads one mip");
+        }
+    }
+
     /// The static lane's unified TRANS item fogs its two passes as `wow_model.wgsl` does
     /// (`benilla_assets`' `a_unified_trans_batch_fogs_each_pass_with_its_own_fog`).
     #[test]
