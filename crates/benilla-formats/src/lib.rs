@@ -347,6 +347,7 @@ pub use ribbons::{parse_m2_ribbon_emitters, RibbonEmitterDef, RibbonTrack, Ribbo
 mod value_track;
 pub use value_track::{TrackValue, ValueTrack};
 mod models;
+pub use models::ShadowRule;
 pub use models::{parse_m2_light_anims, LightAnim, LightSample};
 
 pub use models::{

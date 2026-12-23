@@ -135,6 +135,7 @@ fn remap_submesh(
             uvs2: Vec::new(),
             layer_blend: Vec::new(),
             sort: None,
+            shadow: ShadowRule::default(),
             hit_test: false,
             hit_skip: false,
             always_transparent: false,

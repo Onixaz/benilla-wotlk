@@ -61,6 +61,8 @@ const WORD_WINDOW: u32 = 1 << 26;
 const WORD_HAS_VC: u32 = 1 << 27;
 // `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site.
 const WORD_MATTE: u32 = 1 << 28;
+// Lit, but takes no shadow map ([`benilla_formats::ShadowRule::unshaded`]).
+const WORD_UNSHADED: u32 = 1 << 29;
 // An interior M2 prop is WORD_INTERIOR with WORD_WMO clear, the entity shader's `interior_prop =
 // flags.z && !flags.x`: probe light from its record slot, interior fog.
 

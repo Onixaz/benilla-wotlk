@@ -63,6 +63,8 @@ const WORD_HAS_VC: u32 = 134217728u;   // 1 << 27: the batch authors vertex colo
 // flags.z && !flags.x`: probe lighting, interior fog.
 const WORD_MATTE: u32 = 268435456u;    // 1 << 28: ShadeSel::Matte, fixed intensity 1.0
 
+const WORD_UNSHADED: u32 = 536870912u; // 1 << 29: M2 render flag 0x100, lit but takes no shadow map
+
 // The alpha-test cutout reference 224/255, as wow_model.wgsl's VANILLA_ALPHA_KEY.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
 // The shadow casters' own, 128/255 (`0x82da8f`), as wow_model_shadow.wgsl's CASTER_ALPHA_KEY.
@@ -424,7 +426,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     }
     // The shadow maps on a lit item, wow_model.wgsl's receive (`benilla_world::ext_shadow`); its
     // edge-on ease reads the pixel's normal.
-    if ((in.word & WORD_UNLIT) == 0u) {
+    if ((in.word & (WORD_UNLIT | WORD_UNSHADED)) == 0u) {
         let n_lit = wow_normalize(in.world_normal);
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,

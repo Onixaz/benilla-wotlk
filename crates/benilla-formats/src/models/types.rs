@@ -286,6 +286,8 @@ pub struct RenderSubmesh {
     pub layer_blend: Vec<f32>,
     /// The M2 batch's transparent sort key ([`BatchSort`]); `None` on WMO.
     pub sort: Option<BatchSort>,
+    /// The batch's part in the shadow maps; the default on WMO.
+    pub shadow: ShadowRule,
     /// The mouse trace's doodad test takes this batch (`0x81daf0`, mode 1): material layer 0, batch
     /// flag `0x08` clear, and an opaque material or one flagged `0x20`. M2 only.
     pub hit_test: bool,
@@ -297,6 +299,13 @@ pub struct RenderSubmesh {
     /// pass at every alpha when the material its layer count below its own (`0x821f32`-`0x821f47`)
     /// blends above AlphaKey (`0x821f4c`-`0x821f68`).
     pub always_transparent: bool,
+}
+
+/// How a batch meets the world's shadow maps.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ShadowRule {
+    /// Takes none, though lit: M2 render flag `0x100` (`0x81f28f`), on fog sheets and clouds.
+    pub unshaded: bool,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each
@@ -527,6 +536,7 @@ impl Default for RenderSubmesh {
             uvs2: Vec::new(),
             layer_blend: Vec::new(),
             sort: None,
+            shadow: ShadowRule::default(),
             hit_test: false,
             hit_skip: false,
             always_transparent: false,

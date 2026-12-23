@@ -1058,12 +1058,13 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     }
     // The shadow receive's edge-on ease reads the pixel's normal.
     let n_lit = wow_normalize(in.world_normal);
-    // The shadow maps on a lit batch, an M2's only where it does not add (the map-object program is
-    // picked by light and shadow alone, whatever the blend: `0x7a84d0`): the diffuse colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The
-    // rig lane is off-world (glue scenes, `<Model>` panes) and the reference's shadow cache is the
+    // The shadow maps on every lit batch but one flagged `0x100` (`clutter_fade.z` bit 16), an
+    // additive one too (`0x81f282`-`0x81f2b5`; a map object's whatever its blend, `0x7a84d0`): the
+    // primary colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The rig
+    // lane is off-world (glue scenes, `<Model>` panes) and the reference's shadow cache is the
     // world's, so its pipeline compiles the receive out: dead code that still costs registers.
 #ifndef WOW_RIG_LANE
-    if (!is_emissive && (is_wmo || (u32(m.clutter_fade.z) & 4u) == 0u)) {
+    if (!is_emissive && (u32(m.clutter_fade.z) & 65536u) == 0u) {
         // Detail doodads bind the empty plane `0xd431ac` (`0x874760`).
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,

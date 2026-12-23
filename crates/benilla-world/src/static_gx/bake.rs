@@ -13,7 +13,8 @@ use super::{
 };
 use super::{
     WORD_CLASS_INT, WORD_CLASS_TRANS, WORD_FOG_OFF, WORD_HAS_VC, WORD_INTERIOR, WORD_MATTE,
-    WORD_SHADE_LIT, WORD_TEXTURED, WORD_UNLIT, WORD_WINDOW, WORD_WMO, WORD_WRAP_X, WORD_WRAP_Y,
+    WORD_SHADE_LIT, WORD_TEXTURED, WORD_UNLIT, WORD_UNSHADED, WORD_WINDOW, WORD_WMO, WORD_WRAP_X,
+    WORD_WRAP_Y,
 };
 
 /// Print the declined-batch census, beside the accepted count, once the counts have sat still for
@@ -212,6 +213,7 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             | (u32::from(item.wrap_x) * WORD_WRAP_X)
             | (u32::from(item.wrap_y) * WORD_WRAP_Y)
             | (u32::from(item.unlit) * WORD_UNLIT)
+            | (u32::from(sub.shadow.unshaded) * WORD_UNSHADED)
             | (u32::from(item.fog_off) * WORD_FOG_OFF)
             | (u32::from(item.shade_lit) * WORD_SHADE_LIT)
             | (u32::from(item.matte) * WORD_MATTE)
@@ -430,6 +432,33 @@ mod tests {
         // Changed this very frame, never quiet: the age cap still bakes it.
         state.last_change = MAX_DIRTY_FRAMES;
         assert!(bake_due(&state, true, MAX_DIRTY_FRAMES, false));
+    }
+
+    /// The word bit of a lit batch that takes no shadow map (M2 render flag `0x100`), as the shader
+    /// reads it.
+    #[test]
+    fn an_unshaded_item_says_so_in_its_word() {
+        let src = include_str!("../shaders/static_gx.wgsl");
+        assert!(src.contains(&format!("const WORD_UNSHADED: u32 = {WORD_UNSHADED}u;")));
+        assert!(src.contains("if ((in.word & (WORD_UNLIT | WORD_UNSHADED)) == 0u) {"));
+        let mut sub = benilla_formats::RenderSubmesh::clone(&tri([0.0; 3]));
+        sub.shadow.unshaded = true;
+        let marked = std::sync::Arc::new(sub);
+        let plain = tri([0.0; 3]);
+        let mut gx = StaticGx::default();
+        assert!(gx.divert(batch(&marked, Vec3::ZERO, None, ModelBlend::Opaque)));
+        assert!(gx.divert(batch(&plain, Vec3::ZERO, None, ModelBlend::Opaque)));
+        let cell = gx.cells.values().next().unwrap();
+        let mut meshes = Assets::<Mesh>::default();
+        let draw = bake_cell(&cell.items, &mut meshes);
+        let mesh = meshes.get(&draw.mesh).unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Uint32(words)) =
+            mesh.attribute(ATTRIBUTE_GX_WORD)
+        else {
+            panic!("the word attribute");
+        };
+        assert_ne!(words[0] & WORD_UNSHADED, 0);
+        assert_eq!(words[3] & WORD_UNSHADED, 0);
     }
 
     #[test]
