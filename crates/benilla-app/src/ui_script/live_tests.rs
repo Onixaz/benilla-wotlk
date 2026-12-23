@@ -246,6 +246,11 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the facing `PetModelFrame` holds off the model as the model frame renders (`0x960240`)",
     ),
     (
+        "world_backdrop/world_frame.rs",
+        "size_world_view",
+        "reads the world frame's laid-out rect off the model",
+    ),
+    (
         "nameplates.rs",
         "drive_nameplates",
         "reads the name build's flag tags and medal lines raw off the VM's globals at the build (`0x819d40`)",
