@@ -111,9 +111,9 @@ pub(crate) struct SoundConfig {
     /// `Sound_EnableReverb` (default "0", `0x4d125b`): gates both the zone preset and the
     /// per-channel wet send. Read by [`reverb::zone_reverb`].
     pub reverb: bool,
-    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound starts
-    /// and the zone beds stay down, since the reference blocks on its world load; sounds already
-    /// playing, such as the glue theme's fade tail, play out as the reference's do.
+    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound starts,
+    /// since the reference blocks on its world load; sounds already playing, the zone's music and
+    /// ambience included, play on as the reference's do (`0x40ab70` stops none).
     pub world_hold: bool,
     /// Not a CVar: the cinematic-in-progress flag `0xbd07fc` ([`feed_music_suppression`]), set at
     /// the start (`0x528bd6`) and cleared at the end after its world wait (`0x51d8d7`). No zone
@@ -200,14 +200,20 @@ impl Default for SoundConfig {
 }
 
 /// Copy the loading cover into [`SoundConfig::world_hold`] in `PreUpdate`, before every trigger.
-/// The one-frame lag behind the raise is what keeps the enter-world click audible.
+/// The one-frame lag behind the raise is what keeps the enter-world click audible. The falling edge
+/// is the screen's drop, which stops the soundscape (`0x409550`) ahead of the frame's own plays.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
     screen: Res<crate::loading_screen::LoadingScreen>,
+    zone: Option<NonSendMut<zone::ZoneAudio>>,
+    time: Res<Time>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {
         config.world_hold = hold;
+        if let Some(mut zone) = zone.filter(|_| !hold) {
+            zone::stop_at_screen_drop(&mut zone, time.elapsed_secs_f64());
+        }
     }
 }
 
