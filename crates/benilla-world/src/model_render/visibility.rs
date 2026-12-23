@@ -349,7 +349,7 @@ pub(super) fn apply_model_visibility(
         let room_fog = group_vis.map(|gv| inst.is_some_and(|i| gv.interior_fogged_by(i)));
 
         // The two tag fields this system owns, in one read-modify-write: the alpha (fade ×
-        // material factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
+        // what the material leaves of its factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
         // props included (their probe payload keeps bits 0..=15 as alpha), and the room's
         // interior-fog bit. The unit lane's alpha is `entities::apply_unit_mat_alpha`'s.
         if let Some(mut tag) = tag {
@@ -357,7 +357,8 @@ pub(super) fn apply_model_visibility(
             if fade.is_some() || mat_anim.is_some_and(|m| !m.composes_unit_tag()) {
                 // `with_alpha` keeps a visible card dimmed to 0 off the `MeshTag == 0` opaque
                 // sentinel.
-                bits = crate::mesh_tag::with_alpha(bits, alpha);
+                let factor = mat_anim.map_or(1.0, |m| m.factor);
+                bits = crate::mesh_tag::with_alpha(bits, fade_alpha * instance * factor);
             }
             if let Some(on) = room_fog {
                 bits = crate::mesh_tag::with_interior_fog(bits, on);

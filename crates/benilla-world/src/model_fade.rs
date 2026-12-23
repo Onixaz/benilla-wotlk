@@ -631,9 +631,10 @@ pub fn apply_render_fade(
         };
         // The batch's animated factor multiplies in (`A = instanceAlpha × colourAlpha × weight`),
         // or death-only geometry shows through the ramp.
-        let alpha = fade.alpha_at(t) * anim.map_or(1.0, |a| a.current);
+        let ramp = fade.alpha_at(t);
+        let alpha = ramp * anim.map_or(1.0, |a| a.current);
         // `with_alpha` keeps the ground shade and never writes the untagged, opaque `0`.
-        let bits = crate::mesh_tag::with_alpha(tag.0, alpha);
+        let bits = crate::mesh_tag::with_alpha(tag.0, ramp * anim.map_or(1.0, |a| a.factor));
         if tag.0 != bits {
             tag.0 = bits;
         }

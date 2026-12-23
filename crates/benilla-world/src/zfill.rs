@@ -45,6 +45,8 @@ type ZfillParts<'w, 's> = Query<
         Option<&'static ZfillTwin>,
         // A booth part's own render layer, which its twin must copy to prime the booth's view.
         Option<&'static RenderLayers>,
+        // The batch's own alpha, which its material can hold in place of the tag.
+        Option<&'static crate::doodad_anim::MatAnim>,
     ),
     (
         Without<ZfillTwinOf>,
@@ -68,12 +70,13 @@ pub(crate) fn sync_zfill_twins(
         ),
     >,
 ) {
-    for (part, fm, own, tag, mesh, twin, layers) in &parts {
+    for (part, fm, own, tag, mesh, twin, layers, anim) in &parts {
         let zfill = fm.map_or_else(|| own.and_then(|o| o.zfill.as_ref()), |f| f.zfill.as_ref());
         let Some(mat) = zfill else {
             continue; // no-z-write, Mod or Mod2x batch: the reference's own twin gate
         };
-        let active = crate::mesh_tag::translucent(tag.0);
+        let active = crate::mesh_tag::translucent(tag.0)
+            || anim.is_some_and(|a| crate::model_render::is_partial_alpha(a.current));
         match twin {
             None if active => {
                 let mut twin = commands.spawn((
@@ -101,7 +104,7 @@ pub(crate) fn sync_zfill_twins(
     }
     for (twin, of, mut tag, mut mesh) in &mut twins {
         // Mirroring the part's tag and mesh keeps the rig slot right across a redress or reslot.
-        let Ok((_, _, _, ptag, pmesh, _, _)) = parts.get(of.0) else {
+        let Ok((_, _, _, ptag, pmesh, ..)) = parts.get(of.0) else {
             // A parked part has put its mesh down and draws nothing, so its twin goes with it, or
             // a body parked mid-fade keeps one per part; the unpark re-arms it if the fade runs on.
             if parked.contains(of.0) {

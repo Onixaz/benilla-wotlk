@@ -948,8 +948,9 @@ fn keep_tiles(
     Some(KeptTiles { live, names })
 }
 
-/// One tile batch's frame alpha: `A < 0.0001` hides the batch; otherwise the tag takes `alpha` and the
-/// material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
+/// One tile batch's frame alpha: `A < 0.0001` hides the batch; otherwise the tag takes
+/// `tag_alpha`, the frame's alpha times what the batch leaves it
+/// ([`benilla_formats::AlphaAnim::instance_factor`]), and the material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
 /// (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at `0x82f1ad`/`0x82f288`).
 fn place_tile_part(
     tag: &mut MeshTag,
@@ -957,6 +958,7 @@ fn place_tile_part(
     material: Option<&mut MeshMaterial3d<WowModelMaterial>>,
     fm: Option<&FadeMaterials>,
     alpha: f32,
+    tag_alpha: f32,
 ) {
     // The `A < 0.0001` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
     let want = if benilla_formats::batch_draws(alpha) {
@@ -967,7 +969,7 @@ fn place_tile_part(
     if *visibility != want {
         *visibility = want;
     }
-    let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+    let bits = benilla_world::mesh_tag::with_alpha(tag.0, tag_alpha);
     if tag.0 != bits {
         tag.0 = bits;
     }
@@ -1218,16 +1220,23 @@ fn place_tiles(
         };
         let mut trace_alphas: Vec<f32> = Vec::new();
         for part in &tile.parts {
-            let a = req.alpha
-                * part
-                    .anim
-                    .as_ref()
-                    .map_or(1.0, |anim| anim.sample(seq_slot, cursor_s, gseq_s));
+            let (own, factor) = part.anim.as_ref().map_or((1.0, 1.0), |anim| {
+                let own = anim.sample(seq_slot, cursor_s, gseq_s);
+                (own, anim.instance_factor(own))
+            });
+            let a = req.alpha * own;
             if trace_on() {
                 trace_alphas.push(a);
             }
             if let Ok((mut tag, mut pvis, mut mat, fm)) = parts.get_mut(part.entity) {
-                place_tile_part(&mut tag, &mut pvis, mat.as_deref_mut(), fm, a);
+                place_tile_part(
+                    &mut tag,
+                    &mut pvis,
+                    mat.as_deref_mut(),
+                    fm,
+                    a,
+                    req.alpha * factor,
+                );
             }
         }
         for part in &tile.uv_parts {
@@ -1796,16 +1805,23 @@ mod tests {
         let mut tag = MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0));
         let mut vis = Visibility::Inherited;
         let mut mat = MeshMaterial3d(cutout.clone());
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5);
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5, 0.5);
         assert_eq!(mat.0, blend, "a pane alpha below 1 draws the blend twin");
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.999_995);
+        place_tile_part(
+            &mut tag,
+            &mut vis,
+            Some(&mut mat),
+            Some(&fm),
+            0.999_995,
+            0.999_995,
+        );
         assert_eq!(
             mat.0, cutout,
             "a hair under 1 stays opaque, the 0x821a20 alpha < 0.99999 threshold"
         );
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0);
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0, 1.0);
         assert_eq!(mat.0, cutout, "alpha 1 settles back to the steady material");
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0);
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0, 0.0);
         assert_eq!(vis, Visibility::Hidden, "A <= 0 hides the batch");
     }
 

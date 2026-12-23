@@ -464,7 +464,13 @@ pub fn parse_m2_render_submeshes(
                     }),
                 })
                 .collect();
-            AlphaAnim::new(per_seq)
+            // An appearance's composite sheet has one material for all its batches, so its batches
+            // keep a constant in the tag.
+            let composite = matches!(
+                char_slot,
+                Some(CharSkinSlot::Body | CharSkinSlot::Hair | CharSkinSlot::SkinExtra)
+            );
+            AlphaAnim::new(per_seq).map(|a| if composite { a } else { a.in_material() })
         };
         // The UV loop: batch combo → `texAnimLookup` → translation track, on the same clocks.
         let uv_anim = tex_anim::bake_uv_anim(model, batch.texture_transform_combo_index, seq0_slot);

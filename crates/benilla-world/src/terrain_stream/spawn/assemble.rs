@@ -256,6 +256,7 @@ pub fn spawn_model_entities(
             light,
             seq_owner,
             crate::model_render::Stage2::of(sub),
+            crate::model_render::batch_alpha(sub.alpha_anim.as_ref()),
         );
         // The blend twin of the fade or of the batch's own partial alpha, the cutout itself when
         // already blended or nothing makes it see-through. A multiply batch (Mod, Mod2x) keeps its
@@ -292,6 +293,7 @@ pub fn spawn_model_entities(
                 light,
                 seq_owner,
                 crate::model_render::Stage2::of(sub),
+                crate::model_render::batch_alpha(sub.alpha_anim.as_ref()),
             )
         };
         // One classification for the census tally and the diverts, so the two cannot drift.

@@ -322,7 +322,7 @@ pub(crate) fn attach_effect_visuals(
                 child.insert((
                     bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
                         tag_slot,
-                        mat_anim.current,
+                        mat_anim.factor,
                     )),
                     mat_anim,
                 ));
@@ -373,7 +373,7 @@ pub(crate) fn attach_effect_visuals(
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), now, played_seq)
                     .following_host(seq_host);
             spawned.insert((
-                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, mat_anim.current)),
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, mat_anim.factor)),
                 mat_anim,
             ));
         }

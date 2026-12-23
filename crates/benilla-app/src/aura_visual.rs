@@ -857,7 +857,7 @@ fn author_cards(
         };
         // From the animation's own factor, not the tag, so the card's alpha animation survives and
         // the release lands on the card's own value.
-        let authored = anim.map_or(1.0, |a| a.current);
+        let authored = anim.map_or(1.0, |a| a.factor);
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored * alpha);
         if tag.0 != bits {
             tag.0 = bits;
@@ -935,8 +935,9 @@ fn author_descendants(
                 }
                 None => 1.0,
             };
-            let combined = alpha * anim.map_or(1.0, |a| a.current) * ramp;
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, combined);
+            let (own, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
+            let combined = alpha * own * ramp;
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * factor * ramp);
             if tag.0 != bits {
                 tag.0 = bits;
             }

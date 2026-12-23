@@ -192,7 +192,7 @@ pub struct WowModelExt {
     pub wmo_unified: Vec4,
     /// An M2 batch's pixel combiner (`benilla_formats::Combiner`): `x` = its shader code + 1, `0`
     /// for the one-stage modulate; `y` = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the
-    /// second UV set.
+    /// second UV set; `z` = 1 less the batch's constant alpha.
     pub combiner: Vec4,
     /// The combiner's stage-1 texture transform: `xy` = its offset at `t = 0`, `zw` = its
     /// `matanim` rows, UV scroll and affine, `0` = identity.
@@ -915,6 +915,14 @@ mod tests {
         );
         assert!(src.contains("mix(fog_rgb, pass_amb, factor)"));
         assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit, lit_factor)"));
+    }
+
+    /// The caster gate (`0x834660`) reads the batch's whole alpha, the constant its material holds
+    /// included: `BF2_OilSlick_02`, at 0.2, casts nothing.
+    #[test]
+    fn a_constant_alpha_reaches_the_shadow_gate() {
+        let src = include_str!("shaders/wow_model_shadow.wgsl");
+        assert!(src.contains("return fade * (1.0 - m.combiner.z) >= CASTER_ALPHA_MIN;"));
     }
 
     /// `Combiners_Mod` leaves alpha out of its colour and blends 5 and 6 read none, so a multiply

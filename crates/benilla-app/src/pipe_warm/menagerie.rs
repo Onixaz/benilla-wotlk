@@ -199,6 +199,7 @@ fn model_cross_material(
         light,
         None,
         None,
+        1.0,
     )
 }
 
@@ -306,6 +307,7 @@ pub(super) fn spawn_menagerie(
                             light,
                             None, // the shared lane
                             None,
+                            1.0,
                         ));
                     }
                 }
@@ -345,6 +347,7 @@ pub(super) fn spawn_menagerie(
                 light,
                 None, // the shared lane
                 None,
+                1.0,
             );
             // `model_render::lazy` parks a built material until something binds it.
             benilla_world::model_render::lazy::realize_all(materials);
@@ -394,6 +397,7 @@ pub(super) fn spawn_menagerie(
                         light,
                         None, // the shared lane
                         None,
+                        1.0,
                     );
                     benilla_world::model_render::lazy::realize_all(materials);
                     if let Some(m) = materials.get(&h) {

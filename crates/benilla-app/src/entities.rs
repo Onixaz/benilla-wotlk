@@ -1700,7 +1700,7 @@ fn apply_unit_mat_alpha(
         if anim.current <= 0.0 {
             culled += 1;
         }
-        let bits = benilla_world::mesh_tag::with_alpha(tag.0, anim.current);
+        let bits = benilla_world::mesh_tag::with_alpha(tag.0, anim.factor);
         if tag.0 != bits {
             tag.0 = bits;
         }

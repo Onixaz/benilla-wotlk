@@ -89,6 +89,8 @@ pub struct MatKey {
     /// The combiner's shader code and stage flags ([`Stage2::lanes`]), its stage-1 texture, and
     /// its stage-1 transform's address.
     stage2: Option<Stage2Key>,
+    /// The batch's constant alpha, as its bits.
+    batch_alpha: u32,
 }
 
 /// [`MatKey::stage2`]: the shader code, stage flags, stage-1 texture and stage-1 transform address.
@@ -154,13 +156,19 @@ impl ShadeSel {
     }
 }
 
+/// A batch's constant alpha for its material ([`benilla_formats::AlphaAnim::material_alpha`]), 1
+/// where it has none.
+pub fn batch_alpha(anim: Option<&std::sync::Arc<benilla_formats::AlphaAnim>>) -> f32 {
+    anim.and_then(|a| a.material_alpha()).unwrap_or(1.0)
+}
+
 /// A material-dedup cache, one per model-spawning subsystem; entries expire by distance if swept.
 pub type MaterialCache = benilla_assets::SpatialCache<MatKey, Handle<WowModelMaterial>>;
 
 /// Build or fetch the deduped [`WowModelMaterial`] for one model batch. `fade_variant` marks the
 /// blend twin every fade rides, built with the source blend, never `Blend`: the twin always blends
 /// but its alpha test keys on the stored mode, so AlphaKey keeps its 224/255 cutout and Opaque has
-/// none.
+/// none. `batch_alpha` is the batch's constant alpha ([`batch_alpha`]).
 pub fn model_material(
     cache: &mut MaterialCache,
     materials: &mut Assets<WowModelMaterial>,
@@ -188,6 +196,7 @@ pub fn model_material(
     light: &Buffer,
     instance: Option<Entity>,
     stage2: Option<Stage2<'_>>,
+    batch_alpha: f32,
 ) -> Handle<WowModelMaterial> {
     let lanes = stage2.map(Stage2::lanes);
     let key = MatKey {
@@ -226,6 +235,7 @@ pub fn model_material(
                     .map(|u| u as *const benilla_formats::StageUv as usize),
             )
         }),
+        batch_alpha: batch_alpha.to_bits(),
     };
     if let Some(h) = cache.fetch(&key) {
         return h;
@@ -388,9 +398,11 @@ pub fn model_material(
                         1.0,
                     )
                 }),
-                combiner: lanes.map_or(Vec4::ZERO, |(code, flags)| {
-                    Vec4::new(code as f32, flags as f32, 0.0, 0.0)
-                }),
+                // z what the batch's constant alpha takes off, 0 = none.
+                combiner: {
+                    let (code, flags) = lanes.unwrap_or((0, 0));
+                    Vec4::new(code as f32, flags as f32, 1.0 - batch_alpha, 0.0)
+                },
                 // xy stage 1's offset at t = 0, the seed its table row is added to.
                 stage1: {
                     let uv1 =
@@ -531,6 +543,7 @@ pub fn zfill_material(
         sky_depth: false,
         instance: None,
         stage2: None,
+        batch_alpha: 1.0f32.to_bits(),
     };
     if let Some(h) = cache.fetch(&key) {
         return h;
@@ -1352,6 +1365,7 @@ mod tests {
                         &light,
                         None,
                         None,
+                        1.0,
                     );
                     assert_eq!(
                         writes(&materials, &h),

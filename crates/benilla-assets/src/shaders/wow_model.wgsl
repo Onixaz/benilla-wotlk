@@ -45,7 +45,8 @@ struct ModelParams {
     // w = 1. Zero elsewhere.
     wmo_unified: vec4<f32>,
     // An M2 batch's pixel combiner (`wow_combine`): x = its shader code + 1, 0 for the one-stage
-    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set.
+    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set; z = 1 less
+    // the batch's constant alpha.
     combiner: vec4<f32>,
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
@@ -862,7 +863,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     let interior_fogged = (raw_tag & 0x40000000u) != 0u;
     let fade_tag = raw_tag & 0x3fffffffu;
     let alpha6 = f32(fade_tag & 0x3fu) / 63.0;
-    var obj_fade = select(alpha6, 1.0, fade_tag == 0u);
+    // The batch's constant alpha is the material's, a float as in the reference (`0x82031f`): six
+    // bits would round 1/255 up fourfold.
+    var obj_fade = select(alpha6, 1.0, fade_tag == 0u) * (1.0 - m.combiner.z);
 #ifdef WOW_MERGED_FADE
     // A merged blob's per-vertex fade composes where the tag fade does, so it feathers the same.
     obj_fade = obj_fade * in.merged_fade;
