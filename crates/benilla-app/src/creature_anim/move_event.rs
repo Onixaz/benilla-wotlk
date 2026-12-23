@@ -126,13 +126,10 @@ impl Repicks {
     }
 
     /// A path of the flags `path` ran out over the word `old`: a falling or a parabolic one lands,
-    /// the parabolic one loud (`0x6eb1bf`-`0x6eb1cc`), any other is an event (`0x6eb1f5`). With no
-    /// forward or backward move it does not run out (`0x6eb0e1`), it only [stops](Self::path_stopped).
+    /// the parabolic one loud (`0x6eb1bf`-`0x6eb1cc`), any other is an event (`0x6eb1f5`).
     pub(crate) fn path_ended(&mut self, path: u32, old: u32, b: &MoveBlock) {
         use benilla_movement::spline::{FALLS, PARABOLIC};
-        if old & (move_flags::FORWARD | move_flags::BACKWARD).bits() == 0 {
-            self.path_stopped(path, b);
-        } else if path & (FALLS | PARABOLIC) != 0 {
+        if path & (FALLS | PARABOLIC) != 0 {
             self.landed(old, b, path & PARABOLIC != 0);
         } else {
             self.event(true);
@@ -393,15 +390,13 @@ mod tests {
         assert!(r.due(), "a quiet landing whose move stopped re-picks");
     }
 
-    /// With no forward or backward move a path does not run out (`0x6eb0e1`), it stops: a parabola
-    /// lands (`0x6eae9c`), another tells nothing.
+    /// A path stopped short lands a parabola loud (`0x6eae9c`) and tells nothing of another.
     #[test]
-    fn a_path_with_no_move_on_it_only_stops() {
+    fn a_path_stopped_short_lands_only_a_parabola() {
         use benilla_movement::spline::{FALLS, PARABOLIC};
-        const ROOT: u32 = move_flags::ROOT.bits();
         for (path, loud) in [(0, None), (FALLS, None), (PARABOLIC, Some(true))] {
             let mut r = Repicks::default();
-            r.path_ended(path, ROOT, &word(ROOT));
+            r.path_stopped(path, &word(move_flags::ROOT.bits()));
             let cue = r.take();
             assert!(cue.is_none_or(|c| c.0 == 0), "{path:#x}: no event");
             let landed = cue.and_then(|c| c.1.landed);

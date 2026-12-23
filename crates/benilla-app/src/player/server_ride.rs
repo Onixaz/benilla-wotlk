@@ -546,8 +546,7 @@ fn legacy_seat_ride(
             0
         }
         None if player.server_riding => {
-            // The path's end stops the move, an event of its own (`0x6eb1f5`).
-            player.driven.repick.event(true);
+            // The rider walk tells the path's end (`0x6eb1f5`), a stop's packet its own re-pick.
             player.pos = transform.translation;
             player.face_yaw = yaw_of(transform.rotation);
             player.model_yaw = player.face_yaw;

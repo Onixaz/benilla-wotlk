@@ -62,6 +62,11 @@ pub(crate) struct UnitBody {
 }
 
 impl UnitBody {
+    /// Whether a path moves the body.
+    fn path_live(&self) -> bool {
+        self.path.as_ref().is_some_and(Path::live)
+    }
+
     /// A unit's body from its create (`0x6f1520`): the speeds, the flags zeroed and the status
     /// taken over them, its path copied whole, then the movers list: a still body tries a fall.
     pub(crate) fn created(
@@ -773,6 +778,19 @@ fn entry_of(guid: u64) -> u32 {
     ((guid >> 24) & 0xff_ffff) as u32
 }
 
+/// Holds a body whose frame's gather failed where it was `before`, with the re-picks it had then.
+/// Deviation, the maintainer's call: 12340 moves the body uncollided (`0x75d3c0`). A path that ran
+/// out in the frame keeps its end and stop (`0x6eb0f8`), so it lands once.
+fn hold_unloaded(body: &mut UnitBody, before: MoveBlock, was_live: bool, repicks: Repicks) {
+    if was_live && !body.path_live() {
+        return;
+    }
+    (body.block, body.repick) = (before, repicks);
+    if let Some(p) = &body.path {
+        p.sync(&mut body.block);
+    }
+}
+
 /// Moves every listed body through the frame's update (`0x6f13e0`, which walks the movers list),
 /// from the last frame's time to this one's, and draws it where its block is. A body is moved with
 /// collision only when drawn since its last move; a frame whose gather failed holds it where it
@@ -843,6 +861,7 @@ pub(in crate::net) fn move_spline_units(
         let mut failed = false;
         let mut drew = false;
         let before = body.block;
+        let (was_live, repicks_before) = (body.path_live(), body.repick);
         let stepped = body.listed;
         if stepped {
             moved += 1;
@@ -908,11 +927,7 @@ pub(in crate::net) fn move_spline_units(
             }
             failed = world.failed;
             if failed {
-                // Deviation, the maintainer's call: 12340 moves the body uncollided (`0x75d3c0`).
-                body.block = before;
-                if let Some(p) = &body.path {
-                    p.sync(&mut body.block);
-                }
+                hold_unloaded(body, before, was_live, repicks_before);
             }
             if out.ended {
                 unlist(body, true, world.world);
@@ -1089,11 +1104,26 @@ mod tests {
         body
     }
 
-    /// One frame of `body` from `last` to `now`, drawn or not, as the system runs it.
+    /// One frame of `body` from `last` to `now` over the floor, drawn or not, as the system runs it.
     fn step(body: &mut UnitBody, last: u32, now: u32, drawn: bool) -> Moved {
+        step_over(body, last, now, drawn, &mut floor)
+    }
+
+    /// [`step`] over `source`, a failed gather held as the system holds it.
+    fn step_over(
+        body: &mut UnitBody,
+        last: u32,
+        now: u32,
+        drawn: bool,
+        source: &mut dyn FacetSource,
+    ) -> Moved {
         let mut out = Moved::default();
         let none = |_: u64| None;
-        let mut world = floor;
+        let mut world = Watched {
+            world: source,
+            failed: false,
+        };
+        let (before, was_live, repicks) = (body.block, body.path_live(), body.repick);
         {
             let UnitBody {
                 block,
@@ -1122,6 +1152,9 @@ mod tests {
                 unit: &mut unit,
             }
             .update(now, last);
+        }
+        if world.failed {
+            hold_unloaded(body, before, was_live, repicks);
         }
         if out.ended {
             unlist(body, true, &mut world);
@@ -1409,6 +1442,41 @@ mod tests {
             assert_eq!(told(&mut body.repick), Some(want), "{flags:#x}");
             assert_eq!(path_gait(&body), None);
         }
+    }
+
+    /// A parabola that runs out over ground not in yet lands once and leaves the list
+    /// (`0x6eb0f8`, `0x6f0b78`), whether or not the ground comes in later.
+    #[test]
+    fn a_parabola_ending_over_unloaded_ground_lands_once() {
+        let mut none = |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
+        let mut body = sent(PARABOLIC, &mut floor);
+        let mut landings = 0;
+        for t in (0..4000).step_by(100) {
+            if (1800..2500).contains(&t) {
+                step_over(&mut body, t, t + 100, true, &mut none);
+            } else {
+                step(&mut body, t, t + 100, true);
+            }
+            landings += u32::from(told(&mut body.repick).is_some());
+        }
+        assert_eq!(landings, 1);
+        assert!(!body.path_live() && !body.listed);
+        assert_eq!(body.block.flags & mf::FORWARD, 0);
+        assert!((body.block.position.x - 10.0).abs() < 1e-3);
+    }
+
+    /// A frame held back over ground not in yet tells nothing of the move it undoes, and keeps what
+    /// was told before it.
+    #[test]
+    fn a_held_frame_tells_nothing_of_its_own() {
+        let mut body = sent(0, &mut floor);
+        let (before, mut earlier) = (body.block, Repicks::default());
+        earlier.event(true);
+        body.block.flags = 0;
+        body.repick.stepped(mf::FALLING, &before, true);
+        hold_unloaded(&mut body, before, true, earlier);
+        assert_eq!(body.block.flags, before.flags);
+        assert_eq!(told(&mut body.repick), Some((true, None)));
     }
 
     /// A root in a parabola is set at once, the path not waiting (`0x98c504`), and takes the body off

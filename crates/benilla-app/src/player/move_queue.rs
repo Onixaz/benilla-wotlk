@@ -101,6 +101,8 @@ impl MoveEvent {
             Self::RunMode { .. } => run_mode_repicks(flags),
             Self::StartPitch { .. }
             | Self::StopPitch
+            | Self::PitchToAngle(_)
+            | Self::StopPitchAtAngle
             | Self::Jump
             | Self::Facing(_)
             | Self::Pitch(_)
