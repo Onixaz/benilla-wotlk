@@ -509,6 +509,7 @@ fn push_water_foam(
                 lighting: crate::particles::buffer::EffectLighting::None,
                 anchor: centroid / n as f32,
                 bias: FOAM_BIAS,
+                sort: None,
                 // A few ULPs and no slope, as the patch already ties the water. The nonzero
                 // constant selects `DECAL_WORLD_CLIP`, the world meshes' matrix, so depths agree.
                 raster_bias: crate::sky_order::Rung::FOAM_RASTER,

@@ -171,6 +171,7 @@ pub(super) fn entity_tail(
     host: Option<&PlacementHost>,
     m: &M2Model,
     transform: Transform,
+    sort_group: u64,
     fade: &EmitterFade,
     tag: &SceneTag,
     object: &Arc<WorldObject>,
@@ -195,8 +196,23 @@ pub(super) fn entity_tail(
             SceneTag::None => {}
         }
     }
-    spawn_emitters_for(commands, &m.emitters, transform, host, fade, ents);
-    spawn_ribbons_for(commands, &m.ribbons, transform, host, ents.first().copied());
+    spawn_emitters_for(
+        commands,
+        &m.emitters,
+        transform,
+        sort_group,
+        host,
+        fade,
+        ents,
+    );
+    spawn_ribbons_for(
+        commands,
+        &m.ribbons,
+        transform,
+        sort_group,
+        host,
+        ents.first().copied(),
+    );
     for &e in ents.iter() {
         commands.entity(e).insert((**object).clone());
     }

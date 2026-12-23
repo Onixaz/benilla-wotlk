@@ -312,10 +312,8 @@ pub fn parse_m2_render_submeshes(
             continue;
         }
         let tex_record = model
-            .raw_data
-            .texture_lookup_table
-            .get(batch.texture_combo_index as usize)
-            .and_then(|&ti| model.textures.get(ti as usize));
+            .texture_index(batch.texture_combo_index as usize)
+            .and_then(|ti| model.textures.get(ti as usize));
         // The record's address mode (`flags & 0x1/0x2`); repeat without a record.
         let (wrap_x, wrap_y) = tex_record.map_or((true, true), |t| (t.wrap_x, t.wrap_y));
         let (texture, skin_slot, char_slot, icon_slot) = tex_record
@@ -605,6 +603,7 @@ pub fn parse_m2_render_submeshes(
                 model_depth: model.global_flags & 0x10 != 0,
                 priority_plane: batch.priority_plane(),
                 center: section.sort_center,
+                billboard_pivot: spherical_pivot(model, section.center_bone),
                 radius: section.sort_radius,
                 push: match batch.flags & 3 {
                     0 => 0,
@@ -619,7 +618,12 @@ pub fn parse_m2_render_submeshes(
                 sub.uvs2 = globals
                     .iter()
                     .map(|&g| {
-                        let t = &model.vertices[g as usize].tex_coords2;
+                        let v = &model.vertices[g as usize];
+                        let t = if effect.stage1_t1 {
+                            &v.tex_coords
+                        } else {
+                            &v.tex_coords2
+                        };
                         [t.x, t.y]
                     })
                     .collect();
@@ -654,6 +658,13 @@ fn is_white1_placeholder(bbox_min: [f32; 3], bbox_max: [f32; 3], subs: &[RenderS
                     .as_deref()
                     .is_some_and(|t| t.to_ascii_lowercase().ends_with("white1.blp"))
         })
+}
+
+/// A bone's pivot where the bone is a spherical billboard (`0x08`), else `None`.
+fn spherical_pivot(model: &M2Model, bone: u16) -> Option<[f32; 3]> {
+    let b = model.bones.get(usize::from(bone))?;
+    (BillboardKind::from_bone_flags(b.flags.bits()) == Some(BillboardKind::Spherical))
+        .then_some([b.pivot.x, b.pivot.y, b.pivot.z])
 }
 
 /// How far a model's transparent batches sort from its origin, yards: the reference draws a
@@ -753,10 +764,8 @@ pub fn m2_sequence_visible_textures(model: &M2Model, anim_id: u16) -> Option<Vec
             continue;
         }
         let Some(tex) = model
-            .raw_data
-            .texture_lookup_table
-            .get(b.texture_combo_index as usize)
-            .and_then(|&t| model.textures.get(t as usize))
+            .texture_index(b.texture_combo_index as usize)
+            .and_then(|t| model.textures.get(t as usize))
         else {
             continue;
         };

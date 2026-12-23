@@ -18,7 +18,7 @@ mod visibility;
 pub use batch::{
     BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, OffWorldBatch, SkyboxBatch,
 };
-pub use sort::{M2BatchSort, SortOrigin};
+pub use sort::{EffectKind, EffectSort, M2BatchSort, SortOrigin};
 pub use visibility::is_partial_alpha;
 
 /// Yards of transparent sort bias per authored batch step: a model's coplanar batches tie on one

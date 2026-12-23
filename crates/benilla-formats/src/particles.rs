@@ -256,6 +256,9 @@ pub struct ParticleEmitterDef {
     /// `particleColorIndex` (+0x2a): 11, 12 or 13 takes that set of a display's
     /// [`ParticleColors`] ([`Self::recolored`]).
     pub color_index: u16,
+    /// The priority plane (+0x2e, `0x8340c2`): the cloud's place among its model's transparent
+    /// batches, lower first (`0x821984`).
+    pub priority_plane: i16,
     pub flags: u32,
     pub position: [f32; 3],
     pub bone: u16,
@@ -721,6 +724,7 @@ pub fn parse_m2_particle_emitters(model: &M2Model) -> Result<Vec<ParticleEmitter
             .unwrap_or_default();
         out.push(ParticleEmitterDef {
             color_index: le_u16(bytes, e + 0x2a),
+            priority_plane: le_u16(bytes, e + 0x2e) as i16,
             flags,
             position: le_vec3(bytes, e + 0x08),
             bone: le_u16(bytes, e + 0x14),

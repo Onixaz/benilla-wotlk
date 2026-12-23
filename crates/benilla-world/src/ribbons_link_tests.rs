@@ -52,6 +52,7 @@ fn ribbon_def(texture: Handle<Image>) -> ModelRibbon {
     ModelRibbon {
         def: benilla_formats::RibbonEmitterDef {
             bone: 0,
+            priority_plane: 0,
             position: [0.0; 3],
             texture: None,
             blend: ParticleBlend::Add,
@@ -127,6 +128,7 @@ fn spawn_placed_trail(app: &mut App, at: [f32; 3]) -> (Entity, Entity, Entity) {
                 None,
                 true,
                 Some(host),
+                None,
             )
         })
         .unwrap()
@@ -296,6 +298,7 @@ fn an_attachment_visibility_track_freezes_the_childs_trail_until_shown() {
                 None,
                 false,
                 Some(parent),
+                None,
             )
         })
         .unwrap()
@@ -369,6 +372,7 @@ fn a_linked_units_trail_ticks_and_draws_only_while_the_culls_keep_it() {
                 None,
                 false,
                 Some(unit),
+                None,
             )
         })
         .unwrap()

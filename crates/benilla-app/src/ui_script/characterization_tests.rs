@@ -16118,6 +16118,106 @@ fn another_units_death_logs_once_per_watch_inside_its_update() {
     );
 }
 
+/// Another player's death shows `ERR_PLAYER_DIED_S` ahead of its `UNIT_DIED` (`0x72923a` ->
+/// `0x6dc154`, then `0x72929d`) when it holds a party slot (`0x6dc13a`) and its dead bit is clear
+/// (`0x6dc0f9`-`0x6dc10b`): by the health watch or the destroy's death byte (`0x4d7682`), never by
+/// the dead bit's own watch, which runs with the bit set.
+#[test]
+fn a_party_members_death_shows_its_line_ahead_of_its_log() {
+    use benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS;
+    const MATE: u64 = 0x42;
+    const RAIDER: u64 = 0x43;
+    const STRANGER: u64 = 0x44;
+    const LINE: &str = "CHAT_MSG_SYSTEM Othar has died.";
+    const LOG: &str = "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?";
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // A raid whose `RAIDER` sits in another subgroup, so in no party slot (`0x52d410`).
+    let mut list = group_list(1, &[("Othar", MATE), ("Rald", RAIDER)], MATE, 2);
+    if let SessionEvent::GroupList { members, .. } = &mut list {
+        members[1].flags = 1;
+    }
+    rig.packets(
+        vec![
+            player_create(MATE),
+            name_answer(MATE, "Othar"),
+            player_create(RAIDER),
+            name_answer(RAIDER, "Rald"),
+            player_create(STRANGER),
+            name_answer(STRANGER, "Strang"),
+            list,
+        ],
+        3,
+    );
+    let values = |guid, pairs: &[(u16, u32)]| SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    };
+    let mut step = |events: Vec<SessionEvent>| {
+        let seen = rig.packets(events, 2);
+        // The chat line's trailing arguments carry its running line id.
+        let text = |l: String| l.split("   ").next().unwrap_or_default().to_string();
+        let seen = log_pin(&seen, &["CHAT_MSG_SYSTEM"], &[]);
+        seen.into_iter().map(text).collect::<Vec<_>>()
+    };
+    let life = [(FIELD_UNIT_HEALTH, 500), (FIELD_UNIT_DYNAMIC_FLAGS, 0)];
+
+    assert_eq!(
+        step(vec![values(MATE, &[(FIELD_UNIT_HEALTH, 0)])]),
+        [LINE, LOG],
+        "health's watch"
+    );
+    assert_eq!(
+        step(vec![SessionEvent::DestroyedOnDeath(MATE)]),
+        Vec::<String>::new(),
+        "a destroy at 0 health runs no death"
+    );
+    step(vec![values(MATE, &life)]);
+    assert_eq!(
+        step(vec![values(MATE, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0x20)])]),
+        [LOG],
+        "the dead bit's watch, a feigned death"
+    );
+    assert_eq!(
+        step(vec![values(MATE, &[(FIELD_UNIT_HEALTH, 0)])]),
+        [LOG],
+        "already flagged dead"
+    );
+    step(vec![values(MATE, &life)]);
+    assert_eq!(
+        step(vec![values(
+            MATE,
+            &[(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_DYNAMIC_FLAGS, 0x20)]
+        )]),
+        [LOG, LOG],
+        "flagged in the same update: health's watch reads the new bit"
+    );
+    for (guid, name) in [(RAIDER, "Rald"), (STRANGER, "Strang")] {
+        let log = format!("COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED {name} ?");
+        assert_eq!(
+            step(vec![values(guid, &[(FIELD_UNIT_HEALTH, 0)])]),
+            [log.as_str()],
+            "{name} is in no party slot"
+        );
+        step(vec![values(guid, &life)]);
+        assert_eq!(
+            step(vec![SessionEvent::DestroyedOnDeath(guid)]),
+            [log.as_str()],
+            "{name} is in no party slot"
+        );
+    }
+    step(vec![values(MATE, &life)]);
+    assert_eq!(
+        step(vec![
+            SessionEvent::DestroyedOnDeath(MATE),
+            SessionEvent::ObjectDestroyed(MATE),
+        ]),
+        [LINE, LOG],
+        "the destroy's death byte"
+    );
+}
+
 /// A unit's dynamic flags watch (`0x740570`) triggers Looting when bit 0 rises (`0x7405af`), in
 /// the update's handler ahead of the next packet's events, on a living unit as on a dead one; in
 /// field order it follows health's death (`0x73f330`) and leads the dead bit's (`0x740623`).

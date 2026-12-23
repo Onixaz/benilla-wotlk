@@ -29,6 +29,27 @@ pub struct DecalFrame {
 }
 
 impl DecalFrame {
+    fn is_empty(&self) -> bool {
+        self.max_x - self.min_x <= 0.0 || self.max_z - self.min_z <= 0.0
+    }
+
+    /// The rect's world corners in x and z, in `(min_x, min_z)`, `(max_x, min_z)`,
+    /// `(min_x, max_z)`, `(max_x, max_z)` order: the inverse of [`Self::in_frame`].
+    pub(crate) fn corners(&self) -> [Vec2; 4] {
+        [
+            (self.min_x, self.min_z),
+            (self.max_x, self.min_z),
+            (self.min_x, self.max_z),
+            (self.max_x, self.max_z),
+        ]
+        .map(|(x, z)| {
+            Vec2::new(
+                self.center.x + x * self.cos + z * self.sin,
+                self.center.z + z * self.cos - x * self.sin,
+            )
+        })
+    }
+
     /// In-frame horizontal coordinates of a world point (the same −θ rotation the UVs use).
     fn in_frame(&self, p: Vec3) -> (f32, f32) {
         let (dx, dz) = (p.x - self.center.x, p.z - self.center.z);
@@ -44,7 +65,7 @@ impl DecalFrame {
     }
 
     /// The world-axis-aligned gather AABB bounding the rotated box (for the BVH broad phase).
-    fn gather_aabb(&self) -> ParryAabb {
+    pub(crate) fn gather_aabb(&self) -> ParryAabb {
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for (x, z) in [
             (self.min_x, self.min_z),
@@ -83,43 +104,123 @@ pub(crate) fn project_decal(
     alpha: impl Fn(Vec3) -> f32,
     uv: impl Fn(f32, f32) -> [f32; 2],
 ) -> bool {
-    let gather = frame.gather_aabb();
-    if frame.max_x - frame.min_x <= 0.0 || frame.max_z - frame.min_z <= 0.0 {
+    if frame.is_empty() {
         return false;
     }
     let start = out.len();
+    for_each_surface_tri(surfaces, &frame.gather_aabb(), |tri| {
+        emit_tri(out, tri, frame, &alpha, &uv);
+    });
+    out.len() > start
+}
+
+/// Every receiving triangle whose bounds meet `gather`.
+fn for_each_surface_tri(
+    surfaces: &Query<&Collider, With<GroundDecalSurface>>,
+    gather: &ParryAabb,
+    mut f: impl FnMut([Vec3; 3]),
+) {
     for collider in surfaces {
         // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
         let Some(trimesh) = collider.shape().as_trimesh() else {
             continue;
         };
-        if !trimesh.local_aabb().intersects(&gather) {
+        if !trimesh.local_aabb().intersects(gather) {
             continue;
         }
-        for i in trimesh.bvh().intersect_aabb(&gather) {
+        for i in trimesh.bvh().intersect_aabb(gather) {
             let tri = trimesh.triangle(i);
-            let (poly, n) = clip_to_frame([tri.a, tri.b, tri.c], frame);
-            if n < 3 {
-                continue;
-            }
-            let vert = |p: Vec3| {
-                let (u, v) = frame.in_frame(p);
-                let a = alpha(Vec3::new(u, p.y - frame.center.y, v));
-                EffectVertex {
-                    pos: p.to_array(),
-                    uv: uv(u, v),
-                    color: [1.0, 1.0, 1.0, a],
-                }
-            };
-            // Fan-unrolled: the stream is a triangle list with no shared vertices.
-            for k in 1..n - 1 {
-                out.push(vert(poly[0]));
-                out.push(vert(poly[k]));
-                out.push(vert(poly[k + 1]));
-            }
+            f([tri.a, tri.b, tri.c]);
         }
     }
-    out.len() > start
+}
+
+/// Clip one triangle to the frame and push what is left.
+fn emit_tri(
+    out: &mut Vec<EffectVertex>,
+    tri: [Vec3; 3],
+    frame: &DecalFrame,
+    alpha: &impl Fn(Vec3) -> f32,
+    uv: &impl Fn(f32, f32) -> [f32; 2],
+) {
+    let (poly, n) = clip_to_frame(tri, frame);
+    if n < 3 {
+        return;
+    }
+    let vert = |p: Vec3| {
+        let (u, v) = frame.in_frame(p);
+        let a = alpha(Vec3::new(u, p.y - frame.center.y, v));
+        EffectVertex {
+            pos: p.to_array(),
+            uv: uv(u, v),
+            color: [1.0, 1.0, 1.0, a],
+        }
+    };
+    // Fan-unrolled: the stream is a triangle list with no shared vertices.
+    for k in 1..n - 1 {
+        out.push(vert(poly[0]));
+        out.push(vert(poly[k]));
+        out.push(vert(poly[k + 1]));
+    }
+}
+
+/// The receiving triangles around a decal that grows, slides or spins, gathered over a box larger
+/// than it needs, so most frames re-clip without walking the surfaces.
+#[derive(Default)]
+pub(crate) struct GroundPatch {
+    tris: Vec<[Vec3; 3]>,
+    /// The gathered box and the receiving-surface count it was gathered from.
+    covers: Option<(ParryAabb, usize)>,
+}
+
+impl GroundPatch {
+    /// The gathered box over the needed one, per axis.
+    const MARGIN: f32 = 1.5;
+
+    /// Gather `need` with the margin unless it is held already; whether it walked.
+    pub(crate) fn cover(
+        &mut self,
+        surfaces: &Query<&Collider, With<GroundDecalSurface>>,
+        surface_count: usize,
+        need: ParryAabb,
+    ) -> bool {
+        if !self
+            .covers
+            .as_ref()
+            .is_some_and(|(b, count)| *count == surface_count && b.contains(&need))
+        {
+            let half = need.half_extents() * Self::MARGIN;
+            let wide = ParryAabb::new(need.center() - half, need.center() + half);
+            self.tris.clear();
+            for_each_surface_tri(surfaces, &wide, |tri| self.tris.push(tri));
+            self.covers = Some((wide, surface_count));
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn tris(&self) -> &[[Vec3; 3]] {
+        &self.tris
+    }
+
+    /// [`project_decal`] through the patch.
+    pub(crate) fn project(
+        &mut self,
+        out: &mut Vec<EffectVertex>,
+        surfaces: &Query<&Collider, With<GroundDecalSurface>>,
+        surface_count: usize,
+        frame: &DecalFrame,
+        alpha: impl Fn(Vec3) -> f32,
+        uv: impl Fn(f32, f32) -> [f32; 2],
+    ) {
+        if frame.is_empty() {
+            return;
+        }
+        self.cover(surfaces, surface_count, frame.gather_aabb());
+        for &tri in &self.tris {
+            emit_tri(out, tri, frame, &alpha, &uv);
+        }
+    }
 }
 
 /// Sutherland-Hodgman clip of a triangle to the frame's box, in the rotated frame so UVs stay in
@@ -138,8 +239,22 @@ fn clip_to_frame(tri: [Vec3; 3], frame: &DecalFrame) -> ([Vec3; 9], usize) {
     ];
     // A convex clip adds at most one vertex per plane, so 3 + 6 = 9 bounds both stack buffers.
     let mut poly = [Vec3::ZERO; 9];
-    let mut next = [Vec3::ZERO; 9];
     poly[..3].copy_from_slice(&tri);
+    // Most triangles lie wholly inside the box, or wholly past one plane of it.
+    let at = tri.map(|p| {
+        let (x, z) = frame.in_frame(p);
+        Vec3::new(x, p.y, z)
+    });
+    let lo = Vec3::new(frame.min_x, frame.center.y + frame.min_y, frame.min_z);
+    let hi = Vec3::new(frame.max_x, frame.center.y + frame.max_y, frame.max_z);
+    let (tri_lo, tri_hi) = (at[0].min(at[1]).min(at[2]), at[0].max(at[1]).max(at[2]));
+    if tri_hi.cmplt(lo).any() || tri_lo.cmpgt(hi).any() {
+        return (poly, 0);
+    }
+    if tri_lo.cmpge(lo).all() && tri_hi.cmple(hi).all() {
+        return (poly, 3);
+    }
+    let mut next = [Vec3::ZERO; 9];
     let mut len = 3;
     for dist in planes {
         let mut out = 0;
@@ -242,6 +357,68 @@ mod tests {
                 Vec3::new(0.0, 0.0, 0.5),
             ]
         );
+    }
+
+    /// A growing, turning decal through its kept patch covers what a fresh walk does each step, and
+    /// a changed surface count gathers again.
+    #[test]
+    fn a_kept_patch_projects_what_a_fresh_walk_does() {
+        use bevy::ecs::system::SystemState;
+        // A bumpy 40 × 40 grid of 1 yd cells.
+        let height = |x: i32, z: i32| ((x * 7 + z * 13) % 5) as f32 * 0.2;
+        let mut verts = Vec::new();
+        for z in -20..=20 {
+            verts.extend((-20..=20).map(|x| Vec3::new(x as f32, height(x, z), z as f32)));
+        }
+        let mut faces = Vec::new();
+        for z in 0..40u32 {
+            for x in 0..40u32 {
+                let i = z * 41 + x;
+                faces.extend([[i, i + 41, i + 1], [i + 1, i + 41, i + 42]]);
+            }
+        }
+        let mut world = World::new();
+        world.spawn((Collider::trimesh(verts, faces), GroundDecalSurface));
+        let mut state: SystemState<Query<&Collider, With<GroundDecalSurface>>> =
+            SystemState::new(&mut world);
+        let surfaces = state.get(&world);
+        let mut patch = GroundPatch::default();
+        let mut gathers = 0;
+        for step in 1..=60 {
+            let half = 1.0 + step as f32 * 0.1;
+            let (sin, cos) = (step as f32 * 0.05).sin_cos();
+            let frame = DecalFrame {
+                center: Vec3::new(1.3, 0.4, -2.1),
+                sin,
+                cos,
+                min_x: -half,
+                max_x: half,
+                min_z: -half,
+                max_z: half,
+                min_y: -2.0 * half,
+                max_y: 2.0 * half,
+            };
+            let before = patch.covers.map(|(b, _)| b);
+            let (mut kept, mut fresh) = (Vec::new(), Vec::new());
+            patch.project(&mut kept, &surfaces, 1, &frame, |p| p.y, |x, z| [x, z]);
+            project_decal(&mut fresh, &surfaces, &frame, |p| p.y, |x, z| [x, z]);
+            gathers += usize::from(before != patch.covers.map(|(b, _)| b));
+            // The walk's order follows the gathered box, so the triangles compare as a set.
+            let sorted = |v: &[EffectVertex]| {
+                let mut tris: Vec<Vec<u32>> = v
+                    .chunks(3)
+                    .map(|t| bytemuck::cast_slice::<_, u32>(t).to_vec())
+                    .collect();
+                tris.sort_unstable();
+                tris
+            };
+            assert!(!fresh.is_empty());
+            assert_eq!(sorted(&kept), sorted(&fresh), "step {step}");
+        }
+        assert!(gathers < 15, "{gathers} walks in 60 steps");
+        let (mut out, frame) = (Vec::new(), frame());
+        patch.project(&mut out, &surfaces, 2, &frame, |_| 1.0, |x, z| [x, z]);
+        assert_eq!(patch.covers.map(|(_, count)| count), Some(2));
     }
 
     #[test]

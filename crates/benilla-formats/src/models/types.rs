@@ -312,6 +312,9 @@ pub struct BatchSort {
     pub priority_plane: i8,
     /// The section's sort centre (`+0x20`), model space, carried by its centre bone.
     pub center: [f32; 3],
+    /// The pivot [`Self::center`] turns about with the view, on a spherical billboard bone: its
+    /// model X then points at the eye, so a centre ahead of the pivot sorts nearer from anywhere.
+    pub billboard_pivot: Option<[f32; 3]>,
     /// The section's sort radius (`+0x2c`), the push along the view ray.
     pub radius: f32,
     /// Batch flags `& 3`: 1 pushes the centre toward the eye, 2 away, 0 not at all.
@@ -391,8 +394,9 @@ pub struct Combiner {
     pub wrap2: (bool, bool),
     /// Stage 0 reads the second UV set (`Diffuse_T2`).
     pub stage0_t2: bool,
-    /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`), else the second UV set
-    /// (`Diffuse_T1_T2`).
+    /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`), else [`RenderSubmesh::uvs2`]: the
+    /// second UV set (`Diffuse_T1_T2`), or the first over a sphere-mapped stage 0
+    /// (`Diffuse_Env_T2`).
     pub stage1_env: bool,
     /// Stage 1's texture transform, `None` where it holds still or reads the sphere map.
     pub uv1: Option<StageUv>,
@@ -452,8 +456,8 @@ impl CombinerOp {
 
 /// A flat ground-plane quad: four vertices on one horizontal plane at or just above z = 0 (hover
 /// ≤ [`GROUND_HOVER_MAX`]), an axis-aligned XY rectangle wholly on one bone, as ground-ring spells
-/// author them (Battle Shout's crescents). The reference draws them as geometry slopes bury.
-/// Deviation: the fx lane redraws them as projected decals (`ground_fx`) so they drape the terrain.
+/// author them (Battle Shout's crescents). The fx lane (`ground_fx`) redraws them as projected
+/// decals, which 12340 does for a batch with flag `0x4` alone ([`BatchSort::projected`]).
 #[derive(Debug, Clone, Copy)]
 pub struct GroundQuad {
     /// Posed through the joint's matrix × the bone's inverse bind pose, as a skinned vertex.
