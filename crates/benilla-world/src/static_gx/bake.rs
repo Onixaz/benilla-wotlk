@@ -7,6 +7,8 @@ use bevy::camera::primitives::Aabb;
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
 use bevy::prelude::*;
 
+use crate::ext_shadow::Scenery;
+
 use super::{
     render, GxItem, StaticGx, ATTRIBUTE_GX_ANCHOR, ATTRIBUTE_GX_WORD, IDLE_FRAMES,
     MAX_DIRTY_FRAMES, REBAKE_FRAMES,
@@ -291,8 +293,9 @@ fn bake_cell(items: &[GxItem], meshes: &mut Assets<Mesh>) -> render::GxCellDraw 
             sidn: item.wmo.as_ref().map_or([0; 3], |w| w.sidn),
             unified: item.wmo.as_ref().and_then(|w| w.unified),
             slot: item.prop.as_ref().and_then(|p| p.slot).unwrap_or(0),
-            casts: item.wmo.as_ref().is_none_or(|w| !w.interior)
-                && sub.shadow.cast != benilla_formats::ShadowCast::Never,
+            casts: (item.wmo.as_ref().is_none_or(|w| !w.interior)
+                && sub.shadow.cast != benilla_formats::ShadowCast::Never)
+                .then(|| Scenery::of(&sub.shadow, item.transform.scale.x)),
         });
     }
     // The shader rebuilds world = v + origin. The origin is the f32-rounded centre and the

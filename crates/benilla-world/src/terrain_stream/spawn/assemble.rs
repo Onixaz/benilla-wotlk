@@ -486,6 +486,8 @@ pub fn spawn_model_entities(
             if crate::terrain_stream::merge::merge_enabled()
                 && !shared_geometry[batch_idx]
                 && class.merges()
+                // A blob is still scenery to the shadow maps (`ext_shadow::Scenery`).
+                && !sub.geometry.shadow.moves
                 // Faders merge only under `WOW_MERGE_FADERS=1`: a fader blob's depth write hides
                 // the per-entity faders behind its translucent pixels.
                 && (class.never_fade

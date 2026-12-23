@@ -14,8 +14,12 @@
 //! - What casts (`0x7bb9d0`, `0x7bc890`, `0x7bcf20`; `0x7bbc50` draws map-object groups and M2
 //!   batches alone, so terrain never casts): a map entity (a unit or GameObject) whose bounding
 //!   sphere reaches the band's floor of 0.25, 2 or 10 yd; a WMO group flagged exterior; doodads.
-//!   Modes 3 and 4 keep units out of the bands (query flags 8); mode 5 lets each band skip what
-//!   lies wholly inside the next-inner map's box, which holds it already.
+//!   Modes 3 and 4 split them: the dynamic map takes units and scenery that moves, under 25 yd in
+//!   radius (query flags 5), the bands scenery that stays still (flags 8); a unit is none, a
+//!   GameObject is scenery like a doodad ([`Scenery`]). A building stands still until an object
+//!   moves it, and then it and its props move, whatever their size ([`MovedObject`]). Mode 5 puts
+//!   every caster in every map (flags 13) and lets each band skip what lies wholly inside the
+//!   next-inner map's box, which holds it already.
 //! - Modes 3 and 4 keep each band's map until its viewer moves past the update distance, double
 //!   buffered and redrawn over 9 or 25 frames; mode 5 redraws every band every frame.
 //!
@@ -46,12 +50,13 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_formats::{ModelBlend, ShadowCast};
+use benilla_formats::{ModelBlend, ShadowCast, ShadowRule};
 
+use crate::billboard::BillboardCard;
 use crate::interact::PickMesh;
 use crate::model_render::{ModelKind, ModelPart};
 use crate::view::{Viewer, WorldCamera};
-use crate::world_unit::WorldUnit;
+use crate::world_unit::{MovedObject, WorldUnit};
 
 /// The live `extShadowQuality` mode, 0 to [`SHADOW_MODE_MAX`]; 0 is the blob shadow alone.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,6 +89,9 @@ pub const BAND_CELL: [f32; 3] = [2.0, 4.0, 16.0];
 /// (`0x7bb9d0`, `0x7ba8f0`); doodads and map objects take no floor.
 pub(crate) const DYN_MIN_RADIUS: f32 = 0.25;
 pub(crate) const BAND_MIN_RADIUS: [f32; 3] = [0.25, 2.0, 10.0];
+/// The largest bounding-sphere radius the dynamic map takes at modes 3 and 4 (`0xa2e868`, where the
+/// query holds flag 4 and not 8: `0x7bb9e7`, `0x7ba90a`). A moving caster past it is in no map.
+pub(crate) const DYN_MAX_RADIUS: f32 = 25.0;
 /// The longest a held band goes undrawn at modes 3 and 4 (module note, "Deviation").
 pub(crate) const BAND_REFRESH_SECS: [f32; 3] = [0.25, 0.5, 1.0];
 /// A held band redraws once the shadow sun turns more than about half a degree from the one it was
@@ -195,9 +203,9 @@ pub(crate) fn inside_map(clip_from_world: &Mat4, center: Vec3, half: Vec3) -> bo
 }
 
 /// Where this frame's maps take a map entity from (`0x7bb9d0`): no map at mode 0, the dynamic one
-/// alone while the bands leave map entities out (query flags 8), the bands too at mode 5. The scene
-/// cull reads it, ahead of the maps' placing ([`place_cascades`]), so it reaches as far as a map's
-/// centre may still snap.
+/// at modes 1 and 2, the bands too at mode 5, and at modes 3 and 4 the bands for an object alone
+/// (query flags 8, still scenery). The scene cull reads it, ahead of the maps' placing
+/// ([`place_cascades`]), so it reaches as far as a map's centre may still snap.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Debug)]
 pub struct EntityCasts {
     mode: u8,
@@ -222,9 +230,20 @@ impl EntityCasts {
         has_bands(self.mode)
     }
 
-    /// Whether a map entity's sphere reaches a map's box across the light, past its radius floor;
-    /// `eye` is the camera.
+    /// Whether a unit's sphere reaches a map's box across the light, past its radius floor; `eye` is
+    /// the camera.
     pub fn takes(&self, eye: Vec3, centre: Vec3, radius: f32) -> bool {
+        self.reaches(eye, centre, radius, self.mode >= SHADOW_MODE_MAX, true)
+    }
+
+    /// [`Self::takes`] for a GameObject, which the maps gather as scenery (`0x7bbb37`-`0x7bbb45`).
+    /// One that is `moved` ([`MovedObject`]) is no map entity but a doodad or a building of the map
+    /// (`0x711a10`), which no floor holds.
+    pub fn takes_object(&self, eye: Vec3, centre: Vec3, radius: f32, moved: bool) -> bool {
+        self.reaches(eye, centre, radius, self.bands(), !moved)
+    }
+
+    fn reaches(&self, eye: Vec3, centre: Vec3, radius: f32, bands: bool, floors: bool) -> bool {
         if !self.any() {
             return false;
         }
@@ -232,10 +251,11 @@ impl EntityCasts {
         let across = (off - self.dir * off.dot(self.dir)).length();
         // The box is square, turned about the light: its corners bound it.
         let reaches = |half: f32, snap: f32, floor: f32| {
-            radius >= floor && across <= std::f32::consts::SQRT_2 * half + radius + snap
+            (!floors || radius >= floor)
+                && across <= std::f32::consts::SQRT_2 * half + radius + snap
         };
         reaches(DYN_RADIUS, 1.0, DYN_MIN_RADIUS)
-            || (self.mode >= SHADOW_MODE_MAX
+            || (bands
                 && (0..3).any(|b| {
                     let snap = BAND_CELL[b] * 3f32.sqrt();
                     reaches(BAND_RADIUS[b], snap, BAND_MIN_RADIUS[b])
@@ -272,6 +292,29 @@ struct HeldBand {
 #[derive(Resource, Default)]
 struct HeldBands([Option<HeldBand>; 3]);
 
+/// A caster that is no unit, as the queries split them at modes 3 and 4 (`0x7bbb37`, `0x7bcb3b`,
+/// `0x7bd12e`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Scenery {
+    /// A model without an animated bone, or a building that stands: flag 8.
+    Still,
+    /// A model with one, or a building an object has moved and its props ([`MovedObject`]): flag 4.
+    Moving,
+    /// A model with one, larger than [`DYN_MAX_RADIUS`].
+    MovingLarge,
+}
+
+impl Scenery {
+    /// The class of a placed model at `scale`.
+    pub(crate) fn of(rule: &ShadowRule, scale: f32) -> Self {
+        match (rule.moves, rule.radius * scale > DYN_MAX_RADIUS) {
+            (false, _) => Self::Still,
+            (true, false) => Self::Moving,
+            (true, true) => Self::MovingLarge,
+        }
+    }
+}
+
 /// What the maps take this frame, set with the cascades and read by every caster pass.
 #[derive(Resource, Clone, Copy, PartialEq, ExtractResource)]
 pub(crate) struct ShadowPlan {
@@ -279,8 +322,8 @@ pub(crate) struct ShadowPlan {
     draw: [bool; 4],
     /// Mode 5: a band skips a caster wholly inside the next-inner map's box (`0x874890`).
     pub(crate) exclude_inner: bool,
-    /// Modes 3 and 4: the bands take no map entity (query flags 8).
-    bands_static: bool,
+    /// Modes 3 and 4: units and moving scenery in the dynamic map, still scenery in the bands.
+    split: bool,
 }
 
 impl Default for ShadowPlan {
@@ -288,7 +331,7 @@ impl Default for ShadowPlan {
         Self {
             draw: [true; 4],
             exclude_inner: false,
-            bands_static: false,
+            split: false,
         }
     }
 }
@@ -298,6 +341,30 @@ impl ShadowPlan {
     pub(crate) fn draws(&self, i: usize) -> bool {
         self.draw.get(i).copied().unwrap_or(true)
     }
+
+    /// Whether cascade `i` takes a piece of scenery.
+    pub(crate) fn takes_scenery(&self, i: usize, scenery: Scenery) -> bool {
+        !self.split
+            || match i {
+                0 => scenery == Scenery::Moving,
+                _ => scenery == Scenery::Still,
+            }
+    }
+
+    /// Whether cascade `i` takes a unit whose bounding sphere has `radius` (`None` unknown): past
+    /// the map's floor, and at modes 3 and 4 in the dynamic map alone, under its ceiling.
+    fn takes_unit(&self, i: usize, radius: Option<f32>) -> bool {
+        past_floor(i, radius)
+            && (!self.split || i == 0 && radius.is_none_or(|r| r <= DYN_MAX_RADIUS))
+    }
+}
+
+/// Whether a map entity's bounding sphere reaches cascade `i`'s floor; an unknown one passes.
+fn past_floor(i: usize, radius: Option<f32>) -> bool {
+    let floor = i
+        .checked_sub(1)
+        .map_or(DYN_MIN_RADIUS, |b| BAND_MIN_RADIUS[b]);
+    radius.is_none_or(|r| r >= floor)
 }
 
 pub(crate) fn plugin(app: &mut App) {
@@ -343,7 +410,7 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            trim_band_casters
+            trim_casters
                 .in_set(crate::schedule::WorldWork::Render)
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
@@ -547,7 +614,7 @@ fn place_cascades(
     let mut next = ShadowPlan {
         draw: [true; 4],
         exclude_inner: mode >= 5,
-        bands_static: has_bands(mode) && mode < 5,
+        split: has_bands(mode) && mode < 5,
     };
     let mut maps = Vec::with_capacity(4);
     maps.push(map_cascade(dyn_center(at, size), DYN_RADIUS, dir, size));
@@ -660,7 +727,7 @@ fn narrow_cascade_frusta(
             for (i, (map, frustum)) in maps.iter().zip(view_frusta.iter_mut()).enumerate() {
                 if !plan.draws(i) {
                     *frustum = empty_frustum();
-                } else if i > 0 && plan.bands_static {
+                } else if i > 0 && plan.split {
                     continue;
                 } else if let Some(narrowed) = narrowed_cull(&map.clip_from_world, &corners, pad) {
                     *frustum = narrowed;
@@ -710,33 +777,92 @@ fn narrowed_cull(
     ))
 }
 
-/// Drop from each band the casters the reference's gather leaves out of it (`0x7bb9d0`): every one
-/// in a held band; a map entity's part under the band's radius floor (the dynamic map's too) or,
-/// at modes 3 and 4, any; at mode 5 one wholly inside the next-inner map's box. A skinned part
-/// carries no `Aabb` (`NoFrustumCulling`), and the caster fill admits it to every cascade, so the owner test
-/// must not need one: a held band would otherwise keep the body where it stood when drawn.
+/// The map entity a part belongs to.
+struct Owner {
+    /// A PC or NPC body; a GameObject is scenery to the maps.
+    unit: bool,
+    /// Its bounding-sphere radius, when its box is known.
+    radius: Option<f32>,
+}
+
+/// Drop from each map the casters the reference's gather leaves out of it (`0x7bb9d0`, `0x7bc890`,
+/// `0x7bcf20`): every one from a held band; a map entity under the map's radius floor; at modes 3
+/// and 4 the ones the split keeps elsewhere ([`ShadowPlan::takes_scenery`]); at mode 5 one wholly
+/// inside the next-inner map's box. A skinned part carries no `Aabb` (`NoFrustumCulling`), and the
+/// caster fill admits it to every cascade, so the owner test must not need one: a held band would otherwise
+/// keep the body where it stood when drawn.
 #[allow(clippy::type_complexity)]
-fn trim_band_casters(
+fn trim_casters(
     plan: Res<ShadowPlan>,
     mut lights: Query<(&Cascades, &mut CascadesVisibleEntities), With<ShadowLight>>,
-    parts: Query<(Option<&Aabb>, &GlobalTransform, Option<&ModelPart>)>,
+    parts: Query<(
+        Option<&Aabb>,
+        &GlobalTransform,
+        Option<&ModelPart>,
+        Option<&PickMesh>,
+        Option<&BillboardCard>,
+    )>,
     parents: Query<&ChildOf>,
     units: Query<(&WorldUnit, &GlobalTransform)>,
+    moved_objects: Query<(), With<MovedObject>>,
 ) {
-    // The map entity owning a part, and its bounding-sphere radius when its box is known.
-    let owner = |mut e: Entity, part: Option<&ModelPart>| -> Option<Option<f32>> {
-        if part.is_some_and(|p| matches!(p.kind, ModelKind::Doodad | ModelKind::Wmo)) {
-            return None;
+    // A card is a world root: it belongs with the model it follows.
+    let body = |e: Entity, card: Option<&BillboardCard>| {
+        card.and_then(BillboardCard::follows).unwrap_or(e)
+    };
+    // By the object it belongs to, not one that object rides.
+    let moved = |mut e: Entity| -> bool {
+        loop {
+            if moved_objects.contains(e) {
+                return true;
+            }
+            match parents.get(e) {
+                Ok(up) if !units.contains(e) => e = up.parent(),
+                _ => return false,
+            }
         }
+    };
+    let owner = |mut e: Entity| -> Option<Owner> {
         loop {
             if let Ok((unit, t)) = units.get(e) {
                 let scale = t.affine().matrix3.col(0).length();
-                return Some(
-                    unit.bound
+                return Some(Owner {
+                    unit: unit.wades,
+                    radius: unit
+                        .bound
                         .map(|b| Vec3::from(b.half_extents).length() * unit.scale * scale),
-                );
+                });
             }
             e = parents.get(e).ok()?.parent();
+        }
+    };
+    let still = ShadowRule::default();
+    let takes = |i: usize,
+                 e: Entity,
+                 t: &GlobalTransform,
+                 part: Option<&ModelPart>,
+                 mesh: Option<&PickMesh>| {
+        let doodad = part.is_some_and(|p| p.kind == ModelKind::Doodad);
+        let rule = mesh.map_or(&still, |m| &m.0.shadow);
+        let scenery = || Scenery::of(rule, t.affine().matrix3.col(0).length());
+        // A building's batch by its mesh: an object's building draws as a GameObject. It and its
+        // props go by the building's own flag, whatever moves in them and however large
+        // (`0x7bc8ec`-`0x7bc920`).
+        if mesh.is_some_and(|m| m.0.wmo_batch.is_some()) || doodad && moved(e) {
+            let class = if moved(e) {
+                Scenery::Moving
+            } else {
+                Scenery::Still
+            };
+            return plan.takes_scenery(i, class);
+        }
+        // A doodad is its own caster, on an object's building too, and no floor holds it; nor a
+        // lift's or a trapdoor's model, which 12340 makes a doodad (`0x711a10`).
+        let owner = if doodad || moved(e) { None } else { owner(e) };
+        match owner {
+            Some(o) if o.unit => plan.takes_unit(i, o.radius),
+            Some(o) => past_floor(i, o.radius) && plan.takes_scenery(i, scenery()),
+            None => plan.takes_scenery(i, scenery()),
         }
     };
     for (cascades, mut visible) in &mut lights {
@@ -749,19 +875,13 @@ fn trim_band_casters(
                     list.entities.clear();
                     continue;
                 }
-                let floor = i
-                    .checked_sub(1)
-                    .map_or(DYN_MIN_RADIUS, |b| BAND_MIN_RADIUS[b]);
                 let inner = (plan.exclude_inner && i > 0).then(|| maps[i - 1].clip_from_world);
-                let units_out = plan.bands_static && i > 0;
                 list.entities.retain(|&e| {
-                    let Ok((aabb, t, part)) = parts.get(e) else {
+                    let Ok((aabb, t, part, mesh, card)) = parts.get(e) else {
                         return true;
                     };
-                    if let Some(radius) = owner(e, part) {
-                        if units_out || radius.is_some_and(|r| r < floor) {
-                            return false;
-                        }
+                    if !takes(i, body(e, card), t, part, mesh) {
+                        return false;
                     }
                     let (Some(inner), Some(aabb)) = (inner, aabb) else {
                         return true;
@@ -921,6 +1041,55 @@ mod tests {
         assert!(units_only(1) && units_only(2) && !units_only(0) && !units_only(3));
     }
 
+    /// The plan of a mode, as [`place_cascades`] makes it.
+    fn plan(mode: u8) -> ShadowPlan {
+        ShadowPlan {
+            draw: [true; 4],
+            exclude_inner: mode >= 5,
+            split: has_bands(mode) && mode < 5,
+        }
+    }
+
+    /// At modes 3 and 4 scenery that moves is in the dynamic map alone, and in none when it is
+    /// larger than 25 yd; what stands still is in the bands alone. Mode 5 takes every one in every
+    /// map.
+    #[test]
+    fn moving_scenery_casts_in_the_near_map_and_still_scenery_in_the_bands() {
+        let model = |moves, radius| ShadowRule {
+            moves,
+            radius,
+            ..default()
+        };
+        assert_eq!(Scenery::of(&model(false, 90.0), 1.0), Scenery::Still);
+        assert_eq!(Scenery::of(&model(true, 25.0), 1.0), Scenery::Moving);
+        assert_eq!(Scenery::of(&model(true, 13.0), 2.0), Scenery::MovingLarge);
+        assert_eq!(Scenery::of(&model(true, 40.0), 0.5), Scenery::Moving);
+        let maps = |mode, s| [0, 1, 2, 3].map(|i| plan(mode).takes_scenery(i, s));
+        for mode in [3, 4] {
+            assert_eq!(maps(mode, Scenery::Moving), [true, false, false, false]);
+            assert_eq!(maps(mode, Scenery::Still), [false, true, true, true]);
+            assert_eq!(maps(mode, Scenery::MovingLarge), [false; 4]);
+        }
+        for s in [Scenery::Still, Scenery::Moving, Scenery::MovingLarge] {
+            assert_eq!(maps(5, s), [true; 4], "{s:?}");
+        }
+    }
+
+    /// A unit meets each map's floor, and at modes 3 and 4 the dynamic map's 25 yd ceiling.
+    #[test]
+    fn a_unit_casts_between_the_floor_and_the_ceiling() {
+        let maps = |mode, r| [0, 1, 2, 3].map(|i| plan(mode).takes_unit(i, r));
+        for mode in [3, 4] {
+            assert_eq!(maps(mode, Some(1.0)), [true, false, false, false]);
+            assert_eq!(maps(mode, Some(0.2)), [false; 4]);
+            assert_eq!(maps(mode, Some(26.0)), [false; 4]);
+            assert_eq!(maps(mode, None), [true, false, false, false]);
+        }
+        assert_eq!(maps(5, Some(1.0)), [true, true, false, false]);
+        assert_eq!(maps(5, Some(26.0)), [true; 4]);
+        assert!(plan(1).takes_unit(0, Some(26.0)));
+    }
+
     /// Who casts by flag and blend, and the caster shader's bits for the two flags.
     #[test]
     fn a_part_casts_by_its_flags_before_its_blend() {
@@ -1075,6 +1244,222 @@ mod tests {
         for mut cam in &mut cams {
             cam.is_active = on.0;
         }
+    }
+
+    /// An object behind the camera still casts in the bands at modes 3 and 4, where a unit does not.
+    #[test]
+    fn the_scene_cull_keeps_an_object_for_the_bands() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let takes = |mode| {
+            let casts = EntityCasts::new(mode, Vec3::NEG_Y, Some(Vec3::ZERO));
+            let of = |radius| {
+                (
+                    casts.takes(Vec3::ZERO, at, radius),
+                    casts.takes_object(Vec3::ZERO, at, radius, false),
+                )
+            };
+            (of(12.0), of(0.5))
+        };
+        for mode in 0..=2 {
+            assert_eq!(takes(mode), ((false, false), (false, false)), "mode {mode}");
+        }
+        for mode in [3, 4] {
+            assert_eq!(takes(mode), ((false, true), (false, false)), "mode {mode}");
+        }
+        assert_eq!(takes(5), ((true, true), (false, false)));
+    }
+
+    /// A lift is a doodad to the maps, with no floor: the 640 yd band takes it 300 yd out, where a
+    /// chest of its size is under the band's 10 yd.
+    #[test]
+    fn the_scene_cull_holds_a_moved_object_to_no_floor() {
+        let at = Vec3::new(300.0, 0.0, 0.0);
+        let casts = EntityCasts::new(4, Vec3::NEG_Y, Some(Vec3::ZERO));
+        assert!(!casts.takes_object(Vec3::ZERO, at, 5.0, false));
+        assert!(casts.takes_object(Vec3::ZERO, at, 5.0, true));
+    }
+
+    /// A model batch for [`outdoor_maps`]: its kind, whether its model has an animated bone, its
+    /// radius, and whether it is a building's.
+    fn batch(world: &mut World, kind: ModelKind, moves: bool, radius: f32, wmo: bool) -> Entity {
+        let mut sub = benilla_formats::RenderSubmesh::default();
+        sub.shadow.moves = moves;
+        sub.shadow.radius = radius;
+        sub.wmo_batch = wmo.then_some(benilla_formats::WmoBatchClass::Ext);
+        let blend = ModelBlend::Opaque;
+        world
+            .spawn((
+                ModelPart { kind, blend },
+                PickMesh(std::sync::Arc::new(sub)),
+                GlobalTransform::default(),
+            ))
+            .id()
+    }
+
+    /// A GameObject whose bounding sphere has `radius`, with `parts` under it.
+    fn object(world: &mut World, radius: f32, parts: &[Entity]) -> Entity {
+        let half = Vec3::splat(radius / 3f32.sqrt());
+        world
+            .spawn((
+                WorldUnit {
+                    wades: false,
+                    character_light: false,
+                    scale: 1.0,
+                    height: 2.0,
+                    bound: Some(Aabb::from_min_max(-half, half)),
+                    link: None,
+                    head_links: true,
+                },
+                GlobalTransform::default(),
+            ))
+            .add_children(parts)
+            .id()
+    }
+
+    /// Which outdoor maps of `mode` still hold `caster` once the trim has run.
+    fn outdoor_maps(world: &mut World, mode: u8, caster: Entity) -> [bool; 4] {
+        use bevy::camera::visibility::VisibleMeshEntities;
+        use bevy::ecs::system::RunSystemOnce;
+        let view = world.spawn_empty().id();
+        let map = map_cascade(Vec3::ZERO, DYN_RADIUS, shadow_light_dir(Vec3::NEG_Y), 1024);
+        let mut cascades = Cascades::default();
+        cascades.cascades.insert(view, vec![map; 4]);
+        let mut held = VisibleMeshEntities::default();
+        held.entities.push(caster);
+        let mut visible = CascadesVisibleEntities::default();
+        visible.entities.insert(view, vec![held; 4]);
+        world.insert_resource(plan(mode));
+        world.insert_resource(Viewer::default());
+        let light = world.spawn((ShadowLight, cascades, visible)).id();
+        world.run_system_once(trim_casters).unwrap();
+        let visible = world.get::<CascadesVisibleEntities>(light).unwrap();
+        let maps = [0, 1, 2, 3].map(|i| visible.entities[&view][i].entities.contains(&caster));
+        world.despawn(light);
+        maps
+    }
+
+    const NEAR: [bool; 4] = [true, false, false, false];
+    const FAR: [bool; 4] = [false, true, true, true];
+
+    /// A building of the map stands still (`0x7bc925`), and its props go by their own bones.
+    #[test]
+    fn a_placed_building_casts_in_the_far_maps() {
+        let mut world = World::new();
+        let wall = batch(&mut world, ModelKind::Wmo, false, 0.0, true);
+        let flag = batch(&mut world, ModelKind::Doodad, true, 1.0, false);
+        let crate_ = batch(&mut world, ModelKind::Doodad, false, 1.0, false);
+        for mode in [3, 4] {
+            assert_eq!(outdoor_maps(&mut world, mode, wall), FAR);
+            assert_eq!(outdoor_maps(&mut world, mode, flag), NEAR);
+            assert_eq!(outdoor_maps(&mut world, mode, crate_), FAR);
+        }
+        assert_eq!(outdoor_maps(&mut world, 5, wall), [true; 4]);
+    }
+
+    /// A ship's hull casts in the near map alone (`0x7bc8ec`), and at mode 5 in every one.
+    #[test]
+    fn a_moved_ship_casts_in_the_near_map_alone() {
+        let mut world = World::new();
+        let hull = batch(&mut world, ModelKind::GameObject, false, 0.0, true);
+        let ship = object(&mut world, 60.0, &[hull]);
+        world.entity_mut(ship).insert(MovedObject);
+        for mode in [3, 4] {
+            assert_eq!(outdoor_maps(&mut world, mode, hull), NEAR);
+        }
+        assert_eq!(outdoor_maps(&mut world, 5, hull), [true; 4]);
+    }
+
+    /// A ship's props go with it, with or without a moving bone and past 25 yd too
+    /// (`0x7bc90c`-`0x7bc920`).
+    #[test]
+    fn a_moved_ships_props_cast_with_its_hull() {
+        let mut world = World::new();
+        let barrel = batch(&mut world, ModelKind::Doodad, false, 1.0, false);
+        let sail = batch(&mut world, ModelKind::Doodad, true, 30.0, false);
+        let ship = object(&mut world, 60.0, &[barrel, sail]);
+        world.entity_mut(ship).insert(MovedObject);
+        assert_eq!(outdoor_maps(&mut world, 4, barrel), NEAR);
+        assert_eq!(outdoor_maps(&mut world, 4, sail), NEAR);
+    }
+
+    /// A building an object shows and never moved is one of the map's, its props too.
+    #[test]
+    fn an_unmoved_building_object_casts_in_the_far_maps() {
+        let mut world = World::new();
+        let wall = batch(&mut world, ModelKind::GameObject, false, 0.0, true);
+        let flag = batch(&mut world, ModelKind::Doodad, true, 1.0, false);
+        let crate_ = batch(&mut world, ModelKind::Doodad, false, 1.0, false);
+        object(&mut world, 60.0, &[wall, flag, crate_]);
+        assert_eq!(outdoor_maps(&mut world, 4, wall), FAR);
+        assert_eq!(outdoor_maps(&mut world, 4, flag), NEAR);
+        assert_eq!(outdoor_maps(&mut world, 4, crate_), FAR);
+    }
+
+    /// An M2 object is a map entity, by its bones and over each map's floor.
+    #[test]
+    fn an_m2_object_casts_by_its_bones_and_its_size() {
+        let mut world = World::new();
+        let chest = batch(&mut world, ModelKind::GameObject, false, 5.0, false);
+        let mill = batch(&mut world, ModelKind::GameObject, true, 5.0, false);
+        object(&mut world, 5.0, &[chest, mill]);
+        let chest_maps = [false, true, true, false];
+        assert_eq!(outdoor_maps(&mut world, 4, chest), chest_maps);
+        assert_eq!(outdoor_maps(&mut world, 4, mill), NEAR);
+    }
+
+    /// A lift's M2 is a doodad (`0x711a10`): by its bones too, and under no floor.
+    #[test]
+    fn a_lift_casts_by_its_bones_whatever_its_size() {
+        let mut world = World::new();
+        let floor = batch(&mut world, ModelKind::GameObject, false, 5.0, false);
+        let chain = batch(&mut world, ModelKind::GameObject, true, 5.0, false);
+        let lift = object(&mut world, 5.0, &[floor, chain]);
+        world.entity_mut(lift).insert(MovedObject);
+        assert_eq!(outdoor_maps(&mut world, 4, floor), FAR);
+        assert_eq!(outdoor_maps(&mut world, 4, chain), NEAR);
+    }
+
+    /// The old model of a rebuilt building outlives its object's visual on an entity of its own,
+    /// which is no object: it goes by the mark it was given.
+    #[test]
+    fn a_replaced_building_casts_by_its_own_mark() {
+        let mut world = World::new();
+        let wall = batch(&mut world, ModelKind::GameObject, false, 0.0, true);
+        let ghost = world.spawn_empty().add_child(wall).id();
+        assert_eq!(outdoor_maps(&mut world, 4, wall), FAR, "it stands");
+        world.entity_mut(ghost).insert(MovedObject);
+        assert_eq!(outdoor_maps(&mut world, 4, wall), NEAR, "it sinks");
+    }
+
+    /// The part of an object that stands on a ship's deck goes by that object, not by the ship.
+    #[test]
+    fn an_object_on_a_ship_is_not_the_ships() {
+        let mut world = World::new();
+        let lid = batch(&mut world, ModelKind::GameObject, false, 5.0, false);
+        let chest = object(&mut world, 5.0, &[lid]);
+        let ship = object(&mut world, 60.0, &[chest]);
+        world.entity_mut(ship).insert(MovedObject);
+        let maps = [false, true, true, false];
+        assert_eq!(
+            outdoor_maps(&mut world, 4, lid),
+            maps,
+            "under its own floor"
+        );
+    }
+
+    /// A card is a world root, and casts with the model it follows.
+    #[test]
+    fn a_card_casts_with_the_model_it_follows() {
+        let mut world = World::new();
+        let anchor = world.spawn_empty().id();
+        let ship = object(&mut world, 60.0, &[anchor]);
+        world.entity_mut(ship).insert(MovedObject);
+        let card = batch(&mut world, ModelKind::Doodad, false, 1.0, false);
+        let kind = benilla_formats::BillboardKind::Spherical;
+        world
+            .entity_mut(card)
+            .insert(BillboardCard::frame_following(kind, Vec3::ZERO, anchor));
+        assert_eq!(outdoor_maps(&mut world, 4, card), NEAR);
     }
 
     /// The scene's view fills in the places of Bevy's passes, as the client runs them.

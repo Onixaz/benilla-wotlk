@@ -321,6 +321,11 @@ pub struct ShadowRule {
     pub cast: ShadowCast,
     /// Takes none, though lit: M2 render flag `0x100` (`0x81f28f`), on fog sheets and clouds.
     pub unshaded: bool,
+    /// The model has an animated bone, whether this batch hangs on one or not: a bone that turns to
+    /// the camera or holds a track (bone flags `0x2f8`, counted at load, `0x83ced0`).
+    pub moves: bool,
+    /// The model's authored bounding-sphere radius, before the placement's scale.
+    pub radius: f32,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each

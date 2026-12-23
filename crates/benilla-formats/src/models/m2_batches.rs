@@ -96,6 +96,7 @@ fn shadow_rule(flags: u16, layer: u16, projected: bool) -> ShadowRule {
             ShadowCast::ByBlend
         },
         unshaded: flags & 0x100 != 0,
+        ..ShadowRule::default()
     }
 }
 
@@ -312,6 +313,7 @@ pub fn parse_m2_render_submeshes(
     // Slot 0: the one band the shared-material UV and tint registries key on.
     let seq0_slot = seq_slots.first().copied();
 
+    let moves = model.bones.iter().any(|b| b.flags.bits() & 0x2f8 != 0);
     let sections = skin.submeshes();
     let effects = m2_combiner::batch_effects(model, skin.batches());
     let mut out = Vec::new();
@@ -624,7 +626,11 @@ pub fn parse_m2_render_submeshes(
             sub.rgb_anim = rgb_anim.clone();
             sub.rgb_seq = rgb_seq.clone();
             sub.combiner = combiner.clone();
-            sub.shadow = shadow;
+            sub.shadow = ShadowRule {
+                moves,
+                radius: model.header.bounding_sphere_radius,
+                ..shadow
+            };
             sub.hit_test = hit_test;
             sub.hit_skip = hit_skip;
             sub.always_transparent = always_transparent;
