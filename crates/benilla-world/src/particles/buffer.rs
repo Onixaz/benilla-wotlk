@@ -104,6 +104,9 @@ pub enum EffectTopology {
     /// Particles expanded on the GPU: the range counts [`GpuParticle`] instances in
     /// [`EffectQuads::particles`], drawn instanced over [`EffectDraw::particle_verts`].
     Particles,
+    /// A triangle list that lays a ground map ([`EffectDraw::map`]) over the terrain: `uv` is the
+    /// map's, `color.x` the height the map's own heights are measured from.
+    GroundMap,
 }
 
 /// Which vertex-id range (`0..6` head, `6..12` tail, `0..12` both) a GPU-expanded particle draw
@@ -280,6 +283,8 @@ pub struct EffectDraw {
     pub range: Range<u32>,
     /// Per-instance vertex-id range (`0..6`, `6..12`, or `0..12`) for [`EffectTopology::Particles`].
     pub(crate) particle_verts: Range<u32>,
+    /// The ground map an [`EffectTopology::GroundMap`] draw samples, in [`EffectQuads::maps`].
+    pub(crate) map: u32,
     /// The producing entity, the item's identity in the phase (`item.entity.1`).
     pub main_entity: Entity,
     /// [`EffectLightOverride`]'s buffer; `None` is the world's.
@@ -295,6 +300,9 @@ pub struct EffectQuads {
     /// The GPU-expanded pools and their particles ([`EffectTopology::Particles`]).
     pub pools: Vec<GpuPool>,
     pub particles: Vec<GpuParticle>,
+    /// This frame's ground maps, each a run of [`Self::map_verts`].
+    pub(crate) maps: Vec<GroundMapDraw>,
+    pub(crate) map_verts: Vec<MapVertex>,
     /// Has [`begin_effect_frame`] run this frame? A commit before it would be erased, so
     /// [`Self::commit`] asserts it in debug builds: every writer needs
     /// `.after(begin_effect_frame)`. [`clear_effect_frame_flag`] resets it in `Last`.
@@ -308,10 +316,33 @@ impl Default for EffectQuads {
             draws: Vec::new(),
             pools: Vec::new(),
             particles: Vec::new(),
+            maps: Vec::new(),
+            map_verts: Vec::new(),
             // True, so a fixture with no clear can commit; the app's `Last` reset arms the check.
             cleared_this_frame: true,
         }
     }
+}
+
+/// A ground map's side in texels.
+pub(crate) const MAP_TEXELS: u32 = 512;
+
+/// One corner of a ground quad drawn into a ground map.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct MapVertex {
+    /// The map's uv.
+    pub pos: [f32; 2],
+    pub uv: [f32; 2],
+    pub color: [f32; 4],
+    /// The quad's height from the map's, and its slab's half-height.
+    pub slab: [f32; 2],
+}
+
+/// One ground map to fill: the quads' texture and their run of [`EffectQuads::map_verts`].
+pub(crate) struct GroundMapDraw {
+    pub texture: AssetId<Image>,
+    pub range: Range<u32>,
 }
 
 /// Everything about one draw but its vertex range, as `commit_quads` and `commit_tris` take it.
@@ -367,6 +398,15 @@ impl EffectQuads {
             "whole triangles only"
         );
         self.commit(start, EffectTopology::Tris, spec);
+    }
+
+    /// Close a ground-map draw over everything pushed since `begin`, over the last pushed map.
+    pub(crate) fn commit_ground_map(&mut self, start: u32, spec: EffectDrawSpec) {
+        let drawn = self.draws.len();
+        self.commit(start, EffectTopology::GroundMap, spec);
+        if let Some(draw) = self.draws.get_mut(drawn) {
+            draw.map = self.maps.len() as u32 - 1;
+        }
     }
 
     /// Push one pool and its particles for the GPU expansion and close their draw; an empty pool
@@ -461,6 +501,7 @@ impl EffectQuads {
             no_depth_test: spec.no_depth_test,
             range,
             particle_verts,
+            map: 0,
             main_entity: spec.main_entity,
             light: spec.light,
             clip: spec.clip,
@@ -474,6 +515,8 @@ pub fn begin_effect_frame(mut quads: ResMut<EffectQuads>) {
     quads.draws.clear();
     quads.pools.clear();
     quads.particles.clear();
+    quads.maps.clear();
+    quads.map_verts.clear();
     quads.cleared_this_frame = true;
 }
 

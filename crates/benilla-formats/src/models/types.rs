@@ -456,8 +456,8 @@ impl CombinerOp {
 
 /// A flat ground-plane quad: four vertices on one horizontal plane at or just above z = 0 (hover
 /// ≤ [`GROUND_HOVER_MAX`]), an axis-aligned XY rectangle wholly on one bone, as ground-ring spells
-/// author them (Battle Shout's crescents). The reference draws them as geometry slopes bury.
-/// Deviation: the fx lane redraws them as projected decals (`ground_fx`) so they drape the terrain.
+/// author them (Battle Shout's crescents). The fx lane (`ground_fx`) redraws them as projected
+/// decals, which 12340 does for a batch with flag `0x4` alone ([`BatchSort::projected`]).
 #[derive(Debug, Clone, Copy)]
 pub struct GroundQuad {
     /// Posed through the joint's matrix × the bone's inverse bind pose, as a skinned vertex.

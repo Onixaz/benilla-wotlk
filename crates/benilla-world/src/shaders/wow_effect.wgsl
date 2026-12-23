@@ -65,7 +65,16 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
     // Planar eye-Z for fog and the farclip wall, positive in front of the camera.
     @location(2) view_z: f32,
+#ifdef EFFECT_GROUND_MAP
+    // The height above the map's own.
+    @location(3) rise: f32,
+#endif
 };
+
+#ifdef EFFECT_GROUND_MAP
+// The map's alpha-weighted sheet heights and slab half-heights (`shaders/ground_map.wgsl`).
+@group(2) @binding(0) var map_slab: texture_2d<f32>;
+#endif
 
 #ifdef EFFECT_PARTICLES
 // GPU-expanded particles: `particles/quads.rs::expand_quads` per vertex. A particle owns 12
@@ -367,6 +376,9 @@ fn vertex(v: Vertex) -> VertexOutput {
 #endif
     out.uv = v.uv;
     out.color = v.color;
+#ifdef EFFECT_GROUND_MAP
+    out.rise = v.position.y - v.color.x;
+#endif
     return out;
 }
 #endif
@@ -393,6 +405,23 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     // Texture bytes × authored vertex colour in gamma space; `view.mip_bias` is the render-scale
     // LOD compensation, 0.0 at native and above.
+#ifdef EFFECT_GROUND_MAP
+    // `(Σ rgb·a, Σ a)`: the fade is the sheets' own at their mean height, 1 within a quarter of the
+    // slab, and the fog mixes toward its colour times the summed alpha.
+    let map = textureSampleLevel(effect_texture, effect_sampler, in.uv, 0.0);
+    let slab = textureSampleLevel(map_slab, effect_sampler, in.uv, 0.0).xy / max(map.a, 1e-4);
+    let fade = clamp((slab.y - abs(in.rise - slab.x)) / max(0.75 * slab.y, 1e-4), 0.0, 1.0);
+    let sum = map * fade;
+    var fogged = sum.rgb;
+    if (wow_light.fog_color.w > 0.5 && wow_params.fog.x > 0.5) {
+        let denom = max(wow_light.fog_params.y - wow_light.fog_params.x, 0.001);
+        let factor = clamp((wow_light.fog_params.y - in.view_z) / denom, 0.0, 1.0);
+        var fog_rgb = wow_light.fog_color.xyz;
+        if (wow_params.fog.x > 1.5) { fog_rgb = vec3<f32>(0.0); }
+        fogged = mix(fog_rgb * sum.a, sum.rgb, factor);
+    }
+    return vec4<f32>(fogged, 0.0);
+#else
     let c = textureSampleBias(effect_texture, effect_sampler, in.uv, view.mip_bias) * in.color;
 #ifdef BLEND_ALPHAKEY
     // The fixed-function alpha test (render state 0x08, `glAlphaFunc(GL_GEQUAL, ref/255)`): the
@@ -454,6 +483,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(rgb, 1.0);
 #else
     return vec4<f32>(rgb, c.a);
+#endif
 #endif
 #endif
 #endif
