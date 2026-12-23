@@ -2560,6 +2560,10 @@ impl LiveState for LiveView<'_, '_> {
         self.bound_icon(index)
     }
 
+    fn macro_tooltip(&self, index: u32) -> Option<benilla_ui::script::MacroTooltip> {
+        Some(self.bound.as_deref()?.tooltip(index))
+    }
+
     fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
         self.bound_spell_info(index)
     }

@@ -1527,6 +1527,11 @@ pub trait LiveState {
         None
     }
 
+    /// What macro `index`'s action tooltip shows (`0x630d20`); `None` without a view.
+    fn macro_tooltip(&self, _index: u32) -> Option<super::MacroTooltip> {
+        None
+    }
+
     /// `GetMacroSpell(macro)` (`0x567450`): `(name, subtext)` of macro `index`'s bound spell, the
     /// inner `None` when unbound or missing from `Spell.dbc`; `None` without a view.
     fn macro_spell(&self, _index: u32) -> Option<Option<(String, String)>> {
@@ -3092,6 +3097,8 @@ pub(crate) struct TestView {
     /// Held units' movement speeds and pitches, by guid.
     pub unit_speeds: std::collections::HashMap<u64, f32>,
     pub unit_pitches: std::collections::HashMap<u64, f32>,
+    /// What each macro's action tooltip shows, by 1-based macro index.
+    pub macro_tooltips: std::collections::HashMap<u32, super::MacroTooltip>,
     /// Macro spells `(name, subtext)` and items `(name, link)` by 1-based macro index.
     pub macro_spells: std::collections::HashMap<u32, (String, String)>,
     pub macro_items: std::collections::HashMap<u32, (String, String)>,
@@ -3797,6 +3804,10 @@ impl LiveState for TestView {
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
         self.unit_pitches.get(&guid).copied()
+    }
+
+    fn macro_tooltip(&self, index: u32) -> Option<super::MacroTooltip> {
+        self.macro_tooltips.get(&index).copied()
     }
 
     fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
