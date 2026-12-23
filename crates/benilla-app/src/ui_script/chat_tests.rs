@@ -781,6 +781,30 @@ fn hovering_the_dock_still_reveals_the_tabs() {
     );
 }
 
+/// The tab's HIGHLIGHT layer (`ChatTabTemplate`, `FloatingChatFrame.xml:348`) draws only while the
+/// mouse is on the tab (`0x490938`, `0x4909d5`).
+#[test]
+fn a_chat_tab_draws_its_highlight_only_under_the_mouse() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = chat_frame();
+    let (x, y): (f32, f32) = s.eval("return ChatFrame1Tab:GetCenter()").unwrap();
+    let mut highlights = |x: f32, y: f32| {
+        s.mouse_move(x, y);
+        s.resolve();
+        s.extract()
+            .iter()
+            .filter(|q| s.quad_owner_name(q.target).as_deref() == Some("ChatFrame1Tab"))
+            .filter(|q| {
+                matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
+                    if p.contains("ChatFrameTab-Highlight"))
+            })
+            .count()
+    };
+    assert_eq!(highlights(1500.0, 850.0), 0, "far from the dock");
+    assert_eq!(highlights(x, y), 3, "on the tab: left, middle and right");
+    assert_eq!(highlights(1500.0, 850.0), 0, "and away again");
+}
+
 /// At the bottom, `ChatFrame_OnUpdate` only hides a lit flash and returns
 /// (`ChatFrame.lua:3008-3013`), so a sentinel `flashTimer` survives; scrolled up, it blinks.
 #[test]

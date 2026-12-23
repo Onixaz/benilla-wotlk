@@ -875,10 +875,6 @@ impl Plate {
         // the pointer passes through to the world frame, which picks the plate itself.
         let frame = model.arena.create(FrameKind::Frame, None, Some(world));
         model.arena.set_mouse_enabled(frame, false);
-        // The frame constructor leaves the HIGHLIGHT layer off (`0x49263e`); the gain turns it on.
-        if let Some(f) = model.arena.frame_mut(frame) {
-            f.disabled_layers |= 1 << DrawLayer::Highlight.index();
-        }
         // The plate constructor (`0x98f790`) marks it explicitly protected, so `WorldFrame` is too.
         model.mark_protected(frame);
         let strata = model

@@ -173,7 +173,7 @@ pub struct Frame {
     pub kind: FrameKind,
     /// Layers switched off by `DisableDrawLayer` and back on by `EnableDrawLayer`, bit `n` for
     /// [`DrawLayer::index`] `n`: a frame-level mask, so each region keeps its own shown state
-    /// underneath.
+    /// underneath. The hover and `LockHighlight` write HIGHLIGHT's bit too.
     pub disabled_layers: u8,
     /// The global name, which a later duplicate carries without owning ([`WidgetArena::lookup`]).
     pub name: Option<String>,
@@ -268,6 +268,23 @@ pub struct Frame {
     pub created_seq: u32,
     pub kind_state: KindState,
     next_decl: u32,
+}
+
+impl Frame {
+    /// Whether the regions in `layer` draw.
+    pub fn draws_layer(&self, layer: DrawLayer) -> bool {
+        self.disabled_layers & (1 << layer.index()) == 0
+    }
+
+    /// Turn `layer` on or off.
+    pub fn set_draw_layer(&mut self, layer: DrawLayer, on: bool) {
+        let bit = 1 << layer.index();
+        if on {
+            self.disabled_layers &= !bit;
+        } else {
+            self.disabled_layers |= bit;
+        }
+    }
 }
 
 /// A region leaf: a texture or font string owned by one frame.
@@ -588,7 +605,8 @@ impl WidgetArena {
         let effective_alpha = alpha;
 
         let frame = Frame {
-            disabled_layers: 0,
+            // The constructor turns every layer on but HIGHLIGHT (`0x492626`-`0x49263e`).
+            disabled_layers: 1 << DrawLayer::Highlight.index(),
             kind,
             name: name.clone(),
             parent,
