@@ -335,6 +335,9 @@ impl Plugin for WorldBackdropPlugin {
 }
 
 #[cfg(test)]
+mod world_frame_input_tests;
+
+#[cfg(test)]
 mod world_frame_tests;
 
 #[cfg(test)]

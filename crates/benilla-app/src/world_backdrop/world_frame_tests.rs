@@ -20,14 +20,14 @@ use crate::ui_script::characterization_tests::Rig;
 use crate::ui_script::live::with_live_world;
 
 /// `OBJECT_FIELD_TYPE` as a server sends it for a player (object, unit, player).
-const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
+pub(super) const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
 
 /// The world as one frame drew and picked it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct World1 {
+pub(super) struct World1 {
     aspect: f32,
     clip: Mat4,
-    active: bool,
+    pub(super) active: bool,
     /// The world camera's target, its viewport's logical size and the viewport, `None` over all
     /// the target.
     target: UVec2,
@@ -49,7 +49,7 @@ fn in_world() -> Option<Rig> {
 
 /// The load in, as a live login's is by now (the rig streams no terrain), and the cover down: it
 /// takes the pointer.
-fn lift_cover(rig: &mut Rig) {
+pub(super) fn lift_cover(rig: &mut Rig) {
     use benilla_world::terrain_stream::WorldLoadProgress;
     rig.app.add_systems(
         PostUpdate,
@@ -70,14 +70,14 @@ fn lift_cover(rig: &mut Rig) {
     rig.run(2);
 }
 
-fn lua(rig: &mut Rig, chunk: &str) {
+pub(super) fn lua(rig: &mut Rig, chunk: &str) {
     with_live_world(rig.app.world_mut(), |s| s.run(chunk))
         .expect("a VM")
         .expect("the chunk runs");
 }
 
 /// The world frame at `(left, top)` to `(right, bottom)`, in fractions of the screen, y down.
-fn place(rig: &mut Rig, left: f32, top: f32, right: f32, bottom: f32) {
+pub(super) fn place(rig: &mut Rig, left: f32, top: f32, right: f32, bottom: f32) {
     lua(
         rig,
         &format!(
@@ -90,7 +90,7 @@ fn place(rig: &mut Rig, left: f32, top: f32, right: f32, bottom: f32) {
     );
 }
 
-fn point_at(rig: &mut Rig, at: Vec2) {
+pub(super) fn point_at(rig: &mut Rig, at: Vec2) {
     let world = rig.app.world_mut();
     let mut windows = world.query_filtered::<&mut Window, With<PrimaryWindow>>();
     let mut window = windows.single_mut(world).expect("one window");
@@ -135,7 +135,7 @@ fn view(rig: &mut Rig) -> World1 {
     seen
 }
 
-fn frame(rig: &mut Rig) -> World1 {
+pub(super) fn frame(rig: &mut Rig) -> World1 {
     rig.run(1);
     view(rig)
 }

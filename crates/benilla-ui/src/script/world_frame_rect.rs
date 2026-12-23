@@ -2,6 +2,8 @@
 
 use crate::layout::Rect;
 
+use super::clip::scroll_clip_sources;
+use super::pointer::rect_hits;
 use super::UiScript;
 
 /// Where the world frame lies, in the root's units, y up.
@@ -13,6 +15,9 @@ pub struct WorldFrameRect {
     pub rect: Option<Rect>,
     /// The screen it is laid out on.
     pub screen: Rect,
+    /// Whether a wheel notch's walk stops at it (`0x494915`-`0x494940`): it is shown and takes the
+    /// wheel, and its own hit rect, past the screen or empty, holds the last mouse event's point.
+    pub wheel: bool,
 }
 
 impl UiScript {
@@ -23,9 +28,18 @@ impl UiScript {
     pub fn world_frame_rect(&self) -> Option<WorldFrameRect> {
         let model = self.model_ref();
         let &frame = model.arena.world_frame_kinds().first()?;
+        // Only a frame under a scroll frame is clipped (bit `0x2000`, `0x48f74c`).
+        let clips = match model.arena.frame(frame)?.parent {
+            Some(_) => scroll_clip_sources(&model),
+            None => Default::default(),
+        };
+        let (x, y) = model.cursor_pos;
         Some(WorldFrameRect {
             rect: model.resolved.get(&frame).copied(),
             screen: model.screen,
+            wheel: model.arena.is_visible(frame)
+                && model.arena.is_mouse_wheel_enabled(frame)
+                && rect_hits(&model, &clips, frame, x, y),
         })
     }
 }
@@ -125,5 +139,31 @@ mod tests {
         s.resolve();
         let w = s.world_frame_rect().expect("a world frame");
         assert_eq!((w.rect, w.screen.right), (None, 1024.0));
+    }
+
+    /// The wheel's walk stops at the world frame where its own hit rect, insets and all, holds the
+    /// last mouse event's point (`0x494939`), while it is shown and takes the wheel.
+    #[test]
+    fn a_notch_stops_at_it_where_its_hit_rect_holds_the_pointer() {
+        let mut s = stock();
+        let mut at = |chunk: &str, x: f32, y: f32| {
+            s.run(chunk).expect("the chunk");
+            s.resolve();
+            s.mouse_move(x, y);
+            s.world_frame_rect().expect("a world frame").wheel
+        };
+        assert!(at("", 100.0, 300.0));
+        let inset = r#"WorldFrame:SetPoint("TOPLEFT", 256, 0)"#;
+        assert!(!at(inset, 100.0, 300.0));
+        assert!(at("", 256.0, 300.0), "its edge is its own (`0x488d40`)");
+        assert!(!at(
+            "WorldFrame:SetHitRectInsets(100, 0, 0, 0)",
+            300.0,
+            300.0
+        ));
+        assert!(at("", 400.0, 300.0));
+        assert!(!at("WorldFrame:EnableMouseWheel(false)", 400.0, 300.0));
+        assert!(at("WorldFrame:EnableMouseWheel(true)", 400.0, 300.0));
+        assert!(!at("WorldFrame:Hide()", 400.0, 300.0));
     }
 }
