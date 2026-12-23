@@ -46,8 +46,9 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_formats::ModelBlend;
+use benilla_formats::{ModelBlend, ShadowCast};
 
+use crate::interact::PickMesh;
 use crate::model_render::{ModelKind, ModelPart};
 use crate::view::{Viewer, WorldCamera};
 use crate::world_unit::WorldUnit;
@@ -309,7 +310,7 @@ pub(crate) fn plugin(app: &mut App) {
             PostUpdate,
             (
                 sync_shadow_light.run_if(resource_changed::<ExtShadowQuality>),
-                mute_blended_parts,
+                mute_non_casters,
                 mute_world_casters.run_if(caster_set_due),
                 aim_shadow_light.run_if(light_exists),
                 place_entity_casts,
@@ -779,18 +780,27 @@ fn trim_band_casters(
     }
 }
 
-/// A blended, Mod or Mod2x model part never casts: the reference gathers opaque and alpha-key
-/// batches alone (`0x834660`), which the caster shader also holds.
+/// Whether a model part can enter the maps at all, as the gather has it (`0x834660`): its render
+/// flags decide first ([`ShadowCast`]), then its blend. The caster shader holds the same.
+fn part_casts(blend: ModelBlend, cast: ShadowCast) -> bool {
+    match cast {
+        ShadowCast::Never => false,
+        ShadowCast::Always => true,
+        ShadowCast::ByBlend => matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest),
+    }
+}
+
+/// Keep a part that never casts out of the maps from its spawn.
 #[allow(clippy::type_complexity)]
-fn mute_blended_parts(
+fn mute_non_casters(
     mut commands: Commands,
-    parts: Query<(Entity, &ModelPart), (Added<ModelPart>, Without<NotShadowCaster>)>,
+    parts: Query<
+        (Entity, &ModelPart, Option<&PickMesh>),
+        (Added<ModelPart>, Without<NotShadowCaster>),
+    >,
 ) {
-    for (e, part) in &parts {
-        if matches!(
-            part.blend,
-            ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
-        ) {
+    for (e, part, mesh) in &parts {
+        if !part_casts(part.blend, mesh.map_or_default(|m| m.0.shadow.cast)) {
             commands.entity(e).insert(NotShadowCaster);
         }
     }
@@ -909,6 +919,62 @@ mod tests {
         assert_eq!(sizes, [1024, 2048, 1024, 2048, 2048]);
         assert!(!has_bands(2) && has_bands(3) && has_bands(5));
         assert!(units_only(1) && units_only(2) && !units_only(0) && !units_only(3));
+    }
+
+    /// Who casts by flag and blend, and the caster shader's bits for the two flags.
+    #[test]
+    fn a_part_casts_by_its_flags_before_its_blend() {
+        for blend in [
+            ModelBlend::Opaque,
+            ModelBlend::AlphaTest,
+            ModelBlend::Blend,
+            ModelBlend::Mod,
+            ModelBlend::Mod2x,
+        ] {
+            let solid = matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest);
+            assert_eq!(part_casts(blend, ShadowCast::ByBlend), solid, "{blend:?}");
+            assert!(!part_casts(blend, ShadowCast::Never), "{blend:?}");
+            assert!(part_casts(blend, ShadowCast::Always), "{blend:?}");
+        }
+        use crate::model_render::{ALWAYS_CASTS_MARKER, NEVER_CASTS_MARKER};
+        let src = include_str!("../../benilla-assets/src/shaders/wow_model_shadow.wgsl");
+        assert!(src.contains(&format!("const NEVER_CASTS: u32 = {NEVER_CASTS_MARKER}u;")));
+        assert!(src.contains(&format!(
+            "const ALWAYS_CASTS: u32 = {ALWAYS_CASTS_MARKER}u;"
+        )));
+        let casts = &src[src.find("fn casts(").unwrap()..];
+        let never = casts.find("| NEVER_CASTS)").expect("tests the never bit");
+        let always = casts
+            .find("(markers & ALWAYS_CASTS) == 0u")
+            .expect("tests the always bit");
+        assert!(never < always, "flag 0x40 wins");
+    }
+
+    /// A blended part flagged to cast stays in the maps, and an opaque one flagged not to leaves.
+    #[test]
+    fn the_flags_mute_and_unmute_a_spawned_part() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let mut part = |blend, cast| {
+            let mut sub = benilla_formats::RenderSubmesh::default();
+            sub.shadow.cast = cast;
+            world
+                .spawn((
+                    ModelPart {
+                        kind: ModelKind::Creature,
+                        blend,
+                    },
+                    PickMesh(std::sync::Arc::new(sub)),
+                ))
+                .id()
+        };
+        let tiger = part(ModelBlend::Blend, ShadowCast::Always);
+        let glow = part(ModelBlend::Blend, ShadowCast::ByBlend);
+        let arch = part(ModelBlend::Opaque, ShadowCast::Never);
+        world.run_system_once(mute_non_casters).unwrap();
+        assert!(!world.entity(tiger).contains::<NotShadowCaster>());
+        assert!(world.entity(glow).contains::<NotShadowCaster>());
+        assert!(world.entity(arch).contains::<NotShadowCaster>());
     }
 
     #[test]

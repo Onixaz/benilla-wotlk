@@ -301,9 +301,24 @@ pub struct RenderSubmesh {
     pub always_transparent: bool,
 }
 
+/// Whether a batch enters the shadow maps (`0x834660`), given an alpha of at least 0.55.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShadowCast {
+    /// An opaque or alpha-key batch casts and any other does not.
+    #[default]
+    ByBlend,
+    /// It casts nothing: M2 render flag `0x40`, a material layer above 0, or a projected batch
+    /// (batch flag `0x4`).
+    Never,
+    /// It casts whatever its blend, a blended one cut out like an alpha-key one: M2 render flag
+    /// `0x80`.
+    Always,
+}
+
 /// How a batch meets the world's shadow maps.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ShadowRule {
+    pub cast: ShadowCast,
     /// Takes none, though lit: M2 render flag `0x100` (`0x81f28f`), on fog sheets and clouds.
     pub unshaded: bool,
 }

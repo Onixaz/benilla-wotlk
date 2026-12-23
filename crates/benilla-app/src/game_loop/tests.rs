@@ -538,7 +538,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Post/WorldUpdate",
     ),
     (
-        "benilla_world::ext_shadow::mute_blended_parts",
+        "benilla_world::ext_shadow::mute_non_casters",
         "Post/WorldUpdate",
     ),
     (

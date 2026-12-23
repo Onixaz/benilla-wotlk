@@ -58,7 +58,8 @@ pub(crate) struct GxItemDraw {
     /// The interior prop's probe slot, record column w bits 1..=13; 0 elsewhere.
     pub slot: u16,
     /// Whether the item enters the shadow maps: a WMO group's only when the group is exterior
-    /// (`MOGP & 0x48`, `0x7bc890`), every cell and prop item.
+    /// (`MOGP & 0x48`, `0x7bc890`), a cell or prop item unless its batch never casts
+    /// ([`benilla_formats::ShadowCast`]).
     pub casts: bool,
 }
 

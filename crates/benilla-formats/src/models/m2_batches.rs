@@ -16,7 +16,8 @@ use super::tex_anim;
 use super::{read_model, remap_submesh};
 use super::{
     AlphaAnim, BatchSort, Billboard, BillboardKind, BoneScaleAnim, CharSkinSlot, Combiner,
-    CombinerOp, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, ShadowRule, StageUv,
+    CombinerOp, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, ShadowCast, ShadowRule,
+    StageUv,
 };
 
 fn parent_dir(path: &str) -> &str {
@@ -82,9 +83,18 @@ fn constant_invisible(color_alpha: Option<f32>, weight: Option<f32>) -> bool {
     }
 }
 
-/// A batch's part in the shadow maps, from its material's render flags.
-fn shadow_rule(flags: u16) -> ShadowRule {
+/// A batch's part in the shadow maps, from its material's render flags, its layer and whether it is
+/// projected. The caster gather (`0x834660`) drops a projected batch, a layer above 0 and flag
+/// `0x40` (`0x834755`), and only then lets flag `0x80` past the blend test (`0x83475a`).
+fn shadow_rule(flags: u16, layer: u16, projected: bool) -> ShadowRule {
     ShadowRule {
+        cast: if projected || layer != 0 || flags & 0x40 != 0 {
+            ShadowCast::Never
+        } else if flags & 0x80 != 0 {
+            ShadowCast::Always
+        } else {
+            ShadowCast::ByBlend
+        },
         unshaded: flags & 0x100 != 0,
     }
 }
@@ -416,7 +426,11 @@ pub fn parse_m2_render_submeshes(
         // state on these bits, not on the blend mode.
         let no_depth_write = material.is_some_and(|m| m.flags.bits() & 0x10 != 0);
         let no_depth_test = material.is_some_and(|m| m.flags.bits() & 0x08 != 0);
-        let shadow = shadow_rule(material.map_or(0, |m| m.flags.bits()));
+        let shadow = shadow_rule(
+            material.map_or(0, |m| m.flags.bits()),
+            batch.material_layer,
+            batch.flags & 4 != 0,
+        );
         // Fog colour: off under render flag 0x02, else by blend mode from The mode table
         // `{1,1,1,2,2,3,4}`: modes 0/1/2 the scene colour, 3/4 black, 5 white, 6 grey.
         let fog_policy = match material {
@@ -1038,5 +1052,25 @@ mod tests {
             "anim 190 is the authored raised bob: {:?}",
             raised.keys
         );
+    }
+
+    /// The caster gather's order: a projected batch, a layer above 0 and flag `0x40` cast nothing,
+    /// even beside flag `0x80`; flag `0x100` is the receive's alone.
+    #[test]
+    fn a_batchs_flags_say_whether_it_casts() {
+        for (flags, layer, projected, cast) in [
+            (0x000, 0, false, ShadowCast::ByBlend),
+            (0x040, 0, false, ShadowCast::Never),
+            (0x080, 0, false, ShadowCast::Always),
+            (0x0c0, 0, false, ShadowCast::Never),
+            (0x080, 1, false, ShadowCast::Never),
+            (0x000, 1, false, ShadowCast::Never),
+            (0x080, 0, true, ShadowCast::Never),
+            (0x100, 0, false, ShadowCast::ByBlend),
+        ] {
+            let rule = shadow_rule(flags, layer, projected);
+            assert_eq!(rule.cast, cast, "{flags:#x} {layer} {projected}");
+            assert_eq!(rule.unshaded, flags & 0x100 != 0);
+        }
     }
 }

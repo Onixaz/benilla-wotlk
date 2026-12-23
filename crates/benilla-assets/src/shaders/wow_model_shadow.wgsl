@@ -1,8 +1,9 @@
 // The model lane's shadow-map caster pass (`ShadowMapSL.bls`), depth only: Bevy's shadow passes
 // run it as `WowModelExt`'s prepass. What the reference gathers (`0x834660`): a batch of an
-// opaque or alpha-key material whose alpha is at least 0.55, the alpha-key one alpha-tested.
-// Anything else (blended, additive, Mod, Mod2x, ground clutter, the sky, the depth-prime and
-// far-side twins) leaves the clip volume in the vertex stage.
+// opaque or alpha-key material, or of one with render flag 0x80 whatever its blend, whose alpha is at
+// least 0.55, all but the opaque ones alpha-tested. Anything else (blended, additive, Mod, Mod2x,
+// render flag 0x40, a layer above 0, ground clutter, the sky, the depth-prime and far-side twins)
+// leaves the clip volume in the vertex stage.
 //
 // The struct blocks below are wow_model.wgsl's, verbatim (a test holds them equal): the skin
 // palette is read from the shared light buffer.
@@ -94,6 +95,10 @@ struct WowLight {
 // leaf casts wider than it draws.
 const CASTER_ALPHA_KEY: f32 = 0.5019608;
 
+// `clutter_fade.z` marker bits 17 and 18 (benilla_world::model_render): render flags 0x40 and 0x80.
+const NEVER_CASTS: u32 = 131072u;
+const ALWAYS_CASTS: u32 = 262144u;
+
 // The gather's alpha floor (`0x834660`).
 const CASTER_ALPHA_MIN: f32 = 0.55;
 
@@ -165,13 +170,19 @@ fn wow_skin_model(instance_index: u32, indices: vec4<u32>, weights: vec4<f32>) -
 // (`clutter_fade.z`, materials.rs) and the instance's fade.
 fn casts(instance_index: u32) -> bool {
     let markers = u32(m.clutter_fade.z);
-    // Clutter; additive, Mod, Mod2x; the depth-prime and far-side twins; the sky.
-    if (m.clutter_fade.w > 0.5 || (markers & (4u | 128u | 256u | 512u | 2048u | 8192u)) != 0u) {
+    // Clutter; the depth-prime twin; the sky; a batch that never casts.
+    if (m.clutter_fade.w > 0.5 || (markers & (512u | 8192u | NEVER_CASTS)) != 0u) {
         return false;
     }
-    // Opaque intent (bit 3) is an opaque or alpha-key source; a fade twin is one mid-fade.
-    if ((markers & 8u) == 0u && m.model_flags.y < 0.5) {
-        return false;
+    if ((markers & ALWAYS_CASTS) == 0u) {
+        // Additive, Mod, Mod2x; the far-side twin.
+        if ((markers & (4u | 128u | 256u | 2048u)) != 0u) {
+            return false;
+        }
+        // Opaque intent (bit 3) is an opaque or alpha-key source; a fade twin is one mid-fade.
+        if ((markers & 8u) == 0u && m.model_flags.y < 0.5) {
+            return false;
+        }
     }
     // The tag's fade payload, bits 0-5 (0 untagged, opaque), times the constant alpha the material
     // holds.
@@ -212,10 +223,15 @@ fn vertex(vertex: ShadowVertex) -> ShadowVsOut {
     return out;
 }
 
-// The alpha-key test, on an alpha-key batch or a fade twin of one (marker bit 10).
+// The alpha-key test: an alpha-key batch or a fade twin of one (marker bit 10), and a blended batch
+// that casts by its flag, which the reference draws with the alpha-key ones (`0x8347bb`). Bits 3
+// and 15 are an opaque one and its fade twin.
 fn alpha_test(in: ShadowVsOut) {
 #ifdef VERTEX_UVS_A
-    let cutout = (u32(m.clutter_fade.z) & 1024u) != 0u || m.alpha_params.x >= 0.0;
+    let markers = u32(m.clutter_fade.z);
+    let cutout = (markers & 1024u) != 0u
+        || m.alpha_params.x >= 0.0
+        || ((markers & ALWAYS_CASTS) != 0u && (markers & (8u | 32768u)) == 0u);
     if (cutout) {
         // Mipped by the map's own texel, as the reference binds the batch's texture.
         let a = select(

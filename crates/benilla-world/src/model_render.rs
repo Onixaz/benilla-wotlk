@@ -310,8 +310,8 @@ pub fn model_material(
                     // framebuffer holds gamma as in the reference, 10 twin cutout (the source
                     // alpha-tests: 224/255 on the unfaded alpha; an Opaque source has no test), 12
                     // env map, 13 sky depth, 15 opaque fade (a faded single-stage Opaque batch
-                    // takes its alpha from the primary colour alone, `0x836600`), 16 takes no
-                    // shadow map ([`shadow_markers`]).
+                    // takes its alpha from the primary colour alone, `0x836600`), 16-18 takes no
+                    // shadow map, never casts, always casts ([`shadow_markers`]).
                     marker_word(
                         shadow
                             | u32::from(
@@ -460,6 +460,11 @@ pub(crate) const OPAQUE_FADE_MARKER: u16 = 1 << 15;
 /// `clutter_fade.z` marker bit 16: the batch takes no shadow map ([`shadow_markers`]).
 pub(crate) const UNSHADED_MARKER: u32 = 1 << 16;
 
+/// `clutter_fade.z` marker bits 17 and 18: the batch never casts, or casts whatever its blend
+/// ([`benilla_formats::ShadowCast`]), read by `wow_model_shadow.wgsl`.
+pub(crate) const NEVER_CASTS_MARKER: u32 = 1 << 17;
+pub(crate) const ALWAYS_CASTS_MARKER: u32 = 1 << 18;
+
 /// The `clutter_fade.z` word as the material holds it: exact in an `f32` up to bit 23.
 pub(crate) fn marker_word(bits: u32) -> f32 {
     debug_assert!(bits < 1 << 24);
@@ -471,7 +476,12 @@ pub(crate) fn marker_word(bits: u32) -> f32 {
 /// A multiply batch takes none: it draws unlit, and the light set-up that binds the maps skips it
 /// (`0x873d0d`).
 fn shadow_markers(rule: benilla_formats::ShadowRule) -> u32 {
-    u32::from(rule.unshaded) * UNSHADED_MARKER
+    (u32::from(rule.unshaded) * UNSHADED_MARKER)
+        | match rule.cast {
+            benilla_formats::ShadowCast::ByBlend => 0,
+            benilla_formats::ShadowCast::Never => NEVER_CASTS_MARKER,
+            benilla_formats::ShadowCast::Always => ALWAYS_CASTS_MARKER,
+        }
 }
 
 /// Whether a material carries [`OPAQUE_FADE_MARKER`]: single-stage `ModelBlend::Opaque` fade twin,
@@ -1841,8 +1851,8 @@ mod tests {
         let z = super::far_markers(super::marker_word(src)) as u32;
         assert_ne!(z & far, 0, "the sort-only pipeline bit");
         assert_eq!(z & !far, src, "every other marker preserved");
-        // The marker word stays f32-exact with every bit up to `UNSHADED_MARKER` set.
-        let all = (super::UNSHADED_MARKER << 1) - 1;
+        // The marker word stays f32-exact with every bit up to `ALWAYS_CASTS_MARKER` set.
+        let all = (super::ALWAYS_CASTS_MARKER << 1) - 1;
         assert_eq!(super::marker_word(all) as u32, all);
         assert_eq!(
             super::replace_fog_policy(super::marker_word(all), benilla_formats::FogPolicy::Off)
@@ -1896,7 +1906,10 @@ mod tests {
                         false,
                         FogPolicy::Scene,
                         false,
-                        ShadowRule { unshaded },
+                        ShadowRule {
+                            unshaded,
+                            ..Default::default()
+                        },
                         ShadeSel::Lit,
                         0,
                         None,
