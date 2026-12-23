@@ -207,10 +207,10 @@ fn extract_one(
             let region = model.arena.region(rh);
             let owner = region.map(|r| r.owner);
             let owner_frame = owner.and_then(|o| model.arena.frame(o));
-            // A layer switched off by `Frame:DisableDrawLayer` hides its regions; skipped
-            // here so each region keeps its own shown state for when the layer returns.
+            // A layer that is off hides its regions (`0x49084a`); skipped here so each region keeps
+            // its own shown state for when the layer returns.
             if let (Some(r), Some(f)) = (region, owner_frame) {
-                if f.disabled_layers & (1 << r.draw_layer.index()) != 0 {
+                if !f.draws_layer(r.draw_layer) {
                     return;
                 }
             }
@@ -279,11 +279,12 @@ fn extract_one(
             // A Button's non-current state textures emit no quad, and its ButtonText carries the
             // state font pushed on each transition (`0x96f4a0`) plus the pushed offset while held.
             let mut pushed_offset: Option<[f32; 2]> = None;
-            if let Some(crate::widget::KindState::Button(bs)) = owner_frame.map(|f| &f.kind_state) {
-                let hovered = owner.is_some() && model.mouseover == owner;
+            if let Some((f, crate::widget::KindState::Button(bs))) =
+                owner_frame.map(|f| (f, &f.kind_state))
+            {
                 // The press is not read here: the state texture latches on the transition
-                // (`ButtonState::set_state`). Only the Highlight, unlatched, reads hover.
-                if !bs.region_visible(rh, hovered) {
+                // (`ButtonState::set_state`).
+                if !bs.region_visible(rh, f.draws_layer(order::DrawLayer::Highlight)) {
                     return;
                 }
                 if bs.text == Some(rh) {
