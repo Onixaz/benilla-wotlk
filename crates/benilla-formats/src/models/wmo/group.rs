@@ -9,7 +9,8 @@ use benilla_wmo::{parse_wmo, Color, ParsedWmo, WmoGroup, WmoLiquid};
 use super::{find_wmo_chunk, parse_wmo_root, WmoRoot};
 use crate::liquid::{LiquidKind, LiquidMesh};
 use crate::models::{
-    remap_submesh, Combiner, CombinerShader, ModelBlend, RenderSubmesh, WmoBatchClass, WmoEffect,
+    remap_submesh, Combiner, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, WmoBatchClass,
+    WmoEffect,
 };
 use crate::Chain;
 
@@ -888,6 +889,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                     c[3] = 1.0;
                 }
             }
+            submesh.fog_policy = wmo_fog(flags, law.unified.is_some(), class);
             out.push(submesh);
         }
     }
@@ -933,6 +935,17 @@ fn wmo_effect(
         3 | 5 | 6 if !has_texture2 => opaque,
         6 if unified && has_texture2 && has_layers => Some(WmoEffect::Composite),
         _ => None,
+    }
+}
+
+/// A batch's fog: MOMT UNFOGGED `0x02` turns it off in the classic drawers (`0x7ac7fb`,
+/// `0x7acc9a`, `0x7ace75`), and in the unified one on a TRANS batch alone, for both its passes
+/// (`0x7a95e7`, `0x7a96dc`); its other batches fog whatever the flag (`0x7a9aac`, `0x7a9af5`).
+fn wmo_fog(flags: u32, unified: bool, class: WmoBatchClass) -> FogPolicy {
+    if flags & 0x02 != 0 && (!unified || class == WmoBatchClass::Trans) {
+        FogPolicy::Off
+    } else {
+        FogPolicy::Scene
     }
 }
 
@@ -1014,6 +1027,19 @@ mod tests {
         );
         assert_eq!(e(6, true, Opaque, true, false), None, "no second MOTV/MOCV");
         assert_eq!(e(9, true, Opaque, true, true), None);
+    }
+
+    /// MOMT `0x02` drops a batch's fog, under the unified drawer only a TRANS batch's.
+    #[test]
+    fn momt_unfogged_drops_the_fog() {
+        use WmoBatchClass::{Ext, Int, Trans};
+        for class in [Trans, Int, Ext] {
+            assert_eq!(wmo_fog(0x02, false, class), FogPolicy::Off);
+            assert_eq!(wmo_fog(0xfd, false, class), FogPolicy::Scene);
+        }
+        assert_eq!(wmo_fog(0x02, true, Trans), FogPolicy::Off);
+        assert_eq!(wmo_fog(0x02, true, Int), FogPolicy::Scene);
+        assert_eq!(wmo_fog(0x02, true, Ext), FogPolicy::Scene);
     }
 
     /// Wyrmrest Temple's root carries `0xf`: unified, no fix-up, no doorway fade.
