@@ -1536,16 +1536,23 @@ pub(super) fn simulate_particles(
             verts
         };
         let cpu_slices = &scratch.cpu_slices;
-        let expanded: Vec<Vec<EffectVertex>> = if cpu_slices.len() <= 2 {
+        let total: usize = cpu_slices.iter().map(|s| s.len).sum();
+        let expanded: Vec<Vec<EffectVertex>> = if total < CPU_EXPAND_PARALLEL_MIN {
             cpu_slices.iter().map(expand_slice).collect()
         } else {
             let pool = bevy::tasks::ComputeTaskPool::get();
+            let target = total
+                .div_ceil(pool.thread_num().max(1) * 4)
+                .max(CPU_EXPAND_CHUNK);
             let expand_slice = &expand_slice;
             pool.scope(|scope| {
-                for s in cpu_slices {
-                    scope.spawn(async move { expand_slice(s) });
+                for batch in batches_by_len(cpu_slices, target, |s| s.len) {
+                    scope.spawn(async move { batch.iter().map(expand_slice).collect::<Vec<_>>() });
                 }
             })
+            .into_iter()
+            .flatten()
+            .collect()
         };
         let mut had_empty = false;
         for draw in &scratch.cpu_draws {
@@ -1608,8 +1615,36 @@ pub(super) struct WalkScratch {
 const GPU_PACK_PARALLEL_MIN: usize = 6144;
 /// Maximum particles in one GPU pack slice (and target batch floor): splits giant emitters.
 const GPU_PACK_CHUNK: usize = 512;
-/// Maximum particles in one CPU quad expansion slice: splits giant emitters.
+/// Below this many CPU-expanded particles the expansion runs inline.
+const CPU_EXPAND_PARALLEL_MIN: usize = 512;
+/// Maximum particles in one CPU quad expansion slice, and the least a task takes: splits giant
+/// emitters and groups small ones, as a task per emitter costs more than its few particles.
 const CPU_EXPAND_CHUNK: usize = 128;
+
+/// Consecutive runs of `items`, each closed once it holds `target` by `len`; order is kept.
+fn batches_by_len<T>(
+    items: &[T],
+    target: usize,
+    len: impl Fn(&T) -> usize,
+) -> impl Iterator<Item = &[T]> {
+    let mut rest = items;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut held = 0;
+        let end = rest
+            .iter()
+            .position(|item| {
+                held += len(item);
+                held >= target
+            })
+            .map_or(rest.len(), |i| i + 1);
+        let (batch, tail) = rest.split_at(end);
+        rest = tail;
+        Some(batch)
+    })
+}
 
 struct GpuPackSlice {
     entity: Entity,
@@ -1784,9 +1819,9 @@ fn fold_committed_light(
 #[cfg(test)]
 mod tests {
     use super::{
-        birth_age, booth_frozen, fold_committed_light, follow_fraction, inherit_trigger,
-        integrate_particle, is_above, scene_frozen, ChildEmitter, EffectLighting, EffectVertex,
-        Particle, StepEnv, Vec3,
+        batches_by_len, birth_age, booth_frozen, fold_committed_light, follow_fraction,
+        inherit_trigger, integrate_particle, is_above, scene_frozen, ChildEmitter, EffectLighting,
+        EffectVertex, Particle, StepEnv, Vec3,
     };
     use bevy::prelude::{Quat, Transform};
 
@@ -1960,6 +1995,15 @@ mod tests {
         // An outbound particle dies on its first step; no authored emitter does this.
         let mut out = particle(origin + Vec3::X * 0.5, Vec3::X);
         assert!(!integrate_particle(&mut out, &kill));
+    }
+
+    /// Batches keep every slice once and in order, and group small ones up to the target.
+    #[test]
+    fn batches_group_small_slices_in_order() {
+        let lens = [3usize, 4, 200, 1, 1, 128, 5];
+        let batches: Vec<&[usize]> = batches_by_len(&lens, 128, |l| *l).collect();
+        assert_eq!(batches, [&lens[..3], &lens[3..6], &lens[6..]]);
+        assert_eq!(batches_by_len(&[0usize; 0], 128, |l| *l).count(), 0);
     }
 
     /// Large-pool integration splits across `ComputeTaskPool` and must match serial `retain_mut`.
