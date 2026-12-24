@@ -28,7 +28,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::terrain::{chunk_origin, grid, Chunk};
 
 use crate::scene_list::bucket;
-use crate::terrain_stream::{AreaOrder, FacetMap};
+use crate::terrain_stream::{AreaOrder, FacetMap, TileChunks};
 
 /// The buffer's column count: `0x180` (the clamp at `0x0078fd62`).
 const COLUMNS: usize = 384;
@@ -952,16 +952,13 @@ fn chunk_block_base(block: u32) -> (u32, u32) {
 }
 
 /// The chunk's stored terrain box (`+0x8c`) and sphere (`+0x3c`/`+0x48`), built with the chunk
-/// (`0x7c5220`) from the facet map; the box is before any listed doodad raises `+0x4c`.
-fn stored_chunk(map: &FacetMap, chunk_x: u32, chunk_y: u32) -> Option<StoredChunk> {
-    let b = map.chunk_terrain_box(chunk_x, chunk_y)?;
-    let center = map.chunk_sphere(chunk_x, chunk_y)?;
-    let radius = map.chunk_sphere_radius(chunk_x, chunk_y)?;
-    let vec = |v: benilla_movement::math::Vec3| Vec3::new(v.x, v.y, v.z);
+/// (`0x7c5220`) from its tile; the box is before any listed doodad raises `+0x4c`.
+fn stored_chunk(tile: &TileChunks, chunk_x: u32, chunk_y: u32) -> Option<StoredChunk> {
+    let terrain = tile.terrain(chunk_x, chunk_y)?;
     Some(StoredChunk {
-        box_: (vec(b.min), vec(b.max)),
-        center: vec(center),
-        radius,
+        box_: (wow(terrain.bounds.min), wow(terrain.bounds.max)),
+        center: wow(terrain.center),
+        radius: terrain.radius,
     })
 }
 
@@ -1239,6 +1236,9 @@ impl OcclusionBuffer {
         if !frame.tile_in_frustum_rect(base_x, base_y) {
             return;
         }
+        let Some(tile) = map.tile_chunks(tile_x, tile_y) else {
+            return;
+        };
         let near_vertex = CORNER_VERTICES[usize::from(frame.near_corner_index() & 3)];
         let far_vertex = CORNER_VERTICES[usize::from(frame.far_corner_index() & 3)];
         for block in 0..16u32 {
@@ -1246,21 +1246,29 @@ impl OcclusionBuffer {
             if !frame.block_in_frustum_rect(base_x + bx, base_y + by) {
                 continue;
             }
+            // Outside a plane as a whole, so each box and liquid layer below would fail that same
+            // plane and link nothing.
+            if tile
+                .block(base_x + bx, base_y + by)
+                .is_none_or(|b| frame.frustum.culls_box(wow(b.min), wow(b.max)))
+            {
+                continue;
+            }
             for leaf in 0..16u32 {
                 let cx = base_x + bx + (leaf & 3);
                 let cy = base_y + by + (leaf >> 2);
-                let Some(terrain_box) = map.chunk_terrain_box(cx, cy) else {
+                let Some(terrain) = tile.terrain(cx, cy) else {
                     continue;
                 };
-                let Some(chunk) = map.chunk_geometry(cx, cy) else {
+                let Some(chunk) = tile.geometry(cx, cy) else {
                     continue;
                 };
                 // Both calls of the area chunk walk (`0x7d6cda`, `0x7d6ce1`) run on every chunk
                 // that passed the frustum rect (`0x7d6ccc` -> `0x7d6690`): `0x7c5b20` buckets the
                 // liquids from their own frustum tests, whatever `0x7c3e70` answers for the
                 // terrain box (`0x7c3e7e`).
-                self.bucket_liquids(frame, chunk, terrain_box, near_vertex, cx, cy);
-                let Some(bbox) = map.chunk_box(cx, cy) else {
+                self.bucket_liquids(frame, chunk, terrain.bounds, near_vertex, cx, cy);
+                let Some(bbox) = tile.chunk_box(cx, cy) else {
                     continue;
                 };
                 let (lo, hi) = (
@@ -1424,14 +1432,17 @@ impl OcclusionBuffer {
         let count = self.chunk_buckets[bucket].len();
         for idx in 0..count {
             let key = self.chunk_buckets[bucket][idx];
-            let Some(bbox) = map.chunk_box(key.chunk_x, key.chunk_y) else {
+            let Some(tile) = map.tile_chunks(key.chunk_x >> 4, key.chunk_y >> 4) else {
+                continue;
+            };
+            let Some(bbox) = tile.chunk_box(key.chunk_x, key.chunk_y) else {
                 continue;
             };
             let (lo, hi) = (wow(bbox.min), wow(bbox.max));
             if !frame.sort_keeps_box(lo, hi) {
                 continue;
             }
-            let Some(terrain) = stored_chunk(map, key.chunk_x, key.chunk_y) else {
+            let Some(terrain) = stored_chunk(&tile, key.chunk_x, key.chunk_y) else {
                 continue;
             };
             if volumes.query(terrain.center, terrain.radius) {
@@ -1448,7 +1459,7 @@ impl OcclusionBuffer {
             if self.query_box(lo2, hi2, 0) {
                 continue;
             }
-            let Some(chunk) = map.chunk_geometry(key.chunk_x, key.chunk_y) else {
+            let Some(chunk) = tile.geometry(key.chunk_x, key.chunk_y) else {
                 continue;
             };
             if chunk.holes != 0xffff {
@@ -2539,6 +2550,73 @@ mod tests {
         let mut map = FacetMap::new(false, |_, _| true);
         map.insert_tile(31, 31, &[chunk], &[doodad], &[], None, &TallHull);
         map
+    }
+
+    /// A tile of hills with a lake layer in every third chunk, some deep under its terrain.
+    fn hilly_map() -> FacetMap {
+        let chunks: Vec<_> = (0..256u32)
+            .map(|i| {
+                let mut chunk = high_chunk_at(0, i & 0xf, i >> 4);
+                chunk.base_z = ((i * 37) % 11) as f32 * 20.0 - 100.0;
+                if i % 3 == 0 {
+                    let level = chunk.base_z - ((i * 13) % 7) as f32 * 40.0;
+                    chunk.liquid_grids = vec![benilla_formats::ChunkLiquidGrid {
+                        kind: 1,
+                        cells: None,
+                        x_offset: 0,
+                        y_offset: 0,
+                        width: 8,
+                        height: 8,
+                        exists: vec![true; 64],
+                        heights: vec![level; 81],
+                        min_height: level,
+                        max_height: level + 5.0,
+                    }];
+                }
+                chunk
+            })
+            .collect();
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(31, 31, &chunks, &[], &[], None, &NoHull);
+        map
+    }
+
+    /// Passing over a block outside the frustum leaves the walk (`0x7d6bf0`) what testing each of
+    /// its chunks and liquid layers leaves it, wherever the camera looks.
+    #[test]
+    fn a_block_passed_over_holds_nothing_the_walk_would_link() {
+        let (map, mut each) = (hilly_map(), hilly_map());
+        each.open_blocks();
+        let linked = |map: &FacetMap, frame: &OcclusionFrame| {
+            let mut buffer = OcclusionBuffer::default();
+            buffer.gather_tile(frame, map, 31, 31);
+            let chunks: Vec<_> = buffer
+                .chunk_buckets
+                .iter()
+                .enumerate()
+                .flat_map(|(b, l)| l.iter().map(move |c| (b, c.chunk_x, c.chunk_y)))
+                .collect();
+            let liquids: Vec<_> = buffer
+                .touched_liquid
+                .iter()
+                .map(|&i| (i, buffer.liquid_chunks[i as usize]))
+                .collect();
+            (chunks, liquids)
+        };
+        let (mut chunks, mut liquids) = (0, 0);
+        for turn in 0..48u32 {
+            let (sin, cos) = (turn as f32 * 0.131).sin_cos();
+            for pitch in [-1.2f32, -0.3, 0.0, 0.4] {
+                let look = [cos * pitch.cos(), sin * pitch.cos(), pitch.sin()];
+                let frame = frame_at([260.0, 270.0, 40.0], look, 571);
+                let got = linked(&map, &frame);
+                assert_eq!(got, linked(&each, &frame), "looking {look:?}");
+                chunks += got.0.len();
+                liquids += got.1.len();
+            }
+        }
+        assert!(chunks > 0 && liquids > 0, "the walk linked both kinds");
+        assert!(chunks < 48 * 4 * 256, "and the camera left some out");
     }
 
     /// A terrain chunk ahead of the camera fills the buffer (`0x7cfb10` -> `0x78f6a0`), occluding
