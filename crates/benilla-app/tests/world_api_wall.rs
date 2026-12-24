@@ -285,7 +285,6 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("terrain_stream::AreaAuthoritySet", "CLOSE/absorb"),
     ("terrain_stream::CurrentArea", "CLOSE/absorb"),
     ("terrain_stream::PendingCollider", "CLOSE/move-engine"),
-    ("terrain_stream::PropLobeLight", "CLOSE/move-engine"),
     ("terrain_stream::ShadeResolve", "CLOSE/move-engine"),
     ("terrain_stream::SpawnedModel", "CLOSE/move-engine"),
     ("terrain_stream::TerrainStreamer", "CLOSE/absorb"),

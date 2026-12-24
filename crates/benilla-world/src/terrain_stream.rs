@@ -45,7 +45,8 @@ use spawn::spawn_loaded_placements;
 use weld::{flush_hull_welds, HullWelds};
 pub use window::StreamWindow;
 // The WMO prop-light items, for the interior classifier and the app's WMO props.
-pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up, PropLobeLight};
+pub(crate) use spawn::prop_light::INTERIOR_TO_LIGHT;
+pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
 pub use spawn::{
@@ -1560,7 +1561,7 @@ mod straddler_tests {
         let slots: Vec<u16> = (0..n)
             .map(|i| {
                 probes
-                    .alloc([Vec4::splat(i as f32 + 1.0); 7])
+                    .alloc([Vec4::splat(i as f32 + 1.0); crate::lighting::PROBE_ROWS])
                     .expect("room in the table")
             })
             .collect();

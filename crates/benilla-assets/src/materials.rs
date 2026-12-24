@@ -112,7 +112,7 @@ pub struct WowModelKey {
     /// out, the fill cost of the glue scenes' blended sheets.
     unlit_m2: bool,
     /// The authored-rig lane (`sun_scale.x` ≥ 1.5, off-world models): `WOW_RIG_LANE` compiles out
-    /// the world lobes and the shadow receive.
+    /// the world light and the shadow receive.
     rig: bool,
     /// The blend twin's re-applied cutout (`clutter_fade.z` bit 10).
     twin_cutout: bool,
@@ -414,7 +414,7 @@ impl Material for WowModelMaterial {
                 }
             }
             attrs.push(crate::ATTRIBUTE_WOW_FADE_SPHERE.at_shader_location(12));
-            // An interior-prop blob's baked SH-probe slot replaces the per-entity MeshTag payload.
+            // An interior-prop blob's baked probe slot replaces the per-entity MeshTag payload.
             if layout.0.contains(crate::ATTRIBUTE_WOW_MERGED_SLOT) {
                 descriptor.vertex.shader_defs.push("WOW_MERGED_SLOT".into());
                 if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -796,6 +796,37 @@ mod tests {
                 "{head} differs between wow_model.wgsl and wow_model_shadow.wgsl"
             );
         }
+    }
+
+    /// The retained static pass and the material path choose and sum a model's lamps with one
+    /// function, copied since naga_oil cannot import it with its bindings.
+    #[test]
+    fn the_static_pass_sums_the_model_lamps_as_the_material_path() {
+        let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        for name in ["fn lamp_in_cells(", "fn point_light_sum("] {
+            let body = |src: &str| {
+                let at = src.find(name).expect("in both");
+                let end = at + src[at..].find("\n}").expect("closed");
+                src[at..end].replace('\r', "")
+            };
+            assert_eq!(body(model), body(gx));
+        }
+    }
+
+    /// A model keeps the four nearest lamps of its cells (`0x834fa9`) and clutter three (`0x8354e2`),
+    /// in both passes.
+    #[test]
+    fn a_model_takes_four_lamps_of_its_cells_and_clutter_three() {
+        let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        assert!(model.contains("var slots = 4u;"));
+        assert!(model.contains("lamp_in_cells(pos_range.xyz, anchor), slots == 4u"));
+        let clutter = &model[model
+            .find("if (m.clutter_fade.w > 0.5) {")
+            .expect("clutter")..];
+        assert!(clutter[..clutter.find('}').expect("closed")].contains("slots = 3u;"));
+        assert!(gx.contains("point_light_sum(world, v.normal, v.anchor, 4u)"));
     }
 
     /// Mode 0 draws no light, and every receive leaves its colour untouched then: the term is 1

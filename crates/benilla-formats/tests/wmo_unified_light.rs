@@ -44,7 +44,7 @@ fn wyrmrest_lights_by_the_unified_law() {
         .read(&format!("{WYRMREST}_002.wmo"))
         .expect("read group 2");
     let fp = wmo_group_footprint_tris(&g2, &root).expect("interior group with MOCV");
-    assert_eq!((fp.sample_scale, fp.sample_ambient), (2, [94, 112, 119]));
+    assert_eq!(fp.sample_ambient, [94, 112, 119]);
     // The near-black floor bake becomes the ambient's light, never darker.
     assert_eq!(fp.sample_light([0, 0, 0]), [94, 112, 119]);
 }

@@ -143,32 +143,31 @@ impl TileScene {
 
     /// The light buffer the reference's collector finalizes for this scene. It gathers only what
     /// the reference stages, the fog when armed and the light when enabled: a directional light
-    /// folds ambient and one diffuse lobe into the SH, a point light joins the 4-nearest heap with
-    /// no ambient. The ambient and the lobe land in probe slot 0, which every tile part's `MeshTag`
-    /// names; the rig lane reads no rows 0-2.
+    /// gives the ambient and the one direct light, a point light joins the 4-nearest heap with no
+    /// ambient. The ambient and the direct light land in probe slot 0, which every tile part's
+    /// `MeshTag` names; the rig lane reads no rows 0-2.
     fn blob(&self) -> LightBlob {
         let l = self.light;
-        let (ambient, lobes, point) = match (l.enabled, l.omni) {
-            (false, _) => ([0.0; 3], Vec::new(), None),
+        let (ambient, direct, point) = match (l.enabled, l.omni) {
+            (false, _) => ([0.0; 3], None, None),
             // Type 1, point: model-space position; `1/(0.7d + 0.03d²)` falloff, no range gate.
             (true, true) => (
                 [0.0; 3],
-                Vec::new(),
+                None,
                 Some((benilla_assets::coords::wow_to_bevy(l.vector), l.diffuse)),
             ),
-            // Type 0, directional: the light's `+0x24` is the direction the light travels. The SH
-            // lobe takes it negated (`fchs`), while the moments at `collector+0x18…+0x50` take it
-            // as is.
+            // Type 0, directional: the light's `+0x24` is the direction the light travels, which the
+            // vertex programs negate.
             (true, false) => (
                 l.ambient,
-                vec![(
+                Some((
                     (-benilla_assets::coords::wow_to_bevy(l.vector)).normalize_or_zero(),
                     l.diffuse,
-                )],
+                )),
                 None,
             ),
         };
-        let mut blob = LightBlob::model(ambient, [0.0; 3], Vec3::NEG_Y).probe(ambient, &lobes);
+        let mut blob = LightBlob::model(ambient, [0.0; 3], Vec3::NEG_Y).probe(ambient, direct);
         if let Some((pos, colour)) = point {
             blob = blob.point(pos, POINT_RANGE, colour);
         }

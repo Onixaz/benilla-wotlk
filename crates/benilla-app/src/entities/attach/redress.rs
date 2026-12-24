@@ -54,7 +54,6 @@ pub(in crate::entities) fn redress_player_looks(
             Option<&super::super::BoneAttach>,
             // A revealed billboard batch's card bone resolves its anchor here.
             Option<&mut benilla_world::rig_anim::RigPose>,
-            Option<&benilla_world::interior::BodyBakeCenter>,
             Option<&benilla_world::model_fade::UnitAppearFade>,
             Option<&super::super::mirror_image::MirrorLookOf>,
         ),
@@ -101,19 +100,8 @@ pub(in crate::entities) fn redress_player_looks(
     let (sections, mut skin_composites, asset_server, mut mats, mut meshes, mut merged, mut images) =
         skin_build;
     let now = time.elapsed_secs();
-    for (
-        entity,
-        net,
-        live,
-        applied,
-        children,
-        rig,
-        bones,
-        mut pose,
-        bake_center,
-        unit_fade,
-        mirror,
-    ) in &mut players
+    for (entity, net, live, applied, children, rig, bones, mut pose, unit_fade, mirror) in
+        &mut players
     {
         // Wait until every visible item has resolved, or a half-dressed atlas composites first.
         if !matches!(net.kind, EntityKind::Player | EntityKind::Unit) || !live.settled {
@@ -283,7 +271,6 @@ pub(in crate::entities) fn redress_player_looks(
             inst_slot: rig.map_or(0, |r| r.slot),
             rigged: bones.is_some(),
             anchors: card_anchors,
-            bake_center: bake_center.map_or(dm.bake_center_local, |c| c.0),
             idle_aabb: idle_aabb(dm),
             now,
             fade: join_unit_appear_fade(unit_fade.copied()),

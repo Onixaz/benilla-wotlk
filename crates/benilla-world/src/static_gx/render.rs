@@ -55,7 +55,7 @@ pub(crate) struct GxItemDraw {
     pub sidn: [u8; 3],
     /// The MOHD ambient of a WMO item under the unified law (MOHD `0x2`).
     pub unified: Option<[u8; 3]>,
-    /// The interior prop's SH-probe slot, record column w bits 1..=13; 0 elsewhere.
+    /// The interior prop's probe slot, record column w bits 1..=13; 0 elsewhere.
     pub slot: u16,
     /// Whether the item enters the shadow maps: a WMO group's only when the group is exterior
     /// (`MOGP & 0x48`, `0x7bc890`), every cell and prop item.
