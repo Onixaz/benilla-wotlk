@@ -414,6 +414,8 @@ type UnitData = (
             Option<&'static crate::net::NetEntity>,
             // The last packet that may re-pick.
             Option<&'static super::RepickCue>,
+            // The death its destroy played.
+            Option<&'static crate::death::DestroyedDying>,
         ),
     ),
 );
@@ -841,6 +843,7 @@ fn drive_unit(
                 move_event_cue,
                 net_entity,
                 repick_cue,
+                destroyed_dying,
             ),
         ),
     ) = item;
@@ -1423,7 +1426,9 @@ fn drive_unit(
             } else if lying {
                 None
             } else if drv.death_owed == Some(true) && !keeps_seat {
-                let id = select::death_play(mv.flags, spline_drowns);
+                // A destroyed unit's movement went with its disable (`0x4d7682`, `0x4d76be`).
+                let id = destroyed_dying
+                    .map_or_else(|| select::death_play(mv.flags, spline_drowns), |d| d.0);
                 Some((id, AnimPlayFlags::default(), false))
             } else {
                 pose_after(torso).map(|id| (id, AnimPlayFlags::default(), false))

@@ -46,7 +46,9 @@ mod vocal;
 mod water;
 mod weather;
 pub(crate) mod zone;
-pub(crate) use creature::DeathSound;
+#[cfg(test)]
+pub(crate) use creature::UnitVoicesEnd;
+pub(crate) use creature::{stop_voices, DeathSound};
 pub(crate) use emote::EmoteSounds;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {

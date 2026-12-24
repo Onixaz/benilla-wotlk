@@ -166,7 +166,7 @@ pub(crate) struct ActiveChannel {
     /// world.
     amp: f32,
     /// Which per-unit latch this channel's liveness represents ([`Latch`]).
-    latch: Latch,
+    pub(super) latch: Latch,
     /// The software-HRTF lowpass's cutoff, on a 3D voice opened with it ([`super::hrtf`]).
     hrtf: Option<std::sync::Arc<super::hrtf::HrtfCutoff>>,
     /// The sub track a 2D voice runs its DSP chain on ([`super::dsp`]).
@@ -181,7 +181,7 @@ pub(super) struct SpellLoop {
 }
 
 /// Which per-unit latch a channel holds. The reference keeps separate handles on a unit,
-/// `[unit+0xb1c]` for its greeting and `[unit+0xb20]` for its bark; a `source` tag alone only
+/// `[unit+0x8f4]` for its greeting and `[unit+0x908]` for its bark; a `source` tag alone only
 /// means the channel belongs to the unit, so a body loop never holds the greeting latch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Latch {
@@ -189,10 +189,10 @@ pub(super) enum Latch {
     /// and liquid loops, spell holds).
     #[default]
     None,
-    /// The greeting line's `[unit+0xb1c]`: a unit whose greeting still sounds refuses a new one.
+    /// The greeting line's `[unit+0x8f4]`: a unit whose greeting still sounds refuses a new one.
     Greeting,
-    /// The one-shot bark's `[unit+0xb20]`, the per-unit slot of the bark dispatch, carrying the
-    /// bark state `[unit+0xb24]`. A new bark whose state is `<=` the sounding one is dropped; a
+    /// The one-shot bark's `[unit+0x908]`, the per-unit slot of the bark dispatch, carrying the
+    /// bark state `[unit+0x930]`. A new bark whose state is `<=` the sounding one is dropped; a
     /// higher one stops it and plays.
     ///
     /// | state | `CreatureSoundData` column | what |
@@ -203,13 +203,13 @@ pub(super) enum Latch {
     /// | 3 | none | plays nothing, still stops and latches |
     /// | 4 | 6 | the death bark, the maximum |
     ///
-    /// The state is read only while `[0xb20]` is live, so it can live on the channel.
+    /// The state is read only while `[0x908]` is live, so it can live on the channel.
     Voice(u8),
     /// A `SMSG_PLAY_OBJECT_SOUND` (`0x278`) live on this unit, the `AISOUNDDESC` pool. While one is
     /// live the unit's own vocals of classes 0 to 3 and 8 are suppressed; the player twin has no
     /// such gate. It ends with the sound or when the emitter leaves `DistanceCutoff`.
     ObjectSound,
-    /// The unit's emote voice, `[unit+0xb28]`: it blocks nothing, a new emote voice stops the
+    /// The unit's emote voice, `[unit+0x934]`: it blocks nothing, a new emote voice stops the
     /// sounding one. Shared by the text-emote voice and the `$CSD` anim event.
     EmoteVoice,
 }
@@ -686,7 +686,7 @@ pub(super) fn play_kit_ext(
     Ok(true)
 }
 
-/// The state of `unit`'s live bark: `[unit+0xb20]` live and `[unit+0xb24]`; `None` is a free slot.
+/// The state of `unit`'s live bark: `[unit+0x908]` live and `[unit+0x930]`; `None` is a free slot.
 /// The body loop and the greeting are separate handles.
 pub(super) fn unit_voice_state(out: &SoundOutput, unit: Entity) -> Option<u8> {
     out.channels.iter().find_map(|c| match c.latch {
@@ -708,7 +708,7 @@ pub(super) fn stop_unit_voice(out: &mut SoundOutput, unit: Entity) {
     });
 }
 
-/// Does this channel hold `unit`'s bark slot (`[unit+0xb20]`)? Disjoint from
+/// Does this channel hold `unit`'s bark slot (`[unit+0x908]`)? Disjoint from
 /// [`occupies_greeting_latch`].
 pub(super) fn occupies_voice_slot(source: Option<Entity>, latch: Latch, unit: Entity) -> bool {
     source == Some(unit) && matches!(latch, Latch::Voice(_))
@@ -736,6 +736,17 @@ pub(super) fn stop_emote_voice(out: &mut SoundOutput, unit: Entity) {
     });
 }
 
+/// Stop `unit`'s greeting (`[unit+0x8f4]`), as its death (`0x72937c`) and disable (`0x735630`) do.
+pub(super) fn stop_greeting(out: &mut SoundOutput, unit: Entity) {
+    out.channels.retain_mut(|c| {
+        let stop = occupies_greeting_latch(c.source, c.latch, unit);
+        if stop {
+            c.handle.stop(mixer::declick());
+        }
+        !stop
+    });
+}
+
 /// Stop every emote voice of `unit` but the newest channel.
 pub(super) fn stop_older_emote_voices(out: &mut SoundOutput, unit: Entity) {
     let newest = out.channels.len().saturating_sub(1);
@@ -750,12 +761,12 @@ pub(super) fn stop_older_emote_voices(out: &mut SoundOutput, unit: Entity) {
     });
 }
 
-/// Does this channel hold `unit`'s emote-voice slot (`[unit+0xb28]`)?
+/// Does this channel hold `unit`'s emote-voice slot (`[unit+0x934]`)?
 pub(super) fn occupies_emote_slot(source: Option<Entity>, latch: Latch, unit: Entity) -> bool {
     source == Some(unit) && latch == Latch::EmoteVoice
 }
 
-/// Does this channel hold `unit`'s greeting latch (`[unit+0xb1c]`)?
+/// Does this channel hold `unit`'s greeting latch (`[unit+0x8f4]`)?
 pub(super) fn occupies_greeting_latch(source: Option<Entity>, latch: Latch, unit: Entity) -> bool {
     source == Some(unit) && latch == Latch::Greeting
 }
@@ -768,7 +779,7 @@ pub(super) fn object_sound_playing(out: &SoundOutput, unit: Entity) -> bool {
         .any(|c| c.source == Some(unit) && c.latch == Latch::ObjectSound)
 }
 
-/// Is `source`'s greeting line still live (`[unit+0xb1c]`)? A unit whose greeting sounds refuses a
+/// Is `source`'s greeting line still live (`[unit+0x8f4]`, `0x7208c9`)? A unit whose greeting sounds refuses a
 /// new one; the pump's reap releases it. Other owned channels do not count.
 pub(super) fn source_playing(out: &SoundOutput, source: Entity) -> bool {
     out.channels
@@ -1439,7 +1450,7 @@ mod tests {
         assert!(admitted(INJURY_CHANCE_PLAYER) < admitted(EXERTION_CHANCE_PLAYER));
     }
 
-    /// The bark slot (`[unit+0xb20]`) and the greeting latch (`[unit+0xb1c]`) are disjoint.
+    /// The bark slot (`[unit+0x908]`) and the greeting latch (`[unit+0x8f4]`) are disjoint.
     #[test]
     fn the_voice_slot_and_the_greeting_latch_are_disjoint() {
         let bear = Entity::from_raw_u32(1).expect("valid entity id");
@@ -1550,11 +1561,11 @@ mod tests {
         );
         assert!(
             !stealable(false, Latch::Greeting),
-            "a greeting line holds [unit+0xb1c] — stealing it lets the unit re-greet at once"
+            "a greeting line holds [unit+0x8f4] — stealing it lets the unit re-greet at once"
         );
         assert!(
             !stealable(false, Latch::Voice(0)),
-            "a bark holds [unit+0xb20] — stealing it lets the unit re-bark at once"
+            "a bark holds [unit+0x908] — stealing it lets the unit re-bark at once"
         );
         assert!(
             stealable(false, Latch::EmoteVoice),

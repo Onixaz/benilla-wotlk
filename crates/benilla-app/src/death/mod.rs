@@ -550,6 +550,11 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
 /// `PLAYER_FLAGS & 0x4000` does not cry (`0x756218`).
 pub(crate) fn death_anim(world: &mut World, guid: u64) {
     crate::combat_log::unit_dead(world, guid);
+    death_cry(world, guid);
+}
+
+/// The death anim's sounds: the cry (`0x756220`) and the body loop's stop (`0x756227`).
+fn death_cry(world: &mut World, guid: u64) {
     let unit = world
         .get_resource::<crate::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied());
@@ -563,19 +568,41 @@ pub(crate) fn death_anim(world: &mut World, guid: u64) {
     }
 }
 
-/// A unit destroyed by its death (`0x4d7682`) ran the death anim: its fading model plays the death.
-#[derive(Component)]
-pub(crate) struct DestroyedDying;
+/// A unit destroyed by its death (`0x4d7682`) ran the death anim: its fading model plays this
+/// death, picked from its movement at the destroy (`0x73af80`), ahead of the disable that drops it.
+#[derive(Component, Debug, PartialEq, Eq)]
+pub(crate) struct DestroyedDying(pub(crate) u16);
 
-/// The death anim of a unit its destroy kills, ahead of its disable (`0x4d7682`, `0x4d76be`).
-pub(crate) fn destroyed_dying(world: &mut World, guid: u64) {
-    death_anim(world, guid);
+/// The death of a unit its destroy kills (`0x4d7682` -> `0x729220`), ahead of its disable
+/// (`0x4d76be`): the party line (`0x72923a`), its attack target cleared (`0x729241`), `anim` its
+/// death anim (`0x72929d`), then what no seat holds back: its effect list cleared as a death's
+/// (`0x729362`), and its greeting and emote voices stopped (`0x72937c`, `0x729399`). The interact
+/// target's clear (`0x7293bf`) is the bank handler's.
+pub(crate) fn destroyed_dying(world: &mut World, guid: u64, anim: bool) {
+    party_member_died(world, guid);
     let unit = world
         .get_resource::<crate::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied());
-    if let Some(mut unit) = unit.and_then(|e| world.get_entity_mut(e).ok()) {
-        unit.insert(DestroyedDying);
+    let Some(entity) = unit.filter(|&e| world.get_entity(e).is_ok()) else {
+        return;
+    };
+    world
+        .entity_mut(entity)
+        .remove::<crate::creature_anim::Engaged>();
+    if anim {
+        crate::combat_log::unit_dead(world, guid);
+        // The play sits between the log and the cry (`0x7561f9`).
+        let play = crate::creature_anim::death_play_of(world, entity);
+        world.entity_mut(entity).insert(DestroyedDying(play));
+        death_cry(world, guid);
     }
+    if world.contains_resource::<Messages<crate::creature_anim::UnitEffectClear>>() {
+        world.write_message(crate::creature_anim::UnitEffectClear {
+            entity,
+            mode: crate::creature_anim::EffectListClear::Death,
+        });
+    }
+    crate::sound::stop_voices(world, entity, true);
 }
 
 /// A dead passenger's seat state goes to 5 or 0 (`0x748cf2`): the death anim runs for a unit at no

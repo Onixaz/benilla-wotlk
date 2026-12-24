@@ -819,12 +819,11 @@ pub(super) fn resolve_spell_fx(
         ops.entry(entity).or_default().push(ev);
     }
     // A list clear lands after the frame's plays, which reached the wire before it.
-    let mut cleared: EntityHashMap<EffectListClear> = EntityHashMap::default();
+    // In order: a unit its destroy kills clears by its death, then releases the rest (`0x4d7682`,
+    // `0x4d76be`).
+    let mut cleared: EntityHashMap<Vec<EffectListClear>> = EntityHashMap::default();
     for c in list_clears.read() {
-        let mode = cleared.entry(c.entity).or_insert(c.mode);
-        if c.mode == EffectListClear::Release {
-            *mode = EffectListClear::Release;
-        }
+        cleared.entry(c.entity).or_default().push(c.mode);
         ops.entry(c.entity).or_default();
     }
     for (entity, edges) in ops {
@@ -958,7 +957,7 @@ pub(super) fn resolve_spell_fx(
                 }
             }
         }
-        if let Some(&mode) = cleared.get(&entity) {
+        for &mode in cleared.get(&entity).into_iter().flatten() {
             clear_effect_list(
                 &mut instances,
                 mode,
@@ -2681,6 +2680,22 @@ mod tests {
             app.world().get_entity(plant).is_err(),
             "and runs out on its own clock"
         );
+    }
+
+    /// A unit its destroy kills clears by its death, then by its disable, in one frame (`0x4d7682`,
+    /// `0x4d76be`): the death ends the timed world plant a release alone would orphan, and the
+    /// release takes the death-persistent model and the held missile's.
+    #[test]
+    fn a_death_then_a_release_in_one_frame_both_clear() {
+        let (mut app, unit) = resolving();
+        app.insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE));
+        let roots = wearing(&mut app, unit);
+        app.world_mut().write_message(UnitEffectClear {
+            entity: unit,
+            mode: EffectListClear::Death,
+        });
+        clear(&mut app, unit, EffectListClear::Release);
+        assert_eq!(alive(&app, &roots), vec![false; 7]);
     }
 
     /// An armed effect model poses through `RigPose` and moves its bone anchors even when Bevy's

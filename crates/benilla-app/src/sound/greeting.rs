@@ -2,7 +2,7 @@
 //!
 //! Both read `CreatureDisplayInfo.field[11]` NPCSoundID → `NPCSounds {hello +0x4, goodbye +0x8,
 //! pissed +0xc}` → a `SoundEntries` kit, played 3D at the NPC, and both respect the unit's channel
-//! latch `[unit+0xb1c]`: a unit refuses a new line while its last one sounds
+//! latch `[unit+0x8f4]`: a unit refuses a new line while its last one sounds
 //! ([`kit::source_playing`]).
 //!
 //! ## The select greeting (left-click)
@@ -146,7 +146,7 @@ fn play_line(
         PlayExtras {
             variant,
             source: Some(npc),
-            // The one play that takes `[unit+0xb1c]`; the unit's other sounds do not.
+            // The one play that takes `[unit+0x8f4]` (`0x7208c2`); the unit's other sounds do not.
             latch: Latch::Greeting,
             ..default()
         },

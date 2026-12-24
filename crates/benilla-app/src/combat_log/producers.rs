@@ -1184,8 +1184,8 @@ impl Log<'_, '_> {
     }
 
     /// `SMSG_DESTROY_OBJECT`'s death byte (`0x4d7661`-`0x4d7682`): a unit still above 0 health
-    /// dies before it goes (`0x729220`): a party member's line (`0x72923a`), then its death anim
-    /// behind its seated gate (`0x729277`-`0x729299`).
+    /// dies before it goes (`0x729220`), its death anim behind its seated gate
+    /// (`0x729277`-`0x729299`).
     pub(crate) fn destroyed_on_death(&mut self, guid: u64, seated: bool) {
         let Some(flags2) = self
             .ctx
@@ -1195,14 +1195,10 @@ impl Log<'_, '_> {
         else {
             return;
         };
+        let anim = crate::death::runs_death_anim(seated, flags2);
         self.out
             .chat
-            .world(move |world| crate::death::party_member_died(world, guid));
-        if crate::death::runs_death_anim(seated, flags2) {
-            self.out
-                .chat
-                .world(move |world| crate::death::destroyed_dying(world, guid));
-        }
+            .world(move |world| crate::death::destroyed_dying(world, guid, anim));
     }
 
     /// The unit-dead entry (`0x752ed0`) from the death animation (`0x7561e0`): a creature that

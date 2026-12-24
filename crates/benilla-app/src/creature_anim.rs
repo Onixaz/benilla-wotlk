@@ -1411,6 +1411,20 @@ pub(crate) use spell_visual::{
     SpellVisuals, UnitEffectClear, UnitKitLanes,
 };
 
+/// The death play `e` runs as it stands (`0x73af80`), off its live movement ([`select::death_play`]).
+pub(crate) fn death_play_of(world: &World, e: Entity) -> u16 {
+    let path = world.get(e).and_then(crate::net::path_gait);
+    let view = select::unify(
+        world.get(e),
+        world.get(e),
+        world.get(e),
+        path,
+        world.get::<crate::net::CreatureSwimming>(e).is_some(),
+        world.get(e),
+    );
+    select::death_play(view.flags, world.get::<SplineDrowns>(e).is_some())
+}
+
 /// The unit's own variation stream ([`benilla_assets::AnimRng::stream`]), cut on its first frame
 /// from the session seed and the entity, so the driver's rolls do not depend on the unit order.
 #[derive(Component, Default)]

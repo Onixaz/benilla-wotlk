@@ -436,6 +436,100 @@ fn a_unit_destroyed_by_its_death_cries_and_fades_dying() {
     }
 }
 
+/// The rest of the death a destroy runs is behind no seat gate (`0x729299` -> `0x7292a2`): the
+/// attack target cleared (`0x729241`), the effect list as a death's (`0x729362`), the greeting and
+/// emote voice stopped (`0x72937c`, `0x729399`), all ahead of the disable's own (`0x7355a7`,
+/// `0x735630`), which is all a destroy with no byte runs.
+#[test]
+fn a_destroys_death_runs_its_ungated_steps_for_a_seated_unit_too() {
+    use crate::creature_anim::{EffectListClear, Engaged, UnitEffectClear};
+    use crate::sound::UnitVoicesEnd;
+    for (byte, seated) in [(true, false), (true, true), (false, false)] {
+        let mut app = killable(100);
+        let w = app.world_mut();
+        let e = entity(w, MOB).unwrap();
+        w.entity_mut(e).insert(Engaged(ME));
+        if seated {
+            w.entity_mut(e).insert(crate::vehicle::Passenger {
+                vehicle: 0xF150_0000_0000_0001,
+                seat: 0,
+                state: crate::vehicle::SEATED,
+            });
+        }
+        deaths(w);
+        w.resource_mut::<Messages<UnitEffectClear>>().clear();
+        w.resource_mut::<Messages<UnitVoicesEnd>>().clear();
+        let mut packet = vec![SessionEvent::ObjectDestroyed(MOB)];
+        if byte {
+            packet.insert(0, SessionEvent::DestroyedOnDeath(MOB));
+        }
+        dispatch(w, packet);
+        let anim = byte && !seated;
+        assert_eq!(deaths(w).0.len(), usize::from(anim), "the gated cry");
+        assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), anim);
+        assert_eq!(w.get::<Engaged>(e).is_none(), byte);
+        let (mut modes, mut emotes) = (vec![EffectListClear::Release], vec![false]);
+        if byte {
+            modes.insert(0, EffectListClear::Death);
+            emotes.insert(0, true);
+        }
+        let mut clears = w.resource_mut::<Messages<UnitEffectClear>>();
+        let clears: Vec<_> = clears.drain().map(|c| (c.entity, c.mode)).collect();
+        let modes: Vec<_> = modes.into_iter().map(|m| (e, m)).collect();
+        assert_eq!(clears, modes, "byte {byte}, seated {seated}");
+        let mut stops = w.resource_mut::<Messages<UnitVoicesEnd>>();
+        let stops: Vec<_> = stops.drain().map(|s| (s.entity, s.emote)).collect();
+        let emotes: Vec<_> = emotes.into_iter().map(|m| (e, m)).collect();
+        assert_eq!(stops, emotes, "byte {byte}, seated {seated}");
+    }
+}
+
+/// The death a destroy runs picks its play ahead of the disable (`0x4d7682`, `0x4d76be`), off the
+/// live movement word (`0x73afab`): Drown for a swimming player, whose relay goes with the disable.
+#[test]
+fn a_swimming_player_destroyed_by_its_death_drowns() {
+    const PEER: u64 = 0x0000_0000_0000_0042;
+    const DEATH_START: u16 = 466;
+    const DROWN: u16 = 131;
+    for (flags, play) in [
+        (MoveFlags::empty(), DEATH_START),
+        (crate::creature_anim::move_flags::SWIMMING, DROWN),
+    ] {
+        let mut app = world();
+        let w = app.world_mut();
+        let fields = &[(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 50)];
+        let peer = create(PEER, EntityKind::Player, [5.0; 3], fields);
+        let relay = SessionEvent::UnitMove {
+            guid: PEER,
+            position: [5.0; 3],
+            orientation: 0.0,
+            flags,
+            pitch: 0.0,
+            time: 1_000,
+            verb: benilla_protocol::RelayVerb::Pose,
+            fall_time: 0,
+            jump: None,
+            transport: None,
+            flags2: 0,
+            spline_elevation: 0.0,
+        };
+        dispatch(w, vec![peer, SessionEvent::ObjectUpdateEnd, relay]);
+        let e = entity(w, PEER).unwrap();
+        let relayed = w.get::<crate::net::RemoteMotion>(e).expect("relayed");
+        assert_eq!(relayed.flags, flags);
+        dispatch(
+            w,
+            vec![
+                SessionEvent::DestroyedOnDeath(PEER),
+                SessionEvent::ObjectDestroyed(PEER),
+            ],
+        );
+        assert!(w.get::<crate::net::RemoteMotion>(e).is_none(), "disabled");
+        let dying = w.get::<crate::death::DestroyedDying>(e);
+        assert_eq!(dying, Some(&crate::death::DestroyedDying(play)));
+    }
+}
+
 /// A control update held for a parked unit (`0x72d11b`) is replayed when a block revives it, at
 /// the update's end after all its blocks (`0x4d7202` -> `0x74039f`); a parked unit's create takes
 /// no post-init replay (`0x4d64ae`), and a fresh unit's create replays at its block (`0x7401e6`).

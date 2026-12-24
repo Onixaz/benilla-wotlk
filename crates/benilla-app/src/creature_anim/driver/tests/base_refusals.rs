@@ -1003,25 +1003,25 @@ fn a_death_in_a_refused_window_plays_from_its_start() {
 }
 
 /// A unit its destroy killed plays its death while its model fades (`0x4d7682`, `0x73b03f`); one
-/// torn down by a plain destroy plays on what it had (`0x7823e6`).
+/// torn down by a plain destroy plays on what it had (`0x7823e6`). The death is the one picked at
+/// the destroy, a swimmer's Drown (`0x73b035`), its movement gone with the disable.
 #[test]
 fn a_unit_destroyed_by_its_death_plays_it_as_it_fades() {
     use benilla_world::model_fade::DespawnFade;
-    for dying in [true, false] {
+    for (dying, plays) in [
+        (Some(DEATH_START), Some(DEATH)),
+        (Some(DROWN), Some(DROWN)),
+        (None, None),
+    ] {
         let mut rig = Rig::new();
         rig.insert(mounted_on(0));
         let stood = rig.base();
-        if dying {
-            rig.insert((
-                killed(),
-                DespawnFade::default(),
-                crate::death::DestroyedDying,
-            ));
-        } else {
-            rig.insert((killed(), DespawnFade::default()));
+        rig.insert((killed(), DespawnFade::default()));
+        if let Some(play) = dying {
+            rig.insert(crate::death::DestroyedDying(play));
         }
         rig.run(300);
-        assert_eq!(rig.base(), if dying { Some(DEATH) } else { stood });
+        assert_eq!(rig.base(), plays.or(stood));
     }
 }
 
