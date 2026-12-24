@@ -1291,6 +1291,16 @@ fn evict_kit_cache(
     }
 }
 
+/// The debug panel's play request, on the heartbeat ahead of the cache's drop.
+pub(super) fn debug_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        apply_kit_debug
+            .before(evict_kit_cache)
+            .in_set(crate::game_loop::NetStep::Startup),
+    );
+}
+
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_sound_kits.after(AssetSet::Open))
@@ -1300,15 +1310,11 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (
-                // The panel's play request, an instrument with no 12340 counterpart, and the cache's
-                // drop on a map change, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`)
-                // behind the stream that announces the map.
-                (apply_kit_debug, evict_kit_cache)
-                    .chain()
-                    .before(super::poll_mix_health)
-                    .in_set(crate::game_loop::NetStep::Startup),
-            ),
+            // The cache's drop on a map change, on the sound engine's heartbeat (`0x87c9be` ->
+            // `0x87c4b0`) behind the stream that announces the map.
+            evict_kit_cache
+                .before(super::poll_mix_health)
+                .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),

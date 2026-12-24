@@ -96,13 +96,19 @@ pub(crate) fn build_occlusion_queries(
     }
 }
 
+/// `WOW_OCCLUSION_STATS=1`: a line a frame of the occlusion build's counts, which the dev build
+/// registers when the variable is set.
+pub(crate) fn stats_systems(app: &mut App) {
+    app.add_systems(PostUpdate, trace_occlusion_stats.in_set(WorldWork::Render));
+}
+
 /// Logs the frame's occlusion build counts after the scene cull: the snapshots counted are the
 /// height states the cull's queries materialized.
 fn trace_occlusion_stats(queries: Res<OcclusionQueries>, live: Res<WorldLive>) {
     if !live.0 {
         return;
     }
-    trace!(
+    info!(
         "occlusion: volumes {} ({} planes), {} chunks walked, {} chunk clips, {} occluder clips, {} snapshots",
         queries.volume_count(),
         queries.plane_count(),
@@ -164,7 +170,6 @@ impl Plugin for OcclusionPlugin {
                     .before(benilla_world::doodad_anim::DoodadGateSet)
                     .before(crate::scene_keys::cull_scene_anim_list),
             )
-            .add_systems(PostUpdate, trace_occlusion_stats.in_set(WorldWork::Render))
             .console_command(
                 "showCull",
                 "Toggle terrain culling (the occlusion buffer).",

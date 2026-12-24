@@ -54,6 +54,11 @@ impl PipeWatch {
     }
 }
 
+/// The dev build's check that every live view class has a warm arm.
+pub(crate) fn census_systems(app: &mut App) {
+    app.add_systems(Last, census_view_classes);
+}
+
 pub(crate) fn plugin(app: &mut App) {
     let shared = Arc::new(PipeShared {
         created: AtomicUsize::new(0),
@@ -64,12 +69,7 @@ pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<WarmPass>();
     app.add_systems(
         Last,
-        (
-            publish_cover,
-            publish_compile_burst,
-            record_warmed_views,
-            census_view_classes,
-        ),
+        (publish_cover, publish_compile_burst, record_warmed_views),
     );
     // Pipeline warming, no 12340 counterpart, in the render; before Present, so the loading
     // screen reads this frame's gate.
