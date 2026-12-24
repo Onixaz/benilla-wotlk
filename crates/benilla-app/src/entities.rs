@@ -456,6 +456,49 @@ impl Creatures {
             animations: dm.animations.as_ref(),
         })
     }
+
+    /// A catalog-less cache of loaded models, each a display id with its own emitters and ribbons.
+    #[cfg(test)]
+    pub(crate) fn with_effects(
+        displays: impl IntoIterator<
+            Item = (
+                u32,
+                Vec<benilla_assets::ModelEmitter>,
+                Vec<benilla_assets::ModelRibbon>,
+            ),
+        >,
+    ) -> Self {
+        let models = displays.into_iter().map(|(id, emitters, ribbons)| {
+            let mut dm = display::empty_shell();
+            dm.parts = Some(Vec::new());
+            dm.emitters = emitters;
+            dm.ribbons = ribbons;
+            (id, dm)
+        });
+        Self {
+            catalog: Default::default(),
+            models: models.collect(),
+        }
+    }
+
+    /// A built display's own emitters and ribbons, for a live pane to run on its own instance;
+    /// empty until the model has landed.
+    pub(crate) fn display_effects(&self, display_id: u32) -> DisplayEffects<'_> {
+        self.models
+            .get(&display_id)
+            .filter(|dm| dm.parts.is_some())
+            .map_or_else(DisplayEffects::default, |dm| DisplayEffects {
+                emitters: &dm.emitters,
+                ribbons: &dm.ribbons,
+            })
+    }
+}
+
+/// A display's own particle emitters and ribbon trails ([`Creatures::display_effects`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DisplayEffects<'a> {
+    pub(crate) emitters: &'a [benilla_assets::ModelEmitter],
+    pub(crate) ribbons: &'a [benilla_assets::ModelRibbon],
 }
 
 /// The skeleton/animation surface the portrait booth poses a bake with ([`Creatures::display_rig`]).
