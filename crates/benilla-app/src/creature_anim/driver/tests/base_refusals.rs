@@ -2132,6 +2132,54 @@ fn a_passenger_killed_in_its_seat_dies_as_it_leaves() {
     assert_eq!(rig.base(), Some(DEATH), "under the flag");
 }
 
+/// The feign flag's play (`0x73c639`) and stand state 7's (`0x73f130`) ask for no seat: they lie a
+/// passenger down where it sits, one held dead there too. The dynamic dead bit alone runs the gated
+/// death (`0x740623`, `0x729277`), so it stays seated.
+#[test]
+fn a_seated_feign_or_dead_stand_state_lies_down_in_its_seat() {
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH,
+        FIELD_UNIT_MAXHEALTH,
+    };
+    let unit = |health, more: &[(u16, u32)]| {
+        let mut fields = vec![(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, health)];
+        fields.extend(more);
+        crate::net::ObjectStore(ObjectFields::from_pairs(&fields))
+    };
+    let bit = (FIELD_UNIT_DYNAMIC_FLAGS, 0x20);
+    let feign = [bit, (FIELD_UNIT_FLAGS_2, 1)];
+    let lies = [(FIELD_UNIT_BYTES_1, 7)];
+    let board = || {
+        let mut rig = passenger(Some(SEAT_TORSO));
+        rig.insert(crate::vehicle::Passenger {
+            vehicle: 5,
+            seat: 0,
+            state: crate::vehicle::SEATED,
+        });
+        rig
+    };
+    for more in [&feign[..], &lies[..]] {
+        for held in [None, Some(unit(100, &[bit])), Some(unit(0, &[]))] {
+            let mut rig = board();
+            let health = held.as_ref().map_or(100, |h| h.0.unit_health().unwrap());
+            if let Some(held) = held {
+                rig.insert(held);
+                rig.run(300);
+                assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(SEAT_TORSO)));
+            }
+            rig.insert(unit(health, more));
+            assert_eq!(rig.base(), Some(DEATH), "{more:?} at {health}");
+            assert!(base_time(&rig) < 0.01, "from its start");
+            rig.run(300);
+            assert_eq!(rig.base(), Some(DEATH), "{more:?} at {health}: held");
+            // A kill on the one lying puts it back in no seat pose.
+            rig.insert(unit(0, more));
+            rig.run(300);
+            assert_eq!(rig.base(), Some(DEATH), "{more:?}: killed after");
+        }
+    }
+}
+
 /// The end of a seat's lower start is the base's own (`0x748541`, `0x73b554`-`0x73b574`), its bit
 /// `0x20` clear: a pick with no anim leaves the torso as it is, an empty one too (`0x738ec3`), and the
 /// seat's upper anim takes it.

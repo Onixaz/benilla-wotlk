@@ -945,14 +945,23 @@ fn drive_unit(
     // health reads as zero: a create block omits zero fields, so a corpse streams in with no
     // HEALTH.
     let store_dead = store.is_some_and(|s| s.0.unit_reads_dead());
-    // A unit killed seated plays no death and picks none (`0x729277`-`0x72929d`,
-    // `0x724089`-`0x7240a3`), until its seat state goes to 5 or 0 (`0x748ce3`-`0x748cf2`).
+    // A unit killed seated, or raised the dynamic dead bit, plays no death and picks none
+    // (`0x729277`-`0x72929d`, `0x724089`-`0x7240a3`), until its seat state goes to 5 or 0
+    // (`0x748ce3`-`0x748cf2`).
     let dies = store_dead && drv.death_owed.is_none();
+    let flags2 = store.map_or(0, |s| s.0.unit_flags2());
+    // The feign flag's play (`0x73c639`) and stand state 7's (`0x73f130`) ask for no seat; a model
+    // that loads over them saw neither.
+    let lies_down = store_dead
+        && (flags2 & crate::net::UNIT_FLAG2_FEIGN_DEATH != 0
+            || store.is_some_and(|s| s.0.unit_stand_state() == 7));
+    let lay_down = std::mem::replace(&mut drv.lies_down, lies_down);
+    let lies_now = lies_down && !lay_down && drv.passed;
+    let was_in_seat = drv.dead_in_seat;
     drv.dead_in_seat = store_dead
+        && !lies_now
         && match passenger.map(|p| p.state) {
-            Some(crate::vehicle::SEATED) if dies => {
-                !crate::death::runs_death_anim(true, store.map_or(0, |s| s.0.unit_flags2()))
-            }
+            Some(crate::vehicle::SEATED) if dies => !crate::death::runs_death_anim(true, flags2),
             None | Some(0 | 5) => false,
             Some(_) => drv.dead_in_seat,
         };
@@ -1004,6 +1013,8 @@ fn drive_unit(
         // The seat's exit plays it on a unit at no health, whatever the torso held.
         if keeps_seat {
             store.is_some_and(|s| s.0.unit_is_dead())
+        } else if lies_now && was_in_seat {
+            true
         } else {
             drv.death_owed.unwrap_or(!first)
         }

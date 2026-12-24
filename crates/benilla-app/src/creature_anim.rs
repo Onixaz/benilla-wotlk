@@ -1526,6 +1526,8 @@ pub(crate) struct AnimDriver {
     death_owed: Option<bool>,
     /// Killed seated without its death play (`0x729299`), which its seat's exit owes (`0x748cf2`).
     dead_in_seat: bool,
+    /// Dead by the feign flag or stand state 7 on the last pass, whose plays ask for no seat.
+    lies_down: bool,
     /// The stamp of the last cast hold played in mid-air, past the frozen pick.
     air_hold: Option<u64>,
     /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
@@ -1739,6 +1741,7 @@ impl Default for AnimDriver {
             passed: false,
             death_owed: None,
             dead_in_seat: false,
+            lies_down: false,
             air_hold: None,
             load_anim: None,
             rides: Default::default(),
