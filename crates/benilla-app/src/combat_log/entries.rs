@@ -1,15 +1,13 @@
 //! The 3.3.5a combat-log entries, built per producer and fired once named.
 
-use benilla_protocol::messages::{
-    hit_info, AttackerState, GROUP_MEMBER_MAIN_ASSIST, GROUP_MEMBER_MAIN_TANK,
-};
+use benilla_protocol::messages::{hit_info, AttackerState};
 use benilla_ui::script::{CombatLogEvent, CombatLogInfo, CombatLogSpell, Damage, Miss, MissType};
 use bevy::prelude::*;
 
 use crate::names::{NameCache, NameKey};
 use crate::net::{NetCommands, ObjectStore, Reputations};
 use crate::target::ring::Factions;
-use crate::ui_party::GroupState;
+use crate::ui_party::{member_assignments, GroupState};
 
 /// `time()` and the client clock at world entry, the timestamp base (`0x7538a0`).
 #[derive(Resource, Default, Clone, Copy)]
@@ -86,13 +84,17 @@ fn owner_of(store: &ObjectStore) -> Option<u64> {
 /// The main-tank or main-assist assignment of a group member (`0x74dcb0`'s party/raid read).
 fn assignment(group: &GroupState, guid: u64, me: Option<u64>) -> u8 {
     if me == Some(guid) {
-        return group.own_flags;
+        return if group.in_raid() {
+            member_assignments(group.own_flags)
+        } else {
+            group.own_assignments
+        };
     }
     group
         .members
         .iter()
         .find(|m| m.guid == guid)
-        .map_or(0, |m| m.flags)
+        .map_or(0, |m| member_assignments(m.flags))
 }
 
 /// `COMBATLOG_OBJECT_*` for an endpoint (`0x74dcb0`).
@@ -195,9 +197,9 @@ pub(crate) fn unit_flags<'s>(
     // A player in the group, or ours while grouped, carries its tank or assist assignment.
     if flags & 0x400 != 0 && (flags & 0x6 != 0 || (inputs.me == Some(controller) && grouped)) {
         let assigned = assignment(group, guid, inputs.me);
-        if assigned & GROUP_MEMBER_MAIN_TANK != 0 {
+        if assigned & 0x2 != 0 {
             flags |= 0x40000;
-        } else if assigned & GROUP_MEMBER_MAIN_ASSIST != 0 {
+        } else if assigned & 0x4 != 0 {
             flags |= 0x80000;
         }
     }
@@ -462,13 +464,36 @@ mod tests {
         assert_eq!(clock.timestamp(2_750), 1_002.25);
     }
 
+    /// Our party assignment byte goes with the clear-all (`0x52d846`), and the combat flag with it.
+    #[test]
+    fn our_assignment_clears_with_the_party() {
+        let mut group = GroupState::default();
+        let reputations = Reputations::default();
+        let flags = |group: &GroupState| {
+            let inputs = FlagInputs {
+                me: Some(0x3ee),
+                group,
+                target: None,
+                focus: None,
+                factions: None,
+                reputations: &reputations,
+            };
+            unit_flags(0x3ee, &inputs, |_| None) & 0xc0000
+        };
+        group.in_group = true;
+        group.own_assignments = 0x4;
+        assert_eq!(flags(&group), 0x80000);
+        let _ = group.clear_all();
+        assert_eq!(flags(&group), 0);
+    }
+
     /// The focus and a main-tank assignment set their bits; another's tank flag needs grouping.
     #[test]
     fn focus_and_main_tank_set_their_bits() {
         let group = GroupState {
             in_group: true,
             group_type: 1,
-            own_flags: GROUP_MEMBER_MAIN_TANK,
+            own_flags: benilla_protocol::messages::GROUP_MEMBER_MAIN_TANK,
             ..GroupState::default()
         }
         .reseated();

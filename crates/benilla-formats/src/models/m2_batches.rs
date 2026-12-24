@@ -72,12 +72,12 @@ fn track_constant(track: &benilla_m2::M2ScalarTrack) -> Option<f32> {
 }
 
 /// Whether a batch's constant alpha factors (`None` where the track animates) hold
-/// `colorAlpha · weight ≤ 0` for good. One constant factor ≤ 0 culls even beside an animated one,
-/// which the bake cannot hold (`FlameShock_Impact_Chest.m2`'s glows: weight 0, colour animated).
+/// `colorAlpha · weight` under [`mat_anim::MIN_BATCH_ALPHA`] for good. One such factor culls even
+/// beside an animated one, which the bake cannot hold (`FlameShock_Impact_Chest.m2`'s glows: weight 0, colour animated).
 fn constant_invisible(color_alpha: Option<f32>, weight: Option<f32>) -> bool {
     match (color_alpha, weight) {
-        (Some(c), Some(w)) => c * w <= 0.0,
-        (Some(f), None) | (None, Some(f)) => f <= 0.0,
+        (Some(c), Some(w)) => !mat_anim::batch_draws(c * w),
+        (Some(f), None) | (None, Some(f)) => !mat_anim::batch_draws(f),
         (None, None) => false,
     }
 }
@@ -464,7 +464,13 @@ pub fn parse_m2_render_submeshes(
                     }),
                 })
                 .collect();
-            AlphaAnim::new(per_seq)
+            // An appearance's composite sheet has one material for all its batches, so its batches
+            // keep a constant in the tag.
+            let composite = matches!(
+                char_slot,
+                Some(CharSkinSlot::Body | CharSkinSlot::Hair | CharSkinSlot::SkinExtra)
+            );
+            AlphaAnim::new(per_seq).map(|a| if composite { a } else { a.in_material() })
         };
         // The UV loop: batch combo → `texAnimLookup` → translation track, on the same clocks.
         let uv_anim = tex_anim::bake_uv_anim(model, batch.texture_transform_combo_index, seq0_slot);
@@ -612,6 +618,7 @@ pub fn parse_m2_render_submeshes(
                 },
                 material_layer: batch.material_layer,
                 index: batch_index,
+                over_solid: !always_transparent,
                 projected: batch.flags & 4 != 0,
             });
             if reads_t2 {
@@ -813,6 +820,23 @@ mod tests {
         assert!(!constant_invisible(None, None));
         assert!(!constant_invisible(Some(0.5), None));
         assert!(!constant_invisible(None, Some(1.0)));
+    }
+
+    /// The cull is at 0.0001 (`0x9e8cd0`), itself drawn: a constant of 3/32767 is under it.
+    #[test]
+    fn a_batch_culls_under_a_ten_thousandth() {
+        for (alpha, drawn) in [
+            (0.0, false),
+            (3.0 / 32767.0, false),
+            (0.0001, true),
+            (4.0 / 32767.0, true),
+            (1.0, true),
+        ] {
+            assert_eq!(mat_anim::batch_draws(alpha), drawn, "{alpha}");
+            assert_eq!(constant_invisible(Some(alpha), Some(1.0)), !drawn);
+            assert_eq!(constant_invisible(Some(alpha), None), !drawn);
+        }
+        assert!(constant_invisible(Some(0.005), Some(0.005)), "the product");
     }
 
     /// `FlameShock_Impact_Chest.m2` keeps its six `YELLOW_GLOW3` glow cards (up to 4.15 yd) on

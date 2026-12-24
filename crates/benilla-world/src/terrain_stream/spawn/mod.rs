@@ -3,13 +3,15 @@
 mod assemble;
 mod dormancy;
 mod fx;
+#[cfg(test)]
+mod lamp_tests;
 pub(crate) mod prop_light;
 
 pub use assemble::{spawn_model_entities, SpawnMode, SpawnedModel};
 pub(crate) use dormancy::Sleeper;
 use dormancy::{entity_tail, SceneTag};
 pub use fx::point_light;
-use fx::{emitter_fade, spawn_lights_for, spawn_wmo_lights_for};
+use fx::{emitter_fade, spawn_lights_for};
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,7 +48,7 @@ use super::{
     doodad_ground_shade, ModelHandle, Placements, ShadeResolve, TerrainStreamer,
     COVER_SPAWN_BUDGET, SPAWN_BUDGET,
 };
-use prop_light::{fold_interior_probe, PropLight, PropLobeLight, WmoDoodadInst};
+use prop_light::{fold_interior_probe, PropLight, WmoDoodadInst};
 
 /// Placements (models or WMO props) spawned per frame once paced: ~150 × ~50 µs of downstream
 /// cost each is about half a 60 Hz frame of render work.
@@ -277,6 +279,7 @@ pub(super) fn spawn_loaded_placements(
                             s.awake = true;
                             row.awake = true;
                             s.live = ents;
+                            s.link_lights(&mut commands, host.as_ref().map(|h| h.root()));
                             spawned_n += 1;
                         }
                     }
@@ -360,6 +363,7 @@ pub(super) fn spawn_loaded_placements(
                         s.awake = true;
                         row.awake = true;
                         s.live = ents;
+                        s.link_lights(&mut commands, host.as_ref().map(|h| h.root()));
                         spawned_n += 1;
                     }
                 }
@@ -489,6 +493,7 @@ pub(super) fn spawn_loaded_placements(
                                 mask: entity_batches,
                                 awake: !matches!(mode, SpawnMode::DivertOnly),
                                 live: ents.clone(),
+                                lights: Vec::new(),
                                 fade: fade.clone(),
                                 shade,
                                 object: object.clone(),
@@ -521,6 +526,7 @@ pub(super) fn spawn_loaded_placements(
                         }
                     }
                     let root = host.as_ref().map(|h| h.root());
+                    let first_light = ents.len();
                     spawn_lights_for(
                         &mut commands,
                         &m.lights,
@@ -529,6 +535,9 @@ pub(super) fn spawn_loaded_placements(
                         root,
                         &mut ents,
                     );
+                    if let Some(s) = p.sleeper.as_mut() {
+                        s.lights = ents[first_light..].to_vec();
+                    }
                     tag_world_object(&mut commands, &ents[first_kept..], &object);
                     if let Some((target, r)) = fade_near_target() {
                         let pos = p.transform.translation;
@@ -824,15 +833,8 @@ pub(super) fn spawn_loaded_placements(
                                 .id(),
                         );
                     }
-                    // MOLT lights: they light nearby models and the walls over their baked MOCV.
-                    spawn_wmo_lights_for(
-                        &mut commands,
-                        &m.lights,
-                        &m.group_light_refs,
-                        p.portal_instance,
-                        p.transform,
-                        &mut ents,
-                    );
+                    // The root's MOLT lights are not spawned: 12340 reads the chunk (`0x7d7647`) and
+                    // creates no light from it. A building is lit by its lamps' models.
                     tag_world_object(&mut commands, &ents, &object);
                     p.doodads = resolve_wmo_doodads(m, p.doodad_set, p.transform, &asset_server);
                     ents
@@ -893,18 +895,12 @@ pub(super) fn spawn_loaded_placements(
                 portal_instance,
                 Some(&d.groups),
             );
-            // An interior prop's light, folded once into its SH probe: the reference refolds at
-            // each light commit, but every input here is static. The reference point is the placed
-            // M2 box centre, the `[def+0x5c]` anchor.
+            // An interior prop's light, folded once into its probe: the reference refolds at
+            // each light commit, but every input here is static.
             let interior_slot = match &d.light {
                 PropLight::Exterior => None,
-                PropLight::Interior {
-                    ambient,
-                    diffuse,
-                    lights,
-                } => {
-                    let ref_point = d.transform.transform_point(center);
-                    let coeffs = fold_interior_probe(*ambient, *diffuse, ref_point, lights);
+                PropLight::Interior { ambient, diffuse } => {
+                    let coeffs = fold_interior_probe(*ambient, *diffuse);
                     let slot = probes.alloc(coeffs);
                     if slot.is_none() {
                         // Once per burst, not per prop: a city WMO can flood thousands in a frame.
@@ -1033,6 +1029,7 @@ pub(super) fn spawn_loaded_placements(
                     mask: entity_batches,
                     awake: !matches!(mode, SpawnMode::DivertOnly),
                     live: ents.clone(),
+                    lights: Vec::new(),
                     fade: fade.clone(),
                     shade,
                     object: object.clone(),
@@ -1064,6 +1061,7 @@ pub(super) fn spawn_loaded_placements(
                     welds.add_prop(unique_id, verts, tris);
                 }
             }
+            let first_light = ents.len();
             spawn_lights_for(
                 &mut commands,
                 &m.lights,
@@ -1073,6 +1071,9 @@ pub(super) fn spawn_loaded_placements(
                 host.as_ref().map(|h| h.root()),
                 &mut ents,
             );
+            if let Some(s) = d.sleeper.as_mut() {
+                s.lights = ents[first_light..].to_vec();
+            }
             tag_world_object(&mut commands, &ents[first_kept..], &object);
             p.entities.extend(ents);
             d.spawned = true;
@@ -1126,23 +1127,11 @@ fn resolve_wmo_doodads(
                 continue; // MODN name offset didn't resolve
             }
             let local = wmo_doodad_local(d.position, d.orientation, d.scale);
-            // The asset-level base, with its MOLR lights moved into world space for the fold.
+            // The asset-level base.
             let light = match wmo.doodad_base.get(di) {
                 Some(DoodadBase::Interior(b)) => PropLight::Interior {
                     ambient: b.ambient,
                     diffuse: b.diffuse,
-                    lights: b
-                        .light_refs
-                        .iter()
-                        .filter_map(|&li| wmo.lights.get(li as usize))
-                        .filter(|l| l.is_omni())
-                        .map(|l| PropLobeLight {
-                            pos: wmo_world.transform_point(wow_to_bevy(l.position)),
-                            color_i: l.color.map(|c| c * l.intensity.max(0.0)),
-                            atten_start: l.attenuation_start,
-                            atten_end: l.attenuation_end,
-                        })
-                        .collect(),
                 },
                 _ => PropLight::Exterior,
             };
@@ -1366,5 +1355,110 @@ mod retire_tests {
         let pl = app.world().resource::<Placements>();
         assert!(pl.by_id[&1].doodads[0].spawned);
         assert_eq!(pl.pending_spawns, 0);
+    }
+}
+
+#[cfg(test)]
+mod light_tests {
+    use super::super::Placement;
+    use super::*;
+    use crate::lighting::WorldPointLight;
+    use bevy::render::renderer::RenderDevice;
+
+    const CAVE: &str = r"World\wmo\Dungeon\MD_Mountaincave\MD_Mountaincave_Medium_D.wmo";
+
+    /// A mountain cave with four `MOLT` lamps and four torches among its props: the torches' lights
+    /// reach the scene, the chunk's do not.
+    #[test]
+    fn a_building_is_lit_by_its_lamp_models_and_not_by_its_molt_chunk() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let chain = benilla_formats::Chain::open(&data).expect("open the patch chain");
+        let molt = benilla_formats::parse_wmo_lights(&chain.read(CAVE).expect("read the cave"));
+        assert_eq!(molt.iter().filter(|l| l.is_omni()).count(), 4);
+
+        let mut app = App::new();
+        benilla_assets::register_mpq_source(&mut app, &data).expect("open the mpq source");
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Shader>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<WowModelMaterial>()
+            .init_resource::<Placements>()
+            .init_resource::<TerrainStreamer>()
+            .init_resource::<crate::doodad_anim::UvAnimMaterials>()
+            .init_resource::<crate::doodad_anim::TintAnimMaterials>()
+            .init_resource::<crate::mat_anim_table::MatAnimTable>()
+            .init_resource::<PropProbes>()
+            .init_resource::<crate::terrain_stream::StreamActivity>()
+            .init_resource::<crate::terrain_stream::ViewFocus>()
+            .init_resource::<ModelForms>()
+            .init_resource::<HullWelds>()
+            .init_resource::<StaticMerge>();
+        benilla_assets::register_asset_loaders(&mut app);
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        app.insert_resource(crate::lighting::new_shared_light_buffer(
+            &RenderDevice::from(device),
+        ));
+        app.add_systems(
+            Update,
+            (
+                crate::model_forms::furnish_model_forms,
+                spawn_loaded_placements,
+            )
+                .chain(),
+        );
+
+        let model = app
+            .world()
+            .resource::<AssetServer>()
+            .load(benilla_assets::wmo_url(CAVE));
+        let mut pl = app.world_mut().resource_mut::<Placements>();
+        pl.by_id.insert(
+            1,
+            Placement {
+                model: ModelHandle::Wmo(model),
+                transform: Transform::IDENTITY,
+                entities: Vec::new(),
+                spawned: false,
+                doodad_set: 0,
+                name_set: 0,
+                mddf_flags: 0,
+                placement_order: 0,
+                doodads: Vec::new(),
+                portal_instance: None,
+                refs: 1,
+                owner: (0, 0),
+                sleeper: None,
+                probe_slots: Vec::new(),
+            },
+        );
+        pl.pending_spawns = 1;
+        for _ in 0..5000 {
+            app.update();
+            if app.world().resource::<Placements>().pending_spawns == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let pl = app.world().resource::<Placements>();
+        assert_eq!(pl.pending_spawns, 0, "the cave or a prop never landed");
+        assert!(!pl.by_id[&1].doodads.is_empty());
+
+        let mut lights = app.world_mut().query::<(&WorldPointLight, &Transform)>();
+        let at: Vec<Vec3> = lights
+            .iter(app.world())
+            .map(|(_, t)| t.translation)
+            .collect();
+        assert_eq!(at.len(), 4, "one light a torch: {at:?}");
+        for l in &molt {
+            let lamp = wow_to_bevy(l.position);
+            assert!(
+                at.iter().all(|p| p.distance(lamp) > 0.01),
+                "a MOLT lamp reached the scene at {lamp}"
+            );
+        }
     }
 }

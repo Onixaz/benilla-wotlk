@@ -1400,6 +1400,7 @@ fn arm_point_targeting_kit(
             hold: Some((
                 caster,
                 spell_id,
+                kit_id,
                 crate::creature_anim::LoopHold::Targeting(fade),
             )),
         });

@@ -100,6 +100,7 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
             root: Some(root),
             expires: None,

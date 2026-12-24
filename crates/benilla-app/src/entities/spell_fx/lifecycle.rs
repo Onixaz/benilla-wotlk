@@ -362,6 +362,9 @@ pub(crate) fn decay_span(anims: Option<&ModelAnimations>) -> Option<f32> {
 }
 
 #[cfg(test)]
+pub(super) use tests::decaying_anims;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use benilla_assets::AnimClip;
@@ -441,6 +444,11 @@ mod tests {
         let without = test_anims(&[clip(0, 0, false), clip(ANIM_HOLD, 1, true)]);
         assert_eq!(decay_span(Some(&without)), None);
         assert_eq!(decay_span(None), None);
+    }
+
+    /// A model's anims with a `Decay`, which a reap plays out.
+    pub(in super::super) fn decaying_anims() -> ModelAnimations {
+        test_anims(&[clip(ANIM_DECAY, 0, false)])
     }
 
     fn test_anims(clips: &[AnimClip]) -> ModelAnimations {

@@ -830,10 +830,10 @@ fn animate_skyboxes(
             .and_then(Option::as_ref)
             .and_then(|m| m.rig.slot);
         let sample = SkySample::of(&part.sub, part.combiner.is_some(), slot, *band_t, *gseq_now);
-        // `A = fadeAlpha · colourAlpha · weight`; `A ≤ 0` skips the batch before its blend mode is
+        // `A = fadeAlpha · colourAlpha · weight`; `A < 0.0001` skips the batch before its blend mode is
         // read, and an opaque batch with `0 < A < 1` draws blended.
         let alpha = weight * sample.alpha;
-        if alpha <= 0.0 {
+        if !benilla_formats::batch_draws(alpha) {
             vis.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -855,7 +855,7 @@ fn animate_skyboxes(
         let Some(pair) = part.mats[*rung].as_ref() else {
             continue;
         };
-        let handle = if alpha < 1.0 {
+        let handle = if crate::model_render::is_partial_alpha(alpha) {
             &pair.fade_blend
         } else {
             &pair.steady
@@ -1119,6 +1119,7 @@ mod tests {
                 push: 0,
                 material_layer: layer,
                 index,
+                over_solid: false,
                 projected: false,
             }),
             ..RenderSubmesh::default()
@@ -1146,6 +1147,7 @@ mod tests {
                 push,
                 material_layer: 0,
                 index,
+                over_solid: false,
                 projected: false,
             }),
             ..RenderSubmesh::default()

@@ -513,15 +513,15 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     (
-        "benilla_world::doodad_anim::mat_anim::matanim_probe",
+        "benilla_world::doodad_anim::mat_anim::probe::matanim_probe",
         "Render/World",
     ),
     (
-        "benilla_world::model_render::visibility::trace_model_visibility",
+        "benilla_world::model_render::visibility::trace::trace_model_visibility",
         "Render/World",
     ),
     (
-        "benilla_world::terrain_stream::merge::log_blob_vis",
+        "benilla_world::terrain_stream::merge::blob_vis::log_blob_vis",
         "Render/World",
     ),
     (
@@ -2197,10 +2197,6 @@ fn the_render_runs_in_its_sub_order() {
         (
             "::ui_models::compose_tiles",
             "::pipe_warm::warm_ui_quad_lane",
-        ),
-        (
-            "::portrait::log_booth_pose",
-            "::portrait::test_bake::dump_booth_target",
         ),
     ];
     let post_order = [

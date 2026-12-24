@@ -136,6 +136,7 @@ pub struct DifficultySet {
 pub(super) struct GroupList {
     pub group_type: u8,
     pub own_flags: u8,
+    pub own_assignments: u8,
     pub own_roles: u8,
     pub members: Vec<GroupMemberEntry>,
     pub leader: u64,
@@ -179,7 +180,8 @@ fn fold_member_flags(subgroup: u8, flags: u8) -> u8 {
 pub(super) fn read_group_list(r: &mut &[u8]) -> io::Result<GroupList> {
     let raw_type = read_u8(r)?;
     let own_subgroup = read_u8(r)?;
-    let own_flags = fold_member_flags(own_subgroup, read_u8(r)?);
+    let own_assignments = read_u8(r)?;
+    let own_flags = fold_member_flags(own_subgroup, own_assignments);
     let own_roles = read_u8(r)?;
     let (lfg_status, lfg_slot) = if raw_type & GROUP_TYPE_LFG != 0 {
         (read_u8(r)?, read_u32_le(r)?)
@@ -228,6 +230,7 @@ pub(super) fn read_group_list(r: &mut &[u8]) -> io::Result<GroupList> {
     Ok(GroupList {
         group_type: u8::from(raw_type & GROUP_TYPE_RAID != 0),
         own_flags,
+        own_assignments,
         own_roles,
         members,
         leader,

@@ -9,14 +9,14 @@ use crate::model_key;
 
 /// List the placed MODD props that the interior lane lights literal black. Its base light is the
 /// MODD colour, ambient `cap96`, diffuse `floor112`, and the floor is a hue-preserving scale by
-/// `112/max`, so `#000000` stays black and only the owning group's MOLR lights reach the prop.
+/// `112/max`, so `#000000` stays black and only a lamp's model nearby lights the prop.
 /// Exterior wins: any exterior referrer makes the prop sky-lit; `RESCUED` counts those an interior
 /// group names first.
 pub fn darkpropscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
     let roots = super::wmo_roots(chain, prefix)?;
 
-    let (mut roots_scanned, mut modds_total, mut zero_colour, mut black, mut dim, mut rescued) =
-        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut roots_scanned, mut modds_total, mut zero_colour, mut black, mut rescued) =
+        (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut by_model: BTreeMap<String, u32> = BTreeMap::new();
     for root_path in roots {
         let Ok(bytes) = chain.read_file(&root_path) else {
@@ -30,15 +30,13 @@ pub fn darkpropscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
         if !root.doodads().iter().any(|d| d.color[..3] == [0, 0, 0]) {
             continue;
         }
-        let lights = benilla_formats::parse_wmo_lights(&bytes);
         let stem = root_path
             .to_ascii_lowercase()
             .strip_suffix(".wmo")
             .unwrap_or(&root_path)
             .to_string();
-        // MODD index -> referring groups, and group -> its MOLR light refs.
+        // MODD index -> referring groups.
         let mut refs: BTreeMap<u16, Vec<u32>> = BTreeMap::new();
-        let mut light_refs: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
         for gi in 0..root.group_count() {
             let Ok(gbytes) = chain.read_file(&format!("{stem}_{gi:03}.wmo")) else {
                 continue;
@@ -49,7 +47,6 @@ pub fn darkpropscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
                     e.push(gi);
                 }
             }
-            light_refs.insert(gi, benilla_formats::wmo_group_light_refs(&gbytes));
         }
 
         let infos = root.group_infos();
@@ -73,31 +70,8 @@ pub fn darkpropscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
                 }
                 continue;
             }
-            // The owning group's MOLR omni lights in range of the prop's origin; the spawn measures
-            // from the M2's bounds reference point, within a model radius of it.
-            let in_range = light_refs
-                .get(&owner)
-                .map(|ls| {
-                    ls.iter()
-                        .filter_map(|&li| lights.get(li as usize))
-                        .filter(|l| l.is_omni() && l.attenuation_end > l.attenuation_start)
-                        .filter(|l| {
-                            let dv = [
-                                l.position[0] - d.position[0],
-                                l.position[1] - d.position[1],
-                                l.position[2] - d.position[2],
-                            ];
-                            dv.iter().map(|c| c * c).sum::<f32>().sqrt() < l.attenuation_end
-                        })
-                        .count()
-                })
-                .unwrap_or(0);
-            if in_range == 0 {
-                black += 1;
-                *by_model.entry(model_key(&d.model)).or_default() += 1;
-            } else {
-                dim += 1;
-            }
+            black += 1;
+            *by_model.entry(model_key(&d.model)).or_default() += 1;
             if !printed_header {
                 println!("{root_path}");
                 printed_header = true;
@@ -108,22 +82,19 @@ pub fn darkpropscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
                 .collect::<Vec<_>>()
                 .join(" ");
             println!(
-                "  modd {i:>5}  {verdict:<5}  pos ({:>8.2}, {:>8.2}, {:>8.2})  molr {in_range} in range  refs(INT) {ref_cell}  {}",
+                "  modd {i:>5}  pos ({:>8.2}, {:>8.2}, {:>8.2})  refs(INT) {ref_cell}  {}",
                 d.position[0],
                 d.position[1],
                 d.position[2],
                 model_key(&d.model),
-                verdict = if in_range == 0 { "BLACK" } else { "dim" },
             );
         }
     }
 
     eprintln!(
         "{roots_scanned} root(s), {modds_total} MODD(s): {zero_colour} carry colour #000000; \
-         of those, interior-ONLY = {} — {black} BLACK (no MOLR light in range), {dim} dim \
-         (a fixture light reaches them). RESCUED by exterior-wins: {rescued} (an interior group \
-         names them first, an exterior group also names them — sky-lit).",
-        black + dim,
+         of those, interior-ONLY = {black}, lit BLACK. RESCUED by exterior-wins: {rescued} (an interior group \
+         names them first, an exterior group also names them — sky-lit)."
     );
     if !by_model.is_empty() {
         eprintln!("BLACK props by model ({} distinct):", by_model.len());

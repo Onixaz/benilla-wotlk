@@ -323,6 +323,10 @@ pub struct BatchSort {
     pub material_layer: u16,
     /// The skin batch index, the last key.
     pub index: u16,
+    /// The batch's base material is opaque or alpha-key, [`RenderSubmesh::always_transparent`]
+    /// clear: at full alpha the batch draws in the opaque list, whatever its own blend
+    /// (`0x821f32`-`0x821f68`).
+    pub over_solid: bool,
     /// Batch flag `0x4`, a projected batch: drawn through the scene's projection callback, which
     /// `projectedTextures` gates (element type 1 in the scene animate, `0x821a20`).
     pub projected: bool,

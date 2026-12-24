@@ -45,7 +45,8 @@ use spawn::spawn_loaded_placements;
 use weld::{flush_hull_welds, HullWelds};
 pub use window::StreamWindow;
 // The WMO prop-light items, for the interior classifier and the app's WMO props.
-pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up, PropLobeLight};
+pub(crate) use spawn::prop_light::INTERIOR_TO_LIGHT;
+pub use spawn::prop_light::{fold_interior_probe, hex_word, interior_light_up};
 // The placed-model assembler and off-thread collider build, shared with WMO gameobject props.
 pub use collider::{build_collider_task, placement_collider_data, PendingCollider};
 pub use spawn::{
@@ -475,16 +476,6 @@ impl Plugin for TerrainPlugin {
                     .chain()
                     .in_set(WorldStage::Stream)
                     // No world, and no chain, until a character is in one.
-                    .run_if(crate::schedule::world_is_live),
-            )
-            // `WOW_BLOB_VIS=1`: the blob-visibility dump.
-            .add_systems(
-                PostUpdate,
-                merge::log_blob_vis
-                    // An instrument with no 12340 counterpart, with the render that reads the cull.
-                    .in_set(crate::schedule::WorldWork::Render)
-                    .before(crate::scene_draw::ViewFill)
-                    .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )
             // Ungated: the glue screens' character preview requests forms before any world. Before
@@ -1570,7 +1561,7 @@ mod straddler_tests {
         let slots: Vec<u16> = (0..n)
             .map(|i| {
                 probes
-                    .alloc([Vec4::splat(i as f32 + 1.0); 7])
+                    .alloc([Vec4::splat(i as f32 + 1.0); crate::lighting::PROBE_ROWS])
                     .expect("room in the table")
             })
             .collect();

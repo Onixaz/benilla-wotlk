@@ -278,6 +278,7 @@ fn group_list_party_two_members_master_loot() {
         ServerPacket::GroupList {
             group_type,
             own_flags,
+            own_assignments,
             own_roles,
             members,
             leader,
@@ -311,7 +312,7 @@ fn group_list_party_two_members_master_loot() {
                     dynamic: 0,
                 })
             );
-            assert_eq!(*own_flags, 0x00);
+            assert_eq!((*own_flags, *own_assignments), (0, 0));
             assert_eq!(*own_roles, 0);
             assert_eq!(
                 members,
@@ -364,7 +365,7 @@ fn group_list_party_two_members_master_loot() {
 /// round-robin loot.
 #[test]
 fn group_list_raid_with_assistant_flag() {
-    let mut body = vec![0x02 | 0x04 | 0x08, 2, 0, 0x04]; // raid, LFG restricted, LFG; healer
+    let mut body = vec![0x02 | 0x04 | 0x08, 2, 0x85, 0x04]; // raid, LFG restricted, LFG; healer
     body.push(0); // LFG status
     body.extend_from_slice(&261u32.to_le_bytes()); // LFG slot
     body.extend_from_slice(&0x1f50_0000_0000_0001u64.to_le_bytes()); // group guid
@@ -387,6 +388,7 @@ fn group_list_raid_with_assistant_flag() {
         ServerPacket::GroupList {
             group_type,
             own_flags,
+            own_assignments,
             own_roles,
             members,
             leader,
@@ -412,7 +414,7 @@ fn group_list_raid_with_assistant_flag() {
                     dynamic: 2,
                 })
             );
-            assert_eq!(*own_flags, 0x02);
+            assert_eq!((*own_flags, *own_assignments), (0x92, 0x85));
             assert_eq!(*own_roles, 0x04, "the header's role bits are ours");
             assert_eq!(
                 members,

@@ -9,12 +9,11 @@ use std::sync::Arc;
 use benilla_formats::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
-    accumulate_wmo_group_pick_collision, parse_wmo_lights, parse_wmo_root,
-    wmo_group_antiportal_segments, wmo_group_doodad_refs, wmo_group_footprint_tris,
-    wmo_group_has_liquid_grid, wmo_group_header, wmo_group_light_refs, wmo_group_liquid_mesh,
-    wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh, RenderSubmesh, WmoDoodad,
-    WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoLiquidRule, WmoPortalInfo, WmoPortalRef,
-    WmoRoot,
+    accumulate_wmo_group_pick_collision, parse_wmo_root, wmo_group_antiportal_segments,
+    wmo_group_doodad_refs, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
+    wmo_group_liquid_mesh, wmo_group_submeshes, Chain, CollisionMesh, FootprintTris, LiquidMesh,
+    RenderSubmesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLiquidRule, WmoPortalInfo,
+    WmoPortalRef, WmoRoot,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -109,15 +108,13 @@ pub struct WmoModel {
     pub doodads: Vec<WmoDoodad>,
     /// The MODS ranges into [`Self::doodads`]: set 0 always, plus the one a placement picks.
     pub doodad_sets: Vec<WmoDoodadSet>,
-    /// The root's MOLT fixture lights in WMO model space, spawned as point lights.
-    pub lights: Vec<WmoLight>,
     /// Per-group MOGI interior flag and box, in WMO model space.
     pub group_bounds: Vec<WmoGroupInfo>,
     /// Per-MODD lighting base, parallel to [`Self::doodads`]. A MODD doodad never takes the
     /// footprint down-ray: its create never sets the doodad's matrix.
     pub doodad_base: Vec<DoodadBase>,
-    /// Per-MODD first referencing group, whose MOLR set the interior lane folds; the
-    /// interior/exterior class reads [`Self::doodad_groups`].
+    /// Per-MODD first referencing group; the interior/exterior class reads
+    /// [`Self::doodad_groups`].
     pub doodad_owner: Vec<Option<u16>>,
     /// Per-MODD every group whose MODR names it: the portal-cull key, as the reference admits a
     /// group's props each frame its portal walk visits it.
@@ -136,9 +133,6 @@ pub struct WmoModel {
     pub group_footprint_bounds: Vec<Option<([f32; 3], [f32; 3])>>,
     /// Per-group [`ColumnGrid`] over [`Self::group_footprints`]; `None` when not indexed.
     pub group_footprint_grids: Vec<Option<ColumnGrid>>,
-    /// Per-group MOLR refs into [`Self::lights`]: a MODD prop folds its owning group's list, a
-    /// GameObject its footprint-hit group's.
-    pub group_light_refs: Vec<Vec<u16>>,
     /// Per-group MLIQ liquid surface in WMO model space; `None` for a group without one.
     pub group_liquids: Vec<Option<LiquidMesh>>,
     /// Per-group MODR refs into [`Self::doodads`], in file order: the doodads the map links into
@@ -155,7 +149,7 @@ pub struct WmoModel {
 pub enum DoodadBase {
     /// The sky-lit lane of an exterior-group doodad.
     Exterior,
-    /// An interior-group doodad: the MODD-colour base and the owning group's light refs.
+    /// An interior-group doodad: the MODD-colour base.
     Interior(InteriorPropBase),
 }
 
@@ -167,9 +161,6 @@ pub struct InteriorPropBase {
     /// The diffuse word, [`floor112`] of the MODD colour, lit along the fixed axis
     /// (−0.30822, −0.30822, −0.9), never the sun.
     pub diffuse: [f32; 3],
-    /// The owning group's MOLR refs into [`WmoModel::lights`], the only point lights it folds
-    /// (range-gated by attenStart and attenEnd); empty means none, its own flame included.
-    pub light_refs: Vec<u16>,
 }
 
 /// Per-group AABBs of the vertices the footprint faces index, not of every position; shared with
@@ -387,7 +378,7 @@ pub fn floor168(c: [u8; 3]) -> [f32; 3] {
     floor_raise(c, 168)
 }
 
-/// MODD index to its first referencing group, whose MOLR set the interior lane uses. The reference
+/// MODD index to its first referencing group. The reference
 /// creates a group's props once, when the group enters the streaming window (MODR at `+0xe8`, count
 /// `+0x144`), and never one no group names.
 fn modr_owners(doodad_count: usize, group_doodad_refs: &[Vec<u16>]) -> Vec<Option<u16>> {
@@ -456,7 +447,6 @@ fn resolve_doodad_bases(
     groups: &[WmoGroupInfo],
     owner: &[Option<u16>],
     refs: &[Arc<[u16]>],
-    group_light_refs: &[Vec<u16>],
 ) -> Vec<DoodadBase> {
     let interior_group = |gi: &u16| -> bool {
         groups
@@ -467,9 +457,9 @@ fn resolve_doodad_bases(
         .iter()
         .enumerate()
         .map(|(di, d)| {
-            let Some(gi) = owner.get(di).copied().flatten() else {
+            if owner.get(di).copied().flatten().is_none() {
                 return DoodadBase::Exterior;
-            };
+            }
             // Exterior is absorbing across the whole referrer set.
             let all_interior = refs
                 .get(di)
@@ -481,10 +471,6 @@ fn resolve_doodad_bases(
             DoodadBase::Interior(InteriorPropBase {
                 ambient: cap96(rgb),
                 diffuse: floor112(rgb),
-                light_refs: group_light_refs
-                    .get(gi as usize)
-                    .cloned()
-                    .unwrap_or_default(),
             })
         })
         .collect()
@@ -523,7 +509,6 @@ struct ParsedWmoGroup {
     detail_tris: Vec<[[f32; 3]; 3]>,
     subs: Vec<RenderSubmesh>,
     doodad_refs: Vec<u16>,
-    light_refs: Vec<u16>,
     footprints: Option<FootprintTris>,
     liquid: Option<LiquidMesh>,
     movement: Option<Arc<benilla_movement::wmo::Group>>,
@@ -588,7 +573,6 @@ fn parse_wmo_group(
     }
     let subs = wmo_group_submeshes(gbytes, root).map_err(to_io)?;
     let doodad_refs = wmo_group_doodad_refs(gbytes);
-    let light_refs = wmo_group_light_refs(gbytes);
     let footprints = wmo_group_footprint_tris(gbytes, root);
     let liquid = wmo_group_liquid_mesh(gbytes, liquid_rule);
     let movement = crate::movement::wmo_group(gbytes, u32::from(root.flags())).map(Arc::new);
@@ -608,7 +592,6 @@ fn parse_wmo_group(
         detail_tris,
         subs,
         doodad_refs,
-        light_refs,
         footprints,
         liquid,
         movement,
@@ -727,7 +710,6 @@ impl AssetLoader for WmoModelLoader {
         let mut blend_pos: Vec<[f32; 3]> = Vec::new();
         let mut blend_idx: Vec<u32> = Vec::new();
         let mut group_doodad_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
-        let mut group_light_refs: Vec<Vec<u16>> = vec![Vec::new(); group_count];
         let mut group_occluder_segments: Vec<Vec<([f32; 3], [f32; 3])>> =
             vec![Vec::new(); group_count];
         let mut group_loaded: Vec<bool> = vec![false; group_count];
@@ -771,7 +753,6 @@ impl AssetLoader for WmoModelLoader {
             link_ground[gi] = g.link_ground;
             group_detail_tris[gi] = g.detail_tris;
             group_doodad_refs[gi] = g.doodad_refs;
-            group_light_refs[gi] = g.light_refs;
             group_occluder_segments[gi] = g.occluder_segments;
             group_footprints[gi] = g.footprints;
             group_liquids[gi] = g.liquid;
@@ -835,7 +816,6 @@ impl AssetLoader for WmoModelLoader {
             root.group_infos(),
             &doodad_owner,
             &doodad_groups,
-            &group_light_refs,
         );
 
         let collision = (!col_idx.is_empty()).then_some(CollisionMesh {
@@ -896,7 +876,6 @@ impl AssetLoader for WmoModelLoader {
             collision_decal_blended,
             doodads: root.doodads().to_vec(),
             doodad_sets: root.doodad_sets().to_vec(),
-            lights: parse_wmo_lights(&bytes),
             group_bounds: root.group_infos().to_vec(),
             doodad_base,
             doodad_owner,
@@ -907,7 +886,6 @@ impl AssetLoader for WmoModelLoader {
             material_diff_color: root.material_diff_colors(),
             group_footprint_bounds,
             group_footprint_grids,
-            group_light_refs,
             group_liquids,
             group_doodad_refs,
             movement: Some(movement),
@@ -1023,7 +1001,7 @@ mod doodad_base_tests {
     }
 
     #[test]
-    fn modr_ownership_picks_the_lane_and_the_light_refs() {
+    fn modr_ownership_picks_the_lane() {
         let doodads = vec![
             prop([90, 86, 141, 255]), // owned by interior group 0
             prop([90, 86, 141, 255]), // owned by exterior group 1
@@ -1031,14 +1009,12 @@ mod doodad_base_tests {
         ];
         let groups = [grp(true), grp(false)];
         let modr = vec![vec![0u16], vec![1u16]];
-        let molr = vec![vec![7u16, 9u16], vec![3u16]];
         let owner = modr_owners(doodads.len(), &modr);
         let refs = modr_refs(doodads.len(), &modr);
         assert_eq!(owner, vec![Some(0), Some(1), None]);
-        let bases = resolve_doodad_bases(&doodads, &groups, &owner, &refs, &molr);
+        let bases = resolve_doodad_bases(&doodads, &groups, &owner, &refs);
         match &bases[0] {
             DoodadBase::Interior(b) => {
-                assert_eq!(b.light_refs, vec![7, 9]);
                 assert_eq!(b.diffuse.map(|v| (v * 255.0).round() as u8), [90, 86, 141]);
                 assert_eq!(b.ambient.map(|v| (v * 255.0).round() as u8), [61, 59, 96]);
             }
@@ -1057,7 +1033,6 @@ mod doodad_base_tests {
         let groups = [grp(true), grp(false), grp(true)];
         // g0 names both props, g1 (exterior) names only prop 0, g2 (interior) names only prop 1.
         let modr = vec![vec![0u16, 1u16], vec![0u16], vec![1u16]];
-        let molr = vec![vec![7u16], Vec::new(), vec![4u16]];
         let owner = modr_owners(doodads.len(), &modr);
         let refs = modr_refs(doodads.len(), &modr);
         assert_eq!(
@@ -1065,7 +1040,7 @@ mod doodad_base_tests {
             vec![Some(0), Some(0)],
             "g0 is the first referrer of both"
         );
-        let bases = resolve_doodad_bases(&doodads, &groups, &owner, &refs, &molr);
+        let bases = resolve_doodad_bases(&doodads, &groups, &owner, &refs);
         assert_eq!(
             bases[0],
             DoodadBase::Exterior,
@@ -1075,7 +1050,6 @@ mod doodad_base_tests {
             DoodadBase::Interior(b) => {
                 assert_eq!(b.ambient, [0.0; 3]);
                 assert_eq!(b.diffuse, [0.0; 3]);
-                assert_eq!(b.light_refs, vec![7]);
             }
             other => panic!("interior-only prop must keep the MODD-colour lane, got {other:?}"),
         }
@@ -1128,13 +1102,7 @@ mod doodad_base_tests {
                 .any(|&g| !root.group_infos()[g as usize].interior),
             "…and an EXTERIOR group also names it — the case exterior-wins decides"
         );
-        let bases = resolve_doodad_bases(
-            root.doodads(),
-            root.group_infos(),
-            &owner,
-            &groups,
-            &vec![Vec::new(); root.group_count() as usize],
-        );
+        let bases = resolve_doodad_bases(root.doodads(), root.group_infos(), &owner, &groups);
         assert_eq!(
             bases[arch],
             DoodadBase::Exterior,
@@ -1142,25 +1110,8 @@ mod doodad_base_tests {
         );
     }
 
-    /// Northshire Abbey's group 3 has no MOLR, and its candle stand takes no point light in the
-    /// reference, its own flame included.
     #[test]
-    fn no_molr_means_no_point_lights_at_all() {
-        let bases = resolve_doodad_bases(
-            &[prop([120, 110, 150, 255])],
-            &[grp(true)],
-            &[Some(0)],
-            &[Arc::from(vec![0u16])],
-            &[Vec::new()],
-        );
-        match &bases[0] {
-            DoodadBase::Interior(b) => assert!(b.light_refs.is_empty()),
-            other => panic!("expected interior base, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_shared_modd_takes_its_first_referencing_groups_molr() {
+    fn a_shared_modd_is_owned_by_its_first_referencing_group() {
         // g0 names doodad 2; g1 names 0 and 2; g2 names 1, plus a ref past the end of the list.
         let modr = vec![vec![2u16], vec![0u16, 2u16], vec![1u16, 99u16]];
         assert_eq!(

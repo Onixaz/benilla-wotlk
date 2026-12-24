@@ -9,8 +9,7 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use super::global_light::{
     commit_raw, light_blob_bytes, pack_model_core_rows, LIGHT_HEADER_ROWS, MAX_POINT_LIGHTS,
 };
-use super::prop_probes::prop_probe_region_offset;
-use super::sh::prop_probe_coeffs;
+use super::prop_probes::{prop_probe_region_offset, prop_probe_rows, PROBE_ROWS};
 
 /// Row 3 with the terrain shininess (20) in `.w`; models never read it.
 const SPEC_ROW: [f32; 4] = [0.0, 0.0, 0.0, 20.0];
@@ -22,7 +21,7 @@ const NO_FOG: ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0, 10_000.0, 0.0, 10_000.0]);
 pub struct LightBlob {
     rows: [[f32; 4]; LIGHT_HEADER_ROWS],
     points: Vec<[f32; 4]>,
-    probe: Option<[Vec4; 7]>,
+    probe: Option<[Vec4; PROBE_ROWS]>,
 }
 
 impl LightBlob {
@@ -76,17 +75,23 @@ impl LightBlob {
         self
     }
 
-    /// Folds an interior SH probe into slot 0, which the rig lane reads (booth instances carry
-    /// `MeshTag` 0); `lobes` are toward-light unit vectors with their committed colours.
-    pub fn probe(mut self, ambient: [f32; 3], lobes: &[(Vec3, [f32; 3])]) -> Self {
-        self.probe = Some(prop_probe_coeffs(ambient, lobes));
+    /// Writes a light probe into slot 0, which the rig lane reads (booth instances carry `MeshTag`
+    /// 0): the ambient and the one direct light, its toward-light vector and its colour, held at 1
+    /// as the reference's upload holds it (`0x873d97`).
+    pub fn probe(mut self, ambient: [f32; 3], direct: Option<(Vec3, [f32; 3])>) -> Self {
+        let (to_light, colour) = direct.unwrap_or_default();
+        self.probe = Some(prop_probe_rows(
+            ambient,
+            colour.map(|c| c.min(1.0)),
+            to_light,
+        ));
         self
     }
 
-    /// The probe's DC term per channel, for logging what was folded.
-    pub fn probe_dc(&self) -> [f32; 3] {
+    /// The probe's ambient and direct colour, for logging what was written.
+    pub fn probe_light(&self) -> ([f32; 3], [f32; 3]) {
         let p = self.probe.unwrap_or_default();
-        [p[0].w, p[1].w, p[2].w]
+        (p[0].truncate().to_array(), p[1].truncate().to_array())
     }
 
     /// The packed header rows, for tests and diagnostics; building a blob never needs an index.
@@ -117,7 +122,7 @@ impl LightBlob {
         head.extend_from_slice(&self.points);
         queue.write_buffer(buffer, 0, bytemuck::cast_slice(&head));
         if let Some(probe) = self.probe {
-            let rows: [[f32; 4]; 7] = probe.map(|v| v.to_array());
+            let rows: [[f32; 4]; PROBE_ROWS] = probe.map(|v| v.to_array());
             queue.write_buffer(
                 buffer,
                 prop_probe_region_offset(),
@@ -186,16 +191,15 @@ mod tests {
         assert_eq!(off.rows[5], on.rows[5]);
     }
 
-    /// A blob without a probe reports a zero DC rather than panicking.
+    /// A probe keeps its ambient and one direct light, that light's colour held at 1; a blob without
+    /// one reports none.
     #[test]
-    fn the_probe_dc_reports_the_fold() {
-        let b = LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y).probe([0.2, 0.3, 0.4], &[]);
-        assert_eq!(
-            b.probe_dc(),
-            [0.2, 0.3, 0.4],
-            "ambient-only fold: DC = ambient"
-        );
-        let none = LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y);
-        assert_eq!(none.probe_dc(), [0.0; 3]);
+    fn the_probe_keeps_its_ambient_and_direct_light() {
+        let blob = || LightBlob::model([0.0; 3], [0.0; 3], Vec3::NEG_Y);
+        let lit = blob().probe([0.2, 0.3, 0.4], Some((Vec3::Y, [0.5, 2.0, -0.25])));
+        assert_eq!(lit.probe_light(), ([0.2, 0.3, 0.4], [0.5, 1.0, -0.25]));
+        let ambient_only = blob().probe([0.2, 0.3, 0.4], None);
+        assert_eq!(ambient_only.probe_light(), ([0.2, 0.3, 0.4], [0.0; 3]));
+        assert_eq!(blob().probe_light(), ([0.0; 3], [0.0; 3]));
     }
 }

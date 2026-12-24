@@ -257,37 +257,35 @@ pub fn wmo_group_antiportal_segments(group_bytes: &[u8]) -> Vec<([f32; 3], [f32;
     out
 }
 
-/// An interior group's render triangles, per-vertex MOCV and per-triangle MOPY: the faces a game
-/// object's light attach down-rays, taking the hit's barycentric MOCV (floor 168, cap 96) as its
-/// light.
+/// An interior group's render triangles, per-vertex MOCV and per-triangle MOPY: the faces a unit's or
+/// a game object's light attach down-rays, taking the hit's barycentric MOCV (floor 168, cap 96) as
+/// its light.
 #[derive(Clone)]
 pub struct FootprintTris {
     /// Vertex positions, WMO model space.
     pub positions: Vec<[f32; 3]>,
     /// Triangle list in MOVI order; the MOPY vectors run parallel, one entry per triangle.
     pub indices: Vec<u16>,
-    /// Per-vertex MOCV RGB, kept as bytes because the floor/cap arithmetic is exact u8 fixed-point.
-    pub mocv: Vec<[u8; 3]>,
-    /// Per-triangle MOPY flags; `0x1` on the hit face selects the day/night exterior colours
-    /// instead of the MOCV sample.
+    /// Per-vertex MOCV RGBA as the group's load leaves it (`+0x108`), kept as bytes because the
+    /// floor/cap arithmetic is exact u8 fixed-point.
+    pub mocv: Vec<[u8; 4]>,
+    /// Per-triangle MOPY flags; `0x1` on the hit face lets the sample's alpha blend the light toward
+    /// the outdoors ([`Self::sample_light`]).
     pub mopy_flags: Vec<u8>,
     /// Per-triangle MOPY material id, an index into the root's MOMT; the reference's footstep ray
     /// reads it off the hit face. The on-disk `0xFF` non-index occurs only on faces
     /// [`FOOTPRINT_REJECT`] drops; consumers still bounds-check.
     pub mopy_material: Vec<u8>,
-    /// What the sampler does to the interpolated bytes: `clamp(scale·s + ambient)` per channel.
-    /// Under MOHD `0x2` the 3.3.5a sampler doubles the bake and adds the MOHD ambient (`0x7c82d8`);
-    /// otherwise this is ×1 + 0 over the unhalved bake, the 1.12-derived law.
-    pub sample_scale: u8,
+    /// The MOHD ambient the sampler adds under MOHD `0x2`, else black.
     pub sample_ambient: [u8; 3],
 }
 
 impl FootprintTris {
-    /// The light bytes for a barycentric sample `s` of [`Self::mocv`].
+    /// The light bytes for a barycentric sample `s` of [`Self::mocv`]: the sampler (`0x7c7fe0`)
+    /// doubles the bake, which the load halved, and adds the ambient, each channel held at 255.
     pub fn sample_light(&self, s: [u8; 3]) -> [u8; 3] {
         std::array::from_fn(|i| {
-            (u16::from(self.sample_scale) * u16::from(s[i]) + u16::from(self.sample_ambient[i]))
-                .min(255) as u8
+            (2 * u16::from(s[i]) + u16::from(self.sample_ambient[i])).min(255) as u8
         })
     }
 }
@@ -305,13 +303,8 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
     if group.flags & 0x48 != 0 || group.vertex_colors.len() != group.vertex_positions.len() {
         return None;
     }
-    // The 3.3.5a sampler reads the group's live MOCV, fixed up and faded; the 1.12-derived law
-    // samples the authored bytes.
-    let law = root.light_law();
-    let mocv: Vec<Color> = match law.unified {
-        Some(_) => fixed_colors(&group, group_bytes, root)?,
-        None => group.vertex_colors.clone(),
-    };
+    // The sampler reads the group's live MOCV, fixed up and faded, whatever MOHD `0x2` says.
+    let mocv = live_colors(&group, group_bytes, root)?;
     let mut indices = Vec::new();
     let mut mopy_flags = Vec::new();
     let mut mopy_material = Vec::new();
@@ -331,11 +324,10 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
             .map(|v| [v.x, v.y, v.z])
             .collect(),
         indices,
-        mocv: mocv.iter().map(|c| [c.r, c.g, c.b]).collect(),
+        mocv: mocv.iter().map(|c| [c.r, c.g, c.b, c.a]).collect(),
         mopy_flags,
         mopy_material,
-        sample_scale: if law.unified.is_some() { 2 } else { 1 },
-        sample_ambient: law.unified.unwrap_or([0; 3]),
+        sample_ambient: root.light_law().unified.unwrap_or([0; 3]),
     })
 }
 
@@ -358,23 +350,9 @@ fn find_mogp_subchunk<'a>(group_bytes: &'a [u8], magic: &[u8; 4]) -> Option<&'a 
 }
 
 /// A group's MODR list, the MODD indices it owns: the reference creates one doodad per (index,
-/// group) from it, lit by that group's interior class and MOLR lights.
+/// group) from it, lit by that group's interior class.
 pub fn wmo_group_doodad_refs(group_bytes: &[u8]) -> Vec<u16> {
     find_mogp_subchunk(group_bytes, b"RDOM")
-        .map(|c| {
-            c.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|r| u16::from_le_bytes([r[0], r[1]]))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// A group's MOLR list, the MOLT lights its doodads receive; a group without one gives its doodads
-/// no point light at all.
-pub fn wmo_group_light_refs(group_bytes: &[u8]) -> Vec<u16> {
-    find_mogp_subchunk(group_bytes, b"RLOM")
         .map(|c| {
             c.as_chunks::<2>()
                 .0
@@ -720,28 +698,41 @@ fn trans_vertex_end(group: &WmoGroup, group_bytes: &[u8]) -> usize {
         .map_or(0, |b| usize::from(b.max_index) + 1)
 }
 
-/// The MOCV as the group draws it. 12340's load runs the fix-up (`0x7d7380`) on every group with a
-/// MOCV unless MOHD `0x8` (`0x7d7d0c`), whatever MOHD `0x2` says, and the fade at the first draw
-/// unless MOHD `0x1` (`0x7d841d`, `0x7abf80`), walking the TRANS-batch vertices alone (`0x7d78c0`,
-/// up to the last one's `maxIndex`). A root without `0x2` keeps its authored bytes here instead
-/// of the fix-up: its interior shader (`tex·MOCV·(1 + 4·MOCV.a)`) folds the fix-up and Mod2x
-/// together, so the fade runs on the authored bytes of its TRANS vertices.
-fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
+/// The MOCV as 12340 holds it. The load runs the fix-up (`0x7d7380`) on every group with a MOCV
+/// unless MOHD `0x8` (`0x7d7d0c`), whatever MOHD `0x2` says, and the fade at the first draw unless
+/// MOHD `0x1` (`0x7d841d`, `0x7abf80`), walking the TRANS-batch vertices alone (`0x7d78c0`, up to the
+/// last one's `maxIndex`).
+fn live_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
     let mut colors = parallel_colors(group)?;
-    let refs =
-        wmo_group_header(group_bytes).map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count));
     let law = root.light_law();
     let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
-    if law.unified.is_none() {
-        if law.doorway_fade {
-            fade_doorway_vertices(&mut colors[..trans_end], group, root, refs);
-        }
-        return Some(colors);
-    }
     if law.mocv_fixup {
         fix_up_mocv(&mut colors, trans_end);
     }
     if law.doorway_fade {
+        let refs = portal_refs(group_bytes);
+        fade_doorway_vertices(&mut colors[..trans_end], group, root, refs);
+    }
+    Some(colors)
+}
+
+/// The group's portal reference range, `(start, count)`, from its header.
+fn portal_refs(group_bytes: &[u8]) -> (u16, u16) {
+    wmo_group_header(group_bytes).map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count))
+}
+
+/// The MOCV as the group draws it: [`live_colors`] under MOHD `0x2`. A root without it keeps its
+/// authored bytes here instead of the fix-up: its interior shader (`tex·MOCV·(1 + 4·MOCV.a)`) folds
+/// the fix-up and Mod2x together, so the fade runs on the authored bytes of its TRANS vertices.
+fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
+    let law = root.light_law();
+    if law.unified.is_some() {
+        return live_colors(group, group_bytes, root);
+    }
+    let mut colors = parallel_colors(group)?;
+    let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
+    if law.doorway_fade {
+        let refs = portal_refs(group_bytes);
         fade_doorway_vertices(&mut colors[..trans_end], group, root, refs);
     }
     Some(colors)
@@ -1210,25 +1201,23 @@ mod tests {
         assert!(antiportal_draws(true, false));
     }
 
-    /// The 3.3.5a footprint sampler under MOHD `0x2`: `clamp(2·s + ambient)` (`0x7c82d8`).
+    /// The footprint sampler: `clamp(2·s + ambient)` (`0x7c82d8`), the ambient MOHD `0x2`'s alone.
     #[test]
-    fn a_unified_footprint_sample_doubles_and_adds_the_ambient() {
+    fn a_footprint_sample_doubles_and_adds_a_unified_roots_ambient() {
         let fp = FootprintTris {
             positions: Vec::new(),
             indices: Vec::new(),
             mocv: Vec::new(),
             mopy_flags: Vec::new(),
             mopy_material: Vec::new(),
-            sample_scale: 2,
             sample_ambient: [94, 112, 119],
         };
         assert_eq!(fp.sample_light([13, 0, 100]), [120, 112, 255]);
-        let legacy = FootprintTris {
-            sample_scale: 1,
+        let classic = FootprintTris {
             sample_ambient: [0; 3],
             ..fp
         };
-        assert_eq!(legacy.sample_light([13, 0, 100]), [13, 0, 100]);
+        assert_eq!(classic.sample_light([13, 0, 200]), [26, 0, 255]);
     }
 
     #[test]

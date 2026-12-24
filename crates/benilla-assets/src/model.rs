@@ -200,7 +200,7 @@ pub const ATTRIBUTE_WOW_LAYER_BLEND: bevy::mesh::MeshVertexAttribute =
         bevy::render::render_resource::VertexFormat::Float32,
     );
 
-/// A merged interior-prop blob's per-vertex SH-probe slot, in place of the `MeshTag` payload.
+/// A merged interior-prop blob's per-vertex probe slot, in place of the `MeshTag` payload.
 /// Shader location 13.
 pub const ATTRIBUTE_WOW_MERGED_SLOT: bevy::mesh::MeshVertexAttribute =
     bevy::mesh::MeshVertexAttribute::new(
@@ -719,7 +719,7 @@ pub(crate) fn build_global_bones(
 
 /// One mesh from many placed static parts, transforms baked in (normals take only the rotation,
 /// as placements scale uniformly), each vertex carrying its part's fade sphere and, with `slots`,
-/// its SH-probe slot; missing normals and colours pad (up, white). Returns the mesh, its local
+/// its probe slot; missing normals and colours pad (up, white). Returns the mesh, its local
 /// bounds and its world centre, where the caller must place the entity: Bevy sorts transparent
 /// draws by entity origin, and a mesh left at the world origin draws first and depth-hides the
 /// transparent draws behind it. The fade spheres stay world-space.

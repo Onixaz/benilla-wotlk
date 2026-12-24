@@ -99,18 +99,21 @@ impl Plugin for HoverLogPlugin {
     }
 }
 
-/// The tooltip context, asked of the Lua VM, once per frame while recording; the owner, which 1.12
-/// does not answer to Lua, from the engine.
+/// The tooltip context, once per frame while recording: the lines asked of the Lua VM, the owner of
+/// the engine.
 fn tooltip_context(script: &UiScript) -> Option<(String, i64, String)> {
     let chunk = r#"
         if not GameTooltip or not GameTooltip:IsShown() then return "" end
-        local first = "
+        local first = ""
         if GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText() then
             first = GameTooltipTextLeft1:GetText()
         end
         return GameTooltip:NumLines() .. "\t" .. first
     "#;
-    let s: String = script.eval(chunk).ok()?;
+    let s: String = script
+        .eval(chunk)
+        .inspect_err(|e| warn_once!("hover log: tooltip evaluation failed: {e}"))
+        .ok()?;
     if s.is_empty() {
         return None;
     }
@@ -462,4 +465,58 @@ fn report(rows: &[Row], path: &str) -> String {
     out.push_str(&format!("  rows: {path}\n"));
     out.push_str("===================================================\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shown tooltip answers its owner, line count and first line, a hidden one nothing.
+    #[test]
+    fn tooltip_context_tracks_shown_and_hidden_tooltips() {
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+                local tip = CreateFrame("GameTooltip", "GameTooltip")
+                tip:SetOwner(CreateFrame("Frame", "Owner"), "ANCHOR_RIGHT")
+                tip:AddLine("Stormwind City Guard")
+                tip:AddLine("Level 75")
+                tip:Show()
+                assert(tip:IsShown())
+                "#,
+            )
+            .unwrap();
+        let (owner, lines, first) = tooltip_context(&script).expect("shown tooltip");
+        assert_eq!(owner, "Owner");
+        assert_eq!(lines, 2);
+        assert_eq!(first, "Stormwind City Guard");
+
+        script.run("GameTooltip:Hide()").unwrap();
+        assert_eq!(tooltip_context(&script), None);
+    }
+
+    /// A chunk that fails is logged, and once however many frames it fails on.
+    #[test]
+    fn tooltip_eval_failure_warns_once() {
+        use bevy::log::{tracing, tracing_subscriber};
+
+        let script = UiScript::new().unwrap();
+        script
+            .run(r#"GameTooltip = { IsShown = function() error("broken tooltip") end }"#)
+            .unwrap();
+        let (tx, warnings) = std::sync::mpsc::channel();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || {
+                tx.send(()).unwrap();
+                std::io::sink()
+            })
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(tooltip_context(&script), None);
+            assert_eq!(tooltip_context(&script), None);
+        });
+        assert_eq!(warnings.try_iter().count(), 1);
+    }
 }

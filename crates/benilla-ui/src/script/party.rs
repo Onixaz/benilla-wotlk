@@ -148,6 +148,8 @@ pub struct GroupCells {
     pub real_party_members: u32,
     pub real_raid_members: u32,
     pub real_leader_guid: u64,
+    /// Our own party assignment byte (`0xbd1988`).
+    pub own_assignments: u8,
     pub member_assignments: [u8; 4],
     pub opt_out_of_loot: bool,
 }
@@ -210,6 +212,7 @@ impl PartyState {
             real_party_members: self.real_party_members,
             real_raid_members: self.real_raid_members,
             real_leader_guid: self.real_leader_guid,
+            own_assignments: 0,
             member_assignments: self.member_assignments,
             opt_out_of_loot: self.opt_out_of_loot,
         }

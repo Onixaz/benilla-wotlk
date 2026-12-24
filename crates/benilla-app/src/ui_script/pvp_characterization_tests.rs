@@ -194,6 +194,7 @@ fn party_we_lead() -> SessionEvent {
     SessionEvent::GroupList {
         group_type: 0,
         own_flags: 0,
+        own_assignments: 0,
         own_roles: 0,
         members: vec![benilla_protocol::messages::GroupMemberEntry {
             name: "Mate".into(),

@@ -104,7 +104,7 @@ fn shading_of(mat: Option<&WowModelMaterial>) -> String {
          sidn {:.3},{:.3},{:.3} win {:.0}  sunsel {:.2} bias {:.0} uv {:.4},{:.4}  \
          clutter {:.1},{:.1},{:.1},{:.1}  base {:.3},{:.3},{:.3},{:.3} {:?}",
         e.model_flags.x,
-        // `int`, the light-lane flag: without `wmo` it lights the batch from the SH probe slot its
+        // `int`, the light-lane flag: without `wmo` it lights the batch from the probe slot its
         // `MeshTag` names; with it, `class` picks the WMO interior lane.
         e.model_flags.z,
         e.model_flags.y,

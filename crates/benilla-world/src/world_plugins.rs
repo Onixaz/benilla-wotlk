@@ -227,10 +227,6 @@ impl Plugin for WorldFoundation {
         app.insert_resource(bevy::transform::systems::StaticTransformOptimizations::enabled());
         // The retained static-world pass; `WOW_STATIC_GX=0` opts out, registering nothing.
         app.add_plugins(crate::static_gx::StaticGxPlugin);
-        // `WOW_MERGE_CENSUS=1`: the merge census printer.
-        if crate::static_merge::census_enabled() {
-            app.add_systems(bevy::app::Update, crate::static_merge::log_merge_census);
-        }
         // `WOW_UPLOAD_BUDGET=<MB>`: cap the per-frame GPU upload of meshes and images (bevy's
         // `RenderAssetBytesPerFrame`, unlimited by default), a measurement lever.
         if let Some(mb) = std::env::var("WOW_UPLOAD_BUDGET")

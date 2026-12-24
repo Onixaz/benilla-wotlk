@@ -55,7 +55,7 @@ fn raw_downray_winner(model: &WmoModel, probe: [f32; 3]) -> Option<(usize, f32)>
 }
 
 /// The forge floor's lane map, per 0.5 yd cell: a digit is a footprint bake (group mod 10), `D`
-/// day/night by MOPY&1, `d` day/night by a footprint miss, `X` an exterior face, `·` no floor.
+/// blended toward the outdoors by MOPY&1, `d` day/night by a footprint miss, `X` an exterior face, `·` no floor.
 #[test]
 #[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::light_probe -- --ignored --nocapture"]
 fn forge_floor_lane_map() {
@@ -124,8 +124,8 @@ fn forge_floor_lane_map() {
                 match verdict {
                     None => 'X',
                     Some(_) => match footprint_sample(model, probe) {
-                        Some((fg, _, false)) => char::from_digit((fg % 10) as u32, 10).unwrap(),
-                        Some((_, _, true)) => 'D',
+                        Some((fg, _, 0)) => char::from_digit((fg % 10) as u32, 10).unwrap(),
+                        Some(_) => 'D',
                         None => 'd',
                     },
                 }
@@ -290,8 +290,9 @@ fn inn_corridor_light_probe() {
             // The classifier's bake or day/night fork: the footprint (MOCV) sample at the probe.
             let lane = if verdict.is_some() {
                 match footprint_sample(model, probe) {
-                    Some((fg, mocv, false)) => format!("BAKE g{fg:02} mocv {mocv:?}"),
-                    Some((fg, _, true)) => format!("DAYNIGHT (MOPY&1, g{fg:02})"),
+                    Some((fg, mocv, outdoor)) => {
+                        format!("BAKE g{fg:02} mocv {mocv:?} outdoor {outdoor}")
+                    }
                     None => "DAYNIGHT (footprint miss)".to_string(),
                 }
             } else {
@@ -479,10 +480,12 @@ fn world_point_light_probe() {
                 c.group, c.depth
             ),
             Some(c) => match footprint_sample(model, probe_local) {
-                Some((fg, mocv, false)) => {
-                    format!("BAKE g{fg:02} depth {:.1} mocv {mocv:?}", c.depth)
+                Some((fg, mocv, outdoor)) => {
+                    format!(
+                        "BAKE g{fg:02} depth {:.1} mocv {mocv:?} outdoor {outdoor}",
+                        c.depth
+                    )
                 }
-                Some((fg, _, true)) => format!("DAYNIGHT (MOPY&1, g{fg:02})"),
                 None => "DAYNIGHT (footprint miss)".to_string(),
             },
         };

@@ -2224,6 +2224,7 @@ fn parse_server_body(
             ServerPacket::GroupList {
                 group_type: list.group_type,
                 own_flags: list.own_flags,
+                own_assignments: list.own_assignments,
                 own_roles: list.own_roles,
                 members: list.members,
                 leader: list.leader,

@@ -597,8 +597,8 @@ pub fn animboundscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
 }
 
 /// Census the batches with degenerate `(0,0,0)` authored normals. The reference lights them: its
-/// `Model2.bls` vertex program takes the zero normal as is, collapsing the order-2 SH form to its
-/// DC term, where a `normalize()` gives NaN and draws the batch black. `ALL` marks a batch with no
+/// vertex programs (`Diffuse_T1.bls`) take the zero normal as is, which leaves the ambient alone,
+/// where a `normalize()` gives NaN and draws the batch black. `ALL` marks a batch with no
 /// usable normal.
 pub fn normalscan(chain: &mut Chain, prefix: Option<&str>) -> Result<()> {
     let names = super::m2_names(chain, prefix)?;

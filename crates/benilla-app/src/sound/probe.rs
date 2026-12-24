@@ -42,7 +42,12 @@ const MARK_KEY: KeyCode = KeyCode::F9;
 /// The probe's output directory from `$WOW_SOUND_PROBE`, created: `1`/`true`/`yes`/`on` is the
 /// [`crate::local_state`] default, anything else a path. Called before the mixer is built, since
 /// the taps are main-track effects and a kira main track is fixed at build.
+///
+/// `None` in a player build, whose schedule has neither the pump nor the marker ([`plugin`]).
 pub(super) fn output_dir() -> Option<PathBuf> {
+    if !crate::run_mode::dev_affordances() {
+        return None;
+    }
     let raw = std::env::var_os("WOW_SOUND_PROBE")?;
     let raw = raw.to_string_lossy().into_owned();
     if raw.is_empty() || raw == "0" || raw == "false" || raw == "off" {
@@ -382,8 +387,8 @@ pub(super) fn marker(mut out: NonSendMut<SoundOutput>, keys: Res<ButtonInput<Key
     );
 }
 
-/// Registered always; every system returns at once when `$WOW_SOUND_PROBE` is unset.
-pub(super) fn plugin(app: &mut App) {
+/// The pump and the marker, which the dev build registers when `$WOW_SOUND_PROBE` is set.
+pub(crate) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         // An instrument with no 12340 counterpart, on the sound engine's heartbeat (`0x87c9be` ->

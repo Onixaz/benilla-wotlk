@@ -1902,8 +1902,10 @@ mod tests {
         }
     }
 
+    /// The deadline only ends a hang: the IO pool is the process's own, and the tests that build
+    /// the whole client keep its threads on shader loads for seconds.
     fn wait_landed(zone: &mut ZoneAudio) -> Option<OpenedBed> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if let Some(bed) = poll_bed_open(zone) {
                 return Some(bed);

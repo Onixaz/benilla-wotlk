@@ -703,6 +703,8 @@ pub(super) fn push_trajectory_targeting(
             max_z: radius,
             min_y: -radius,
             max_y: radius,
+            // Mode 5 (`0x6fe788`).
+            down_faces: true,
         };
         decals.project(
             &mut state.decal,
@@ -1009,5 +1011,43 @@ mod tests {
             ..stages
         };
         assert!(!held_until_release(false, Some(&flagged), Some(&kit)));
+    }
+
+    /// The impact decal keeps the faces that point down (mode 5 at `0x6fe788`, bit `0x4` tested at
+    /// `0x7e3388`).
+    #[test]
+    fn the_impact_decal_lands_on_a_face_that_points_down() {
+        use benilla_world::particles::buffer::{begin_effect_frame, EffectQuads};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<EffectQuads>();
+        world.spawn(WorldCamera);
+        let mover = world.spawn_empty().id();
+        world.spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, 0.5, -9.0),
+                    Vec3::new(9.0, 0.5, -9.0),
+                    Vec3::new(0.0, 0.5, 9.0),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        world.insert_resource(TrajectoryTargeting {
+            target: Some((mover, 1)),
+            rec: MissileTargeting {
+                impact_tex_radius: 2.0,
+                ..rec()
+            },
+            impact_texture: Some(Handle::default()),
+            alpha: 1.0,
+            points: vec![Vec3::ZERO],
+            ..Default::default()
+        });
+        world.run_system_once(begin_effect_frame).unwrap();
+        world.run_system_once(push_trajectory_targeting).unwrap();
+        assert!(!world.resource::<TrajectoryTargeting>().decal.is_empty());
     }
 }

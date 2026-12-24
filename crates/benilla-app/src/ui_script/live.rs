@@ -3840,10 +3840,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn area_spirit_healer_secs(&self) -> u32 {
-        self.lent
-            .spirit
-            .as_deref()
-            .map_or(0, |s| s.secs(std::time::Instant::now()))
+        self.lent.spirit.as_deref().map_or(0, |s| s.secs(s.now()))
     }
 
     fn area_spirit_poll_drop(&mut self) -> Option<bool> {

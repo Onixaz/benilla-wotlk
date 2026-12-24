@@ -18,8 +18,8 @@ pub(crate) mod difficulty;
 mod feed;
 pub(crate) mod live;
 pub(crate) use feed::{
-    overlay_roles, run_request, unheld_arena_opponent_state, unheld_arena_pet_state,
-    unheld_group_state, unheld_pet_state,
+    member_assignments, overlay_roles, run_request, unheld_arena_opponent_state,
+    unheld_arena_pet_state, unheld_group_state, unheld_pet_state,
 };
 pub(crate) mod net;
 mod pets;
@@ -88,8 +88,10 @@ pub struct GroupState {
     pub in_group: bool,
     /// 0 party, 1 raid (vmangos `GroupType`, `Group/Group.h:116-120`).
     pub group_type: u8,
-    /// Our subgroup (bits 0-2) and raid-assistant bit (`0x80`).
+    /// Our folded roster flags, including subgroup and assistant rank (`0x5752dc`, `0x57531c`).
     pub own_flags: u8,
+    /// Our party assignment byte (`0xbd1988`), independent of our raid row.
+    pub own_assignments: u8,
     /// Our LFG role bits, the list header's (`0x6d8870`), as [`GroupMemberEntry::roles`].
     pub own_roles: u8,
     /// The other members in wire order; the list never contains the recipient.
@@ -277,14 +279,15 @@ impl GroupState {
         }
         let _ = self.set_party_leader(leader);
         if !members.is_empty() {
-            self.own_flags = own_flags;
+            self.own_assignments = feed::member_assignments(own_flags)
+                | u8::from(own_flags & benilla_protocol::messages::GROUP_MEMBER_ASSISTANT != 0);
         }
         self.loot = loot.filter(|_| !members.is_empty());
         if group_type == GROUPTYPE_RAID {
             // The rebuild stores the list's battleground bit (`0x5751df`).
             self.roster_battleground = Some(false);
         }
-        self.write_roster(group_type, members);
+        self.write_roster(group_type, own_flags, members);
         if group_type == GROUPTYPE_RAID {
             self.raid_self = self_guid.or(self.raid_self);
         }
@@ -417,6 +420,8 @@ impl GroupState {
         self.leader = 0;
         // The stored index's 0, read as 1 (`0x52d840`).
         self.leader_index = 1;
+        // The party byte clears even while our raid row stands (`0x52d846`).
+        self.own_assignments = 0;
         self.own_roles = 0;
         self.lfg_restricted = false;
         // The dungeon finder's slot and status byte (`0x52d858`, `0x52d84c`).
@@ -467,7 +472,12 @@ impl GroupState {
 
     /// The raid roster's write, the rebuild's (`0x574f10`) for a raid and the clear's (`0x572f90`)
     /// otherwise, with the wire list beside it; a list that named no leader leaves the group.
-    pub(super) fn write_roster(&mut self, group_type: u8, members: Vec<GroupMemberEntry>) {
+    pub(super) fn write_roster(
+        &mut self,
+        group_type: u8,
+        own_flags: u8,
+        members: Vec<GroupMemberEntry>,
+    ) {
         if self.leader == 0 {
             self.leave_group();
             return;
@@ -483,6 +493,7 @@ impl GroupState {
         }
         self.in_group = true;
         self.group_type = group_type;
+        self.own_flags = own_flags;
         // Rank 2 is the row holding the party leader as the rebuild runs (`0x574f10`).
         self.raid_leader = if group_type == GROUPTYPE_RAID {
             self.leader
@@ -807,6 +818,7 @@ impl GroupState {
             in_group,
             group_type,
             own_flags,
+            own_assignments,
             own_roles,
             members,
             party,
@@ -847,6 +859,7 @@ impl GroupState {
         *in_group = false;
         *group_type = 0;
         *own_flags = 0;
+        *own_assignments = 0;
         *own_roles = 0;
         members.clear();
         party.clear();

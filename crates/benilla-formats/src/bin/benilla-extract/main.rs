@@ -209,8 +209,8 @@ enum Command {
         prefix: Option<String>,
     },
     /// Sweep every `.m2` for batches with zero authored vertex normals: the reference takes one as
-    /// is and its order-2 SH collapses to the flat DC term, so the surface draws lit, where
-    /// `normalize()` gives NaN and a black batch. `ALL` marks a batch degenerate at every vertex.
+    /// is, which leaves the ambient alone, so the surface draws lit, where `normalize()`
+    /// gives NaN and a black batch. `ALL` marks a batch degenerate at every vertex.
     Normalscan {
         /// Internal-path prefix filter (e.g. `creature`), case-insensitive; all models if omitted.
         prefix: Option<String>,
