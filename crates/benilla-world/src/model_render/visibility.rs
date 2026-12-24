@@ -408,17 +408,29 @@ pub(super) fn apply_model_visibility(
         .for_each_init(share, |queue, row| walk(queue, row));
     let bands = inputs.casts.bands();
     let static_key = (cam_pos, cam_fwd, inputs.view.farclip, bands);
-    let static_dirty = *last_static_key != Some(static_key)
-        || inputs.windows.is_changed()
+    let toggled = last_static_key.is_none_or(|(.., b)| b != bands)
         || inputs.debug.is_changed()
-        || inputs.projected.is_changed()
+        || inputs.projected.is_changed();
+    let static_dirty = toggled
+        || *last_static_key != Some(static_key)
+        || inputs.windows.is_changed()
         || inputs.claim.is_changed()
         || !changed_instances.is_empty();
     if static_dirty {
         *last_static_key = Some(static_key);
         parked_static
             .par_iter_mut()
-            .for_each_init(share, |queue, row| walk(queue, row));
+            .for_each_init(share, |queue, row| {
+                // The camera, the windows and the rooms judge placed batches only; a body's
+                // batches turn with its own cull, which names them.
+                let (_, part, .., group_vis, _, _, exterior, _, _, _) = &row;
+                let placed = matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo)
+                    || group_vis.is_some()
+                    || *exterior;
+                if toggled || placed {
+                    walk(queue, row);
+                }
+            });
     } else {
         // Each once, whatever named it: a batch handed over twice draws twice.
         let mut named = owed;

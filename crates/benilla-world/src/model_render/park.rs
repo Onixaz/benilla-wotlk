@@ -31,14 +31,11 @@ const PARK_AFTER_FRAMES: u16 = 30;
 #[derive(Component)]
 pub struct ParkedMesh(pub Handle<Mesh>);
 
-/// The run on which this part last went hidden (its own or an ancestor's verdict).
-#[derive(Component)]
-pub struct HiddenSince(pub u32);
-
 /// Parks the long-hidden and unparks the shown. Only flips are read (a city holds ~25k parts): a
 /// part whose own [`Visibility`] moved, or that hangs under a node whose did or whose cull's
 /// verdict did, is judged up its live chain; a hide stamps its run and queues the deadline, which
-/// parks the part if it is still hidden under that stamp. A parked one its own hide keeps down is
+/// parks the part if it is still hidden under that stamp. The stamps are kept here and not on the
+/// parts, whose glances then move nothing between tables. A parked one its own hide keeps down is
 /// owed to the walk, which passed over what changed on it while its body was away. A part despawned
 /// before these commands apply has nothing to park, so they skip it.
 #[allow(clippy::type_complexity)]
@@ -47,6 +44,8 @@ pub(super) fn park_hidden_parts(
     mut run: Local<u32>,
     mut due: Local<std::collections::VecDeque<(Entity, u32)>>,
     mut flipped: Local<Vec<Entity>>,
+    // The run each unparked hidden part went hidden on (its own or an ancestor's verdict).
+    mut hidden: Local<bevy::ecs::entity::EntityHashMap<u32>>,
     moved: Query<
         Entity,
         (
@@ -66,12 +65,8 @@ pub(super) fn park_hidden_parts(
     mut shown: ResMut<ShownParts>,
     // A parked batch whose own cull moved: a placed doodad's.
     judged: Query<(Entity, &SceneKept), (With<ParkedMesh>, With<ModelPart>, Changed<SceneKept>)>,
-    mut parts: Query<
-        (
-            Option<&mut HiddenSince>,
-            Option<&ParkedMesh>,
-            Option<&Mesh3d>,
-        ),
+    parts: Query<
+        (Has<ParkedMesh>, Option<&Mesh3d>),
         (
             With<ModelPart>,
             Without<bevy::camera::visibility::RenderLayers>,
@@ -88,26 +83,26 @@ pub(super) fn park_hidden_parts(
     flipped.sort_unstable();
     flipped.dedup();
     for &entity in flipped.iter() {
-        let Ok((since, parked, _)) = parts.get_mut(entity) else {
+        let Ok((parked, _)) = parts.get(entity) else {
             continue; // a joint or an effect, no part
         };
         if scene.batch_posed(entity) {
             // Its count starts again at the next hide.
-            if parked.is_some() {
+            hidden.remove(&entity);
+            if parked {
                 commands.entity(entity).queue_silenced(take_up_mesh);
-            } else if since.is_some() {
-                commands.entity(entity).try_remove::<HiddenSince>();
             }
             continue;
         }
-        if parked.is_some() {
+        if parked {
             shown.owe(entity);
-        }
-        // Hidden already: another node of its chain moved.
-        if since.is_some() {
             continue;
         }
-        commands.entity(entity).try_insert(HiddenSince(now));
+        // Hidden already: another node of its chain moved.
+        if hidden.contains_key(&entity) {
+            continue;
+        }
+        hidden.insert(entity, now);
         due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
     }
     // A parked doodad the cull keeps is in range: it draws this frame, off the walk that follows.
@@ -116,11 +111,9 @@ pub(super) fn park_hidden_parts(
         if !kept.0 || scene.batch_posed(entity) {
             continue; // left out, or taken up above
         }
-        if let Ok((_, Some(_), _)) = parts.get_mut(entity) {
-            commands
-                .entity(entity)
-                .queue_silenced(take_up_mesh)
-                .try_insert(HiddenSince(now));
+        if let Ok((true, _)) = parts.get(entity) {
+            commands.entity(entity).queue_silenced(take_up_mesh);
+            hidden.insert(entity, now);
             due.push_back((entity, now + u32::from(PARK_AFTER_FRAMES) - 1));
         }
     }
@@ -129,11 +122,18 @@ pub(super) fn park_hidden_parts(
             break;
         }
         due.pop_front();
-        let Ok((Some(since), _, mesh)) = parts.get(entity) else {
-            continue; // despawned, or shown since
+        if hidden
+            .get(&entity)
+            .is_none_or(|since| since + u32::from(PARK_AFTER_FRAMES) - 1 != at)
+        {
+            continue; // shown since, or re-hidden under a later stamp
+        }
+        hidden.remove(&entity);
+        let Ok((_, mesh)) = parts.get(entity) else {
+            continue; // despawned
         };
-        if since.0 + u32::from(PARK_AFTER_FRAMES) - 1 != at || scene.batch_posed(entity) {
-            continue; // re-hidden under a later stamp, or shown since
+        if scene.batch_posed(entity) {
+            continue;
         }
         if let Some(mesh) = mesh {
             commands
@@ -149,7 +149,6 @@ pub(super) fn take_up_mesh(mut part: EntityWorldMut) {
     let Some(parked) = part.take::<ParkedMesh>() else {
         return;
     };
-    part.remove::<HiddenSince>();
     part.insert(Mesh3d(parked.0));
     // Bevy's `Mesh3d` add hook pushes a `VisibilityClass` entry on every re-add and a view lists an
     // entity once per entry, so each cycle would draw the part once more.
@@ -260,18 +259,17 @@ mod tests {
         assert!(!w.entity(e).contains::<ParkedMesh>());
     }
 
-    /// Only flips are written: a part hidden for good is stamped once, however long it stays.
+    /// Only flips are written: a part hidden for good is parked once, however long it stays.
     #[test]
     fn a_still_hidden_part_is_written_once() {
         let (mut w, e) = world();
         let mut p = Parker::new(&mut w);
-        p.run(&mut w, 1);
-        let stamped = w.entity(e).get_ref::<HiddenSince>().unwrap().last_changed();
+        p.run(&mut w, PARK_AFTER_FRAMES as usize);
+        let parked = w.entity(e).get_ref::<ParkedMesh>().unwrap().last_changed();
         p.run(&mut w, PARK_AFTER_FRAMES as usize * 2);
-        assert!(w.entity(e).contains::<ParkedMesh>(), "parked");
         assert_eq!(
-            w.entity(e).get_ref::<HiddenSince>().unwrap().last_changed(),
-            stamped,
+            w.entity(e).get_ref::<ParkedMesh>().unwrap().last_changed(),
+            parked,
             "a still hidden part was rewritten"
         );
     }
