@@ -27,8 +27,8 @@ use sim::simulate_particles;
 // The water-plane classification, shared with the ribbon sim.
 pub(crate) use sim::{far_side_of_water, model_far_side, water_height, WaterInterleave};
 
-/// A backstop cap on one emitter's live particles; a campfire's steady state is about 30 + 24.
-const MAX_PARTICLES: usize = 1024;
+/// The largest pool of a child emitter (`0x97ee91`); a parent's has no bound of its own.
+const MAX_CHILD_POOL: usize = 0x1000;
 
 /// The emission scalar, the particle manager's global scale, which only the `particleDensity`
 /// callback (`0x78d860`) writes, through its setter (`0x980f70`).
@@ -217,6 +217,8 @@ pub struct ParticleEmitter {
     /// `None`), invalidated whenever `WaterIndex` changes or the eye crosses the water surface.
     water_cache: Option<(bool, bool)>,
     accumulator: f32,
+    /// The slots of the pool ([`pool_slots`]), which only grow.
+    pool: usize,
     /// The emitter origin's world position last frame, the reference's `rt+0x248`: the delta behind
     /// follow-delta and velocity inherit.
     emitter_prev: Option<Vec3>,
@@ -293,6 +295,8 @@ struct ChildEmitter {
     texture: Handle<Image>,
     particles: Vec<Particle>,
     accumulator: f32,
+    /// As [`ParticleEmitter`]'s, times the slots its parent asks for ([`Self::grow_pool`]).
+    pool: usize,
     gate_prev: bool,
     /// The values the emitter was built with (`0x833c02`-`0x833cdd`, `0x833bf3`-`0x833c00`); its
     /// recursion model never animates, so they never change.
@@ -321,6 +325,21 @@ pub(crate) type EffectWrite = (
     Without<ChildDraw>,
 );
 
+impl ChildEmitter {
+    /// Grow the pool with the parent's: the child's own slots once per slot the parent asks for
+    /// (`0x97ee50`-`0x97eea0`).
+    fn grow_pool(&mut self, parent_slots: usize) {
+        let own = pool_slots(
+            self.built_params.lifespan,
+            self.def.lifespan_vary,
+            self.built_rate,
+            self.def.rate_vary,
+        );
+        let slots = own.saturating_mul(parent_slots).min(MAX_CHILD_POOL);
+        self.pool = self.pool.max(slots);
+    }
+}
+
 #[cfg(test)]
 impl ChildEmitter {
     fn bare(def: ParticleEmitterDef) -> Self {
@@ -331,6 +350,7 @@ impl ChildEmitter {
             texture: Handle::default(),
             particles: Vec::new(),
             accumulator: 0.0,
+            pool: MAX_CHILD_POOL,
             gate_prev: false,
             built_params,
             built_rate,
@@ -710,6 +730,7 @@ pub fn spawn_emitter(
             tumble: Vec::new(),
             water_cache: None,
             accumulator: 0.0,
+            pool: 0,
             emitter_prev: None,
             inherit_accum: 0.0,
             inherit_vel: Vec3::ZERO,
@@ -801,6 +822,7 @@ pub(crate) fn wire_child_emitters(
                     texture,
                     particles: Vec::new(),
                     accumulator: 0.0,
+                    pool: 0,
                     gate_prev: false,
                     built_params,
                     built_rate,
@@ -870,6 +892,27 @@ fn accumulate_emission(
     }
     *gate_prev = gate;
     burst
+}
+
+/// The slots an emitter's pool has at these values (`0x97edf0`): room for 1.15 times the particles
+/// that its rate keeps alive, both at their widest variance, truncated.
+fn pool_slots(lifespan: f32, lifespan_vary: f32, rate: f32, rate_vary: f32) -> usize {
+    let life = f64::from(lifespan) + f64::from(lifespan_vary);
+    let rate = f64::from(rate) + f64::from(rate_vary);
+    (life * rate * f64::from(1.15_f32)) as usize
+}
+
+/// This frame's births out of `accumulator`, no more than the pool's `free` slots. A burst's
+/// particles past them are lost (`0x97d98c`-`0x97d9be`); a pour goes on owing them
+/// (`0x97db07`-`0x97db5b`).
+fn take_births(is_burst: bool, accumulator: &mut f32, free: usize) -> usize {
+    let births = (accumulator.max(0.0) as usize).min(free);
+    *accumulator = if is_burst {
+        0.0
+    } else {
+        *accumulator - births as f32
+    };
+    births
 }
 
 /// Registers the effect lane and the particle systems; emitters come from [`spawn_emitter`].
@@ -1305,6 +1348,53 @@ pub(crate) mod tests {
             16.0,
             "ftol(30 · 0.55) = 16"
         );
+    }
+
+    /// The stock emitters named here, with their file's lifespan and rate.
+    #[test]
+    fn a_pool_holds_what_the_rate_keeps_alive_and_no_more() {
+        assert_eq!(pool_slots(0.3, 0.0, 250.0, 0.0), 86, "FootstepSprayWater");
+        assert_eq!(pool_slots(3.0, 2.0, 3000.0, 0.0), 17249, "past 1024");
+        assert_eq!(pool_slots(3.0, 0.0, 0.15, 0.0), 0, "less than one slot");
+        assert_eq!(
+            pool_slots(1.0, 1.0, 10.0, 10.0),
+            45,
+            "both variances widen it"
+        );
+        assert_eq!(
+            pool_slots(1.0, 0.0, 20.0, 0.0),
+            22,
+            "1.15 is stored as a float just under it"
+        );
+    }
+
+    #[test]
+    fn a_burst_loses_what_finds_no_slot_and_a_pour_goes_on_owing_it() {
+        let mut owed = 250.0;
+        assert_eq!(take_births(true, &mut owed, 86), 86);
+        assert_eq!(owed, 0.0, "the rest of the burst is lost");
+        owed = 250.0;
+        assert_eq!(take_births(true, &mut owed, 0), 0);
+        assert_eq!(owed, 0.0, "all of it in a full pool");
+        owed = 5.5;
+        assert_eq!(take_births(false, &mut owed, 2), 2);
+        assert_eq!(owed, 3.5, "a pour keeps the rest");
+        assert_eq!(take_births(false, &mut owed, 9), 3);
+        assert_eq!(owed, 0.5, "and its fraction");
+    }
+
+    #[test]
+    fn a_childs_pool_is_its_own_slots_per_slot_of_its_parent_and_bounded() {
+        let mut child = ChildEmitter::bare(plain_def());
+        child.pool = 0;
+        child.built_params.lifespan = 1.0;
+        child.built_rate = 10.0;
+        child.grow_pool(5);
+        assert_eq!(child.pool, 55, "11 slots per parent slot");
+        child.grow_pool(2);
+        assert_eq!(child.pool, 55, "it never shrinks");
+        child.grow_pool(100_000);
+        assert_eq!(child.pool, 0x1000);
     }
 
     /// A continuous emitter drops its owed fraction while disabled.

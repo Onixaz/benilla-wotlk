@@ -11,9 +11,9 @@ use super::buffer::{
 };
 use super::quads::{expand_quads, CamBasis, DrawFrame};
 use super::{
-    accumulate_emission, emit_local, life_of, next_u32, rand01, rand_s11, BirthRolls, ChildDraw,
-    ChildEmitter, EmitterFade, ModelTumble, OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
-    MAX_PARTICLES,
+    accumulate_emission, emit_local, life_of, next_u32, pool_slots, rand01, rand_s11, take_births,
+    BirthRolls, ChildDraw, ChildEmitter, EmitterFade, ModelTumble, OwnerLoss, Particle,
+    ParticleEmitter, ParticleTuning,
 };
 
 /// The emitter-constant inputs of one integrator step ([`integrate_particle`]).
@@ -205,8 +205,8 @@ fn drive_child(
             &mut child.accumulator,
             &mut child.gate_prev,
         );
-        while child.accumulator >= 1.0 && child.particles.len() < MAX_PARTICLES {
-            child.accumulator -= 1.0;
+        let free = child.pool.saturating_sub(child.particles.len());
+        for _ in 0..take_births(child.def.burst(), &mut child.accumulator, free) {
             let (base, dir) = emit_local(&child.def, now, &mut child.rng);
             let local = base - origin;
             let speed = now.emission_speed * (1.0 + now.speed_variation * rand_s11(&mut child.rng));
@@ -546,6 +546,7 @@ pub(super) fn simulate_particles(
                     tumble,
                     water_cache,
                     accumulator,
+                    pool,
                     emitter_prev,
                     inherit_accum,
                     inherit_vel,
@@ -948,8 +949,18 @@ pub(super) fn simulate_particles(
                         &format!("burst n={burst} t={elapsed_s:.2}s"),
                     );
                 }
-                while *accumulator >= 1.0 && particles.len() < MAX_PARTICLES {
-                    *accumulator -= 1.0;
+                // The pool grows on the steps that can bear (`0x97dd3b`-`0x97dd5b`): a pour's
+                // enabled ones, a burst's own.
+                if emitting && (burst > 0.0 || !def.burst()) {
+                    let slots =
+                        pool_slots(now.lifespan, def.lifespan_vary, base_rate, def.rate_vary);
+                    *pool = (*pool).max(slots);
+                    for child in children.iter_mut() {
+                        child.grow_pool(slots);
+                    }
+                }
+                let free = pool.saturating_sub(particles.len());
+                for _ in 0..take_births(def.burst(), accumulator, free) {
                     let rolls = BirthRolls::roll(def, rng);
                     let (base, dir) = emit_local(def, &now, rng);
                     let speed = now.emission_speed
