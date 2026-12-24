@@ -31,7 +31,8 @@ struct ModelParams {
     // w = 1. Zero elsewhere.
     wmo_unified: vec4<f32>,
     // An M2 batch's pixel combiner (`wow_combine`): x = its shader code + 1, 0 for the one-stage
-    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set.
+    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set; z = 1 less
+    // the batch's constant alpha.
     combiner: vec4<f32>,
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
@@ -171,9 +172,11 @@ fn casts(instance_index: u32) -> bool {
     if ((markers & 8u) == 0u && m.model_flags.y < 0.5) {
         return false;
     }
-    // The tag's fade payload, bits 0-5 (0 untagged, opaque).
+    // The tag's fade payload, bits 0-5 (0 untagged, opaque), times the constant alpha the material
+    // holds.
     let fade_tag = mesh_functions::get_tag(instance_index) & 0x3fu;
-    return fade_tag == 0u || f32(fade_tag) / 63.0 >= CASTER_ALPHA_MIN;
+    let fade = select(f32(fade_tag) / 63.0, 1.0, fade_tag == 0u);
+    return fade * (1.0 - m.combiner.z) >= CASTER_ALPHA_MIN;
 }
 
 @vertex

@@ -199,6 +199,7 @@ impl M2BatchMaterials<'_> {
                 &light,
                 None, // one material per batch and rung, no per-sequence channel to key on
                 stage2.map(|(combiner, texture)| super::Stage2 { combiner, texture }),
+                1.0, // the lane's tag holds the whole alpha
             );
             if !has_anim {
                 return handle;
@@ -315,9 +316,9 @@ impl M2BatchMaterials<'_> {
             true,
             &light,
         );
-        // A multiply batch fades by the shader's identity lerp (the reference's preset-5 shape)
-        // and a Blend batch already blends: both are their own twin. The rest twin from the
-        // source blend, so the 224/255 cutout matches the colour pass.
+        // A multiply batch keeps its strength whatever its alpha and a Blend batch already blends:
+        // both are their own twin. The rest twin from the source blend, so the 224/255 cutout
+        // matches the colour pass.
         let own_twin = matches!(
             sub.blend,
             ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
@@ -419,6 +420,7 @@ impl M2BatchMaterials<'_> {
                 &light,
                 None, // a composite sheet carries no animated UV/tint channel at all
                 None, // a composite sheet is one stage
+                1.0,  // …shared by batches of any alpha
             )
         };
         Some(BatchVariants {
@@ -516,6 +518,7 @@ impl M2BatchMaterials<'_> {
             // through `MatAnim::host`, so only the world streamer keys one per placement.
             None,
             super::Stage2::of(sub),
+            super::batch_alpha(sub.alpha_anim.as_ref()),
         )
     }
 }

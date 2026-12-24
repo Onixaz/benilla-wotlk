@@ -177,6 +177,7 @@ pub(crate) struct ActiveChannel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SpellLoop {
     pub(super) spell_id: u32,
+    pub(super) kit_id: u32,
     pub(super) hold: crate::creature_anim::LoopHold,
 }
 

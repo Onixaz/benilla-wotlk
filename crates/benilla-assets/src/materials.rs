@@ -86,11 +86,11 @@ struct WowModelUniform {
 }
 
 /// Pipeline-specialization key for [`WowModelExt`]: the depth and blend states Bevy's `AlphaMode`
-/// cannot express. `fade` (`model_flags.y`) is the M2 doodad fade twin and `clutter`
-/// (`clutter_fade.w`) ground clutter; both fade opacity with depth-write on, as the reference does.
+/// cannot express. `clutter` (`clutter_fade.w`) is ground clutter, which fades opacity with
+/// depth-write on, as the reference does. The M2 fade twin (`model_flags.y`) needs no axis of its
+/// own: it keeps its batch's depth state ([`Self::writes_depth`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WowModelKey {
-    fade: bool,
     clutter: bool,
     /// Additive glow card (`clutter_fade.z` bit 2).
     additive: bool,
@@ -135,7 +135,6 @@ impl From<&WowModelMaterial> for WowModelKey {
         let e = &m.extension;
         let markers = e.clutter_fade.z as u32;
         Self {
-            fade: e.model_flags.y > 0.5,
             clutter: e.clutter_fade.w > 0.5,
             additive: markers & 4 != 0,
             no_depth_write: markers & 1 != 0,
@@ -157,6 +156,14 @@ impl From<&WowModelMaterial> for WowModelKey {
             },
             depth_bias: m.base.depth_bias as i32,
         }
+    }
+}
+
+impl WowModelKey {
+    /// Whether the draw writes depth: the batch's flag 0x10 alone decides, whatever the blend and
+    /// while the batch fades too (`0x820044`-`0x82004c`). The depth prime always writes.
+    pub fn writes_depth(&self) -> bool {
+        self.zfill || !self.no_depth_write
     }
 }
 
@@ -186,7 +193,7 @@ pub struct WowModelExt {
     pub wmo_unified: Vec4,
     /// An M2 batch's pixel combiner (`benilla_formats::Combiner`): `x` = its shader code + 1, `0`
     /// for the one-stage modulate; `y` = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the
-    /// second UV set.
+    /// second UV set; `z` = 1 less the batch's constant alpha.
     pub combiner: Vec4,
     /// The combiner's stage-1 texture transform: `xy` = its offset at `t = 0`, `zw` = its
     /// `matanim` rows, UV scroll and affine, `0` = identity.
@@ -449,7 +456,7 @@ impl Material for WowModelMaterial {
             descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
         }
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
-            ds.depth_write_enabled = !key.bind_group_data.no_depth_write;
+            ds.depth_write_enabled = key.bind_group_data.writes_depth();
             if key.bind_group_data.no_depth_test {
                 ds.depth_compare = CompareFunction::Always;
             }
@@ -477,12 +484,6 @@ impl Material for WowModelMaterial {
             }
             if key.bind_group_data.rig {
                 fragment.shader_defs.push("WOW_RIG_LANE".into());
-            }
-        }
-        if key.bind_group_data.fade && !key.bind_group_data.sky_depth {
-            // A fading model's near cards occlude its far ones; the sky never writes depth.
-            if let Some(ds) = descriptor.depth_stencil.as_mut() {
-                ds.depth_write_enabled = true;
             }
         }
         if key.bind_group_data.clutter {
@@ -530,9 +531,6 @@ impl Material for WowModelMaterial {
                     target.blend = None;
                     target.write_mask = ColorWrites::empty();
                 }
-            }
-            if let Some(ds) = descriptor.depth_stencil.as_mut() {
-                ds.depth_write_enabled = true;
             }
         }
         // The waterline clip (`benilla_world::straddle`) keys on the blend pass: no new pipelines.
@@ -949,5 +947,47 @@ mod tests {
         );
         assert!(src.contains("mix(fog_rgb, pass_amb, factor)"));
         assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit, lit_factor)"));
+    }
+
+    /// The caster gate (`0x834660`) reads the batch's whole alpha, the constant its material holds
+    /// included: `BF2_OilSlick_02`, at 0.2, casts nothing.
+    #[test]
+    fn a_constant_alpha_reaches_the_shadow_gate() {
+        let src = include_str!("shaders/wow_model_shadow.wgsl");
+        assert!(src.contains("return fade * (1.0 - m.combiner.z) >= CASTER_ALPHA_MIN;"));
+    }
+
+    /// `Combiners_Mod` leaves alpha out of its colour and blends 5 and 6 read none, so a multiply
+    /// batch fades with nothing: it draws whole until it is culled.
+    #[test]
+    fn a_multiply_batch_keeps_its_strength_until_the_cull() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        let at = src
+            .find("// Mod (bit 7) and Mod2x (bit 8) read no source alpha")
+            .expect("the multiply note");
+        let end = src[at..].find("out.color = ").expect("the output");
+        let tail = &src[at..at + end];
+        assert!(
+            !tail.contains("obj_fade") && !tail.contains("mix("),
+            "the instance alpha weakens a multiply batch again: {tail}"
+        );
+    }
+
+    /// `ValkierWingBlack.blp` is mauve around the feathers, at alpha 0: 12340's alpha test drops
+    /// those texels, so a multiply batch draws them as its blend's identity.
+    #[test]
+    fn a_multiply_batch_skips_its_clear_texels() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        let test = "if ((is_mod || is_mod2x) && !is_wmo && faded_alpha < MULTIPLY_ALPHA_REF) {";
+        let at = src.find(test).expect("the alpha test");
+        assert!(src[at + test.len()..]
+            .trim_start()
+            .starts_with("out_rgb = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);"));
+        let at = src
+            .find("const MULTIPLY_ALPHA_REF: f32 = ")
+            .expect("the reference");
+        let value = &src[at..][..src[at..].find(';').expect("closed")];
+        let value: f32 = value.rsplit(' ').next().unwrap().parse().expect("a float");
+        assert!(0.5 / 255.0 < value && value <= 1.0 / 255.0, "{value}");
     }
 }
