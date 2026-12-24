@@ -337,6 +337,15 @@ means and records the difference here.
   its kneel.
 - **benilla:** the kneel plays on, as on a unit out of a seat.
 
+### Sound: a creature's body loop asked for again
+
+- **12340:** A creature with a looping body sound (`CreatureSoundData.dbc` column 23) is asked for it
+  whenever its display, mount, life or flags change (`0x7467f0`). While the loop already plays, the ask's
+  first playing test (`0x746845`) jumps to the stop its refusals share (`0x7468da`), so the ask ends the
+  loop; the second test, a few instructions later (`0x746863`), returns and leaves it (`0x7468f7`). Nothing
+  asks again until the next change, so a creature with such a sound that mounts can fall silent.
+- **benilla:** the loop plays on.
+
 ### Animation: a flinch over a Knockdown
 
 - **12340:** A wound's flinch is blended in over the bone's running anim (`0x736714`), which plays on

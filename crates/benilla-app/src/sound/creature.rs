@@ -485,10 +485,10 @@ fn body_loop(
 }
 
 /// The body loop (column 23, an elemental's rumble, a shredder's engine) while alive, under the
-/// reference's gate ([`body_loop`]), the column nonzero, not already playing. A unit is asked when it
-/// is created or its display, mount or descriptor changes, as the reference asks from its create, display, mount, life and flag handlers (`0x7467f0`'s eight
-/// callers); an armed loop is then tended each frame, which restarts it after an out-of-range
-/// cull. It loops whatever the kit's `0x200` flag, which half the column's kits omit: the
+/// reference's gate ([`body_loop`]), the column nonzero. A unit is asked when it is created or its
+/// display, mount or descriptor changes, as the reference asks from its create, display, mount, life
+/// and flag handlers (`0x7467f0`); an armed loop is then tended each frame, which restarts it after an
+/// out-of-range cull. It loops whatever the kit's `0x200` flag, which half the column's kits omit: the
 /// reference never reads the kit's flags.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // one Bevy system's full input set
 fn creature_body_loops(
@@ -584,6 +584,7 @@ fn creature_body_loops(
             continue;
         }
         armed.insert(entity, desired);
+        // 12340 bug, not kept: an ask over the playing loop stops it (`0x746845`, `0x7468da`).
         if !playing.contains(&(entity, desired)) {
             // Out of range this allocates nothing, and the next frame retries.
             if let Err(e) = play_kit_ext(
