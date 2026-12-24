@@ -16,6 +16,9 @@
 #   scripts/gates.sh
 set -uo pipefail
 
+# WOW_DISPLAY=xwayland: on a virtual display, not the caller's (scripts/with-display.sh).
+[ -z "${WOW_DISPLAY:-}" ] || exec "$(dirname "$0")/with-display.sh" "$0" "$@"
+
 # Gate the checkout $PWD is in, not this file's: a caller in one worktree may run another's copy
 # by absolute path. Outside a checkout of this repo, gate this file's own checkout.
 here="$(cd "$(dirname "$0")/.." && pwd)"

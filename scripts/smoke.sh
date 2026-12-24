@@ -10,6 +10,9 @@
 #   scripts/smoke.sh
 set -uo pipefail
 
+# WOW_DISPLAY=xwayland: on a virtual display, not the caller's (scripts/with-display.sh).
+[ -z "${WOW_DISPLAY:-}" ] || exec "$(dirname "$0")/with-display.sh" "$0" "$@"
+
 # Test $PWD's checkout when it is one of this repo, else this file's (the same rule as gates.sh).
 root="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
 if [ -z "$root" ] || [ ! -f "$root/scripts/smoke.sh" ]; then

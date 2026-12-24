@@ -12,6 +12,9 @@
 # movement. Sound is live but muted through a BENILLA_HOME config (`MasterVolume = "0"`), because
 # under WOW_NOSOUND `zone::start_music_stream` returns before it logs.
 set -euo pipefail
+
+# WOW_DISPLAY=xwayland: on a virtual display, not the caller's (scripts/with-display.sh).
+[ -z "${WOW_DISPLAY:-}" ] || exec "$(dirname "$0")/with-display.sh" "$0" "$@"
 cd "$(dirname "$0")/.."
 
 id=81

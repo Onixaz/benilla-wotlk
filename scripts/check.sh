@@ -18,6 +18,9 @@
 #   scripts/check.sh
 set -uo pipefail
 
+# WOW_DISPLAY=xwayland: on a virtual display, not the caller's (scripts/with-display.sh).
+[ -z "${WOW_DISPLAY:-}" ] || exec "$(dirname "$0")/with-display.sh" "$0" "$@"
+
 # Check the checkout you stand in when it is one of this repo, else this file's (as gates.sh does).
 here="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"

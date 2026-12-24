@@ -168,7 +168,9 @@ out of scope is closed with the reason.
   frame time than thin with its profile, at Dalaran, for a build two to three times as long.
   `scripts/check.sh` verifies a round on the whole workspace,
   with the data and without it; `scripts/gates.sh` is its chain without the data and the player
-  build, the one your pull request needs green. Both open a window for the engine boot, so they need a display. `WOW_STOCK_UI=1` boots a dev build on the stock interface alone,
+  build, the one your pull request needs green. Both open a window for the engine boot, so they need a display.
+  On Linux, `WOW_DISPLAY=xwayland` gives them a virtual one (`scripts/with-display.sh`, which needs Weston
+  and Xwayland). `WOW_STOCK_UI=1` boots a dev build on the stock interface alone,
   without benilla's layer. Work on a branch.
 
 ## Reporting a bug

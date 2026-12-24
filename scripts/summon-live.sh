@@ -10,6 +10,9 @@
 #   SUMMON_USER=… SUMMON_PASS=… SUMMON_CHAR=… scripts/summon-live.sh   # ~90 s, two small windows
 set -uo pipefail
 
+# WOW_DISPLAY=xwayland: on a virtual display, not the caller's (scripts/with-display.sh).
+[ -z "${WOW_DISPLAY:-}" ] || exec "$(dirname "$0")/with-display.sh" "$0" "$@"
+
 root="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$root" ] && [ -f "$root/scripts/summon-live.sh" ] || root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root" || exit 1
