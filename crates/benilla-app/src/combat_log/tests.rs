@@ -151,6 +151,8 @@ fn run(app: &mut App, f: impl FnOnce(&mut Log) + Send + Sync + 'static) {
 
 /// The entries the producers queued, each queued at its step as the handler's turn runs.
 fn entries(app: &mut App) -> Vec<CombatLogEntry> {
+    // A death's step queues its log as a step of its own.
+    crate::ui_script::live::UiEvents::run_steps(app.world_mut());
     crate::ui_script::live::UiEvents::run_steps(app.world_mut());
     app.world()
         .resource::<super::CombatLog>()

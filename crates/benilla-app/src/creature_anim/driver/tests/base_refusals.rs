@@ -1002,6 +1002,29 @@ fn a_death_in_a_refused_window_plays_from_its_start() {
     }
 }
 
+/// A unit its destroy killed plays its death while its model fades (`0x4d7682`, `0x73b03f`); one
+/// torn down by a plain destroy plays on what it had (`0x7823e6`).
+#[test]
+fn a_unit_destroyed_by_its_death_plays_it_as_it_fades() {
+    use benilla_world::model_fade::DespawnFade;
+    for dying in [true, false] {
+        let mut rig = Rig::new();
+        rig.insert(mounted_on(0));
+        let stood = rig.base();
+        if dying {
+            rig.insert((
+                killed(),
+                DespawnFade::default(),
+                crate::death::DestroyedDying,
+            ));
+        } else {
+            rig.insert((killed(), DespawnFade::default()));
+        }
+        rig.run(300);
+        assert_eq!(rig.base(), if dying { Some(DEATH) } else { stood });
+    }
+}
+
 /// A unit dead at its model's load has no death play: the load's re-pick (`0x73e9a0`) takes the dead
 /// pose, DeathEndHold on a model with DeathStart (`0x724163`), else Dead, or Drowned swimming
 /// (`0x7241e5`). One that lives again and is killed again plays its death.

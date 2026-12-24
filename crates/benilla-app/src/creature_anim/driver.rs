@@ -451,8 +451,15 @@ type HostData = (
 #[allow(clippy::type_complexity)]
 pub(super) fn drive_animations(
     par_commands: ParallelCommands,
-    // A fading model plays on with its object gone (`0x7823e6`): no driver picks for it.
-    mut units: Query<UnitData, Without<benilla_world::model_fade::DespawnFade>>,
+    // A fading model plays on with its object gone (`0x7823e6`): no driver picks for it, past the
+    // death its destroy played (`0x4d7682`).
+    mut units: Query<
+        UnitData,
+        Or<(
+            Without<benilla_world::model_fade::DespawnFade>,
+            With<crate::death::DestroyedDying>,
+        )>,
+    >,
     // A mount child's movement view is its host's, fetched through `MountBody.host`.
     mount_hosts: Query<HostData>,
     mut swings: MessageReader<SwingMessage>,

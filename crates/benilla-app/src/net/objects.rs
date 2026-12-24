@@ -406,23 +406,14 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
 }
 
 /// Revives a parked guid (`0x4d6ae0`): its entity back with the state it parked with, `delta`
-/// merged into its fields with their edges, and `pose` in place of the parked one.
+/// merged into its fields with their edges, and `pose` in place of the parked one. The delta's field
+/// handlers run once the block's commands apply (`0x4d64be`, `0x4d715c`).
 fn revive(
     sc: &mut Scene,
     guid: u64,
     delta: Option<ObjectFields>,
     pose: Option<Transform>,
 ) -> Option<Entity> {
-    revive_with_merged(sc, guid, delta, pose).map(|(e, _)| e)
-}
-
-/// Revive a parked object and collect its item/container field-watch summary (`0x4d6c00` -> `0x4d64be` -> `0x4d5550`).
-fn revive_with_merged(
-    sc: &mut Scene,
-    guid: u64,
-    delta: Option<ObjectFields>,
-    pose: Option<Transform>,
-) -> Option<(Entity, Merged)> {
     let parked = sc.parked.take(guid)?;
     // A party slot's player re-enabled (`0x6e1d81`).
     if benilla_protocol::guid::is_player(guid)
@@ -432,15 +423,20 @@ fn revive_with_merged(
     }
     let mut store = parked.store().clone();
     let e = parked::respawn(guid, parked, pose, &mut sc.commands, &mut sc.index);
-    let mut merged = Merged::default();
     if let Some(delta) = delta {
-        merge_store_fields(&mut store, delta, e, guid, |edge| {
-            collect_item_watch(&mut merged, &edge);
-            sc.field_changes.write(edge);
+        // Our own guid never parks (`0x4d7278`), and a vehicle parks with no passengers.
+        let merged = merge_into(
+            &mut store,
+            &mut sc.field_changes,
+            e,
+            guid,
+            delta,
+            false,
+            None,
+        );
+        sc.ui.world(move |world| {
+            crate::net::handlers::step(world, revived_watches, (guid, merged));
         });
-    }
-    if store.object_type() == Some(benilla_protocol::messages::ObjectType::Container) {
-        fill_container_recreate_slots(&mut merged, &store);
     }
     // Re-enabled player of the other arena side (`0x6e1dbd`, `0x6e1de7`): re-arms slot & forced refresh.
     let revive_arena = benilla_protocol::guid::is_player(guid)
@@ -467,7 +463,12 @@ fn revive_with_merged(
         sc.arena_slots
             .streamed_player(side, &sc.arena, guid, &pet_of, &mut sc.ui);
     }
-    Some((e, merged))
+    Some(e)
+}
+
+/// A revived object's field handlers, over its live store ([`own_flags_watch`]).
+fn revived_watches(In((guid, merged)): In<(u64, Merged)>, mut sc: Scene) {
+    own_flags_watch(&mut sc, guid, merged);
 }
 
 /// Collect item and container field watches for one merged field edge (`0x707720`-`0x708bd0`, `0x5d9600`).
@@ -738,14 +739,11 @@ fn on_item(In(ev): In<SessionEvent>, mut sc: Scene) {
         } => {
             sc.parked
                 .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
-            // A held item takes the fields alone; a new or re-enabled one runs its post-init (`0x70af80`, `0x70afb0`).
+            // A held item takes the fields alone; a new one runs its post-init (`0x70af80`), a re-enabled one at the update's end (`0x70afb0`).
             let fresh = !sc.index.0.contains_key(&guid);
             let post_init = (fields.object_entry().unwrap_or(0), fields.item_owner());
             if fresh && sc.parked.contains(guid) {
-                if let Some((_, merged)) = revive_with_merged(&mut sc, guid, Some(fields), None) {
-                    own_flags_watch(&mut sc, guid, merged);
-                }
-                item_post_init(&mut sc, guid, post_init);
+                revive(&mut sc, guid, Some(fields), None);
                 return;
             }
             let merged = item_create(
@@ -1240,12 +1238,21 @@ fn on_objects_near(In(ev): In<SessionEvent>, mut sc: Scene) {
 }
 
 /// The update's end: each object it revived, in revive order, runs its re-enable handler
-/// (`0x4d7190`-`0x4d7202`); a unit's replays the control update deferred for it (`0x74039f`).
+/// (`0x4d7190`-`0x4d7202`); a unit's replays the control update deferred for it (`0x74039f`), an
+/// item's is its post-init (`0x70afb0`).
 fn on_object_update_end(In(ev): In<SessionEvent>, mut sc: Scene) {
     let SessionEvent::ObjectUpdateEnd = ev else {
         return;
     };
     for guid in sc.parked.take_reenabled() {
+        if guid::is_item(guid) {
+            let item = sc.index.0.get(&guid).and_then(|&e| sc.stores.get(e).ok());
+            if let Some(s) = item {
+                let post_init = (s.0.object_entry().unwrap_or(0), s.0.item_owner());
+                item_post_init(&mut sc, guid, post_init);
+            }
+            continue;
+        }
         sc.ui
             .world(move |world| crate::player::replay_deferred_control(world, guid));
     }
@@ -2105,6 +2112,15 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         super::motion::RemoteBody,
     )>();
     ent.insert(DespawnFade::default());
+    // A unit its destroy killed plays its death as it fades (`0x4d7682`); the driver reads health.
+    if ent.contains::<crate::death::DestroyedDying>() {
+        if let Some(mut store) = ent.get_mut::<ObjectStore>() {
+            store.0.merge(ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HEALTH,
+                0,
+            )]));
+        }
+    }
     // The disable releases the effect list, so nothing the object wore fades out with it
     // (`0x7355a7`).
     let entity = ent.id();
@@ -2844,11 +2860,14 @@ fn stamp_repicks(sc: &mut Scene, guid: u64, repicks: crate::creature_anim::Repic
     }
 }
 
-fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
+fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     use benilla_protocol::field::{
         FIELD_PLAYER_FARSIGHT, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_2, FIELD_UNIT_DISPLAYID,
         FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
     };
+    if sc.parked.is_reenabled(guid) {
+        merged.keep_type_handlers();
+    }
     stamp_repicks(sc, guid, merged.repicks);
     // The entry watch (`0x707960`), the count watch (`0x707720`), the charges watch (`0x707880`), then the enchant watch (`0x708bd0`), each its own handler in field order.
     if let Some(old) = merged.item_entry {
@@ -4013,264 +4032,273 @@ fn merge_fields(
     own: bool,
     seated: Option<&Query<&crate::vehicle::Passenger>>,
 ) -> Merged {
+    if let Ok(mut s) = stores.get_mut(entity) {
+        return merge_into(&mut s.0, edges, entity, guid, delta, own, seated);
+    }
+    warn!("net: values delta for {guid:#x} found no store on its entity — seeding from the delta");
+    commands.entity(entity).insert(ObjectStore(delta));
+    Merged::default()
+}
+
+/// [`merge_fields`] into a store in hand, a live object's or a revived one's.
+fn merge_into(
+    store: &mut ObjectFields,
+    edges: &mut MessageWriter<FieldChanged>,
+    entity: Entity,
+    guid: u64,
+    delta: ObjectFields,
+    own: bool,
+    seated: Option<&Query<&crate::vehicle::Passenger>>,
+) -> Merged {
     use benilla_protocol::field::{
         FIELD_PLAYER_FLAGS, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_HEALTH,
     };
     let mut merged = Merged::default();
-    if let Ok(mut s) = stores.get_mut(entity) {
-        let copy = s.0.unit_mount_copy();
-        let mut mount_zeroed = false;
-        let mut loot_repicks = false;
-        merge_store_fields(&mut s.0, delta, entity, guid, |e| {
-            let repicks = crate::creature_anim::field_repicks(&e, own);
-            // The loot flag's waits for the update's health.
-            if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
-                loot_repicks = repicks.always;
-            } else {
-                merged.repicks.stand |= repicks.stand;
-                merged.repicks.always |= repicks.always;
-            }
-            mount_zeroed |=
-                e.unit_field(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID) && e.new == 0;
-            if own
-                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
-                && (e.old ^ e.new) & crate::player::UNIT_FLAG_IN_COMBAT != 0
-            {
-                merged.combat_moved = Some(e.new & crate::player::UNIT_FLAG_IN_COMBAT != 0);
-            }
-            merged.stun_moved |= own
-                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
-                && (e.old ^ e.new) & crate::player::UNIT_FLAG_STUNNED != 0;
-            if own && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2) {
-                merged.flags2 = Some((e.old, e.new));
-            }
-            // The active player's flags handler: the taxi bit moved and now clear (`0x728fcd`, `0x728fe6`).
-            merged.taxi_landed |= own
-                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
-                && (e.old ^ e.new) & UNIT_FLAG_TAXI_FLIGHT != 0
-                && e.new & UNIT_FLAG_TAXI_FLIGHT == 0;
-            merged.display_moved |=
-                own && e.unit_field(benilla_protocol::field::FIELD_UNIT_DISPLAYID);
-            merged.level_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL);
-            merged.inebriation_moved |= own
-                && e.kind == benilla_protocol::messages::ObjectType::Player
-                && ((e.index == benilla_protocol::field::FIELD_PLAYER_BYTES_3
-                    && (e.old ^ e.new) & 0xff00 != 0)
-                    || (e.index == benilla_protocol::field::FIELD_PLAYER_FAKE_INEBRIATION
-                        && e.old != e.new));
-            // Another unit's level handler, a type handler ahead of the field's script watch.
-            if !own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL) {
-                merged.watches.push(FieldWatch::Level);
-            }
-            if e.unit_field(benilla_protocol::field::FIELD_UNIT_NPC_FLAGS) {
-                merged.npc_flags = Some((e.old, e.new));
-            }
-            use benilla_protocol::field::{
-                FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARM, FIELD_UNIT_CRITTER, FIELD_UNIT_SUMMON,
-            };
-            let pair = |f: u16| e.unit_field(f) || e.unit_field(f + 1);
-            merged.pet_moved |= own && (pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON));
-            if pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON) {
-                merged.pet_edges.push((e.index, e.old, e.new));
-            }
-            merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
-            merged.comprehend_moved |= own
-                && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
-                && (e.old ^ e.new) & crate::ui_unit::player::UNIT_FLAG2_COMPREHEND_LANG != 0;
-            if own && e.unit_field(FIELD_UNIT_CRITTER) {
-                merged.critter_moved = true;
-                merged.critter_old.0 = Some(e.old);
-            }
-            if own && e.unit_field(FIELD_UNIT_CRITTER + 1) {
-                merged.critter_moved = true;
-                merged.critter_old.1 = Some(e.old);
-            }
-            if e.unit_field(FIELD_UNIT_HEALTH) {
-                merged.watches.push(FieldWatch::Health);
-            }
-            // The watch covers the one byte (`0x626d85`-`0x626d87`).
-            if e.kind == benilla_protocol::messages::ObjectType::GameObject
-                && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
-                && (e.old ^ e.new) >> 24 != 0
-            {
-                merged.watches.push(FieldWatch::ObjectHealth);
-            }
-            if let Some(event) = pet_signal(&e) {
-                merged.watches.push(event);
-            }
-            // The type handlers' reaction updates (the flags callback's first, `0x73c4fe`, ahead of
-            // its pet arm), then the unit's own script watch on the field, linked after them
-            // (`0x4d5661`, `0x4d567b`); the charmer's range runs once.
-            let charmer = e.is_unit() && CHARMER_FIELDS.contains(&e.index);
-            if reaction_watch(&e)
-                && !(charmer
-                    && merged.watches.iter().any(
-                        |w| matches!(w, FieldWatch::Reaction(i) if CHARMER_FIELDS.contains(i)),
-                    ))
-            {
-                merged.watches.push(FieldWatch::Reaction(e.index));
-            }
-            if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
-                let moved = e.old ^ e.new;
-                // The flags callback's changed mask, then the new word's bit (`0x73c503`, `0x73c536`).
-                if moved & 0x800 != 0 {
-                    merged.watches.push(FieldWatch::Attack(e.new & 0x800 != 0));
-                }
-                // Then its tooltip update (`0x73c545`) and its unselectable break (`0x73c5b4`); the `0x8000000` arm's unique `UNIT_AURA` between them (`0x73c567`) is #1676.
-                if moved & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0 {
-                    merged.watches.push(FieldWatch::Skinnable);
-                }
-                if moved & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0 {
-                    merged.watches.push(FieldWatch::Unselectable);
-                }
-            }
-            if own
-                && (e.unit_field(FIELD_UNIT_HEALTH)
-                    || e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS)
-                    || e.unit_field(FIELD_PLAYER_FLAGS))
-            {
-                merged.death.push((e.index, e.old, e.new));
-            }
-            // The dynamic flags watch (`0x740570`): bit 0 rising triggers Looting (`0x7405af`),
-            // ahead of the same watch's death (`0x740623`).
-            if e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) {
-                merged.looting |= !e.old & e.new & 0x1 != 0;
-                merged.flag_died |= !e.old & e.new & 0x20 != 0;
-            }
-            merged.health_fell |=
-                e.unit_field(FIELD_UNIT_HEALTH) && (e.new as i32) < (e.old as i32);
-            // A unit's death: health crossing zero (`0x73f3fa`) or the dead bit set (`0x740623`).
-            merged.deaths += u8::from(
-                (e.unit_field(FIELD_UNIT_HEALTH) && (e.old as i32) > 0 && (e.new as i32) < 1)
-                    || (e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) && !e.old & e.new & 0x20 != 0),
-            );
-            // Our PvP byte's watch (`0x728d20` -> `0x724d90`, byte `0x1d1`): moved, with `0x1` set.
-            merged.pvp_byte_set |= own
-                && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
-                && ((e.old ^ e.new) >> 8) & 0xff != 0
-                && (e.new >> 8) & 0x1 != 0;
-            // Our form byte's watch (`0x6da130`, byte `0x1d3`).
-            if own
-                && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
-                && (e.old ^ e.new) >> 24 != 0
-            {
-                merged.form = Some((e.new >> 24) as u8);
-            }
-            merged.usable_updates += usable_updates(&e, own);
-            merged.override_moved |= own
-                && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2)
-                && (e.old ^ e.new) & 0xffff != 0;
-            if own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2) {
-                merged.aura_vision |= ((e.old ^ e.new) >> 24) as u8;
-            }
-            merged.aura_state_moved |= e.unit_field(benilla_protocol::field::FIELD_UNIT_AURASTATE);
-            // A power field moving re-seeds the predicted copy (`0x7234d0` -> `0x722c50`).
-            merged.power_moved |=
-                (0..7u16).any(|ty| e.unit_field(benilla_protocol::field::FIELD_UNIT_POWER1 + ty));
-            merged.regen_mods_moved |= own && e.is_unit() && is_regen_mods_watch(e.index);
-            if own && e.is_unit() && QUEST_LOG_FIELDS.contains(&e.index) {
-                merged.quest_slots.push((e.index, e.old, e.new));
-            }
-            collect_item_watch(&mut merged, &e);
-            merged.unit_entry |=
-                e.is_unit() && e.index == benilla_protocol::field::FIELD_OBJECT_ENTRY;
-            if own && e.unit_field(FIELD_PLAYER_FLAGS) {
-                merged.pvp_flags = Some((e.old, e.new));
-            }
-            // Another player's guild id, rank and timestamp watches, type handlers on their fields.
-            if !own && e.kind == benilla_protocol::messages::ObjectType::Player {
-                if e.index == benilla_protocol::field::FIELD_PLAYER_GUILDID {
-                    merged.watches.push(FieldWatch::Guild);
-                } else if e.index == benilla_protocol::field::FIELD_PLAYER_GUILDRANK {
-                    merged.watches.push(FieldWatch::GuildRank);
-                } else if e.index == benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP {
-                    merged.watches.push(FieldWatch::GuildStamp(e.new));
-                }
-            }
-            if own
-                && (crate::ui_honor::is_honor_watch(e.index)
-                    || crate::ui_arena_team::is_team_info(e.index)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES_2)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDID)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDRANK)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_WATCHED_FACTION_INDEX)
-                    || crate::ui_title::known_titles_watch(e.index).is_some()
-                    || crate::ui_talent::is_character_points_watch(e.index)
-                    || crate::ui_glyph::is_glyph_watch(e.index)
-                    || is_currency_watch(e.index)
-                    || is_slot_watch(e.index)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE)
-                    || is_buyback_watch(e.index)
-                    || is_explored_watch(e.index)
-                    || is_skill_watch(e.index)
-                    || damage_mods_watch(e.index).is_some()
-                    || rating_watch(e.index).is_some()
-                    || visible_item_field(e.index).is_some()
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_AMMO_ID)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_XP)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_NEXT_LEVEL_XP)
-                    || e.unit_field(benilla_protocol::field::FIELD_PLAYER_REST_STATE_EXPERIENCE))
-            {
-                merged.watched.push((e.index, e.old, e.new));
-            }
-            // The dynamic flags watch's dead-bit arm (`0x7405c7`) and tapped arm (`0x74066d`).
-            if e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) {
-                merged.dead_bit_moved |= (e.old ^ e.new) & 0x20 != 0;
-                merged.tapped_moved |= (e.old ^ e.new) & 0x4 != 0;
-            }
-            // The title watch, a type handler (`0x6cdd87`).
-            if e.kind == benilla_protocol::messages::ObjectType::Player
-                && (e.index == benilla_protocol::field::FIELD_PLAYER_CHOSEN_TITLE
-                    || (e.index == benilla_protocol::field::FIELD_PLAYER_BYTES_3
-                        && ((e.old ^ e.new) >> 16) & 0xff != 0))
-            {
-                merged.watches.push(FieldWatch::NameUpdate(e.index));
-            }
-            let other_visible = (!own && e.kind == benilla_protocol::messages::ObjectType::Player)
-                .then(|| visible_item_field(e.index))
-                .flatten();
-            // Another player's visible entry watch, a type handler on each entry field.
-            if other_visible.is_some_and(|(_, entry)| entry) {
-                merged.watches.push(FieldWatch::VisibleEntry(e.index));
-            }
-            // Its inventory script watch on the slot range, once on the first moved field.
-            if other_visible.is_some()
-                && !merged
+    let copy = store.unit_mount_copy();
+    let mut mount_zeroed = false;
+    let mut loot_repicks = false;
+    merge_store_fields(store, delta, entity, guid, |e| {
+        let repicks = crate::creature_anim::field_repicks(&e, own);
+        // The loot flag's waits for the update's health.
+        if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
+            loot_repicks = repicks.always;
+        } else {
+            merged.repicks.stand |= repicks.stand;
+            merged.repicks.always |= repicks.always;
+        }
+        mount_zeroed |=
+            e.unit_field(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID) && e.new == 0;
+        if own
+            && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+            && (e.old ^ e.new) & crate::player::UNIT_FLAG_IN_COMBAT != 0
+        {
+            merged.combat_moved = Some(e.new & crate::player::UNIT_FLAG_IN_COMBAT != 0);
+        }
+        merged.stun_moved |= own
+            && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+            && (e.old ^ e.new) & crate::player::UNIT_FLAG_STUNNED != 0;
+        if own && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2) {
+            merged.flags2 = Some((e.old, e.new));
+        }
+        // The active player's flags handler: the taxi bit moved and now clear (`0x728fcd`, `0x728fe6`).
+        merged.taxi_landed |= own
+            && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
+            && (e.old ^ e.new) & UNIT_FLAG_TAXI_FLIGHT != 0
+            && e.new & UNIT_FLAG_TAXI_FLIGHT == 0;
+        merged.display_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_DISPLAYID);
+        merged.level_moved |= own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL);
+        merged.inebriation_moved |= own
+            && e.kind == benilla_protocol::messages::ObjectType::Player
+            && ((e.index == benilla_protocol::field::FIELD_PLAYER_BYTES_3
+                && (e.old ^ e.new) & 0xff00 != 0)
+                || (e.index == benilla_protocol::field::FIELD_PLAYER_FAKE_INEBRIATION
+                    && e.old != e.new));
+        // Another unit's level handler, a type handler ahead of the field's script watch.
+        if !own && e.unit_field(benilla_protocol::field::FIELD_UNIT_LEVEL) {
+            merged.watches.push(FieldWatch::Level);
+        }
+        if e.unit_field(benilla_protocol::field::FIELD_UNIT_NPC_FLAGS) {
+            merged.npc_flags = Some((e.old, e.new));
+        }
+        use benilla_protocol::field::{
+            FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARM, FIELD_UNIT_CRITTER, FIELD_UNIT_SUMMON,
+        };
+        let pair = |f: u16| e.unit_field(f) || e.unit_field(f + 1);
+        merged.pet_moved |= own && (pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON));
+        if pair(FIELD_UNIT_CHARM) || pair(FIELD_UNIT_SUMMON) {
+            merged.pet_edges.push((e.index, e.old, e.new));
+        }
+        merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
+        merged.comprehend_moved |= own
+            && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
+            && (e.old ^ e.new) & crate::ui_unit::player::UNIT_FLAG2_COMPREHEND_LANG != 0;
+        if own && e.unit_field(FIELD_UNIT_CRITTER) {
+            merged.critter_moved = true;
+            merged.critter_old.0 = Some(e.old);
+        }
+        if own && e.unit_field(FIELD_UNIT_CRITTER + 1) {
+            merged.critter_moved = true;
+            merged.critter_old.1 = Some(e.old);
+        }
+        if e.unit_field(FIELD_UNIT_HEALTH) {
+            merged.watches.push(FieldWatch::Health);
+        }
+        // The watch covers the one byte (`0x626d85`-`0x626d87`).
+        if e.kind == benilla_protocol::messages::ObjectType::GameObject
+            && e.index == benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1
+            && (e.old ^ e.new) >> 24 != 0
+        {
+            merged.watches.push(FieldWatch::ObjectHealth);
+        }
+        if let Some(event) = pet_signal(&e) {
+            merged.watches.push(event);
+        }
+        // The type handlers' reaction updates (the flags callback's first, `0x73c4fe`, ahead of
+        // its pet arm), then the unit's own script watch on the field, linked after them
+        // (`0x4d5661`, `0x4d567b`); the charmer's range runs once.
+        let charmer = e.is_unit() && CHARMER_FIELDS.contains(&e.index);
+        if reaction_watch(&e)
+            && !(charmer
+                && merged
                     .watches
                     .iter()
-                    .any(|w| matches!(w, FieldWatch::Inventory(_)))
-            {
-                merged.watches.push(FieldWatch::Inventory(e.index));
+                    .any(|w| matches!(w, FieldWatch::Reaction(i) if CHARMER_FIELDS.contains(i))))
+        {
+            merged.watches.push(FieldWatch::Reaction(e.index));
+        }
+        if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
+            let moved = e.old ^ e.new;
+            // The flags callback's changed mask, then the new word's bit (`0x73c503`, `0x73c536`).
+            if moved & 0x800 != 0 {
+                merged.watches.push(FieldWatch::Attack(e.new & 0x800 != 0));
             }
-            // Then the unit's own script watch, linked after the type handlers; a ranged watch fires once.
-            if let Some((start, event)) = player_watch_event(&e)
-                .filter(|_| !own)
-                .or_else(|| unit_watch_event(&e))
-            {
-                if !merged.watch_starts.contains(&start) {
-                    merged.watch_starts.push(start);
-                    if own {
-                        merged.signals.push((e.index, event));
-                    } else {
-                        merged.watches.push(FieldWatch::Signal(e.index, event));
-                    }
+            // Then its tooltip update (`0x73c545`) and its unselectable break (`0x73c5b4`); the `0x8000000` arm's unique `UNIT_AURA` between them (`0x73c567`) is #1676.
+            if moved & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0 {
+                merged.watches.push(FieldWatch::Skinnable);
+            }
+            if moved & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0 {
+                merged.watches.push(FieldWatch::Unselectable);
+            }
+        }
+        if own
+            && (e.unit_field(FIELD_UNIT_HEALTH)
+                || e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS)
+                || e.unit_field(FIELD_PLAYER_FLAGS))
+        {
+            merged.death.push((e.index, e.old, e.new));
+        }
+        // The dynamic flags watch (`0x740570`): bit 0 rising triggers Looting (`0x7405af`),
+        // ahead of the same watch's death (`0x740623`).
+        if e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) {
+            merged.looting |= !e.old & e.new & 0x1 != 0;
+            merged.flag_died |= !e.old & e.new & 0x20 != 0;
+        }
+        merged.health_fell |= e.unit_field(FIELD_UNIT_HEALTH) && (e.new as i32) < (e.old as i32);
+        // A unit's death: health crossing zero (`0x73f3fa`) or the dead bit set (`0x740623`).
+        merged.deaths += u8::from(
+            (e.unit_field(FIELD_UNIT_HEALTH) && (e.old as i32) > 0 && (e.new as i32) < 1)
+                || (e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) && !e.old & e.new & 0x20 != 0),
+        );
+        // Our PvP byte's watch (`0x728d20` -> `0x724d90`, byte `0x1d1`): moved, with `0x1` set.
+        merged.pvp_byte_set |= own
+            && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
+            && ((e.old ^ e.new) >> 8) & 0xff != 0
+            && (e.new >> 8) & 0x1 != 0;
+        // Our form byte's watch (`0x6da130`, byte `0x1d3`).
+        if own
+            && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
+            && (e.old ^ e.new) >> 24 != 0
+        {
+            merged.form = Some((e.new >> 24) as u8);
+        }
+        merged.usable_updates += usable_updates(&e, own);
+        merged.override_moved |= own
+            && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2)
+            && (e.old ^ e.new) & 0xffff != 0;
+        if own && e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2) {
+            merged.aura_vision |= ((e.old ^ e.new) >> 24) as u8;
+        }
+        merged.aura_state_moved |= e.unit_field(benilla_protocol::field::FIELD_UNIT_AURASTATE);
+        // A power field moving re-seeds the predicted copy (`0x7234d0` -> `0x722c50`).
+        merged.power_moved |=
+            (0..7u16).any(|ty| e.unit_field(benilla_protocol::field::FIELD_UNIT_POWER1 + ty));
+        merged.regen_mods_moved |= own && e.is_unit() && is_regen_mods_watch(e.index);
+        if own && e.is_unit() && QUEST_LOG_FIELDS.contains(&e.index) {
+            merged.quest_slots.push((e.index, e.old, e.new));
+        }
+        collect_item_watch(&mut merged, &e);
+        merged.unit_entry |= e.is_unit() && e.index == benilla_protocol::field::FIELD_OBJECT_ENTRY;
+        if own && e.unit_field(FIELD_PLAYER_FLAGS) {
+            merged.pvp_flags = Some((e.old, e.new));
+        }
+        // Another player's guild id, rank and timestamp watches, type handlers on their fields.
+        if !own && e.kind == benilla_protocol::messages::ObjectType::Player {
+            if e.index == benilla_protocol::field::FIELD_PLAYER_GUILDID {
+                merged.watches.push(FieldWatch::Guild);
+            } else if e.index == benilla_protocol::field::FIELD_PLAYER_GUILDRANK {
+                merged.watches.push(FieldWatch::GuildRank);
+            } else if e.index == benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP {
+                merged.watches.push(FieldWatch::GuildStamp(e.new));
+            }
+        }
+        if own
+            && (crate::ui_honor::is_honor_watch(e.index)
+                || crate::ui_arena_team::is_team_info(e.index)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES_2)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDID)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDRANK)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_WATCHED_FACTION_INDEX)
+                || crate::ui_title::known_titles_watch(e.index).is_some()
+                || crate::ui_talent::is_character_points_watch(e.index)
+                || crate::ui_glyph::is_glyph_watch(e.index)
+                || is_currency_watch(e.index)
+                || is_slot_watch(e.index)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE)
+                || is_buyback_watch(e.index)
+                || is_explored_watch(e.index)
+                || is_skill_watch(e.index)
+                || damage_mods_watch(e.index).is_some()
+                || rating_watch(e.index).is_some()
+                || visible_item_field(e.index).is_some()
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_AMMO_ID)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_XP)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_NEXT_LEVEL_XP)
+                || e.unit_field(benilla_protocol::field::FIELD_PLAYER_REST_STATE_EXPERIENCE))
+        {
+            merged.watched.push((e.index, e.old, e.new));
+        }
+        // The dynamic flags watch's dead-bit arm (`0x7405c7`) and tapped arm (`0x74066d`).
+        if e.unit_field(FIELD_UNIT_DYNAMIC_FLAGS) {
+            merged.dead_bit_moved |= (e.old ^ e.new) & 0x20 != 0;
+            merged.tapped_moved |= (e.old ^ e.new) & 0x4 != 0;
+        }
+        // The title watch, a type handler (`0x6cdd87`).
+        if e.kind == benilla_protocol::messages::ObjectType::Player
+            && (e.index == benilla_protocol::field::FIELD_PLAYER_CHOSEN_TITLE
+                || (e.index == benilla_protocol::field::FIELD_PLAYER_BYTES_3
+                    && ((e.old ^ e.new) >> 16) & 0xff != 0))
+        {
+            merged.watches.push(FieldWatch::NameUpdate(e.index));
+        }
+        let other_visible = (!own && e.kind == benilla_protocol::messages::ObjectType::Player)
+            .then(|| visible_item_field(e.index))
+            .flatten();
+        // Another player's visible entry watch, a type handler on each entry field.
+        if other_visible.is_some_and(|(_, entry)| entry) {
+            merged.watches.push(FieldWatch::VisibleEntry(e.index));
+        }
+        // Its inventory script watch on the slot range, once on the first moved field.
+        if other_visible.is_some()
+            && !merged
+                .watches
+                .iter()
+                .any(|w| matches!(w, FieldWatch::Inventory(_)))
+        {
+            merged.watches.push(FieldWatch::Inventory(e.index));
+        }
+        // Then the unit's own script watch, linked after the type handlers; a ranged watch fires once.
+        if let Some((start, event)) = player_watch_event(&e)
+            .filter(|_| !own)
+            .or_else(|| unit_watch_event(&e))
+        {
+            if !merged.watch_starts.contains(&start) {
+                merged.watch_starts.push(start);
+                if own {
+                    merged.signals.push((e.index, event));
+                } else {
+                    merged.watches.push(FieldWatch::Signal(e.index, event));
                 }
             }
-            edges.write(e);
-        });
-        // The loot flag re-picks a living unit alone (`0x73c37c`-`0x73c380`).
-        merged.repicks.always |= loot_repicks && s.0.unit_health().is_some_and(|h| h as i32 > 0);
-        // The mount field's zero while passengers ride holds the copy (`0x74046f`).
-        if mount_zeroed && seated.is_some_and(|q| q.iter().any(|p| p.vehicle == guid)) {
-            s.0.hold_mount(copy);
         }
-    } else {
-        warn!(
-            "net: values delta for {guid:#x} found no store on its entity — seeding from the delta"
-        );
-        commands.entity(entity).insert(ObjectStore(delta));
+        edges.write(e);
+    });
+    // The loot flag re-picks a living unit alone (`0x73c37c`-`0x73c380`).
+    merged.repicks.always |= loot_repicks && store.unit_health().is_some_and(|h| h as i32 > 0);
+    // The mount field's zero while passengers ride holds the copy (`0x74046f`).
+    if mount_zeroed && seated.is_some_and(|q| q.iter().any(|p| p.vehicle == guid)) {
+        store.hold_mount(copy);
     }
     merged.death.sort_by_key(|&(index, ..)| index);
     merged.watched.sort_by_key(|&(index, ..)| index);
@@ -4388,6 +4416,21 @@ struct Merged {
     power_moved: bool,
     /// The bits of our own aura vision byte (`PLAYER_FIELD_BYTES2` byte 3) that moved.
     aura_vision: u8,
+}
+
+impl Merged {
+    /// Keeps the type handlers alone, for an object its update revived: a park freed the object's own
+    /// handlers (`0x4d6fcb`), a unit's come back at the update's end (`0x740329`), and until then its
+    /// base plays nothing (`0x7385dd`, `0x744dc0`, `0x743ffa`).
+    fn keep_type_handlers(&mut self) {
+        self.watches.retain(|w| match w {
+            FieldWatch::Health | FieldWatch::ObjectHealth | FieldWatch::Inventory(_) => false,
+            FieldWatch::Signal(index, _) => *index == benilla_protocol::field::FIELD_PLAYER_FLAGS,
+            _ => true,
+        });
+        self.bag_slots.clear();
+        self.repicks = Default::default();
+    }
 }
 
 /// The form watch's tracking leg (`0x6da130`): with nothing tracked, the first known tracking spell

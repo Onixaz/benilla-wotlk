@@ -563,6 +563,21 @@ pub(crate) fn death_anim(world: &mut World, guid: u64) {
     }
 }
 
+/// A unit destroyed by its death (`0x4d7682`) ran the death anim: its fading model plays the death.
+#[derive(Component)]
+pub(crate) struct DestroyedDying;
+
+/// The death anim of a unit its destroy kills, ahead of its disable (`0x4d7682`, `0x4d76be`).
+pub(crate) fn destroyed_dying(world: &mut World, guid: u64) {
+    death_anim(world, guid);
+    let unit = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied());
+    if let Some(mut unit) = unit.and_then(|e| world.get_entity_mut(e).ok()) {
+        unit.insert(DestroyedDying);
+    }
+}
+
 /// A dead passenger's seat state goes to 5 or 0 (`0x748cf2`): the death anim runs for a unit at no
 /// health, its log, cry and loop stop first (`0x7561ed`), then our own refresh (`0x756238`).
 pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {

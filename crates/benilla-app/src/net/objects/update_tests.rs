@@ -238,6 +238,204 @@ fn a_create_or_near_objects_revives_a_parked_object() {
     assert_eq!(health(w, MOB), Some(70), "with what it parked with");
 }
 
+/// `MOB` again with a creature record, whose death logs, and `health`.
+fn killable(health: u32) -> App {
+    use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_UNIT_MAXHEALTH};
+    let mut app = world();
+    let w = app.world_mut();
+    w.resource_mut::<crate::names::NameCache>()
+        .insert_creature(7, Some(Default::default()));
+    let fields = ObjectFields::from_pairs(&[
+        (FIELD_OBJECT_TYPE, 0x9),
+        (FIELD_OBJECT_ENTRY, 7),
+        (FIELD_UNIT_HEALTH, health),
+        (FIELD_UNIT_MAXHEALTH, 100),
+    ]);
+    let alive = SessionEvent::ObjectValues { guid: MOB, fields };
+    dispatch(w, vec![alive, SessionEvent::ObjectUpdateEnd]);
+    app
+}
+
+/// The death anims `w` ran since the last ask, as `(entity, cries)`, and every death logged.
+fn deaths(w: &mut World) -> (Vec<(Entity, bool)>, usize) {
+    let mut sounds = w.resource_mut::<Messages<crate::sound::DeathSound>>();
+    let heard = sounds.drain().map(|d| (d.entity, d.cries)).collect();
+    let log = &w.resource::<crate::combat_log::CombatLog>().store;
+    let died = |e: &&benilla_ui::script::CombatLogEntry| {
+        e.event == benilla_ui::script::CombatLogEvent::UnitDied && e.dest.guid == MOB
+    };
+    (heard, log.entries().filter(died).count())
+}
+
+/// A block that revives a parked unit runs its fields' type handlers as a live one's (`0x4d64be`,
+/// `0x4d715c`): at 0 health it dies whole (`0x73f3fa`), logging and crying once, its create's
+/// attack target cleared after the create set it (`0x4d649f`, `0x729241`).
+#[test]
+fn a_unit_revived_at_no_health_dies_once() {
+    use benilla_protocol::field::FIELD_UNIT_MAXHEALTH;
+    for by_create in [true, false] {
+        let mut app = killable(100);
+        let w = app.world_mut();
+        assert_eq!(deaths(w), (vec![], 0));
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+        let block = if by_create {
+            let dead = &[
+                (FIELD_OBJECT_TYPE, 0x9),
+                (benilla_protocol::field::FIELD_OBJECT_ENTRY, 7),
+                (FIELD_UNIT_MAXHEALTH, 100),
+            ];
+            with(
+                create(MOB, EntityKind::Unit, [20.0, 5.0, 0.0], dead),
+                |ev| {
+                    if let SessionEvent::ObjectCreate { attack_target, .. } = ev {
+                        *attack_target = Some(ME);
+                    }
+                },
+            )
+        } else {
+            SessionEvent::ObjectValues {
+                guid: MOB,
+                fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+            }
+        };
+        dispatch(w, vec![block, SessionEvent::ObjectUpdateEnd]);
+        let e = entity(w, MOB).expect("revived");
+        assert_eq!(deaths(w), (vec![(e, true)], 1), "create: {by_create}");
+        assert!(w.get::<crate::creature_anim::Engaged>(e).is_none());
+    }
+}
+
+/// A unit revived alive, or one parked dead, runs no death, and until the update's end its base
+/// takes no re-pick (`0x7385dd`); past it a values block re-picks again.
+#[test]
+fn a_revive_with_no_death_runs_none_and_re_picks_nothing() {
+    use benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE;
+    for (parked, revived) in [(100, 60), (0, 0)] {
+        let mut app = killable(parked);
+        let w = app.world_mut();
+        deaths(w);
+        let logged = deaths(w).1;
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+        let values = |emote| SessionEvent::ObjectValues {
+            guid: MOB,
+            fields: ObjectFields::from_pairs(&[
+                (FIELD_UNIT_HEALTH, revived),
+                (FIELD_UNIT_NPC_EMOTESTATE, emote),
+            ]),
+        };
+        dispatch(w, vec![values(7), values(8)]);
+        assert_eq!(deaths(w), (vec![], logged));
+        let e = entity(w, MOB).expect("revived");
+        let cued = |w: &World| w.get::<crate::creature_anim::RepickCue>(e).is_some();
+        assert!(!cued(w), "not in the reviving update");
+        dispatch(w, vec![SessionEvent::ObjectUpdateEnd, values(9)]);
+        assert!(cued(w), "past its re-enable");
+    }
+}
+
+/// A park frees the unit's script watches (`0x4d6fcb`), back at the update's end (`0x740329`): a
+/// block of the reviving update fires no `UNIT_HEALTH`, while its type handlers run (`UNIT_FACTION`).
+#[test]
+fn a_reviving_update_runs_no_script_watch() {
+    use crate::ui_script::live::UiEvents;
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = killable(100);
+    let w = app.world_mut();
+    let run = |w: &mut World, health: u32| {
+        let fields = ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, health),
+            (
+                benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE,
+                health + 1,
+            ),
+        ]);
+        w.resource_mut::<UiEvents>().set_aside();
+        w.run_system_once_with(
+            |In(fields): In<ObjectFields>, mut sc: super::Scene| {
+                let e = sc.index.0[&MOB];
+                let merged = super::merge_fields(
+                    &mut sc.commands,
+                    &mut sc.stores,
+                    &mut sc.field_changes,
+                    e,
+                    MOB,
+                    fields,
+                    false,
+                    None,
+                );
+                super::own_flags_watch(&mut sc, MOB, merged);
+            },
+            fields,
+        )
+        .unwrap();
+        let mut ui = w.resource_mut::<UiEvents>();
+        let mut fired = |event| ui.take_fired(event).len();
+        (fired("UNIT_HEALTH"), fired("UNIT_FACTION"))
+    };
+    let live = run(w, 90);
+    assert!(live.0 == 1 && live.1 > 1, "both: {live:?}");
+    let revive = vec![
+        SessionEvent::ObjectsRemoved(vec![MOB]),
+        SessionEvent::ObjectsNear(vec![MOB]),
+    ];
+    dispatch(w, revive);
+    assert_eq!(run(w, 80), (0, live.1 - 1), "the type handlers alone");
+    dispatch(w, vec![SessionEvent::ObjectUpdateEnd]);
+    assert_eq!(run(w, 70), live, "registered again");
+}
+
+/// An item its update revived runs its post-init at the update's end (`0x4d7202` -> `0x70afb0`), by
+/// a create or a values block alike: its record asked with the callback linked (`0x70af17`).
+#[test]
+fn a_revived_item_runs_its_post_init_at_the_updates_end() {
+    use crate::items::{RecordWait, RecordWaits};
+    use benilla_protocol::field::{FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY};
+    const ITEM: u64 = 0x4000_0000_0000_0042;
+    let create = || SessionEvent::ItemCreate {
+        guid: ITEM,
+        container: false,
+        fields: ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, 117)]),
+    };
+    let values = SessionEvent::ObjectValues {
+        guid: ITEM,
+        fields: ObjectFields::from_pairs(&[(FIELD_ITEM_STACK_COUNT, 2)]),
+    };
+    let mut app = world();
+    let w = app.world_mut();
+    let waits = |w: &mut World| w.non_send_resource_mut::<RecordWaits>().take(117);
+    dispatch(w, vec![create()]);
+    assert_eq!(waits(w), [RecordWait::PostInit(ITEM)], "a new one at once");
+    for block in [create(), values] {
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![ITEM])]);
+        dispatch(w, vec![block]);
+        assert_eq!(waits(w), []);
+        dispatch(w, vec![SessionEvent::ObjectUpdateEnd]);
+        assert_eq!(waits(w), [RecordWait::PostInit(ITEM)]);
+    }
+}
+
+/// A destroy with the death byte runs the death anim on a living unit (`0x4d7682`): it cries, and
+/// its fading model reads dead for the driver; one with no byte, or already dead, does neither.
+#[test]
+fn a_unit_destroyed_by_its_death_cries_and_fades_dying() {
+    for (health, byte, dies) in [(100, true, true), (100, false, false), (0, true, false)] {
+        let mut app = killable(health);
+        let w = app.world_mut();
+        let e = entity(w, MOB).unwrap();
+        deaths(w);
+        let mut packet = vec![SessionEvent::ObjectDestroyed(MOB)];
+        if byte {
+            packet.insert(0, SessionEvent::DestroyedOnDeath(MOB));
+        }
+        dispatch(w, packet);
+        let heard = deaths(w).0;
+        assert_eq!(heard, if dies { vec![(e, true)] } else { vec![] });
+        assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), dies);
+        let left = w.get::<ObjectStore>(e).unwrap().0.unit_health();
+        assert_eq!(left.unwrap_or(0) == 0, dies || health == 0);
+    }
+}
+
 /// A control update held for a parked unit (`0x72d11b`) is replayed when a block revives it, at
 /// the update's end after all its blocks (`0x4d7202` -> `0x74039f`); a parked unit's create takes
 /// no post-init replay (`0x4d64ae`), and a fresh unit's create replays at its block (`0x7401e6`).
