@@ -685,7 +685,7 @@ pub(super) fn push_trajectory_targeting(
     let key = DecalKey {
         center,
         facing: state.facing,
-        surfaces: decals.receiver_count(),
+        surfaces: decals.receivers().count(),
     };
     let state = &mut *state;
     if state.decal_key != Some(key) {

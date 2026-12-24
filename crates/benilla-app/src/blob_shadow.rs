@@ -319,7 +319,7 @@ fn update_shadows(
     }
     let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_box) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
-    let surface_count = decals.receiver_count() + liquids.receiver_count();
+    let surface_count = decals.receivers().count() + liquids.receiver_count();
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
         let Ok((unit, anims, net, mount_child, store, no_blob, fading)) = owners.get(shadow.owner)

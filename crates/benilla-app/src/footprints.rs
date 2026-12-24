@@ -345,21 +345,37 @@ mod tests {
         }
     }
 
-    /// A step on snow prints; one the handler's gates stop, `showfootprints` 0 and the unit's model
-    /// row each leave none.
-    #[test]
-    fn each_gate_of_a_print_stops_it() {
-        use benilla_world::collision::GroundDecalSurface;
-        use bevy::ecs::message::Messages;
-        use bevy::ecs::system::RunSystemOnce;
+    /// A display that prints, and one whose row says it leaves none.
+    const PRINTS: u32 = 1;
+    const PRINTLESS: u32 = 2;
 
-        /// A display that prints, and one whose row says it leaves none.
-        const PRINTS: u32 = 1;
-        const PRINTLESS: u32 = 2;
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
-        let (mut world, unit, _) = crate::sound::footsteps::tests::on_deck(3, 0);
+    fn wear(display: u32) -> NetEntity {
+        NetEntity {
+            kind: benilla_protocol::EntityKind::Unit,
+            display_id: Some(display),
+            scale: 1.0,
+        }
+    }
+
+    /// A level square around the origin, `half` a side each way, at `y`.
+    fn square(half: f32, y: f32) -> avian3d::prelude::Collider {
+        let corner = |x: f32, z: f32| Vec3::new(x * half, y, z * half);
+        avian3d::prelude::Collider::trimesh(
+            vec![
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        )
+    }
+
+    /// A unit that prints, on a GameObject's floor of `terrain` type, with nothing yet for a print to
+    /// land on.
+    fn printer(steps: FootstepCatalog, terrain: u32) -> (World, Entity) {
+        use bevy::ecs::message::Messages;
+        let (mut world, unit, _) = crate::sound::footsteps::tests::on_deck(terrain, 0);
         world.init_resource::<Messages<AnimSoundEvent>>();
         world.init_resource::<Footprints>();
         world.init_resource::<FootfallSwitches>();
@@ -373,38 +389,41 @@ mod tests {
             ]),
         ));
         world.spawn((GlobalTransform::default(), WorldCamera));
-        let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
-        world.spawn((
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    corner(-9.0, -9.0),
-                    corner(9.0, -9.0),
-                    corner(9.0, 9.0),
-                    corner(-9.0, 9.0),
-                ],
-                vec![[0, 1, 2], [0, 2, 3]],
-            ),
-            GroundDecalSurface,
-        ));
-        let wear = |display| NetEntity {
-            kind: benilla_protocol::EntityKind::Unit,
-            display_id: Some(display),
-            scale: 1.0,
-        };
         world.entity_mut(unit).insert(wear(PRINTS));
-        let printed = |world: &mut World| {
-            world.insert_resource(Footprints::default());
-            world.resource_mut::<Messages<AnimSoundEvent>>().clear();
-            world.write_message(AnimSoundEvent {
-                entity: unit,
-                ident: *b"$FL0",
-                data: 0,
-                anim_id: 0,
-                pos: Some(Vec3::ZERO),
-            });
-            world.run_system_once(spawn_footprints).unwrap();
-            !world.resource::<Footprints>().shared.is_empty()
-        };
+        (world, unit)
+    }
+
+    /// The print of one step of `unit` at the origin, through the system; `None` when it leaves none.
+    fn step(world: &mut World, unit: Entity) -> Option<Vec<EffectVertex>> {
+        use bevy::ecs::message::Messages;
+        use bevy::ecs::system::RunSystemOnce;
+        world.insert_resource(Footprints::default());
+        world.resource_mut::<Messages<AnimSoundEvent>>().clear();
+        world.write_message(AnimSoundEvent {
+            entity: unit,
+            ident: *b"$FL0",
+            data: 0,
+            anim_id: 0,
+            pos: Some(Vec3::ZERO),
+        });
+        world.run_system_once(spawn_footprints).unwrap();
+        let print = world.resource_mut::<Footprints>().shared.pop_front();
+        print.map(|p| p.verts)
+    }
+
+    /// A step on snow prints; one the handler's gates stop, `showfootprints` 0 and the unit's model
+    /// row each leave none.
+    #[test]
+    fn each_gate_of_a_print_stops_it() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let (mut world, unit) = printer(steps, 3);
+        world.spawn((
+            square(9.0, 0.0),
+            benilla_world::collision::GroundDecalSurface,
+        ));
+        let printed = |world: &mut World| step(world, unit).is_some();
         assert!(printed(&mut world), "a plain step");
 
         let ghost =
@@ -455,5 +474,36 @@ mod tests {
             decals.project(&mut Vec::new(), &frame, |_| 1.0, |x, z| frame.rect_uv(x, z))
         });
         assert!(landed.unwrap());
+    }
+
+    /// A step on the floor of a GameObject whose model is a WMO, a storey over the ground, prints on
+    /// that floor where its material takes prints, and not on the ground; where the model is hidden,
+    /// it prints on neither.
+    #[test]
+    fn a_print_lands_on_a_world_objects_floor() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        // Snow, then wood.
+        for (terrain, takes) in [(3, true), (4, false)] {
+            let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footsteps");
+            let (mut world, unit) = printer(steps, terrain);
+            world.spawn((
+                square(20.0, -8.0),
+                benilla_world::collision::GroundDecalSurface,
+            ));
+            let object = world
+                .spawn((
+                    benilla_world::decal::PosedDecalSurface(square(5.0, -2.0)),
+                    Transform::from_xyz(3.0, 2.0, 0.0),
+                ))
+                .id();
+            let print = step(&mut world, unit);
+            assert_eq!(print.is_some(), takes, "terrain {terrain}");
+            let on_floor = |v: &EffectVertex| v.pos[1].abs() < 1e-4;
+            assert!(print.iter().flatten().all(on_floor), "terrain {terrain}");
+            // The model alone: the floor's material still says that it takes prints.
+            world.entity_mut(object).insert(Visibility::Hidden);
+            assert!(step(&mut world, unit).is_none(), "hidden, {terrain}");
+        }
     }
 }

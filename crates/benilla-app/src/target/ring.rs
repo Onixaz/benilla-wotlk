@@ -1,5 +1,5 @@
 //! The ground selection ring under the current target: the reference's `UnitSelectTexture.blp`
-//! projected onto the terrain and WMO faces in its box, never doodads or GameObjects (flags
+//! projected onto the terrain and WMO faces in its box, a GameObject's WMO too, never doodads (flags
 //! `0x200122`), additive, steady and at full brightness from the instant of selection, its bright
 //! arc toward the camera. The vertical fade on wall and ledge pieces is matched to captures: the
 //! reference's edge-fade ramp is untraced.
@@ -266,7 +266,7 @@ fn ring_step(
                     feet: unit.translation,
                     radius,
                     fade_angle: *fade_angle,
-                    surfaces: decals.receiver_count(),
+                    surfaces: decals.receivers().count(),
                 };
                 let projected = if state.shown && key == state.key {
                     !state.verts.is_empty()

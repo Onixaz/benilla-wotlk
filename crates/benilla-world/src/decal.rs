@@ -1,22 +1,27 @@
 //! The ground-decal projector, after the reference's projector chain: the triangles of every
-//! [`GroundDecalSurface`] collider (terrain and WMO faces, never doodads or GameObjects) in a box,
-//! clipped to it and emitted as world-space [`EffectVertex`] triangles with planar top-down UVs, so
-//! a vertical face smears its texel column as in the reference. They are coplanar with the drawn
-//! surface only through the world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`). Collector flags:
-//! the ring `0x200122`, the blob shadow `0x220122`, whose `0x20000` adds every liquid surface, of
-//! the terrain (`0x7ce960`) and of the buildings (`0x7c94b0`): [`LiquidDecal`]. The reticle
-//! alone also lands on a GameObject's world model: [`ObjectDecal`].
+//! [`GroundDecalSurface`] collider (terrain and WMO faces, never doodads) and of every
+//! [`PosedDecalSurface`] (a GameObject's world model) in a box, clipped to it and emitted as
+//! world-space [`EffectVertex`] triangles with planar top-down UVs, so a vertical face smears its
+//! texel column as in the reference. They are coplanar with the drawn surface only through the
+//! world shaders' `clip_from_world` (`DECAL_WORLD_CLIP`). Collector flags: the ring `0x200122`, the
+//! blob shadow `0x220122`, whose `0x20000` adds every liquid surface, of the terrain (`0x7ce960`)
+//! and of the buildings (`0x7c94b0`): [`LiquidDecal`].
+//!
+//! The reference gathers again at every draw (`0x7e35f0`). A cached projection holds while its
+//! [`ReceiverStamp`] does, which a model that moves elsewhere leaves alone.
 
 use avian3d::parry::bounding_volume::{Aabb as ParryAabb, BoundingVolume};
 use avian3d::prelude::Collider;
+use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
+use std::hash::BuildHasher;
 
 use crate::collision::GroundDecalSurface;
 use crate::liquid::LiquidSurface;
 use crate::particles::buffer::EffectVertex;
 
 /// The decal-receiving faces of a GameObject's world model, model-local, on its root entity, whose
-/// `Transform` poses them; [`ObjectDecal`] reads it. It is no physics collider: no trace hits it.
+/// `Transform` poses them; [`WorldDecal`] reads it. It is no physics collider: no trace hits it.
 #[derive(Component)]
 pub struct PosedDecalSurface(pub Collider);
 
@@ -333,42 +338,30 @@ fn clip_to_frame(tri: [Vec3; 3], frame: &DecalFrame) -> ([Vec3; 9], usize) {
     (poly, len)
 }
 
+/// A GameObject's world model as a decal's receiver. Net entities are roots, so `Transform` and
+/// `Visibility` are this frame's.
+type PosedReceiver = (
+    Entity,
+    Ref<'static, PosedDecalSurface>,
+    &'static Transform,
+    Option<&'static Visibility>,
+);
+
 /// Projects decals onto the world's receiving surfaces, for every lane that draws flat on the
-/// ground; which colliders receive is decided at bake time by the MOPY material class.
+/// ground; which colliders receive is decided at bake time by the MOPY material class. The
+/// GameObjects' world models are among them: the reference's collector walks every loaded world
+/// model, whoever placed it (`0x7a6997`), and skips a hidden one (`0x7a6a11`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct WorldDecal<'w, 's> {
     surfaces: Query<'w, 's, &'static Collider, With<GroundDecalSurface>>,
+    objects: Query<'w, 's, PosedReceiver, crate::particles::NoEffect>,
 }
 
 impl WorldDecal<'_, '_> {
-    /// [`project_decal`] over the receiving surfaces; `false` means hide the decal.
-    pub fn project(
-        &self,
-        out: &mut Vec<crate::particles::buffer::EffectVertex>,
-        frame: &DecalFrame,
-        alpha: impl Fn(Vec3) -> f32,
-        uv: impl Fn(f32, f32) -> [f32; 2],
-    ) -> bool {
-        project_decal(out, &self.surfaces, frame, alpha, uv)
-    }
-
-    /// How many receiving surfaces are resident; with none, a decal has nothing to land on.
-    pub fn receiver_count(&self) -> usize {
-        self.surfaces.iter().count()
-    }
-}
-
-/// [`WorldDecal`] with the GameObjects' world models among the receivers, for the ground-targeting
-/// reticle: the reference's collector walks every loaded world model, a GameObject's too
-/// (`0x7a6997`).
-#[derive(bevy::ecs::system::SystemParam)]
-pub struct ObjectDecal<'w, 's> {
-    world: WorldDecal<'w, 's>,
-    objects: Query<'w, 's, (Ref<'static, PosedDecalSurface>, Ref<'static, Transform>)>,
-}
-
-impl ObjectDecal<'_, '_> {
-    /// [`WorldDecal::project`], over the GameObjects' world models too.
+    /// Project a decal over the receiving surfaces into `out` as world-space, fan-unrolled white
+    /// triangles, alpha from `alpha(x', y_rel, z')` and UVs from `uv(x', z')`. `false` when none is
+    /// in its box: the caller hides the decal, the reference's no-ground gate (it skips the whole
+    /// draw).
     pub fn project(
         &self,
         out: &mut Vec<EffectVertex>,
@@ -381,9 +374,9 @@ impl ObjectDecal<'_, '_> {
         }
         let start = out.len();
         let gather = frame.gather_aabb();
-        project_decal(out, &self.world.surfaces, frame, &alpha, &uv);
-        for (surface, tf) in &self.objects {
-            for_each_posed_tri(&surface.0, &tf, &gather, |tri| {
+        project_decal(out, &self.surfaces, frame, &alpha, &uv);
+        for (_, surface, pose) in self.shown_objects() {
+            for_each_posed_tri(&surface.0, pose, &gather, |tri| {
                 if frame.takes(tri) {
                     emit_tri(out, tri, frame, &alpha, &uv);
                 }
@@ -392,16 +385,74 @@ impl ObjectDecal<'_, '_> {
         out.len() > start
     }
 
-    /// [`WorldDecal::receiver_count`], with the GameObjects' world models.
-    pub fn receiver_count(&self) -> usize {
-        self.world.receiver_count() + self.objects.iter().count()
-    }
-
-    /// Whether a GameObject's world model moved or was built since the caller last ran.
-    pub fn object_changed(&self) -> bool {
+    /// The GameObjects' world models that are shown.
+    fn shown_objects(
+        &self,
+    ) -> impl Iterator<Item = (Entity, Ref<'_, PosedDecalSurface>, &Transform)> {
         self.objects
             .iter()
-            .any(|(s, tf)| s.is_changed() || tf.is_changed())
+            .filter(|(.., shown)| shown.is_none_or(|v| *v != Visibility::Hidden))
+            .map(|(entity, surface, pose, _)| (entity, surface, pose))
+    }
+
+    /// The receivers as they stand, to stamp this frame's decals by.
+    pub fn receivers(&self) -> Receivers {
+        let objects = self.shown_objects().filter_map(|(entity, surface, pose)| {
+            let faces = surface.0.shape().as_trimesh()?.local_aabb();
+            let to_world = pose.compute_affine();
+            let corners = faces.vertices().map(|v| to_world.transform_point3(v));
+            // The pose's value, not its change tick: a deck passenger's is written every frame.
+            let pose = [
+                pose.translation.extend(0.0),
+                pose.rotation.into(),
+                pose.scale.extend(0.0),
+            ]
+            .map(|v| v.to_array().map(f32::to_bits));
+            let version = FixedHasher.hash_one((entity, surface.last_changed().get(), pose));
+            Some((ParryAabb::from_points(corners), version))
+        });
+        Receivers {
+            surfaces: self.surfaces.iter().count(),
+            objects: objects.collect(),
+        }
+    }
+}
+
+/// What [`WorldDecal`] projects onto in one frame: how many of the map's surfaces are resident, and
+/// the world box and version of each GameObject's world model shown.
+pub struct Receivers {
+    surfaces: usize,
+    objects: Vec<(ParryAabb, u64)>,
+}
+
+/// The receivers a projection was made from, for its cache key. It changes when a surface of the
+/// map streams in or out, and when a GameObject's world model in the decal's box arrives, moves,
+/// hides or leaves.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiverStamp {
+    surfaces: usize,
+    objects: u64,
+}
+
+impl Receivers {
+    /// How many receivers there are; with none, a decal has nothing to land on.
+    pub fn count(&self) -> usize {
+        self.surfaces + self.objects.len()
+    }
+
+    /// The stamp of a decal projected through `frame`.
+    pub fn stamp(&self, frame: &DecalFrame) -> ReceiverStamp {
+        let gather = frame.gather_aabb();
+        self.stamp_where(|bounds| bounds.intersects(&gather))
+    }
+
+    fn stamp_where(&self, reaches: impl Fn(&ParryAabb) -> bool) -> ReceiverStamp {
+        let reached = self.objects.iter().filter(|(bounds, _)| reaches(bounds));
+        ReceiverStamp {
+            surfaces: self.surfaces,
+            // A sum, as the query's order is no part of the answer.
+            objects: reached.fold(0, |sum, (_, version)| sum.wrapping_add(*version)),
+        }
     }
 }
 
@@ -675,7 +726,7 @@ mod tests {
         ));
         // The model's long axis turned onto z: 4 wide on x, 16 long on z, its top at y 12.
         let project = |center: Vec3, down_faces: bool| {
-            move |decals: ObjectDecal| {
+            move |decals: WorldDecal| {
                 let frame = DecalFrame {
                     center,
                     min_x: -3.0,
@@ -718,15 +769,77 @@ mod tests {
             let under = project(Vec3::new(50.0, 12.0, -24.0), keeps);
             assert_eq!(!world.run_system_once(under).unwrap().is_empty(), keeps);
         }
-        // Every other decal lands on the map alone.
-        let map_only = |decals: WorldDecal| {
-            let at = DecalFrame {
-                center: Vec3::new(50.0, 12.0, -24.0),
-                ..frame()
-            };
-            let hit = decals.project(&mut Vec::new(), &at, |_| 1.0, |x, z| [x, z]);
-            (hit, decals.receiver_count())
+        // Hidden, it takes none, and shown again it does.
+        let under = |world: &mut World| {
+            let decal = project(Vec3::new(50.0, 12.0, -24.0), true);
+            !world.run_system_once(decal).unwrap().is_empty()
         };
-        assert_eq!(world.run_system_once(map_only).unwrap(), (false, 0));
+        let mut models = world.query_filtered::<Entity, With<PosedDecalSurface>>();
+        let model = models.single(&world).unwrap();
+        for (shown, takes) in [
+            (Visibility::Hidden, false),
+            (Visibility::Inherited, true),
+            (Visibility::Visible, true),
+        ] {
+            world.entity_mut(model).insert(shown);
+            assert_eq!(under(&mut world), takes, "{shown:?}");
+        }
+    }
+
+    /// A decal's stamp changes with each model in its box that arrives, turns, moves, hides, takes
+    /// other faces or leaves, and with a surface of the map, and holds while a ship sails elsewhere.
+    #[test]
+    fn a_stamp_follows_only_the_models_in_its_box() {
+        use bevy::ecs::system::RunSystemOnce;
+        let deck = |half: f32| {
+            PosedDecalSurface(Collider::trimesh(
+                vec![
+                    Vec3::new(-half, 0.0, -half),
+                    Vec3::new(half, 0.0, -half),
+                    Vec3::new(half, 0.0, half),
+                ],
+                vec![[0, 2, 1]],
+            ))
+        };
+        let mut world = World::new();
+        let stamp = |world: &mut World| {
+            world
+                .run_system_once(|decals: WorldDecal| decals.receivers().stamp(&frame()))
+                .unwrap()
+        };
+        let ship = world
+            .spawn((deck(20.0), Transform::from_xyz(300.0, 0.0, 0.0)))
+            .id();
+        let bare = stamp(&mut world);
+        world.get_mut::<Transform>(ship).unwrap().translation.x = 200.0;
+        assert_eq!(stamp(&mut world), bare, "a ship under way elsewhere");
+        let near = world.spawn((deck(20.0), Transform::default())).id();
+        let mut last = stamp(&mut world);
+        assert_ne!(last, bare, "arrived");
+        world.get_mut::<Transform>(near).unwrap().set_changed();
+        assert_eq!(stamp(&mut world), last, "its pose written again");
+        world.get_mut::<Transform>(ship).unwrap().translation.x = 100.0;
+        assert_eq!(stamp(&mut world), last, "the ship still elsewhere");
+        let mut changed = |world: &mut World, what: &str| {
+            let now = stamp(world);
+            assert_ne!(now, std::mem::replace(&mut last, now), "{what}");
+        };
+        world.get_mut::<Transform>(near).unwrap().translation.y = 0.5;
+        changed(&mut world, "moved");
+        world.get_mut::<Transform>(near).unwrap().rotation = Quat::from_rotation_y(0.1);
+        changed(&mut world, "turned");
+        world.entity_mut(near).insert(deck(30.0));
+        changed(&mut world, "other faces");
+        world.get_mut::<Transform>(ship).unwrap().translation.x = 10.0;
+        changed(&mut world, "the ship came");
+        world.despawn(ship);
+        changed(&mut world, "the ship left");
+        let shown = stamp(&mut world);
+        world.entity_mut(near).insert(Visibility::Hidden);
+        assert_eq!(stamp(&mut world), bare, "hidden is gone");
+        world.entity_mut(near).insert(Visibility::Inherited);
+        assert_eq!(stamp(&mut world), shown, "shown again as it was");
+        world.spawn((deck(5.0).0, GroundDecalSurface));
+        changed(&mut world, "a tile streamed in");
     }
 }
