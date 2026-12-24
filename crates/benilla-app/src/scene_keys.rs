@@ -189,7 +189,7 @@ pub(crate) struct AnimateList {
     shard_keys: u32,
     /// The keys the walk fired this frame, and each firing model's run of them.
     fired: Vec<AnimSoundEvent>,
-    runs: Vec<(SetStep, Entity, std::ops::Range<usize>)>,
+    runs: Vec<(SetStep, Entity, Model, std::ops::Range<usize>)>,
 }
 
 impl AnimateList {
@@ -573,11 +573,7 @@ pub(crate) fn fire_scene_anim_keys(
                 // The emitter head-links its shards oldest first, so the newest is walked first.
                 let shards = map_models.emitters.get(entity).into_iter().flatten().rev();
                 for shard in map_models.models.iter_many(shards) {
-                    let keys = &mut ShardKeys {
-                        seen: shard_keys,
-                        out: fired,
-                    };
-                    fire_object(shard, &placed, last, keys);
+                    fire_object(shard, &placed, last, fired);
                 }
             }
             Model::Area => {
@@ -600,13 +596,16 @@ pub(crate) fn fire_scene_anim_keys(
             }
         }
         if fired.len() > from {
-            runs.push((step, entity, from..fired.len()));
+            runs.push((step, entity, model, from..fired.len()));
         }
     }
-    runs.sort_unstable_by_key(|(step, entity, _)| walk_key(*step, *entity));
-    for (_, _, run) in runs.iter() {
+    runs.sort_unstable_by_key(|(step, entity, ..)| walk_key(*step, *entity));
+    for (_, _, model, run) in runs.iter() {
         for key in &fired[run.clone()] {
-            out.write(*key);
+            // The shards' count runs on inside the walk, over every emitter's (`0x7f9d83`).
+            if *model != Model::Shards || shard_key_plays(shard_keys, key) {
+                out.write(*key);
+            }
         }
     }
 }
@@ -628,19 +627,10 @@ fn fire_object(
 }
 
 /// The shards' event callback (`0x7f9d80`): one count over every shard's keys, and a key plays only
-/// as each fourth of them, if it is a sound.
-struct ShardKeys<'a> {
-    seen: &'a mut u32,
-    out: &'a mut Vec<AnimSoundEvent>,
-}
-
-impl KeyOut for ShardKeys<'_> {
-    fn fire(&mut self, key: AnimSoundEvent) {
-        *self.seen = self.seen.wrapping_add(1);
-        if *self.seen & 3 == 0 && key.ident == *b"$SND" {
-            self.out.push(key);
-        }
-    }
+/// as each fourth of them (`0x7f9d92`), if it is a sound (`0x7f9d9b`).
+fn shard_key_plays(seen: &mut u32, key: &AnimSoundEvent) -> bool {
+    *seen = seen.wrapping_add(1);
+    *seen & 3 == 0 && key.ident == *b"$SND"
 }
 
 /// A dynamic object's event callback (`0x704f20` -> `0x704c30`): its model's sounds

@@ -963,6 +963,42 @@ mod tests {
         );
     }
 
+    /// The count of the shards' keys (`0x7f9d83`) runs in the walk's order over every emitter's,
+    /// the later made and so head-linked one's first, whatever order the culls judged them in.
+    #[test]
+    fn two_emitters_shards_are_counted_in_the_walks_order() {
+        let (mut app, _, first) = shard_app([40.0, 0.0, 0.0]);
+        let at = wow_to_bevy([40.0, 0.0, 0.0]);
+        let anchor = app
+            .world_mut()
+            .spawn(GlobalTransform::from_translation(at))
+            .id();
+        let order = app.world_mut().resource_mut::<MapLinks>().head();
+        let second = spawn_shard_emitter(
+            &mut app.world_mut().commands(),
+            emitter(anchor, 2.0),
+            at,
+            order,
+        );
+        app.world_mut().flush();
+        let one = emit(&mut app, first, 2, &[*b"$SND"]);
+        let two = emit(&mut app, second, 3, &[*b"$SND"]);
+        let judged: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<ShardEmitter>>()
+            .iter(app.world())
+            .collect();
+        assert_eq!(judged, [first, second], "the walk's order reversed");
+        let all = [one.clone(), two.clone()].concat();
+        for fourth in [one[1], two[0]] {
+            assert_eq!(
+                rig::cross_keys(&mut app, &all),
+                [(fourth, *b"$SND", 1)],
+                "of {two:?} then {one:?}, each newest first"
+            );
+        }
+    }
+
     /// The dynamic object, its emitter and a GameObject made after them stand in one bucket: the
     /// walk takes the map entity list from its head (`0x7c06c1`), so the later GameObject's key
     /// plays first, then the emitter's shard, then the object's own model.
