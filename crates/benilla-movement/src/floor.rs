@@ -33,10 +33,12 @@ const GROUP_PASSED: u32 = 0x41_0080;
 const GROUP_OUTDOOR: u32 = 0x8;
 /// The MOPY flags of a face the ray passes, besides one it has met (`0x7c78ca`).
 const FACE_PASSED: u8 = 0x02;
-/// The MOPY flags of a face with a material to answer: render or detail (`0x7c667c`, `0x7c66e4`).
-const FACE_DRAWN: u8 = 0x20 | 0x04;
-/// The MOPY flag of a face that only collides (`0x7c66b8`).
+/// The MOPY flag of a face that is drawn (`0x7c667c`).
+const FACE_RENDERED: u8 = 0x20;
+/// The MOPY flag of a face that only collides, read where that one is clear (`0x7c66b8`).
 const FACE_COLLIDES: u8 = 0x08;
+/// The MOPY flag of a detail face, read where both are clear (`0x7c66e4`).
+const FACE_DETAIL: u8 = 0x04;
 
 /// What is under a unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +175,7 @@ impl Ray {
         let Some(&flags) = group.face_flags.get(face) else {
             return;
         };
-        if flags & FACE_PASSED != 0 || flags & (FACE_DRAWN | FACE_COLLIDES) == 0 {
+        if flags & FACE_PASSED != 0 || flags & (FACE_RENDERED | FACE_COLLIDES | FACE_DETAIL) == 0 {
             return;
         }
         let corner = |i: usize| {
@@ -187,10 +189,13 @@ impl Ray {
             return;
         };
         // A detail face alone is no floor of its own to compare with the ground (`0x7c66e4`).
-        if flags & (0x20 | FACE_COLLIDES) != 0 && hit.any.is_none_or(|n| t <= n) {
+        if flags & (FACE_RENDERED | FACE_COLLIDES) != 0 && hit.any.is_none_or(|n| t <= n) {
             hit.any = Some(t);
         }
-        if flags & FACE_DRAWN != 0 && hit.drawn.is_none_or(|(n, _)| t <= n) {
+        // A collision face gives no material, one flagged detail as well included (`0x7c66b8`).
+        let has_material =
+            flags & FACE_RENDERED != 0 || flags & (FACE_COLLIDES | FACE_DETAIL) == FACE_DETAIL;
+        if has_material && hit.drawn.is_none_or(|(n, _)| t <= n) {
             let kind = group
                 .face_materials
                 .get(face)
@@ -438,6 +443,32 @@ mod tests {
         assert_eq!(on(FACE_COLLIDES), Floor::Wmo(None), "collision alone");
         assert_eq!(on(SOLID | FACE_PASSED), Floor::Ground);
         assert_eq!(on(0), Floor::Ground);
+    }
+
+    #[test]
+    fn a_collision_face_flagged_detail_gives_no_material() {
+        let both = FACE_COLLIDES | FACE_DETAIL;
+        let over = |z: f32, flags| {
+            wmo(vec![
+                (OUTDOOR, floor(z, flags, 0)),
+                (OUTDOOR, floor(z - 0.1, SOLID, 1)),
+            ])
+        };
+        // It is the nearest face, and the floor under it has the material.
+        assert_eq!(
+            at(vec![over(0.0, both)], 1.0, Some(-0.05)),
+            Floor::Wmo(Some(9))
+        );
+        let alone = wmo(vec![(OUTDOOR, floor(0.0, both, 0))]);
+        assert_eq!(at(vec![alone], 1.0, Some(-3.0)), Floor::Wmo(None));
+        // Without the collision flag, or with the drawn one, which is read first, it answers.
+        for flags in [FACE_DETAIL, SOLID | both] {
+            assert_eq!(
+                at(vec![over(0.0, flags)], 1.0, None),
+                Floor::Wmo(Some(7)),
+                "{flags:#x}"
+            );
+        }
     }
 
     /// A room whose floor of `flags` faces is at 0, with a second room behind the portal.
