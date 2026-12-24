@@ -434,7 +434,8 @@ pub(crate) enum FallStart {
     /// The jump event, which plays JumpStart 37 (`0x73ed7b`), told apart by its time or its
     /// path's id.
     Jump(u32),
-    /// Our knockback's launch, which plays Fall 40 at once (`0x73eda7`), told apart by its time.
+    /// A knockback's launch, which plays Fall 40 at once (`0x73eda7`), told apart by its time or its
+    /// path's id.
     Knockback(u32),
     /// A speed with no event, as on a unit first seen in mid-jump: the pose holds, and the landing
     /// still plays its pick (`0x73d320`).
@@ -1406,21 +1407,17 @@ fn unify_path(
             ..default()
         };
     }
-    // A parabolic spline in flight falls (`0x6e96c0`): a knockback (fixed facing) enters Fall 40
-    // at once (`0x73eda7`), any other raises the jump event (`0x6e9769`, `0x6e9cfb`); its end stops
-    // the unit before the landing pick, so a knockback lands in JumpEnd 39 (`0x6eb0b0`,
+    // A parabolic spline in flight falls (`0x6e96c0`): a knockback (fixed facing, no delay) enters
+    // Fall 40 at once (`0x6e9735`, `0x73eda7`), any other raises the jump event (`0x6e9769`), a
+    // delayed one whatever its facing (`0x6e9cfb`); its end stops the unit before the landing pick, so a knockback lands in JumpEnd 39 (`0x6eb0b0`,
     // `0x73d383`).
-    if let Some(s) = spline.filter(|s| s.arc.is_some()) {
+    if let Some((s, arc)) = spline.and_then(|s| Some((s, s.arc.as_ref()?))) {
         // A body's own path says when it is in the air (`0x72338d`-`0x7233a6`), past the arc's end
         // for one a root holds.
         let vz = s.airborne(std::time::Instant::now());
         let up = path.map_or(vz, |p| p.arcs.then(|| vz.unwrap_or(0.0)));
         if let Some(vz) = up {
-            let far = if s.facing_fixed {
-                move_flags::FALLING_FAR
-            } else {
-                MoveFlags::empty()
-            };
+            let knocked = s.facing_fixed && arc.effect_start_ms == 0;
             return MovementState {
                 vertical_speed: vz,
                 // In the air on its arc (`0x7233a1`).
@@ -1428,8 +1425,12 @@ fn unify_path(
                     falls: true,
                     gravity_off: flying || granted.intersects(move_flags::DISABLE_GRAVITY),
                 }),
-                flags: granted | swim | move_flags::FALLING | far,
-                fall: (!s.facing_fixed).then_some(FallStart::Jump(s.id)),
+                flags: granted | swim | move_flags::FALLING,
+                fall: Some(if knocked {
+                    FallStart::Knockback(s.id)
+                } else {
+                    FallStart::Jump(s.id)
+                }),
                 flying,
                 ..default()
             };

@@ -698,6 +698,38 @@ fn a_path_replaced_in_the_air_keeps_the_jump_start_unless_it_landed() {
     }
 }
 
+/// A second knockback path in the air takes the base again from a kit's one-shot: its launch plays
+/// Fall 40 (`0x6e9735`, `0x73edab`).
+#[test]
+fn a_second_knockback_path_in_the_air_takes_the_base_again() {
+    let (mut app, unit) = knocked(0.1);
+    let fall = base_node(&app, unit);
+    let mut model = app.world_mut().get_mut::<ModelAnimations>(unit).unwrap();
+    model.clips.push(clip(57, 18, false));
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 57,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    for _ in 0..2 {
+        app.update();
+        assert!(matches!(mode(&app, unit), Mode::Swing { id: 57, .. }));
+    }
+    let mut again = app.world().get::<crate::net::Spline>(unit).unwrap().clone();
+    again.id = 2;
+    app.world_mut().entity_mut(unit).insert(again);
+    app.update();
+    assert_eq!(base_node(&app, unit), fall, "the second launch");
+    assert_eq!(mode(&app, unit), Mode::Looping(Special::Fall));
+}
+
+fn base_node(app: &App, unit: Entity) -> AnimationNodeIndex {
+    let tr = app.world().get::<AnimationTransitions>(unit).unwrap();
+    tr.get_main_animation().unwrap()
+}
+
 fn play_base(app: &mut App, unit: Entity, node: usize) {
     let mut e = app.world_mut().entity_mut(unit);
     let (mut tr, mut player) = e

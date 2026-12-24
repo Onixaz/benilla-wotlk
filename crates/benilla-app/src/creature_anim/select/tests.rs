@@ -1377,11 +1377,11 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
 #[test]
 fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
     use std::time::{Duration, Instant};
-    let arc = |frac: f32, facing_fixed| crate::net::Spline {
+    let delayed = |frac: f32, facing_fixed, effect_start_ms| crate::net::Spline {
         deck: None,
         arc: Some(benilla_protocol::SplineArc {
             vertical_acceleration: 16.0,
-            effect_start_ms: 0,
+            effect_start_ms,
         }),
         facing_fixed,
         fall_from: None,
@@ -1394,9 +1394,22 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
     };
+    let arc = |frac, facing_fixed| delayed(frac, facing_fixed, 0);
     let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
-    assert_eq!(v.flags, move_flags::FALLING | move_flags::FALLING_FAR);
+    assert_eq!(v.flags, move_flags::FALLING);
+    assert_eq!(v.fall, Some(FallStart::Knockback(1)));
     assert_eq!(current_special(&v), Some(Special::Fall));
+    // Past a delay the jump event starts it, its facing fixed or not (`0x6e9cbb`-`0x6e9cfb`).
+    let v = unify(
+        None,
+        None,
+        Some(&delayed(0.2, true, 100)),
+        None,
+        false,
+        None,
+    );
+    assert_eq!(v.fall, Some(FallStart::Jump(1)));
+    assert_eq!(current_special(&v), Some(Special::Jump));
     let v = unify(None, None, Some(&arc(0.1, false)), None, false, None);
     assert_eq!(v.flags, move_flags::FALLING);
     assert!(v.vertical_speed > 0.0);
