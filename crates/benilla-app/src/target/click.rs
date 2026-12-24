@@ -1645,6 +1645,9 @@ pub struct Interact(pub Entity);
 
 /// Each [`Interact`], its object classified as a press over it would be, each its own setter step.
 pub(crate) fn act_on_interact(world: &mut World) {
+    if super::nothing_asked::<Interact>(world) {
+        return;
+    }
     while super::setter_system(world, interact_step) {}
 }
 
@@ -1729,6 +1732,13 @@ fn right_click_entity_step(
 /// select, no cursor and no walk but Use's. Each looks its object up by type, and the loot's asks
 /// for a unit, so a corpse object walked to is not looted.
 pub(super) fn act_on_arrival(world: &mut World) {
+    let owed = |a: &crate::player::Approach| a.arrived.is_some();
+    if !world
+        .get_resource::<crate::player::Approach>()
+        .is_some_and(owed)
+    {
+        return;
+    }
     crate::script_calls::raising_step(world, act_on_arrival_body);
 }
 
@@ -2259,8 +2269,12 @@ pub(crate) fn service_action(
 /// setter step. `ClearTarget()`, the last leg of the Esc chain (`UIParent.lua:1492`), is a script
 /// call and lands in call order ([`crate::script_calls`]).
 pub(crate) fn clear_target_requests(world: &mut World) {
-    while super::setter_system(world, arrival_step) {}
-    super::setter_system(world, deselect_asks_step);
+    if !super::nothing_asked::<ArrivalAttack>(world) {
+        while super::setter_system(world, arrival_step) {}
+    }
+    if !super::nothing_asked::<DeselectGuid>(world) {
+        super::setter_system(world, deselect_asks_step);
+    }
 }
 
 /// One [`ArrivalAttack`]'s select and swing; `false` when none is left.

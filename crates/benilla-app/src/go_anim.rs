@@ -905,7 +905,7 @@ fn drive_go_collision(
 fn arm_loaded_collision(
     mut commands: Commands,
     gos: Query<(&ObjectStore, Has<ColliderDisabled>), With<Collider>>,
-    arrived: Query<Entity, Added<Collider>>,
+    arrived: Query<Entity, (Added<Collider>, With<ObjectStore>)>,
 ) {
     reconcile_go_collision(&mut commands, &gos, arrived);
 }

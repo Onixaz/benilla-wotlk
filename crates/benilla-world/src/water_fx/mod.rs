@@ -84,6 +84,8 @@ struct FoamRecord {
 struct UnitFoam {
     last_pos: Option<Vec3>,
     last_yaw: Option<f32>,
+    /// Where the unit stood when no liquid was over it, until it moves or liquid streams.
+    dry_at: Option<Vec3>,
     /// Absolute time the next emission is allowed.
     ready: f32,
     /// Step-in latch: currently deeper than the one-shot threshold.
@@ -98,6 +100,7 @@ impl UnitFoam {
         UnitFoam {
             last_pos: None,
             last_yaw: None,
+            dry_at: None,
             ready: 0.0,
             wading: false,
             rng: seed | 1,
@@ -265,8 +268,10 @@ fn drive_unit(
         info.surface_z_at(wow[0], wow[1])
     }) else {
         foam_state.wading = false;
+        foam_state.dry_at = Some(pos);
         return;
     };
+    foam_state.dry_at = None;
     let depth = surface - wow[2];
 
     // The one-shot fires on crossing the wade depth either way (latch `[+0x269]`); the driver's
@@ -395,6 +400,14 @@ fn emit_water_foam(
                 .units
                 .entry(entity)
                 .or_insert_with(|| UnitFoam::new(seed));
+            // The reference reads the liquid status the object's last move stored (`0x71cbbc`)
+            // and leaves a dry unit there (`0x71cbc6`).
+            if uf.dry_at == Some(pos) && !index.is_changed() {
+                uf.active = true;
+                uf.last_pos = Some(pos);
+                uf.last_yaw = None;
+                continue;
+            }
             let prev_pos = uf.last_pos.replace(pos);
             let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
             let prev_yaw = uf.last_yaw.replace(yaw);

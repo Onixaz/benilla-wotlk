@@ -728,12 +728,41 @@ struct EffectSound<'w> {
     listener: Res<'w, AudioListener>,
 }
 
-/// A GameObject's package, decided once per object as its base load reads its template's display
-/// (`0x712400`); 0 for none.
+/// The GameObjects' packages, each decided once as the object's base load reads its template's
+/// display (`0x712400`).
 #[derive(Default)]
-struct GoPackages(EntityHashMap<u32>);
+struct GoPackages {
+    /// The objects with a package, and it.
+    owners: EntityHashMap<u32>,
+    /// The objects whose template has not come back yet.
+    waiting: EntityHashSet,
+}
 
-/// Runs each owner's manager. A unit's starts, swaps or drops on its display or despawn and takes
+/// The objects whose effect manager may start, swap or drop this frame.
+#[derive(SystemParam)]
+struct EffectOwners<'w, 's> {
+    #[allow(clippy::type_complexity)]
+    units: Query<
+        'w,
+        's,
+        Entity,
+        (
+            Without<MountBody>,
+            Or<(Changed<NetEntity>, Changed<MountChild>)>,
+        ),
+    >,
+    mounts: Query<'w, 's, &'static MountBody, Changed<NetEntity>>,
+    dismounted: RemovedComponents<'w, 's, MountChild>,
+    objects: Query<'w, 's, (Entity, &'static NetEntity), Added<NetEntity>>,
+    /// Whether the last run had sound: a change seen without it is spent, so the first run with
+    /// it asks every object.
+    primed: Local<'s, bool>,
+    due: Local<'s, EntityHashSet>,
+}
+
+/// Runs each owner's manager, and nothing for an object without one, as the visible objects' walk
+/// does (`0x744140` -> `0x744100`, which tests the manager's pointer): a package is looked up when
+/// a display or a mount changes. A unit's starts, swaps or drops on its display or despawn and takes
 /// its movement flags and played sequences when they change; a GameObject's starts once on its
 /// template's display and takes a car's sequence, a ship's state and its model's ship keys. Each
 /// cue plays, each held loop keeps sounding (starting again one whose channel is gone, culled out
@@ -781,6 +810,7 @@ fn run_object_effects(
     mut next_sample: Local<f32>,
     effects: Res<ObjectEffects>,
     mut sound: EffectSound,
+    mut owners: EffectOwners,
 ) {
     let EffectSound {
         kits,
@@ -790,9 +820,41 @@ fn run_object_effects(
         listener,
     } = &mut sound;
     let (Some(kits), Some(assets)) = (kits.as_deref_mut(), assets.as_deref()) else {
+        *owners.primed = false;
         return;
     };
     let out = &mut **out;
+    let EffectOwners {
+        units: changed_units,
+        mounts: changed_mounts,
+        dismounted,
+        objects: new_objects,
+        primed,
+        due,
+    } = &mut owners;
+    due.clear();
+    if std::mem::replace(&mut **primed, true) && !effects.is_changed() {
+        due.extend(changed_units.iter());
+        due.extend(changed_mounts.iter().map(|m| m.host));
+        due.extend(dismounted.read());
+        due.extend(managers.keys());
+        go_packages.waiting.extend(
+            new_objects
+                .iter()
+                .filter(|(_, net)| net.kind == EntityKind::GameObject)
+                .map(|(entity, _)| entity),
+        );
+    } else {
+        dismounted.clear();
+        due.extend(units.iter().map(|u| u.0));
+        *go_packages = GoPackages::default();
+        go_packages.waiting.extend(
+            objects
+                .iter()
+                .filter(|o| o.1.kind == EntityKind::GameObject)
+                .map(|o| o.0),
+        );
+    }
     let traced = benilla_assets::trace::enabled_for("ofx");
     let play = Play {
         assets,
@@ -810,7 +872,7 @@ fn run_object_effects(
         driver,
         model,
         (movement, remote, spline, swim, modes, speeds),
-    ) in &units
+    ) in units.iter_many(due.iter())
     {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
@@ -854,29 +916,32 @@ fn run_object_effects(
     }
     let here = current_map.map(|m| m.0);
     let dt = time.delta_secs();
-    for (entity, net, guid, transform, transport, car, attached) in &objects {
-        if net.kind != EntityKind::GameObject {
-            continue;
+    let GoPackages {
+        owners: go_owners,
+        waiting,
+    } = &mut *go_packages;
+    waiting.retain(|&entity| {
+        let Ok((_, _, guid, ..)) = objects.get(entity) else {
+            return false;
+        };
+        let template = templates.as_deref().and_then(|t| t.get(guid.0));
+        // One whose template has not come back yet is asked again next frame.
+        let Some(display) = template.map(|t| t.display_id) else {
+            return true;
+        };
+        let package = cat
+            .package_for_go_display(display)
+            .filter(|&p| cat.has_package(p));
+        if let Some(package) = package.filter(|&p| p != 0) {
+            go_owners.insert(entity, package);
         }
-        let package = *go_packages.0.entry(entity).or_insert_with(|| {
-            let display = templates
-                .as_deref()
-                .and_then(|t| t.get(guid.0))
-                .map(|t| t.display_id);
-            display.map_or(u32::MAX, |d| {
-                cat.package_for_go_display(d)
-                    .filter(|&p| cat.has_package(p))
-                    .unwrap_or(0)
-            })
-        });
-        // The template has not come back yet: ask again next frame.
-        if package == u32::MAX {
-            go_packages.0.remove(&entity);
+        false
+    });
+    go_owners.retain(|&entity, _| objects.contains(entity));
+    for (&entity, &package) in go_owners.iter() {
+        let Ok((_, _, _, transform, transport, car, attached)) = objects.get(entity) else {
             continue;
-        }
-        if package == 0 {
-            continue;
-        }
+        };
         seen.insert(entity);
         cues.clear();
         if traced && !managers.contains_key(&entity) {
@@ -952,7 +1017,6 @@ fn run_object_effects(
         play.cues(cues, owner, kits, out, &frames, cat);
     }
     shut_down_gone(&mut managers, seen, out);
-    go_packages.0.retain(|e, _| objects.contains(*e));
     follow_owners(out, &managers, &frames, cat, traced);
     // Once a second, each held loop's place and pitch as the manager computes them, which needs
     // no sound device.

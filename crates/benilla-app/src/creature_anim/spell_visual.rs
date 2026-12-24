@@ -2531,8 +2531,9 @@ type CastUnit = (
 ///   `Spell.dbc` Speed is 0, else fly a [`MissileSpawn`].
 /// - Impact: a missile arrived on this unit ([`play_impact`]).
 /// - Fail: the hold drops silently.
-/// - Channel: `UNIT_CHANNEL_SPELL` polled per frame; observers have no packet. A set field holds
-///   the channel kit's anim and rings its sound once, a cleared one drops it.
+/// - Channel: `UNIT_CHANNEL_SPELL`'s change, as the field handler has it (`0x73f4f0` ->
+///   `0x73eb50`); observers have no packet. A set field holds the channel kit's anim and rings its
+///   sound once, a cleared one drops it.
 pub(super) fn route_cast_visuals(
     mut commands: Commands,
     mut events: MessageReader<CastEvent>,
@@ -2548,7 +2549,10 @@ pub(super) fn route_cast_visuals(
     spells: Option<Res<crate::ui_action::Spells>>,
     mut weapon_src: WeaponVisualSrc,
     units: Query<CastUnit, Without<ItemObject>>,
-    holds: Query<&CastHold>,
+    (holds, changed): (
+        Query<&CastHold>,
+        Query<(Entity, &ObjectStore), (Changed<ObjectStore>, Without<ItemObject>)>,
+    ),
     mut channel_cache: Local<EntityHashMap<u32>>,
 ) {
     let (Some(visuals), Some(spells)) = (visuals.as_deref(), spells.as_deref()) else {
@@ -3330,15 +3334,19 @@ pub(super) fn route_cast_visuals(
         }
     }
 
-    // The channel poll: `UNIT_CHANNEL_SPELL` edges drive an observed unit's channel (the self-only
+    // The channel: `UNIT_CHANNEL_SPELL` edges drive an observed unit's channel (the self-only
     // `MSG_CHANNEL_*` do not); a cleared field drops the hold even with no other wire trace.
-    for (entity, store, ..) in &units {
+    for (entity, store) in &changed {
         let cur = store.0.unit_channel_spell();
         let prev = channel_cache.get(&entity).copied().unwrap_or(0);
         if cur == prev {
             continue;
         }
-        channel_cache.insert(entity, cur);
+        if cur == 0 {
+            channel_cache.remove(&entity);
+        } else {
+            channel_cache.insert(entity, cur);
+        }
         // The old spell's effects are cleared and its aura slots unarmed, either way (`0x73eb50`).
         if prev != 0 {
             channel_left.write(ChannelSpellLeft {
@@ -3355,7 +3363,7 @@ pub(super) fn route_cast_visuals(
                     class: FxClass::Hold,
                 });
             }
-            // No ranged fallback on the channel poll.
+            // No ranged fallback on the channel.
             if let Some(kit) = resolve_kit(spells, &visuals.0, cur, |s| s.channel, || None) {
                 play_channel_kit(
                     &mut commands,
