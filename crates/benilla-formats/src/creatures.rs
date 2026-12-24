@@ -95,7 +95,8 @@ struct ModelRow {
     blood: i32,
     /// `FootprintTextureID` (field 6), read signed: `−1` leaves no prints.
     footprint_texture: i32,
-    /// `FootprintTextureLength`/`Width` (fields 7/8), in inches (× 1/36 to yards).
+    /// `FootprintTextureLength`/`Width` (fields 7/8), in inches (× 1/36 to yards). The length is
+    /// the print's side across the walk: see [`CreatureCatalog::footprint`].
     footprint_length: f32,
     footprint_width: f32,
     /// `collisionHeight` (field 15), raw model units.
@@ -128,13 +129,13 @@ pub struct MissileCollision {
     pub collision_height: f32,
 }
 
-/// A footprint decal: the `FootprintTextures.dbc` key and the print size in yards (length along
-/// the facing, width across), before the unit's scale.
+/// A footprint decal: the `FootprintTextures.dbc` key and the texture's size on the ground in
+/// yards, across the facing and along it, before the unit's scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FootprintParams {
     pub texture_id: u32,
-    pub length: f32,
-    pub width: f32,
+    pub across: f32,
+    pub along: f32,
 }
 
 /// The creature display tables; `Default` is empty, which consumers treat as a failed load.
@@ -190,7 +191,7 @@ impl CreatureCatalog {
                 flags,
                 footprint_texture,
                 footprint_length: 36.0,
-                footprint_width: 36.0,
+                footprint_width: 18.0,
                 footstep_shake: shake,
                 death_thud_shake: shake,
                 ..Default::default()
@@ -419,17 +420,24 @@ impl CreatureCatalog {
             .is_none_or(|m| m.flags & 0x20 == 0)
     }
 
-    /// A display's footprint decal, fields 6..=8, in yards (inches × 1/36); `None` for a `−1`
-    /// texture or a 0×0 print.
+    /// A display's footprint decal, fields 6..=8; `None` for a `−1` texture or a 0×0 print.
+    ///
+    /// The columns' names mislead: `FootprintTextureLength` is the side **across** the walk and
+    /// `FootprintTextureWidth` the one along it. `0x73e5cf`-`0x73e5ea` stores them in that order,
+    /// width first, and `0x79f760` shrinks the texture's v, heel to toe, to the first. The texture
+    /// covers a box of `0.66` (`0xa3e9b4`) times the size to each side of the foot (`0x79f6f0`).
     pub fn footprint(&self, display_id: u32) -> Option<FootprintParams> {
         let row = self.display.get(&display_id)?;
         let model = self.models.get(&row.model_id)?;
         let texture_id = u32::try_from(model.footprint_texture).ok()?;
-        let (length, width) = (model.footprint_length / 36.0, model.footprint_width / 36.0);
-        (length > 0.0 && width > 0.0).then_some(FootprintParams {
+        /// Yards an inch of the columns covers.
+        const SPAN: f32 = 2.0 * 0.66 / 36.0;
+        let across = model.footprint_length * SPAN;
+        let along = model.footprint_width * SPAN;
+        (across > 0.0 && along > 0.0).then_some(FootprintParams {
             texture_id,
-            length,
-            width,
+            across,
+            along,
         })
     }
 
@@ -1063,7 +1071,9 @@ mod tests {
         );
     }
 
-    /// HumanMale's Base boot print (id 1) is 12×10 inches, 1/3 × 5/18 yd; a `−1` model has none.
+    /// HumanMale's Base boot print (id 1) has a length of 12 inches and a width of 10, which is
+    /// 0.44 yd across the walk and 0.37 along it; the iron golem's, 100 and 50, is twice as wide
+    /// as long. A `−1` model has none.
     #[test]
     fn footprints_resolve_on_real_data() {
         let data = crate::wow_data_or_skip!();
@@ -1082,8 +1092,11 @@ mod tests {
             .expect("some display wears the HumanMale body");
         let p = cat.footprint(human).expect("HumanMale leaves prints");
         assert_eq!(p.texture_id, 1, "the Base boot print");
-        assert!((p.length - 12.0 / 36.0).abs() < 1e-6, "length {}", p.length);
-        assert!((p.width - 10.0 / 36.0).abs() < 1e-6, "width {}", p.width);
+        assert!((p.across - 0.44).abs() < 1e-3, "across {}", p.across);
+        assert!((p.along - 0.3667).abs() < 1e-3, "along {}", p.along);
+        let golem = cat.footprint(26128).expect("the iron golem leaves prints");
+        assert!((golem.across - 3.667).abs() < 1e-3, "{}", golem.across);
+        assert!((golem.along - 1.833).abs() < 1e-3, "{}", golem.along);
         let printless = cat
             .display
             .iter()
