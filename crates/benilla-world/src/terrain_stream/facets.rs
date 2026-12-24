@@ -27,15 +27,16 @@ mod objects;
 mod tests;
 
 pub use object_wmos::{FacetWmoObject, FacetWmoObjects};
+use objects::Due;
 pub use objects::{FacetObject, FacetObjects};
 
 /// One chunk's stored terrain-only box (`chunk+0x8c`, `0x7c5220`) and sphere (`+0x3c`/`+0x48`),
 /// built once with the chunk before any listed doodad raises the chunk box (`0x7b4fb5`).
 #[derive(Clone, Copy)]
-struct ChunkTerrain {
-    bounds: benilla_movement::math::Bounds,
-    center: benilla_movement::math::Vec3,
-    radius: f32,
+pub(crate) struct ChunkTerrain {
+    pub(crate) bounds: benilla_movement::math::Bounds,
+    pub(crate) center: benilla_movement::math::Vec3,
+    pub(crate) radius: f32,
 }
 
 impl ChunkTerrain {
@@ -60,6 +61,8 @@ pub struct FacetTile {
     boxes: Vec<Option<benilla_movement::math::Bounds>>,
     /// Each chunk's stored terrain box and sphere (`0x7c5220`), by `row * 16 + col`.
     terrain: Vec<Option<ChunkTerrain>>,
+    /// Each 4x4 block's bounds, as [`block_bounds`] takes them.
+    blocks: [Option<benilla_movement::math::Bounds>; 16],
     flight_bounds: Option<[[i16; 9]; 2]>,
     /// The doodads and WMOs this tile holds a reference on, by unique id.
     doodads: Vec<u32>,
@@ -94,6 +97,81 @@ struct PendingTile {
     boxes: Vec<Option<benilla_movement::math::Bounds>>,
     terrain: Vec<Option<ChunkTerrain>>,
     chunks: Vec<Option<Chunk>>,
+    blocks: [Option<benilla_movement::math::Bounds>; 16],
+}
+
+/// The bounds of each 4x4 block of a tile's chunks, by `row / 4 * 4 + col / 4`: around every chunk
+/// box, stored terrain box and liquid layer in it, so a plane that leaves the block outside leaves
+/// each of them outside.
+fn block_bounds(
+    chunks: &[Option<Chunk>],
+    boxes: &[Option<benilla_movement::math::Bounds>],
+    terrain: &[Option<ChunkTerrain>],
+) -> [Option<benilla_movement::math::Bounds>; 16] {
+    let mut blocks = [None::<benilla_movement::math::Bounds>; 16];
+    for (i, chunk) in chunks.iter().enumerate() {
+        let block = &mut blocks[(i >> 6) * 4 + ((i & 0xf) >> 2)];
+        let mut add = |b: benilla_movement::math::Bounds| {
+            *block = Some(block.map_or(b, |held| held.union(&b)));
+        };
+        if let Some(b) = boxes[i] {
+            add(b);
+        }
+        let Some(t) = terrain[i] else { continue };
+        add(t.bounds);
+        for l in chunk.iter().flat_map(|c| &c.liquids) {
+            let mut layer = t.bounds;
+            layer.min.z = l.min_height;
+            layer.max.z = l.max_height;
+            add(layer);
+        }
+    }
+    blocks
+}
+
+/// One tile's chunks, loaded or pending, for a walk that reads many of them: the per-chunk
+/// answers of [`FacetMap::chunk_box`] and its siblings from one lookup of the tile.
+#[derive(Clone, Copy)]
+pub(crate) struct TileChunks<'a> {
+    chunks: &'a [Option<Chunk>],
+    boxes: &'a [Option<benilla_movement::math::Bounds>],
+    terrain: &'a [Option<ChunkTerrain>],
+    blocks: &'a [Option<benilla_movement::math::Bounds>; 16],
+}
+
+impl<'a> TileChunks<'a> {
+    fn slot(chunk_x: u32, chunk_y: u32) -> usize {
+        ((chunk_y & 0xf) * 16 + (chunk_x & 0xf)) as usize
+    }
+
+    /// The bounds of everything in the 4x4 block holding the chunk; `None` for a block with none.
+    pub(crate) fn block(
+        &self,
+        chunk_x: u32,
+        chunk_y: u32,
+    ) -> Option<benilla_movement::math::Bounds> {
+        self.blocks[(((chunk_y & 0xf) >> 2) * 4 + ((chunk_x & 0xf) >> 2)) as usize]
+    }
+
+    /// As [`FacetMap::chunk_box`].
+    pub(crate) fn chunk_box(
+        &self,
+        chunk_x: u32,
+        chunk_y: u32,
+    ) -> Option<benilla_movement::math::Bounds> {
+        self.boxes[Self::slot(chunk_x, chunk_y)]
+    }
+
+    /// The chunk's stored terrain box and sphere, as [`FacetMap::chunk_terrain_box`] and
+    /// [`FacetMap::chunk_sphere`].
+    pub(crate) fn terrain(&self, chunk_x: u32, chunk_y: u32) -> Option<&'a ChunkTerrain> {
+        self.terrain[Self::slot(chunk_x, chunk_y)].as_ref()
+    }
+
+    /// As [`FacetMap::chunk_geometry`].
+    pub(crate) fn geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&'a Chunk> {
+        self.chunks[Self::slot(chunk_x, chunk_y)].as_ref()
+    }
 }
 
 impl TileData for FacetTile {
@@ -355,6 +433,7 @@ impl FacetMap {
             chunks: (0..256).map(|_| None).collect(),
             boxes: vec![None; 256],
             terrain: vec![None; 256],
+            blocks: [None; 16],
             flight_bounds,
             doodads: Vec::new(),
             wmos: Vec::new(),
@@ -430,6 +509,7 @@ impl FacetMap {
             tile.boxes[slot_index] = Some(bounds);
             tile.terrain[slot_index] = Some(terrain);
         }
+        tile.blocks = block_bounds(&tile.chunks, &tile.boxes, &tile.terrain);
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
         self.list_revision = next_list_revision();
     }
@@ -613,6 +693,7 @@ impl FacetMap {
         self.pending.insert(
             (tile_x, tile_y),
             PendingTile {
+                blocks: block_bounds(&geometry, &boxes, &terrain),
                 boxes,
                 terrain,
                 chunks: geometry,
@@ -625,25 +706,44 @@ impl FacetMap {
     /// while the tile waits on its models, the chunk's terrain box; `None` when the chunk is in
     /// neither.
     pub fn chunk_box(&self, chunk_x: u32, chunk_y: u32) -> Option<benilla_movement::math::Bounds> {
-        if chunk_x >= 1024 || chunk_y >= 1024 {
+        self.tile_chunks(chunk_x >> 4, chunk_y >> 4)?
+            .chunk_box(chunk_x, chunk_y)
+    }
+
+    /// Tile `(tile_x, tile_y)`'s chunks, loaded or still settling.
+    pub(crate) fn tile_chunks(&self, tile_x: u32, tile_y: u32) -> Option<TileChunks<'_>> {
+        if tile_x >= 64 || tile_y >= 64 {
             return None;
         }
-        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
-        let (row, col) = (chunk_y & 0xf, chunk_x & 0xf);
-        let i = (row * 16 + col) as usize;
         if let Some(tile) = self
             .tiles
             .get((tile_y * 64 + tile_x) as usize)
             .and_then(|t| t.as_deref())
         {
-            return tile.boxes.get(i).copied().flatten();
+            return Some(TileChunks {
+                chunks: &tile.chunks,
+                boxes: &tile.boxes,
+                terrain: &tile.terrain,
+                blocks: &tile.blocks,
+            });
         }
-        self.pending
-            .get(&(tile_x, tile_y))?
-            .boxes
-            .get(i)
-            .copied()
-            .flatten()
+        let tile = self.pending.get(&(tile_x, tile_y))?;
+        Some(TileChunks {
+            chunks: &tile.chunks,
+            boxes: &tile.boxes,
+            terrain: &tile.terrain,
+            blocks: &tile.blocks,
+        })
+    }
+
+    /// Widens every block's bounds past any frustum, so a walk tests each chunk on its own.
+    #[cfg(test)]
+    pub(crate) fn open_blocks(&mut self) {
+        let all = benilla_movement::math::Vec3::new(1e9, 1e9, 1e9);
+        let none = benilla_movement::math::Vec3::new(-1e9, -1e9, -1e9);
+        for tile in self.tiles.iter_mut().flatten() {
+            tile.blocks = [Some(benilla_movement::math::Bounds::new(none, all)); 16];
+        }
     }
 
     /// The chunk's stored terrain-only box (`chunk+0x8c`, `0x7c5220`), before any listed doodad
@@ -668,42 +768,15 @@ impl FacetMap {
     }
 
     fn chunk_terrain(&self, chunk_x: u32, chunk_y: u32) -> Option<ChunkTerrain> {
-        if chunk_x >= 1024 || chunk_y >= 1024 {
-            return None;
-        }
-        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
-        let i = ((chunk_y & 0xf) * 16 + (chunk_x & 0xf)) as usize;
-        if let Some(tile) = self
-            .tiles
-            .get((tile_y * 64 + tile_x) as usize)
-            .and_then(|t| t.as_deref())
-        {
-            return tile.terrain.get(i).copied().flatten();
-        }
-        self.pending
-            .get(&(tile_x, tile_y))?
-            .terrain
-            .get(i)
-            .copied()
-            .flatten()
+        let tile = self.tile_chunks(chunk_x >> 4, chunk_y >> 4)?;
+        tile.terrain(chunk_x, chunk_y).copied()
     }
 
     /// The loaded or pending geometry of map chunk grid `(chunk_x, chunk_y)`, as
     /// [`Self::chunk_box`] takes it.
     pub fn chunk_geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&Chunk> {
-        if chunk_x >= 1024 || chunk_y >= 1024 {
-            return None;
-        }
-        let (tile_x, tile_y) = (chunk_x >> 4, chunk_y >> 4);
-        let i = ((chunk_y & 0xf) * 16 + (chunk_x & 0xf)) as usize;
-        if let Some(tile) = self
-            .tiles
-            .get((tile_y * 64 + tile_x) as usize)
-            .and_then(|t| t.as_deref())
-        {
-            return tile.chunks.get(i).and_then(|c| c.as_ref());
-        }
-        self.pending.get(&(tile_x, tile_y))?.chunks.get(i)?.as_ref()
+        self.tile_chunks(chunk_x >> 4, chunk_y >> 4)?
+            .geometry(chunk_x, chunk_y)
     }
 
     /// The chunks whose MCRF lists map doodad `unique_id`, each with its MCRF index and its
@@ -930,6 +1003,10 @@ pub(crate) struct FacetFeed {
     /// The WMO game objects' models whose root and doodads are all read or never will be, by the
     /// name the object gives: settled for good, as `object_wmos` holds their handles.
     object_wmos_ready: HashSet<String>,
+    /// Some M2 object's model is still being read, or the map is new: the objects go in again.
+    objects_due: bool,
+    /// The same for the WMO objects.
+    object_wmos_due: bool,
 }
 
 /// The map-global WMO's waiting key, off the tile grid.
@@ -1023,7 +1100,9 @@ fn settled<A: Asset>(server: &AssetServer, assets: &Assets<A>, h: &Handle<A>) ->
 }
 
 /// Keeps [`FacetMap`] to the streamer's tiles: a tile dropped leaves, a tile read joins once the
-/// models it places are read, and a new map starts afresh.
+/// models it places are read, and a new map starts afresh. The game objects are linked when one
+/// comes, goes or moves (`0x780240` -> `0x7a1bc0` -> `0x7c2f80`), when the map changed under them
+/// and when a model lands, never for standing still.
 pub(super) fn feed_facet_map(
     mut map: ResMut<FacetMap>,
     mut feed: ResMut<FacetFeed>,
@@ -1034,12 +1113,14 @@ pub(super) fn feed_facet_map(
     m2s: Res<Assets<M2Model>>,
     wmos: Res<Assets<WmoModel>>,
     liquid: Option<Res<LiquidTables>>,
-    objects: Option<Res<FacetObjects>>,
+    objects: Option<ResMut<FacetObjects>>,
     wmo_objects: Option<Res<FacetWmoObjects>>,
 ) {
     if feed.map_dir != streamer.map_dir {
         *feed = FacetFeed {
             map_dir: streamer.map_dir.clone(),
+            objects_due: true,
+            object_wmos_due: true,
             ..FacetFeed::default()
         };
         *map = FacetMap::default();
@@ -1048,6 +1129,8 @@ pub(super) fn feed_facet_map(
     if !feed.wdt_read {
         if let Some(w) = wdt {
             feed.wdt_read = true;
+            feed.objects_due = true;
+            feed.object_wmos_due = true;
             *map = FacetMap::new(w.global_wmo().is_some(), |x, y| w.has_tile(x, y));
             if w.global_wmo().is_some() {
                 feed.waiting.insert(GLOBAL_KEY, Waiting::default());
@@ -1132,19 +1215,41 @@ pub(super) fn feed_facet_map(
         };
         map.set_pending_boxes(tx, ty, &adt.chunks);
     }
-    if let Some(objects) = objects {
-        for o in &objects.0 {
+    let due = match objects {
+        Some(mut o) => {
+            let due = match o.bypass_change_detection().take_due() {
+                Due::Moved(m) if !feed.objects_due && !map.objects.is_stale() => Due::Moved(m),
+                _ => Due::All,
+            };
+            Some((o.into_inner(), due))
+        }
+        None => None,
+    };
+    if let Some((objects, Due::Moved(moved))) = &due {
+        for o in moved.iter().filter_map(|&at| objects.list.get(at)) {
+            let model = feed.object_models.get(&o.model).and_then(|h| m2s.get(h));
+            map.set_object(o, model.map(|m| m.hull.clone()));
+        }
+    }
+    if let Some((objects, Due::All)) = due {
+        for o in &objects.list {
             if !feed.object_models.contains_key(&o.model) {
                 let h = server.load(m2_url(&o.model));
                 feed.object_models.insert(o.model.clone(), h);
             }
         }
         let held = &feed.object_models;
-        map.set_objects(&objects.0, &|name| {
+        map.set_objects(&objects.list, &|name| {
             m2s.get(held.get(name)?).map(|m| m.hull.clone())
         });
+        let waiting = objects
+            .list
+            .iter()
+            .filter_map(|o| held.get(&o.model))
+            .any(|h| !settled(&server, &m2s, h));
+        feed.objects_due = waiting;
     }
-    if let Some(objects) = wmo_objects {
+    if let Some(objects) = wmo_objects.filter(|o| o.is_changed() || feed.object_wmos_due) {
         let feed = &mut *feed;
         feed_wmo_objects(
             &mut map,
@@ -1155,6 +1260,10 @@ pub(super) fn feed_facet_map(
             &m2s,
             &wmos,
         );
+        feed.object_wmos_due = objects
+            .0
+            .iter()
+            .any(|o| !feed.object_wmos_ready.contains(&o.model));
     }
     if feed.waiting.is_empty() {
         return;
