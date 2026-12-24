@@ -1826,19 +1826,10 @@ fn drive_unit(
                 .map(|id| (Arm::Play(id, id, false, false), 0)),
         );
     }
-    // The re-picks take their turns among the plays; our loot's is ahead of them (`0x6d55a8`,
-    // `0x6d5a39`, `0x6cede1`).
-    let loot_flag = if is_self {
-        loot_kneel.as_ref().is_some_and(|k| k.0)
-    } else {
-        store.is_some_and(|s| s.0.unit_flags() & select::UNIT_FLAG_LOOTING != 0)
-    };
-    let looted = is_self && drv.pick_key.is_some_and(|k| k.loot_flag() != loot_flag);
-    for (at, enters) in [
-        (enter_told, true),
-        (always_told, false),
-        (looted.then_some(0), false),
-    ] {
+    let loot_flag =
+        !is_self && store.is_some_and(|s| s.0.unit_flags() & select::UNIT_FLAG_LOOTING != 0);
+    // The re-picks take their turns among the plays.
+    for (at, enters) in [(enter_told, true), (always_told, false)] {
         if let Some(at) = at {
             let turn = requests.partition_point(|&(_, seq)| seq < at);
             requests.insert(turn, (Arm::Repick(enters), at));

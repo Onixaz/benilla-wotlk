@@ -766,6 +766,11 @@ impl RepickBy {
         always: false,
         enter: true,
     };
+    pub(crate) const ALWAYS: Self = Self {
+        stand: false,
+        always: true,
+        enter: false,
+    };
 
     pub(crate) fn any(self) -> bool {
         self != Self::default()
@@ -796,6 +801,18 @@ impl RepickBy {
             }
         }
         e.insert(cue);
+    }
+}
+
+/// Our own base re-picked by a handler or call at its step: our loot's plays and clears (`0x6dad5d`,
+/// `0x6daf2e`, `0x6d654b`, `0x6cede1`).
+pub(crate) fn repick_ours(world: &mut World) {
+    let me = world
+        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next();
+    if let Some(me) = me {
+        RepickBy::ALWAYS.stamp(world, me);
     }
 }
 

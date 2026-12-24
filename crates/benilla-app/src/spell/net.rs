@@ -2131,6 +2131,20 @@ fn select_hostile_cast_starter(world: &mut World, caster: u64) {
 /// loot-target latch.
 const GO_TYPE_CHEST: i32 = 3;
 
+/// Our open of a chest arms the loot latch and kneels our base in the go's turn (`0x6d654b`).
+fn arm_chest_loot(
+    guid: u64,
+    store: Option<&ObjectStore>,
+    latch: &mut crate::ui_loot::LootLatch,
+    sink: &mut dyn crate::ui_action::signals::SignalSink,
+) {
+    if store.is_some_and(|s| s.0.gameobject_type_id() == GO_TYPE_CHEST) {
+        debug!("net: spell go — chest {guid:#x} becomes the loot target (kneel arm)");
+        latch.0 = Some(guid);
+        sink.loot_repicks();
+    }
+}
+
 /// A target point's world place and, on a transport, the transport and the point in its frame.
 type PlacedPoint = (Vec3, Option<(Entity, Vec3)>);
 
@@ -2294,15 +2308,9 @@ fn spell_go(
     // Our own OPEN_LOCK cast on a chest latches it here (the loot open's call, `0x80f6a0`).
     if self_guid.0 == Some(caster) {
         if let Some(go_guid) = go_target {
-            let is_open_lock = display.is_some_and(|d| d.open_lock.is_some());
-            let is_chest = index
-                .0
-                .get(&go_guid)
-                .and_then(|&e| stores.get(e).ok())
-                .is_some_and(|store| store.0.gameobject_type_id() == GO_TYPE_CHEST);
-            if is_open_lock && is_chest {
-                debug!("net: spell go — chest {go_guid:#x} becomes the loot target (kneel arm)");
-                loot_latch.0 = Some(go_guid);
+            let store = index.0.get(&go_guid).and_then(|&e| stores.get(e).ok());
+            if display.is_some_and(|d| d.open_lock.is_some()) {
+                arm_chest_loot(go_guid, store, loot_latch, ui);
             }
         }
     }
@@ -4520,6 +4528,28 @@ mod tests {
                 .cooldowns
                 .generation,
         )
+    }
+
+    /// A chest's open arms the latch and kneels us in its turn (`0x6d654b`), a door's neither.
+    #[test]
+    fn a_chests_open_kneels_our_base() {
+        const DOOR: i32 = 0;
+        for (kind, arms) in [(GO_TYPE_CHEST, true), (DOOR, false)] {
+            let mut world = World::new();
+            world.init_resource::<crate::ui_script::live::UiEvents>();
+            let me = world.spawn(SelfPlayer).id();
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                (kind as u32) << 8,
+            )]));
+            let mut latch = crate::ui_loot::LootLatch::default();
+            let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+            arm_chest_loot(9, Some(&store), &mut latch, &mut *ui);
+            assert_eq!(latch.0, arms.then_some(9));
+            crate::ui_script::live::fire_handler_events(&mut world);
+            let told = world.get::<crate::creature_anim::RepickCue>(me);
+            assert_eq!(told.is_some(), arms, "type {kind}");
+        }
     }
 
     /// Growl's shape: a 5 s recovery, no category.

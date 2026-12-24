@@ -97,6 +97,8 @@ pub(crate) enum CastBarEdge {
     ItemUnlocked(u64),
     /// A looted game object set ready inside the press (`0x70f7d0` at `0x58971c`).
     GameObjectReady(u64),
+    /// Our loot closed inside the press, whose clear re-picks our base (`0x6cede1`).
+    LootRepick,
     /// A cancelled cast's item, which the trade's enchanting item is released against, ahead of the cancel's send and end (`0x806258`).
     CastItemCancelled(u64),
     /// A refusal's line, shown where it is raised (`0x808200`).
@@ -169,6 +171,12 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
     fn ready_game_object(&mut self, guid: u64) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::GameObjectReady(guid));
+        }
+    }
+
+    fn loot_repicks(&mut self) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::LootRepick);
         }
     }
 
@@ -844,6 +852,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         crate::go_anim::ready_looted_go(world, guid);
         return;
     }
+    if matches!(edge, CastBarEdge::LootRepick) {
+        crate::creature_anim::repick_ours(world);
+        return;
+    }
     if let CastBarEdge::TradeSkillOpen(spell_id) = edge {
         crate::ui_tradeskill::set_trade_skill(world, spell_id);
         return;
@@ -1068,6 +1080,7 @@ fn edge_system(
         | CastBarEdge::ItemUseRest(_)
         | CastBarEdge::ItemUnlocked(_)
         | CastBarEdge::GameObjectReady(_)
+        | CastBarEdge::LootRepick
         | CastBarEdge::TradeSkillOpen(_)
         | CastBarEdge::CursorStop { .. }
         | CastBarEdge::RecastStop

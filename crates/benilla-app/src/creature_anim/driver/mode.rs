@@ -55,7 +55,7 @@ pub(super) struct Frame<'a> {
     pub(super) falls: bool,
     /// Whether the cast hold is a precast's and not a channel's.
     pub(super) precast: bool,
-    /// The raw loot flag, ours the open session.
+    /// Another unit's raw loot flag; our own session re-picks by its stamps alone.
     pub(super) loot_flag: bool,
     /// Whether the base's one-shot of this pass was asked for behind the pass's stand change.
     pub(super) kit_stands: bool,
@@ -135,8 +135,7 @@ pub(crate) struct PickKey {
     cast: Option<(u16, u8, u64)>,
     cast_start: Option<u16>,
     casting_over_movement: bool,
-    /// The loot kneel: the loot response, release and clear (`0x6d55a8`, `0x6d5a39`,
-    /// `0x6cede1`) and `UNIT_FLAG_LOOTING` (`0x73c391`), whatever else holds the kneel back.
+    /// `UNIT_FLAG_LOOTING` (`0x73c391`), whatever else holds the kneel back.
     loot_flag: bool,
     /// The mount create and destroy (`0x73d8f3`, `0x73d9fd`).
     mounted: bool,
@@ -157,11 +156,6 @@ pub(crate) struct PickKey {
 }
 
 impl PickKey {
-    /// The loot flag the last pick saw.
-    pub(super) fn loot_flag(&self) -> bool {
-        self.loot_flag
-    }
-
     /// The cast edge's stamp of the hold the last pick saw.
     pub(super) fn cast_seq(&self) -> Option<u64> {
         self.cast.map(|(_, _, seq)| seq)

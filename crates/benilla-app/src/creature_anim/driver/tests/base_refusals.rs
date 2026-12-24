@@ -2180,6 +2180,47 @@ fn a_seated_feign_or_dead_stand_state_lies_down_in_its_seat() {
     }
 }
 
+/// Our loot's kneel and its clear take their turn among a frame's plays (`0x6daf2e`, `0x6cede1`): the
+/// later of the loot and a kit has the base.
+#[test]
+fn our_loot_and_a_kit_of_one_pass_take_the_base_in_arrival_order() {
+    use crate::ui_loot::LootKneel;
+    let looter = |kneels| {
+        let mut rig = Rig::with_clips(&[(LOOT, 1.0, false)]);
+        rig.app.insert_resource(LootKneel(kneels));
+        rig.insert(crate::net::SelfPlayer);
+        if kneels {
+            rig.packet(ALWAYS, ());
+            rig.app.update();
+            assert_eq!(rig.base(), Some(LOOT));
+        }
+        rig
+    };
+    for kneels in [true, false] {
+        let settled = if kneels { LOOT } else { STAND };
+        for (loot_last, want) in [(true, settled), (false, WAVE)] {
+            let mut rig = looter(!kneels);
+            if !loot_last {
+                rig.packet(ALWAYS, ());
+            }
+            rig.queue(WAVE, false);
+            if loot_last {
+                rig.packet(ALWAYS, ());
+            }
+            rig.app.insert_resource(LootKneel(kneels));
+            rig.app.update();
+            assert_eq!(rig.base(), Some(want), "to {kneels}, last {loot_last}");
+        }
+        // The latch alone re-picks nothing (`0x6d56c8`).
+        let mut rig = looter(false);
+        rig.queue(WAVE, false);
+        rig.app.update();
+        rig.app.insert_resource(LootKneel(true));
+        rig.run(100);
+        assert_eq!(rig.base(), Some(WAVE), "a latch with no re-pick");
+    }
+}
+
 /// The end of a seat's lower start is the base's own (`0x748541`, `0x73b554`-`0x73b574`), its bit
 /// `0x20` clear: a pick with no anim leaves the torso as it is, an empty one too (`0x738ec3`), and the
 /// seat's upper anim takes it.

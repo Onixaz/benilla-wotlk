@@ -1448,12 +1448,14 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
     app.world_mut()
         .resource_mut::<crate::ui_loot::LootKneel>()
         .0 = true;
+    crate::creature_anim::repick_ours(app.world_mut());
     app.update();
     assert_eq!(gait(&app), Some(50), "the armed latch kneels the self unit");
 
     app.world_mut()
         .resource_mut::<crate::ui_loot::LootKneel>()
         .0 = false;
+    crate::creature_anim::repick_ours(app.world_mut());
     app.update();
     assert_eq!(
         gait(&app),
