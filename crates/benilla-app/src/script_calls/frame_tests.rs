@@ -2516,6 +2516,76 @@ fn a_select_from_a_use_glyph_listener_applies_inside_it() {
     assert_eq!(selected, Some(NEW));
 }
 
+/// The `(item, wire slot)` uses sent for a glyph whose `USE_GLYPH` listener puts another copy in its
+/// slot, the glyph itself `moved` to the second one or gone.
+fn glyph_uses_after_listener(rig: &mut Rig, moved: bool) -> Vec<(u64, u8)> {
+    use benilla_protocol::{field::FIELD_PLAYER_PACK_SLOT_1 as PACK, ObjectFields};
+    rig.water_in_the_backpack();
+    rig.retemplate(|t| t.class = 16);
+    let world = rig.app.world_mut();
+    let other = WATER_GUID + 1;
+    crate::items::test_spawn_item(
+        world,
+        other,
+        ObjectFields::from_pairs(&[(benilla_protocol::field::FIELD_OBJECT_ENTRY, WATER)]),
+        false,
+    );
+    let me = world.resource::<GuidIndex>().0[&ME];
+    let lua = world.non_send_resource::<UiScript>().lua();
+    let replace = lua
+        .create_function(move |_, ()| {
+            crate::ui_script::safe_world::with_world(|world| {
+                let second = if moved { WATER_GUID } else { 0 };
+                world
+                    .get_mut::<ObjectStore>(me)
+                    .unwrap()
+                    .0
+                    .merge(ObjectFields::from_pairs(&[
+                        (PACK, other as u32),
+                        (PACK + 1, (other >> 32) as u32),
+                        (PACK + 2, second as u32),
+                        (PACK + 3, (second >> 32) as u32),
+                    ]));
+            })
+            .expect("the listener has the world");
+            Ok(())
+        })
+        .unwrap();
+    lua.globals().set("ReplaceGlyph", replace).unwrap();
+    rig.lent(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("USE_GLYPH")
+        f:SetScript("OnEvent", function() ReplaceGlyph() end)
+        UseContainerItem(0, 1)"#,
+    );
+    rig.sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ClientCommand::UseItem {
+                item_guid, slot, ..
+            } => Some((item_guid, slot)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The use keeps the item across the listener (`0x5d8ae1`), even when another copy takes its slot.
+#[test]
+fn a_use_glyph_listener_moves_the_glyph_to_the_second_slot() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    assert_eq!(
+        glyph_uses_after_listener(&mut rig, true),
+        [(WATER_GUID, 24)]
+    );
+}
+
+/// A glyph no longer ours is not used, nor is the copy now in its slot.
+#[test]
+fn a_use_glyph_listener_removes_the_glyph_from_our_bags() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    assert_eq!(glyph_uses_after_listener(&mut rig, false), []);
+}
+
 /// The direct use runs after `USE_GLYPH`'s listeners (`0x5d8ad3` before `0x5d8ae3` -> `0x708c20`): the listener's cast goes out first and the use meets its GCD.
 #[test]
 fn a_use_glyph_listeners_cast_sends_before_the_glyphs_use() {
