@@ -33,6 +33,9 @@ pub struct DecalFrame {
     /// Vertical bounds relative to `center.y` (`min_y` below, `max_y` above).
     pub min_y: f32,
     pub max_y: f32,
+    /// Whether the faces that point down take the decal too: bit `0x4` of the mode the reference's
+    /// caller passes its projector. Liquid surfaces take one either way ([`LiquidDecal`]).
+    pub down_faces: bool,
 }
 
 impl DecalFrame {
@@ -55,6 +58,11 @@ impl DecalFrame {
                 self.center.z + z * self.cos - x * self.sin,
             )
         })
+    }
+
+    /// Whether a face takes the decal by the way it points.
+    fn takes(&self, tri: [Vec3; 3]) -> bool {
+        self.down_faces || faces_up_or_out(tri)
     }
 
     /// In-frame horizontal coordinates of a world point (the same −θ rotation the UVs use).
@@ -116,14 +124,17 @@ pub(crate) fn project_decal(
     }
     let start = out.len();
     for_each_surface_tri(surfaces, &frame.gather_aabb(), |tri| {
-        emit_tri(out, tri, frame, &alpha, &uv);
+        if frame.takes(tri) {
+            emit_tri(out, tri, frame, &alpha, &uv);
+        }
     });
     out.len() > start
 }
 
-/// Whether a face takes ground decals by the way it points: the reference drops the ones that face
-/// down (`0x7e34bd`-`0x7e34de`), so a storey's underside shows none of what stands on it. An upright
-/// face stays; the tolerance keeps one whose world corners rounded it a hair downwards.
+/// Whether a face does not point down. Without bit `0x4` of its mode (`0x7e3388`, `0x7e3086`) the
+/// reference's projector drops the ones that do (`0x7e34bd`-`0x7e34de`, `0x7e31f1`-`0x7e3212`), so a
+/// storey's underside shows none of what stands on it. An upright face stays; the tolerance keeps
+/// one whose world corners rounded it a hair downwards.
 fn faces_up_or_out([a, b, c]: [Vec3; 3]) -> bool {
     let normal = (b - a).cross(c - a);
     normal.y >= -0.01 * normal.length()
@@ -137,11 +148,7 @@ fn for_each_surface_tri(
 ) {
     for collider in surfaces {
         // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
-        for_each_collider_tri(collider, gather, |tri| {
-            if faces_up_or_out(tri) {
-                f(tri);
-            }
-        });
+        for_each_collider_tri(collider, gather, &mut f);
     }
 }
 
@@ -205,7 +212,8 @@ fn emit_tri(
 }
 
 /// The receiving triangles around a decal that grows, slides or spins, gathered over a box larger
-/// than it needs, so most frames re-clip without walking the surfaces.
+/// than it needs, so most frames re-clip without walking the surfaces. It holds no face that points
+/// down: the ground effects it serves pass the reference's projector mode 0 or 2 (`0x77f52c`).
 #[derive(Default)]
 pub(crate) struct GroundPatch {
     tris: Vec<[Vec3; 3]>,
@@ -232,7 +240,11 @@ impl GroundPatch {
             let half = need.half_extents() * Self::MARGIN;
             let wide = ParryAabb::new(need.center() - half, need.center() + half);
             self.tris.clear();
-            for_each_surface_tri(surfaces, &wide, |tri| self.tris.push(tri));
+            for_each_surface_tri(surfaces, &wide, |tri| {
+                if faces_up_or_out(tri) {
+                    self.tris.push(tri);
+                }
+            });
             self.covers = Some((wide, surface_count));
             return true;
         }
@@ -243,7 +255,7 @@ impl GroundPatch {
         &self.tris
     }
 
-    /// [`project_decal`] through the patch.
+    /// [`project_decal`] through the patch, for a frame that takes no face that points down.
     pub(crate) fn project(
         &mut self,
         out: &mut Vec<EffectVertex>,
@@ -256,6 +268,7 @@ impl GroundPatch {
         if frame.is_empty() {
             return;
         }
+        debug_assert!(!frame.down_faces, "the patch holds none");
         self.cover(surfaces, surface_count, frame.gather_aabb());
         for &tri in &self.tris {
             emit_tri(out, tri, frame, &alpha, &uv);
@@ -371,7 +384,7 @@ impl ObjectDecal<'_, '_> {
         project_decal(out, &self.world.surfaces, frame, &alpha, &uv);
         for (surface, tf) in &self.objects {
             for_each_posed_tri(&surface.0, &tf, &gather, |tri| {
-                if faces_up_or_out(tri) {
+                if frame.takes(tri) {
                     emit_tri(out, tri, frame, &alpha, &uv);
                 }
             });
@@ -392,7 +405,8 @@ impl ObjectDecal<'_, '_> {
     }
 }
 
-/// Projects decals onto the liquid surfaces, which the blob shadow lands on beside the ground.
+/// Projects decals onto the liquid surfaces, which the blob shadow lands on beside the ground,
+/// whichever way their faces point.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct LiquidDecal<'w, 's> {
     /// A building's pool holds its surface in the building's space, a terrain's in the world's. Both
@@ -448,6 +462,7 @@ mod tests {
             max_z: 1.0,
             min_y: -1.0,
             max_y: 1.0,
+            down_faces: false,
         }
     }
 
@@ -524,6 +539,7 @@ mod tests {
                 max_z: half,
                 min_y: -2.0 * half,
                 max_y: 2.0 * half,
+                down_faces: false,
             };
             let before = patch.covers.map(|(b, _)| b);
             let (mut kept, mut fresh) = (Vec::new(), Vec::new());
@@ -584,9 +600,10 @@ mod tests {
         assert!(out.iter().all(|v| (v.pos[1] - 0.25).abs() < 1e-5));
     }
 
-    /// A storey takes a decal on its floor and its wall, and none on its underside.
+    /// A storey takes a decal on its floor and its wall, and on its underside only from a caller
+    /// that keeps the faces that point down (`0x7e3388`), which a kept patch never does.
     #[test]
-    fn a_face_that_points_down_takes_no_decal() {
+    fn a_face_that_points_down_takes_only_a_decal_that_keeps_it() {
         use bevy::ecs::system::SystemState;
         let (a, b, c) = (
             Vec3::ZERO,
@@ -594,6 +611,7 @@ mod tests {
             Vec3::new(0.5, 0.0, 0.0),
         );
         let up = Vec3::new(0.0, 0.5, 0.0);
+        // By a decal that drops them, by one that keeps them, and through a patch.
         let taken = |tri: [Vec3; 3]| {
             let mut world = World::new();
             world.spawn((
@@ -603,12 +621,24 @@ mod tests {
             let mut state: SystemState<Query<&Collider, With<GroundDecalSurface>>> =
                 SystemState::new(&mut world);
             let surfaces = state.get(&world);
+            let [drops, keeps] = [false, true].map(|down_faces| {
+                let frame = DecalFrame {
+                    down_faces,
+                    ..frame()
+                };
+                let mut out = Vec::new();
+                project_decal(&mut out, &surfaces, &frame, |_| 1.0, |x, z| [x, z])
+            });
             let mut out = Vec::new();
-            project_decal(&mut out, &surfaces, &frame(), |_| 1.0, |x, z| [x, z])
+            let mut patch = GroundPatch::default();
+            patch.project(&mut out, &surfaces, 1, &frame(), |_| 1.0, |x, z| [x, z]);
+            [drops, keeps, !out.is_empty()]
         };
-        assert!(taken([a, b, c]), "a floor");
-        assert!(!taken([a, c, b]), "its underside");
-        assert!(taken([a, b, up]) && taken([a, up, b]), "a wall, either way");
+        assert_eq!(taken([a, b, c]), [true; 3], "a floor");
+        assert_eq!(taken([a, c, b]), [false, true, false], "its underside");
+        for wall in [[a, b, up], [a, up, b]] {
+            assert_eq!(taken(wall), [true; 3], "a wall, either way");
+        }
     }
 
     #[test]
@@ -644,7 +674,7 @@ mod tests {
                 .with_scale(Vec3::splat(2.0)),
         ));
         // The model's long axis turned onto z: 4 wide on x, 16 long on z, its top at y 12.
-        let project = |center: Vec3| {
+        let project = |center: Vec3, down_faces: bool| {
             move |decals: ObjectDecal| {
                 let frame = DecalFrame {
                     center,
@@ -652,6 +682,7 @@ mod tests {
                     max_x: 3.0,
                     min_z: -3.0,
                     max_z: 3.0,
+                    down_faces,
                     ..frame()
                 };
                 let mut out = Vec::new();
@@ -661,7 +692,7 @@ mod tests {
             }
         };
         let on = world
-            .run_system_once(project(Vec3::new(50.0, 12.0, -24.0)))
+            .run_system_once(project(Vec3::new(50.0, 12.0, -24.0), false))
             .unwrap();
         let (lo, hi) = on.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| {
             (lo.min(p), hi.max(p))
@@ -670,9 +701,12 @@ mod tests {
         assert!(hi.distance(Vec3::new(52.0, 12.0, -22.0)) < 1e-3, "{hi}");
         // Above it and beside it: nothing to land on.
         for off in [Vec3::new(50.0, 14.0, -24.0), Vec3::new(60.0, 12.0, -24.0)] {
-            assert!(world.run_system_once(project(off)).unwrap().is_empty());
+            assert!(world
+                .run_system_once(project(off, false))
+                .unwrap()
+                .is_empty());
         }
-        // Turned over in place, its face points down.
+        // Turned over in place, its face points down: only a decal that keeps those lands on it.
         let mut poses = world.query::<&mut Transform>();
         *poses.single_mut(&mut world).unwrap() = Transform::from_xyz(50.0, 14.0, -30.0)
             .with_rotation(
@@ -680,8 +714,10 @@ mod tests {
                     * Quat::from_rotation_x(std::f32::consts::PI),
             )
             .with_scale(Vec3::splat(2.0));
-        let under = world.run_system_once(project(Vec3::new(50.0, 12.0, -24.0)));
-        assert!(under.unwrap().is_empty());
+        for keeps in [false, true] {
+            let under = project(Vec3::new(50.0, 12.0, -24.0), keeps);
+            assert_eq!(!world.run_system_once(under).unwrap().is_empty(), keeps);
+        }
         // Every other decal lands on the map alone.
         let map_only = |decals: WorldDecal| {
             let at = DecalFrame {

@@ -169,6 +169,8 @@ pub(super) fn update_reticle(
             max_z: radius,
             min_y: -RETICLE_VERT,
             max_y: RETICLE_VERT,
+            // Mode 5 (`0x4f8cd3`).
+            down_faces: true,
         };
         decals.project(
             &mut state.verts,
@@ -403,6 +405,30 @@ mod tests {
             .enter(2120, CastCommit::Spell, 0x0080);
         let (state, _) = layer_update(&mut world);
         assert_eq!(state, (ReticleCell::NotDrawn, false));
+    }
+
+    /// The reticle keeps the faces that point down (mode 5 at `0x4f8cd3`, bit `0x4` tested at
+    /// `0x7e3388`): a ceiling within its two yards takes it beside the ground.
+    #[test]
+    fn the_reticle_lands_on_a_face_that_points_down() {
+        let mut world = scene(0x0040);
+        world.spawn((
+            GroundDecalSurface,
+            Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, 1.0, -9.0),
+                    Vec3::new(9.0, 1.0, -9.0),
+                    Vec3::new(0.0, 1.0, 9.0),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        assert!(pass(&mut world, true));
+        let verts = &world.resource::<ReticleState>().verts;
+        for height in [0.0, 1.0] {
+            let on = |v: &EffectVertex| (v.pos[1] - height).abs() < 1e-3;
+            assert!(verts.iter().any(on), "at {height}");
+        }
     }
 
     /// Whether one pass draws the reticle for the targeting `word`, the world frame holding the

@@ -125,6 +125,8 @@ impl ShadowKey {
             max_z,
             min_y: -half_v * (5.0 / 3.0),
             max_y: half_v,
+            // Mode 0 (`0x7e499f`).
+            down_faces: false,
         }
     }
 }
@@ -1198,6 +1200,26 @@ mod tests {
         let at = |end: f32| wall.iter().any(|v| (v.color[0] - end).abs() < 1e-4);
         assert!(at(0.0) && at(1.0), "both ends of the box");
         assert!(wall.iter().all(|v| v.color[3] == 1.0), "the unit's alpha");
+    }
+
+    /// A ceiling within the blob's box takes no shadow: the blob passes mode 0 (`0x7e499f`), without
+    /// the bit that keeps the faces that point down.
+    #[test]
+    fn the_blob_leaves_out_a_face_that_points_down() {
+        let (mut app, _) = blob_scene();
+        app.world_mut().spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, 0.5, -9.0),
+                    Vec3::new(9.0, 0.5, -9.0),
+                    Vec3::new(0.0, 0.5, 9.0),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        let verts = blob_verts(&mut app);
+        assert!(verts.iter().all(|v| v.pos[1].abs() < 1e-3), "the ground");
     }
 
     /// A wading unit's shadow lies on the water's surface too, not on the bed alone (`0x7e49a1`).
