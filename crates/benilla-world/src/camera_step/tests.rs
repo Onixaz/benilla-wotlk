@@ -346,7 +346,8 @@ fn a_camera_at_rest_is_not_marked_changed() {
     assert_eq!(app.world().resource::<Marked>().0, [1, 1, 0, 1], "resized");
 }
 
-/// A parented camera's pose is left to Bevy: a child's local `Transform` is not a world pose.
+/// A parented camera's pose is its parent's tree's to set: a child's local `Transform` is not a
+/// world pose.
 #[test]
 fn a_parented_cameras_pose_is_left_alone() {
     let mut app = step_app();

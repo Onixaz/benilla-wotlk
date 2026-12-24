@@ -2,7 +2,7 @@
 //! and view in the world update behind its seat (`0x5fe880` at `0x4fa812`), its viewport in the
 //! world render ahead of the scene (`0x681f60` at `0x4f905a`, `0x77eff0` at `0x4f909f`), every
 //! other camera by its own step. Every frame of the rig also ends in the check that each drawing
-//! camera holds what Bevy's camera and frustum passes derive (`pass_now::camera_check`).
+//! camera holds what its target, lens and pose derive (`drawn_frame::camera_check`).
 
 use bevy::camera::primitives::Frustum;
 use bevy::camera::{Camera, Projection, RenderTarget};
@@ -392,7 +392,6 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
         "::occlusion::build_occlusion_queries",
         "::doodad_anim::gate_doodad_anim",
         "::wdl::cull_horizon_areas",
-        "bevy_camera::visibility::update_frusta",
         "::scene_draw::world_view::fill_world_views",
     ] {
         for step in [
@@ -404,9 +403,18 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
     }
 }
 
-/// Bevy's camera pass runs in no schedule of the client: each camera's own step sets it.
+/// Bevy's camera and frustum passes and its transform propagation run in no schedule of the client:
+/// each camera's own step sets it, and a model's place is its parent's times its own, once, in the
+/// animate (`0x82f30d`-`0x82f318`).
 #[test]
-fn the_engines_camera_pass_is_in_no_schedule() {
+fn the_engines_camera_and_transform_passes_are_in_no_schedule() {
+    const GONE: [&str; 5] = [
+        "camera::camera_system",
+        "visibility::update_frusta",
+        "::sync_simple_transforms",
+        "::mark_dirty_trees",
+        "::propagate_parent_transforms",
+    ];
     let app = headless_client();
     let mut named = 0;
     let mut found = Vec::new();
@@ -414,8 +422,8 @@ fn the_engines_camera_pass_is_in_no_schedule() {
         for (_, system, _) in schedule.graph().systems.iter() {
             let name = system.name().to_string();
             named += usize::from(name.contains("::"));
-            if name.ends_with("camera::camera_system") {
-                found.push(format!("{label:?}"));
+            if GONE.iter().any(|gone| name.ends_with(gone)) {
+                found.push(format!("{label:?}: {name}"));
             }
         }
     }

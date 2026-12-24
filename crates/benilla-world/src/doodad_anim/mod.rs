@@ -348,7 +348,7 @@ fn apply_host_sequence(
 }
 
 /// On the anim root of a prop that rides a moving entity (a transport's cargo): the gate's sphere
-/// in the root's model frame, placed through the root's propagated world each frame. Such a prop
+/// in the root's model frame, placed through the root's place each frame. Such a prop
 /// bakes no world point, so its [`DoodadAnimHost::fade`] is only host-relative there.
 #[derive(Component, Clone, Copy, Debug)]
 #[component(storage = "SparseSet")]
@@ -781,14 +781,13 @@ pub struct DoodadAnimPlugin;
 
 impl Plugin for DoodadAnimPlugin {
     fn build(&self, app: &mut App) {
-        // The animate's batch-alpha lane follows the advance and the key handlers, which run
-        // before the pose post-passes (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
+        // The animate's batch-alpha lane follows the advance and the key handlers
+        // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
         app.configure_sets(
             PostUpdate,
             crate::schedule::ModelAlphaSet
                 .in_set(crate::schedule::WorldWork::Scene)
-                .after(bevy::app::AnimationSystems)
-                .before(crate::rig_anim::PosePost),
+                .after(bevy::app::AnimationSystems),
         );
         app.init_resource::<UvAnimMaterials>();
         app.init_resource::<crate::scene_doodads::SceneDoodads>();
@@ -1580,12 +1579,8 @@ mod tests {
         let node = AnimationNodeIndex::new(1);
         let mut player = AnimationPlayer::default();
         player.play(node).repeat();
-        let joint = app.world_mut().spawn(Transform::default()).id();
-        let drive = GlobalSeqDrive::new(
-            &anims(Vec::new(), None, true).global_bones,
-            &[Entity::PLACEHOLDER, joint],
-        )
-        .expect("one gseq bone maps");
+        let drive = GlobalSeqDrive::new_rig(&anims(Vec::new(), None, true).global_bones, 2)
+            .expect("one gseq bone maps");
         let host = app
             .world_mut()
             .spawn((

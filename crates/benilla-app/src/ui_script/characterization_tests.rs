@@ -595,8 +595,9 @@ impl Rig {
         );
 
         let mut app = crate::game_plugins::schedule_tests::headless_client();
-        // Every rig frame ends in the check that the render's writes drew this frame.
-        crate::pass_now::frame_check::install(&mut app);
+        // Every rig frame ends in the check that every node and view is drawn where this frame's
+        // writes put it.
+        crate::drawn_frame::frame_check::install(&mut app);
         // A stub device, so every main-world system that makes GPU resources (the world store's light
         // buffer, the model and portrait targets) runs, and the world store opens the install's
         // tables; nothing renders. A system whose parameter is still missing panics the frame.

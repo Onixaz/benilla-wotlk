@@ -727,7 +727,7 @@ impl HitUnits<'_, '_> {
                     continue;
                 };
                 let sk = posed_parts(kids, &self.parts, &self.shown, is_self);
-                // The skinning matrices of one skeleton's parts, as of last frame's propagated pose.
+                // The skinning matrices of one skeleton's parts, as of last frame's pose.
                 // A model whose every skinned batch is at alpha 0 stays in the list with none: its
                 // billboard batches may still be drawn (a dead ghost's hood, `Ghost.m2`).
                 let palette = match sk.first() {
@@ -1814,6 +1814,7 @@ mod tests {
                 fov: 1.0,
                 ..default()
             }),
+            Transform::from_xyz(0.0, 0.0, 10.0),
             GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 10.0)),
             WorldCamera,
         ));
@@ -1831,9 +1832,11 @@ mod tests {
 
         let mut app = App::new();
         app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .init_resource::<Time>()
             .init_resource::<Time<bevy::time::Real>>()
             .init_resource::<benilla_world::lighting::PropProbes>();
         benilla_world::rig_palette::plugin(&mut app);
+        benilla_world::rig_anim::plugin(&mut app);
         pick_world_in(app.world_mut());
         let world = app.world_mut();
         world.insert_resource(fx::factions());
@@ -1918,10 +1921,7 @@ mod tests {
 
         // The seat the rig hangs from, apart from the unit's own frame.
         let anchor = world
-            .spawn((
-                Transform::default(),
-                GlobalTransform::from_translation(seat),
-            ))
+            .spawn((Transform::from_translation(seat), Visibility::default()))
             .id();
         let unit = world
             .spawn((
@@ -1939,17 +1939,9 @@ mod tests {
                 benilla_world::rig_anim::RigPose::new(anchor, &skeleton),
             ))
             .id();
-        let joints = {
-            let mut commands = world.commands();
-            benilla_world::rig_palette::spawn_joints(&mut commands, anchor, unit, &skeleton)
-        };
-        world.flush();
-        world
-            .entity_mut(joints[0])
-            .insert(GlobalTransform::from_translation(seat));
-        let skin = benilla_world::rig_palette::RigSkin::allocate(
+        let skin = benilla_world::rig_palette::RigSkin::allocate_bones(
             &mut world.resource_mut::<benilla_world::rig_palette::RigPalettes>(),
-            joints,
+            1,
             ibp,
         )
         .expect("a fresh palette has room");
@@ -1960,7 +1952,7 @@ mod tests {
             benilla_world::rig_palette::RigPart(unit),
             Visibility::Inherited,
         ));
-        // The palette is written from the joints' globals, as each frame's compose leaves them.
+        // The frame's animate writes the palette.
         app.update();
         unit
     }

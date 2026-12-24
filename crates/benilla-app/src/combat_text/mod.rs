@@ -141,7 +141,7 @@ pub(crate) fn float_combat_text(
     mut texts: ResMut<WorldTexts>,
     time: Res<Time>,
     transforms: Query<&Transform, crate::portrait::NotBooth>,
-    // This frame's Transform, not last frame's propagated GlobalTransform, so the text does not
+    // This frame's Transform, not last frame's GlobalTransform, so the text does not
     // lag a moving camera; the world camera is a root entity, so `GlobalTransform::from` is exact.
     camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::portrait::NotBooth)>,
     view: Res<benilla_world::camera_step::WorldViewRect>,

@@ -454,8 +454,8 @@ fn run_warm_pass(
             &light.0,
         );
         info!("pipeline warm: menagerie up ({count} variants, {WARM_REVEAL_PER_FRAME}/frame)");
-        // Spawned after the transform pass: every tree the menagerie lands in takes its frames
-        // and poses, and the twin cameras their targets and lenses, for this frame's draw.
+        // Spawned after the scene's animate: every tree the menagerie lands in is posed, and the
+        // twin cameras take their targets and lenses, for this frame's draw.
         let (anchors, twins) = (
             warm.anchors.clone(),
             [warm_booth.0, warm_frame.0, warm_ortho.0],
@@ -466,11 +466,9 @@ fn run_warm_pass(
             roots.extend(anchors);
             roots.sort();
             roots.dedup();
-            for root in roots {
-                crate::pass_now::place_in(world, root);
-            }
+            crate::model_frame::pose_scene_in(world, &roots, &[]);
             for twin in twins {
-                crate::pass_now::refresh_view_in(world, twin);
+                fit_twin(world, twin);
             }
         });
         return;
@@ -659,6 +657,26 @@ fn record_warmed_views(mut warm: ResMut<WarmPass>, cams: AnchorViewQuery) {
         if !warm.warming_views.contains(&class) {
             warm.warming_views.push(class);
         }
+    }
+}
+
+/// A twin camera's target size, fitted lens and frustum, set as it is spawned.
+fn fit_twin(world: &mut World, twin: Entity) {
+    let target = benilla_world::camera_step::target_in(world, twin);
+    let mut views = world.query::<(
+        &mut Camera,
+        &mut Projection,
+        &GlobalTransform,
+        &mut bevy::camera::primitives::Frustum,
+    )>();
+    if let Ok((mut camera, mut lens, global, mut frustum)) = views.get_mut(world, twin) {
+        benilla_world::camera_step::set_camera(
+            &mut camera,
+            &mut lens,
+            global,
+            &mut frustum,
+            target,
+        );
     }
 }
 

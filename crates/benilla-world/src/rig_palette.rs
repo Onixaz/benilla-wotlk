@@ -10,14 +10,12 @@ use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
 use bevy::math::Affine3A;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
-use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::renderer::RenderQueue;
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::mesh_tag::MAX_RIG_SLOTS;
-use crate::vis_chain::VisChainOnly;
 
 /// Bone capacity across every live rig, about twice a Lower Blackrock Spire census (~61 k).
 /// Mirrored by `wow_model.wgsl`'s region declaration: keep in sync.
@@ -241,14 +239,11 @@ pub(crate) fn rig_rows_into(
     }));
 }
 
-fn rebase(mut world: Affine3A, origin: Vec3) -> Affine3A {
-    world.translation -= bevy::math::Vec3A::from(origin);
-    world
-}
-
-/// [`rebase`] for a `GlobalTransform`.
+/// `g` measured from `origin`.
 pub(crate) fn rebase_global(g: GlobalTransform, origin: Vec3) -> GlobalTransform {
-    GlobalTransform::from(rebase(g.affine(), origin))
+    let mut world = g.affine();
+    world.translation -= bevy::math::Vec3A::from(origin);
+    GlobalTransform::from(world)
 }
 
 /// The origin a rig's rows are measured from, its root's world translation: the rebase's one
@@ -303,7 +298,7 @@ impl RigPalettes {
             self.free_ranges[i] = (base + bones, len - bones);
         }
         // Zero the range: a reused spare buffer may hold a previous occupant's pose, and
-        // `write_rig`, `write_rider` and `computed_rigs` read a new rig's rows as zero.
+        // `write_rider` and `computed_rigs` read a new rig's rows as zero.
         let (r0, r1) = (3 * base as usize, 3 * (base + bones) as usize);
         let wm = self.bone_watermark();
         let rows = rows_make_mut(
@@ -392,47 +387,7 @@ impl RigPalettes {
         }
     }
 
-    /// Rewrite one rig's rows from its joints' globals relative to `origin`, the holder's
-    /// translation; propagated in absolute space, they keep the rounding propagation spent.
-    fn write_rig(
-        &mut self,
-        rig: &RigSkin,
-        ibp: &[Mat4],
-        origin: Vec3,
-        worlds: &Query<Ref<GlobalTransform>>,
-    ) {
-        let (slot, base, joints) = (rig.slot, rig.base, &rig.joints);
-        let n = (joints.len().min(ibp.len()) as u32).min(rig.len);
-        self.cost_rows += n;
-        self.set_origin(slot, origin);
-        let wm = self.bone_watermark();
-        let rows = rows_make_mut(
-            &mut self.rows,
-            &mut self.spare,
-            &mut self.since_swap,
-            wm,
-            (3 * base as usize, 3 * (base + n) as usize),
-            &mut self.cost_copies,
-            &mut self.cost_copy_us,
-        );
-        for b in 0..n as usize {
-            let Ok(g) = worlds.get(joints[b]) else {
-                continue; // a torn-down joint keeps its last rows
-            };
-            let m = rebase(g.affine(), origin) * Affine3A::from_mat4(ibp[b]);
-            let (m3, t) = (m.matrix3, m.translation);
-            let r = 3 * (base as usize + b);
-            rows[r] = [m3.x_axis.x, m3.y_axis.x, m3.z_axis.x, t.x];
-            rows[r + 1] = [m3.x_axis.y, m3.y_axis.y, m3.z_axis.y, t.y];
-            rows[r + 2] = [m3.x_axis.z, m3.y_axis.z, m3.z_axis.z, t.z];
-        }
-        if n > 0 {
-            let mirrored = self.mirrored.get(slot as usize).copied().unwrap_or(false);
-            self.dirty.push((base, n, mirrored));
-        }
-    }
-
-    /// The collapsed lane's row write, `frame × ibp` over frames the world pass composed from a
+    /// A rig's row write, `frame × ibp` over frames composed from a
     /// zero-translation root, so the rows are exact at rig scale.
     pub(crate) fn write_rig_worlds(
         &mut self,
@@ -740,21 +695,20 @@ impl RigPalettes {
 #[component(storage = "SparseSet")]
 pub struct RigStarved;
 
-/// A registered rig, on the entity that owns its pose: its palette slot, joint entities and inverse
-/// bindposes. The slot is freed `on_replace`, not `on_remove`, because a gear or display rebuild
-/// overwrites this component on the same entity, and `on_remove` does not fire on an overwrite.
+/// A registered rig, on the entity that owns its pose: its palette slot and inverse bindposes. The
+/// slot is freed `on_replace`, not `on_remove`, because a gear or display rebuild overwrites this
+/// component on the same entity, and `on_remove` does not fire on an overwrite.
 #[derive(Component)]
 #[component(on_replace = free_rig_skin)]
 pub struct RigSkin {
     pub slot: u16,
     base: u32,
     len: u32,
-    pub(crate) joints: Vec<Entity>,
     pub(crate) ibp: Handle<SkinnedMeshInverseBindposes>,
 }
 
 impl RigSkin {
-    /// The rig's allocated bone count; the collapsed lane has no joint list to measure.
+    /// The rig's allocated bone count.
     pub fn bones(&self) -> u32 {
         self.len
     }
@@ -765,13 +719,13 @@ impl RigSkin {
         &self.ibp
     }
 
-    /// Allocate a rig for the collapsed lane, written by [`RigPalettes::write_rig_worlds`].
+    /// Allocate a rig; `None` when full, and the caller renders the bind pose.
     pub fn allocate_bones(
         palettes: &mut RigPalettes,
         bones: u32,
         ibp: Handle<SkinnedMeshInverseBindposes>,
     ) -> Option<Self> {
-        Self::allocate_inner(palettes, bones, 0, Vec::new(), ibp)
+        Self::allocate_inner(palettes, bones, 0, ibp)
     }
 
     /// [`Self::allocate_bones`] for a body that wears gear: `riders` rows after its bones, one per
@@ -783,24 +737,13 @@ impl RigSkin {
         riders: u32,
         ibp: Handle<SkinnedMeshInverseBindposes>,
     ) -> Option<Self> {
-        Self::allocate_inner(palettes, bones, riders, Vec::new(), ibp)
-    }
-
-    /// Allocate a rig over live joints; `None` when full, and the caller renders the bind pose.
-    pub fn allocate(
-        palettes: &mut RigPalettes,
-        joints: Vec<Entity>,
-        ibp: Handle<SkinnedMeshInverseBindposes>,
-    ) -> Option<Self> {
-        let bones = joints.len() as u32;
-        Self::allocate_inner(palettes, bones, 0, joints, ibp)
+        Self::allocate_inner(palettes, bones, riders, ibp)
     }
 
     fn allocate_inner(
         palettes: &mut RigPalettes,
         bones: u32,
         riders: u32,
-        joints: Vec<Entity>,
         ibp: Handle<SkinnedMeshInverseBindposes>,
     ) -> Option<Self> {
         match palettes.alloc_with_riders(bones, riders) {
@@ -808,7 +751,6 @@ impl RigSkin {
                 slot,
                 base,
                 len: bones,
-                joints,
                 ibp,
             }),
             None => {
@@ -847,58 +789,9 @@ fn free_rig_skin(mut world: DeferredWorld, ctx: HookContext) {
     }
 }
 
-/// On every joint entity: the rig root whose palette it feeds, for the change sweep.
-#[derive(Component)]
-pub(crate) struct RigJoint(pub(crate) Entity);
-
 /// On every skinned part: the rig root, for CPU readers such as the mouseover picker.
 #[derive(Component)]
 pub struct RigPart(pub Entity);
-
-/// PostUpdate, after the billboard joint pass (the last joint-world writer): rewrite the rows of
-/// every rig with a joint whose `GlobalTransform` changed.
-fn compute_rig_palettes(
-    changed: Query<&RigJoint, Changed<GlobalTransform>>,
-    rigs: Query<&RigSkin>,
-    scene: crate::scene_draw::SceneShown,
-    mut gone: RemovedComponents<RigSkin>,
-    worlds: Query<Ref<GlobalTransform>>,
-    ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
-    mut palettes: ResMut<RigPalettes>,
-    // Rigs that moved undrawn: written on the frame they draw, from that frame's joints.
-    mut stale: Local<bevy::ecs::entity::EntityHashSet>,
-) {
-    for root in gone.read() {
-        stale.remove(&root);
-    }
-    let mut dirty_rigs: HashSet<Entity> = changed.iter().map(|j| j.0).collect();
-    dirty_rigs.extend(stale.iter().filter(|&&e| scene.posed(e)));
-    for root in dirty_rigs {
-        let Ok(rig) = rigs.get(root) else {
-            continue; // allocation failed at spawn (bind-pose fallback) or already torn down
-        };
-        // The palette of a rig hidden, or left out by this frame's cull and out of the shadow maps'
-        // reach, feeds no draw: 12340 poses what its culls linked (`0x821a20`). A holder outside the
-        // scene (a booth's) counts as drawn.
-        if !scene.posed(root) {
-            stale.insert(root);
-            continue;
-        }
-        stale.remove(&root);
-        let Some(ibp) = ibps.get(&rig.ibp) else {
-            continue;
-        };
-        // The holder's translation is the origin, so the rows come out rig-sized; any origin is
-        // correct and only precision cares, so a holder mid-teardown falls back to the map's.
-        let origin = rebase_origin(
-            worlds
-                .get(root)
-                .map(|g| g.translation())
-                .unwrap_or_default(),
-        );
-        palettes.write_rig(rig, ibp, origin, &worlds);
-    }
-}
 
 /// The render-world mirror: `Arc` bumps and the frame's dirty ranges.
 #[derive(Resource, Clone, ExtractResource)]
@@ -950,7 +843,7 @@ fn begin_rig_palette_frame(mut palettes: ResMut<RigPalettes>) {
     palettes.frame = palettes.frame.wrapping_add(1);
 }
 
-/// Main world, after the compute: hand the frame's dirty ranges and the shared rows to extraction.
+/// Main world, after the riders: hand the frame's dirty ranges and the shared rows to extraction.
 fn publish_rig_palettes(mut palettes: ResMut<RigPalettes>, mut out: ResMut<RigPaletteExtract>) {
     publish_into(&mut palettes, &mut out);
 }
@@ -1249,19 +1142,11 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (
-                compute_rig_palettes,
-                crate::rig_rider::write_rig_riders,
-                publish_rig_palettes,
-            )
+            (crate::rig_rider::write_rig_riders, publish_rig_palettes)
                 .chain()
                 // The world render's slot (`0x4f8ea0` at `0x4fb03d`), which draws the world's M2
                 // scene (`0x823cb0` at `0x4f911d`).
                 .in_set(crate::schedule::WorldWork::Render),
-            // After the last joint-world writer, the billboard joint pass in the world update
-            // (`WorldWork::Update` runs first), which rewrites joint `GlobalTransform`s in
-            // place. The scene's shows and hides are in too
-            // (`WorldWork::Scene`), so a rig revealed this frame is written before it draws.
         );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
@@ -1269,41 +1154,6 @@ pub fn plugin(app: &mut App) {
             upload_rig_palettes.in_set(RenderSystems::PrepareResources),
         );
     }
-}
-
-/// Spawn one entity per bone of a model's rest skeleton, each with a [`RigJoint`] to `holder`,
-/// the palette's rig root; `root` takes the parentless joints, and differs for an attached model.
-pub fn spawn_joints(
-    commands: &mut Commands,
-    root: Entity,
-    holder: Entity,
-    skeleton: &benilla_assets::ModelSkeleton,
-) -> Vec<Entity> {
-    let joints: Vec<Entity> = skeleton
-        .joints
-        .iter()
-        .map(|j| {
-            commands
-                // Visibility too: held items and spell effects hang under joints, and a gap in the
-                // chain warns in Bevy and leaves them visible under a hidden unit. A joint itself
-                // renders nothing (`crate::vis_chain`).
-                .spawn((
-                    Transform::from_translation(j.local_translation),
-                    Visibility::default(),
-                    RigJoint(holder),
-                ))
-                .vis_chain_only()
-                .id()
-        })
-        .collect();
-    for (i, j) in skeleton.joints.iter().enumerate() {
-        let parent = usize::try_from(j.parent)
-            .ok()
-            .and_then(|p| joints.get(p).copied())
-            .unwrap_or(root);
-        commands.entity(parent).add_child(joints[i]);
-    }
-    joints
 }
 
 #[cfg(test)]
@@ -1385,113 +1235,6 @@ mod tests {
         publish_into(&mut p, &mut out);
         assert_eq!(out.dirty.len(), 1, "only the new frame's range");
         assert_eq!(out.rows[0], [5.0, 0.0, 0.0, 0.0]);
-    }
-
-    /// A hidden rig's moving joint writes nothing; the frame its holder shows writes the joint's
-    /// pose of that frame, not the one it hid with.
-    #[test]
-    fn a_hidden_rig_is_written_on_the_frame_it_shows() {
-        let mut app = App::new();
-        app.init_resource::<RigPalettes>()
-            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_systems(Update, compute_rig_palettes);
-        let ibp = app
-            .world_mut()
-            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
-        let joint = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
-        let skin = {
-            let mut p = app.world_mut().resource_mut::<RigPalettes>();
-            RigSkin::allocate(&mut p, vec![joint], ibp).unwrap()
-        };
-        let slot = skin.slot;
-        let holder = app
-            .world_mut()
-            .spawn((skin, GlobalTransform::IDENTITY, Visibility::Hidden))
-            .id();
-        app.world_mut().entity_mut(joint).insert(RigJoint(holder));
-        let at = |x: f32| GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0));
-        let row_x = |app: &App| {
-            app.world()
-                .resource::<RigPalettes>()
-                .world_palette(slot, 1)
-                .unwrap()[0]
-                .w_axis
-                .x
-        };
-
-        app.update();
-        *app.world_mut().get_mut::<GlobalTransform>(joint).unwrap() = at(3.0);
-        app.world_mut().resource_mut::<RigPalettes>().dirty.clear();
-        app.update();
-        assert!(
-            app.world().resource::<RigPalettes>().dirty.is_empty(),
-            "hidden: a moving joint writes nothing"
-        );
-
-        *app.world_mut().get_mut::<GlobalTransform>(joint).unwrap() = at(5.0);
-        app.update();
-        app.world_mut()
-            .entity_mut(holder)
-            .insert(Visibility::Inherited);
-        app.update();
-        assert!(
-            (row_x(&app) - 5.0).abs() < 1e-3,
-            "shown: written at this frame's pose"
-        );
-    }
-
-    /// A body the scene cull left out (`0x793205`) writes no rows, and one kept again is written
-    /// that frame at its live pose.
-    #[test]
-    fn a_culled_rigs_rows_wait_for_the_frame_its_cull_keeps_it() {
-        use crate::scene_list::SceneKept;
-        let mut app = App::new();
-        app.init_resource::<RigPalettes>()
-            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_systems(Update, compute_rig_palettes);
-        let ibp = app
-            .world_mut()
-            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
-        let joint = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
-        let skin = {
-            let mut p = app.world_mut().resource_mut::<RigPalettes>();
-            RigSkin::allocate(&mut p, vec![joint], ibp).unwrap()
-        };
-        let slot = skin.slot;
-        // The rig under the body's root, as a mounted or tilted body carries it.
-        let root = app
-            .world_mut()
-            .spawn((Visibility::Inherited, SceneKept(false)))
-            .id();
-        let holder = app
-            .world_mut()
-            .spawn((
-                skin,
-                GlobalTransform::IDENTITY,
-                Visibility::Inherited,
-                ChildOf(root),
-            ))
-            .id();
-        app.world_mut().entity_mut(joint).insert(RigJoint(holder));
-        app.update();
-        app.world_mut().resource_mut::<RigPalettes>().dirty.clear();
-        *app.world_mut().get_mut::<GlobalTransform>(joint).unwrap() =
-            GlobalTransform::from_translation(Vec3::new(3.0, 0.0, 0.0));
-        app.update();
-        assert!(
-            app.world().resource::<RigPalettes>().dirty.is_empty(),
-            "culled: a moving joint writes nothing"
-        );
-        app.world_mut().entity_mut(root).insert(SceneKept(true));
-        app.update();
-        let row = app
-            .world()
-            .resource::<RigPalettes>()
-            .world_palette(slot, 1)
-            .unwrap()[0];
-        assert!((row.w_axis.x - 3.0).abs() < 1e-3, "kept: written");
     }
 
     #[test]

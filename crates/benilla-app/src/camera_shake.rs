@@ -334,8 +334,8 @@ fn on_camera_shake(
 fn fire_kit_shakes(
     mut events: MessageReader<SpellKitShake>,
     time: Res<Time>,
-    // Ahead of the scene's propagation: the unit's place this frame.
-    transforms: crate::pass_now::PlacedNow,
+    // The unit's place this frame, set ahead of the scene.
+    places: Query<&GlobalTransform>,
     shakes: Option<Res<Shakes>>,
     mut live: ResMut<CameraShakes>,
 ) {
@@ -347,7 +347,7 @@ fn fire_kit_shakes(
     for ev in events.read() {
         let (group, at) = match *ev {
             SpellKitShake::Play { entity, group } => {
-                let Some(t) = transforms.global(entity) else {
+                let Ok(t) = places.get(entity) else {
                     continue; // the unit went away between the kit play and this drain
                 };
                 (group, t.translation())

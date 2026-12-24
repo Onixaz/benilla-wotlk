@@ -8,16 +8,10 @@ use bevy::prelude::*;
 
 use benilla_assets::GlobalBone;
 
-/// A joint entity (doodad, effect, booth) or a bone of the host's [`super::RigPose`].
-enum SeqTarget {
-    Joint(Entity),
-    Bone(u16),
-}
-
 /// A model instance's global-sequence channels and clock anchor.
 #[derive(Component)]
 pub struct GlobalSeqDrive {
-    bones: Vec<(SeqTarget, GlobalBone)>,
+    bones: Vec<GlobalBone>,
     /// The scene clock at attach (secs), stamped once, like the reference's `+0x68`.
     anchor: Option<f64>,
     /// The owning scene's clock (secs) when it is not the world's: the reference reads
@@ -30,30 +24,12 @@ pub struct GlobalSeqDrive {
 }
 
 impl GlobalSeqDrive {
-    /// Map the model's global-sequence bones to this instance's joint entities.
-    pub fn new(global_bones: &[GlobalBone], joints: &[Entity]) -> Option<Self> {
-        let bones: Vec<_> = global_bones
-            .iter()
-            .filter_map(|g| {
-                joints
-                    .get(g.bone as usize)
-                    .map(|&e| (SeqTarget::Joint(e), g.clone()))
-            })
-            .collect();
-        (!bones.is_empty()).then_some(Self {
-            bones,
-            anchor: None,
-            clock: None,
-            paused: false,
-        })
-    }
-
-    /// The collapsed-rig lane: channels write the host's [`super::RigPose`] locals by bone index.
+    /// The channels of the host's [`super::RigPose`] bones, by index.
     pub fn new_rig(global_bones: &[GlobalBone], nbones: usize) -> Option<Self> {
         let bones: Vec<_> = global_bones
             .iter()
             .filter(|g| (g.bone as usize) < nbones)
-            .map(|g| (SeqTarget::Bone(g.bone), g.clone()))
+            .cloned()
             .collect();
         (!bones.is_empty()).then_some(Self {
             bones,
@@ -83,40 +59,20 @@ fn apply_global_sequences(
         Option<&mut super::RigPose>,
         Has<super::AnimParked>,
     )>,
-    mut joints: Query<&mut Transform>,
 ) {
     let now = time.elapsed_secs_f64();
-    // A collapsed rig's channels write only its own pose, so those drives (the drawn swaying
-    // doodads) run in parallel; a joint drive writes other entities and runs after, serially.
     drives.par_iter_mut().for_each(|(mut drive, rig, parked)| {
         let Some(t) = drive_cursor(&mut drive, now, parked) else {
             return;
         };
         let Some(mut rig) = rig else { return };
-        for (target, bone) in &drive.bones {
-            let SeqTarget::Bone(b) = target else { continue };
+        for bone in &drive.bones {
             rig.pose_dirty = true;
-            if let Some(tf) = rig.locals.get_mut(*b as usize) {
+            if let Some(tf) = rig.locals.get_mut(usize::from(bone.bone)) {
                 sample_into(tf, bone, t);
             }
         }
     });
-    for (drive, _, parked) in &drives {
-        let Some(t) = drive.anchor.map(|a| drive.clock.unwrap_or(now) - a) else {
-            continue;
-        };
-        if drive.paused || parked {
-            continue;
-        }
-        for (target, bone) in &drive.bones {
-            let SeqTarget::Joint(joint) = target else {
-                continue;
-            };
-            if let Ok(mut tf) = joints.get_mut(*joint) {
-                sample_into(&mut tf, bone, t);
-            }
-        }
-    }
 }
 
 /// Stamp the drive's anchor and return its cursor, or `None` while it is held. Stamped even while
@@ -203,28 +159,31 @@ mod tests {
         ));
         app.add_systems(Update, apply_global_sequences);
 
-        let early_joint = app.world_mut().spawn(Transform::default()).id();
-        app.world_mut()
-            .spawn(GlobalSeqDrive::new(&[ramp()], &[early_joint]).expect("a keyed channel maps"));
+        let spawn = |app: &mut App| {
+            let host = app.world_mut().spawn_empty().id();
+            let pose = crate::testing::test_rig_pose(host, &[Vec3::ZERO]);
+            let drive = GlobalSeqDrive::new_rig(&[ramp()], 1).expect("a keyed channel maps");
+            app.world_mut().entity_mut(host).insert((pose, drive));
+            host
+        };
+        let early = spawn(&mut app);
         app.update();
         app.update();
-        let late_joint = app.world_mut().spawn(Transform::default()).id();
-        app.world_mut()
-            .spawn(GlobalSeqDrive::new(&[ramp()], &[late_joint]).expect("a keyed channel maps"));
+        let late = spawn(&mut app);
         app.update();
         app.update();
 
-        let s = |e: Entity| app.world().entity(e).get::<Transform>().unwrap().scale.x;
+        let s = |e: Entity| app.world().get::<RigPose>(e).unwrap().locals[0].scale.x;
         assert!(
-            s(early_joint) > s(late_joint),
+            s(early) > s(late),
             "the later attach reads a smaller cursor (per-instance anchor): early {} vs late {}",
-            s(early_joint),
-            s(late_joint)
+            s(early),
+            s(late)
         );
         assert!(
-            s(late_joint) > 0.0,
+            s(late) > 0.0,
             "the late drive did tick from its own anchor (got {})",
-            s(late_joint)
+            s(late)
         );
     }
 
@@ -244,59 +203,5 @@ mod tests {
             c.sample(3.0 + 2.0 * 6.633).abs_diff_eq(Vec3::ZERO, 1e-3),
             "wraps on its period"
         );
-    }
-
-    /// Both drives spawn on the same frame, so their anchors coincide.
-    #[test]
-    fn joint_and_rig_targets_write_the_same_pose() {
-        let full = GlobalBone {
-            bone: 0,
-            translation: Some(benilla_assets::GlobalSeqChannel {
-                period: 2.5,
-                keys: vec![(0.0, Vec3::ZERO), (1.2, Vec3::X), (2.5, Vec3::NEG_Z)],
-            }),
-            rotation: Some(benilla_assets::GlobalSeqChannel {
-                period: 1.7,
-                keys: vec![(0.0, Quat::IDENTITY), (1.7, Quat::from_rotation_y(0.9))],
-            }),
-            scale: Some(benilla_assets::GlobalSeqChannel {
-                period: 100.0,
-                keys: vec![(0.0, Vec3::ONE), (100.0, Vec3::splat(3.0))],
-            }),
-        };
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_millis(47),
-        ));
-        app.add_systems(Update, apply_global_sequences);
-
-        let joint = app.world_mut().spawn(Transform::default()).id();
-        app.world_mut().spawn(
-            GlobalSeqDrive::new(std::slice::from_ref(&full), &[joint]).expect("keyed channels map"),
-        );
-        let skeleton = benilla_assets::ModelSkeleton {
-            joints: vec![benilla_assets::ModelJoint {
-                parent: -1,
-                local_translation: Vec3::ZERO,
-                billboard: None,
-                parent_arm: None,
-            }],
-            spine_bone: None,
-            head_bone: None,
-            wheel_bones: [None; 8],
-        };
-        let host = app.world_mut().spawn_empty().id();
-        app.world_mut().entity_mut(host).insert((
-            RigPose::new(host, &skeleton),
-            GlobalSeqDrive::new_rig(&[full], 1).expect("keyed channels map"),
-        ));
-
-        for frame in 0..6 {
-            app.update();
-            let jt = *app.world().entity(joint).get::<Transform>().unwrap();
-            let rl = app.world().entity(host).get::<RigPose>().unwrap().locals[0];
-            assert_eq!(jt, rl, "frame {frame}: joint target vs rig target diverged");
-        }
     }
 }

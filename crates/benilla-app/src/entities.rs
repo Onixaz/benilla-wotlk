@@ -210,7 +210,7 @@ impl AttachPoints<'_, '_> {
 ///
 /// When the rig root is the unit itself its frame comes from `tf`, which is exact because a
 /// streamed unit is a world-root entity. A root elsewhere (a conform node, a mounted rider's seat)
-/// keeps its propagated offset from the unit, re-seated on `tf`.
+/// keeps its last offset from the unit, re-seated on `tf`.
 pub(crate) fn overhead_anchor<F: bevy::ecs::query::QueryFilter>(
     entity: Entity,
     tf: &Transform,
@@ -1024,6 +1024,10 @@ impl Plugin for EntitiesPlugin {
                 (
                     run_missile_motion.run_if(any_with_component::<MissileMotion>),
                     move_missiles,
+                    // The flight step sets the missile's place itself (`0x701cdb`).
+                    benilla_world::rig_anim::place_movers::<
+                        Or<(With<missile::Missile>, With<missile::StuckMissile>)>,
+                    >,
                 )
                     .chain(),
                 // The wire's queue, then the units' display updates launch it (`0x734390`).
@@ -1136,23 +1140,23 @@ impl Plugin for EntitiesPlugin {
                 .after(mark_forced_missiles)
                 .after(move_missiles),
         )
-        // The beam's endpoints are attachment joints, sampled from the pose the billboard
-        // palette and the rig finalizer just wrote. `.after(begin_effect_frame)` is load-bearing:
-        // without it the shared effect stream's clear can run after the sim and wipe the beam.
+        // The beam's endpoints are attachment joints, as the animate posed them.
+        // `.after(begin_effect_frame)` is load-bearing: without it the shared effect stream's clear
+        // can run after the sim and wipe the beam.
         .add_systems(
             PostUpdate,
             simulate_chain_beams
                 .in_set(benilla_world::schedule::SceneStep::Draw)
-                .after(benilla_world::billboard::billboard_joint_palette)
-                .after(benilla_world::rig_anim::finalize_rig_worlds)
                 .after(benilla_world::particles::buffer::begin_effect_frame),
         )
-        // Terrain conform, before propagation so the globals carry this frame's tilt.
+        // Terrain conform, ahead of the animate, which stands the model on this frame's tilt.
         .add_systems(
             PostUpdate,
             // Each unit's tilt, its world matrix set in its animate (`0x7197d0` at `0x71fed0`) from
             // the sorted models' update, ahead of the scene's animate (`0x79ac13`).
-            conform::conform_units.in_set(benilla_world::schedule::SceneModels),
+            conform::conform_units
+                .in_set(benilla_world::schedule::SceneModels)
+                .after(benilla_world::rig_anim::MoversPlaced),
         )
         // The scene render's animate (`0x821a20` at `0x79ac13`): the unit's batch alpha on the
         // colour alpha × weight the animate sampled, before the aura layer, the self feather and

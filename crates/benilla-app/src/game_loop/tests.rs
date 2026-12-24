@@ -361,6 +361,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::fxview::", "World/Objects"),
     ("benilla_app::creature_anim::", "World/Objects"),
     ("benilla_app::entities::", "World/Objects"),
+    // The missiles placed at their flight step (`0x701cdb`).
+    (
+        "benilla_world::rig_anim::place::place_movers",
+        "World/Objects",
+    ),
     // A game object's model-loaded arm (`0x713f50`): its state at `0x714015`, its deferred one-shot
     // at `0x71407a`, where its model attaches.
     (
@@ -460,14 +465,17 @@ const CENSUS: &[(&str, &str)] = &[
 ];
 
 /// The `PostUpdate` census, read as [`CENSUS`] is: the paint's engine half ([`PostPaint`]), after
-/// every `Update` step, its world update and render around Bevy's transform and visibility passes.
+/// every `Update` step, its world update and render.
 const POST_CENSUS: &[(&str, &str)] = &[
     // The world's target, where the world render sets its viewport ahead of its scene (`0x681f60` at
     // `0x4f905a`), and the UI layer's projection (`0x4bee60` at `0x495431`).
     ("benilla_app::world_backdrop::", "Post/Scene"),
     ("benilla_world::camera_step::set_window_views", "Post/Scene"),
-    // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
-    ("benilla_app::pass_now::frame_check::mark_passes", "Between"),
+    // The test harnesses' frame-end check's marker, after the scene and before the render.
+    (
+        "benilla_app::drawn_frame::frame_check::mark_passes",
+        "Between",
+    ),
     // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
     // advance (`0x823f10` at `0x799aab`, `0x81c9c0` at `0x79ac08`).
     ("benilla_world::doodad_anim::", "Post/Scene"),
@@ -539,11 +547,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_app::occlusion::trace_occlusion_stats",
         "Render/World",
     ),
-    (
-        "benilla_world::rig_anim::compose::finalize_rig_worlds",
-        "Post/Scene",
-    ),
-    // The shadow's light aimed along the sun (`0x7816f0`), ahead of the transform pass.
+    // The shadow's light aimed along the sun (`0x7816f0`), ahead of the scene's animate.
     (
         "benilla_world::ext_shadow::sync_shadow_light",
         "Post/WorldUpdate",
@@ -738,7 +742,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Post/Present",
     ),
     ("benilla_app::game_loop::flush_at_present", "Post/Present"),
-    // Engine systems: transform propagation, visibility, animation, text (the dev overlay's) and
+    // Engine systems: visibility, animation, text (the dev overlay's) and
     // the render's extraction prep, all of it Bevy's or another crate's.
     ("bevy_animation::", "Engine"),
     ("bevy_asset::", "Engine"),
@@ -753,7 +757,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("bevy_sprite::", "Engine"),
     ("bevy_sprite_render::", "Engine"),
     ("bevy_text::", "Engine"),
-    ("bevy_transform::", "Engine"),
 ];
 
 /// The idle handlers' work, by a suffix of each system's name.
@@ -911,7 +914,7 @@ fn census_client() -> App {
             .add_plugins(crate::perf::FpsJournalPlugin)
             .add_plugins(crate::perf::EveryCounterPlugin)
             .add_plugins(crate::dev::EveryProbePlugin);
-        crate::pass_now::frame_check::install(app);
+        crate::drawn_frame::frame_check::install(app);
     })
 }
 
@@ -1534,7 +1537,10 @@ fn declared_before(c: &crate::game_plugins::schedule_tests::Census, a: &str, b: 
         let hits: Vec<_> = c
             .systems
             .iter()
-            .filter(|(_, s)| s.name.ends_with(suffix))
+            .filter(|(_, s)| {
+                let name = s.name.split('<').next();
+                s.name.ends_with(suffix) || name.is_some_and(|n| n.ends_with(suffix))
+            })
             .map(|(k, _)| *k)
             .collect();
         assert_eq!(hits.len(), 1, "one `…{suffix}`");
@@ -1784,6 +1790,15 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::entities::missile::move_missiles",
             "::entities::chain_beam::spawn_chain_beams",
         ),
+        // A missile's room is found where its flight step put it (`0x701cdb`).
+        (
+            "::entities::missile::move_missiles",
+            "::entities::missile::StuckMissile>)>>",
+        ),
+        (
+            "::entities::missile::StuckMissile>)>>",
+            "::wmo_portal::interior::track_unit_interiors",
+        ),
         (
             "::aura_visual::apply_aura_anim_rate",
             "::aura_visual::apply_aura_tint",
@@ -1903,9 +1918,31 @@ fn the_scene_runs_in_its_render_order() {
             "::rig_anim::global_seq::apply_global_sequences",
             "::creature_anim::wheels::spin_wheels",
         ),
+        // The movers' places, then the culls and keys that read them, then the animate, which
+        // places every part ahead of the draw's walk (`0x79a790`, `0x821a20`, `0x821ea3`).
         (
-            "bevy_camera::visibility::update_frusta",
-            "::billboard::billboard_joint_palette",
+            "::rig_anim::place::place_movers",
+            "::scene_keys::cull_scene_anim_list",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::rig_anim::animate::animate_models",
+        ),
+        (
+            "::rig_anim::pose::evaluate_rig_poses",
+            "::rig_anim::animate::animate_models",
+        ),
+        (
+            "::rig_anim::animate::animate_models",
+            "::billboard::face_billboards",
+        ),
+        (
+            "::rig_anim::animate::animate_models",
+            "::model_render::classify_water_side",
+        ),
+        (
+            "::rig_anim::animate::animate_models",
+            "::model_render::visibility::apply_model_visibility",
         ),
         (
             "::model_fade::publish_model_alpha",
@@ -1924,7 +1961,7 @@ fn the_scene_runs_in_its_render_order() {
             "::ribbons::simulate_ribbons",
         ),
         (
-            "::rig_anim::compose::finalize_rig_worlds",
+            "::rig_anim::animate::animate_models",
             "::ground_fx::update_ground_fx_decals",
         ),
         (
@@ -2387,15 +2424,13 @@ fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
 }
 
 /// The systems that write a `Visibility` between the model walk and the views' fill, each on
-/// entities no model batch is or hangs under: the liquid surfaces, the horizon areas, the particles'
+/// entities no model batch is or hangs under: the hidden liquid surfaces, the particles'
 /// model instances and the pipeline warm-up's own meshes.
-const WALK_TO_FILL_SHOWS: [&str; 6] = [
+const WALK_TO_FILL_SHOWS: [&str; 4] = [
     "benilla_app::pipe_warm::run_warm_pass",
-    "benilla_world::liquid::surface::cull_liquid_surfaces",
     "benilla_world::liquid::surface::hide_liquid_surfaces",
     "benilla_world::particles::model::update_model_particles",
     "benilla_world::particles::sim::simulate_particles",
-    "benilla_world::wdl::cull_horizon_areas",
 ];
 
 /// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
@@ -2564,10 +2599,9 @@ fn render_readers_of_the_world_update(app: &mut App) -> Vec<String> {
             (s.starts_with("Render/") && s != "Render/Ahead") || s == "Post/Present"
         })
     };
-    // The world update's engine half: its steps, Bevy's propagation and animation.
+    // The world update's engine half: its steps and Bevy's animation.
     let writer = |name: &str, slot: &Option<&'static str>| {
         matches!(slot, Some("Post/WorldUpdate" | "Post/Scene"))
-            || name.starts_with("bevy_transform::")
             || name.starts_with("bevy_animation::")
     };
     // What the writers from each place in the run order onward write.
@@ -2619,7 +2653,7 @@ fn no_render_system_reads_the_world_update_a_frame_old() {
 
 /// The render's writers of what Bevy's own passes draw, each run after a pass that reads it, as
 /// `(system, input, pass)`: such a write reaches the draw a frame late. A writer that also sets
-/// every value the pass derives from it (the propagated transform for a `Transform`, the camera's
+/// every value the pass derives from it (the placed tree for a `Transform`, the camera's
 /// lens and frustum for a `Projection`, its target size for a `RenderTarget`, the rig's pose for an
 /// `AnimationPlayer`) lands this frame, and so does not count. What a view draws is no pass of
 /// Bevy's: a layer view's list is filled after every render step that writes one.

@@ -432,8 +432,8 @@ fn attach_world_pos_offset(
     Some(point.unwrap_or_else(|| base.translation() + base.rotation() * offset))
 }
 
-/// Where a position helper reads an entity's world frame: the propagated transforms, or, for a
-/// key handler ahead of the pass, this frame's ([`crate::pass_now::PlacedNow`]).
+/// Where a position helper reads an entity's world frame: where it stands, or, for a key handler
+/// ahead of the animate, where it would ([`benilla_world::rig_anim::AskedPlace`]).
 trait Frames {
     fn frame(&self, entity: Entity) -> Option<GlobalTransform>;
 }
@@ -444,9 +444,9 @@ impl Frames for Query<'_, '_, &GlobalTransform> {
     }
 }
 
-impl Frames for crate::pass_now::PlacedNow<'_, '_> {
+impl Frames for benilla_world::rig_anim::AskedPlace<'_, '_> {
     fn frame(&self, entity: Entity) -> Option<GlobalTransform> {
-        self.global(entity)
+        self.of(entity)
     }
 }
 
@@ -2052,8 +2052,8 @@ pub(super) fn latch_release_keys(
     pending: Res<PendingMissiles>,
     mut latches: ResMut<ReleaseLatches>,
     units: AttachPosQuery,
-    // The key walk runs ahead of the propagation: this frame's world matrices (`0x7197d0`).
-    joints: crate::pass_now::PlacedNow,
+    // The key walk runs ahead of the animate: this frame's world matrices (`0x7197d0`).
+    joints: benilla_world::rig_anim::AskedPlace,
     torsos: crate::ranged_flex::TorsoQuery,
     anim_data: Option<Res<AnimData>>,
     frame: Res<bevy::diagnostic::FrameCount>,
@@ -3054,7 +3054,7 @@ mod tests {
         let caster = app
             .world_mut()
             .spawn((
-                // The key walk reads the unit's place off its `Transform`, ahead of propagation.
+                // The key walk reads the unit's place ahead of the animate.
                 Transform::default(),
                 GlobalTransform::default(),
                 BoneAttach {

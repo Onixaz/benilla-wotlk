@@ -272,7 +272,7 @@ pub fn parse_m2_render_submeshes(
     // A split card turns rigidly about its pivot, while the reference skins every vertex through
     // the palette, a billboard bone's camera-replaced matrix one more weight. The two agree only
     // for a rigidly separable bone; the rest stay whole, skinned on a rigged spawn
-    // (`billboard_joint_palette`).
+    // (the animate, `0x82f0f0`).
     let separable = separable_billboard_bones(model, tris, lookup);
 
     // Every sequence's (anim id, absolute band, loops). The loop flag is the baked loop's clock

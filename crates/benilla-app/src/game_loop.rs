@@ -196,11 +196,10 @@ pub(crate) enum StreamStep {
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
 /// world update and the world render under every other frame, whose strata build after it; then
 /// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`),
-/// every layer drawn through the one quad pass ([`crate::screen_layer`]). Bevy runs its animation,
-/// propagation and visibility passes once per frame, ahead of the render, whose world half reads
-/// them; a later step that writes their inputs (a booth's camera) sets what they derive for its own
-/// entities (`pass_now`, `benilla_world::camera_step`), so each strata's writes draw in its paint as
-/// 12340's do.
+/// every layer drawn through the one quad pass ([`crate::screen_layer`]). A step that moves a view
+/// or a node after the scene's animate sets what follows from it for its own entities
+/// (`benilla_world::camera_step`, `benilla_world::rig_anim`), so each strata's writes draw in its
+/// paint as 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RenderStep {
     /// Work 12340 runs ahead of the paint that benilla still runs here, at `PostUpdate`'s head
@@ -241,8 +240,8 @@ pub(crate) enum Probe {
 }
 
 /// The paint's tail, `PostUpdate`, which Bevy runs after every `Update` step and before the render
-/// sub-app draws: behind the idle's leftovers ([`RenderStep::Ahead`]), the world update's work on
-/// what Bevy propagates there, the render's scene, then the render that reads both and the
+/// sub-app draws: behind the idle's leftovers ([`RenderStep::Ahead`]), the world update's work
+/// there, the render's scene, then the render that reads both and the
 /// present. Its chain keeps 12340's order, the world at the camera (`0x7831a0` at `0x4faadf`)
 /// ahead of the render (`0x4f8ea0` at `0x4fb03d`): the world update runs whole before the render
 /// reads it, in the same frame.
@@ -255,8 +254,8 @@ pub(crate) enum PostPaint {
     /// update (`0x793450` at `0x79ab2f`), which models animate, their fade, tilt and the units'
     /// pre-animate (`0x71fa90` at `0x73dadc`), then the time advance (`0x81c9c0` at `0x79ac08`),
     /// its key walk and the units' key handlers, then the animate (`0x821a20` at `0x79ac13`)
-    /// sampling, composing and culling the batch alpha and posing the bones, Bevy's transform
-    /// propagation, the cull, the joints, the cards and effects on them and the camera-anchored
+    /// sampling, composing and culling the batch alpha and posing and placing the models,
+    /// the cull, the cards and effects on them and the camera-anchored
     /// sky, then the models' draw callbacks and the spell visuals' lines (`0x823cb0` at
     /// `0x4f911d`, `0x7f9ec0` at `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
@@ -923,7 +922,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
 
 /// Bevy's and its plugins' own `PostUpdate` systems against the render ([`PostPaint::Render`]),
 /// and the present, for each pair whose access conflicts and that no declared order places: a pass
-/// the render reads (an engine system some render system runs after: propagation, the asset
+/// the render reads (an engine system some render system runs after: the asset
 /// events, bounds, visibility) runs ahead of it, and so does a writer of an asset store the
 /// present flushes (egui's textures); the rest (the materials' and meshes' change marks) after it
 /// and the present's flush, so the draw prepares what the render wrote this frame.

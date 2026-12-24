@@ -74,7 +74,6 @@ pub(super) fn classify_breath(
     self_units: Query<(), With<SelfPlayer>>,
     areas: Option<Res<AreaTableRes>>,
     world: benilla_world::world_point::WorldPoint,
-    placed: crate::pass_now::PlacedNow,
 ) {
     let Some(areas) = areas else {
         return; // no client data
@@ -88,9 +87,7 @@ pub(super) fn classify_breath(
         let area = if self_units.contains(entity) {
             world.area()
         } else {
-            // The unit's place this frame: Bevy's propagation runs after the scene's animate.
-            let at = placed.global(entity).unwrap_or(*transform);
-            world.area_id_under(at.translation())
+            world.area_id_under(transform.translation())
         };
         let kind = match area {
             Some(id) if areas.0.is_cold(id) => Breath::Cold,

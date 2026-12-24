@@ -316,7 +316,7 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 // The shadow's light aimed along day and night's sun (`0x7816f0` at `0x783394`), in
-                // the world update ahead of the transform pass the render's cascades read and the
+                // the world update ahead of the render's cascades and the
                 // scene render's animate (`0x821a20` at `0x79ac13`).
                 .in_set(crate::schedule::WorldWork::Update)
                 .before(bevy::app::AnimationSystems)
@@ -498,18 +498,23 @@ fn cover_late_views(
 }
 
 /// Turn the light down the shadow sun each frame the lighting moves.
+#[allow(clippy::type_complexity)] // one light's place
 fn aim_shadow_light(
     lighting: Res<crate::lighting::WowLighting>,
     fresh: Query<(), Added<ShadowLight>>,
     // A light, which no unit's tilt node is.
-    mut lights: Query<&mut Transform, (With<ShadowLight>, With<DirectionalLight>)>,
+    mut lights: Query<
+        (&mut Transform, &mut GlobalTransform),
+        (With<ShadowLight>, With<DirectionalLight>),
+    >,
 ) {
     if !lighting.is_changed() && fresh.is_empty() {
         return;
     }
     let aimed_at = Transform::IDENTITY.looking_to(shadow_light_dir(lighting.sun_dir), Vec3::NEG_Z);
-    for mut t in &mut lights {
+    for (mut t, mut global) in &mut lights {
         t.set_if_neq(aimed_at);
+        global.set_if_neq(aimed_at.into());
     }
 }
 

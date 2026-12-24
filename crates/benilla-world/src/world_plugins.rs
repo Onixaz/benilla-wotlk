@@ -200,15 +200,16 @@ impl Plugin for WorldFoundation {
             .init_resource::<crate::collision::ColliderEpoch>()
             .init_resource::<crate::collision::MoverTraceExclusions>()
             .add_systems(First, crate::collision::track_collider_removals);
-        // No pre-step transform propagation: movers write `Position`/`Rotation` directly, so a
-        // second whole-world sweep buys nothing; an opening door's hull reaches physics a frame
-        // late. `WOW_PHYS_PREPROP=1` restores avian's default.
+        // No pre-step transform propagation: a body's place is the one its own step or the scene's
+        // animate wrote; an opening door's hull reaches physics a frame late. No write-back: no
+        // body here is simulated, so a `Transform` has the one writer that moves it.
         //
         // avian's transform-to-position sync walks every collider each step; ours walks the moved
         // ones (`collision::sync_moved_positions`).
         app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
-            propagate_before_physics: std::env::var_os("WOW_PHYS_PREPROP").is_some(),
+            propagate_before_physics: false,
             transform_to_position: false,
+            position_to_transform: false,
             ..Default::default()
         });
         crate::collision::add_moved_position_sync(app, FixedPostUpdate);
@@ -224,9 +225,6 @@ impl Plugin for WorldFoundation {
         {
             app.insert_resource(bevy::time::Time::<bevy::time::Fixed>::from_hz(hz));
         }
-        // Static transform tracking always on: movers are 1–3% of the world, so the adaptive
-        // check's two full scans a frame could only ever conclude "track".
-        app.insert_resource(bevy::transform::systems::StaticTransformOptimizations::enabled());
         // The retained static-world pass; `WOW_STATIC_GX=0` opts out, registering nothing.
         app.add_plugins(crate::static_gx::StaticGxPlugin);
         // `WOW_MERGE_CENSUS=1`: the merge census printer.

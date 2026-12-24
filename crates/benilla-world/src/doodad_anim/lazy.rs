@@ -73,7 +73,7 @@ pub(super) fn promote_lazy_rig(
     };
     let slot = rig.slot;
     if let (Some(ibp), Some(pose)) = (ibps.get(&lazy.ibp), pose) {
-        // Rig-relative, from the root's propagated world, as the world pass composes.
+        // Rig-relative, from the root's place, as the animate composes.
         let root_g = worlds.get(root).copied().unwrap_or_default();
         crate::rig_anim::seed_rig_rows(pose, root_g, &rig, ibp, palettes);
     }

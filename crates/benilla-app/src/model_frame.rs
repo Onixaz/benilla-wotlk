@@ -115,9 +115,8 @@ pub(crate) fn aim_frame(camera: &mut Camera, viewport: Option<Viewport>) -> bool
 
 // --- The frame's scene, set in the paint. ---
 
-/// What Bevy's camera and frustum passes derive for a model scene's view the paint moved
-/// (`0x4a8720`, after the passes): its lens fitted to its viewport, and its frustum. `target` is
-/// its target's size now, `None` to keep the one it has.
+/// What a model scene's view the paint moved (`0x4a8720`) takes from the move: its lens fitted to
+/// its viewport, and its frustum. `target` is its target's size now, `None` to keep the one it has.
 pub(crate) fn fit_view(
     camera: &mut Camera,
     lens: &mut Projection,
@@ -160,14 +159,13 @@ pub(crate) fn window_target(
     })
 }
 
-/// The model scenes the paint built or moved after Bevy's passes: each tree's transforms and
-/// bounds set and its rigs posed, and each of `views` fitted ([`fit_view`]). What each view draws
-/// is its whole layer (`0x823cb0` at `0x95ff49`), listed after the frame's last writer
-/// ([`benilla_world::scene_draw::LayerFill`]).
+/// The model scenes the paint built or moved: each tree placed and its rigs posed, as 12340
+/// animates a model frame's scene in its paint (`0x821a20` at `0x95ff39`), and each of `views`
+/// fitted ([`fit_view`]). What each view draws is its whole layer (`0x823cb0` at `0x95ff49`),
+/// listed after the frame's last writer ([`benilla_world::scene_draw::LayerFill`]).
 pub(crate) fn pose_scene_in(world: &mut World, trees: &[Entity], views: &[Entity]) {
-    for &tree in trees {
-        let walked = crate::pass_now::place_tree_in(world, tree);
-        benilla_world::rig_anim::repose_now(world, &walked);
+    if !trees.is_empty() {
+        benilla_world::rig_anim::animate_trees(world, trees);
     }
     benilla_world::held_state::with_held::<SceneNow, _>(world, |state, world| {
         let (mut cams, windows, pass) = state.get_mut(world);
@@ -176,7 +174,7 @@ pub(crate) fn pose_scene_in(world: &mut World, trees: &[Entity], views: &[Entity
             let Ok((mut cam, mut lens, local, mut global, mut frustum)) = cams.get_mut(view) else {
                 continue;
             };
-            global.set_if_neq(crate::pass_now::propagated(None, local));
+            global.set_if_neq((*local).into());
             fit_view(&mut cam, &mut lens, &global, &mut frustum, target.clone());
         }
     });
@@ -251,7 +249,7 @@ mod tests {
             .id();
         pose_scene_in(&mut world, &[], &[cam]);
         let global = *world.get::<GlobalTransform>(cam).unwrap();
-        assert_eq!(global, crate::pass_now::propagated(None, &local));
+        assert_eq!(global, GlobalTransform::from(local));
         let lens = world.get::<Projection>(cam).unwrap();
         let frustum = *world.get::<Frustum>(cam).unwrap();
         let expected = lens.compute_frustum(&global);

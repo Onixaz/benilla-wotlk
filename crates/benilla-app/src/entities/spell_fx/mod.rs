@@ -712,6 +712,7 @@ impl FxAttached {
 /// A world-planted kit instance root (kit column 14): a free entity planted once at its owner, and
 /// re-planted on displacement for a root-aura spell.
 #[derive(Component)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(super) struct WorldPlantFx {
     owner: Entity,
     /// Re-plant on owner displacement (the client's flag `0x4000`): root-aura persistents only.
@@ -1661,9 +1662,8 @@ pub(super) fn fire_fx_anim_events(
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
     // The instance root's world frame and rig, the frame its event records are authored in, composed
-    // through its parents at the fire as the key walk does (`0x830dc0` at `0x83110b`): a root spawned
-    // this frame has no propagated one yet.
-    placed: crate::pass_now::PlacedNow,
+    // through its parents at the fire as the key walk does (`0x830dc0` at `0x83110b`).
+    placed: benilla_world::rig_anim::AskedPlace,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
     mut last: Local<EntityHashMap<FxWalk>>,
@@ -1766,11 +1766,11 @@ pub(super) fn fire_fx_anim_events(
             let target = inst.key_target(unit, root);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
-            let Some(root_world) = placed.global(root) else {
+            let Some(root_world) = placed.of(root) else {
                 continue;
             };
             let pose = poses.get(root).ok();
-            let joints = pose.and_then(|p| placed.global(p.joints_root));
+            let joints = pose.and_then(|p| placed.of(p.joints_root));
             let frame = crate::creature_anim::EventFrame {
                 world: &root_world,
                 rig: pose.zip(joints.as_ref()),
@@ -2048,7 +2048,7 @@ mod tests {
     }
 
     /// A key at `t = 0` fires once, on its instance's spawn frame and at the owner's attachment,
-    /// ahead of the propagation that first carries the new root there: `Achievement_OnRoot.m2`'s
+    /// ahead of the animate: `Achievement_OnRoot.m2`'s
     /// `$SND(12891)`.
     #[test]
     fn a_key_at_zero_fires_once_on_the_spawn_frame_at_the_owner() {

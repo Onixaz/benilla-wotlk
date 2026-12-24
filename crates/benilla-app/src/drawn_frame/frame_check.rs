@@ -1,8 +1,7 @@
-//! The frame-end check behind [`super`]: a render write into a Bevy pass input that does not also
-//! set what the pass derives draws a frame late, and the static write test in `game_loop` cannot
-//! see an exclusive system's writes or an entity a writer missed. So, at the end of every frame a
-//! test harness runs, each entity whose pass input the render changed has what Bevy's passes
-//! derive recomputed and compared, and a mismatch panics, naming the entity and the value.
+//! The frame-end check behind [`super`]. At the end of every frame a test harness runs, each node's
+//! `GlobalTransform` is its own `Transform` through its parent's, as 12340 draws a model at its
+//! place times its parent's (`0x82f30d`-`0x82f318`); and each view and rig the render wrote after
+//! the scene holds what its step derives. A mismatch panics, naming the entity and the value.
 //!
 //! Test-only: a regression guard over the whole suite, with no runtime need.
 
@@ -12,17 +11,16 @@ use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 
+use benilla_world::camera_step::{set_camera, target_in};
+use benilla_world::rig_anim::world_of;
 use benilla_world::view::WorldCamera;
-
-use super::{propagated, set_camera, target_in};
 
 /// The change tick between the scene and the render.
 #[derive(Resource, Default)]
 pub(crate) struct PassesDone(Tick);
 
-/// Installs the check: the marker between the scene and the render (a write before it reaches the
-/// passes, which run around the render), and the check in `Last`, after every `PostUpdate` writer
-/// and pass and before the draw extracts.
+/// Installs the check: the marker between the scene and the render, and the check in `Last`, after
+/// every `PostUpdate` writer and before the draw extracts.
 pub(crate) fn install(app: &mut App) {
     use crate::game_loop::PostPaint;
     app.init_resource::<PassesDone>()
@@ -61,15 +59,15 @@ fn mark_passes(ticks: SystemChangeTick, mut done: ResMut<PassesDone>) {
     done.0 = ticks.this_run();
 }
 
-/// What one late write left wrong.
+/// What one write left wrong.
 struct Miss {
     entity: Entity,
     what: &'static str,
     detail: String,
 }
 
-/// Recomputes, for every entity whose pass input changed after [`PassesDone`], what the passes
-/// derive from it, and panics on a mismatch: a pass that ran after the write leaves them equal.
+/// Checks every node's place, and recomputes what a view's or a rig's step derives for each one the
+/// render changed after [`PassesDone`]; panics on a mismatch.
 pub(crate) fn check_frame(world: &mut World) {
     let Some(since) = world.get_resource::<PassesDone>().map(|d| d.0) else {
         return;
@@ -78,10 +76,8 @@ pub(crate) fn check_frame(world: &mut World) {
     let late = |t: Tick| t.is_newer_than(since, now);
     let mut misses = Vec::new();
 
+    check_places(world, &mut misses);
     let moved = changed::<Transform>(world, late);
-    for &e in &moved {
-        check_transforms(world, e, &mut misses);
-    }
     let mut views = changed::<Camera>(world, late);
     views.extend(changed::<Projection>(world, late));
     views.extend(changed::<RenderTarget>(world, late));
@@ -115,12 +111,12 @@ pub(crate) fn check_frame(world: &mut World) {
         })
         .collect();
     panic!(
-        "render writes that left what Bevy's passes derive a frame late:\n{}",
+        "what the frame draws is not what its writes give:\n{}",
         lines.join("\n")
     );
 }
 
-/// The entities whose `T` changed after the passes.
+/// The entities whose `T` changed after the scene.
 fn changed<T: Component>(world: &mut World, late: impl Fn(Tick) -> bool) -> Vec<Entity> {
     let mut q = world.query::<(Entity, Ref<T>)>();
     q.iter(world)
@@ -164,44 +160,38 @@ fn near(a: &GlobalTransform, b: &GlobalTransform) -> bool {
     a.affine().abs_diff_eq(b.affine(), 1e-3)
 }
 
-/// A card the scene faces after propagation (`benilla_world::billboard`), whose frame is not the
-/// pass's.
-fn faced(world: &World, e: Entity) -> bool {
-    world
-        .get::<benilla_world::billboard::BillboardCard>(e)
-        .is_some()
-}
-
-/// Bevy's transform propagation over `root`'s subtree, from its parent's frame.
-fn check_transforms(world: &World, root: Entity, misses: &mut Vec<Miss>) {
-    let parent = world
-        .get::<ChildOf>(root)
-        .and_then(|c| world.get::<GlobalTransform>(c.parent()))
-        .copied();
-    let mut stack = vec![(root, parent)];
-    while let Some((e, parent)) = stack.pop() {
-        if faced(world, e) {
+/// Every node against its parent's place, which by induction is its parent chain's product. A card
+/// and a bone turned to the camera, or rebuilt from the model's root, stand off it by themselves;
+/// what hangs on them is checked against where they stand.
+fn check_places(world: &mut World, misses: &mut Vec<Miss>) {
+    use benilla_world::billboard::BillboardCard;
+    use benilla_world::rig_anim::{RigAnchor, RigPose};
+    let mut nodes = world.query_filtered::<(
+        Entity,
+        &Transform,
+        &GlobalTransform,
+        Option<&ChildOf>,
+        Option<&RigAnchor>,
+    ), Without<BillboardCard>>();
+    for (entity, local, got, parent, anchor) in nodes.iter(world) {
+        if anchor
+            .and_then(|a| Some(world.get::<RigPose>(a.rig)?.rebuilt(a.bone)))
+            .unwrap_or(false)
+        {
             continue;
         }
-        let want = world
-            .get::<Transform>(e)
-            .map(|t| propagated(parent.as_ref(), t));
-        if let (Some(want), Some(got)) = (want, world.get::<GlobalTransform>(e)) {
-            if !near(&want, got) {
-                misses.push(Miss {
-                    entity: e,
-                    what: "GlobalTransform",
-                    detail: format!(
-                        "{:?}, the pass gives {:?}",
-                        got.to_scale_rotation_translation(),
-                        want.to_scale_rotation_translation()
-                    ),
-                });
-            }
-        }
-        if let Some(children) = world.get::<Children>(e) {
-            let next = want.or(parent);
-            stack.extend(children.iter().map(|c| (c, next)));
+        let parent = parent.and_then(|p| world.get::<GlobalTransform>(p.parent()));
+        let want = world_of(parent, local);
+        if !near(&want, got) {
+            misses.push(Miss {
+                entity,
+                what: "GlobalTransform",
+                detail: format!(
+                    "{:?}, its parents give {:?}",
+                    got.to_scale_rotation_translation(),
+                    want.to_scale_rotation_translation()
+                ),
+            });
         }
     }
 }
@@ -264,7 +254,7 @@ fn check_view(world: &mut World, v: Entity, misses: &mut Vec<Miss>) {
     }
 }
 
-/// The rig passes for each rig whose player a writer moved: posed again and compared.
+/// Each rig whose player a render writer moved: posed again and compared.
 fn check_rigs(world: &mut World, players: &[Entity], misses: &mut Vec<Miss>) {
     use benilla_world::rig_anim::{AnimParked, RigPose};
     for &e in players {
@@ -274,7 +264,15 @@ fn check_rigs(world: &mut World, players: &[Entity], misses: &mut Vec<Miss>) {
         let Some(before) = world.get::<RigPose>(e).map(|p| p.model.clone()) else {
             continue;
         };
-        benilla_world::rig_anim::repose_now(world, &[e]);
+        let mut again = e;
+        // The animate samples a player written since the scene's.
+        if let Some(mut player) = world.get_mut::<AnimationPlayer>(again) {
+            player.set_changed();
+        }
+        while let Some(up) = world.get::<ChildOf>(again) {
+            again = up.parent();
+        }
+        benilla_world::rig_anim::animate_trees(world, &[again]);
         let Some(after) = world.get::<RigPose>(e) else {
             continue;
         };
@@ -298,17 +296,18 @@ mod tests {
     use super::*;
     use crate::game_loop::PostPaint;
 
-    /// A moved node and its child, and whether the writer sets what the transform pass derives.
+    /// A moved node and its child, and whether the writer places them.
     #[derive(Resource, Clone, Copy)]
     struct Moved {
         node: Entity,
         derive: bool,
     }
 
-    /// Bevy's propagation in the scene, the check around the render, and `writer` in the render.
+    /// The check around the render, and `writer` in the render.
     fn app<M>(writer: impl IntoScheduleConfigs<bevy::ecs::system::ScheduleSystem, M>) -> App {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        app.add_plugins(MinimalPlugins);
+        benilla_world::rig_anim::place_plugin(&mut app);
         crate::game_loop::fixture_paint_tail(
             &mut app,
             &[bevy::transform::TransformSystems::Propagate.intern()],
@@ -329,7 +328,7 @@ mod tests {
         app.update();
     }
 
-    /// The writer moves the node after the passes, then sets its subtree's frames, or not.
+    /// The writer moves the node in the render, then places its subtree, or not.
     fn move_node(
         moved: Res<Moved>,
         mut nodes: Query<(&mut Transform, &mut GlobalTransform)>,
@@ -342,11 +341,11 @@ mod tests {
         if !moved.derive {
             return;
         }
-        let at = propagated(None, &t);
+        let at = world_of(None, &t);
         *g = at;
         for c in children.iter_descendants(moved.node) {
             if let Ok((t, mut g)) = nodes.get_mut(c) {
-                *g = propagated(Some(&at), &t);
+                *g = world_of(Some(&at), &t);
             }
         }
     }
@@ -357,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_render_write_that_sets_what_the_pass_derives_passes() {
+    fn a_render_write_that_places_its_nodes_passes() {
         let mut app = app(move_node);
         spawn(&mut app, true);
         app.update();
@@ -366,14 +365,14 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "GlobalTransform")]
-    fn a_render_write_that_leaves_the_derived_frame_fires() {
+    fn a_render_write_that_leaves_its_nodes_behind_fires() {
         let mut app = app(move_node);
         spawn(&mut app, false);
         app.update();
     }
 
     #[test]
-    fn an_exclusive_render_write_that_sets_what_the_pass_derives_passes() {
+    fn an_exclusive_render_write_that_places_its_nodes_passes() {
         let mut app = app(move_node_exclusive);
         spawn(&mut app, true);
         app.update();
@@ -381,7 +380,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "GlobalTransform")]
-    fn an_exclusive_render_write_that_leaves_the_derived_frame_fires() {
+    fn an_exclusive_render_write_that_leaves_its_nodes_behind_fires() {
         let mut app = app(move_node_exclusive);
         spawn(&mut app, false);
         app.update();

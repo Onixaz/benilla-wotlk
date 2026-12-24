@@ -172,7 +172,7 @@ enum Model {
 /// rebuilt by each frame's culls, which head-link every model they set (`0x823f10` at
 /// `0x823f3b`-`0x823f4b`) and unlink a stopped one (`0x823f5c`-`0x823f7c`), and drained by the
 /// animate at the frame's end (`0x821c09`-`0x821c28`), each drained model's lighting set up there
-/// (`0x831af0` at `0x821c20`; not ported: Bevy lights the parts and propagates their transforms).
+/// (`0x831af0` at `0x821c20`; not ported: the material lights the parts).
 /// The vector holds this frame's linked
 /// models as the culls set them; the walk orders the ones whose keys fire ([`walk_key`]). The next
 /// frame's culls clear and rebuild it.
@@ -225,7 +225,7 @@ type CullVerdict = (&'static mut SceneKept, Option<&'static mut SceneCast>);
 /// key walk runs over the list it leaves. What it keeps for the draw it leaves as [`SceneKept`].
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn cull_scene_anim_list(
-    camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
+    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
     occlusion: Res<benilla_world::occlusion::OcclusionQueries>,
     sort_portal: Res<benilla_world::wmo_portal::SortPortalView>,
@@ -240,7 +240,7 @@ pub(crate) fn cull_scene_anim_list(
         Query<(), With<MoverGate>>,
     ),
     map_orders: Query<&'static MapLinkOrder>,
-    placed: crate::pass_now::PlacedNow,
+    placed: benilla_world::rig_anim::AskedPlace,
     mut commands: Commands,
     (mut list, mut groups, mut scene_doodads, casts): (
         ResMut<AnimateList>,
@@ -254,12 +254,9 @@ pub(crate) fn cull_scene_anim_list(
     gone.forget(&mut list);
     // No world camera, no world scene render and no animate list: a rig harness's units fire in
     // the key walk while their park lets them animate.
-    let Ok((camera_entity, camera, projection)) = camera.single() else {
+    let Ok((camera, projection)) = camera.single() else {
         return;
     };
-    // The culls read this frame's world matrices, which the sorted models set ahead of the time
-    // advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
-    let camera = &placed.global(camera_entity).unwrap_or(*camera);
     let view = SortView::of_camera(camera);
     // The culls' sphere tests, through the clip matrix the frame's room walk flooded with; the
     // sort table's cull uses the portal-view rect or is cleared when indoors with no view.
@@ -363,8 +360,7 @@ pub(crate) fn cull_scene_anim_list(
         }
     }
     for ((entity, _, _, _, world, _), (bounds, room), hidden) in &gos {
-        let world = placed.global(entity).unwrap_or(*world);
-        let at = Placed::of(bounds, &world);
+        let at = Placed::of(bounds, world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         let step =
             scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms, &occlusion);
@@ -386,8 +382,7 @@ pub(crate) fn cull_scene_anim_list(
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
     for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
-        let world = placed.global(entity).unwrap_or(*world);
-        let at = Placed::of(bounds, &world);
+        let at = Placed::of(bounds, world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
         let step =
@@ -409,7 +404,8 @@ pub(crate) fn cull_scene_anim_list(
     }
     // The remaining attached visuals and the map models: their effects follow the same membership.
     for (entity, bounds, room, hidden, world, link, (model, shards, emits, area)) in &unkeyed {
-        let world = placed.global(entity).unwrap_or(*world);
+        // One hung on a bone stands where its parents do this frame.
+        let world = placed.of(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = link.copied().unwrap_or_default();
         let reach = model.map_or(ModelReach::Near, |m| m.reach);
@@ -520,7 +516,7 @@ pub(crate) fn fire_scene_anim_keys(
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
     map_models: KeyedMapModels,
-    placed: crate::pass_now::PlacedNow,
+    placed: benilla_world::rig_anim::AskedPlace,
     mut list: ResMut<AnimateList>,
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
@@ -556,8 +552,8 @@ pub(crate) fn fire_scene_anim_keys(
         match model {
             Model::Doodad => {
                 if let Ok((_, host, anims, world, pose, _)) = doodads.get(entity) {
-                    let world = placed.global(entity).unwrap_or(*world);
-                    let root = pose.and_then(|p| placed.global(p.joints_root));
+                    let world = placed.of(entity).unwrap_or(*world);
+                    let root = pose.and_then(|p| placed.of(p.joints_root));
                     let frame = EventFrame {
                         world: &world,
                         rig: pose.zip(root.as_ref()),
@@ -614,12 +610,12 @@ pub(crate) fn fire_scene_anim_keys(
 /// Fires the event keys one object's model crossed this frame, at its place now.
 fn fire_object(
     (entity, anims, player, _, world, pose): bevy::ecs::query::ROQueryItem<'_, '_, ScannedGo>,
-    placed: &crate::pass_now::PlacedNow,
+    placed: &benilla_world::rig_anim::AskedPlace,
     last: &mut TrackMemory,
     out: &mut impl KeyOut,
 ) {
-    let world = placed.global(entity).unwrap_or(*world);
-    let root = pose.and_then(|p| placed.global(p.joints_root));
+    let world = placed.of(entity).unwrap_or(*world);
+    let root = pose.and_then(|p| placed.of(p.joints_root));
     let frame = EventFrame {
         world: &world,
         rig: pose.zip(root.as_ref()),

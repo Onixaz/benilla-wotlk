@@ -90,6 +90,7 @@ pub(crate) struct AreaModel;
 /// its shards are its children in the order it made them (`0x7fc31e`-`0x7fc334`). It outlives its
 /// object, emitting nothing, until its last shard ends (`0x7fc563`-`0x7fc581`).
 #[derive(Component)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(crate) struct ShardEmitter {
     /// The DynamicObject.
     anchor: Entity,
@@ -433,7 +434,8 @@ pub(super) fn tick_shard_emitters(
     mut commands: Commands,
     time: Res<Time>,
     mut emitters: Query<(Entity, &mut ShardEmitter, &mut Transform, Option<&Children>)>,
-    anchors: Query<(&GlobalTransform, Option<&crate::transport::DeckPassenger>)>,
+    // The object's place of this frame, as its step left it: it is a map entity of its own.
+    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), Without<ShardEmitter>>,
     ground: benilla_world::surface::TerrainHeight,
 ) {
     let now = time.elapsed_secs();
@@ -444,12 +446,12 @@ pub(super) fn tick_shard_emitters(
             }
             continue;
         };
-        let center = anchor.translation();
+        let center = anchor.translation;
         if place.translation != center {
             place.translation = center;
         }
         let deck = riding.map_or(Quat::IDENTITY, |ride| {
-            anchor.rotation() * ride.local_rotation.inverse()
+            anchor.rotation * ride.local_rotation.inverse()
         });
         if place.rotation != deck {
             place.rotation = deck;
@@ -901,10 +903,7 @@ mod tests {
             );
         rig::add_scene(&mut app);
         let at = wow_to_bevy(at);
-        let anchor = app
-            .world_mut()
-            .spawn(GlobalTransform::from_translation(at))
-            .id();
+        let anchor = app.world_mut().spawn(Transform::from_translation(at)).id();
         let order = app.world_mut().resource_mut::<MapLinks>().head();
         let made = spawn_shard_emitter(
             &mut app.world_mut().commands(),
@@ -972,10 +971,7 @@ mod tests {
     fn two_emitters_shards_are_counted_in_the_walks_order() {
         let (mut app, _, first) = shard_app([40.0, 0.0, 0.0]);
         let at = wow_to_bevy([40.0, 0.0, 0.0]);
-        let anchor = app
-            .world_mut()
-            .spawn(GlobalTransform::from_translation(at))
-            .id();
+        let anchor = app.world_mut().spawn(Transform::from_translation(at)).id();
         let order = app.world_mut().resource_mut::<MapLinks>().head();
         let second = spawn_shard_emitter(
             &mut app.world_mut().commands(),
@@ -1109,9 +1105,7 @@ mod tests {
             super::super::emitter_link(own),
         );
         app.world_mut().flush();
-        app.world_mut()
-            .entity_mut(object)
-            .insert(GlobalTransform::from(place));
+        app.world_mut().entity_mut(object).insert(place);
         let mut models = emit(&mut app, emitter, 4, &[*b"$SND"]);
         let first = models[0];
         let area = app
@@ -1171,7 +1165,7 @@ mod tests {
             app.world_mut().despawn(shards[0]);
             app.update();
             assert_eq!(kept(&app), [false, linked], "{at:?}");
-            let far = GlobalTransform::from_translation(wow_to_bevy([2500.0, 0.0, 0.0]));
+            let far = Transform::from_translation(wow_to_bevy([2500.0, 0.0, 0.0]));
             app.world_mut().entity_mut(anchor).insert(far);
             app.update();
             assert_eq!(kept(&app), [false; 2], "{at:?}");
@@ -1186,7 +1180,7 @@ mod tests {
         let moved = wow_to_bevy([42.0, 0.0, 0.0]);
         app.world_mut()
             .entity_mut(anchor)
-            .insert(GlobalTransform::from_translation(moved));
+            .insert(Transform::from_translation(moved));
         let shards = emit(&mut app, emitter, 1, &[]);
         assert_eq!(
             app.world().get::<Transform>(emitter).unwrap().translation,
@@ -1214,7 +1208,7 @@ mod tests {
         let facing = Quat::from_rotation_y(0.4);
         let deck = |turn: f32| {
             let turn = Quat::from_rotation_y(turn);
-            GlobalTransform::from(Transform::from_translation(at).with_rotation(turn * facing))
+            Transform::from_translation(at).with_rotation(turn * facing)
         };
         app.world_mut().entity_mut(anchor).insert((
             deck(1.0),

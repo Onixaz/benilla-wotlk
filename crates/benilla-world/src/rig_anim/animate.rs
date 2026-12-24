@@ -1,0 +1,1018 @@
+//! The scene's animate over posed rigs: each model's place from its parent's, its bone chain, its
+//! skin rows and what hangs on its bones, parents first, on the task pool.
+//!
+//! 12340 takes every second linked model on its worker thread and the others on the caller
+//! (`0x81ce70`, `0x821b21`), and a model's own animate reaches the models attached to it
+//! (`0x82e550` at `0x830956`), once a frame by the scene's stamp (`0x82f10d`). Here the trees whose
+//! root moved are placed first, then the due rigs by how many bones their frame hangs from, each
+//! step joined before the next, so a parent stands before what hangs on it and no node is written
+//! twice.
+
+use benilla_assets::ModelAnimations;
+use bevy::ecs::change_detection::Tick;
+use bevy::ecs::system::{SystemChangeTick, SystemParam};
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::prelude::*;
+use bevy::tasks::ComputeTaskPool;
+use bevy::utils::Parallel;
+
+use super::compose::{compose_worlds_from, shift, ComposedChunk};
+use super::place::MovedModels;
+use super::pose::{pose_one, KeyBoneAnims};
+use super::{AnimParked, RigAnchor, RigFrame, RigPose};
+use crate::rig_palette::{RigPalettes, RigSkin};
+use crate::rig_rider::RigRider;
+use crate::view::WorldCamera;
+
+/// The camera's forward, right and up, which the billboard bones face.
+type Facing = Option<(Vec3, Vec3, Vec3)>;
+
+/// Rigs or trees a task takes at a time.
+const CHUNK: usize = 16;
+
+type Rig = (
+    Entity,
+    &'static mut RigPose,
+    Option<&'static RigSkin>,
+    Has<AnimParked>,
+    Has<RigRider>,
+);
+
+type Node = (
+    &'static Transform,
+    &'static mut GlobalTransform,
+    Option<&'static Children>,
+    Has<RigPose>,
+    Option<&'static RigFrame>,
+);
+
+type Anchor = (
+    &'static mut Transform,
+    &'static mut GlobalTransform,
+    Option<&'static Children>,
+);
+
+type Anchors<'w, 's> = Query<'w, 's, Anchor, With<RigAnchor>>;
+type Nodes<'w, 's> = Query<'w, 's, Node, Without<RigAnchor>>;
+
+/// One task's output and scratch, kept across frames.
+#[derive(Default)]
+struct Lane {
+    composed: ComposedChunk,
+    /// Rigs whose frame this lane placed, for the next step.
+    found: Vec<Entity>,
+    stack: Vec<(Entity, GlobalTransform)>,
+    /// Nodes this lane placed or passed, for the `WOW_RIG_COST` line.
+    walked: usize,
+}
+
+/// The animate's reach: every posed rig, every node under one, and the skin rows.
+#[derive(SystemParam)]
+pub(super) struct Animate<'w, 's> {
+    cam: Query<'w, 's, Entity, With<WorldCamera>>,
+    rigs: Query<'w, 's, Rig>,
+    nodes: Nodes<'w, 's>,
+    anchors: Anchors<'w, 's>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    seats: Query<'w, 's, (&'static RigAnchor, &'static ChildOf)>,
+    ibps: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
+    palettes: ResMut<'w, RigPalettes>,
+    lanes: Local<'s, Parallel<Lane>>,
+    /// The rigs of the step at hand.
+    due: Local<'s, Vec<Entity>>,
+}
+
+/// What every task of one animate reads, and the nodes it writes.
+struct Pass<'a, 'w, 's> {
+    cam: Facing,
+    ibps: &'a Assets<SkinnedMeshInverseBindposes>,
+    nodes: &'a Nodes<'w, 's>,
+    anchors: &'a Anchors<'w, 's>,
+    parents: &'a Query<'w, 's, &'static ChildOf>,
+    seats: &'a Query<'w, 's, (&'static RigAnchor, &'static ChildOf)>,
+}
+
+impl Pass<'_, '_, '_> {
+    /// How many bones `frame` hangs from, one on another: the step its rig is posed in.
+    fn depth(&self, frame: Entity) -> usize {
+        std::iter::successors(Some(frame), |&e| {
+            self.parents.get(e).ok().map(ChildOf::parent)
+        })
+        .filter(|&e| self.anchors.contains(e))
+        .count()
+    }
+
+    fn frame(&self, e: Entity) -> Option<GlobalTransform> {
+        match self.nodes.get(e) {
+            Ok((_, global, ..)) => Some(*global),
+            Err(_) => self.anchors.get(e).ok().map(|(_, global, ..)| *global),
+        }
+    }
+
+    /// Places `root` and its tree.
+    ///
+    /// # Safety
+    /// No other task may reach `root`'s tree, nor read it, during the call.
+    unsafe fn root(&self, root: Entity, lane: &mut Lane) {
+        let Ok((local, mut global, children, rig, _)) = (unsafe { self.nodes.get_unchecked(root) })
+        else {
+            return;
+        };
+        let parent = self.parents.get(root).ok().map(ChildOf::parent);
+        let world = super::world_of(parent.and_then(|p| self.frame(p)).as_ref(), local);
+        global.set_if_neq(world);
+        lane.walked += 1;
+        if rig {
+            lane.found.push(root);
+        }
+        unsafe { self.tree(children, world, lane) };
+    }
+
+    /// Places what hangs under a node that stands at `world`, down to the next rig's anchors,
+    /// which that rig seats, and notes the rigs it meets.
+    ///
+    /// # Safety
+    /// No other task may reach the nodes under this one, nor read them, during the call.
+    unsafe fn tree(&self, children: Option<&Children>, world: GlobalTransform, lane: &mut Lane) {
+        let Some(children) = children else { return };
+        lane.stack.extend(children.iter().map(|c| (c, world)));
+        while let Some((e, parent)) = lane.stack.pop() {
+            // SAFETY: a node has one parent, so this walk alone reaches it, once.
+            let Ok((local, mut global, children, rig, frame)) =
+                (unsafe { self.nodes.get_unchecked(e) })
+            else {
+                continue;
+            };
+            let world = super::world_of(Some(&parent), local);
+            global.set_if_neq(world);
+            lane.walked += 1;
+            if rig {
+                lane.found.push(e);
+            }
+            if let Some(frame) = frame {
+                lane.found.push(frame.0);
+            }
+            if let Some(children) = children {
+                lane.stack.extend(children.iter().map(|c| (c, world)));
+            }
+        }
+    }
+
+    /// Poses `holder`'s bones on its frame: the chain, the rows, the anchors and what hangs on
+    /// them. A parked rig keeps its last pose and rows, and only its anchors follow the frame.
+    ///
+    /// # Safety
+    /// The rig's frame may not be written, and no other task may pose this rig, during the call.
+    unsafe fn rig(
+        &self,
+        holder: Entity,
+        rig: &mut RigPose,
+        skin: Option<&RigSkin>,
+        parked: bool,
+        lane: &mut Lane,
+    ) {
+        let frame = self.frame(rig.joints_root);
+        let place = frame.map(|f| f.affine());
+        let posed = rig.pose_dirty && !parked;
+        let turned = rig.has_billboard && rig.faced != self.cam;
+        // A model whose pose, place and view stand is left as it is, where 12340 animates every
+        // listed one (`0x82f0f0` at `0x821b4e`): the result is the one it holds.
+        if !parked && !posed && !turned && rig.last_root == place {
+            return;
+        }
+        if posed {
+            rig.compose();
+            rig.pose_dirty = false;
+        }
+        let Some(frame) = frame else { return };
+        let mut worlds = None;
+        if !parked {
+            rig.last_root = place;
+            rig.faced = self.cam;
+            if skin.is_some() || rig.has_special {
+                worlds = Some(compose_worlds_from(
+                    rig,
+                    skin,
+                    frame,
+                    self.ibps,
+                    self.cam,
+                    &mut lane.composed,
+                ));
+            }
+        }
+        for &(bone, anchor) in &rig.anchors {
+            let bone = usize::from(bone);
+            let Some(model) = rig.model.get(bone) else {
+                continue;
+            };
+            // An anchor is seated by the one rig it names, under that rig's frame.
+            if !self
+                .seats
+                .get(anchor)
+                .is_ok_and(|(of, up)| of.rig == holder && up.parent() == rig.joints_root)
+            {
+                continue;
+            }
+            // SAFETY: by the check above no other rig reaches this anchor.
+            let Ok((mut seat, mut global, children)) =
+                (unsafe { self.anchors.get_unchecked(anchor) })
+            else {
+                continue;
+            };
+            if posed {
+                let (scale, rotation, translation) = model.to_scale_rotation_translation();
+                seat.set_if_neq(Transform {
+                    translation,
+                    rotation,
+                    scale,
+                });
+            }
+            // A bone facing the camera or rebuilt from the model's root stands where the chain put
+            // it, not at its parent's product.
+            let world = worlds
+                .as_ref()
+                .filter(|w| lane.composed.touched[w.bones.start + bone])
+                .map_or_else(
+                    || super::world_of(Some(&frame), &seat),
+                    |w| shift(lane.composed.worlds[w.bones.start + bone], w.origin),
+                );
+            lane.walked += 1;
+            if global.set_if_neq(world) {
+                // SAFETY: the anchor is this rig's alone, and so is what hangs under it.
+                unsafe { self.tree(children, world, lane) };
+            }
+        }
+        if let Some(worlds) = worlds.filter(|w| w.rows.is_some()) {
+            lane.composed.rigs.push((holder, worlds));
+        }
+    }
+}
+
+/// The world camera's facing, set by its own step ahead of the scene (`0x821a90`).
+fn facing(cam: &Query<Entity, With<WorldCamera>>, nodes: &Nodes) -> Facing {
+    let (_, global, ..) = nodes.get(cam.single().ok()?).ok()?;
+    Some((*global.forward(), *global.right(), *global.up()))
+}
+
+/// The lane's posed rows into the shared palette: a copy a rig, the one part no task can share.
+fn write_rows<'a>(
+    lane: &mut Lane,
+    palettes: &mut RigPalettes,
+    skin: impl Fn(Entity) -> Option<&'a RigSkin>,
+) {
+    let posed = &lane.composed;
+    for (holder, worlds) in &posed.rigs {
+        if let (Some(skin), Some(rows)) = (skin(*holder), worlds.rows.clone()) {
+            palettes.write_rig_rows(skin, &posed.rows[rows], worlds.origin);
+        }
+    }
+    lane.composed.clear();
+}
+
+/// Runs `f` over `items` on the task pool, a chunk a task, each with its thread's lane.
+fn spread(items: &[Entity], lanes: &Parallel<Lane>, f: impl Fn(Entity, &mut Lane) + Sync) {
+    let run = |chunk: &[Entity]| {
+        let lane = &mut *lanes.borrow_local_mut();
+        chunk.iter().for_each(|&e| f(e, lane));
+    };
+    if items.len() <= CHUNK {
+        run(items);
+        return;
+    }
+    ComputeTaskPool::get().scope(|scope| {
+        for chunk in items.chunks(CHUNK) {
+            let run = &run;
+            scope.spawn(async move { run(chunk) });
+        }
+    });
+}
+
+/// `list` with each entity once.
+fn once(list: &mut Vec<Entity>) {
+    list.sort_unstable();
+    list.dedup();
+}
+
+/// Poses the scene's models: the trees whose root moved, then every rig whose pose, frame or view
+/// changed, parents first.
+pub(super) fn animate_models(
+    mut scene: Animate,
+    mut moved: ResMut<MovedModels>,
+    mut woken: RemovedComponents<AnimParked>,
+    ticks: SystemChangeTick,
+    mut animated: ResMut<Animated>,
+) {
+    animated.0 = ticks.this_run();
+    let started = crate::rig_palette::rig_cost_enabled().then(std::time::Instant::now);
+    let Animate {
+        cam,
+        rigs,
+        nodes,
+        anchors,
+        parents,
+        seats,
+        ibps,
+        palettes,
+        lanes,
+        due,
+    } = &mut scene;
+    let cam = facing(cam, nodes);
+    let pass = Pass {
+        cam,
+        ibps,
+        nodes,
+        anchors,
+        parents,
+        seats,
+    };
+    for root in &mut moved.roots {
+        while let Ok(up) = parents.get(*root) {
+            *root = up.parent();
+        }
+    }
+    once(&mut moved.roots);
+    // SAFETY: each root is taken once and has no parent, so its tree is its task's alone.
+    spread(&moved.roots, lanes, |root, lane| unsafe {
+        pass.root(root, lane);
+    });
+    let trees = moved.roots.len();
+    moved.roots.clear();
+    rigs.par_iter_mut()
+        .for_each(|(holder, mut rig, skin, parked, rider)| {
+            if parked || !(rig.pose_dirty || rig.has_billboard && rig.faced != cam) {
+                return;
+            }
+            let lane = &mut *lanes.borrow_local_mut();
+            if pass.depth(rig.joints_root) > 0 {
+                lane.found.push(holder);
+                return;
+            }
+            // SAFETY: the query hands out each rig once, and only nodes under an anchor are
+            // written, which no frame of this step is.
+            unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), parked, lane) };
+        });
+    due.append(&mut moved.rigs);
+    // A rig listed again takes the place and view it missed while parked.
+    due.extend(woken.read());
+    for step in 0.. {
+        for lane in lanes.iter_mut() {
+            due.append(&mut lane.found);
+        }
+        if due.is_empty() {
+            break;
+        }
+        once(due);
+        let rigs = &*rigs;
+        spread(due, lanes, |holder, lane| {
+            // SAFETY: `once` leaves each holder to one task.
+            let Ok((holder, mut rig, skin, parked, rider)) =
+                (unsafe { rigs.get_unchecked(holder) })
+            else {
+                return;
+            };
+            match pass.depth(rig.joints_root).cmp(&step) {
+                std::cmp::Ordering::Less => {}
+                // SAFETY: this step reads frames under `step` anchors and writes only nodes under
+                // one more.
+                std::cmp::Ordering::Equal => unsafe {
+                    pass.rig(holder, &mut rig, skin.filter(|_| !rider), parked, lane);
+                },
+                std::cmp::Ordering::Greater => lane.found.push(holder),
+            }
+        });
+        due.clear();
+    }
+    let (mut posed, mut walked, mut threads) = (0, 0, 0);
+    for lane in lanes.iter_mut() {
+        posed += lane.composed.rigs.len();
+        threads += usize::from(lane.walked > 0);
+        walked += std::mem::take(&mut lane.walked);
+        write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
+    }
+    if let Some(started) = started {
+        eprintln!(
+            "[rig-finalize] trees={trees} walked={walked} refreshed={posed} threads={threads} ms={:.3}",
+            started.elapsed().as_secs_f32() * 1000.0
+        );
+    }
+}
+
+/// What a rig's sampling reads.
+type Sampled = (
+    Ref<'static, AnimationPlayer>,
+    &'static ModelAnimations,
+    Option<&'static mut KeyBoneAnims>,
+);
+
+/// When the scene's animate last ran: a player written since holds a pose it has not sampled.
+#[derive(Resource, Default)]
+pub(super) struct Animated(Tick);
+
+/// A pane's own animate: 12340 animates a model frame's scene in the frame's paint (`0x821a20` at
+/// `0x95ff39`), after the script moved its models. Here the scene's animate samples a pane's rigs
+/// with the world's, for their emitters, so the paint samples again only one it wrote since. A
+/// caller that holds the players mutably takes this in a `ParamSet` with them.
+#[derive(SystemParam)]
+pub struct PaneAnimate<'w, 's> {
+    scene: Animate<'w, 's>,
+    animated: Res<'w, Animated>,
+    ticks: SystemChangeTick,
+    players: Query<'w, 's, Sampled, Without<AnimParked>>,
+}
+
+impl PaneAnimate<'_, '_> {
+    /// Samples and poses the trees under `roots`, the key-bone clocks held.
+    pub fn trees(&mut self, roots: &[Entity]) {
+        let Self {
+            scene,
+            animated,
+            ticks,
+            players,
+        } = self;
+        let written = |player: &Ref<AnimationPlayer>| {
+            player
+                .last_changed()
+                .is_newer_than(animated.0, ticks.this_run())
+        };
+        let Animate {
+            cam,
+            rigs,
+            nodes,
+            anchors,
+            parents,
+            seats,
+            ibps,
+            palettes,
+            lanes,
+            due,
+        } = scene;
+        let pass = Pass {
+            cam: facing(cam, nodes),
+            ibps,
+            nodes,
+            anchors,
+            parents,
+            seats,
+        };
+        let lane = &mut *lanes.borrow_local_mut();
+        for &root in roots {
+            // SAFETY: one thread, and no reference outlives a call.
+            unsafe { pass.root(root, lane) };
+        }
+        for step in 0.. {
+            due.append(&mut lane.found);
+            if due.is_empty() {
+                break;
+            }
+            once(due);
+            for holder in due.drain(..) {
+                let Ok((_, mut rig, skin, parked, rider)) = rigs.get_mut(holder) else {
+                    continue;
+                };
+                if pass.depth(rig.joints_root) > step {
+                    lane.found.push(holder);
+                    continue;
+                }
+                if let Some((player, anims, keys)) =
+                    players.get_mut(holder).ok().filter(|(p, ..)| written(p))
+                {
+                    pose_one(None, &player, anims, &mut rig, keys);
+                }
+                // SAFETY: as above.
+                unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), parked, lane) };
+            }
+        }
+        write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
+    }
+}
+
+/// What an animate reads and writes besides the models.
+pub(super) fn init(app: &mut App) {
+    app.init_resource::<Animated>()
+        .init_resource::<RigPalettes>()
+        .init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+}
+
+/// The animate, past the pose post-passes.
+pub(super) fn plugin(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        animate_models
+            // The scene render's animate (`0x821a20` at `0x79ac13`).
+            .in_set(crate::schedule::WorldWork::Scene)
+            .in_set(bevy::transform::TransformSystems::Propagate)
+            .after(super::PosePost),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use benilla_assets::{ModelJoint, ModelSkeleton};
+    use benilla_formats::{BillboardKind, ParentArm, ParentBasis};
+
+    use super::*;
+    use crate::rig_anim::SceneMover;
+
+    fn joint(parent: i16, at: Vec3) -> ModelJoint {
+        ModelJoint {
+            parent,
+            local_translation: at,
+            billboard: None,
+            parent_arm: None,
+        }
+    }
+
+    fn skeleton(joints: Vec<ModelJoint>) -> ModelSkeleton {
+        ModelSkeleton {
+            joints,
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        }
+    }
+
+    /// The place and animate systems alone, on real worker threads.
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        crate::rig_anim::place_plugin(&mut app);
+        plugin(&mut app);
+        app
+    }
+
+    fn at(x: f32, y: f32, z: f32) -> Transform {
+        Transform::from_xyz(x, y, z)
+    }
+
+    /// A rig on `holder`, its bones under `frame`, with an anchor on each of `bones`.
+    fn rig(
+        app: &mut App,
+        holder: Entity,
+        frame: Entity,
+        sk: &ModelSkeleton,
+        bones: &[u16],
+    ) -> Vec<Entity> {
+        let mut pose = RigPose::new(frame, sk);
+        let anchors = bones
+            .iter()
+            .map(|&b| {
+                pose.anchor_for(&mut app.world_mut().commands(), holder, b)
+                    .unwrap()
+            })
+            .collect();
+        app.world_mut().flush();
+        app.world_mut().entity_mut(holder).insert(pose);
+        if frame != holder {
+            app.world_mut().entity_mut(frame).insert(RigFrame(holder));
+        }
+        anchors
+    }
+
+    fn global(app: &App, e: Entity) -> GlobalTransform {
+        *app.world().get::<GlobalTransform>(e).unwrap()
+    }
+
+    /// Every node stands at its parent chain's product.
+    #[track_caller]
+    fn stands(app: &mut App, what: &str) {
+        let world = app.world_mut();
+        let mut nodes = world.query::<(Entity, &Transform, &GlobalTransform, Option<&ChildOf>)>();
+        for (e, local, got, parent) in nodes.iter(world) {
+            let parent = parent.and_then(|p| world.get::<GlobalTransform>(p.parent()));
+            let want = super::super::world_of(parent, local);
+            assert!(
+                want.affine().abs_diff_eq(got.affine(), 1e-3),
+                "{what}: {e} stands at {:?}, its chain gives {:?}",
+                got.translation(),
+                want.translation()
+            );
+        }
+    }
+
+    /// A rider on a mount's saddle bone, a weapon on the rider's hand bone, an effect on the
+    /// weapon's bone.
+    struct Mounted {
+        rider: Entity,
+        mount: Entity,
+        saddle: Entity,
+        seat: Entity,
+        weapon: Entity,
+        effect: Entity,
+    }
+
+    fn mounted(app: &mut App, sk: &ModelSkeleton) -> Mounted {
+        let world = app.world_mut();
+        let rider = world.spawn((SceneMover, at(10.0, 0.0, 0.0))).id();
+        let mount = world.spawn((at(0.0, 2.0, 0.0), ChildOf(rider))).id();
+        world.spawn((at(0.0, 0.0, 1.0), ChildOf(mount)));
+        let saddle = rig(app, mount, mount, sk, &[1])[0];
+        let seat = app
+            .world_mut()
+            .spawn((at(0.0, 0.5, 0.0), ChildOf(saddle)))
+            .id();
+        let hand = rig(app, rider, seat, sk, &[1])[0];
+        let weapon = app
+            .world_mut()
+            .spawn((at(0.1, 0.0, 0.0), ChildOf(hand)))
+            .id();
+        let tip = rig(app, weapon, weapon, sk, &[0])[0];
+        let effect = app
+            .world_mut()
+            .spawn((at(0.0, 0.0, 0.2), ChildOf(tip)))
+            .id();
+        Mounted {
+            rider,
+            mount,
+            saddle,
+            seat,
+            weapon,
+            effect,
+        }
+    }
+
+    fn turn(app: &mut App, holder: Entity, bone: usize, by: f32) {
+        let mut pose = app.world_mut().get_mut::<RigPose>(holder).unwrap();
+        pose.locals[bone].rotation = Quat::from_rotation_z(by);
+        pose.pose_dirty = true;
+    }
+
+    /// What hangs on a bone stands on it in the frame it is made, the bone turns, its root moves,
+    /// it is seated elsewhere, or both a bone and the bone above it turn.
+    #[test]
+    fn what_hangs_on_a_bone_stands_there_the_frame_the_bone_moves() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
+        app.update();
+        stands(&mut app, "made");
+
+        turn(&mut app, m.mount, 0, 0.7);
+        app.update();
+        stands(&mut app, "the saddle turned");
+        let posed = global(&app, m.effect);
+
+        app.world_mut()
+            .get_mut::<Transform>(m.rider)
+            .unwrap()
+            .translation
+            .x += 5.0;
+        app.update();
+        stands(&mut app, "the root moved");
+        assert!(
+            (global(&app, m.effect).translation() - posed.translation() - Vec3::X * 5.0).length()
+                < 1e-3,
+            "the effect came along"
+        );
+
+        app.world_mut()
+            .get_mut::<Transform>(m.rider)
+            .unwrap()
+            .rotation = Quat::from_rotation_y(1.0);
+        for holder in [m.mount, m.rider, m.weapon] {
+            turn(&mut app, holder, 0, -0.4);
+        }
+        app.update();
+        stands(&mut app, "all three turned under a turned root");
+
+        // Off the mount: the seat back under the rider itself.
+        app.world_mut().entity_mut(m.seat).insert(ChildOf(m.rider));
+        stands(&mut app, "let go, at once");
+        app.update();
+        stands(&mut app, "let go");
+        app.world_mut().entity_mut(m.seat).insert(ChildOf(m.saddle));
+        turn(&mut app, m.mount, 0, 0.2);
+        app.update();
+        stands(&mut app, "seated again as the bone turned");
+    }
+
+    /// The places the insert and the animate give, by the engine's own three passes over the tree.
+    #[test]
+    fn the_animate_places_a_tree_as_the_engines_passes_do() {
+        use bevy::transform::systems as engine;
+        let tf = |x: f32, yaw: f32, scale: f32| Transform {
+            translation: Vec3::new(x, 1.0 - x, 0.5 * x),
+            rotation: Quat::from_rotation_y(yaw) * Quat::from_rotation_x(yaw * 0.5),
+            scale: Vec3::splat(scale),
+        };
+        let mut app = app();
+        let world = app.world_mut();
+        let root = world.spawn((SceneMover, tf(1.0, 0.3, 1.0))).id();
+        let child = world.spawn((tf(0.5, 1.1, 2.0), ChildOf(root))).id();
+        let leaf = world.spawn((tf(4.0, -0.7, 0.5), ChildOf(child))).id();
+        let other = world.spawn((tf(9.0, 0.2, 1.0), ChildOf(root))).id();
+        let nodes = [root, child, leaf, other];
+        let engine_agrees = |app: &mut App, what: &str| {
+            let ours = nodes.map(|e| global(app, e));
+            for e in nodes {
+                app.world_mut()
+                    .get_mut::<Transform>(e)
+                    .unwrap()
+                    .set_changed();
+            }
+            app.init_resource::<engine::StaticTransformOptimizations>();
+            let mut passes = Schedule::default();
+            passes.add_systems(
+                (
+                    engine::mark_dirty_trees,
+                    engine::propagate_parent_transforms,
+                    engine::sync_simple_transforms,
+                )
+                    .chain(),
+            );
+            passes.run(app.world_mut());
+            assert_eq!(ours, nodes.map(|e| global(app, e)), "{what}");
+        };
+        engine_agrees(&mut app, "made");
+        *app.world_mut().get_mut::<Transform>(root).unwrap() = tf(-4.0, 2.0, 1.5);
+        app.update();
+        engine_agrees(&mut app, "moved");
+        app.world_mut()
+            .entity_mut(leaf)
+            .insert((tf(1.0, 0.1, 3.0), ChildOf(other)));
+        engine_agrees(&mut app, "attached elsewhere");
+    }
+
+    /// A mount scaled as its model comes in carries its rider's bones with it, though its own rider
+    /// stands still; and a step that places what it moves is read behind it in the same frame.
+    #[test]
+    fn a_node_moved_under_another_takes_its_tree_along() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
+        app.world_mut().entity_mut(m.mount).insert(SceneMover);
+        app.update();
+        let was = global(&app, m.effect);
+        app.world_mut().get_mut::<Transform>(m.mount).unwrap().scale = Vec3::splat(2.0);
+        app.update();
+        stands(&mut app, "the mount scaled");
+        assert_ne!(global(&app, m.effect), was, "the effect rides it");
+    }
+
+    /// A place asked for ahead of the animate is the one the animate gives, but for a bone's own
+    /// turn: the moved root's this frame, down the chain (`0x830dc0`).
+    #[test]
+    fn an_asked_place_is_the_one_the_animate_gives() {
+        #[derive(Resource)]
+        struct Asked(Entity, Option<GlobalTransform>);
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
+        app.insert_resource(Asked(m.effect, None)).add_systems(
+            PostUpdate,
+            (|places: crate::rig_anim::AskedPlace, mut asked: ResMut<Asked>| {
+                asked.1 = places.of(asked.0);
+            })
+            .after(crate::rig_anim::MoversPlaced)
+            .before(animate_models),
+        );
+        app.update();
+        app.world_mut()
+            .get_mut::<Transform>(m.rider)
+            .unwrap()
+            .translation
+            .x += 3.0;
+        app.update();
+        let asked = app.world().resource::<Asked>().1.unwrap();
+        let given = global(&app, m.effect);
+        assert!(asked.affine().abs_diff_eq(given.affine(), 1e-4));
+    }
+
+    /// What stands before the view comes with it in the frame the camera's step moves it.
+    #[test]
+    fn what_hangs_under_the_view_is_placed_with_it() {
+        let mut app = app();
+        app.init_resource::<crate::view::ViewDistance>()
+            .init_resource::<crate::camera_step::WorldViewRect>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, crate::camera_step::set_world_camera);
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), WorldCamera, at(0.0, 0.0, 0.0)))
+            .id();
+        let hung = app
+            .world_mut()
+            .spawn((at(0.0, 0.0, -4.0), ChildOf(cam)))
+            .id();
+        app.update();
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::Y * 9.0;
+        app.update();
+        stands(&mut app, "the view moved");
+        assert_eq!(global(&app, hung).translation(), Vec3::new(0.0, 9.0, -4.0));
+    }
+
+    /// A tree nothing moved is not written: a mark on a `GlobalTransform` means the node moved.
+    #[test]
+    fn a_still_tree_takes_no_change_mark() {
+        #[derive(Resource, Default)]
+        struct Marks(usize);
+        let mut app = app();
+        app.init_resource::<Marks>().add_systems(
+            Last,
+            |moved: Query<(), Changed<GlobalTransform>>, mut marks: ResMut<Marks>| {
+                marks.0 = moved.iter().count();
+            },
+        );
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
+        app.update();
+        let nodes = {
+            let world = app.world_mut();
+            world.query::<&GlobalTransform>().iter(world).count()
+        };
+        assert_eq!(app.world().resource::<Marks>().0, nodes, "each made");
+        app.update();
+        assert_eq!(app.world().resource::<Marks>().0, 0, "still");
+        // A pose that comes out the same marks nothing either.
+        turn(&mut app, m.mount, 0, 0.0);
+        app.update();
+        assert_eq!(app.world().resource::<Marks>().0, 0, "posed the same");
+        // The hand's bone turns: the hand, the weapon, its anchor and the effect, and no more.
+        turn(&mut app, m.rider, 0, 0.3);
+        app.update();
+        assert_eq!(app.world().resource::<Marks>().0, 4, "one bone's");
+    }
+
+    /// A parked rig keeps its pose and its rows, and what hangs on it follows its root; the frame
+    /// it is listed again its rows take the place it missed.
+    #[test]
+    fn a_parked_rig_follows_its_root_and_wakes_at_its_place() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y)]);
+        let holder = app.world_mut().spawn((SceneMover, at(1.0, 0.0, 0.0))).id();
+        let ibp = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let skin =
+            RigSkin::allocate_bones(&mut app.world_mut().resource_mut::<RigPalettes>(), 1, ibp)
+                .unwrap();
+        let slot = skin.slot;
+        app.world_mut().entity_mut(holder).insert(skin);
+        let anchor = rig(&mut app, holder, holder, &sk, &[0])[0];
+        app.world_mut().spawn((at(0.0, 0.0, 1.0), ChildOf(anchor)));
+        let bone = |app: &App| {
+            app.world()
+                .resource::<RigPalettes>()
+                .world_palette(slot, 1)
+                .unwrap()[0]
+                .w_axis
+                .truncate()
+        };
+        app.update();
+        assert_eq!(bone(&app), Vec3::new(1.0, 1.0, 0.0));
+
+        app.world_mut().entity_mut(holder).insert(AnimParked);
+        turn(&mut app, holder, 0, 0.5);
+        app.world_mut()
+            .get_mut::<Transform>(holder)
+            .unwrap()
+            .translation
+            .x = 6.0;
+        app.update();
+        stands(&mut app, "parked");
+        assert_eq!(bone(&app), Vec3::new(1.0, 1.0, 0.0), "its rows wait");
+
+        app.world_mut()
+            .get_mut::<RigPose>(holder)
+            .unwrap()
+            .pose_dirty = false;
+        app.world_mut().entity_mut(holder).remove::<AnimParked>();
+        app.update();
+        assert_eq!(bone(&app), Vec3::new(6.0, 1.0, 0.0), "listed again");
+    }
+
+    fn camera(app: &mut App, place: Transform) -> Entity {
+        app.world_mut().spawn((WorldCamera, place)).id()
+    }
+
+    /// A billboard bone's anchor faces the camera, what hangs on it rides the turned frame, and
+    /// both follow the camera's turn with the pose still; the model's own yaw does not reach them.
+    #[test]
+    fn a_billboard_bone_carries_what_hangs_on_it() {
+        let mut app = app();
+        let cam = camera(&mut app, at(0.0, 0.0, 10.0));
+        let mut facing = joint(-1, Vec3::new(5.0, 1.0, 0.0));
+        facing.billboard = Some(BillboardKind::LockZ);
+        let sk = skeleton(vec![facing]);
+        let mut worn = |yaw: f32| {
+            let host = app
+                .world_mut()
+                .spawn((
+                    SceneMover,
+                    Transform::from_rotation(Quat::from_rotation_y(yaw)),
+                ))
+                .id();
+            let anchor = rig(&mut app, host, host, &sk, &[0])[0];
+            let hung = app
+                .world_mut()
+                .spawn((at(0.0, 1.0, -2.0), ChildOf(anchor)))
+                .id();
+            (anchor, hung)
+        };
+        let (a, hung) = worn(0.0);
+        let (b, _) = worn(std::f32::consts::PI);
+        app.update();
+        let face = |app: &App, e| global(app, e).rotation();
+        assert!(
+            (face(&app, a) * -Vec3::Z).dot(Vec3::Z) > 0.999,
+            "to the camera"
+        );
+        assert!((face(&app, a) * Vec3::Y).dot(Vec3::Y) > 0.999, "upright");
+        assert!(
+            face(&app, a).angle_between(face(&app, b)) < 1e-3,
+            "not the model's yaw"
+        );
+        let rides = |app: &App| global(app, a).transform_point(Vec3::new(0.0, 1.0, -2.0));
+        assert!((global(&app, hung).translation() - rides(&app)).length() < 1e-4);
+
+        let before = face(&app, a);
+        *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() = GlobalTransform::from(
+            Transform::from_xyz(10.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
+        );
+        app.update();
+        assert!(
+            face(&app, a).angle_between(before) > 0.5,
+            "the camera turned"
+        );
+        assert!(
+            (global(&app, hung).translation() - rides(&app)).length() < 1e-4,
+            "with it"
+        );
+    }
+
+    /// Bone flag 0x04 (a hand's arrow helper): the pivot rides the parent and the rotation is the
+    /// model's, for the anchor and what hangs on it; a model hung there keeps its own billboards.
+    #[test]
+    fn a_bone_rebuilt_from_the_model_root_carries_a_hung_model() {
+        let mut app = app();
+        camera(&mut app, at(0.0, 0.0, 10.0));
+        let mut helper = joint(0, Vec3::Y);
+        helper.parent_arm = Some(ParentArm {
+            ignore_translate: false,
+            basis: ParentBasis::RootDirection,
+        });
+        let yaw = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let host = app
+            .world_mut()
+            .spawn((SceneMover, Transform::from_rotation(yaw)))
+            .id();
+        let hand = skeleton(vec![joint(-1, Vec3::new(1.0, 2.0, 3.0)), helper]);
+        let anchor = rig(&mut app, host, host, &hand, &[1])[0];
+        let twist = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        app.world_mut().get_mut::<RigPose>(host).unwrap().locals[0].rotation = twist;
+        let hung = app
+            .world_mut()
+            .spawn((at(1.0, 0.0, 0.0), ChildOf(anchor)))
+            .id();
+        let mut facing = joint(-1, Vec3::ZERO);
+        facing.billboard = Some(BillboardKind::Spherical);
+        let spark = rig(&mut app, hung, hung, &skeleton(vec![facing]), &[0])[0];
+        app.update();
+
+        let pivot = yaw * (Vec3::new(1.0, 2.0, 3.0) + twist * Vec3::Y);
+        let helper = global(&app, anchor);
+        assert!(
+            (helper.translation() - pivot).length() < 1e-4,
+            "the hand carries it"
+        );
+        assert!(
+            helper.rotation().angle_between(yaw) < 1e-3,
+            "the model's own frame"
+        );
+        let model = global(&app, hung);
+        assert!((model.translation() - (pivot + yaw * Vec3::X)).length() < 1e-4);
+        assert!(model.rotation().angle_between(yaw) < 1e-3);
+        let spark = global(&app, spark);
+        assert!((spark.translation() - model.translation()).length() < 1e-4);
+        assert!(
+            (spark.rotation() * -Vec3::Z).dot(Vec3::Z) > 0.999,
+            "its own billboard"
+        );
+        assert!((spark.rotation() * Vec3::Y).dot(Vec3::Y) > 0.999);
+    }
+
+    /// A crowd over several tasks poses as each model does alone.
+    #[test]
+    fn a_crowd_poses_as_one_does() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let crowd: Vec<Mounted> = (0..CHUNK * 8).map(|_| mounted(&mut app, &sk)).collect();
+        app.update();
+        for (i, m) in crowd.iter().enumerate() {
+            app.world_mut()
+                .get_mut::<Transform>(m.rider)
+                .unwrap()
+                .translation
+                .z = i as f32;
+            turn(&mut app, m.mount, 0, i as f32 * 0.01);
+            if i % 2 == 0 {
+                turn(&mut app, m.rider, 1, i as f32 * 0.02);
+            }
+        }
+        app.update();
+        stands(&mut app, "the crowd");
+    }
+}

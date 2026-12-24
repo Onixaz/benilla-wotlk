@@ -350,7 +350,7 @@ pub fn within_farclip(
 #[derive(Component)]
 pub struct WorldCamera;
 
-/// A scene object whose `GlobalTransform` the scene writes after propagation: never a camera or a
+/// A scene object whose `GlobalTransform` the scene writes after its animate: never a camera or a
 /// light, so Bevy's light cascades and light gizmos, which read only those, are provably apart.
 pub(crate) type SceneObject = (
     Without<WorldCamera>,
@@ -394,8 +394,8 @@ pub const CAM_FOVY: f32 = REFERENCE_CAMERA_FOV * 0.6;
 const REFERENCE_CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_2;
 
 /// The world camera's lens and pose made current within `Update`, for every viewer authority there
-/// ([`crate::camera_step::set_world_camera`]): Bevy propagates `GlobalTransform` in `PostUpdate`, a
-/// whole jump late after a teleport snap.
+/// ([`crate::camera_step::set_world_camera`]): the scene's animate, in
+/// `PostUpdate`, is a whole jump late after a teleport snap.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CameraPoseSet;
 

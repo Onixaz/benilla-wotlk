@@ -29,22 +29,6 @@ use benilla_assets::materials::WowModelMaterial;
 /// classify and footprint chain every tick, so the MOCV light must never step.
 const RESAMPLE_DIST_SQ: f32 = 1e-4;
 
-/// Where a node stands now: an object 12340 creates this world update holds its position for the
-/// light step that follows (`0x7816f0` at `0x783394`, after `0x4d4b30` at `0x4faa74`), but a node
-/// spawned since this system last ran has no propagated `GlobalTransform` yet, so its hierarchy is
-/// composed here.
-pub(crate) fn placed_now(
-    node: Entity,
-    global: &Ref<GlobalTransform>,
-    helper: &bevy::transform::helper::TransformHelper,
-) -> GlobalTransform {
-    if global.is_added() {
-        helper.compute_global_transform(node).unwrap_or(**global)
-    } else {
-        **global
-    }
-}
-
 /// The resident WMO placements, as a change signal: a building streaming in under a standing NPC
 /// must re-light it. Rebuilt each frame by [`crate::terrain_stream`].
 #[derive(Resource, Default)]
@@ -361,12 +345,10 @@ pub fn classify_entity_interior(
     adt_tiles: Res<Assets<AdtTile>>,
     // The resolved scene light, and the character ambient a unit's baked ambient takes, as its
     // exterior ambient does.
-    (lighting, character_ambient, units, placer): (
+    (lighting, character_ambient, units): (
         Res<crate::lighting::WowLighting>,
         Option<Res<crate::lighting::CharacterAmbient>>,
         Query<&crate::world_unit::WorldUnit>,
-        // A node spawned this frame, placed before propagation ([`placed_now`]).
-        bevy::transform::helper::TransformHelper,
     ),
     mut probes: ResMut<PropProbes>,
     // Light nodes with a consumer, a lit mesh part or a lit emitter ([`EmitterLitBy`]): any other
@@ -414,13 +396,11 @@ pub fn classify_entity_interior(
     {
         let due: Vec<(Entity, crate::wmo_portal::LightAttach, Vec3)> = anchors
             .iter()
-            .filter(|(anchor, anchor_t, _, state, .., parked)| {
+            .filter(|(_, anchor_t, _, state, .., parked)| {
                 !state.as_deref().is_some_and(|s| {
                     *parked
                         || s.generation == residency.generation
-                            && placed_now(*anchor, anchor_t, &placer)
-                                .translation()
-                                .distance_squared(s.last_pos)
+                            && anchor_t.translation().distance_squared(s.last_pos)
                                 < RESAMPLE_DIST_SQ
                 })
             })
@@ -428,7 +408,6 @@ pub fn classify_entity_interior(
                 anchor_bake(*lit_parts, lit_emitters.is_some(), *bake_center, &parts).is_some()
             })
             .map(|(anchor, anchor_t, _, _, containment, bake_center, ..)| {
-                let anchor_t = placed_now(anchor, &anchor_t, &placer);
                 let (attach, at) = attach_anchor(containment, bake_center, &anchor_t);
                 (anchor, attach, at)
             })
@@ -480,7 +459,6 @@ pub fn classify_entity_interior(
     ) in &mut anchors
     {
         n_anchors += 1;
-        let anchor_t = placed_now(anchor, &anchor_t, &placer);
         let pos = anchor_t.translation();
         let had_state = state.is_some();
         // A settled anchor skips the ray. On the Bake law it refolds from the cached products while
@@ -1119,12 +1097,14 @@ mod tests {
 
     /// A node the objects' display spawns this frame is classified where it stands, as 12340's
     /// light step (`0x7816f0` at `0x783394`) reads an object already placed by its update
-    /// (`0x4d4b30` at `0x4faa74`), though its `GlobalTransform` propagates only after.
+    /// (`0x4d4b30` at `0x4faa74`), ahead of the animate.
     #[test]
     fn a_node_spawned_this_frame_is_classified_where_it_stands() {
         use bevy::ecs::system::RunSystemOnce;
 
         let mut world = classifier_world();
+        world.init_resource::<crate::rig_anim::MovedModels>();
+        world.add_observer(crate::rig_anim::place_inserted);
         let lit_node = |world: &mut World, t: Transform| {
             let node = world
                 .spawn((

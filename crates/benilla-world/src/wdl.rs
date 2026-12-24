@@ -59,10 +59,9 @@ impl Plugin for WdlPlugin {
                 cull_horizon_areas
                     .in_set(crate::schedule::WorldWork::Scene)
                     .after(crate::schedule::SceneQueries)
-                    // The camera's propagated frame, which the pose's hides come ahead of too.
+                    // The animate's hides come ahead of it; it shows and hides no model.
                     .after(bevy::transform::TransformSystems::Propagate)
-                    // The scene's draws (`0x821a20` at `0x79ac13`) come after its culls.
-                    .before(crate::billboard::BillboardPlace)
+                    .before(crate::model_render::ModelVisSet)
                     .before(crate::scene_draw::ViewFill),
             );
     }

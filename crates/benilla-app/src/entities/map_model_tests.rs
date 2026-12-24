@@ -33,8 +33,10 @@ pub(super) fn add_scene(app: &mut App) {
                 crate::scene_keys::cull_scene_anim_list,
                 crate::scene_keys::fire_scene_anim_keys,
             )
-                .chain(),
+                .chain()
+                .after(benilla_world::rig_anim::MoversPlaced),
         );
+    benilla_world::rig_anim::place_plugin(app);
     crate::scene_keys::init_cull(app.world_mut());
     let looking = Transform::IDENTITY.looking_to(wow_to_bevy([1.0, 0.0, 0.0]), Vec3::Y);
     app.world_mut().spawn((

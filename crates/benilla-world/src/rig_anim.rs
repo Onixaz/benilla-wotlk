@@ -5,15 +5,19 @@
 
 use bevy::prelude::*;
 
+mod animate;
 mod compose;
 mod global_seq;
-mod now;
+mod place;
 mod pose;
 
+pub use animate::PaneAnimate;
 pub(crate) use compose::seed_rig_rows;
-pub use compose::{finalize_rig_worlds, PosePost};
+pub use compose::PosePost;
 pub use global_seq::GlobalSeqDrive;
-pub use now::RigNow;
+#[cfg(test)]
+pub(crate) use place::place_inserted;
+pub use place::{place_movers, world_of, AskedPlace, MovedModels, MoversPlaced, SceneMover};
 pub use pose::{evaluate_rig_poses, KeyBoneAnim, KeyBoneAnims, RigAnchor, RigFrame, RigPose};
 
 /// Parks this rig's per-bone pose evaluation: the evaluator and the pose post-passes skip it,
@@ -41,13 +45,12 @@ impl SecondaryAnimNodes {
     }
 }
 
-/// [`RigNow::repose`] on a `World`, for an exclusive writer or a queued command, on a held state.
-pub fn repose_now(world: &mut World, holders: &[Entity]) -> bool {
-    crate::held_state::with_held::<RigNow, _>(world, |state, world| {
-        let any = state.get_mut(world).repose(holders);
+/// [`PaneAnimate::trees`] on a `World`, for an exclusive writer or a queued command.
+pub fn animate_trees(world: &mut World, roots: &[Entity]) {
+    crate::held_state::with_held::<PaneAnimate, _>(world, |state, world| {
+        state.get_mut(world).trees(roots);
         state.apply(world);
-        any
-    })
+    });
 }
 
 /// Registers the rig machinery; `WorldPlugins` adds it, so a program with no game still poses its
@@ -56,4 +59,13 @@ pub fn plugin(app: &mut App) {
     global_seq::plugin(app);
     pose::plugin(app);
     compose::plugin(app);
+    place_plugin(app);
+    animate::plugin(app);
+}
+
+/// Places what is made, attached or moved and holds what [`PaneAnimate`] reads, with no scene's
+/// animate: enough for a program that only shows model panes.
+pub fn place_plugin(app: &mut App) {
+    place::plugin(app);
+    animate::init(app);
 }

@@ -1064,9 +1064,8 @@ pub(super) fn simulate_particles(
                 } else {
                     placement.translation
                 };
-                // Written directly for same-frame readers: we run after propagation, at the world root.
-                // The local takes no change mark, so next frame's propagation does not re-walk a leaf
-                // whose global this write already holds.
+                // Written directly for same-frame readers: we run after the animate, at the world
+                // root.
                 if entity_tf.translation != anchor {
                     entity_tf.bypass_change_detection().translation = anchor;
                 }

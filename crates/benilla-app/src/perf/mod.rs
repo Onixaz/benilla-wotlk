@@ -104,8 +104,6 @@ impl Plugin for PerfPlugin {
         if std::env::var_os("WOW_MESH_HOLDERS").is_some() {
             app.add_systems(Last, census::mesh_holders);
         }
-        // Before propagation, so the counts are what `mark_dirty_trees` and the visibility
-        // propagation see this frame.
         if std::env::var_os("WOW_TABLE_CENSUS").is_some() {
             app.add_systems(bevy::app::Last, census::table_census);
         }
@@ -161,7 +159,7 @@ fn counters(app: &mut App, every: bool) {
                 census::transform_census_by_archetype,
             )
                 .chain()
-                // Reads the world update's transforms ahead of their propagation.
+                // Reads the world update's transforms ahead of the animate.
                 .in_set(crate::game_loop::PostPaint::WorldUpdate)
                 .before(bevy::transform::TransformSystems::Propagate),
         );

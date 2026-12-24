@@ -588,6 +588,7 @@ pub(crate) struct BuildingSwap {
 
 /// A ghost of an old building model, freed with its building.
 #[derive(Component, Clone, Copy, Debug)]
+#[require(benilla_world::rig_anim::SceneMover)]
 pub(crate) struct BuildingGhostOf(Entity);
 
 /// A render part's rest placement under a rising building.
@@ -631,6 +632,7 @@ pub(super) fn tend_building_swaps(
     mut ghosts: Query<&mut Transform, (With<BuildingGhostOf>, Without<RiseRest>)>,
     orphans: Query<(Entity, &BuildingGhostOf)>,
     alive: Query<(), With<BuildingSwap>>,
+    mut moved: ResMut<benilla_world::rig_anim::MovedModels>,
 ) {
     // A ghost whose building left or settled goes with it.
     for (ghost, of) in &orphans {
@@ -677,6 +679,7 @@ pub(super) fn tend_building_swaps(
         let down =
             |root: &Transform, d: f32| root.rotation.inverse() * Vec3::NEG_Y * d / root.scale;
         let done = p >= 1.0;
+        moved.root(entity);
         let (new_depth, old_depth) = if done { (0.0, None) } else { rise.depths(p) };
         for c in children.into_iter().flatten() {
             if solid.contains(*c) {

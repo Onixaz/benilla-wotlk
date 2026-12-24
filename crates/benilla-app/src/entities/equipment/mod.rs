@@ -305,7 +305,7 @@ pub(crate) enum ItemModelKind {
 }
 
 /// A body model's attachment points and event markers, each a bone and a Bevy-space offset from
-/// its bind pivot; the joint entities are `RigPose::anchor_for`'s.
+/// its bind pivot; the entities that stand on a bone are `RigPose::anchor_for`'s.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub(crate) struct BoneAttach {

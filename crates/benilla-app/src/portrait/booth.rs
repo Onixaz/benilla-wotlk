@@ -556,6 +556,41 @@ fn attached_alpha(
     }
 }
 
+/// A live stage under `root` with a node hung on its second bone, by the bake's own steps.
+#[cfg(test)]
+pub(crate) fn stand_stage(
+    world: &mut World,
+    root: Entity,
+    skeleton: &benilla_assets::ModelSkeleton,
+) -> Entity {
+    let hung = world.resource_scope(
+        |world, mut palettes: Mut<benilla_world::rig_palette::RigPalettes>| {
+            let mut commands = world.commands();
+            let mut rig = spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                RenderLayers::layer(super::WARM_BOOTH_LAYER),
+                &[],
+                &[],
+                Some((skeleton, &Handle::default(), None)),
+                None,
+                BoothMotion::Loop,
+                [false; 2],
+                &[],
+                BoothInstance::default(),
+            );
+            let bone = rig.anchor(&mut commands, 1).unwrap();
+            rig.finish(&mut commands);
+            commands
+                .spawn((Transform::from_xyz(0.0, 0.0, 0.5), ChildOf(bone)))
+                .id()
+        },
+    );
+    world.flush();
+    hung
+}
+
 /// Spawns a booth bake under `root`: a fresh throwaway instance posed at Stand, never the unit's
 /// live pose.
 ///
@@ -994,7 +1029,7 @@ pub(super) fn drive_booth_turn(
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut rigs: ParamSet<(
         Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
-        benilla_world::rig_anim::RigNow,
+        benilla_world::rig_anim::PaneAnimate,
     )>,
     // Variation -1 is a frequency-weighted roll off the CRT LCG, the same generator the world's
     // picks use.
@@ -1004,7 +1039,7 @@ pub(super) fn drive_booth_turn(
         return;
     };
     let now = time.elapsed_secs_f64();
-    // The turns that write their player re-pose their rig after the rig passes.
+    // The turns that write their player pose their doll again in this paint (`0x95ff39`).
     let mut turned = Vec::new();
     for booth in booths.0.values_mut() {
         if !booth.live {
@@ -1029,7 +1064,9 @@ pub(super) fn drive_booth_turn(
             now,
         );
     }
-    rigs.p1().repose(&turned);
+    if !turned.is_empty() {
+        rigs.p1().trees(&turned);
+    }
 }
 
 /// One booth's turn for one frame, apart from the ECS so a test can step it at chosen times.
@@ -1092,9 +1129,9 @@ type UnderCard = (
 
 /// Faces each [`BoothBillboard`] to the booth camera sharing its render layer: the local rotation
 /// cancels the joint's world rotation. The cards draw with their model frame in this paint
-/// (`0x4a8720`), after Bevy's transform pass, so a turned card and what hangs under it take their
-/// propagated pose here. A model frame view draws unculled (`scene_seen` reads flags and layers,
-/// not the pose), so a turn changes no view membership.
+/// (`0x4a8720`), so a turned card and what hangs under it are placed here. A model frame view draws
+/// unculled (`scene_seen` reads flags and layers, not the pose), so a turn changes no view
+/// membership.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn face_booth_billboards(
     cams: Query<(&GlobalTransform, &RenderLayers, &Camera), With<super::BoothCam>>,
@@ -1138,7 +1175,7 @@ pub(super) fn face_booth_billboards(
             continue;
         }
         tf.rotation = rotation;
-        *global = crate::pass_now::propagated(Some(&joint), &tf);
+        *global = benilla_world::rig_anim::world_of(Some(&joint), &tf);
         under.extend(
             children
                 .into_iter()
@@ -1152,7 +1189,7 @@ pub(super) fn face_booth_billboards(
         let Ok((local, mut global, children)) = below.get_mut(e) else {
             continue;
         };
-        *global = crate::pass_now::propagated(Some(&parent), local);
+        *global = benilla_world::rig_anim::world_of(Some(&parent), local);
         under.extend(
             children
                 .into_iter()
@@ -1489,7 +1526,7 @@ mod tests {
             .id();
         let pivot_world = host_gt.transform_point(wow_to_bevy(PIVOT));
 
-        // The system writes the frame's local transform; this composes it as propagation would.
+        // The system writes the frame's local transform; this composes it as the animate would.
         let sparkle_offset = |app: &App| {
             let local_tf = *app.world().entity(frame).get::<Transform>().unwrap();
             let world = host_gt.mul_transform(local_tf).compute_transform();
@@ -1536,8 +1573,7 @@ mod tests {
     #[test]
     fn a_skinned_booth_part_is_never_frustum_culled() {
         let mut app = App::new();
-        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        benilla_world::rig_anim::place_plugin(&mut app);
 
         // A two-bone rest skeleton, enough for `RigPose::new` and a real palette slot.
         let skeleton = benilla_assets::ModelSkeleton {
@@ -1606,8 +1642,8 @@ mod tests {
             )
             .finish(&mut commands);
         }
-        queue.apply(app.world_mut());
         app.world_mut().insert_resource(palettes);
+        queue.apply(app.world_mut());
 
         let children: Vec<Entity> = app
             .world()
@@ -1653,8 +1689,7 @@ mod tests {
     fn a_booth_batch_ranks_at_its_own_models_origin() {
         use benilla_world::model_render::M2BatchSort;
         let mut app = App::new();
-        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        benilla_world::rig_anim::place_plugin(&mut app);
         let skeleton = benilla_assets::ModelSkeleton {
             joints: vec![benilla_assets::ModelJoint {
                 parent: -1,
@@ -1728,6 +1763,7 @@ mod tests {
             )
             .finish(&mut commands);
         }
+        app.world_mut().insert_resource(palettes);
         queue.apply(app.world_mut());
         let mut sorts = app.world_mut().query::<(&M2BatchSort, &Transform)>();
         let mut found: Vec<_> = sorts
@@ -1754,7 +1790,7 @@ mod tests {
     #[test]
     fn a_booth_batch_fades_on_its_bakes_clock_not_the_apps() {
         let mut app = App::new();
-        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        benilla_world::rig_anim::place_plugin(&mut app);
         app.init_resource::<Time>();
         app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.add_systems(
@@ -1852,8 +1888,8 @@ mod tests {
             )
             .finish(&mut commands);
         }
-        queue.apply(app.world_mut());
         app.world_mut().insert_resource(palettes);
+        queue.apply(app.world_mut());
         // The app has run 0.5 s; the scene's Stand stands at 3 s.
         app.world_mut()
             .resource_mut::<Time>()
@@ -2261,6 +2297,7 @@ mod tests {
         let zfill = assets.reserve_handle();
         let mut app = App::new();
         app.insert_resource(assets);
+        benilla_world::rig_anim::place_plugin(&mut app);
         app.init_resource::<crate::model_frame::ModelFrameAlphas>();
         app.add_systems(Update, push_booth_mat_alpha);
         let root = app.world_mut().spawn(Transform::IDENTITY).id();
@@ -2297,6 +2334,7 @@ mod tests {
             )
             .finish(&mut commands);
         }
+        app.world_mut().insert_resource(palettes);
         queue.apply(app.world_mut());
         let part = app
             .world()

@@ -217,23 +217,28 @@ type CameraNode = (
     &'static mut Frustum,
     &'static RenderTarget,
     Has<ChildOf>,
+    Option<&'static Children>,
 );
 
 /// The world camera's lens and view (`0x607cb0`), behind the camera's own update: the live
 /// `nearclip` on it (`0x607b1f`; the far plane is not stamped, ours is [`crate::view::CAM_FAR`]),
 /// the lens fitted to the world's rect ([`WorldViewRect`]), its clip matrix, a root camera's pose
-/// (`0x607dbf`; a parented one keeps Bevy's propagated pose) and its frustum. Its target's size
-/// stays the render's to set.
+/// (`0x607dbf`; a parented one stands where its parent's tree puts it) and its frustum. Its
+/// target's size stays the render's to set.
 pub fn set_world_camera(
     view: Res<ViewDistance>,
     rect: Res<WorldViewRect>,
     windows: Query<&Window, With<PrimaryWindow>>,
     images: Res<Assets<Image>>,
     mut cams: Query<CameraNode, With<WorldCamera>>,
+    mut moved: ResMut<crate::rig_anim::MovedModels>,
 ) {
-    for (mut camera, mut lens, local, mut global, mut frustum, target, parented) in &mut cams {
-        if !parented {
-            global.set_if_neq(GlobalTransform::from(*local));
+    for (mut camera, mut lens, local, mut global, mut frustum, target, parented, children) in
+        &mut cams
+    {
+        // What stands before the view is placed with it, in the scene's animate.
+        if !parented && global.set_if_neq(GlobalTransform::from(*local)) {
+            moved.roots_of(children);
         }
         if matches!(&*lens, Projection::Perspective(p) if p.near != view.nearclip) {
             if let Projection::Perspective(p) = &mut *lens {
@@ -293,7 +298,7 @@ fn set_spawned_camera(
     images: Res<Assets<Image>>,
     mut cams: Query<CameraNode>,
 ) {
-    let Ok((mut camera, mut lens, local, mut global, mut frustum, target, parented)) =
+    let Ok((mut camera, mut lens, local, mut global, mut frustum, target, parented, _)) =
         cams.get_mut(spawned.entity)
     else {
         return;
@@ -308,6 +313,7 @@ fn set_spawned_camera(
 /// Installs the world camera's step, the whole-window cameras' and the spawned cameras'.
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<WorldViewRect>()
+        .init_resource::<crate::rig_anim::MovedModels>()
         .add_observer(set_spawned_camera)
         .add_systems(Update, set_world_camera.in_set(CameraPoseSet))
         .add_systems(PostUpdate, set_window_views.in_set(CameraUpdateSystems));
