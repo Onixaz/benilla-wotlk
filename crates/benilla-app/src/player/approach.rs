@@ -544,7 +544,12 @@ pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut 
 }
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
-pub(super) fn steer_approach(
+pub(super) fn steer_approach(world: &mut World) {
+    crate::script_calls::step_ran(world.run_system_cached(steer_approach_body));
+}
+
+/// [`steer_approach`]'s body: the raises it queues fire as it returns.
+fn steer_approach_body(
     mut commands: Commands,
     clock: crate::async_clock::AsyncClock,
     mut approach: ResMut<Approach>,

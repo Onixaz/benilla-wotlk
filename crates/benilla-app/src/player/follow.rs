@@ -173,7 +173,12 @@ impl FollowInput<'_, '_> {
 /// Re-resolve the followee, steer, and set [`Player::auto_forward`] for the next frame's
 /// `control`, in the world frame's idle (`0x4f8730` -> `0x6deb30` at `0x4f875a`, which walks at
 /// `0x6deb8c` -> `0x7317a0`).
-pub(super) fn steer_follow(
+pub(super) fn steer_follow(world: &mut World) {
+    crate::script_calls::step_ran(world.run_system_cached(steer_follow_body));
+}
+
+/// [`steer_follow`]'s body: the raises it queues fire as it returns.
+fn steer_follow_body(
     mut commands: Commands,
     clock: crate::async_clock::AsyncClock,
     mut follow: ResMut<FollowState>,
@@ -452,5 +457,20 @@ mod tests {
             !follow_cancelled(false, false, false, false, false),
             "a jump leaves every cancel input false"
         );
+    }
+
+    /// The walk ends a follow whose followee is gone inside its own step (`0x731832`): the
+    /// listener runs before any later system.
+    #[test]
+    fn a_lost_followee_ends_the_follow_inside_the_walk() {
+        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
+        rig.world().insert_resource(MoveSpeed {
+            value: SPEED_NORM,
+            env_override: false,
+        });
+        rig.world().init_resource::<CameraControl>();
+        rig.world().resource_mut::<FollowState>().start(0x99, 0);
+        assert_eq!(rig.frame(steer_follow), ["AUTOFOLLOW_END 1"]);
+        assert!(rig.frame(steer_follow).is_empty(), "ended once");
     }
 }

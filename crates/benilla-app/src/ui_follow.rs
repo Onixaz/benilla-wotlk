@@ -59,8 +59,8 @@ pub(crate) fn follow_from_chat(commands: &mut Commands, name: String) {
     });
 }
 
-/// An armed follow's stop: `AUTOFOLLOW_END`, no arguments, raised with the `World` lent when the
-/// stopping system's commands apply, before the next system runs.
+/// An armed follow's stop: `AUTOFOLLOW_END`, no arguments, raised with the `World` lent as the
+/// stopping step's body returns.
 pub(crate) fn announce_end(commands: &mut Commands) {
     commands.queue(|world: &mut World| {
         crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());

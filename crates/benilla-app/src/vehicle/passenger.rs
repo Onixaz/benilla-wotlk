@@ -219,7 +219,13 @@ pub(crate) fn exit_state(seat: &VehicleSeatRec, voluntary: bool) -> Option<u8> {
 /// as `0x74b130` walks it: a held vehicle with a vehicle record seats it (`0x74b810` refuses a unit
 /// without one), anything else unseats it. The server's own moves animate the change where the seat
 /// does (`0x749aa0`); a transition under way runs out in [`advance_transits`].
-pub(super) fn track_passengers(tracking: Tracking) {
+pub(super) fn track_passengers(world: &mut World) {
+    crate::script_calls::step_ran(world.run_system_cached(track_all));
+}
+
+/// [`track_passengers`]'s body: its commands, each change's write and then its post, apply as the
+/// step returns.
+fn track_all(tracking: Tracking) {
     track(tracking, None);
 }
 
@@ -759,8 +765,14 @@ pub(crate) fn party_seat_events(
 
 /// Run each transition to its next state at its end (`0x74af70`): the pre-delay to the motion,
 /// the motion to seated or to none.
+pub(super) fn advance_transits(world: &mut World) {
+    crate::script_calls::step_ran(world.run_system_cached(advance_transits_body));
+}
+
+/// [`advance_transits`]'s body: its commands, each change's write and then its post, apply as the
+/// step returns.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system's full input set
-pub(super) fn advance_transits(
+fn advance_transits_body(
     mut commands: Commands,
     units: Query<(Entity, &Guid, &Passenger, Option<&Transit>)>,
     vehicles: Query<&Vehicle>,
@@ -1240,5 +1252,55 @@ mod tests {
         assert_eq!(event_bits(1, 2), 0);
         assert_eq!(event_bits(4, 5), 0);
         assert_eq!(event_bits(0, 1), 1);
+    }
+
+    /// A frame of `system`, then a later one that writes `later` to the listener's log.
+    fn frame<M>(
+        w: &mut World,
+        system: impl bevy::ecs::system::IntoSystem<(), (), M> + 'static,
+    ) -> Vec<String> {
+        crate::script_calls::raise_step_tests::frame_then(
+            w,
+            system,
+            |script: NonSend<benilla_ui::script::UiScript>| {
+                script.run("LOG[#LOG + 1] = 'later'").unwrap();
+            },
+        );
+        heard(w)
+    }
+
+    /// A seat change's events, and a transition's end's, fire inside their step (`0x74b130`,
+    /// `0x74af70`), before any later system.
+    #[test]
+    fn a_seat_changes_events_fire_inside_their_step() {
+        let (mut w, me, _) = world();
+        w.entity_mut(me).insert(rider(CART, 0));
+        assert_eq!(
+            frame(&mut w, track_passengers),
+            [
+                "UNIT_ENTERING_VEHICLE player true Mechanical  true 5",
+                "UNIT_ENTERED_VEHICLE player true Mechanical  true 5",
+                "VEHICLE_PASSENGERS_CHANGED",
+                "later",
+            ]
+        );
+        let ending = Transit {
+            end_s: Some(0.0),
+            ..Transit::at(0.0)
+        };
+        w.entity_mut(me).insert((
+            Passenger {
+                vehicle: CART,
+                seat: 0,
+                state: 2,
+            },
+            ending,
+        ));
+        let log = frame(&mut w, advance_transits);
+        assert_eq!(
+            log.first().map(String::as_str),
+            Some("UNIT_ENTERED_VEHICLE player true Mechanical  true 5")
+        );
+        assert_eq!(log.last().map(String::as_str), Some("later"), "{log:?}");
     }
 }
