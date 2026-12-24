@@ -386,6 +386,10 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
         "the first-run projected-textures pass (`0x78ddf0`) writes \"1\" on any pixel-shader \
          target past 2 when `videoOptionsVersion` is below 2, which a fresh install's is",
     ),
+    // `showfootprints` ("1", registered at `0x78e68b`, callback `0x78d8f0`: bit `0x400` of the
+    // world's enable word), which gates a step's print and nothing else of it (`0x723b02`). The
+    // knob is `crate::footfall::FootfallSwitches::prints`.
+    same("showfootprints", "1"),
     // `textureFilteringMode` (`0x4047e0`, "1", callback `0x4023c0`: refused outside [0, 5]), read
     // once at engine start into the filter and the anisotropy (`0xab6128`, `0xab6140`). The
     // first-run pass writes "1" from the hardware row's trilinear bit, which every fallback row

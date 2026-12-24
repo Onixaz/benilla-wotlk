@@ -4,7 +4,7 @@
 //!
 //! - Surface: `TerrainType.Flags & 1` (Snow and Sand, `0x79fab8`) on the unit's one resolved
 //!   surface (the unit object's `+0xa40`, `0x723b61`), which the decal, the spray and `$FSD` share;
-//!   in a building or on a dock it is the floor's.
+//!   in a building or on a dock it is the floor's. Aboard a transport no step leaves a print.
 //! - Trigger: the per-foot tags `$xL*`/`$xR*` of [`AnimSoundEvent`], placed at the event's authored
 //!   offset through the live bone; `$FSD` is sound-only.
 //! - Ink and size: `CreatureModelData.FootprintTextureID` to `FootprintTextures.dbc`, Length and
@@ -12,10 +12,9 @@
 //!   mounted true scale with its display column in; `0xFFFFFFFF` is printless. The texture is a
 //!   left foot; right prints mirror.
 //! - Caps: ring pools of 64 for the local player and 512 for everyone else.
-//! - Suppressed by hover, stealth (not death), a player ghost and more than 50 yd from the camera
-//!   eye ([`footfall_culls`], the local player's feet included); water does not suppress it.
-//! - The reference's `showfootprints` cvar (default on) skips the decal block alone, so the
-//!   footstep shake and the spray still run; it is not wired here, so prints are always on.
+//! - Suppressed by the handler's own gates ([`crate::footfall`]), then by the `showfootprints` CVar
+//!   and the unit's model row (`CreatureModelData.Flags & 0x20`, `0x723b14`), which stop the decal
+//!   alone; water does not suppress it.
 //!
 //! Draw state, as the reference's: src-alpha blend, no depth write, unlit, white vertex RGB with
 //! the fade in alpha; the ink's darkness is the texture's.
@@ -27,11 +26,10 @@ use std::collections::VecDeque;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
-use crate::creature_anim::{
-    footfall_culls, footfall_side, move_flags, AnimSoundEvent, MovementState,
-};
+use crate::creature_anim::{footfall_side, AnimSoundEvent};
 use crate::entities::Creatures;
-use crate::net::{Embodied, NetEntity, ObjectStore};
+use crate::footfall::{FootfallSwitches, Footfalls};
+use crate::net::NetEntity;
 use crate::sound::footsteps::Footsteps;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_formats::FootstepCatalog;
@@ -80,6 +78,7 @@ pub(crate) struct FootprintsPlugin;
 impl Plugin for FootprintsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Footprints>()
+            .init_resource::<FootfallSwitches>()
             .add_systems(Startup, load_ink.after(AssetSet::Open))
             // Present: after animation and transforms settle the foot bones.
             .add_systems(
@@ -127,13 +126,6 @@ fn load_ink(
     }
 }
 
-/// The root unit's reads (the rider, for a mount).
-type RootState = (
-    Has<Embodied>,
-    Option<&'static ObjectStore>,
-    Option<&'static MovementState>,
-);
-
 /// Whether a unit placed by `at` leaves prints, by the surface under the unit, not a per-foot sample
 /// (module doc).
 fn leaves_prints(
@@ -153,9 +145,8 @@ fn spawn_footprints(
     time: Res<Time>,
     // Global: a mount's tags come from a child whose local Transform is seat-relative.
     units: Query<(&NetEntity, &GlobalTransform)>,
-    parents: Query<&ChildOf>,
-    roots: Query<RootState>,
-    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    steps: Footfalls,
+    switches: Res<FootfallSwitches>,
     footsteps: Option<Res<Footsteps>>,
     creatures: Option<Res<Creatures>>,
     ink: Option<Res<FootprintInk>>,
@@ -167,9 +158,6 @@ fn spawn_footprints(
         return;
     }
     let (Some(footsteps), Some(creatures), Some(ink)) = (footsteps, creatures, ink) else {
-        return;
-    };
-    let Ok(eye) = camera.single().map(|t| t.translation()) else {
         return;
     };
     let now = time.elapsed_secs();
@@ -187,26 +175,16 @@ fn spawn_footprints(
         let Some(texture) = ink.0.get(&params.texture_id) else {
             continue;
         };
-        let mut root = ev.entity;
-        while let Ok(child_of) = parents.get(root) {
-            root = child_of.parent();
-        }
-        let (is_self, store, movement) = match roots.get(root) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
-            continue;
-        }
-        if let Some(store) = store {
-            if store.0.unit_is_stealthed() || store.0.player_is_ghost() {
-                continue;
-            }
-        }
+        let root = steps.unit_of(ev.entity);
         // The fired key's own point, not a first-match marker lookup, which a model authoring a
         // side tag twice would resolve to the wrong foot.
         let foot = ev.pos.unwrap_or_else(|| transform.translation());
-        if footfall_culls(eye, foot) {
+        if !steps.passes(root, foot) || !switches.prints {
+            continue;
+        }
+        // The unit's own row, a rider's too, where the ink is the stepping model's.
+        let own_display = units.get(root).ok().and_then(|(net, _)| net.display_id);
+        if own_display.is_some_and(|d| !creatures.may_leave_footprints(d)) {
             continue;
         }
         if !leaves_prints(&world, &footsteps.0, Subject::Unit(ev.entity), transform) {
@@ -248,7 +226,7 @@ fn spawn_footprints(
             continue; // no ground under the foot
         }
         let n_verts = verts.len();
-        let (pool, cap) = if is_self {
+        let (pool, cap) = if steps.is_self(root) {
             (&mut prints.own, OWN_CAP)
         } else {
             (&mut prints.shared, SHARED_CAP)
@@ -357,6 +335,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A step on snow prints; one the handler's gates stop, `showfootprints` 0 and the unit's model
+    /// row each leave none.
+    #[test]
+    fn each_gate_of_a_print_stops_it() {
+        use benilla_world::collision::GroundDecalSurface;
+        use bevy::ecs::message::Messages;
+        use bevy::ecs::system::RunSystemOnce;
+
+        /// A display that prints, and one whose row says it leaves none.
+        const PRINTS: u32 = 1;
+        const PRINTLESS: u32 = 2;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let (mut world, unit, _) = crate::sound::footsteps::tests::on_deck(3, 0);
+        world.init_resource::<Messages<AnimSoundEvent>>();
+        world.init_resource::<Footprints>();
+        world.init_resource::<FootfallSwitches>();
+        world.init_resource::<Time>();
+        world.insert_resource(Footsteps(steps));
+        world.insert_resource(FootprintInk([(1, Handle::default())].into_iter().collect()));
+        world.insert_resource(Creatures::from_catalog(
+            benilla_formats::CreatureCatalog::from_footfalls([
+                (PRINTS, 0, 1, 0),
+                (PRINTLESS, 0x20, 1, 0),
+            ]),
+        ));
+        world.spawn((GlobalTransform::default(), WorldCamera));
+        let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        world.spawn((
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    corner(-9.0, -9.0),
+                    corner(9.0, -9.0),
+                    corner(9.0, 9.0),
+                    corner(-9.0, 9.0),
+                ],
+                vec![[0, 1, 2], [0, 2, 3]],
+            ),
+            GroundDecalSurface,
+        ));
+        let wear = |display| NetEntity {
+            kind: benilla_protocol::EntityKind::Unit,
+            display_id: Some(display),
+            scale: 1.0,
+        };
+        world.entity_mut(unit).insert(wear(PRINTS));
+        let printed = |world: &mut World| {
+            world.insert_resource(Footprints::default());
+            world.resource_mut::<Messages<AnimSoundEvent>>().clear();
+            world.write_message(AnimSoundEvent {
+                entity: unit,
+                ident: *b"$FL0",
+                data: 0,
+                anim_id: 0,
+                pos: Some(Vec3::ZERO),
+            });
+            world.run_system_once(spawn_footprints).unwrap();
+            !world.resource::<Footprints>().shared.is_empty()
+        };
+        assert!(printed(&mut world), "a plain step");
+
+        let ghost =
+            crate::footfall::tests::fields(&[(benilla_protocol::field::FIELD_PLAYER_FLAGS, 0x10)]);
+        world.entity_mut(unit).insert(ghost);
+        assert!(!printed(&mut world), "a gate of the handler");
+        world.entity_mut(unit).remove::<crate::net::ObjectStore>();
+
+        world.resource_mut::<FootfallSwitches>().prints = false;
+        assert!(!printed(&mut world), "showfootprints 0");
+        world.resource_mut::<FootfallSwitches>().prints = true;
+
+        world.entity_mut(unit).insert(wear(PRINTLESS));
+        assert!(!printed(&mut world), "the model row");
     }
 
     #[test]
