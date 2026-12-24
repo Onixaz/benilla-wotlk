@@ -130,6 +130,8 @@ pub(super) struct FollowInput<'w, 's> {
     mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
     /// The active player's mode word, for the far-sight term.
     mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+    /// What the mover's vehicle refuses it.
+    hold: crate::vehicle::MoverHold<'w, 's>,
 }
 
 impl FollowInput<'_, '_> {
@@ -150,8 +152,8 @@ impl FollowInput<'_, '_> {
     }
 
     /// The input tick's teardown leg ([`super::state::MoverInput::torn_down`]), which the reference
-    /// takes only with both predicates down: death, far sight, or a root with a stun or a seat that
-    /// stops turning end a follow, a root alone does not.
+    /// takes only with both predicates down: death, far sight, a change of seats, or a root with a
+    /// stun or a seat that stops turning end a follow, a root alone does not.
     fn input_torn_down(&self, player: &Player) -> bool {
         self.mover.single().is_ok_and(|s| {
             super::state::MoverInput {
@@ -163,7 +165,7 @@ impl FollowInput<'_, '_> {
                         .as_ref()
                         .is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
                 ),
-                seat_fixed: player.seat_fixed(),
+                vehicle: self.hold.gates(player),
             }
             .torn_down(
                 player.modes.rooted,

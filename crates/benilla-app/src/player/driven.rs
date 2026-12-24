@@ -442,6 +442,11 @@ pub(super) fn run_case(
             }
             false
         }
+        // Halted unsent, then told (`0x6f06ab`, `0x6f06d2`).
+        E::LeaveVehicle { .. } => {
+            b.halt();
+            true
+        }
         E::Server(_) | E::PitchToAngle(_) => false,
     };
     if ran {
@@ -1370,6 +1375,48 @@ mod tests {
         assert_eq!(fall(0), (vec![beat], mf::FALLING));
         assert_eq!(fall(mf::FLYING), (vec![], 0));
         assert_eq!(fall(mf::ROOT), (vec![], 0));
+    }
+
+    /// The dismiss of a vehicle driven on a deck (`0x6f06ab`, `0x6f06c6`): halted first with nothing
+    /// told of it, then its whole status, at rest and in the deck's frame.
+    #[test]
+    fn a_dismiss_on_a_deck_carries_the_deck_and_the_pose_on_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::Sent;
+        const BOAT: u64 = 0x1FC0_0000_0000_0001;
+        let boat = super::Deck {
+            guid: BOAT,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: super::deck_matrix(&Transform::from_xyz(50.0, 0.0, 0.0)),
+            world_box: None,
+            hull: None,
+        };
+        let mut player = crate::player::Player::default();
+        let b = &mut player.driven.block;
+        b.transport = BOAT;
+        b.position = MVec3::new(1.0, 2.0, 3.0);
+        b.facing = 0.5;
+        b.flags = mf::FORWARD | mf::LEFT;
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::LeaveVehicle { to: None },
+        });
+        let (ran, ..) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[boat], &|g| g == BOAT);
+        let [sent] = ran.as_slice() else {
+            panic!("the dismiss alone: {ran:?}");
+        };
+        assert_eq!(sent.kind, Sent::Move(crate::net::MoveKind::DismissVehicle));
+        assert_eq!(
+            sent.status.flags,
+            crate::creature_anim::move_flags::ON_TRANSPORT
+        );
+        let t = sent.status.transport.expect("its transport block");
+        assert_eq!(
+            (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation),
+            (BOAT, [1.0, 2.0, 3.0], 0.5)
+        );
     }
 
     /// A teleport whose tail names a transport not in view stops the executor at its event with

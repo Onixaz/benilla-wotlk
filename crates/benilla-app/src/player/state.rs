@@ -204,10 +204,10 @@ impl MoveModes {
 }
 
 /// The precondition both movement-input predicates test first, the reference's shared one. Of its
-/// five terms, health ([`MoverInput::dead`]) and the far-sight latch ([`MoverInput::view_is_out`])
-/// are here; the mover resolving is structural (the controller returns early on `control_lost` and
-/// `reseat`), and the aux gate `[[mover+0x118]+0xa4]` and the Knockdown animation lockout are not
-/// built.
+/// terms, health ([`MoverInput::dead`]), the far-sight latch ([`MoverInput::view_is_out`]) and the
+/// vehicle hold ([`MoverInput::vehicle`]) are here; the mover resolving is structural (the
+/// controller returns early on `control_lost` and `reseat`), and the Knockdown animation lockout
+/// (`0x71b000`) is not built.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MoverInput {
     /// The health term: the driven mover's health is not above 0 (off `[mover+0x110]`). A released
@@ -217,8 +217,8 @@ pub(crate) struct MoverInput {
     /// own body: the active player's far-sight bit (`0x5fa0ad`), read only when the mover is the
     /// active player.
     pub(crate) view_is_out: bool,
-    /// The mover's vehicle seat stops it turning (`0x74b900` at `0x5fa0fc`), [`Player::seat_fixed`].
-    pub(crate) seat_fixed: bool,
+    /// What a vehicle refuses the mover ([`crate::vehicle::MoverHold::gates`]).
+    pub(crate) vehicle: crate::vehicle::VehicleGates,
 }
 
 /// The far-sight term: the view is out and the body is our own. Mind Control sets the same field,
@@ -230,20 +230,21 @@ pub(crate) fn view_is_out(driving_own_body: bool, far_sight_engaged: bool) -> bo
 impl MoverInput {
     /// Over the terms modelled here.
     fn ready(self) -> bool {
-        !self.dead && !self.view_is_out
+        !self.dead && !self.view_is_out && !self.vehicle.held
     }
 
-    /// The gate on the forward/back and strafe emitters: the precondition and no root
-    /// (`MOVEMENTFLAGS & 0x1200`); its stand-state-7 term is one vmangos never sets.
+    /// The gate on the forward/back and strafe emitters: the precondition, no root
+    /// (`MOVEMENTFLAGS & 0x1200`) and no vehicle under it; its stand-state-7 term is one vmangos
+    /// never sets.
     pub(crate) fn may_translate(self, rooted: bool) -> bool {
-        self.ready() && !rooted
+        self.ready() && !rooted && !self.vehicle.carried
     }
 
     /// The gate on the turn and pitch emitters: the precondition, no stun
     /// (`UNIT_FIELD_FLAGS & 0x40000`) and no vehicle seat that stops it. The mouse's gate calls it
     /// first, so a corpse turns by neither keys nor mouse.
     pub(crate) fn may_turn(self, stunned: bool) -> bool {
-        self.ready() && !stunned && !self.seat_fixed
+        self.ready() && !stunned && !self.vehicle.fixed
     }
 
     /// The gate on the mouse's camera-to-body hand-off: the stun predicate and a standing body. A
@@ -1278,8 +1279,7 @@ mod move_mode_tests {
     fn a_seated_body_refuses_the_mouse_turn_and_keeps_the_keyboard_one() {
         let m = MoverInput {
             dead: false,
-            view_is_out: false,
-            seat_fixed: false,
+            ..Default::default()
         };
         for seated in [1u8, 2, 3, 4, 5, 6] {
             assert!(
@@ -1315,8 +1315,7 @@ mod move_mode_tests {
         let gate = |dead, rooted, stunned| {
             let m = MoverInput {
                 dead,
-                view_is_out: false,
-                seat_fixed: false,
+                ..Default::default()
             };
             (m.may_translate(rooted), m.may_turn(stunned))
         };
@@ -1380,13 +1379,36 @@ mod move_mode_tests {
     /// (`0x74b900`), so with the seat's root it ends a follow.
     #[test]
     fn a_seat_that_stops_turning_refuses_the_turn_alone() {
-        let m = MoverInput {
-            seat_fixed: true,
+        let m = on_vehicle(crate::vehicle::VehicleGates {
+            fixed: true,
             ..Default::default()
-        };
+        });
         assert!(m.may_translate(false));
         assert!(!m.may_turn(false) && !m.mouse_may_turn_body(false, 0));
         assert!(!m.torn_down(false, false) && m.torn_down(true, false));
+    }
+
+    fn on_vehicle(vehicle: crate::vehicle::VehicleGates) -> MoverInput {
+        MoverInput {
+            vehicle,
+            ..Default::default()
+        }
+    }
+
+    /// A passenger moves with its vehicle alone and turns still (`0x74b8b0`); a change of seats
+    /// holds both (`0x74ba40`).
+    #[test]
+    fn a_vehicle_refuses_its_passengers_moves_and_a_seat_change_everything() {
+        let m = on_vehicle(crate::vehicle::VehicleGates {
+            carried: true,
+            ..Default::default()
+        });
+        assert!(!m.may_translate(false) && m.may_turn(false));
+        let m = on_vehicle(crate::vehicle::VehicleGates {
+            held: true,
+            ..Default::default()
+        });
+        assert!(!m.may_translate(false) && !m.may_turn(false) && m.torn_down(false, false));
     }
 
     /// The reference's far-sight term, read only when the mover is the active player.
@@ -1396,7 +1418,7 @@ mod move_mode_tests {
             let m = MoverInput {
                 dead: false,
                 view_is_out: view_is_out(driving_own_body, far_sight_engaged),
-                seat_fixed: false,
+                ..Default::default()
             };
             (m.may_translate(false), m.may_turn(false))
         };

@@ -80,17 +80,26 @@ impl Head {
     }
 }
 
+/// The input word a sync reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    /// As its bits are held.
+    Whole,
+    /// Without its move, turn and autorun bits (`0x1330` at `0x5fbf21`).
+    Stopped,
+}
+
 /// The second word's `FULL_SPEED_PITCHING`, under which the vertical keys pitch (`0x5fad24`).
 const FULL_SPEED_PITCHING: u16 = 0x10;
 /// The second word's `ALWAYS_ALLOW_PITCHING`, under which the pitch keys pitch on land
 /// (`0x5fbd53`).
 const ALWAYS_PITCHES: u16 = 0x20;
 
-/// The sync's head (`0x5fbbc0`) over the input word, the mover's gates and its flags; with
+/// The sync's head (`0x5fbbc0`) over the input `word`, the mover's gates and its flags; with
 /// `allowed` false (`0x73c611`) the mover may neither move nor turn. `None` with no mover to
 /// steer, where the sync returns at once (`0x5fbbed`).
 fn plan(
-    In((allowed, time)): In<(bool, u32)>,
+    In((allowed, word, time)): In<(bool, Word, u32)>,
     binds: Res<BindingsState>,
     mut player: ResMut<Player>,
     rig: Option<Res<CameraControl>>,
@@ -99,6 +108,7 @@ fn plan(
     global: Option<Res<crate::vehicle::MoverGlobal>>,
     tables: Option<Res<crate::vehicle::VehicleTables>>,
     aim: Option<Res<crate::vehicle::VehicleAim>>,
+    hold: crate::vehicle::MoverHold,
 ) -> Option<Head> {
     if global.is_some_and(|g| g.0 == 0) {
         return None;
@@ -106,7 +116,7 @@ fn plan(
     // The active player's far-sight bit, as the far-sight toggle left it (`0x5fa0ad`).
     let remote_view = mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0);
     let unit = mover.single().ok();
-    let (may_move, may_turn) = gates_of(&player, unit.map(|u| u.0), remote_view)?;
+    let (may_move, may_turn) = gates_of(&player, unit.map(|u| u.0), remote_view, &hold)?;
     // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
     // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
     let forced = forced_of(&player, unit, tables.as_deref());
@@ -114,15 +124,17 @@ fn plan(
     let aim_limits = rec
         .filter(|r| r.flags & 0x40 != 0)
         .map(|r| (r.pitch_min, r.pitch_max));
+    let whole = word == Word::Whole;
     let held = |i| i32::from(binds.pressed(i));
+    let stoppable = |i| if whole { held(i) } else { 0 };
     let both = binds.steering() || rig.as_ref().is_some_and(|r| r.world_mouse.both());
     let look = both || rig.is_some_and(|r| r.look == Some(super::camera::LookButton::Right));
-    let (turn_left, turn_right) = (held(Input::TurnLeft), held(Input::TurnRight));
+    let (turn_left, turn_right) = (stoppable(Input::TurnLeft), stoppable(Input::TurnRight));
     let forward = super::state::forward_axis(
-        binds.pressed(Input::MoveForward),
-        binds.pressed(Input::MoveBackward),
+        whole && binds.pressed(Input::MoveForward),
+        whole && binds.pressed(Input::MoveBackward),
         both,
-        player.autorun,
+        whole && player.autorun,
     );
     // Under the look the turn keys strafe too (`0x5fafbc`); the mover refuses that strafe under
     // `NO_STRAFE` (`0x988b00`).
@@ -431,8 +443,13 @@ fn apply(world: &mut World, ch: Channel, step: Step, time: u32, h: &Head, report
 /// swimming, flying or always pitching, the pitch keys' (`0x5fb1a0` at `0x5fbd6a`), or their
 /// stops (`0x71ae40` at `0x5fbdbd`, `0x72e9b0` at `0x5fbdf7`).
 fn run_sync(world: &mut World, allowed: bool, time: u32) {
+    sync_word(world, allowed, Word::Whole, time);
+}
+
+/// [`run_sync`] over the input `word`.
+fn sync_word(world: &mut World, allowed: bool, word: Word, time: u32) {
     let time = raised(world, time);
-    let Ok(Some(h)) = world.run_system_cached_with(plan, (allowed, time)) else {
+    let Ok(Some(h)) = world.run_system_cached_with(plan, (allowed, word, time)) else {
         return;
     };
     if h.may_move {
@@ -520,6 +537,35 @@ pub(crate) fn deactivate_sync(world: &mut World) {
 /// its time pushed at `0x741651`).
 pub(crate) fn sync_at(world: &mut World, allowed: bool, time: u32) {
     crate::script_calls::in_call_step(world, |world| run_sync(world, allowed, time));
+}
+
+/// The input's stop at `time` (`0x5fbf10`): the held move, turn and autorun bits let go and synced
+/// (`0x5fbf36`), then put back and synced again (`0x5fbf74`). The strafes stay held; the cast abort
+/// between (`0x5fbf6a`) is our own body's alone (`0x5faa70`), and here we drive a vehicle.
+pub(crate) fn stop_input(world: &mut World, time: u32) {
+    use benilla_ui::script::HeldInput as H;
+    let stopped = [H::MoveForward, H::MoveBackward, H::TurnLeft, H::TurnRight]
+        .into_iter()
+        .fold(0, |w, i| w | i.bit());
+    let held = world
+        .get_resource::<BindingsState>()
+        .map_or(0, |b| b.control_word());
+    let autorun = world.get_resource::<Player>().is_some_and(|p| p.autorun);
+    crate::script_calls::in_call_step(world, |world| {
+        if held & stopped != 0 || autorun {
+            sync_word(world, true, Word::Stopped, time);
+            if let Some(mut player) = world.get_resource_mut::<Player>() {
+                player.autorun = autorun;
+            }
+        }
+        run_sync(world, true, time);
+    });
+}
+
+/// Our leave of the vehicle we drive, off it or for the seat `to`, on its queue at `time`
+/// (`0x6ef540`, `0x6ef5a0`), not raised to the last update as a sync's events are (`0x5fbc3f`).
+pub(crate) fn queue_leave(world: &mut World, to: Option<(u64, u8)>, time: u32) {
+    queue_at(world, MoveEvent::LeaveVehicle { to }, time);
 }
 
 /// The input's halted bits clear (`0x5f95e0`), the move, strafe, turn and pitch, so the next sync
@@ -628,6 +674,7 @@ fn gates_of(
     player: &Player,
     store: Option<&ObjectStore>,
     remote_view: bool,
+    hold: &crate::vehicle::MoverHold,
 ) -> Option<(bool, bool)> {
     if !player.active || player.detached {
         return None;
@@ -636,7 +683,7 @@ fn gates_of(
     let gate = MoverInput {
         dead: store.0.unit_is_dead(),
         view_is_out: super::state::view_is_out(player.foreign_mover.is_none(), remote_view),
-        seat_fixed: player.seat_fixed(),
+        vehicle: hold.gates(player),
     };
     // Both gates call the precondition, which refuses a path without `0x400` (`0x5fa08e`): the
     // move's at `0x5fac98`, the turn's at `0x5fa0d8`.
@@ -722,7 +769,7 @@ fn face_body_to_camera(
             player.foreign_mover.is_none(),
             mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
-        seat_fixed: player.seat_fixed(),
+        vehicle: live.hold.gates(&player),
     };
     let may_turn =
         gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0) && !player.path_holds();
@@ -1035,9 +1082,9 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
 }
 
 /// `JumpOrAscendStart`'s jump half (`0x5fbf80`), after its abort: off a mover neither swimming
-/// nor flying (`0x5fbfed`), alive, off a spline and free to move (`0x5fc005`-`0x5fc030`), it
-/// stands (`0x71a360` at `0x5fc057`), clears AFK (`0x5fc069`), then at the input event's time
-/// (`0x5fc045`) takes flight under `CAN_FLY`, queueing the flight start and stamping the flight
+/// nor flying (`0x5fbfed`), alive, off a spline, unheld by a vehicle and free to move
+/// (`0x5fc005`-`0x5fc030`), it stands (`0x71a360` at `0x5fc057`), clears AFK (`0x5fc069`), then at
+/// the input event's time (`0x5fc045`) takes flight under `CAN_FLY`, queueing the flight start and stamping the flight
 /// status time (`0x718860` at `0x5fc08a`), or runs the jump core (`0x72eb80` at `0x5fc07c`), which
 /// closes the loot (`0x523640` at `0x72ebd2`) and then queues the jump (`0x6ecc20`), eats the
 /// press, or plays the mounted flourish and sends `CMSG_MOUNTSPECIAL_ANIM`.
@@ -1046,7 +1093,8 @@ pub(crate) fn jump(world: &mut World) {
         .run_system_cached(
             |player: Res<Player>,
              global: Option<Res<crate::vehicle::MoverGlobal>>,
-             mover: Query<&ObjectStore, With<Embodied>>| {
+             mover: Query<&ObjectStore, With<Embodied>>,
+             hold: crate::vehicle::MoverHold| {
                 // The mover the global names, or nothing to jump (`0x5fbfa6`).
                 if global.is_some_and(|g| g.0 == 0) {
                     return None;
@@ -1057,8 +1105,12 @@ pub(crate) fn jump(world: &mut World) {
                 let afloat = player.swimming || player.flying;
                 let gate = MoverInput {
                     dead: store.0.unit_is_dead(),
-                    view_is_out: false,
-                    seat_fixed: false,
+                    // The hold alone (`0x5fc01e`): its vehicle refuses a passenger no jump.
+                    vehicle: crate::vehicle::VehicleGates {
+                        held: hold.gates(&player).held,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 };
                 // A path without `0x400` refuses the jump (`0x5f9810` at `0x5fc013`).
                 let free = player.active
@@ -1139,7 +1191,8 @@ pub(crate) fn toggle_run(world: &mut World) {
     let Ok(Some(walking)) = world.run_system_cached(
         |player: Res<Player>,
          global: Option<Res<crate::vehicle::MoverGlobal>>,
-         mover: Query<&ObjectStore, With<Embodied>>| {
+         mover: Query<&ObjectStore, With<Embodied>>,
+         hold: crate::vehicle::MoverHold| {
             // The mover the global names, or nothing to toggle (`0x5fab14`).
             if global.is_some_and(|g| g.0 == 0) {
                 return None;
@@ -1148,6 +1201,10 @@ pub(crate) fn toggle_run(world: &mut World) {
             // A path without `0x400` refuses the toggle (`0x5fab40`).
             let (rooted, on_spline) = (player.modes.rooted, player.path_holds());
             let walking = player.driven.block.flags & benilla_movement::flags::WALKING != 0;
+            // A change of seats or a stopped seat refuses it (`0x5fab4b`).
+            if hold.gates(&player).held {
+                return None;
+            }
             if super::walk::toggle_refused(dead, rooted, on_spline) {
                 super::move_trace::gait("REFUSED", !walking, dead, rooted, on_spline);
                 return None;

@@ -13,6 +13,9 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 use bevy::prelude::*;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
+use super::input_characterization_tests as input;
+use crate::net::MoveKind;
+use crate::player::move_queue::MoveEvent;
 
 /// A Wintergrasp Demolisher (`Vehicle.dbc` 106).
 const DEMOLISHER: u64 = 0xF150_0000_0000_0106;
@@ -124,6 +127,23 @@ fn control(mover: u64) -> SessionEvent {
         mover,
         allow_move: true,
     }
+}
+
+/// The movement's last update no later than the frame's clock, as the input pass finds it.
+fn clock_is_the_last_update(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let now = crate::async_clock::frame_now(world);
+    world.resource_mut::<crate::player::Player>().driven.last_ms = Some(now);
+}
+
+/// The bar a server sends for the vehicle we take, the vehicle its head.
+fn pet_bar(guid: u64) -> SessionEvent {
+    use benilla_protocol::messages::{PetSpells, PET_STATE_VEHICLE};
+    SessionEvent::PetSpells(Box::new(PetSpells {
+        pet_guid: guid,
+        state: PET_STATE_VEHICLE,
+        ..Default::default()
+    }))
 }
 
 /// A party of us and `P1`.
@@ -286,7 +306,6 @@ fn boarding_and_leaving_a_demolisher() {
 /// step's `UNIT_EXITING_VEHICLE` and `UNIT_EXITED_VEHICLE`.
 #[test]
 fn our_seat_cleared_syncs_the_mover_ahead_of_its_signals() {
-    use super::input_characterization_tests as input;
     let Some(mut rig) = demolisher_rig() else {
         return;
     };
@@ -434,9 +453,8 @@ fn a_reload_in_a_vehicle_hides_the_sliders_and_gains_it_again() {
 }
 
 /// The verbs that ask or set act inside their call: the launch power (`0x5f9f10`), and the exit
-/// (`0x5fb660` -> `0x74c7f0`), the controlled vehicle's dismiss with our pose, sent before the call
-/// returns; the feed this replaced sent it a frame later. The pose carries `FALLING`: the vehicle's
-/// activation as the mover tried a fall (`0x6eccf0` at `0x6ee910`), with no ground in the rig.
+/// (`0x5fb660` -> `0x74c7f0`), the controlled vehicle's dismiss on its queue before the call returns
+/// (`0x6ef540`), which its movement idle sends.
 #[test]
 fn the_exit_and_the_power_act_inside_their_call() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -453,26 +471,81 @@ fn the_exit_and_the_power_act_inside_their_call() {
         &mut rig,
         "VehicleAimSetNormPower(0.5) return string.format('%.2f', VehicleAimGetNormPower())",
     );
+    // The exit is the pet's dismiss, which needs the vehicle at the head of our pets (`0x5d46fa`).
+    call(&mut rig, "VehicleExit() return 'x'");
+    assert_eq!(input::queued(&rig), []);
+    rig.packets(vec![pet_bar(DEMOLISHER)], 1);
+    rx.try_iter().count();
     let exit = call(&mut rig, "VehicleExit() return 'x'");
-    let sent: Vec<String> = rx
-        .try_iter()
-        .filter_map(|c| match c {
-            crate::net::ClientCommand::Vehicle(v) => Some(format!("{v:?}")),
-            _ => None,
-        })
-        .collect();
+    let queued = input::queued(&rig);
+    let at_once = input::moves(&rx);
+    rig.run(1);
+    assert_eq!((power, exit), ("0.50".into(), "x".into()));
+    assert_eq!(queued, [MoveEvent::LeaveVehicle { to: None }]);
+    assert_eq!(at_once, []);
+    assert_eq!(input::moves(&rx), [MoveKind::DismissVehicle]);
+}
+
+/// Leaving the vehicle we drive with its keys held (`0x5d46f0`): the input's stop ends the move and
+/// takes it up again (`0x5fbf10`), then the request halts the vehicle unsent and tells of it at
+/// rest (`0x6f06ab`); our stopped seat then holds it (`0x74bad3`), so the next key moves nothing. A
+/// change of seats goes the same way with the seat asked for (`0x6f06d2`). Asked in the input pass,
+/// after the frame's clock is stored (`0x47f10d`), so the request queues behind the stops. With no
+/// ground under it the vehicle falls, so the stop itself waits for a landing (`0x98c8d0`).
+#[test]
+fn leaving_the_vehicle_we_drive_halts_it_and_holds_it() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    input::uncovered(&mut rig);
+    rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![
+            charm(DEMOLISHER),
+            control(DEMOLISHER),
+            farsight(DEMOLISHER),
+            pet_bar(DEMOLISHER),
+        ],
+        3,
+    );
+    input::key_body(&mut rig, "MOVEFORWARD");
+    rig.run(2);
+    assert_eq!(input::started(&rig), [1, 0, 0, 0], "it drives");
+    let told = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::Move { kind, flags, .. } => Some((
+                    kind,
+                    flags.intersects(crate::creature_anim::move_flags::FORWARD),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    told(&rx);
+    clock_is_the_last_update(&mut rig);
+    call(&mut rig, "VehicleExit() return 'x'");
+    rig.run(1);
     assert_eq!(
-        sections(&[("power", vec![power]), ("exit", vec![exit]), ("sent", sent)]),
+        told(&rx),
         [
-            "-- power",
-            "0.50",
-            "-- exit",
-            "x",
-            "-- sent",
-            "Controlled { mover: 17388398161277485318, flags: MoveFlags(0x00001000), flags2: 0, pos: \
-             [-8949.95, -132.493, 83.5312], pitch: 0.0, orientation: 0.0, seat: None }",
+            (MoveKind::Stop, true),
+            (MoveKind::StartForward, true),
+            (MoveKind::DismissVehicle, false),
         ]
     );
+    input::key_body(&mut rig, "STRAFELEFT");
+    rig.run(1);
+    assert_eq!(told(&rx), [(MoveKind::Stop, false)], "its seat stopped");
+    assert_eq!(input::started(&rig), [0; 4]);
+    call(&mut rig, "VehicleNextSeat() return 'x'");
+    rig.run(1);
+    let next = MoveKind::ChangeSeats {
+        vehicle: 0,
+        seat: 1,
+    };
+    assert_eq!(told(&rx), [(next, false)]);
 }
 
 /// A rooted vehicle whose server turns it as it takes the reins: the root refuses the path and leaves
@@ -730,7 +803,6 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
 /// vehicle's block takes no root.
 #[test]
 fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
-    use super::input_characterization_tests as input;
     use crate::creature_anim::move_flags::ROOT;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
@@ -849,7 +921,6 @@ fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
 /// hold the queue until it would have run out (`0x6f1421`).
 #[test]
 fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
-    use super::input_characterization_tests as input;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -933,7 +1004,6 @@ fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
 /// so it refuses that path (`0x6eb6a1`), whose done our body, the mover, sends at once (`0x6eaecb`).
 #[test]
 fn a_root_ahead_of_a_path_on_our_body_refuses_it() {
-    use super::input_characterization_tests as input;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -993,7 +1063,6 @@ fn a_root_ahead_of_a_path_on_our_body_refuses_it() {
 /// there, and owes no done off the mover (`0x6eaecb`).
 #[test]
 fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
-    use super::input_characterization_tests as input;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {

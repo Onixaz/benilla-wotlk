@@ -13,10 +13,12 @@ impl WorldWriter {
     /// One `MSG_MOVE_*` packet, its opcode picked per movement transition as the reference does.
     /// `flags` may set only bits with a serialized tail: directional, turn and walk bits, and
     /// `JUMPING`, `SWIMMING` and `ON_TRANSPORT` with `jump`, `pitch` and `transport`. `flags2` is
-    /// the mover's second word, copied whole as the status builder does (`0x987153`).
+    /// the mover's second word, copied whole as the status builder does (`0x987153`). `seat` is the
+    /// vehicle and slot a change of seats asks for.
     pub fn send_movement(
         &mut self,
         opcode: u16,
+        seat: Option<(u64, u8)>,
         flags: crate::messages::MoveFlags,
         flags2: u16,
         pos: [f32; 3],
@@ -38,7 +40,11 @@ impl WorldWriter {
         info.fall_time = fall_time;
         info.jump = jump;
         info.transport = transport;
-        self.send(opcode, &messages::movement(self.mover, &info))
+        let mut body = messages::movement(self.mover, &info);
+        if let Some((vehicle, seat)) = seat {
+            messages::seat_tail(&mut body, vehicle, seat);
+        }
+        self.send(opcode, &body)
     }
 
     /// `CMSG_SET_ACTIVE_MOVER`, full guid: the client's claim after `SMSG_CLIENT_CONTROL_UPDATE`,
@@ -150,32 +156,6 @@ impl WorldWriter {
     /// `CMSG_EJECT_PASSENGER` or `CMSG_PLAYER_VEHICLE_ENTER`, each a bare guid.
     pub fn vehicle_guid(&mut self, opcode: u16, guid: u64) -> Result<()> {
         self.send(opcode, &messages::vehicle_guid(guid))
-    }
-
-    /// `CMSG_DISMISS_CONTROLLED_VEHICLE` with our pose, or with `seat`
-    /// `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE`.
-    pub fn controlled_vehicle(
-        &mut self,
-        mover: u64,
-        flags: crate::messages::MoveFlags,
-        flags2: u16,
-        pose: ([f32; 3], f32),
-        pitch: f32,
-        seat: Option<(u64, u8)>,
-    ) -> Result<()> {
-        let mut info = movement_info(pose.0, pose.1, flags);
-        info.flags2 = flags2;
-        info.pitch = pitch;
-        match seat {
-            None => self.send(
-                opcode::CMSG_DISMISS_CONTROLLED_VEHICLE,
-                &messages::dismiss_controlled_vehicle(mover, &info),
-            ),
-            Some((vehicle, seat)) => self.send(
-                opcode::CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE,
-                &messages::change_seats_on_controlled_vehicle(mover, &info, vehicle, seat),
-            ),
-        }
     }
 
     /// `CMSG_TIME_SYNC_RESP`: answer a time-sync request with our movement clock at `client_ms`.

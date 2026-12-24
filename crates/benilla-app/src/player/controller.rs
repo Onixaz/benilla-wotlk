@@ -213,7 +213,7 @@ fn relative_move(
             player.foreign_mover.is_none(),
             mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
-        seat_fixed: player.seat_fixed(),
+        vehicle: live.hold.gates(&player),
     };
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
     let turns_body = mover.mouse_may_turn_body(stunned, stand_state);

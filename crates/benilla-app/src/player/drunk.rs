@@ -143,6 +143,7 @@ fn queue_wobble(
     binds: Option<Res<crate::bindings::BindingsState>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
     body: Query<&crate::net::ObjectStore, With<crate::net::Embodied>>,
+    hold: crate::vehicle::MoverHold,
 ) -> bool {
     // The display update takes the active player (`0x4f8731`-`0x4f874e`): our own body.
     if !player.active || player.foreign_mover.is_some() {
@@ -159,7 +160,7 @@ fn queue_wobble(
             true,
             mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
-        seat_fixed: player.seat_fixed(),
+        vehicle: hold.gates(&player),
     };
     let stunned = s.unit_flags() & super::UNIT_FLAG_STUNNED != 0;
     // `0x5fa0d0`: the input control's precondition, a path without `0x400` (`0x5fa08e`) or a lost

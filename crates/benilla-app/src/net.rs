@@ -984,6 +984,14 @@ pub(crate) enum MoveKind {
     FallReset,
     /// The transport changed under the mover (`0x6eb0b0`).
     ChangeTransport,
+    /// We leave the vehicle we drive (`0x6f06c6`).
+    DismissVehicle,
+    /// We leave its seat for the slot `seat` of `vehicle`, or with 0 for the one before (`0xff`) or
+    /// after (1) ours (`0x6f06fa`).
+    ChangeSeats {
+        vehicle: u64,
+        seat: u8,
+    },
 }
 
 impl MoveKind {
@@ -1017,6 +1025,8 @@ impl MoveKind {
             MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
             MoveKind::FallReset => op::CMSG_MOVE_FALL_RESET,
             MoveKind::ChangeTransport => op::CMSG_MOVE_CHNG_TRANSPORT,
+            MoveKind::DismissVehicle => op::CMSG_DISMISS_CONTROLLED_VEHICLE,
+            MoveKind::ChangeSeats { .. } => op::CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE,
         }
     }
 }
@@ -1162,17 +1172,6 @@ pub(crate) enum VehicleCommand {
         pos: [f32; 3],
         orientation: f32,
         pitch: f32,
-    },
-    /// `CMSG_DISMISS_CONTROLLED_VEHICLE` with the mover's pose, or with `seat`
-    /// `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE`.
-    Controlled {
-        mover: u64,
-        flags: MoveFlags,
-        flags2: u16,
-        pos: [f32; 3],
-        pitch: f32,
-        orientation: f32,
-        seat: Option<(u64, u8)>,
     },
     /// `CMSG_UPDATE_PROJECTILE_POSITION`: our trajectory missile's local hit, raw WoW.
     ProjectileHit {
