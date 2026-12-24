@@ -132,6 +132,24 @@ type RootState = (
     Option<&'static MovementState>,
 );
 
+/// The box a print projects in, turned with the foot.
+fn print_frame(foot: Vec3, yaw: f32, half_wid: f32, half_len: f32) -> DecalFrame {
+    DecalFrame {
+        center: foot,
+        sin: yaw.sin(),
+        cos: yaw.cos(),
+        min_x: -half_wid,
+        max_x: half_wid,
+        min_z: -half_len,
+        max_z: half_len,
+        min_y: -SLAB_HALF_HEIGHT,
+        max_y: SLAB_HALF_HEIGHT,
+        // The reference gathers a print's faces apart from its other decals (`0x7a5f20`), without a
+        // test of the way they point, and copies them all (`0x79fc12`-`0x79fcb1`).
+        down_faces: true,
+    }
+}
+
 /// Spawns and caches a print for each gated per-foot plant.
 fn spawn_footprints(
     mut events: MessageReader<AnimSoundEvent>,
@@ -213,17 +231,7 @@ fn spawn_footprints(
         if half_len <= 0.0 || half_wid <= 0.0 {
             continue;
         }
-        let frame = DecalFrame {
-            center: foot,
-            sin: yaw.sin(),
-            cos: yaw.cos(),
-            min_x: -half_wid,
-            max_x: half_wid,
-            min_z: -half_len,
-            max_z: half_len,
-            min_y: -SLAB_HALF_HEIGHT,
-            max_y: SLAB_HALF_HEIGHT,
-        };
+        let frame = print_frame(foot, yaw, half_wid, half_len);
         let mirror = side == b'R';
         let mut verts = Vec::new();
         let projected = decals.project(
@@ -330,5 +338,28 @@ mod tests {
         assert_eq!(fade(5.988), 0.0);
         assert_eq!(fade(6.0), 0.0);
         assert_eq!(fade(7.0), 0.0);
+    }
+
+    /// A print also lands on a face that points down, which the reference's gather keeps.
+    #[test]
+    fn a_print_lands_on_a_face_that_points_down() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, -0.5, -9.0),
+                    Vec3::new(9.0, -0.5, -9.0),
+                    Vec3::new(0.0, -0.5, 9.0),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        let landed = world.run_system_once(|decals: WorldDecal| {
+            let frame = print_frame(Vec3::ZERO, 0.0, 0.2, 0.4);
+            decals.project(&mut Vec::new(), &frame, |_| 1.0, |x, z| frame.rect_uv(x, z))
+        });
+        assert!(landed.unwrap());
     }
 }

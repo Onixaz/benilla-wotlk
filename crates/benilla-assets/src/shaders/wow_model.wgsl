@@ -1,11 +1,11 @@
 // The model pass for M2, WMO and ground-clutter meshes, lit and fogged in gamma space:
-//   M2:           color = clamp01(A + D·I·(4/17)(0.375 + 2μ + 1.875μ²)) × tex × tint, μ = N·L
-//   clutter, WMO: color = clamp(ambient + diffuse·max(N·L, 0)) × tex × tint
+//   color = clamp01(ambient + diffuse·I·clamp01(N·L) + points) × tex × tint
 //   fog:          color = mix(fog_color, color, fog_factor); out = color, raw gamma
-// The M2 law is the order-2 SH lobe of `Shaders\Vertex\Model2.bls` (cvar `M2UseShaders`, default
-// 1); M2's one FFP light site runs only with that cvar off. Clutter and WMO are the FFP
-// light (GL_LIGHTING, GL_LIGHT0, GL_COLOR_MATERIAL); clutter's normal is the terrain normal under
-// the tuft, which the reference writes onto the clutter vertex.
+// Every lit M2 vertex program writes this one sum (`Shaders\Vertex\arbvp1\Diffuse_T1.bls` and its
+// siblings: c10 the diffuse, c11 the ambient, c12 the direction the one direct light travels,
+// c17-c27 the points). Clutter and WMO are the FFP light (GL_LIGHTING, GL_LIGHT0,
+// GL_COLOR_MATERIAL); clutter's normal is the terrain normal under the tuft, which the reference
+// writes onto the clutter vertex.
 // Not built: a specular term (the M2 per-material shininess is only inferred) and the WMO
 // per-group authored colour.
 
@@ -23,9 +23,10 @@ struct WowFragOut {
 
 // Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs).
 //   clutter_fade: x = plateau-end view depth (yd, 0.75·far), y = ramp-zero view depth (the ~70 yd
-//     detail-doodad horizon), z = the batch marker bits, w = clutter
+//     detail-doodad horizon), z = the batch marker bits, w = clutter; off clutter, x and y are the
+//     waterline word of a batch with no rig slot, its near side and height, or 0
 //   model_flags: x = WMO, y = fade blend twin, z = interior (a WMO interior group, or an interior
-//     M2 lit by its SH probe), w = unlit fullbright (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on
+//     M2 lit by its light probe), w = unlit fullbright (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on
 //     an exterior-group batch; the interior drawer ignores it)
 struct ModelParams {
     clutter_fade: vec4<f32>,
@@ -73,19 +74,10 @@ struct WowLight {
     light_spec: vec4<f32>,    // terrain's specular (w = its shininess); unread here
     fog_color: vec4<f32>,     // rgb row-7 fog (gamma); w = enable (>0.5)
     fog_params: vec4<f32>,    // x = start, y = end, z = shadow cutoff, w = farclip wall
-    // Rows 6-12: the reference's `Model2.bls` order-2 SH probe of the scene light at intensity 1:
-    // ambient DC in the c10 `.w` lanes, the sun's bands in c10.xyz, c13 and c16.xyz. Every sun band
-    // is linear in the committed colour, so all scale by the intensity (never I²).
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    // xyz = the c16 quadratic band (x²−y²) per channel; w = mode 5.
-    sh_c16: vec4<f32>,
+    _unused: array<vec4<f32>, 6>, // rows 6-11
+    shadow_mode: vec4<f32>,       // row 12: w = shadow mode 5
     _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches, unread here
-    // x = the SIDN night fraction (1 overnight, 0 by day); yzw = the sun's SH DC at intensity 1.
+    // x = the SIDN night fraction (1 overnight, 0 by day).
     grade: vec4<f32>,
     // Rows 18-19: the interior fog, the 4 s camera-in-WMO MFOG crossfade (the scene fog outdoors).
     wmo_fog_color: vec4<f32>,    // rgb interior fog (gamma); w = enable (mirrors fog_color.w)
@@ -94,9 +86,10 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
-    // shader declares this tail; the other shaders bind the same buffer by its prefix.
-    prop_probes: array<vec4<f32>, 57344>,
+    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, the direct
+    // colour and the unit vector toward the light. Only this shader declares this tail; the other
+    // shaders bind the same buffer by its prefix.
+    prop_probes: array<vec4<f32>, 24576>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
     // the rig's own origin.
@@ -159,42 +152,61 @@ struct WowVsOut {
 }
 
 // Zero-safe normalize. M2s author `(0,0,0)` normals (`Creature\QuirajProphet`) and the reference
-// lights them: `Model2.bls` normalizes with `RSQ`/`MUL`, where `0 × INF` is 0, leaving the SH DC
-// term. `normalize(0)` is NaN, which clamps to 0 and blacks the batch. Wrapping `normalize`
+// lights them: `Diffuse_T1.bls` normalizes with `RSQ`/`MUL`, where `0 × INF` is 0, leaving the
+// ambient. `normalize(0)` is NaN, which clamps to 0 and blacks the batch. Wrapping `normalize`
 // rather than `v · inverseSqrt(l2)` keeps every nonzero normal's bits.
 fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     let l2 = dot(v, v);
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
 }
 
-// The point lights at P: the reference commits at most three per draw, the nearest to the
-// receiving unit's own position `anchor` (gathers by squared distance, seats
-// slots 1-3). Range bounds candidacy only; a selected light falls off as `1/(0.7·d + 0.03·d²)`,
-// diffuse only, on the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE). Mirrored in terrain.wgsl.
-fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
+// Whether a model at `anchor` gathers the lamp at `lamp`. 12340 files each lamp in a 20-yard cell of
+// the world's ground plane (`0x834c70`), and a model walks a block of two cells by two, the ones
+// nearest its origin (`0x81e400`), so a lamp reaches it from 10 to 30 yards along each axis. Height
+// does not count, and neither does the model's size: it passes a radius of 0 (`0x831b2a`). The grid
+// repeats every 1,280 yards, which is left out: a lamp that far adds nothing.
+fn lamp_in_cells(lamp: vec3<f32>, anchor: vec3<f32>) -> bool {
+    // WoW x and y are Bevy −z and −x, and a floor is not symmetric.
+    let first_x = floor(-anchor.z * 0.05 - 0.5);
+    let first_y = floor(-anchor.x * 0.05 - 0.5);
+    let last_x = floor(-anchor.z * 0.05 + 0.5);
+    let last_y = floor(-anchor.x * 0.05 + 0.5);
+    let cell_x = floor(-lamp.z * 0.05);
+    let cell_y = floor(-lamp.x * 0.05);
+    return cell_x >= first_x && cell_x <= last_x && cell_y >= first_y && cell_y <= last_y;
+}
+
+// The point lights at P, the `slots` nearest to the receiving model's own position `anchor`. A
+// model's gather keeps the four nearest by squared distance (`0x834fa9`), and its vertex programs
+// (`Diffuse_T1.bls`) take all four, c17-c24. Clutter is lit by the fixed-function device lights,
+// whose slot 0 is the sun, which leaves three (`0x8354e2`). The cells, or clutter's range, bound
+// candidacy only; a selected light falls off as `1/(0.7·d + 0.03·d²)` (`0x834a81`), diffuse only, on
+// the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE). static_gx.wgsl has the same function;
+// terrain.wgsl keeps three.
+fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>, slots: u32) -> vec3<f32> {
     let count = u32(wow_light.point_count.x);
-    var sel = array<u32, 3>(0u, 0u, 0u);
-    var sd = array<f32, 3>(1e30, 1e30, 1e30);
+    var sel = array<u32, 4>(0u, 0u, 0u, 0u);
+    var sd = array<f32, 4>(1e30, 1e30, 1e30, 1e30);
     for (var i = 0u; i < count; i = i + 1u) {
         let pos_range = wow_light.points[2u * i];
         let dv = pos_range.xyz - anchor;
         let d2 = dot(dv, dv);
-        if (d2 > pos_range.w * pos_range.w) {
+        // Clutter, which takes three, keeps the lamp's own range.
+        let near = select(d2 <= pos_range.w * pos_range.w, lamp_in_cells(pos_range.xyz, anchor), slots == 4u);
+        if (!near || d2 >= sd[slots - 1u]) {
             continue;
         }
-        if (d2 < sd[0]) {
-            sd[2] = sd[1]; sel[2] = sel[1];
-            sd[1] = sd[0]; sel[1] = sel[0];
-            sd[0] = d2; sel[0] = i;
-        } else if (d2 < sd[1]) {
-            sd[2] = sd[1]; sel[2] = sel[1];
-            sd[1] = d2; sel[1] = i;
-        } else if (d2 < sd[2]) {
-            sd[2] = d2; sel[2] = i;
+        // Insert by distance; the farthest falls out.
+        var s = slots - 1u;
+        for (; s > 0u && d2 < sd[s - 1u]; s = s - 1u) {
+            sd[s] = sd[s - 1u];
+            sel[s] = sel[s - 1u];
         }
+        sd[s] = d2;
+        sel[s] = i;
     }
     var sum = vec3<f32>(0.0);
-    for (var s = 0u; s < 3u; s = s + 1u) {
+    for (var s = 0u; s < slots; s = s + 1u) {
         if (sd[s] > 9.9e29) {
             break;
         }
@@ -270,7 +282,7 @@ struct WowVertex {
     @location(12) fade_sphere: vec4<f32>,
 #endif
 #ifdef WOW_MERGED_SLOT
-    // The interior-prop SH-probe slot, in place of the per-entity MeshTag payload.
+    // The interior-prop probe slot, in place of the per-entity MeshTag payload.
     @location(13) merged_slot: u32,
 #endif
 #ifdef WOW_LAYER_BLEND
@@ -360,7 +372,7 @@ fn wow_wmo_reflection(p_view: vec3<f32>, n_view: vec3<f32>) -> vec2<f32> {
 // write the light sum to `result.color`, clamped there, and the pixel combiners modulate the
 // texture by the interpolated `fragment.color.primary`. So the families below run per vertex and
 // the fragment keeps the texture, the shadow-map receive and the fog. A zero normal lights with the
-// DC terms alone (`wow_normalize`), and its colour interpolates into its lit neighbours.
+// ambient alone (`wow_normalize`), and its colour interpolates into its lit neighbours.
 // `point_diffuse` is the point-light sum; `vc` the vertex colour (`has_vc`), white without one.
 // A unified WMO batch (MOHD 0x2) returns its lit pass's V instead of the primary colour.
 fn wow_lit_primary(
@@ -376,7 +388,7 @@ fn wow_lit_primary(
     let fade_tag = raw_tag & 0x3fffffffu;
     let highlight = select(vec3<f32>(0.0), wow_light.light_ambient.rgb, highlighted);
     let interior_prop = m.model_flags.z > 0.5 && m.model_flags.x < 0.5;
-    // The body tint by rig slot, 0 = identity: GL_COLOR_MATERIAL's colour, inside the clamp.
+    // The body tint by rig slot, 0 = identity: the vertex programs' c28.
     let tint_word = wow_light.rig_tint[(fade_tag >> 19u) & 0x7ffu];
     let inst_tint = select(
         vec3<f32>(
@@ -398,57 +410,40 @@ fn wow_lit_primary(
     let character_ambient = select(1.0, wow_light.light_ambient.w, unit_lit);
     let ambient_nl = min(wow_light.light_ambient.rgb * character_ambient, vec3<f32>(1.0));
     let lit_nl = clamp(ambient_nl + wow_light.light_diffuse.rgb * ndotl, vec3<f32>(0.0), vec3<f32>(1.0));
-    // The order-2 SH basis, shared by the exterior lobe and the interior probes.
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
-    let n1 = vec4<f32>(n_lit, 1.0);
-    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
-    // Exterior doodads and entities: the header's `Model2.bls` lobe at the per-instance intensity
-    // I, `[node+0xa4]` (animator targets 2.5 lit and 0.5 shadowed; 1.0
-    // indoors). `sun_scale.x` picks the family:
+    // A model's one direct light: the scene's sun at the per-instance intensity I, `[node+0xa4]`
+    // (animator targets 2.5 lit and 0.5 shadowed; 1.0 indoors). `sun_scale.x` picks the family:
     //   ≥ 0.85: an entity M2, 2.5 mixed toward 0.5 by the tag's shade byte
     //   0.5..0.85: a doodad (ADT MDDF or WMO MODD, both one doodad-def kind): 1.0, never 2.5
     //   < 0.5: a doodad on MCSH-shadowed ground: 0.5
-    // Deviation: `min(I, 1)`. The reference bakes I into the SH unclamped, so a lit
-    // entity commits ×2.5 there and ×1.0 here; lifting the cap takes sun-facing surfaces past 1.0.
-    // `entity_shade::LIT_T` aims the lit ramp at 1.0 because of it: lift the cap and set `LIT_T`
-    // back to 0.0 together.
+    // `min(I, 1)` is the reference's own: it holds I at 1 after every step (`0x7a2032`), and the
+    // upload holds each channel of the direct colour at 1 again (`0x873d97`).
     let inst_shade = select(f32((fade_tag >> 6u) & 0xffu) / 255.0, 0.0, interior_prop);
     let mat_shade = select(0.0, 1.0, m.sun_scale.x < 0.5);
     let shade_t = max(mat_shade, inst_shade);
     let mid_band = m.sun_scale.x >= 0.5 && m.sun_scale.x < 0.85;
-    let intensity = min(select(mix(2.5, 0.5, shade_t), 1.0, mid_band), 1.0);
-    // One `intensity` multiply covers every sun band (never I²); the c10 `.w` ambient does not
-    // scale. `pack_model_core_rows` packs the same closed form.
-    let sun_dc = wow_light.grade.yzw * intensity;
-    // The DC lanes carry the scene ambient alone (`pack_model_core_rows`), so a unit's is scaled
-    // here, before the sun.
-    let ambient_dc = min(
-        vec3<f32>(wow_light.sh_c10_r.w, wow_light.sh_c10_g.w, wow_light.sh_c10_b.w) * character_ambient,
+    let intensity = min(select(mix(2.5, 0.5, shade_t), 1.0, mid_band || is_clutter), 1.0);
+    var model_ambient = ambient_nl;
+    var model_direct = wow_light.light_diffuse.rgb * intensity;
+    var model_nl = ndotl;
+    // An interior M2 (a WMO's MODD doodad, a unit in a room) takes its own ambient, direct colour
+    // and axis from its probe (`lighting::prop_probe_rows`). So does the authored-rig lane
+    // (`sun_scale.x` ≥ 1.5, glue scenes), whose scene's lights are merged into probe slot 0 of the
+    // material's own buffer (tag 0).
+    if (interior_prop || m.sun_scale.x >= 1.5) {
+        let probe = 3u * probe_slot;
+        model_ambient = wow_light.prop_probes[probe].rgb;
+        model_direct = wow_light.prop_probes[probe + 1u].rgb;
+        model_nl = max(dot(n_lit, wow_light.prop_probes[probe + 2u].xyz), 0.0);
+    }
+    // One clamp, after the point lights: a lamp counts only up to what the ambient and the direct
+    // light leave below 1.
+    let lit_model = clamp(
+        model_ambient + model_direct * model_nl + point_diffuse,
+        vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
-    let sun_lobe = vec3<f32>(
-        ambient_dc.x + sun_dc.x
-            + intensity
-                * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
-                    + wow_light.sh_c16.x * x2y2),
-        ambient_dc.y + sun_dc.y
-            + intensity
-                * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
-                    + wow_light.sh_c16.y * x2y2),
-        ambient_dc.z + sun_dc.z
-            + intensity
-                * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
-                    + wow_light.sh_c16.z * x2y2),
-    );
-    // Clamp the sum, never a term: the lobe's own ringing dips to −0.037·C near μ ≈ −0.53, and a
-    // per-term clamp would erase it.
-    let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
-    // WMO and clutter take the FFP N·L light with no terrain shade; the lobe needs the directional
-    // light on (`light_sun.w`).
     let is_wmo = m.model_flags.x > 0.5;
     let is_interior = m.model_flags.z > 0.5;
-    let use_doodad_shade = (wow_light.light_sun.w > 0.5) && !is_clutter && !is_wmo;
-    let lit_exterior = select(lit_nl, lit_doodad, use_doodad_shade);
     // WMO interior groups (`groupFlags & 0x48 == 0`) by batch class (`tint.w`): INT (1) is unlit
     // `tex × MOCV`; TRANS (2) is the reference's two passes, lit × MOCV.a + unlit × (1 − MOCV.a),
     // as one lerp; EXT (0) is `lit_nl`. A WINDOW batch (MOMT 0x20) on the interior drawer lights
@@ -467,31 +462,7 @@ fn wow_lit_primary(
     } else if (m.tint.w < 0.5) {
         lit_wmo_interior = lit_int_base;
     }
-    // Interior M2 props (WMO MODD doodads): the prop's MODD colour through a fixed-axis diffuse
-    // lobe plus its group's MOLR lights as an order-2 SH probe, folded at spawn by
-    // `lighting::prop_probe_coeffs`. Its soft wrap (≈ 0.088·C side-on) is the reference's response,
-    // not a max(N·L, 0).
-    let probe = 7u * probe_slot;
-    let lit_m2_interior = clamp(
-        vec3<f32>(
-            dot(wow_light.prop_probes[probe + 0u], n1)
-                + dot(wow_light.prop_probes[probe + 3u], quad)
-                + wow_light.prop_probes[probe + 6u].x * x2y2,
-            dot(wow_light.prop_probes[probe + 1u], n1)
-                + dot(wow_light.prop_probes[probe + 4u], quad)
-                + wow_light.prop_probes[probe + 6u].y * x2y2,
-            dot(wow_light.prop_probes[probe + 2u], n1)
-                + dot(wow_light.prop_probes[probe + 5u], quad)
-                + wow_light.prop_probes[probe + 6u].z * x2y2,
-        ),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    let lit_interior = select(lit_m2_interior, lit_wmo_interior, is_wmo);
-    // The authored-rig lane (`sun_scale.x` ≥ 1.5, glue scenes): the scene's lights are folded into
-    // probe slot 0 of the material's own buffer, which `lit_m2_interior` evaluated (tag 0).
-    let is_rig = m.sun_scale.x >= 1.5;
-    let lit = select(select(lit_exterior, lit_interior, is_interior), lit_m2_interior, is_rig);
+    let lit = select(lit_nl, lit_wmo_interior, is_interior);
     // SIDN night glow: the emissive × the night fraction (ramping 20:30→21:30, 06:00→07:00), a
     // GL_EMISSION term inside the clamped lit sum.
     var sidn_w = 1.0;
@@ -513,10 +484,9 @@ fn wow_lit_primary(
         let lit_a = select(lit_dn, lit_window, m.sidn.w > 0.5);
         return clamp(lit_a * (127.0 / 255.0) + mocv + e, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    // The FFP combine: the light sum clamps, `clamp(C·sum + emission)`, with C the
-    // GL_COLOR_MATERIAL colour (MOCV on a WMO, the body tint on an M2). A WMO's emission is the
-    // byte-saturated `SIDN + highlight` (`0x7ac8bc`, `0x7acbc2`). A WMO batch without MOCV takes the
-    // identity tint slot 0.
+    // A WMO's combine is the FFP one: the light sum clamps, `clamp(C·sum + emission)`, with C the
+    // GL_COLOR_MATERIAL colour, its MOCV. Its emission is the byte-saturated `SIDN + highlight`
+    // (`0x7ac8bc`, `0x7acbc2`). A WMO batch without MOCV takes the identity tint slot 0.
     if (is_wmo) {
         let c = select(inst_tint, vc.rgb, has_vc);
         return clamp(
@@ -525,7 +495,8 @@ fn wow_lit_primary(
             vec3<f32>(1.0),
         );
     }
-    return clamp(inst_tint * (lit + point_diffuse) + sidn_e + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
+    // A model's: `clamp(clamp(sum)·c28 + c29)`, the body tint and the highlight's emission.
+    return clamp(lit_model * inst_tint + highlight, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // Bevy 0.18's `mesh.wgsl` vertex stage plus our skinning and point lights. A `MaterialExtension`
@@ -647,15 +618,22 @@ fn vertex(vertex: WowVertex) -> WowVsOut {
     out.instance_index = vertex.instance_index;
 #endif
 
-    // Point lights: none on WMO surfaces, none here on interior M2 props (their group's MOLR lights
-    // are in the SH probe), else the ≤3 nearest to the instance origin (clutter: its MCNK chunk).
+    // Point lights: none on WMO surfaces, else the four nearest to the instance origin in its cells
+    // (clutter: the three nearest to its MCNK chunk). Every model gathers from the one scene list,
+    // indoors as out (`0x831b58`), so a room's props and units take the lamps an outdoor model would.
     var point_lit = vec3<f32>(0.0);
-    if (m.model_flags.x < 0.5 && m.model_flags.z < 0.5) {
+    if (m.model_flags.x < 0.5) {
         var anchor = mesh_world_from_local[3].xyz;
+#ifdef WOW_MERGED_FADE
+        // A merged blob's origin is the blob's middle: each placement chooses from its own.
+        anchor = vertex.fade_sphere.xyz;
+#endif
+        var slots = 4u;
         if (m.clutter_fade.w > 0.5) {
             anchor = mcnk_cell_anchor(out.world_position.xyz);
+            slots = 3u;
         }
-        point_lit = point_light_sum(out.world_position.xyz, out.world_normal, anchor);
+        point_lit = point_light_sum(out.world_position.xyz, out.world_normal, anchor, slots);
     }
     var vc = vec4<f32>(1.0);
     var has_vc = false;
@@ -808,7 +786,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The straddle split: a translucent model crossing its water plane draws on each side of the
     // water pass (the far copy has `clutter_fade.z` bit 11) and each copy keeps its half, the
     // reference's `M2UseClipPlanes` plane at the waterline. In sync with `straddle::keeps`.
-    let water_clip = wow_light.water_clip[(mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu];
+    // A batch with no rig slot holds its word in the material, off the clutter lane.
+    let clip_slot = (mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu;
+    let own_clip = select(m.clutter_fade.yx, vec2<f32>(0.0), m.clutter_fade.w > 0.5);
+    let water_clip = select(wow_light.water_clip[clip_slot], own_clip, clip_slot == 0u);
     if (water_clip.y != 0.0) {
         let far_copy = (u32(m.clutter_fade.z) & 2048u) != 0u;
         let keep_side = select(water_clip.y, -water_clip.y, far_copy);
@@ -855,7 +836,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The MeshTag (mesh_tag.rs): bit 31 = highlight, bit 30 = interior fog; payload bits 0-5 = the
     // fade alpha (a zero payload is untagged, opaque), 19-29 = the rig slot, 6-13 = the ground
     // shade (0 lit, 255 MCSH-shadowed) and 14 = a unit's part, or, on an interior-prop material,
-    // 6-18 = the SH-probe slot.
+    // 6-18 = the probe slot.
     let interior_prop = m.model_flags.z > 0.5 && m.model_flags.x < 0.5;
     let raw_tag = mesh_functions::get_tag(in.instance_index);
     let highlighted = (raw_tag & 0x80000000u) != 0u;
@@ -1082,7 +1063,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
             is_interior,
-            wow_light.sh_c16.w > 0.5,
+            wow_light.shadow_mode.w > 0.5,
             select(wow_light.fog_params.z, 1e9, m.clutter_fade.w > 0.5),
         );
         if (shadow < 1.0) {

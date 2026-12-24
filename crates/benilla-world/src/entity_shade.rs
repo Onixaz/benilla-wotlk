@@ -39,9 +39,9 @@ const AMBIENT_RAMP_PER_SEC: f32 = 2.0;
 /// `[+0xc] & 2` interior gate). The unregistered fallback's ×1.0 is another law.
 const DAYNIGHT_T: f32 = 0.75;
 
-/// Deviation: the lit outdoor target is intensity 1.0, not the reference's 2.5, because
-/// `wow_model.wgsl` caps the intensity at 1.0 (`min(I, 1)`) and a chase through the capped span
-/// would stall unseen. Back to 0.0 together with lifting that cap.
+/// The lit outdoor target, intensity 1.0. The reference aims at 2.5 (`0x7a1e72`) and holds the
+/// intensity at 1 after every step (`0x7a2032`), so a node leaving a shadow stops at 1.0 and starts
+/// back down from there; aiming past the cap here would stall the next chase.
 const LIT_T: f32 = 0.75;
 
 /// The settled-ramp epsilon on `t` and each ambient channel, under half a byte.

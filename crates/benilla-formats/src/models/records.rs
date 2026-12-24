@@ -41,9 +41,9 @@ impl M2Light {
     }
 }
 
-/// A WMO MOLT light (`SMOLight`, stride `0x30`), in WMO model space. The 1.12 client commits them
-/// to the scene's dynamic lights every frame for every visible WMO, as `colour × intensity` point
-/// lights at the fixed 0/0.7/0.03 falloff over the baked MOCV.
+/// A WMO MOLT light (`SMOLight`, stride `0x30`), in WMO model space. Nothing is lit by one: 12340
+/// sizes a table for a placement's lights and leaves it empty (`0x7b5d6e`, `0x7b5dc6`), and its one
+/// reader of the chunk moves only lights already in that table (`0x7b6603`).
 #[derive(Debug, Clone, Copy)]
 pub struct WmoLight {
     pub light_type: u8,
@@ -56,7 +56,7 @@ pub struct WmoLight {
 }
 
 impl WmoLight {
-    /// An omni light, the interior fixtures' type (1 is spot, 2 directional, 3 ambient).
+    /// An omni light, the type of most (1 is spot, 2 directional, 3 ambient).
     pub fn is_omni(&self) -> bool {
         self.light_type == 0
     }

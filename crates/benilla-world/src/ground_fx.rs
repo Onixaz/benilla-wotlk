@@ -140,6 +140,8 @@ fn fit_frame(corners: &[Vec3; 4]) -> Option<DecalFrame> {
         max_z: half_z,
         min_y: -vert,
         max_y: vert,
+        // Mode 0 or 2 (`0x77f52c`).
+        down_faces: false,
     })
 }
 

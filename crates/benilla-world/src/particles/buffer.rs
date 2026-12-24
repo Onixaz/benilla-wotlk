@@ -39,9 +39,12 @@ pub enum EffectBlend {
     /// Blend mode 1: [`EffectBlend::Opaque`]'s state plus an alpha test discarding below 224/255
     /// (`VANILLA_ALPHA_KEY_REF`, the mesh cutouts' ref; see [`ParticleBlend::AlphaKey`]).
     AlphaKey,
-    /// `dst · lerp(1, src, α)`, bevy's `AlphaMode::Multiply` state: the blob shadow's
-    /// `GL_DST_COLOR/GL_ZERO` with fade, and `ModelBlend::Mod` at α = 1.
+    /// `dst · lerp(1, src, α)`, bevy's `AlphaMode::Multiply` state: `ModelBlend::Mod` at α = 1.
     Multiply,
+    /// The unit blob shadow's: [`EffectBlend::Multiply`]'s state over its own two texture stages
+    /// (`BLEND_SHADOW` in `wow_effect.wgsl`). The vertex colour is no colour here: `r` is the height
+    /// in the shadow's box, 0 at its bottom and 1 at its top, and `a` the unit's alpha.
+    Shadow,
     /// `2·src·dst` as `(Dst, Src)`: rain's state.
     Mod2x,
 }
@@ -749,9 +752,9 @@ impl EffectBatch<'_> {
         self
     }
 
-    /// Multiply into what is drawn: the blob shadow.
-    pub fn multiply(mut self) -> Self {
-        self.spec.blend = EffectBlend::Multiply;
+    /// Multiply into what is drawn by the blob shadow's stages; see [`EffectBlend::Shadow`].
+    pub fn shadow(mut self) -> Self {
+        self.spec.blend = EffectBlend::Shadow;
         self
     }
 

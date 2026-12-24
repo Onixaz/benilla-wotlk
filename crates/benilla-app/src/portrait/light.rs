@@ -150,7 +150,7 @@ pub(crate) fn material_variant(
 /// - `"PlayerModel"` registers a factory, which allocates the character model base (`0x3f8` bytes)
 ///   and runs its constructor; `DressUpModel` and `TabardModel` subclass the same base.
 /// - The constructor sets the embedded light at `+0x324`: directional, propagation direction
-///   `(0, 1, 0)` (written at `+0x24` and negated before the SH basis; it overwrites a dead
+///   `(0, 1, 0)` (written at `+0x24` and negated by the vertex programs; it overwrites a dead
 ///   `(0, -0.7071, -0.7071)`), diffuse `(0.8, 0.8, 0.64)` (`+0x3c`), ambient `(0.7, 0.7, 0.7)`
 ///   (`+0x30`), enabled.
 /// - It is the widget's only light: the fill callback (set at `[model+0x3bc]`) stages just this
