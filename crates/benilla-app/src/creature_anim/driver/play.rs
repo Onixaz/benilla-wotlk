@@ -876,7 +876,7 @@ pub(super) fn enter_special(
 }
 
 /// Leaves Special `sp`, returning the mode to adopt: a new Special's entry, the land pick after an
-/// airborne state, the gait for a pose cut by movement, else `sp`'s exit one-shot. `mv` is the unit
+/// airborne state, else the gait's pick. `mv` is the unit
 /// as it landed, `moving` as it is, `past_landing` a re-pick that came after the landing.
 pub(super) fn leave_special(
     lock: &mut BaseArm,
@@ -968,25 +968,8 @@ pub(super) fn leave_special(
             }
             None => Mode::Gait,
         }
-    } else if sp.interruptible_by_move() && moving {
-        Mode::Gait
     } else {
-        let exit = sp.exit();
-        play_requested(
-            lock,
-            tr,
-            player,
-            anims,
-            exit,
-            false,
-            false,
-            1.0,
-            catalog,
-            rng,
-            window,
-            override_id,
-            override_raw,
-        );
-        Mode::Exiting(sp, exit)
+        // A pose's end is a re-pick (`0x73f1ad`, `0x73ed10`), its way up the stand state's own.
+        Mode::Gait
     }
 }

@@ -2451,6 +2451,168 @@ fn each_stand_state_names_its_anim() {
     assert_eq!(pick(7, 7), Some(None), "lies on");
 }
 
+/// A pose's stand state, its loop and its way up.
+const WAYS_UP: [(u8, u16, u16); 3] = [(1, SIT, 98), (3, 100, 101), (8, 115, 116)];
+
+/// The poses' clips [`CLIPS`] has not.
+const POSES: [(u16, f32, bool); 6] = [
+    (99, 1.0, false),
+    (100, 1.0, true),
+    (101, 1.0, false),
+    (114, 1.0, false),
+    (115, 1.0, true),
+    (116, 1.0, false),
+];
+
+/// A unit in the pose of `stand`, `own` for our own character and else a watched one.
+fn posed(stand: u8, own: bool) -> Rig {
+    let mut rig = Rig::with_clips(&POSES);
+    if own {
+        rig.insert(crate::net::SelfPlayer);
+    } else {
+        rig.remove::<MovementState>();
+        rig.insert(emote_state(0));
+        rig.run(100);
+    }
+    pose(&mut rig, stand, own);
+    rig.run(1500);
+    rig
+}
+
+/// The unit's stand state changes to `stand`.
+fn pose(rig: &mut Rig, stand: u8, own: bool) {
+    if own {
+        rig.stands(stand);
+        return;
+    }
+    rig.insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand.into()),
+    ])));
+}
+
+/// The chooser reads the state the last pick stored (`0x73f1ad`, then `0x73f1be`), so a unit that
+/// stands up plays the way up once (`0x71e2d3`-`0x71e2ff`) and its end picks Stand (`0x73ba72`).
+#[test]
+fn a_unit_that_stands_up_plays_the_way_up_once_then_stands() {
+    for own in [true, false] {
+        for (stand, held, up) in WAYS_UP {
+            let mut rig = posed(stand, own);
+            assert_eq!(rig.base(), Some(held), "own {own}");
+            pose(&mut rig, 0, own);
+            assert_eq!(rig.base(), Some(up), "own {own}");
+            for _ in 0..8 {
+                advance(&mut rig.app, 100);
+                assert_eq!(rig.base(), Some(up), "own {own}, to its end");
+            }
+            rig.run(400);
+            assert_eq!(rig.base(), Some(STAND), "own {own}, after {up}");
+            rig.run(2000);
+            assert_eq!(rig.base(), Some(STAND), "once");
+        }
+    }
+}
+
+/// The movement stage is ahead of the stand state's (`0x7245b9`, `0x72462b`): a move cuts the way up,
+/// and one that comes with the change leaves none.
+#[test]
+fn a_move_cuts_the_way_up() {
+    for (stand, _, up) in WAYS_UP {
+        let mut rig = posed(stand, true);
+        rig.stands(0);
+        assert_eq!(rig.base(), Some(up));
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        assert_eq!(rig.base(), Some(RUN), "{up} cut");
+        let mut rig = posed(stand, true);
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        assert_eq!(rig.base(), Some(RUN), "no {up}");
+        rig.moves(MoveFlags::empty());
+        rig.app.update();
+        assert_eq!(rig.base(), Some(STAND), "the state is stored");
+    }
+}
+
+/// The Ready idle is picked ahead of the stand state (`0x7245f7`, `0x72462b`): a fighter neither sits
+/// down nor plays a way up, and its state is stored.
+#[test]
+fn a_fighter_stays_in_its_ready_idle_over_a_stand_change() {
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.engages();
+    assert_eq!(rig.base(), Some(READY));
+    rig.stands(1);
+    rig.run(300);
+    assert_eq!(rig.base(), Some(READY));
+    rig.disengages();
+    assert_eq!(rig.base(), Some(SIT), "the state it is in, no way down");
+    rig.engages();
+    rig.stands(0);
+    assert_eq!(rig.base(), Some(READY));
+    rig.disengages();
+    assert_eq!(rig.base(), Some(STAND));
+}
+
+/// A change between poses is picked at the new one's loop (`0x71e22a`, `0x71e24d`, `0x71e28f`).
+#[test]
+fn a_change_between_poses_plays_no_way_down() {
+    for (from, _, _) in WAYS_UP {
+        for (to, held, _) in WAYS_UP.into_iter().filter(|w| w.0 != from) {
+            let mut rig = posed(from, true);
+            rig.stands(to);
+            assert_eq!(rig.base(), Some(held), "{from} to {to}");
+        }
+    }
+}
+
+/// Standing up is a base play in the pass's arrival order (`0x73f1ad`, `0x73b389`): over a kit ahead of
+/// it, under one behind it, whose end finds the state stored (`0x73f1be`) and picks Stand.
+#[test]
+fn a_kit_and_a_way_up_take_the_base_in_arrival_order() {
+    let up = MovementState::default;
+    let mut rig = posed(1, true);
+    rig.queue(SPECIAL, false);
+    rig.packet(RepickBy::STAND, up());
+    rig.app.update();
+    assert_eq!(rig.base(), Some(98), "the kit, then the way up");
+    rig.run(1500);
+    assert_eq!(rig.base(), Some(STAND));
+
+    let mut rig = posed(1, true);
+    rig.packet(RepickBy::STAND, up());
+    rig.queue(SPECIAL, false);
+    rig.app.update();
+    assert_eq!(rig.base(), Some(SPECIAL), "the way up, then the kit");
+    for _ in 0..20 {
+        advance(&mut rig.app, 100);
+        assert_ne!(rig.base(), Some(98));
+    }
+    assert_eq!(rig.base(), Some(STAND));
+
+    // A kit of an earlier pass is cut.
+    let mut rig = posed(1, true);
+    rig.play(SPECIAL);
+    rig.stands(0);
+    assert_eq!(rig.base(), Some(98));
+}
+
+/// A Knockdown refuses the way up (`0x7386a1`), and its end finds the state stored (`0x73f1be`).
+#[test]
+fn a_way_up_refused_under_a_knockdown_is_not_played_after_it() {
+    let mut rig = posed(1, true);
+    rig.play(KNOCKDOWN);
+    rig.stands(0);
+    for _ in 0..18 {
+        assert_eq!(rig.base(), Some(KNOCKDOWN));
+        advance(&mut rig.app, 100);
+    }
+    for _ in 0..8 {
+        advance(&mut rig.app, 100);
+        assert_ne!(rig.base(), Some(98));
+    }
+    assert_eq!(rig.base(), Some(STAND));
+}
+
 /// The shuffle (`0x71e180`) goes on a seated passenger's torso behind the Ready idle (`0x72460b`):
 /// Shuffle Left 11 or Right 12, to the torso's own end where the seat has no upper anim.
 #[test]

@@ -1603,7 +1603,7 @@ fn drive_unit(
     let special = special.filter(|s| !((looting || seat_pose.is_some()) && is_pose(s)));
     if seat_pose.is_some()
         && matches!(&drv.mode,
-            Mode::Entering(s) | Mode::Looping(s) | Mode::Exiting(s, _) if is_pose(s))
+            Mode::Entering(s) | Mode::Looping(s) if is_pose(s))
     {
         drv.mode = Mode::Gait;
         drv.gait = None;

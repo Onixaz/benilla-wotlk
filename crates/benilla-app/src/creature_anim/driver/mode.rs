@@ -577,7 +577,10 @@ pub(super) fn run(
     // (the mount anim end handler), has no counterpart since the mount transition arms directly,
     // so `0x73ac9b`'s gate on the previous-state store always passes.
     drv.anim_stand_seen = true;
-    let stands = !first_stand && mv.stand_state != drv.anim_stand_state;
+    let prev_stand = drv.anim_stand_state;
+    let stands = !first_stand && mv.stand_state != prev_stand;
+    // Whether the change's own pick runs below (`0x73f1ad`).
+    let mut stand_picks = false;
     if stands {
         let old = drv.anim_stand_state;
         drv.repicked = Some(Repick {
@@ -639,9 +642,12 @@ pub(super) fn run(
                 // `0x73f1a0` sets `0x40` and re-picks.
                 drv.arm.set_stand_edge();
                 if plays {
-                    drv.mode = Mode::Gait;
-                    drv.gait = None;
+                    if drv.mode != Mode::Gait {
+                        drv.mode = Mode::Gait;
+                        drv.gait = None;
+                    }
                     drv.deferred = None;
+                    stand_picks = true;
                 }
             }
         }
@@ -823,30 +829,6 @@ pub(super) fn run(
                 drv.gait = None;
             }
         }
-        Mode::Exiting(sp, exit) => {
-            // Pose stand-ups only; a jump lands through `Mode::Land`.
-            if let Some(next) = special {
-                drv.mode = enter_special(
-                    &mut drv.arm,
-                    next,
-                    relaxed,
-                    tr,
-                    player,
-                    anims,
-                    catalog,
-                    rng,
-                    &mut drv.loop_window,
-                    override_id,
-                    override_raw,
-                );
-            } else if sp.interruptible_by_move() && moving {
-                drv.mode = Mode::Gait;
-                drv.gait = None;
-            } else if oneshot_finished(player, anims, base(exit), catalog) {
-                drv.mode = Mode::Gait;
-                drv.gait = None; // recompute a fresh gait next frame
-            }
-        }
         // A cleared anim-kit effect leaves an overridden looping one-shot playing (`0x743b40`,
         // `0x744bd0` only unlink the effect) until the next base play (`0x7385c0`, `0x71e400`).
         Mode::Swing { id, under } => {
@@ -976,7 +958,7 @@ pub(super) fn run(
             }
             // 12340 re-picks only on its events (`0x73ac30`'s callers); between them the pick
             // holds, a one-shot included, until its end re-picks (`0x73ba72`).
-            if drv.gait.is_some() && !event && !touchdown {
+            if drv.gait.is_some() && !event && !stand_picks && !touchdown {
                 drv.anim_stand_state = mv.stand_state;
                 return;
             }
@@ -1099,11 +1081,19 @@ pub(super) fn run(
                 }
                 return;
             }
+            // The hold's, the Ready idle's and the ranged idle's picks are ahead of a way down
+            // (`0x7245e2`, `0x7245f7`, `0x72461b`, then `0x72462b`).
+            let outranked = (prev_stand == 0 || drv.gait.is_some())
+                && (engaged
+                    || cast_hold.is_some()
+                    || select::ranged_idle_gate(auto_repeat, drv.sheath_cur));
+            let special =
+                special.filter(|sp| !(outranked && matches!(sp, select::Special::Pose(_))));
             // A pose the last pick already stood in is picked at its loop (`0x71e22a`).
             let held_pose = special.filter(|sp| {
                 !claimed
                     && !settled
-                    && !stands
+                    && !(stands && prev_stand == 0)
                     && !first_stand
                     && matches!(sp, select::Special::Pose(_))
             });
@@ -1181,7 +1171,12 @@ pub(super) fn run(
                 }
                 // A seat's upper anim over no lower one is a base pick behind the state emote
                 // (`0x724653`): only a lower one moves it onto the torso (`0x738e7d`-`0x738e86`).
-                let idle = state_anim.or(seat_upper.map(|(id, _)| id));
+                // The way up from the last state (`0x71e2d3`-`0x71e2ff`) is ahead of both (`0x72462b`).
+                let stand_up = (stand_picks && mv.stand_state == 0)
+                    .then(|| select::stand_pick(prev_stand, 0, torso, false, false))
+                    .flatten()
+                    .flatten();
+                let idle = stand_up.or(state_anim).or(seat_upper.map(|(id, _)| id));
                 let base = base_candidates(&turning, walk, ready, ranged_load, idle);
                 let cands = base.as_slice();
                 // The stationary cast/channel pin (`[unit+0xb4]`), full-body over the Ready and
@@ -1354,6 +1349,7 @@ pub(super) fn run(
                             || target == select::LOOT
                             || Some(target) == cast_start
                             || Some(target) == seat_once
+                            || stand_up == Some(raw) && kit.is_none() && seat_pose.is_none()
                             || state_anim.is_none()
                                 && seat_upper.is_some_and(|(id, once)| once && id == raw)
                             || Some(raw) == load_pick && kit.is_none() && seat_pose.is_none()

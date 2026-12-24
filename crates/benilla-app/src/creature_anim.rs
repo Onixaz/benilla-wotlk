@@ -1645,7 +1645,6 @@ impl AnimDriver {
             Mode::Gait => self.gait,
             Mode::Entering(s) => Some(s.enter()),
             Mode::Looping(s) => Some(s.loop_id()),
-            Mode::Exiting(_, id) => Some(id),
             Mode::Land { id, .. } => Some(id),
             Mode::Swing { id, .. } => Some(id),
         };
@@ -1796,7 +1795,6 @@ impl AnimDriver {
             Mode::Gait => self.gait,
             Mode::Entering(sp) => Some(sp.enter()),
             Mode::Looping(sp) => Some(sp.loop_id()),
-            Mode::Exiting(_, exit) => Some(exit),
             Mode::Land { id, .. } => Some(id),
             Mode::Swing { id, .. } => Some(id),
         }

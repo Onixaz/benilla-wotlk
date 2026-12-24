@@ -453,7 +453,7 @@ impl FallStart {
     }
 }
 
-/// A bracketed animation state: an enter one-shot, a loop, an exit one-shot.
+/// A bracketed animation state: an enter one-shot, then a loop. A pose's way up is [`stand_pick`]'s.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Special {
     /// JumpStart (37), armed directly by `MSG_MOVE_JUMP`, then the Jump (38) hang once 37's clip
@@ -493,21 +493,6 @@ impl Special {
             Special::Pose(_) => STAND,
         }
     }
-    /// A pose's exit one-shot; a landing is [`jump_land_pick`]'s, so the airborne arm is unused.
-    pub(super) fn exit(self) -> u16 {
-        match self {
-            Special::Jump | Special::Fall => STAND,
-            Special::Pose(1) => 98,
-            Special::Pose(3) => 101,
-            Special::Pose(8) => 116,
-            Special::Pose(_) => STAND,
-        }
-    }
-
-    /// Whether moving cuts the exit short: a pose's stand-up yields to the gait cross-fade at once.
-    pub(super) fn interruptible_by_move(self) -> bool {
-        matches!(self, Special::Pose(_))
-    }
 }
 
 /// The landing one-shot at touchdown (`0x73d358`-`0x73d3c1`): JumpEnd 39 stopped, none swimming,
@@ -534,10 +519,8 @@ pub(super) enum Mode {
     Gait,
     /// Playing a Special's enter one-shot; settles into its loop when the one-shot finishes.
     Entering(Special),
-    /// Looping a Special; plays the exit one-shot when its condition clears.
+    /// Looping a Special until its condition clears.
     Looping(Special),
-    /// A pose's exit one-shot; back to Gait when done unless a Special or movement interrupts.
-    Exiting(Special, u16),
     /// The jump landing ([`jump_land_pick`]): JumpLandRun (187) sets no hold bit, so any re-pick
     /// event (`0x73ac30`) cuts it; JumpEnd (39) cuts on a `0x40f` change, an approximation of
     /// its hold bit `0x4` (`0x7380c2`; #2060). It plays through to Gait when its clip ends.

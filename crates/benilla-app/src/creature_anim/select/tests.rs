@@ -218,15 +218,6 @@ fn fall_is_the_40_loop() {
     // Fall (40) has no enter one-shot: `enter_special` goes straight to the loop.
     assert_eq!(Special::Fall.enter(), 40);
     assert_eq!(Special::Fall.loop_id(), 40);
-    assert!(!Special::Fall.interruptible_by_move());
-}
-
-#[test]
-fn a_pose_yields_to_movement_but_a_jump_landing_plays_out() {
-    assert!(Special::Pose(1).interruptible_by_move());
-    assert!(Special::Pose(3).interruptible_by_move());
-    assert!(Special::Pose(8).interruptible_by_move());
-    assert!(!Special::Jump.interruptible_by_move());
 }
 
 #[test]
@@ -264,10 +255,9 @@ fn standstate_is_a_pose_special_only_while_still() {
         ..Default::default()
     };
     assert_eq!(current_special(&sit), Some(Special::Pose(1)));
-    // SitDown 96 → Sit 97 → SitUp 98.
+    // SitDown 96 → Sit 97.
     assert_eq!(Special::Pose(1).enter(), 96);
     assert_eq!(Special::Pose(1).loop_id(), 97);
-    assert_eq!(Special::Pose(1).exit(), 98);
     // Sleep and Kneel.
     assert_eq!(
         (Special::Pose(3).enter(), Special::Pose(3).loop_id()),
@@ -724,8 +714,6 @@ fn route_land_row8_picks_land_clip_from_touchdown_input() {
     assert_eq!(lands(MoveFlags::empty()), Some(39));
     assert_eq!(lands(move_flags::FORWARD), Some(187));
     assert_eq!(lands(move_flags::BACKWARD), None);
-    // `Mode::Land` cuts on re-pick events (187) or a `0x40F` flag change for JumpEnd (39).
-    assert!(!Special::Jump.interruptible_by_move());
 }
 
 #[test]
