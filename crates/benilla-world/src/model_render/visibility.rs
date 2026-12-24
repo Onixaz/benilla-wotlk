@@ -44,6 +44,7 @@ type PartRow = (
         Option<&'static RenderFade>,
         Option<&'static PendingAppearFade>,
         Option<&'static crate::scene_list::SceneKept>,
+        Option<&'static super::WaterlineClip>,
         Has<super::park::ParkedMesh>,
     ),
 );
@@ -202,7 +203,7 @@ pub(super) fn apply_model_visibility(
         exterior,
         far_side,
         card,
-        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, _),
+        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, waterline, _),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>|
      -> Walked {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
@@ -385,10 +386,11 @@ pub(super) fn apply_model_visibility(
                 // A feathering doodad beyond the water plane takes its pick's far twin
                 // (`sky_order::FAR_SIDE_BIAS`); an opaque draw settles by depth. A twin not
                 // built yet keeps the base until next frame.
-                let want = if far_side && blended {
-                    far_twins.far_of(base).unwrap_or(base)
-                } else {
-                    base
+                // One across the plane takes the copy clipped to its near half.
+                let want = match waterline.filter(|_| blended) {
+                    Some(clip) => far_twins.waterline_of(base, clip).unwrap_or(base),
+                    None if far_side && blended => far_twins.far_of(base).unwrap_or(base),
+                    None => base,
                 };
                 if mat.0 != *want {
                     mat.0 = want.clone();

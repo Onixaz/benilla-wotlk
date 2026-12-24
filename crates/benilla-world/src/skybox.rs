@@ -1119,6 +1119,7 @@ mod tests {
                 push: 0,
                 material_layer: layer,
                 index,
+                over_solid: false,
                 projected: false,
             }),
             ..RenderSubmesh::default()
@@ -1146,6 +1147,7 @@ mod tests {
                 push,
                 material_layer: 0,
                 index,
+                over_solid: false,
                 projected: false,
             }),
             ..RenderSubmesh::default()

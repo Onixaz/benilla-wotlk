@@ -609,7 +609,40 @@ pub struct FarSideTwins {
         bevy::platform::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
     to_near:
         bevy::platform::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
+    /// The copies that hold a waterline of their own ([`waterline_copy_of`]), by source and word,
+    /// and each one's source.
+    to_waterline: bevy::platform::collections::HashMap<WaterlineKey, Handle<WowModelMaterial>>,
+    from_waterline:
+        bevy::platform::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
 }
+
+/// A source material and the waterline word's bits.
+type WaterlineKey = (AssetId<WowModelMaterial>, [u32; 2]);
+
+fn waterline_key(
+    source: AssetId<WowModelMaterial>,
+    word: crate::straddle::ClipWord,
+) -> WaterlineKey {
+    (source, word.map(f32::to_bits))
+}
+
+/// `source` clipped at `word`: the straddle split of a batch with no rig slot, whose word no table
+/// row holds. It rides the clutter lane's fade depths, unread off clutter.
+fn waterline_copy_of(
+    source: &WowModelMaterial,
+    word: crate::straddle::ClipWord,
+) -> WowModelMaterial {
+    let mut copy = source.clone();
+    copy.extension.clutter_fade.x = word[1];
+    copy.extension.clutter_fade.y = word[0];
+    copy
+}
+
+/// On a straddling batch with no rig slot: the waterline its material holds. The Visibility
+/// authority composes it into its pick, as it does [`FarSideOfWater`].
+#[derive(Component, Clone, Copy, PartialEq)]
+#[component(storage = "SparseSet")]
+pub(crate) struct WaterlineClip(crate::straddle::ClipWord);
 
 impl FarSideTwins {
     /// The live far twin of `near`; a miss means it is not built yet, and the caller keeps `near`.
@@ -620,12 +653,26 @@ impl FarSideTwins {
         self.to_far.get(&near.id())
     }
 
-    /// The near identity of a far twin, for the mat-anim registry, which keys by near id.
+    /// The near identity of a far twin or a waterline copy, for the mat-anim registry, which keys
+    /// by near id.
     pub(crate) fn near_of(
         &self,
         id: AssetId<WowModelMaterial>,
     ) -> Option<AssetId<WowModelMaterial>> {
-        self.to_near.get(&id).map(bevy::asset::Handle::id)
+        let near = self.to_near.get(&id).map(Handle::id);
+        self.from_waterline
+            .get(&near.unwrap_or(id))
+            .map(Handle::id)
+            .or(near)
+    }
+
+    /// The live copy of `source` that holds `clip`'s waterline; a miss means it is not built yet.
+    pub(crate) fn waterline_of(
+        &self,
+        source: &Handle<WowModelMaterial>,
+        clip: &WaterlineClip,
+    ) -> Option<&Handle<WowModelMaterial>> {
+        self.to_waterline.get(&waterline_key(source.id(), clip.0))
     }
 }
 
@@ -655,7 +702,9 @@ const GC_DEADLINE_SECS: f32 = 2.0;
 /// Swap each transparent M2 batch onto or off its far-side twin: the reference draws a model's
 /// transparents on the eye's far side before the water pass, split per model, and every batch
 /// carries its model's transform. An instance inside the `±r` band draws on both sides, clipped at
-/// the waterline (`M2UseClipPlanes`, [`crate::straddle`]); WMO translucents never classify. Only
+/// the waterline (`M2UseClipPlanes`, [`crate::straddle`]), and so does a batch with no rig slot (a
+/// placed doodad's) by its own bound, which clips to the same pixels; WMO translucents never
+/// classify. Only
 /// changed batches re-classify; the eye crossing the surface or surfaces streaming walk them all.
 #[allow(clippy::type_complexity)]
 pub(crate) fn classify_water_side(
@@ -684,6 +733,9 @@ pub(crate) fn classify_water_side(
                 Has<FarSideOfWater>,
                 Option<&MeshTag>,
                 Has<crate::straddle::StraddlesWater>,
+                Option<&bevy::camera::primitives::Aabb>,
+                Has<crate::model_fade::FadeMaterials>,
+                Option<&WaterlineClip>,
             ),
             // A straddle twin is the classification's output, never its input.
             Without<crate::straddle::StraddleTwinOf>,
@@ -722,11 +774,29 @@ pub(crate) fn classify_water_side(
     let edited: Vec<AssetId<WowModelMaterial>> = near_edits
         .read()
         .filter_map(|ev| match ev {
-            AssetEvent::Modified { id } if twins.to_far.contains_key(id) => Some(*id),
+            AssetEvent::Modified { id }
+                if twins.to_far.contains_key(id)
+                    || twins.to_waterline.keys().any(|(source, _)| source == id) =>
+            {
+                Some(*id)
+            }
             _ => None,
         })
         .collect();
     for id in edited {
+        if let Some(near) = materials.get(id).cloned() {
+            // A copy's own far twin follows by the event this write sends.
+            for ((source, word), copy) in &twins.to_waterline {
+                if *source == id {
+                    materials
+                        .insert(
+                            copy.id(),
+                            waterline_copy_of(&near, word.map(f32::from_bits)),
+                        )
+                        .expect("a waterline copy's slot is strongly held");
+                }
+            }
+        }
         if let (Some(near), Some(far)) = (materials.get(id).cloned(), twins.to_far.get(&id)) {
             let far = far.id();
             // Cannot fail: `to_far` holds the twin's strong handle.
@@ -779,6 +849,16 @@ pub(crate) fn classify_water_side(
                 }
             }
         }
+        if twins.to_waterline.values().any(|h| !used.contains(&h.id())) {
+            let twins = &mut *twins;
+            twins.to_waterline.retain(|_, h| {
+                let live = used.contains(&h.id());
+                if !live {
+                    twins.from_waterline.remove(&h.id());
+                }
+                live
+            });
+        }
     } else {
         // Only the changed set; an entity dirty on two legs classifies twice, the second a no-op.
         let handle_dirty: Vec<Entity> = set.p0().iter().chain(unparked.read()).collect();
@@ -820,7 +900,8 @@ pub(crate) fn classify_water_side(
 }
 
 /// One candidate batch for [`classify_part`]: entity, transform, layers, handle, whether the
-/// Visibility authority owns the handle, marked far, tag (the straddle slot), marked straddling.
+/// Visibility authority owns the handle, marked far, tag (the straddle slot), marked straddling,
+/// bound, whether a fade can write the handle, and the waterline its material holds.
 type PartItem<'a> = (
     Entity,
     &'a GlobalTransform,
@@ -830,6 +911,9 @@ type PartItem<'a> = (
     bool,
     Option<&'a MeshTag>,
     bool,
+    Option<&'a bevy::camera::primitives::Aabb>,
+    bool,
+    Option<&'a WaterlineClip>,
 );
 
 /// Gives each parked batch the model walk left to the draws its mesh for this frame's fill, the draw
@@ -853,6 +937,9 @@ pub(crate) fn take_up_shown(
             Has<FarSideOfWater>,
             Option<&MeshTag>,
             Has<crate::straddle::StraddlesWater>,
+            Option<&bevy::camera::primitives::Aabb>,
+            Has<crate::model_fade::FadeMaterials>,
+            Option<&WaterlineClip>,
         ),
         Without<crate::straddle::StraddleTwinOf>,
     >,
@@ -929,7 +1016,7 @@ fn classify_part(
     materials: &mut Assets<WowModelMaterial>,
     commands: &mut Commands,
     used: Option<&mut std::collections::HashSet<AssetId<WowModelMaterial>>>,
-    (entity, gt, layers, mut mat, authority_owned, marked, tag, straddling): PartItem<'_>,
+    (entity, gt, layers, mut mat, authority_owned, marked, tag, straddling, bound, fades, clip): PartItem<'_>,
 ) {
     use bevy::camera::visibility::RenderLayers;
     // A booth-layered batch has its own camera and scene, with no world water.
@@ -937,6 +1024,17 @@ fn classify_part(
         return;
     }
     let cur = mat.0.id();
+    // A batch with no rig slot has no row to hold its waterline: its own bound decides, and its
+    // material holds the word. One a fade writes keeps its slot's word or none.
+    let slotless =
+        bound.filter(|_| !fades && tag.is_none_or(|t| crate::mesh_tag::rig_of(t.0) == 0));
+    let sphere = slotless.map(|b| {
+        (
+            gt.transform_point(Vec3::from(b.center)),
+            gt.affine().matrix3.x_axis.length() * Vec3::from(b.half_extents).length(),
+        )
+    });
+    let point = sphere.map_or(gt.translation(), |(centre, _)| centre);
     // The dry fast path for the reactive walk: a near-side part that does not straddle, over no
     // loaded surface and under a dry eye, stays near whatever its material, so none of the
     // verdict below can move.
@@ -946,7 +1044,7 @@ fn classify_part(
         && !straddling
         && !tag.is_some_and(|t| clips.straddles(crate::mesh_tag::rig_of(t.0)))
         && !twins.to_near.contains_key(&cur)
-        && interleave.dry_at(gt.translation())
+        && interleave.dry_at(point)
     {
         return;
     }
@@ -954,6 +1052,12 @@ fn classify_part(
         Some(n) => (n.clone(), true),
         None => (mat.0.clone(), false),
     };
+    // The batch's own material, under a waterline copy it draws now.
+    let near = twins
+        .from_waterline
+        .get(&near.id())
+        .cloned()
+        .unwrap_or(near);
     // The current verdict: the marker, or the handle for the batches this system swaps itself.
     let far_now = marked || swapped;
     let qualifies = match materials.get(near.id()) {
@@ -975,14 +1079,40 @@ fn classify_part(
                 .entity(entity)
                 .remove::<crate::straddle::StraddlesWater>();
         }
+        if clip.is_some() {
+            commands.entity(entity).remove::<WaterlineClip>();
+        }
         return;
     }
+    // The waterline word of a batch with no slot, in the band its bound's sphere spans.
+    let word = sphere.and_then(|(centre, r)| {
+        let d = crate::particles::water_height(interleave, Some(entity), centre)?;
+        let near_side = if interleave.eye_submerged() {
+            -1.0
+        } else {
+            1.0
+        };
+        crate::straddle::straddles(d, r, straddling).then_some([centre.y - d, near_side])
+    });
+    let source = near;
+    let near = match word {
+        Some(word) => waterline_copy(twins, materials, &source, word),
+        None => source.clone(),
+    };
+    if clip.map(|c| c.0) != word {
+        match word {
+            Some(word) => commands.entity(entity).insert(WaterlineClip(word)),
+            None => commands.entity(entity).remove::<WaterlineClip>(),
+        };
+    }
     if let Some(used) = used {
+        used.insert(source.id());
         used.insert(near.id());
     }
     // A straddler keeps its near identity, clipped to the eye's half, and `sync_straddle_twins`
     // hangs its far twin beside it; the verdict is the word the clip itself reads.
-    let straddles = tag.is_some_and(|t| clips.straddles(crate::mesh_tag::rig_of(t.0)));
+    let straddles =
+        word.is_some() || tag.is_some_and(|t| clips.straddles(crate::mesh_tag::rig_of(t.0)));
     if straddles != straddling {
         trace_side(
             if straddles { "straddle" } else { "unstraddle" },
@@ -1003,9 +1133,12 @@ fn classify_part(
         // Built here, where the store is writable; the twin sync only reads the map.
         far_twin(twins, materials, &near);
     }
-    let far = !straddles
-        && crate::particles::far_side_of_water(interleave, Some(entity), gt.translation());
+    let far = !straddles && crate::particles::far_side_of_water(interleave, Some(entity), point);
     if far == far_now {
+        // On or off a waterline copy, on the near side.
+        if !far && !authority_owned && mat.0 != near {
+            mat.0 = near;
+        }
         return;
     }
     trace_side(if far { "far-side" } else { "near-side" }, entity, gt);
@@ -1022,6 +1155,25 @@ fn classify_part(
             mat.0 = near;
         }
     }
+}
+
+/// The copy of `source` that holds `word`, built on first ask; `source` must be live, as
+/// `qualifies` proved.
+fn waterline_copy(
+    twins: &mut ResMut<FarSideTwins>,
+    materials: &mut Assets<WowModelMaterial>,
+    source: &Handle<WowModelMaterial>,
+    word: crate::straddle::ClipWord,
+) -> Handle<WowModelMaterial> {
+    let key = waterline_key(source.id(), word);
+    if let Some(h) = twins.to_waterline.get(&key) {
+        return h.clone();
+    }
+    let copy = waterline_copy_of(materials.get(source.id()).unwrap(), word);
+    let h = materials.add(copy);
+    twins.to_waterline.insert(key, h.clone());
+    twins.from_waterline.insert(h.id(), source.clone());
+    h
 }
 
 /// The far twin of `near`, built on first ask; `near` must be live, as `qualifies` proved.
@@ -1424,6 +1576,115 @@ mod tests {
             settled,
             "a read-only classify marked the twin map changed"
         );
+    }
+
+    /// A dead sea monster's fin: a see-through batch with no rig slot, across its water plane, draws
+    /// on both sides of the water, each copy with the waterline and its own half (`0x821d6a`-
+    /// `0x821da9`); wholly on one side it draws there alone, on its own material.
+    #[test]
+    fn a_batch_with_no_rig_slot_splits_at_the_waterline() {
+        use bevy::asset::AssetPlugin;
+        use bevy::camera::primitives::Aabb;
+        use bevy::prelude::*;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("waterline-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<super::WowModelMaterial>()
+            .init_resource::<super::FarSideTwins>()
+            .init_resource::<crate::liquid::WaterIndex>()
+            .init_resource::<crate::liquid::Underwater>()
+            .init_resource::<crate::straddle::WaterClips>()
+            .add_systems(
+                Update,
+                (
+                    crate::liquid::maintain_water_index,
+                    super::classify_water_side,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn(crate::liquid::WaterChunkInfo::new(
+            crate::liquid::LiquidSource::AdtChunk,
+            benilla_formats::LiquidKind::Still,
+            [2, 2],
+            [[-50.0, -50.0], [50.0, -50.0], [-50.0, 50.0], [50.0, 50.0]]
+                .map(|[x, y]| [x, y, 7.0])
+                .to_vec(),
+            vec![true],
+        ));
+        let own = {
+            let mut materials = app
+                .world_mut()
+                .resource_mut::<Assets<super::WowModelMaterial>>();
+            // Any blended material will do; the depth prime has the fewest inputs.
+            let own = super::zfill_material(
+                &mut super::MaterialCache::default(),
+                &mut materials,
+                None,
+                false,
+                false,
+                &light,
+            );
+            super::lazy::realize(&mut materials, own.id());
+            own
+        };
+        // The model's origin stays under the surface; the batch's bound is what moves.
+        let part = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                MeshMaterial3d(own.clone()),
+                bevy::mesh::MeshTag(0),
+                Aabb::from_min_max(Vec3::new(-1.0, 6.0, -1.0), Vec3::new(1.0, 9.0, 1.0)),
+            ))
+            .id();
+        let see = |app: &mut App, low: f32| {
+            let b = Aabb::from_min_max(Vec3::new(-1.0, low, -1.0), Vec3::new(1.0, low + 3.0, 1.0));
+            app.world_mut().entity_mut(part).insert(b);
+            app.world_mut()
+                .get_mut::<GlobalTransform>(part)
+                .unwrap()
+                .set_changed();
+            app.update();
+            let e = app.world().entity(part);
+            let drawn = e
+                .get::<MeshMaterial3d<super::WowModelMaterial>>()
+                .unwrap()
+                .0
+                .clone();
+            (
+                drawn,
+                e.contains::<crate::straddle::StraddlesWater>(),
+                e.contains::<super::FarSideOfWater>(),
+            )
+        };
+        let (drawn, split, far) = see(&mut app, 6.0);
+        assert!(split && !far, "across the plane: both lists");
+        assert_ne!(drawn, own);
+        let twins = app.world().resource::<super::FarSideTwins>();
+        let materials = app.world().resource::<Assets<super::WowModelMaterial>>();
+        let word = |h: &Handle<super::WowModelMaterial>| {
+            let f = materials.get(h).expect("live").extension.clutter_fade;
+            (f.x, f.y, f.z as u16 & super::FAR_SIDE_MARKER != 0)
+        };
+        assert_eq!(word(&drawn), (1.0, 7.0, false), "the near half, above");
+        let far_half = twins.far_of(&drawn).expect("built");
+        assert_eq!(word(far_half), (1.0, 7.0, true), "the far half, below");
+        assert_eq!(twins.near_of(far_half.id()), Some(own.id()));
+        assert_eq!(twins.near_of(drawn.id()), Some(own.id()));
+
+        assert_eq!(see(&mut app, 20.0), (own.clone(), false, false), "above");
+        let (drawn, split, far) = see(&mut app, -20.0);
+        assert!(!split && far, "below: the far list alone");
+        let twins = app.world().resource::<super::FarSideTwins>();
+        assert_eq!(twins.far_of(&own), Some(&drawn));
     }
 
     #[test]
