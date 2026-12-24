@@ -114,28 +114,6 @@ impl DecalFrame {
     }
 }
 
-/// Project a decal into `out` as world-space, fan-unrolled white triangles, alpha from
-/// `alpha(x', y_rel, z')` and UVs from `uv(x', z')`. `false` when no surface is in the box: the
-/// caller hides the decal, the reference's no-ground gate (it skips the whole draw).
-pub(crate) fn project_decal(
-    out: &mut Vec<EffectVertex>,
-    surfaces: &Query<&Collider, With<GroundDecalSurface>>,
-    frame: &DecalFrame,
-    alpha: impl Fn(Vec3) -> f32,
-    uv: impl Fn(f32, f32) -> [f32; 2],
-) -> bool {
-    if frame.is_empty() {
-        return false;
-    }
-    let start = out.len();
-    for_each_surface_tri(surfaces, &frame.gather_aabb(), |tri| {
-        if frame.takes(tri) {
-            emit_tri(out, tri, frame, &alpha, &uv);
-        }
-    });
-    out.len() > start
-}
-
 /// Whether a face does not point down. Without bit `0x4` of its mode (`0x7e3388`, `0x7e3086`) the
 /// reference's projector drops the ones that do (`0x7e34bd`-`0x7e34de`, `0x7e31f1`-`0x7e3212`), so a
 /// storey's underside shows none of what stands on it. An upright face stays; the tolerance keeps
@@ -143,18 +121,6 @@ pub(crate) fn project_decal(
 fn faces_up_or_out([a, b, c]: [Vec3; 3]) -> bool {
     let normal = (b - a).cross(c - a);
     normal.y >= -0.01 * normal.length()
-}
-
-/// Every receiving triangle whose bounds meet `gather`.
-fn for_each_surface_tri(
-    surfaces: &Query<&Collider, With<GroundDecalSurface>>,
-    gather: &ParryAabb,
-    mut f: impl FnMut([Vec3; 3]),
-) {
-    for collider in surfaces {
-        // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
-        for_each_collider_tri(collider, gather, &mut f);
-    }
 }
 
 /// Every triangle of a trimesh whose bounds meet `gather`, both in the collider's own frame.
@@ -222,8 +188,8 @@ fn emit_tri(
 #[derive(Default)]
 pub(crate) struct GroundPatch {
     tris: Vec<[Vec3; 3]>,
-    /// The gathered box and the receiving-surface count it was gathered from.
-    covers: Option<(ParryAabb, usize)>,
+    /// The gathered box and the stamp of the receivers it was gathered from.
+    covers: Option<(ParryAabb, ReceiverStamp)>,
 }
 
 impl GroundPatch {
@@ -233,24 +199,24 @@ impl GroundPatch {
     /// Gather `need` with the margin unless it is held already; whether it walked.
     pub(crate) fn cover(
         &mut self,
-        surfaces: &Query<&Collider, With<GroundDecalSurface>>,
-        surface_count: usize,
+        decals: &WorldDecal,
+        receivers: &Receivers,
         need: ParryAabb,
     ) -> bool {
         if !self
             .covers
             .as_ref()
-            .is_some_and(|(b, count)| *count == surface_count && b.contains(&need))
+            .is_some_and(|(b, stamp)| b.contains(&need) && *stamp == receivers.stamp_in(b))
         {
             let half = need.half_extents() * Self::MARGIN;
             let wide = ParryAabb::new(need.center() - half, need.center() + half);
             self.tris.clear();
-            for_each_surface_tri(surfaces, &wide, |tri| {
+            decals.for_each_tri(&wide, &mut |tri| {
                 if faces_up_or_out(tri) {
                     self.tris.push(tri);
                 }
             });
-            self.covers = Some((wide, surface_count));
+            self.covers = Some((wide, receivers.stamp_in(&wide)));
             return true;
         }
         false
@@ -260,12 +226,12 @@ impl GroundPatch {
         &self.tris
     }
 
-    /// [`project_decal`] through the patch, for a frame that takes no face that points down.
+    /// [`WorldDecal::project`] through the patch, for a frame that takes no face that points down.
     pub(crate) fn project(
         &mut self,
         out: &mut Vec<EffectVertex>,
-        surfaces: &Query<&Collider, With<GroundDecalSurface>>,
-        surface_count: usize,
+        decals: &WorldDecal,
+        receivers: &Receivers,
         frame: &DecalFrame,
         alpha: impl Fn(Vec3) -> f32,
         uv: impl Fn(f32, f32) -> [f32; 2],
@@ -274,7 +240,7 @@ impl GroundPatch {
             return;
         }
         debug_assert!(!frame.down_faces, "the patch holds none");
-        self.cover(surfaces, surface_count, frame.gather_aabb());
+        self.cover(decals, receivers, frame.gather_aabb());
         for &tri in &self.tris {
             emit_tri(out, tri, frame, &alpha, &uv);
         }
@@ -373,16 +339,23 @@ impl WorldDecal<'_, '_> {
             return false;
         }
         let start = out.len();
-        let gather = frame.gather_aabb();
-        project_decal(out, &self.surfaces, frame, &alpha, &uv);
-        for (_, surface, pose) in self.shown_objects() {
-            for_each_posed_tri(&surface.0, pose, &gather, |tri| {
-                if frame.takes(tri) {
-                    emit_tri(out, tri, frame, &alpha, &uv);
-                }
-            });
-        }
+        self.for_each_tri(&frame.gather_aabb(), &mut |tri| {
+            if frame.takes(tri) {
+                emit_tri(out, tri, frame, &alpha, &uv);
+            }
+        });
         out.len() > start
+    }
+
+    /// Every receiving triangle whose bounds meet `gather`.
+    fn for_each_tri(&self, gather: &ParryAabb, f: &mut dyn FnMut([Vec3; 3])) {
+        for collider in &self.surfaces {
+            // Marked colliders are identity-pose trimeshes: local AABBs and triangles are world ones.
+            for_each_collider_tri(collider, gather, &mut *f);
+        }
+        for (_, surface, pose) in self.shown_objects() {
+            for_each_posed_tri(&surface.0, pose, gather, &mut *f);
+        }
     }
 
     /// The GameObjects' world models that are shown.
@@ -442,8 +415,12 @@ impl Receivers {
 
     /// The stamp of a decal projected through `frame`.
     pub fn stamp(&self, frame: &DecalFrame) -> ReceiverStamp {
-        let gather = frame.gather_aabb();
-        self.stamp_where(|bounds| bounds.intersects(&gather))
+        self.stamp_in(&frame.gather_aabb())
+    }
+
+    /// The stamp of what is gathered in a box.
+    fn stamp_in(&self, gather: &ParryAabb) -> ReceiverStamp {
+        self.stamp_where(|bounds| bounds.intersects(gather))
     }
 
     /// The stamp of every receiver: while it holds, every decal's does.
@@ -577,9 +554,9 @@ mod tests {
         }
         let mut world = World::new();
         world.spawn((Collider::trimesh(verts, faces), GroundDecalSurface));
-        let mut state: SystemState<Query<&Collider, With<GroundDecalSurface>>> =
-            SystemState::new(&mut world);
-        let surfaces = state.get(&world);
+        let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
+        let decals = state.get(&world);
+        let receivers = decals.receivers();
         let mut patch = GroundPatch::default();
         let mut gathers = 0;
         for step in 1..=60 {
@@ -599,8 +576,11 @@ mod tests {
             };
             let before = patch.covers.map(|(b, _)| b);
             let (mut kept, mut fresh) = (Vec::new(), Vec::new());
-            patch.project(&mut kept, &surfaces, 1, &frame, |p| p.y, |x, z| [x, z]);
-            project_decal(&mut fresh, &surfaces, &frame, |p| p.y, |x, z| [x, z]);
+            let height = |p: Vec3| p.y;
+            patch.project(&mut kept, &decals, &receivers, &frame, height, |x, z| {
+                [x, z]
+            });
+            decals.project(&mut fresh, &frame, height, |x, z| [x, z]);
             gathers += usize::from(before != patch.covers.map(|(b, _)| b));
             // The walk's order follows the gathered box, so the triangles compare as a set.
             let sorted = |v: &[EffectVertex]| {
@@ -615,9 +595,50 @@ mod tests {
             assert_eq!(sorted(&kept), sorted(&fresh), "step {step}");
         }
         assert!(gathers < 15, "{gathers} walks in 60 steps");
-        let (mut out, frame) = (Vec::new(), frame());
-        patch.project(&mut out, &surfaces, 2, &frame, |_| 1.0, |x, z| [x, z]);
-        assert_eq!(patch.covers.map(|(_, count)| count), Some(2));
+        let need = frame().gather_aabb();
+        assert!(!patch.cover(&decals, &receivers, need), "held");
+        world.spawn((
+            Collider::trimesh(vec![Vec3::ZERO, Vec3::Z, Vec3::X], vec![[0, 1, 2]]),
+            GroundDecalSurface,
+        ));
+        let decals = state.get(&world);
+        assert!(patch.cover(&decals, &decals.receivers(), need));
+    }
+
+    /// A kept patch takes the deck that a GameObject's world model puts in it, gathers again when
+    /// that moves, and holds while a ship sails elsewhere.
+    #[test]
+    fn a_kept_patch_follows_a_deck_in_it() {
+        use bevy::ecs::system::SystemState;
+        let deck = |x: f32, y: f32| {
+            let faces = Collider::trimesh(
+                vec![
+                    Vec3::new(-20.0, 0.0, -20.0),
+                    Vec3::new(20.0, 0.0, -20.0),
+                    Vec3::new(20.0, 0.0, 20.0),
+                ],
+                vec![[0, 2, 1]],
+            );
+            (PosedDecalSurface(faces), Transform::from_xyz(x, y, 0.0))
+        };
+        let mut world = World::new();
+        let near = world.spawn(deck(0.0, 0.5)).id();
+        let ship = world.spawn(deck(300.0, 0.5)).id();
+        let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
+        let mut patch = GroundPatch::default();
+        // Whether it walked, and the height of what it holds.
+        let mut cover = |world: &World| {
+            let decals = state.get(world);
+            let walked = patch.cover(&decals, &decals.receivers(), frame().gather_aabb());
+            (walked, patch.tris().first().map(|t| t[0].y))
+        };
+        assert_eq!(cover(&world), (true, Some(0.5)));
+        world.get_mut::<Transform>(ship).unwrap().translation.x = 200.0;
+        assert_eq!(cover(&world), (false, Some(0.5)), "the ship elsewhere");
+        world.get_mut::<Transform>(near).unwrap().translation.y = 0.25;
+        assert_eq!(cover(&world), (true, Some(0.25)), "moved");
+        world.entity_mut(near).insert(Visibility::Hidden);
+        assert_eq!(cover(&world), (true, None), "hidden");
     }
 
     /// A pool takes the liquid decal where it lies in the world, turned and moved with its building,
@@ -674,20 +695,27 @@ mod tests {
                 Collider::trimesh(tri.to_vec(), vec![[0, 1, 2]]),
                 GroundDecalSurface,
             ));
-            let mut state: SystemState<Query<&Collider, With<GroundDecalSurface>>> =
-                SystemState::new(&mut world);
-            let surfaces = state.get(&world);
+            let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
+            let decals = state.get(&world);
             let [drops, keeps] = [false, true].map(|down_faces| {
                 let frame = DecalFrame {
                     down_faces,
                     ..frame()
                 };
                 let mut out = Vec::new();
-                project_decal(&mut out, &surfaces, &frame, |_| 1.0, |x, z| [x, z])
+                decals.project(&mut out, &frame, |_| 1.0, |x, z| [x, z])
             });
             let mut out = Vec::new();
             let mut patch = GroundPatch::default();
-            patch.project(&mut out, &surfaces, 1, &frame(), |_| 1.0, |x, z| [x, z]);
+            let receivers = decals.receivers();
+            patch.project(
+                &mut out,
+                &decals,
+                &receivers,
+                &frame(),
+                |_| 1.0,
+                |x, z| [x, z],
+            );
             [drops, keeps, !out.is_empty()]
         };
         assert_eq!(taken([a, b, c]), [true; 3], "a floor");
