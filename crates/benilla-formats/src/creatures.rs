@@ -158,6 +158,26 @@ pub fn compose_unit_model_scale(product: f32, family: Option<f32>, is_pet: bool)
     }
 }
 
+/// The selection ring's radius for a box with no width and no depth, at any scale (`0x720374`).
+const EMPTY_BOX_RING: f32 = 1.2;
+/// The widest selection ring (`0x7203e5`).
+const RING_MAX: f32 = 10.0;
+
+/// A unit's selection ring radius in yards (`0x720330`), from its box
+/// ([`CreatureCatalog::unit_box`]) and its true scale: the root of half the box's diagonal over the
+/// ground, scaled, so a unit of four times the scale has a ring of twice the radius. Past 5 yd the
+/// half diagonal adds 0.06 of the square of the rest (`0x7203be`-`0x7203d5`).
+pub fn ring_radius([min, max]: [[f32; 3]; 2], scale: f32) -> f32 {
+    let (dx, dy) = (max[0] - min[0], max[1] - min[1]);
+    // `0x9ea27c`.
+    if dx.abs() < f32::EPSILON * 2.0 && dy.abs() < f32::EPSILON * 2.0 {
+        return EMPTY_BOX_RING;
+    }
+    let half = 0.5 * dx.hypot(dy) * scale;
+    let past = (half - 5.0).max(0.0);
+    (half.sqrt() + 0.06 * past * past).min(RING_MAX)
+}
+
 impl CreatureCatalog {
     /// One display per `(display id, MountHeight, GeoBoxMin and GeoBoxMax)`, all at scale 1.
     pub fn from_geo_boxes(rows: impl IntoIterator<Item = (u32, f32, [[f32; 3]; 2])>) -> Self {
@@ -983,6 +1003,25 @@ mod tests {
         let seat = [[-1.5, -0.5, -0.25], [1.0, 0.5, 1.75]];
         assert_eq!(cat.unit_box(None, Some(2)), seat, "a rider with no row");
         assert_eq!(cat.unit_box(Some(3), None), [[0.0; 3]; 2]);
+    }
+
+    /// `0x720330`: the scale goes under the root, a box past 5 yd grows by the square of the rest
+    /// up to 10 yd, and an empty box has 1.2 yd at any scale.
+    #[test]
+    fn the_ring_grows_by_the_root_of_the_scale() {
+        // 3 by 4, a diagonal of 5.
+        let cube = [[-1.0, -2.0, 0.0], [2.0, 2.0, 9.0]];
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} for {b}");
+        near(ring_radius(cube, 1.0), 2.5_f32.sqrt());
+        near(ring_radius(cube, 0.25), 0.625_f32.sqrt());
+        near(ring_radius(cube, 2.0), 5.0_f32.sqrt());
+        near(ring_radius(cube, 4.0), 10.0_f32.sqrt() + 0.06 * 25.0);
+        assert_eq!(ring_radius(cube, 8.0), 10.0);
+        assert_eq!(ring_radius([[0.0; 3]; 2], 2.25), 1.2);
+        // A box with its corners swapped is as wide.
+        near(ring_radius([cube[1], cube[0]], 1.0), 2.5_f32.sqrt());
+        // No width alone is no empty box.
+        near(ring_radius([[0.0; 3], [0.0, 2.0, 0.0]], 1.0), 1.0);
     }
 
     /// `GeoBoxMin` and `GeoBoxMax` are fields 17-22: boxes about the model's origin, the lower

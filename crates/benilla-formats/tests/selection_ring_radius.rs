@@ -1,58 +1,38 @@
-//! A living unit's selection ring has radius `OBJECT_FIELD_SCALE_X * sqrt(0.5 * sqrt(dx² + dy²))`
-//! over the Stand sequence box's horizontal extents (`animationLookup[0]`). The render sphere
-//! (`0xCC`) sizes the corpse decal instead (`[unit+0x2b0]`). `M2Bounds::ring_footprint` is the
-//! pre-scale part.
+//! A unit's selection ring (`0x720330`) on the shipped creature tables, against the radius measured
+//! on a picture of the reference where there is one.
 
-use benilla_formats::{load_m2_bounds, open_chain};
+use benilla_formats::{load_creature_catalog, open_chain, ring_radius};
 
 #[test]
-fn ring_footprint_matches_reference_pixels() {
+fn rings_on_the_shipped_displays() {
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = open_chain(&data).expect("open chain");
+    let creatures = load_creature_catalog(&mut chain).expect("creature tables");
+    let ring = |display: u32| {
+        let scale = creatures.unit_model_scale(display, None, false);
+        ring_radius(creatures.unit_box(Some(display), None), scale)
+    };
 
-    // (model, ring radius measured off a reference frame capture at scale 1).
+    // (unit, display, radius in yards). The first four are measured, at scale 1.
     let cases = [
-        ("Creature\\Chicken\\Chicken.mdx", 0.572_f32),
-        ("Character\\Human\\Female\\HumanFemale.mdx", 0.731),
-        ("Character\\Human\\Male\\HumanMale.mdx", 0.841),
-        ("Creature\\Horse\\Horse.mdx", 1.295),
+        ("chicken", 304, 0.572_f32),
+        ("human female", 50, 0.731),
+        ("human male", 49, 0.841),
+        ("horse", 65, 1.295),
+        // Scale 2.5: 1.58 times as wide with the scale outside the root.
+        ("Heroic Training Dummy", 27510, 1.589),
+        ("the Lich King, scale 5", 22217, 3.254),
+        // A half diagonal past 5 yd.
+        ("kodo", 179, 2.449),
+        ("Ragnaros", 11121, 10.0),
+        // Its corners are swapped, and its model's own Stand box is no box.
+        ("invisible stalker, scale 2.25", 15294, 1.784),
     ];
-
-    for (path, measured) in cases {
-        let b = load_m2_bounds(&mut chain, path).unwrap_or_else(|e| panic!("bounds {path}: {e}"));
+    for (unit, display, radius) in cases {
+        let got = ring(display);
         assert!(
-            (b.ring_footprint - measured).abs() < 0.01,
-            "{path}: ring_footprint {:.4} should reproduce the reference-measured {measured} (Stand-box \
-             sqrt(0.5·sqrt(dx²+dy²)))",
-            b.ring_footprint
-        );
-        assert!(
-            (b.ring_footprint - 0.5 * b.sphere_radius).abs() > 0.05,
-            "{path}: ring_footprint must not coincide with the corpse-path 0.5×renderSphere"
+            (got - radius).abs() < 0.01,
+            "{unit}: {got:.4}, not {radius}"
         );
     }
-}
-
-/// A box whose X and Y extents are both zero takes the literal 1.2 (`0x3f99999a`):
-/// `InvisibleStalker` authors all 135 sequence boxes at zero, so the Naxxramas weapon mobs on its
-/// body (display 15294, scale 2.25) ring at 2.7 yd.
-#[test]
-#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-fn a_degenerate_stand_box_rings_at_the_reference_constant() {
-    let data = benilla_formats::wow_data_or_skip!();
-    let mut chain = open_chain(&data).expect("open chain");
-
-    let path = "Creature\\InvisibleStalker\\InvisibleStalker.mdx";
-    let b = load_m2_bounds(&mut chain, path).unwrap_or_else(|e| panic!("bounds {path}: {e}"));
-    // No vertices, so nothing is bounded, the header box and the Stand box alike.
-    assert_eq!(
-        (b.bbox_min, b.bbox_max, b.sphere_radius),
-        ([0.0; 3], [0.0; 3], 0.0),
-        "{path}: expected an entirely unauthored bound"
-    );
-    assert_eq!(
-        b.ring_footprint,
-        benilla_formats::DEGENERATE_RING_FOOTPRINT,
-        "{path}: a zero-extent box takes the writer's 1.2, not the formula's 0"
-    );
 }
