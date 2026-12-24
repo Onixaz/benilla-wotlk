@@ -370,6 +370,65 @@ impl MoverGate {
     }
 }
 
+/// On the anim root of a WMO GameObject's prop that its groups list: its sphere in the root's model
+/// frame, placed through the root's world for the culls that visit it, as `0x7b64f0` places the
+/// doodads anew with their def.
+#[derive(Component, Clone, Copy, Debug)]
+#[component(storage = "SparseSet")]
+pub struct ObjectProp {
+    /// The model-space bound centre.
+    pub(crate) center: Vec3,
+    /// The model-space sphere radius, before any placement scale.
+    pub(crate) radius: f32,
+}
+
+impl ObjectProp {
+    /// Moves the culls' sphere of `host` to where its root stands.
+    pub fn place(&self, host: &mut Mut<DoodadAnimHost>, root: &GlobalTransform) {
+        let center = root.transform_point(self.center);
+        if host.fade.center != center {
+            host.fade.center = center;
+        }
+    }
+
+    /// Takes a prop off its groups' lists, to ride what now carries it: a building's old model that
+    /// stays up beside the new one.
+    pub fn leave_rooms(mut entity: EntityWorldMut) {
+        entity.remove::<(
+            crate::wmo_portal::WmoGroupVis,
+            crate::scene_list::DoodadOrder,
+        )>();
+        let Some(prop) = entity.take::<Self>() else {
+            return;
+        };
+        entity.insert(MoverGate {
+            center: prop.center,
+            radius: prop.radius,
+        });
+        // No cull judges it from here on.
+        let mut batches = Vec::new();
+        if let Some(mut host) = entity.get_mut::<DoodadAnimHost>() {
+            host.fade.instance = None;
+            host.fade.room = None;
+            (host.linked, host.kept) = (true, true);
+            batches.clone_from(&host.meshes);
+        }
+        let id = entity.id();
+        entity.world_scope(|world| {
+            for batch in batches {
+                if let Some(mut kept) = world.get_mut::<crate::scene_list::SceneKept>(batch) {
+                    kept.0 = true;
+                }
+            }
+            if let Some(mut doodads) =
+                world.get_resource_mut::<crate::scene_doodads::SceneDoodads>()
+            {
+                doodads.unlist(id);
+            }
+        });
+    }
+}
+
 impl DoodadAnimHost {
     /// The placement's batches.
     pub fn batches(&self) -> &[Entity] {

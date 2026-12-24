@@ -59,6 +59,11 @@ impl WmoResidency {
         self.generation
     }
 
+    /// Bumps the generation for a GameObject's WMO that came or went, which the set does not hold.
+    pub(crate) fn objects_changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Bumps the generation only on a real change, so the per-frame rebuild keeps anchors settled.
     pub fn update(&mut self, next: impl IntoIterator<Item = AssetId<WmoModel>>) {
         let next_ids: HashSet<AssetId<WmoModel>> = next.into_iter().collect();

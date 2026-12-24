@@ -24,9 +24,12 @@ pub struct DoodadFade {
     /// once for all its parts (the sphere cull, `0x791120`); `None` on a part that moves, which
     /// takes its own box.
     pub(crate) sphere: Option<(Vec3, f32)>,
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather, alpha 1.0 (`0x791d5a`) up to its
-    /// fade level's far edge; a cull (`0x7999bc`) cuts it beyond.
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather at alpha 1.0 (`0x791d5a`): the
+    /// class of the cull that visits it cuts it (`0x7999bc`).
     pub(crate) no_fade: bool,
+    /// The batch rides an anim host, through which the scene culls judge it; without one a
+    /// flag-`0x800` batch is cut at its own level's far edge.
+    pub(crate) judged: bool,
     /// The steady material, in the submesh's authored blend mode.
     pub(crate) cutout: Handle<WowModelMaterial>,
     /// Its `AlphaMode::Blend` twin, drawn only while feathering.
@@ -85,6 +88,30 @@ pub fn fade_level(size: f32) -> usize {
         .unwrap_or(FADE_SIZE.len())
 }
 
+/// The class a cull at `distance` yd gives its doodads (`0x78fb60`): how many of the first four fade
+/// distances it has reached. The cull passes over a doodad whose [`fade_level`] is below it.
+pub fn cull_level(distance: f32) -> usize {
+    if distance < 0.0 {
+        return 0;
+    }
+    let squared = distance * distance;
+    (0..FADE_SIZE.len())
+        .find(|&level| {
+            let far = level_distance(level, fade_scale());
+            far * far > squared
+        })
+        .unwrap_or(FADE_SIZE.len())
+}
+
+/// The far end of `level`'s fade at `scale`, which moves levels 1 to 3 (`0x78f570`).
+fn level_distance(level: usize, scale: f32) -> f32 {
+    if (1..=3).contains(&level) {
+        FADE_DIST[level] * scale
+    } else {
+        FADE_DIST[level]
+    }
+}
+
 /// The `(near, far)` distances between which a doodad of `size` feathers at `scale`, or `None`
 /// for a placement with no fade (WMO group geometry, an infinite size).
 pub fn fade_band_at(size: f32, scale: f32) -> Option<(f32, f32)> {
@@ -92,11 +119,7 @@ pub fn fade_band_at(size: f32, scale: f32) -> Option<(f32, f32)> {
         return None;
     }
     let level = fade_level(size);
-    let far = if (1..=3).contains(&level) {
-        FADE_DIST[level] * scale
-    } else {
-        FADE_DIST[level]
-    };
+    let far = level_distance(level, scale);
     Some((far - FADE_RANGE[level], far))
 }
 
@@ -1138,6 +1161,20 @@ mod chain_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The class counts the first four fade distances the cull has reached, each its own far edge
+    /// (`0x78fb60`).
+    #[test]
+    fn a_culls_class_counts_the_fade_distances_it_reached() {
+        let edge = |level: usize| level_distance(level, fade_scale());
+        assert_eq!(cull_level(-1.0), 0);
+        assert_eq!(cull_level(0.0), 0);
+        for level in 0..4 {
+            assert_eq!(cull_level(edge(level) - 0.5), level);
+            assert_eq!(cull_level(edge(level) + 0.5), level + 1);
+        }
+        assert_eq!(cull_level(5000.0), 4, "no doodad is above the last class");
+    }
 
     /// A weapon glow is two links from its wearer: glow, item, wearer.
     #[test]

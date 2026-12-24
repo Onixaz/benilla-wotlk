@@ -178,7 +178,7 @@ pub(super) fn track_area_interior(
     wmos: Res<Assets<WmoModel>>,
     viewer: Res<crate::view::Viewer>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
-    instances: Query<&WmoPortalInstance>,
+    instances: Query<(&WmoPortalInstance, Has<super::WmoMovedPlacement>)>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     mut current: ResMut<CurrentAreaInterior>,
@@ -196,7 +196,7 @@ pub(super) fn track_area_interior(
     let terrain = terrain_height_under(&streamer, &adt_tiles, eye_world);
     let mut found = None;
     let mut nearest: Option<(f32, WmoInteriorKeys)> = None;
-    for inst in &instances {
+    for (inst, moved) in &instances {
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
@@ -228,7 +228,10 @@ pub(super) fn track_area_interior(
             name_set: u32::from(inst.name_set),
             group_area_id,
         };
-        // Static placements only, so `0x7a1640`'s exterior skip on a moved (0x400) one never applies.
+        // An exterior group of a moved (`0x400`) placement names no area (`0x7a1640`).
+        if moved && claim.outdoor {
+            continue;
+        }
         if nearest.is_none_or(|(depth, _)| claim.depth < depth) {
             nearest = Some((claim.depth, keys));
         }
@@ -871,7 +874,7 @@ pub struct WmoFootprint {
 }
 
 impl WmoFootprint {
-    fn of(inst: &WmoPortalInstance, model: &WmoModel) -> Self {
+    pub(super) fn of(inst: &WmoPortalInstance, model: &WmoModel) -> Self {
         // Padded past float noise in the corner transforms; a model without bounds holds nothing.
         const PAD: f32 = 0.05;
         let bounds = benilla_assets::union_bounds(model.collision_bounds, model.link_faces.bounds);
@@ -906,7 +909,8 @@ impl WmoFootprint {
     }
 }
 
-/// Stamp [`WmoFootprint`] on each building whose model has loaded; placements never move.
+/// Stamp [`WmoFootprint`] on each building whose model has loaded; a map placement never moves, and
+/// a GameObject's is stamped as it does.
 pub(super) fn stamp_wmo_footprints(
     mut commands: Commands,
     wmos: Res<Assets<WmoModel>>,
@@ -1442,17 +1446,19 @@ mod tests {
         world.init_resource::<CurrentWmoGroup>();
         world.init_resource::<CurrentAreaWmo>();
         let handle = world.resource_mut::<Assets<WmoModel>>().add(model);
-        world.spawn(WmoPortalInstance {
-            handle,
-            world_from_local: Affine3A::IDENTITY,
-            name_set: 3,
-            visible: vec![true; 2],
-            interior_fog: vec![false; 2],
-            liquid_visited: vec![false; 2],
-            views: Vec::new(),
-            flooded: vec![None; 2],
-        });
-        let mut stand = |wow: [f32; 3]| {
+        let building = world
+            .spawn(WmoPortalInstance {
+                handle,
+                world_from_local: Affine3A::IDENTITY,
+                name_set: 3,
+                visible: vec![true; 2],
+                interior_fog: vec![false; 2],
+                liquid_visited: vec![false; 2],
+                views: Vec::new(),
+                flooded: vec![None; 2],
+            })
+            .id();
+        let stand = |world: &mut World, wow: [f32; 3]| {
             world.resource_mut::<crate::view::Viewer>().at = Some(wow_to_bevy(wow));
             world.run_system_once(track_area_interior).unwrap();
             (
@@ -1467,14 +1473,36 @@ mod tests {
             group_area_id,
         };
         let (room, courtyard) = (keys(501), keys(502));
-        assert_eq!(stand([-5.0, 0.0, 0.0]), (Some(room), 501, Some(room)));
+        assert_eq!(
+            stand(&mut world, [-5.0, 0.0, 0.0]),
+            (Some(room), 501, Some(room))
+        );
         // The area lookup names the courtyard too, as Dalaran's streets.
         assert_eq!(
-            stand([5.0, 0.0, 0.0]),
+            stand(&mut world, [5.0, 0.0, 0.0]),
             (None, 502, Some(courtyard)),
             "the courtyard"
         );
-        assert_eq!(stand([50.0, 0.0, 0.0]), (None, 0, None), "open ground");
+        assert_eq!(
+            stand(&mut world, [50.0, 0.0, 0.0]),
+            (None, 0, None),
+            "open ground"
+        );
+
+        // A moved placement's exterior group names no area (`0x7a1640`); its room still does.
+        world
+            .entity_mut(building)
+            .insert(super::super::WmoMovedPlacement);
+        assert_eq!(
+            stand(&mut world, [5.0, 0.0, 0.0]),
+            (None, 0, None),
+            "a ship's open deck"
+        );
+        assert_eq!(
+            stand(&mut world, [-5.0, 0.0, 0.0]),
+            (Some(room), 501, Some(room)),
+            "its cabin"
+        );
     }
 
     /// No `wmoID` skip in the area trackers (`0x77fa00`, the camera locate): an unnamed WMO's

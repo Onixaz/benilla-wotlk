@@ -244,6 +244,7 @@ mod tests {
                 local_center: Vec3::ZERO,
                 sphere: None,
                 no_fade: false,
+                judged: false,
                 cutout: Handle::default(),
                 blend: Handle::default(),
                 always_transparent: false,

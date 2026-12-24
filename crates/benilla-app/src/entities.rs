@@ -571,6 +571,13 @@ pub(crate) struct Arrival(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
 
+/// A body showing the stalker model, the map entity flag `0x4000`: while no other model hangs on it
+/// the sort table leaves it out (`0x792e6e`, `0x792e79`) and the sorted-models pass never sets it
+/// animating (`0x793450`).
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+pub(crate) struct StalkerModel;
+
 /// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
 /// observer pushes them so the map link sequence keeps 12340's create order.
 #[derive(Resource, Default)]
@@ -1847,6 +1854,7 @@ mod world_unit_tests {
                 "WmoPropsResolved",
                 <wmo_props::WmoPropsResolved as Component>::STORAGE_TYPE,
             ),
+            ("StalkerModel", <StalkerModel as Component>::STORAGE_TYPE),
         ] {
             assert_eq!(storage, StorageType::SparseSet, "{name}");
         }

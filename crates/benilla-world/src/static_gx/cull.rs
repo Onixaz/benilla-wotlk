@@ -144,6 +144,7 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
                 local_center: f.local_center,
                 sphere: Some((f.center, f.radius)),
                 no_fade: f.no_fade,
+                judged: false,
                 cutout: b.cutout.clone(),
                 blend: b.blend.clone(),
                 always_transparent: b.geometry.always_transparent,

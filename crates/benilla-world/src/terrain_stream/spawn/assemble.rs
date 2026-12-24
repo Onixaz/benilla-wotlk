@@ -90,8 +90,9 @@ pub fn spawn_model_entities(
     // An interior M2 prop's SH-probe slot, carried in `MeshTag` on every batch, cards included.
     interior_slot: Option<u16>,
     // The placement's draw-set gate, shared with its emitters, ribbons, lights and anim host: a
-    // meshless prop's only verdict. `None` on the entity-hosted lane, as a mover has no baked
-    // world point to measure from; the mesh lane then builds a bare sphere from `radius`.
+    // meshless prop's only verdict. On the entity-hosted lane it names the groups that list the
+    // prop, or is `None`, as a mover has no baked world point to measure from; the mesh lane then
+    // builds a bare sphere from `radius`.
     fade: Option<&crate::particles::EmitterFade>,
     radius: f32,
     local_center: Vec3,
@@ -163,7 +164,7 @@ pub fn spawn_model_entities(
     // tick and its lights link only while it is on the list.
     let synthetic_root = (host.is_none()
         && !dormant
-        && !entity_hosted
+        && (!entity_hosted || fade.instance.is_some())
         && m2.is_some_and(|(m, _)| {
             !m.emitters.is_empty() || !m.ribbons.is_empty() || m.lights.iter().any(|l| l.spawns())
         }))
@@ -665,6 +666,7 @@ pub fn spawn_model_entities(
                         local_center: Vec3::ZERO,
                         sphere: Some((fade.center, fade.radius)),
                         no_fade: fade.no_fade,
+                        judged: false,
                         cutout,
                         blend,
                         always_transparent: sub.geometry.always_transparent,
@@ -795,6 +797,7 @@ pub fn spawn_model_entities(
                 local_center: fade_center,
                 sphere: (!entity_hosted).then_some((fade.center, fade.radius)),
                 no_fade: fade.no_fade,
+                judged: host.is_some(),
                 cutout,
                 blend,
                 always_transparent: sub.geometry.always_transparent,
@@ -851,17 +854,21 @@ pub fn spawn_model_entities(
             parked_at: now,
             fade_out: None,
         });
-        // On a mover `fade` is host-relative (`transform` is the prop's local placement), so the
-        // gate re-places the model-space sphere through the root each frame. Tested against the
-        // host-relative point, a transport's wheel parks with world rows frozen where the boat was.
+        // A prop its GameObject's groups list is visited by their culls, on a sphere placed through
+        // the root. On any other mover `fade` is host-relative (`transform` is the prop's local
+        // placement), so the gate re-places the model-space sphere through the root each frame.
+        // Tested against the host-relative point, a transport's wheel parks with world rows frozen
+        // where the boat was.
         if entity_hosted {
             let scale = transform.scale.max_element();
-            commands
-                .entity(h.root)
-                .insert(crate::doodad_anim::MoverGate {
-                    center: local_center,
-                    radius: if scale > 0.0 { radius / scale } else { radius },
-                });
+            let center = local_center;
+            let radius = if scale > 0.0 { radius / scale } else { radius };
+            let mut root = commands.entity(h.root);
+            if fade.instance.is_some() {
+                root.insert(crate::doodad_anim::ObjectProp { center, radius });
+            } else {
+                root.insert(crate::doodad_anim::MoverGate { center, radius });
+            }
         }
         // The lazy rig, only with skinnable parts: an emitter-only host never takes a slot.
         if !lazy_parts.is_empty() {
@@ -877,6 +884,15 @@ pub fn spawn_model_entities(
     });
     let placement_host = placement_host.or_else(|| {
         let root = synthetic_root?;
+        if entity_hosted {
+            let scale = transform.scale.max_element();
+            commands
+                .entity(root)
+                .insert(crate::doodad_anim::ObjectProp {
+                    center: local_center,
+                    radius: if scale > 0.0 { radius / scale } else { radius },
+                });
+        }
         commands.entity(root).insert(DoodadAnimHost {
             meshes: Vec::new(),
             fade: fade.clone(),

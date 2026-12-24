@@ -578,6 +578,11 @@ pub(super) enum PrecastDrop {
 }
 
 impl FxAttached {
+    /// Whether any instance's model hangs on the body.
+    pub(crate) fn any_attached(&self) -> bool {
+        self.instances.iter().any(|i| i.root.is_some())
+    }
+
     /// Drop the held missile model `which` names, returning its spawned root for the caller to end.
     pub(super) fn release_precast(&mut self, which: PrecastDrop) -> Option<Entity> {
         let mut root = None;

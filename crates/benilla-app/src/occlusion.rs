@@ -155,6 +155,7 @@ impl Plugin for OcclusionPlugin {
         use crate::console::ConsoleCommandApp;
         app.init_resource::<WorldCulling>()
             .init_resource::<WorldLowDetail>()
+            .init_resource::<benilla_world::occlusion::WorldDoodads>()
             .init_resource::<OcclusionQueries>()
             .init_resource::<SortPortalView>()
             .add_systems(

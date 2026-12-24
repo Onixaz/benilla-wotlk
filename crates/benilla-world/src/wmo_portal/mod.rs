@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 mod fog;
 mod interior;
+mod objects;
 mod probe;
 mod seed;
 
@@ -41,6 +42,8 @@ pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
     UnitWmoRoom, WmoInteriorKeys,
 };
+pub(crate) use objects::place_wmo_objects;
+pub use objects::WmoObject;
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
 use seed::dominant_axes;
@@ -210,7 +213,8 @@ pub fn room_admits(room: Option<&WmoGroupVis>, instance: Option<&WmoPortalInstan
     }
 }
 
-/// One placed WMO's portal-cull state, spawned with its geometry and despawned with the placement.
+/// One placed WMO's portal-cull state, spawned with its geometry and despawned with the placement;
+/// a GameObject's is on its own entity ([`WmoObject`]).
 #[derive(Component)]
 pub struct WmoPortalInstance {
     /// The building asset (portal graph and per-group nav).
@@ -265,8 +269,8 @@ impl WmoPortalInstance {
     }
 }
 
-/// A WMO placement's MODF unique id, on its [`WmoPortalInstance`] entity: the key the facet map
-/// holds the placement by.
+/// A WMO placement's MODF unique id, or the one its GameObject's def counted down to, on its
+/// [`WmoPortalInstance`] entity: the key the facet map holds the placement by.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WmoPlacementId(pub u32);
 
@@ -277,8 +281,7 @@ pub struct WmoPlacementOrder(pub u32);
 /// A WMO placement a transform update has placed (def flag `0x400`, set by `0x7b64f0` from
 /// `0x7b66e0` and `0x7b67b0`): a lift, a ship or a trapdoor, never a map placement. The viewer's
 /// locate keeps it a slot of its own (`0x7d59b0`), and its exterior groups wait on a list of their
-/// own for the render to bucket or cull (`0x792ad0`, `0x792bd0`, `0x799f80`). Touched when the
-/// placement moves.
+/// own for the render to bucket or cull (`0x792ad0`, `0x792bd0`, `0x799f80`).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WmoMovedPlacement;
 
@@ -472,7 +475,9 @@ pub(crate) fn compute_wmo_pvs(
     let mut any_added = false;
     let mut moved_placements = 0;
     for (_, inst, _, moved) in &mut instances {
-        any_added |= inst.is_added() || moved.as_ref().is_some_and(|m| m.is_changed());
+        // This system wrote its own fields before this read, so a change is a placement that
+        // landed or moved.
+        any_added |= inst.is_changed() || moved.as_ref().is_some_and(|m| m.is_changed());
         moved_placements += usize::from(moved.is_some());
     }
     let pvs_key = (
@@ -2685,9 +2690,7 @@ mod tests {
         assert!(visits.contains(&0), "and reaches the stairwell: {visits:?}");
         let stair = room_doodad(building, 0, [2.0, 0.0, 5.0]);
         let tap = room_doodad(building, 1, [2.0, 0.0, 15.0]);
-        let order = DoodadOrder {
-            modr: Arc::from(vec![0]),
-        };
+        let order = DoodadOrder::listed(&[0]);
         let view = SortView::new(wow_to_bevy([0.0, 0.0, 12.0]), wow_to_bevy([1.0, 0.0, 0.0]));
         let camera = GlobalTransform::from(
             Transform::from_translation(wow_to_bevy([0.0, 0.0, 12.0]))

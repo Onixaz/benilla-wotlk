@@ -12,15 +12,16 @@
 //! `0x7988fc` -> `0x798926`/`0x79890f`, `0x799c18` -> `0x799c2f`); a kept doodad is set by the
 //! scene add (`0x791cb0` at `0x799a2a`/`0x7988b3`/`0x799ca8`), which returns before setting it
 //! animating (`0x791e33`) past its distance fade (`0x791d65`/`0x791d6a` skips the feather at alpha
-//! 1.0 from `0x791d5a` up to its fade level's far edge, where the cull's fade-level skip
-//! `0x7999bc` cuts it; objectFade clear at `0x791d50`/`0x791d5f` also skips the fade, #585); the
+//! 1.0 from `0x791d5a`; objectFade clear at `0x791d50`/`0x791d5f` also skips the fade, #585). A
+//! doodad whose fade level is below the class of the chunk (`0x7999bc`), bucket (`0x798821`) or
+//! room (`0x799bb2`) that comes to it is passed over by that list; the
 //! room walk's 10 yd test runs before
 //! its view test for every doodad, so an interior doodad past 10 yd that a view keeps is stopped
 //! and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) while its fade is above
 //! zero, relinking at the head; an object left out is set by the sorted-models pass within 33.3 yd
-//! and stopped beyond (`0x793510` -> `0x793551` with 1/0). The chunk box `[chunk+0x4c]` (`0x7c5220`,
-//! top raised to each listed doodad at `0x7b4fb5`, or the chunk's terrain box while its tile waits
-//! on its models) and exterior-group box `[group+0x24]` (grown by each placed doodad's box at
+//! and stopped beyond (`0x793510` -> `0x793551` with 1/0), the stalker model with nothing hung on it
+//! never set (`0x792e6e`, `0x792e79`). The chunk box `[chunk+0x4c]` (`0x7c5220`,
+//! top raised to each listed doodad read so far at `0x7b4fb5`) and exterior-group box `[group+0x24]` (grown by each placed doodad's box at
 //! `0x7b4fa0`/`0x7b4feb`) come from the facet map; a map doodad is reached only through the chunks
 //! whose MCRF lists name it (`0x799d40` -> `0x799980`), each 4×4 chunk block overlapping the
 //! frustum corners' chunk rect (`0x7d6ccc` -> `0x7d6690`) kept by the terrain chunk cull's
@@ -139,11 +140,34 @@ pub struct MapLinkOrder(pub i64);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]
 pub struct GroupLinkOrder(pub i64);
 
-/// A WMO prop's MODR index per listing group (`0x7bf740`): set-0 and placement-set props tail-link (`0x7bf80a`), an override-set prop's head link (`0x7bf7fd` -> `0x7bf803`) is not ported (#1958).
+/// A WMO prop's place in the doodad list of each group naming it, which `0x7bf740` links in MODR
+/// order: a prop of set 0 or the placement's own set at the tail (`0x7bf80a`), one of a set that
+/// overrides them at the head (`0x7bf7fd` -> `0x7bf803`), so those go first, last named first.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DoodadOrder {
-    /// One MODR index per group of `EmitterFade.room.groups`, or `u16::MAX` when unknown.
-    pub modr: Arc<[u16]>,
+    /// One place per group of `EmitterFade.room.groups`, ascending from the list's head.
+    pub places: Arc<[i32]>,
+}
+
+impl DoodadOrder {
+    /// A prop of set 0 or of the placement's own set, by its MODR index in each group.
+    pub fn listed(modr: &[u16]) -> Self {
+        Self {
+            places: modr.iter().map(|&i| i32::from(i)).collect(),
+        }
+    }
+
+    /// A prop of a set that overrides those, by its MODR index in each group.
+    pub fn overriding(modr: &[u16]) -> Self {
+        Self {
+            places: modr.iter().map(|&i| -1 - i32::from(i)).collect(),
+        }
+    }
+
+    /// The place in the `i`th group's list.
+    fn place(&self, i: usize) -> Option<i32> {
+        self.places.get(i).copied()
+    }
 }
 
 /// A unit's or GameObject's place in the scene animate list this frame: the culls set it
@@ -587,20 +611,20 @@ pub enum SortTie {
     Chunk { area: u32, chunk: u32, mcrf: u32 },
     /// The object lane: the map entity list reversed by the bucket's head link (`0x792f46`).
     Object(Reverse<MapLinkOrder>),
-    /// The exterior-group lane: cull bucket, the defs' prepare order (`0x7b6110` at `0x7b6412`), a moved placement's after the rest (`0x792bd0`), group (`0x7bde50`), then MODR index (`0x79995f`).
+    /// The exterior-group lane: cull bucket, the defs' prepare order (`0x7b6110` at `0x7b6412`), a moved placement's after the rest (`0x792bd0`), group (`0x7bde50`), then the place in its doodad list (`0x79995f`).
     Group {
         cull_bucket: u8,
         place: u32,
         group: u16,
-        modr: u16,
+        modr: i32,
     },
 }
 
 /// The order of the models set in one room-walk lane, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum RoomTie {
-    /// The doodad lane: the doodad's MODR index in the group (`0x7bf740`).
-    Doodad(u16),
+    /// The doodad lane: the doodad's place in the group's list (`0x7bf740`).
+    Doodad(i32),
     /// The object lane: the group's entity link list (`0x7c1ff0` head-links GameObjects, tail-links the rest; `0x7c2f80` refills it past `0x780240`).
     Object(GroupLinkOrder),
 }
@@ -711,7 +735,7 @@ impl ModelStep {
 pub fn doodad_in_reach(host: &DoodadAnimHost, cull: &SceneCull) -> bool {
     let fade = &host.fade;
     cull.within_doodad_reach(fade.center)
-        || (fade.distance_alpha(cull.eye) > 0.0
+        || (cull.adds(fade)
             && (fade.instance.is_some()
                 || (cull.sort_cull && cull.keeps(&cull.sort_frustum, fade.center, fade.radius))))
 }
@@ -898,6 +922,8 @@ pub struct SceneCull {
     farclip: f32,
     eye: Vec3,
     forward: Vec3,
+    /// Whether the scene add takes doodads ([`Self::with_doodads`]).
+    doodads: bool,
 }
 
 impl SceneCull {
@@ -912,7 +938,15 @@ impl SceneCull {
             farclip,
             eye,
             forward,
+            doodads: true,
         }
+    }
+
+    /// This view with the scene add taking doodads or not: it returns before setting one animating
+    /// for a def with flag `0x20` (`0x791d12`), and for every def while the world's enable word has
+    /// bit `0x1` clear (`0x791d1f`).
+    pub fn with_doodads(self, doodads: bool) -> Self {
+        Self { doodads, ..self }
     }
 
     /// The view of the world camera at `camera` through `projection`: its frustum built from the
@@ -967,6 +1001,23 @@ impl SceneCull {
     /// `0x799a79`): squared distance below 100.0.
     fn within_doodad_reach(&self, centre: Vec3) -> bool {
         self.eye.distance_squared(centre) < DOODAD_NEAR_SQ
+    }
+
+    /// The scene add's answer for a doodad a cull kept (`0x791cb0`): it takes doodads and this one's
+    /// distance fade is above zero (`0x791e8b`/`0x791e98`/`0x791e9c`). The objectFade bit
+    /// (`0xcd774c` bit `0x4000`, on at boot, tested at `0x791d50`; the CVar row is #585) gates the
+    /// fade, and def flag `0x800` skips it (`0x791d65`/`0x791d6a`).
+    fn adds(&self, fade: &crate::particles::EmitterFade) -> bool {
+        self.doodads && fade.distance_alpha(self.eye) > 0.0
+    }
+
+    /// The fade class of the nearest corner of a WoW-axis box along the camera's facing: a group's
+    /// (`0x78fb60` at `0x79a2c3`).
+    fn box_level(&self, lo: Vec3, hi: Vec3) -> usize {
+        let facing = Vec3::from(bevy_to_wow(self.forward));
+        let eye = Vec3::from(bevy_to_wow(self.eye));
+        let nearest = Vec3::select(facing.cmpge(Vec3::ZERO), lo, hi);
+        crate::model_fade::cull_level(facing.dot(nearest - eye))
     }
 
     /// Whether the sort-table cull runs this frame: false indoors with no exterior portal view
@@ -1314,6 +1365,14 @@ impl SceneRooms<'_, '_> {
         map.into_iter().flat_map(move |m| m.doodad_chunks(uid))
     }
 
+    /// Whether the chunk's walk at fade class `level` comes to `r`
+    /// ([`FacetMap::doodad_walk_reaches`]).
+    fn walk_reaches(&self, r: &crate::terrain_stream::DoodadChunkRef, level: usize) -> bool {
+        self.facets
+            .as_deref()
+            .is_none_or(|map| map.doodad_walk_reaches(r, level))
+    }
+
     /// Whether a facet map exists: without one (a test scaffold) the chunk lane keeps its grid cell.
     fn has_map(&self) -> bool {
         self.facets.is_some()
@@ -1424,6 +1483,12 @@ impl SceneRooms<'_, '_> {
             });
         }
         visit
+    }
+
+    /// The class the group's cull gives its doodads (`0x79a2c3`).
+    fn group_level(&self, instance: Entity, group: u16, cull: &SceneCull) -> usize {
+        self.group(instance, group)
+            .map_or(0, |(_, lo, hi)| cull.box_level(lo, hi))
     }
 
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
@@ -1597,12 +1662,11 @@ fn table_step(at: &Placed, link: MapLinkOrder, near: bool, frame: CullFrame) -> 
 /// placement indoors (`0x799f80`); interior-only from its room walk's first
 /// visited group (`0x799b70`, `0x799310`). A visited doodad whose frustum or occlusion rejects it
 /// is set within 10 yd and stopped beyond (`0x799a79`, `0x7988fc`, `0x799c18`); a kept one is set
-/// only while its distance fade is above zero (`0x791daf`, `0x791e1f`, `0x791e28`), the def flag
-/// `0x800` (`0x791d65`/`0x791d6a`) skipping the feather at alpha 1.0 (`0x791d5a`) up to its fade
-/// level's far edge and the objectFade bit (`0x791d50`/`0x791d5f`, #585) skipping the fade; an
-/// interior doodad past 10 yd is stopped before its view
-/// test and set again when a view keeps it and its fade is above zero (`0x799c2f`, `0x799ca8` ->
-/// `0x791e33`); one in a chunk, bucket or room not visited is not reached.
+/// only when the scene add takes it ([`SceneCull::adds`]); an interior doodad past 10 yd is stopped
+/// before its view test and set again when a view keeps it and the scene adds it (`0x799c2f`,
+/// `0x799ca8` -> `0x791e33`). One in a chunk, bucket or room not visited is not reached, nor one
+/// whose fade level is below the class of the chunk (`0x7999bc`), bucket (`0x798821`) or room
+/// (`0x799bb2`) that comes to it, which leaves it to the next list naming it.
 pub fn doodad_step(
     host: &DoodadAnimHost,
     order: Option<&DoodadOrder>,
@@ -1616,17 +1680,14 @@ pub fn doodad_step(
 ) -> ModelStep {
     let fade = &host.fade;
     let centre = Vec3::from(bevy_to_wow(fade.center));
-    // Kept by the frustum: the scene add sets it animating (`0x791e33`) only while its distance
-    // fade is above zero, returning at `0x791e8b`/`0x791e98`/`0x791e9c`; rejected within 10 yd
-    // (`0x799a79` / `0x7988fc` / `0x799c18`): set; rejected beyond: stopped (`0x799a8c` /
+    // The doodad's fade level (`def+0x24`), which each cull compares with its class.
+    let level = crate::model_fade::fade_level(fade.size);
+    // Kept by the frustum: the scene add sets it animating (`0x791e33`) or returns; rejected within
+    // 10 yd (`0x799a79` / `0x7988fc` / `0x799c18`): set; rejected beyond: stopped (`0x799a8c` /
     // `0x79890f` / `0x799c2f` with 0).
     let verdict = |step: SetStep, kept: bool| {
         if kept {
-            // `0x791d50`/`0x791d5f` gates the fade on the objectFade bit (`0xcd774c` bit `0x4000`,
-            // on at boot; the CVar row is #585); `0x791d65`/`0x791d6a` skips the feather for a def
-            // flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`) up to its fade
-            // level's far edge, where the cull's fade-level skip (`0x7999bc`) cuts it.
-            if fade.distance_alpha(cull.eye) > 0.0 {
+            if cull.adds(fade) {
                 ModelStep::Set(step)
             } else {
                 ModelStep::NotReached
@@ -1657,6 +1718,12 @@ pub fn doodad_step(
                     let Some(b) = occlusion.chunk_kept_bucket(cx, cy) else {
                         continue;
                     };
+                    // The class the chunk's distance gives (`0x799e32`): a doodad below it is
+                    // skipped, or ends the walk (`0x7999bc` -> `0x799b41`).
+                    let class = occlusion.chunk_kept_level(cx, cy);
+                    if level < class || !rooms.walk_reaches(&r, class) {
+                        continue;
+                    }
                     // `0x7b4df0` walks the areas nearest first at `0x7b5c41` and `0x792d80` tail-links each area's chunks at `0x6ded60`, so a chunk's bucket-list place is its area's rank then its walk rank.
                     let key = (b, areas.rank(cx >> 4, cy >> 4), r.chunk_order, r.mcrf);
                     if best.is_none_or(|m| key < m) {
@@ -1669,7 +1736,7 @@ pub fn doodad_step(
             let r = Vec3::new(fade.radius, fade.radius, 0.0);
             let lo = ((centre - r) / CHUNK).floor() * CHUNK;
             let hi = ((centre + r) / CHUNK).ceil() * CHUNK;
-            if !cull.sort_keeps_box(lo, hi) {
+            if !cull.sort_keeps_box(lo, hi) || level < cull.box_level(lo, hi) {
                 return ModelStep::NotReached;
             }
             if let Some(b) = bucket(view.nearest(lo, hi)) {
@@ -1691,10 +1758,10 @@ pub fn doodad_step(
     // The room cull (`0x799b70`): the 10 yd test runs on the doodad's first visit this frame,
     // before the view test and for every doodad (`0x799bd2`, `0x799bef`-`0x799c2f`): within 10 yd
     // it is set animating, beyond it stopped; a kept view then calls the scene add (`0x799ca8` ->
-    // `0x791e33`), which sets it again only while its distance fade is above zero, so a kept prop
-    // beyond 10 yd unlinks and relinks at the head, or stays stopped when faded out.
+    // `0x791e33`), which sets it again or returns, so a kept prop beyond 10 yd unlinks and relinks
+    // at the head, or stays stopped when the scene does not take it.
     let room_verdict = |step: SetStep, kept: bool| {
-        let drawn = kept && fade.distance_alpha(cull.eye) > 0.0;
+        let drawn = kept && cull.adds(fade);
         match (cull.within_doodad_reach(fade.center), drawn) {
             (true, true) => ModelStep::Set(step),
             (true, false) => ModelStep::SetNear(step),
@@ -1708,17 +1775,20 @@ pub fn doodad_step(
         occlusion,
     };
     let groups = fade.room.as_ref().map_or(&[][..], |r| &r.groups[..]);
-    let mut late: Option<(u16, u16)> = None;
+    let mut late: Option<(u16, i32)> = None;
     let mut group_bucket = None;
-    let mut culled_by: Option<(u8, u16, u16)> = None;
+    let mut culled_by: Option<(u8, u16, i32)> = None;
     let mut any_sorted = groups.is_empty();
     let mut sorted_reached = false;
     for (i, &g) in groups.iter().enumerate() {
-        let modr = order.and_then(|o| o.modr.get(i).copied()).unwrap_or(0);
+        let modr = order.and_then(|o| o.place(i)).unwrap_or(0);
         match rooms.verdict(instance, g, frame, groups_culled) {
             GroupCull::Interior => {}
             GroupCull::Late => {
                 any_sorted = true;
+                if level < rooms.group_level(instance, g, cull) {
+                    continue;
+                }
                 late = Some(late.map_or((g, modr), |l| l.min((g, modr))));
             }
             GroupCull::Cut => any_sorted = true,
@@ -1746,7 +1816,10 @@ pub fn doodad_step(
             let Some(visit) = rooms.room_visit(instance, g, sphere, frame, groups_culled) else {
                 continue;
             };
-            let modr = order.and_then(|o| o.modr.get(i).copied()).unwrap_or(0);
+            if level < rooms.group_level(instance, g, cull) {
+                continue;
+            }
+            let modr = order.and_then(|o| o.place(i)).unwrap_or(0);
             let at = (visit.place, visit.rank, g, modr);
             if reached.is_none_or(|r| at < r) {
                 reached = Some(at);
@@ -1789,6 +1862,10 @@ pub fn doodad_step(
         (_, Some(g)) => g,
         (Some(own_b), None) => own_b,
     };
+    // The bucket's class, from its near end (`0x798821`).
+    if level < crate::model_fade::cull_level(f32::from(b) * crate::occlusion::BUCKET_YARDS) {
+        return ModelStep::NotReached;
+    }
     let (cull_bucket, group, modr) = culled_by.unwrap_or((u8::MAX, 0, 0));
     // The doodad cull (`0x7987a0`): the frustum sphere (`0x983d20`), then the volumes query
     // (`0x798888`) and the buffer query with flags `0x10` (`0x7988a1`) at the bucket's heights.
@@ -3507,9 +3584,7 @@ pub(crate) mod tests {
         let second = world
             .spawn(host([66.0, 1.0, 0.0], Some((building, &[0]))))
             .id();
-        let order = |modr: u16| DoodadOrder {
-            modr: std::sync::Arc::from(vec![modr]),
-        };
+        let order = |modr: u16| DoodadOrder::listed(&[modr]);
         let orders = [order(0), order(1)];
         let steps = world
             .run_system_once(
@@ -3706,9 +3781,7 @@ pub(crate) mod tests {
         let room1 = world
             .spawn(host([2.0, 0.0, 15.0], Some((building, &[1]))))
             .id();
-        let order = DoodadOrder {
-            modr: std::sync::Arc::from(vec![0]),
-        };
+        let order = DoodadOrder::listed(&[0]);
         let view = SortView::new(wow_to_bevy([0.0, 0.0, 12.0]), wow_to_bevy([1.0, 0.0, 0.0]));
         let camera = GlobalTransform::from(
             Transform::from_translation(wow_to_bevy([0.0, 0.0, 12.0]))
@@ -4187,9 +4260,7 @@ pub(crate) mod tests {
         let second = world
             .spawn(host([66.0, 1.0, 0.0], Some((earlier, &[0]))))
             .id();
-        let order = DoodadOrder {
-            modr: std::sync::Arc::from(vec![0]),
-        };
+        let order = DoodadOrder::listed(&[0]);
         let (camera, frustum, _) = camera_at([10.0, 0.0, 0.0]);
         let view = SortView::of_camera(&camera);
         let steps = world

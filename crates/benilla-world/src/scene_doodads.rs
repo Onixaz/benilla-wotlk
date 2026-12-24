@@ -80,7 +80,7 @@ fn take(list: &mut Vec<Entity>, entity: Entity) {
 }
 
 impl SceneDoodads {
-    fn unlist(&mut self, entity: Entity) {
+    pub(crate) fn unlist(&mut self, entity: Entity) {
         match self.lanes.remove(&entity) {
             Some(Lane::Map { chunks, .. }) if !chunks.is_empty() => {
                 for chunk in chunks {
@@ -224,6 +224,10 @@ impl SceneDoodads {
             occlusion,
         };
         for (&instance, lists) in buildings.iter() {
+            // A hidden GameObject's placement is down, and no walk comes to its groups.
+            if !rooms.stands(instance) {
+                continue;
+            }
             for (group, list) in lists.iter().enumerate() {
                 let group = group as u16;
                 if list.is_empty() {

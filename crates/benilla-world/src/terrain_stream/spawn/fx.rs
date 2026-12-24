@@ -125,7 +125,7 @@ pub(super) fn spawn_wmo_lights_for(
 
 /// A placed model's one draw-set gate, shared by its mesh, emitters, ribbons, lights and anim host.
 /// `fade` is `(radius, size, model-space centre)`; `None` or empty `groups` means no room gate.
-pub(super) fn emitter_fade(
+pub fn emitter_fade(
     transform: Transform,
     fade: (f32, f32, Vec3),
     instance: Option<Entity>,

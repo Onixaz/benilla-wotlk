@@ -131,6 +131,7 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
     };
     let empty: CharSkinMaterials = (None, None, None, (None, None));
     let dress = PartDress {
+        rooms: None,
         unit,
         kind: ModelKind::Creature,
         char_mats: &empty,

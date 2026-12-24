@@ -12,7 +12,8 @@ use bevy::prelude::*;
 use super::{TerrainStreamer, TileState};
 use crate::wmo_portal::{
     column_in_collision_bounds, down_ray_claim, link_cast, terrain_z_local, LinkPose, WmoAreas,
-    WmoFootprint, WmoInteriorKeys, WmoPortalInstance, EXTERIOR, POSITION_PROBE_LIFT,
+    WmoFootprint, WmoInteriorKeys, WmoMovedPlacement, WmoPortalInstance, EXTERIOR,
+    POSITION_PROBE_LIFT,
 };
 
 /// The `AreaTable.dbc` id under the player's feet, written by [`update_current_area`]. `None` until
@@ -176,6 +177,7 @@ pub struct AreaAtPosition<'w, 's> {
     adt_tiles: Res<'w, Assets<AdtTile>>,
     wmos: Res<'w, Assets<WmoModel>>,
     instances: Query<'w, 's, (Entity, &'static WmoPortalInstance)>,
+    moved: Query<'w, 's, (), With<WmoMovedPlacement>>,
     footprints: Query<'w, 's, &'static WmoFootprint>,
     wmo_areas: Option<Res<'w, WmoAreas>>,
     current_map: Option<Res<'w, crate::world_map::CurrentMap>>,
@@ -189,7 +191,7 @@ impl AreaAtPosition<'_, '_> {
         let probe = pos + Vec3::Y * POSITION_PROBE_LIFT;
         let terrain = terrain_height_under(&self.streamer, &self.adt_tiles, probe);
         let mut nearest: Option<(f32, WmoGroupAt)> = None;
-        for (_, inst) in &self.instances {
+        for (entity, inst) in &self.instances {
             let Some(model) = self.wmos.get(&inst.handle) else {
                 continue;
             };
@@ -210,6 +212,10 @@ impl AreaAtPosition<'_, '_> {
             ) else {
                 continue;
             };
+            // An exterior group of a moved (`0x400`) placement names no area (`0x7a1640`).
+            if claim.outdoor && self.moved.contains(entity) {
+                continue;
+            }
             let group_area_id = model
                 .group_nav
                 .get(claim.group)

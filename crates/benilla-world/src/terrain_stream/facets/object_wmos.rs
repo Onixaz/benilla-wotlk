@@ -229,4 +229,9 @@ impl FacetMap {
     pub fn holds_wmo_object(&self, guid: u64) -> bool {
         self.object_wmos.held.contains_key(&guid)
     }
+
+    /// The unique id of the def the map holds for the WMO game object `guid`.
+    pub(crate) fn wmo_object_uid(&self, guid: u64) -> Option<u32> {
+        self.object_wmos.held.get(&guid).map(|h| h.uid)
+    }
 }

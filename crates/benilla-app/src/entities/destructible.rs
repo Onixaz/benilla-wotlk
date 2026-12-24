@@ -431,6 +431,12 @@ pub(super) fn track_building_states(
                     ))
                     .add_children(&shown)
                     .id();
+                // The placement is the new model's now, and its groups list none of the old.
+                for &part in &shown {
+                    commands
+                        .entity(part)
+                        .queue_silenced(benilla_world::doodad_anim::ObjectProp::leave_rooms);
+                }
                 ghost
             });
             let rise = sets

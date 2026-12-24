@@ -309,9 +309,12 @@ pub(super) fn apply_model_visibility(
                     .sphere
                     .map_or_else(|| xf.transform_point(f.local_center), |(p, _)| p);
                 let dist = center.distance(c);
-                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather up to the level's far
-                // edge (`0x791d5a`); the cull's fade-level skip (`0x7999bc`) cuts it beyond.
-                if f.no_fade {
+                // Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather (`0x791d5a`), and the
+                // class of the cull that visits the doodad cuts it (`0x7999bc`); a batch no cull
+                // judges is cut at its level's far edge.
+                if f.no_fade && f.judged {
+                    1.0
+                } else if f.no_fade {
                     crate::model_fade::doodad_fade_alpha_no_feather(f.size, dist)
                 } else {
                     doodad_fade_alpha(f.size, dist)
@@ -778,6 +781,7 @@ mod tests {
                     local_center: Vec3::ZERO,
                     sphere: None,
                     no_fade: true,
+                    judged: false,
                     cutout: Handle::default(),
                     blend: Handle::default(),
                     always_transparent: false,
@@ -804,8 +808,16 @@ mod tests {
         assert_eq!(
             vis(&app, part),
             Visibility::Hidden,
-            "past its 30 yd far edge the doodad is cut"
+            "past its 30 yd far edge a doodad no cull judges is cut"
         );
+        app.world_mut().get_mut::<DoodadFade>(part).unwrap().judged = true;
+        app.update();
+        assert_eq!(
+            vis(&app, part),
+            Visibility::Inherited,
+            "one a cull judges is the cull's to cut (`0x7999bc`)"
+        );
+        app.world_mut().get_mut::<DoodadFade>(part).unwrap().judged = false;
         app.world_mut().get_mut::<DoodadFade>(part).unwrap().no_fade = false;
         app.update();
         assert_eq!(
@@ -919,6 +931,7 @@ mod tests {
                     local_center: Vec3::ZERO,
                     sphere: None,
                     no_fade: false,
+                    judged: false,
                     cutout: cutout.clone(),
                     blend: blend.clone(),
                     always_transparent: false,
@@ -982,6 +995,7 @@ mod tests {
                     local_center: Vec3::ZERO,
                     sphere: None,
                     no_fade: false,
+                    judged: false,
                     cutout: cutout.clone(),
                     blend: blend.clone(),
                     always_transparent: true,

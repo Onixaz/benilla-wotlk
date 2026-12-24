@@ -8,8 +8,8 @@ pub(crate) mod prop_light;
 pub use assemble::{spawn_model_entities, SpawnMode, SpawnedModel};
 pub(crate) use dormancy::Sleeper;
 use dormancy::{entity_tail, SceneTag};
-pub use fx::point_light;
-use fx::{emitter_fade, spawn_lights_for, spawn_wmo_lights_for};
+pub use fx::{emitter_fade, point_light};
+use fx::{spawn_lights_for, spawn_wmo_lights_for};
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -341,9 +341,9 @@ pub(super) fn spawn_loaded_placements(
                             SpawnMode::Entities(&s.mask),
                         );
                         if let Some(h) = host.as_ref() {
-                            commands.entity(h.root()).insert(DoodadOrder {
-                                modr: d.modr.clone(),
-                            });
+                            commands
+                                .entity(h.root())
+                                .insert(DoodadOrder::listed(&d.modr));
                         }
                         entity_tail(
                             &mut commands,
@@ -576,30 +576,12 @@ pub(super) fn spawn_loaded_placements(
                     // its region on it, and the region lives as long as it does.
                     let instance = (has_portals || m.wmo_id != 0).then(|| {
                         commands
-                            .spawn(WmoPortalInstance {
-                                handle: h.clone(),
-                                world_from_local: p.transform.compute_affine(),
-                                name_set: p.name_set,
-                                visible: vec![true; m.group_nav.len()],
-                                // Fogged only once a flood puts the group on the chain.
-                                interior_fog: vec![false; m.group_nav.len()],
-                                liquid_visited: vec![false; m.group_nav.len()],
-                                views: Vec::new(),
-                                // MOGP `groupLiquid`: a room wholly submerged, with no liquid grid.
-                                flooded: m
-                                    .group_nav
-                                    .iter()
-                                    .map(|g| {
-                                        (g.group_liquid != benilla_formats::NO_GROUP_LIQUID)
-                                            .then(|| {
-                                                benilla_formats::LiquidKind::from_nibble(
-                                                    (g.group_liquid & 0xf) as u8,
-                                                )
-                                            })
-                                            .flatten()
-                                    })
-                                    .collect(),
-                            })
+                            .spawn(WmoPortalInstance::placed(
+                                h.clone(),
+                                m,
+                                p.transform.compute_affine(),
+                                p.name_set,
+                            ))
                             .insert((
                                 crate::wmo_portal::WmoPlacementId(unique_id),
                                 crate::wmo_portal::WmoPlacementOrder(p.placement_order),
@@ -1023,9 +1005,9 @@ pub(super) fn spawn_loaded_placements(
                 );
             }
             if let Some(h) = host.as_ref() {
-                commands.entity(h.root()).insert(DoodadOrder {
-                    modr: d.modr.clone(),
-                });
+                commands
+                    .entity(h.root())
+                    .insert(DoodadOrder::listed(&d.modr));
             }
             *sleeper_epoch += 1;
             d.sleeper =
