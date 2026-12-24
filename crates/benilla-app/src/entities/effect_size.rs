@@ -55,6 +55,18 @@ impl EffectSizes<'_> {
         scale * model_factor(model_box, row.unwrap_or(1.0))
     }
 
+    /// The bottom and top of the object's map-entity box over its origin, in yards: the header box
+    /// of its model at its true scale (`0x737319`). `None` while the model is not loaded.
+    pub(crate) fn box_heights(
+        &self,
+        net: &NetEntity,
+        store: Option<&ObjectStore>,
+        at: &GlobalTransform,
+    ) -> Option<[f32; 2]> {
+        let (model_box, scale) = self.model(Some(net), store, at);
+        model_box.map(|[min, max]| [min.y * scale, max.y * scale])
+    }
+
     /// The header box of the object's model and its true scale (`0x71c0e0`). A mounted unit's box
     /// is its mount's, and its true scale has the mount display's column in, which the unit's own
     /// transform leaves to the mount.

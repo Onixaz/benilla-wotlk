@@ -591,6 +591,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::camera_shake::", "Render/World"),
     ("benilla_app::death::", "Render/World"),
     ("benilla_app::footprints::", "Render/World"),
+    ("benilla_app::footstep_spray::", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
     // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
     // time advance (`0x73b140` at `0x73b4f7`), the time advance's key walk (`0x81c9c0` at
@@ -2174,6 +2175,10 @@ fn the_render_runs_in_its_sub_order() {
         (
             "::scene_keys::fire_scene_anim_keys",
             "::footprints::spawn_footprints",
+        ),
+        (
+            "::scene_keys::fire_scene_anim_keys",
+            "::footstep_spray::spray_footsteps",
         ),
         (
             "::sound::emitter_pool::release_emitters_on_despawn",

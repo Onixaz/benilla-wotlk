@@ -18,6 +18,7 @@ pub(crate) use select::{
     ease_strafe_yaw, ease_swim_pitch, ease_swim_roll, move_flags, smoothed_swim_rotation,
     strafe_body_offset, swim_body_rotation, FallStart, MovementState,
 };
+pub(crate) use select::{walks, DEFAULT_WALK_SPEED};
 use select::{Mode, Special};
 
 /// The strafe body counter-twist, composed onto SpineLow and Head after animation.
@@ -1250,8 +1251,8 @@ pub(crate) use spline_tier::{
 /// The model event-keyframe scanner.
 pub(crate) mod events;
 pub(crate) use events::{
-    advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
-    EventFrame, TrackMemory,
+    advance_track, footfall_culls, footfall_side, footfall_spray_culls, is_footstep_sound,
+    scan_events, AnimSoundEvent, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.

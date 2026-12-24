@@ -471,6 +471,15 @@ impl CreatureCatalog {
             .is_none_or(|m| m.flags & 0x20 == 0)
     }
 
+    /// Whether a unit of this display's steps spray and splash: `CreatureModelData.Flags & 1`
+    /// forbids it, on a mount too (`0x723bcd`).
+    pub fn may_spray(&self, display_id: u32) -> bool {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .is_none_or(|m| m.flags & 1 == 0)
+    }
+
     /// A display's footprint decal, fields 6..=8; `None` for a `−1` texture or a 0×0 print.
     ///
     /// The columns' names mislead: `FootprintTextureLength` is the side **across** the walk and

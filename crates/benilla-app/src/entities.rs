@@ -369,6 +369,11 @@ impl Creatures {
         self.catalog.may_leave_footprints(display_id)
     }
 
+    /// Whether a unit of this display's steps spray and splash at all.
+    pub(crate) fn may_spray(&self, display_id: u32) -> bool {
+        self.catalog.may_spray(display_id)
+    }
+
     /// Whether a mount of this display jumps standing still.
     pub(crate) fn mount_jumps_when_still(&self, display_id: u32) -> bool {
         self.catalog.mount_jumps_when_still(display_id)
@@ -615,6 +620,12 @@ pub(crate) struct Arrival(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
 
+/// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is given no
+/// liquid row's flags (`0x7a1c44`): its template's `type_flags` had `0x400000` as it was created
+/// (`0x743853`). It still finds the liquid itself.
+#[derive(Component)]
+pub(crate) struct NoLiquidFlags;
+
 /// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
 /// observer pushes them so the map link sequence keeps 12340's create order.
 #[derive(Resource, Default)]
@@ -634,8 +645,8 @@ pub(crate) struct MapLinkCursor {
     tail: i64,
 }
 
-/// Stamp each net entity's [`Arrival`], [`MapLinkOrder`] and [`NoBlobShadow`] the frame it streams
-/// in, the link order in the order the entities were created.
+/// Stamp each net entity's [`Arrival`], [`MapLinkOrder`], [`NoBlobShadow`] and [`NoLiquidFlags`]
+/// the frame it streams in, the link order in the order the entities were created.
 pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
@@ -672,6 +683,9 @@ pub(crate) fn stamp_arrivals(
             // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
             if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {
                 commands.entity(entity).try_insert(NoBlobShadow);
+            }
+            if type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0 {
+                commands.entity(entity).try_insert(NoLiquidFlags);
             }
         }
     }
@@ -2107,6 +2121,10 @@ mod world_unit_tests {
         assert_eq!(order(&app, plain), Some(1), "no record: tail-linked");
         assert_eq!(order(&app, head), Some(-1), "the flagged unit head-links");
         assert_eq!(order(&app, clear), Some(2), "the bit clear: tail-linked");
+        // The same create flag withholds the liquid's row flags (`0x781ac6`, `0x7a1c44`).
+        for (unit, want) in [(plain, false), (head, true), (clear, false)] {
+            assert_eq!(app.world().get::<NoLiquidFlags>(unit).is_some(), want);
+        }
     }
 }
 

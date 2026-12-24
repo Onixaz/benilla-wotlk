@@ -74,6 +74,27 @@ pub fn init_world_point_resources(world: &mut bevy::prelude::World) {
     world.init_resource::<crate::terrain_stream::FacetMap>();
 }
 
+/// Lay a still 20 yd square of `kind` round the WoW origin at height `z`, outdoors, in a world seeded
+/// by [`init_world_point_resources`].
+pub fn lay_liquid_for_tests(
+    world: &mut bevy::prelude::World,
+    kind: benilla_formats::LiquidKind,
+    z: f32,
+) {
+    use bevy::ecs::system::RunSystemOnce;
+    let corners = [[-10.0, -10.0], [10.0, -10.0], [-10.0, 10.0], [10.0, 10.0]];
+    world.spawn(WaterChunkInfo::new(
+        crate::liquid::LiquidSource::AdtChunk,
+        kind,
+        [2, 2],
+        corners.map(|[x, y]| [x, y, z]).to_vec(),
+        vec![true],
+    ));
+    world
+        .run_system_once(crate::liquid::maintain_water_index)
+        .expect("the index is maintained");
+}
+
 /// The liquid whose loop plays ([`WorldPoint::nearest_liquid`]).
 pub struct NearestLiquid {
     /// Squared horizontal distance from the query point, in WoW yards.
