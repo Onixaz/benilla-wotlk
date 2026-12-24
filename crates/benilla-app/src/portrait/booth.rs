@@ -133,7 +133,7 @@ pub(super) struct BoothMatAlpha {
     pub(super) slot: Option<crate::ui_pass::ModelSlot>,
 }
 
-/// Marks an emitter a booth spawned, with the model frame whose pane alpha scales its particles
+/// Marks an emitter or ribbon a booth spawned, with the model frame whose pane alpha scales it
 /// ([`push_booth_pane_emitters`], 12340's `emitter+0x130` clamped from the model's `+0x198` at
 /// `0x830c05`, which `0x82f26e` folds the frame fade `+0x178` into).
 #[derive(Component)]
@@ -381,13 +381,15 @@ pub(super) fn spawn_booth_effects(
 /// ([`benilla_world::rig_anim::RigPose::without_camera_billboards`]), so an emitter under a
 /// billboard bone rides a [`BoothBillboard`] frame on that bone's joint at `ZERO`, or at the
 /// pivot under `root` when the bone has no anchor.
-pub(super) fn spawn_booth_own_emitters(
+pub(super) fn spawn_booth_own_emitters<'a>(
     commands: &mut Commands,
     rig: &mut BoothRig,
     root: Entity,
     layer: &RenderLayers,
     light: Option<&bevy::render::render_resource::Buffer>,
-    emitters: &[benilla_assets::ModelEmitter],
+    // The sequence clock the emitters' tracks read.
+    clock: benilla_world::particles::EmitClock,
+    emitters: impl IntoIterator<Item = &'a benilla_assets::ModelEmitter>,
 ) -> (usize, usize) {
     let slot = super::booth_slot_of_layer(layer);
     let mut spawned = 0usize;
@@ -434,8 +436,7 @@ pub(super) fn spawn_booth_own_emitters(
                 // A booth model is not in the world's scene animate list.
                 link_root: None,
             },
-            // A booth loops its one authored clip forever, as a doodad does.
-            benilla_world::particles::EmitClock::Pinned,
+            clock,
         ) else {
             continue;
         };
@@ -452,6 +453,80 @@ pub(super) fn spawn_booth_own_emitters(
         spawned += 1;
     }
     (spawned, frames)
+}
+
+/// Spawns a pane model's own emitters and ribbons on its own joints, and returns
+/// `(emitters, ribbons)`: 12340's animate step runs both for every model of a scene (`0x828a00`,
+/// the ribbons from `0x828d10`, the emitters at `0x828eca`), and a pane's scene clock advances on
+/// each of its frame's updates (`0x960313`).
+///
+/// Only live panes call this. A round portrait has none: its bake clones the model into a scene of
+/// its own at time 0 (`0x8216dd`, `0x834828`) and draws it without advancing the clock, and an
+/// emitter's zero-length step returns before any birth (`0x97ebc1`).
+///
+/// An emitter that throws whole models is left out: its instances have no booth lane, and one
+/// creature model has such an emitter (`SandVortex.m2`).
+pub(super) fn spawn_pane_effects(
+    commands: &mut Commands,
+    rig: &mut BoothRig,
+    root: Entity,
+    layer: &RenderLayers,
+    light: Option<&bevy::render::render_resource::Buffer>,
+    // The model plays its sequences on `root`, which the effects' tracks then follow.
+    animated: bool,
+    effects: crate::entities::DisplayEffects,
+) -> (usize, usize) {
+    use benilla_world::{particles::EmitClock, ribbons::RibbonSeq};
+    let (clock, seq) = if animated && rig.rigged() {
+        (EmitClock::Host(root), RibbonSeq::Host(root))
+    } else {
+        (EmitClock::Pinned, RibbonSeq::Fixed(0))
+    };
+    let (emitters, _) = spawn_booth_own_emitters(
+        commands,
+        rig,
+        root,
+        layer,
+        light,
+        clock,
+        effects.emitters.iter().filter(|em| em.geometry.is_none()),
+    );
+    let slot = super::booth_slot_of_layer(layer);
+    let mut ribbons = 0usize;
+    for rb in effects.ribbons {
+        let (owner, use_pivot) = rig
+            .anchor(commands, rb.def.bone)
+            .map_or((root, false), |joint| (joint, true));
+        let Some(e) = benilla_world::ribbons::spawn_ribbon_linked(
+            commands,
+            rb,
+            owner,
+            use_pivot,
+            1.0,
+            seq,
+            // A pane's alpha is its frame's ([`push_booth_pane_ribbons`]).
+            None,
+            false,
+            // A booth model is not in the world's scene animate list.
+            None,
+            // Ranked among the model's batches, as its emitters are.
+            Some((root.to_bits(), SortOrigin::Entity(root))),
+        ) else {
+            continue;
+        };
+        commands
+            .entity(e)
+            .insert((layer.clone(), ChildOf(root), BoothEmitter { slot }));
+        if let Some(buf) = light {
+            commands
+                .entity(e)
+                .insert(benilla_world::particles::buffer::EffectLightOverride(
+                    buf.clone(),
+                ));
+        }
+        ribbons += 1;
+    }
+    (emitters, ribbons)
 }
 
 /// How the bake's Stand runs: `Frozen` at t = 0 for a portrait still (the reference's bake is a
@@ -1159,6 +1234,21 @@ pub(super) fn push_booth_pane_emitters(
     }
 }
 
+/// As [`push_booth_pane_emitters`], for the ribbons: 12340 multiplies the model's `+0x198` into
+/// each ribbon's sampled alpha (`0x828d71`).
+pub(super) fn push_booth_pane_ribbons(
+    alphas: Res<crate::model_frame::ModelFrameAlphas>,
+    mut ribbons: Query<(&BoothEmitter, &mut benilla_world::ribbons::RibbonTrail)>,
+) {
+    for (marker, mut trail) in &mut ribbons {
+        let alpha = marker
+            .slot
+            .and_then(|s| alphas.0.get(&s).copied())
+            .unwrap_or(1.0);
+        trail.set_alpha(alpha);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,6 +1338,59 @@ mod tests {
             (alpha - 0.55).abs() <= 1.0 / 63.0,
             "authored 0.55 reached the tag (got {alpha})"
         );
+    }
+
+    /// A pane's emitters and trails rank in its model's transparent order (`0x81ef30`), in the group
+    /// [`insert_sort`] gives the model's batches.
+    #[test]
+    fn a_panes_effects_rank_among_its_models_batches() {
+        use benilla_world::{particles::ParticleEmitter, ribbons::RibbonTrail};
+        let emitters = [benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        }];
+        let ribbons = [benilla_assets::ModelRibbon {
+            def: benilla_world::testing::plain_ribbon_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+        }];
+        let mut world = World::new();
+        let root = world.spawn(Transform::IDENTITY).id();
+        let mut rig = BoothRig {
+            root,
+            rig: None,
+            slot: 0,
+        };
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let spawned = spawn_pane_effects(
+            &mut Commands::new(&mut queue, &world),
+            &mut rig,
+            root,
+            &RenderLayers::layer(9),
+            None,
+            false,
+            crate::entities::DisplayEffects {
+                emitters: &emitters,
+                ribbons: &ribbons,
+            },
+        );
+        assert_eq!(spawned, (1, 1));
+        queue.apply(&mut world);
+        let mut clouds = world.query::<&ParticleEmitter>();
+        let cloud = clouds.single(&world).expect("one emitter").sort_group();
+        let mut trails = world.query::<&RibbonTrail>();
+        let trail = trails.single(&world).expect("one trail").sort_group();
+        let model = Some(root.to_bits());
+        assert_eq!((cloud, trail), (model, model));
     }
 
     /// The reference culls the batch before reading the blend mode.

@@ -168,11 +168,12 @@ pub(crate) struct StandBoxHeight(pub(crate) f32);
 #[component(storage = "SparseSet")]
 pub(crate) struct OverheadFallback(pub(crate) f32);
 
-/// The client's per-attachment z-bias table (ids `0..=0x24`): how far above the unit's position a
-/// sound plays when its model lacks the attachment asked for.
-const ATTACH_Z_BIAS: [f32; 37] = [
+/// The client's per-attachment z-bias table (`0xadb630`, ids `0..=49`, `0x746c8d`): how far above
+/// the unit's position a sound plays when its model lacks the attachment asked for.
+const ATTACH_Z_BIAS: [f32; 50] = [
     1.0, 1.0, 1.0, 1.5, 1.5, 1.8, 1.8, 0.5, 0.5, 1.0, 1.0, 2.0, 1.5, 1.0, 1.0, 1.0, 1.0, 2.0, 2.5,
-    0.0, 2.0, 1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0, 1.5, 1.5, 1.0, 1.0, 1.5, 1.0, 1.0,
+    0.0, 2.0, 1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0, 1.5, 1.5, 1.0, 1.0, 1.5, 1.0, 1.0, 2.5,
+    1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
 /// Where a unit-attached sound plays: the attachment's live world point when the model carries it,
@@ -382,9 +383,9 @@ impl Creatures {
             .map(|m| (m.blood_display, m.blood_model))
     }
 
-    /// A built display's booth framing (model-local, pre-scale): its authored cameras, index 0 of
-    /// `cameraLookup` for the round portrait and raw index 1 for a `<PlayerModel>` pane, with each
-    /// path's fallback for a model that has none.
+    /// A built display's booth framing (model-local, pre-scale): its authored cameras, `cameraLookup`
+    /// 0 for the round portrait and 1 for a `<PlayerModel>` pane, with each path's fallback for a
+    /// model that has none.
     pub(crate) fn display_anchors(
         &self,
         display_id: u32,
@@ -393,11 +394,10 @@ impl Creatures {
         dm.parts.as_ref()?; // not yet built
         Some(crate::portrait::PortraitAnchors {
             camera: dm.portrait_camera,
+            camera_rejected: dm.portrait_camera_rejected,
             pane_camera: dm.pane_camera,
             bbox_center: dm.bake_center_local,
-            head: crate::portrait::head_anchor(&dm.skeleton, &dm.attachments),
-            pivot_height: dm.pivot_height_local,
-            ground_radius: dm.ground_radius_local,
+            stand_sphere: dm.idle_seq_bounds.unwrap_or_default(),
         })
     }
 
@@ -457,6 +457,49 @@ impl Creatures {
             animations: dm.animations.as_ref(),
         })
     }
+
+    /// A catalog-less cache of loaded models, each a display id with its own emitters and ribbons.
+    #[cfg(test)]
+    pub(crate) fn with_effects(
+        displays: impl IntoIterator<
+            Item = (
+                u32,
+                Vec<benilla_assets::ModelEmitter>,
+                Vec<benilla_assets::ModelRibbon>,
+            ),
+        >,
+    ) -> Self {
+        let models = displays.into_iter().map(|(id, emitters, ribbons)| {
+            let mut dm = display::empty_shell();
+            dm.parts = Some(Vec::new());
+            dm.emitters = emitters;
+            dm.ribbons = ribbons;
+            (id, dm)
+        });
+        Self {
+            catalog: Default::default(),
+            models: models.collect(),
+        }
+    }
+
+    /// A built display's own emitters and ribbons, for a live pane to run on its own instance;
+    /// empty until the model has landed.
+    pub(crate) fn display_effects(&self, display_id: u32) -> DisplayEffects<'_> {
+        self.models
+            .get(&display_id)
+            .filter(|dm| dm.parts.is_some())
+            .map_or_else(DisplayEffects::default, |dm| DisplayEffects {
+                emitters: &dm.emitters,
+                ribbons: &dm.ribbons,
+            })
+    }
+}
+
+/// A display's own particle emitters and ribbon trails ([`Creatures::display_effects`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DisplayEffects<'a> {
+    pub(crate) emitters: &'a [benilla_assets::ModelEmitter],
+    pub(crate) ribbons: &'a [benilla_assets::ModelRibbon],
 }
 
 /// The skeleton/animation surface the portrait booth poses a bake with ([`Creatures::display_rig`]).
@@ -2095,15 +2138,24 @@ mod attach_bias_tests {
     /// The table, verbatim; animation events reach it by ids 17 and 1.
     #[test]
     fn the_z_bias_table_is_the_reference_row_for_ever_id() {
-        assert_eq!(ATTACH_Z_BIAS.len(), 0x25, "ids 0..=0x24");
+        assert_eq!(ATTACH_Z_BIAS.len(), 50, "ids 0..=49");
         assert_eq!(ATTACH_Z_BIAS[17], 2.0, "$CSD's fallback lift");
         assert_eq!(ATTACH_Z_BIAS[1], 1.0, "a whiffed $CSS's");
         // Values other than 1.0 and 1.5, where a transcription slip shows.
         assert_eq!(ATTACH_Z_BIAS[19], 0.0);
         assert_eq!(ATTACH_Z_BIAS[29], 3.0);
         assert_eq!(ATTACH_Z_BIAS[18], 2.5);
-        // Out of range reads as no lift, matching the reference's `0 ≤ id < 0x25` guard.
-        assert_eq!(ATTACH_Z_BIAS.get(0x25), None);
+        // Out of range reads as no lift, matching the reference's unsigned `id <= 49` (`0x746c90`).
+        assert_eq!(ATTACH_Z_BIAS.get(50), None);
+    }
+
+    /// The ids past 36, up to the last the reference reads (`0x746c8d`).
+    #[test]
+    fn fixed_heights_through_the_last_attachment() {
+        assert_eq!(ATTACH_Z_BIAS.get(37), Some(&2.5));
+        assert_eq!(ATTACH_Z_BIAS.get(38), Some(&1.5));
+        assert_eq!(ATTACH_Z_BIAS.get(39..49), Some([0.0; 10].as_slice()));
+        assert_eq!(ATTACH_Z_BIAS.get(49), Some(&1.0));
     }
 }
 

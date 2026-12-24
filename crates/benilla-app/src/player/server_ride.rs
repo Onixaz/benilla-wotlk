@@ -409,6 +409,7 @@ fn ride_frame(
     let p = &mut *player;
     let send = super::movement_net::SendMemory {
         angles: &mut p.reported_angles,
+        told_falling: &mut p.told_falling,
         turn: &mut p.deferred_turn,
         pitch: &mut p.deferred_pitch,
     };
@@ -487,6 +488,7 @@ pub(super) fn send_done(
 ) -> u8 {
     use benilla_movement::flags as bf;
     let flags = movement_net::outbound_flags(b.flags, b.transport != 0);
+    p.told_falling = flags.intersects(move_flags::FALLING);
     let deck = decks.iter().find(|d| d.guid == b.transport);
     let facing = b.facing + deck.map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
     let transport = deck.map(|d| benilla_protocol::TransportPose {

@@ -331,6 +331,7 @@ fn update_piece(
     let p = &mut *player;
     let send = movement_net::SendMemory {
         angles: &mut p.reported_angles,
+        told_falling: &mut p.told_falling,
         turn: &mut p.deferred_turn,
         pitch: &mut p.deferred_pitch,
     };

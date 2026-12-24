@@ -97,6 +97,7 @@ pub(crate) use by_name::{
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
+pub(crate) use by_name::{match_distance, unheld_group_match, GROUP_DIST};
 // The reaction decode and its faction catalog, which also tint the target frame
 // (`TargetFrame_CheckFaction`); `duel_rung` is the same walk, for `/reaction`.
 #[cfg(test)]
