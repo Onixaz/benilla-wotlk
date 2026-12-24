@@ -694,14 +694,15 @@ fn gate_attached_children(
         (
             Entity,
             Option<&mut Visibility>,
-            Option<&AnimationPlayer>,
+            // A model with no sequence still has a pose to hold: an item welded to a billboard bone.
+            (Has<AnimationPlayer>, Has<RigPose>),
             Has<AnimParked>,
             Option<&SeatHidden>,
         ),
         (
             With<ParentModel>,
             Without<DetachedModel>,
-            Or<(With<Visibility>, With<AnimationPlayer>)>,
+            Or<(With<Visibility>, With<AnimationPlayer>, With<RigPose>)>,
         ),
     >,
     links: Query<&SceneAnimLinked>,
@@ -721,7 +722,7 @@ fn gate_attached_children(
     )>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (entity, vis, player, parked, seat) in &mut children {
+    for (entity, vis, (player, pose), parked, seat) in &mut children {
         // Membership is the first verdict up the parent chain; every edge's slot byte must read
         // nonzero (0x82e608) for the parent's attachment pass to reach the child.
         let mut at = entity;
@@ -779,7 +780,7 @@ fn gate_attached_children(
                 *vis = want;
             }
         }
-        if player.is_some() {
+        if player || pose {
             match (live, parked) {
                 (true, true) => {
                     commands.entity(entity).remove::<AnimParked>();

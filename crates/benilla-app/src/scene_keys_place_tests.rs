@@ -1,10 +1,11 @@
 //! Where the scene's culls, its keys and its animate each take a model from, over the pre-animate
 //! and the animate in their real order: the culls this frame's place, the keys the last animate's.
 
-use super::attached_tests::{clip_app, posed_model};
+use super::attached_tests::{clip_app, parked, posed_model};
 use super::*;
 use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::SceneMover;
+use benilla_world::rig_palette::{RigPalettes, RigSkin};
 use benilla_world::scene_list::{AttachedSlot, SceneAnimLinked};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
@@ -136,4 +137,74 @@ fn a_walking_units_key_falls_where_the_last_animate_had_its_bone() {
         }
     }
     assert_eq!(fired.len(), 1);
+}
+
+/// 12340 reaches an attached model only through its parent's animate (`0x821b75`, `0x82e550` at
+/// `0x830956`): the item of a wearer no cull lists keeps its rows while the camera turns and the
+/// wearer walks, sequence or none, and on the frame the wearer is back it faces the camera at its
+/// place, as a free model does.
+#[test]
+fn an_unlisted_wearers_billboard_item_is_not_posed_until_the_wearer_is_back() {
+    let mut app = scene();
+    let ibp = app
+        .world_mut()
+        .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+        .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+    let facing = |app: &mut App, at: Vec3, up: Option<Entity>| {
+        let skin = RigSkin::allocate_bones(
+            &mut app.world_mut().resource_mut::<RigPalettes>(),
+            1,
+            ibp.clone(),
+        )
+        .unwrap();
+        let slot = skin.slot;
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::Y,
+                billboard: Some(benilla_formats::BillboardKind::Spherical),
+                parent_arm: None,
+            }],
+            ..default()
+        };
+        let world = app.world_mut();
+        let e = world
+            .spawn((Transform::from_translation(at), Visibility::default(), skin))
+            .id();
+        world.entity_mut(e).insert(RigPose::new(e, &skeleton));
+        match up {
+            Some(up) => world.entity_mut(e).insert((ParentModel(up), ChildOf(up))),
+            None => world.entity_mut(e).insert(SceneMover),
+        };
+        (e, slot)
+    };
+    let wearer = unit(&mut app, AHEAD);
+    let (free, free_slot) = facing(&mut app, AHEAD, None);
+    let (item, item_slot) = facing(&mut app, Vec3::ZERO, Some(wearer));
+    let rows = |app: &App, slot| {
+        let palettes = app.world().resource::<RigPalettes>();
+        palettes.world_palette(slot, 1).unwrap()[0]
+    };
+    app.update();
+    app.update();
+    let held = rows(&app, item_slot);
+    assert!(!parked(&app, item));
+    assert!(held.abs_diff_eq(rows(&app, free_slot), 1e-4), "listed");
+
+    for (i, dir) in [Vec3::Z, Vec3::new(0.3, 0.0, 1.0)].into_iter().enumerate() {
+        look(&mut app, dir);
+        for e in [wearer, free] {
+            go_to(&mut app, e, AHEAD + Vec3::X * (i + 1) as f32);
+        }
+        app.update();
+        assert!(parked(&app, item), "out of the list with its wearer");
+        assert_eq!(rows(&app, item_slot), held, "not posed");
+        assert!(!rows(&app, free_slot).abs_diff_eq(held, 1e-2));
+    }
+
+    look(&mut app, Vec3::new(0.2, 0.0, -1.0));
+    app.update();
+    assert!(!parked(&app, item));
+    let (got, want) = (rows(&app, item_slot), rows(&app, free_slot));
+    assert!(got.abs_diff_eq(want, 1e-4), "back: {got}, not {want}");
 }

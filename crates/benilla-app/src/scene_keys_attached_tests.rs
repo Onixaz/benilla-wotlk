@@ -197,7 +197,7 @@ fn bone_x(app: &App, e: Entity) -> f32 {
         .x
 }
 
-fn parked(app: &App, e: Entity) -> bool {
+pub(super) fn parked(app: &App, e: Entity) -> bool {
     app.world().entity(e).contains::<AnimParked>()
 }
 
