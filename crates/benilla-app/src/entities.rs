@@ -822,6 +822,18 @@ impl Plugin for UnitPreAnimatePlugin {
 /// Loads the display catalogs at startup and each frame gives every net entity its visual.
 pub(crate) struct EntitiesPlugin;
 
+/// The dev build's warning on equipment that stays unsettled, with no 12340 counterpart.
+pub(crate) fn dev_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        // Reads the `Equipment` this frame's resolve wrote, beside the objects' display
+        // (`0x4d4b30`) it reports on.
+        warn_unsettled_equipment
+            .in_set(crate::game_loop::WorldStep::Objects)
+            .in_set(DisplayReadSet),
+    );
+}
+
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinkQueue>()
@@ -894,14 +906,6 @@ impl Plugin for EntitiesPlugin {
             (stamp_model_scales, stamp_collision_heights)
                 .chain()
                 .in_set(crate::game_loop::NetStep::Handlers),
-        )
-        // Reads the `Equipment` this frame's resolve wrote: an instrument with no 12340
-        // counterpart, beside the objects' display (`0x4d4b30`) it reports on.
-        .add_systems(
-            Update,
-            warn_unsettled_equipment
-                .in_set(crate::game_loop::WorldStep::Objects)
-                .in_set(DisplayReadSet),
         )
         .configure_sets(
             Update,
