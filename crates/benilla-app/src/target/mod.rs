@@ -480,15 +480,6 @@ impl Plugin for TargetPlugin {
             .add_message::<click::DeselectGuid>()
             .add_message::<click::ArrivalAttack>()
             .add_message::<Interact>()
-            .add_message::<stone::MeetingStoneUse>()
-            // At the end of the target chain, which writes the stone's use, so it leaves on the
-            // click's own frame.
-            .add_systems(
-                Update,
-                stone::drain_meeting_stone_uses
-                    .in_set(TargetUpdate)
-                    .after(ring::update_ring),
-            )
             .add_systems(
                 Startup,
                 (
