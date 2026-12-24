@@ -450,6 +450,13 @@ pub(super) fn push_ring(
     state: Option<Res<RingState>>,
     move_ring: Option<Res<MoveRingState>>,
     world_ui: Res<crate::ui_script::WorldUiShown>,
+    (circle, selection, me): (
+        Res<super::SelectionCircle>,
+        Res<Selection>,
+        Res<crate::net::SelfGuid>,
+    ),
+    mover: Query<Entity, With<crate::net::ActiveMover>>,
+    scene: benilla_world::scene_draw::SceneShown,
     cam: Query<Entity, With<WorldCamera>>,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
 ) {
@@ -474,8 +481,11 @@ pub(super) fn push_ring(
         }));
         batch.tris();
     };
-    // The unit's ring alone goes with the hidden UI (`0x725989`); the walk's tests no flag.
-    if world_ui.0 && state.shown && !state.verts.is_empty() {
+    // The unit's ring goes with the hidden UI (`0x725989`) and with `ObjectSelectionCircle` at 0
+    // (`0x743ef9`), and our own character as the target wears none (`0x743edf`). The walk's reads
+    // none of the three.
+    let target_ring = world_ui.0 && circle.0 && selection.guid != me.0;
+    if target_ring && state.shown && !state.verts.is_empty() {
         let tint = state.color.to_linear();
         push(
             &state.verts,
@@ -483,7 +493,10 @@ pub(super) fn push_ring(
             [tint.red, tint.green, tint.blue],
         );
     }
-    if let Some(ring) = move_ring.filter(|r| r.shown && !r.verts.is_empty()) {
+    // The walk's ring is a step of drawing the body it moves (`0x793ac5`), so it goes with a body
+    // the culls leave out.
+    let walker_kept = mover.iter().any(|e| scene.kept(e));
+    if let Some(ring) = move_ring.filter(|r| walker_kept && r.shown && !r.verts.is_empty()) {
         push(&ring.verts, ring.center, MOVE_RING_COLOR);
     }
 }
@@ -1868,10 +1881,8 @@ mod tests {
         }
     }
 
-    /// The target's ring goes with the hidden UI (`0x725989`); the walk's ring reads no flag
-    /// (`0x7275c0`).
-    #[test]
-    fn a_hidden_ui_takes_the_targets_ring_and_leaves_the_walks() {
+    /// What `push_ring` draws of a target's ring and a walk's, as `set` leaves the world.
+    fn rings_drawn(target: bool, walk: bool, set: impl FnOnce(&mut bevy::prelude::World)) -> usize {
         use super::{MoveRingState, RingAssets, RingState};
         use benilla_world::particles::buffer::{EffectQuads, EffectVertex};
         use bevy::prelude::*;
@@ -1881,30 +1892,112 @@ mod tests {
             uv: [0.0; 2],
             color: [1.0; 4],
         };
+        let mut app = App::new();
+        app.init_resource::<EffectQuads>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<super::super::SelectionCircle>()
+            .insert_resource(crate::net::SelfGuid(Some(1)))
+            .insert_resource(super::Selection {
+                guid: Some(2),
+                ..default()
+            })
+            .insert_resource(RingAssets {
+                texture: Handle::default(),
+            })
+            .insert_resource(RingState {
+                verts: vec![corner; 3],
+                shown: target,
+                ..default()
+            })
+            .insert_resource(MoveRingState {
+                verts: vec![corner; 3],
+                shown: walk,
+                ..default()
+            })
+            .add_systems(Update, super::push_ring);
+        app.world_mut().spawn(benilla_world::view::WorldCamera);
+        set(app.world_mut());
+        app.update();
+        app.world().resource::<EffectQuads>().verts.len()
+    }
+
+    /// The mover's body in the frame's kept set, which a walk's ring needs.
+    fn kept_mover(world: &mut bevy::prelude::World) {
+        world.spawn((
+            crate::net::ActiveMover,
+            benilla_world::scene_list::SceneKept(true),
+        ));
+    }
+
+    /// The target's ring goes with the hidden UI (`0x725989`); the walk's ring reads no flag
+    /// (`0x7275c0`).
+    #[test]
+    fn a_hidden_ui_takes_the_targets_ring_and_leaves_the_walks() {
         let drawn = |shown: bool, target: bool, walk: bool| {
-            let mut app = App::new();
-            app.init_resource::<EffectQuads>()
-                .insert_resource(crate::ui_script::WorldUiShown(shown))
-                .insert_resource(RingAssets {
-                    texture: Handle::default(),
-                })
-                .insert_resource(RingState {
-                    verts: vec![corner; 3],
-                    shown: target,
-                    ..default()
-                })
-                .insert_resource(MoveRingState {
-                    verts: vec![corner; 3],
-                    shown: walk,
-                    ..default()
-                })
-                .add_systems(Update, super::push_ring);
-            app.world_mut().spawn(benilla_world::view::WorldCamera);
-            app.update();
-            app.world().resource::<EffectQuads>().verts.len()
+            rings_drawn(target, walk, |world| {
+                kept_mover(world);
+                world.insert_resource(crate::ui_script::WorldUiShown(shown));
+            })
         };
         assert_eq!(drawn(true, true, false), 3);
         assert_eq!(drawn(false, true, false), 0);
         assert_eq!(drawn(false, false, true), 3);
+    }
+
+    /// Any one of the three gates takes the target's ring, and all of them together leave the walk's.
+    #[test]
+    fn the_targets_ring_passes_every_gate_and_the_walks_none() {
+        for gates in 0..8_u8 {
+            let [ui, circle, other] = [1, 2, 4].map(|bit| gates & bit != 0);
+            let drawn = |target: bool, walk: bool| {
+                rings_drawn(target, walk, |world| {
+                    kept_mover(world);
+                    world.insert_resource(crate::ui_script::WorldUiShown(ui));
+                    world.insert_resource(super::super::SelectionCircle(circle));
+                    let guid = if other { 2 } else { 1 };
+                    world.resource_mut::<super::Selection>().guid = Some(guid);
+                })
+            };
+            let case = format!("UI {ui}, ObjectSelectionCircle {circle}, another unit {other}");
+            let ring = if ui && circle && other { 3 } else { 0 };
+            assert_eq!(drawn(true, false), ring, "{case}");
+            assert_eq!(drawn(false, true), 3, "the walk's: {case}");
+        }
+    }
+
+    /// Our own character as the target wears no ring (`0x743edf`).
+    #[test]
+    fn our_own_character_wears_no_ring() {
+        assert_eq!(rings_drawn(true, false, |_| {}), 3, "another unit");
+        let own = rings_drawn(true, false, |world| {
+            world.resource_mut::<super::Selection>().guid = Some(1);
+        });
+        assert_eq!(own, 0);
+    }
+
+    /// `ObjectSelectionCircle` at 0 draws no target ring (`0x743ef9`).
+    #[test]
+    fn object_selection_circle_turns_the_targets_ring_off() {
+        let off = rings_drawn(true, false, |world| {
+            world.resource_mut::<super::super::SelectionCircle>().0 = false;
+        });
+        assert_eq!(off, 0);
+    }
+
+    /// The walk's ring goes with the body it moves (`0x793ac5`): a kept one draws it hidden too, as
+    /// ours is in first person, and no other unit's does.
+    #[test]
+    fn the_walks_ring_goes_with_a_culled_mover() {
+        use benilla_world::scene_list::SceneKept;
+        use bevy::prelude::Visibility;
+        let walk = |kept: bool, body: Visibility| {
+            rings_drawn(false, true, |world| {
+                world.spawn((crate::net::ActiveMover, body, SceneKept(kept)));
+                world.spawn((Visibility::Inherited, SceneKept(true)));
+            })
+        };
+        assert_eq!(walk(true, Visibility::Inherited), 3);
+        assert_eq!(walk(true, Visibility::Hidden), 3, "hidden, not culled");
+        assert_eq!(walk(false, Visibility::Inherited), 0);
     }
 }

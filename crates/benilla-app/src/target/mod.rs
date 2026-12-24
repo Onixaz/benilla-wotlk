@@ -411,19 +411,31 @@ pub(crate) struct AssistAttack(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct StopAttackOnTargetChange(pub(crate) bool);
 
-/// The targeting rows' change callback: four flags.
+/// `ObjectSelectionCircle` (`[0xca12c8]`, default "1"): whether the target's ring is drawn.
+#[derive(Resource)]
+pub(crate) struct SelectionCircle(pub(crate) bool);
+
+impl Default for SelectionCircle {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The targeting rows' change callback: five flags.
 pub(crate) fn on_cvar(
     ev: On<crate::cvars::CvarChanged>,
     mut click: ResMut<ClickConfig>,
     mut assist: ResMut<AssistAttack>,
     mut stop: ResMut<StopAttackOnTargetChange>,
     mut highlights: ResMut<highlight::UnitHighlights>,
+    mut circle: ResMut<SelectionCircle>,
 ) {
     match ev.key().as_str() {
         "deselectonclick" => click.deselect_on_click = ev.flag(),
         "assistattack" => assist.0 = ev.flag(),
         "stopautoattackontargetchange" => stop.0 = ev.flag(),
         "unithighlights" => highlights.0 = ev.flag(),
+        "objectselectioncircle" => circle.0 = ev.flag(),
         _ => {}
     }
 }
@@ -459,6 +471,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<AssistAttack>()
             .init_resource::<StopAttackOnTargetChange>()
             .init_resource::<highlight::UnitHighlights>()
+            .init_resource::<SelectionCircle>()
             .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
             .init_resource::<FocusFrameUnit>()

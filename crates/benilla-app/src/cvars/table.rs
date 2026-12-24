@@ -987,6 +987,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // Enhanced Tooltips (`UIOptionsFrame.lua:15`), registered "1"; read only by the stock
     // interface.
     same("UberTooltips", "1").per_account(),
+    // The target's ring (`0x7460d9`, flags 0), read at each draw (`0x743ef9`).
+    same("ObjectSelectionCircle", "1"),
     // `chatBubbles` (`0x51e16a`) and `chatBubblesParty` (`0x51e192`), both "1".
     same("ChatBubbles", "1").per_account(),
     same("ChatBubblesParty", "1").per_account(),
