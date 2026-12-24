@@ -66,7 +66,6 @@ fn xyz(b: &[u8]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::move_flags as mf;
 
     #[test]
     fn vehicle_data_and_projectile_position_read_their_layouts() {

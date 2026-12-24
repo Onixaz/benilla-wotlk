@@ -445,7 +445,9 @@ fn carry_seat(world: &mut World, unit: Entity, stood: Option<(Vec3, f32)>, told:
     let Some(mut player) = world.get_resource_mut::<crate::player::Player>() else {
         return;
     };
-    if let Some(sender) = sender.filter(|_| told && !player.control_lost) {
+    // Refused under a path without `0x400` (`0x71ef4b`), as no `0x38d` is let through (`0x9904e0`).
+    let tells = told && !player.control_lost && (player.reseat || !player.path_holds());
+    if let Some(sender) = sender.filter(|_| tells) {
         crate::player::transport_changed(&sender, &mut player, stood, on);
     }
     if player.reseat {
@@ -765,6 +767,7 @@ pub(crate) fn hold_move(
     if let Some(guid) = world.get::<Guid>(unit).map(|g| g.0) {
         crate::player::flush_for_move(world, guid);
     }
+    crate::net::flush_relay(world, unit);
     let now = now_s(world);
     debug!(
         "vehicle: a move of {unit} waits for its vehicle's anim {anim} (bone {key_bone:?}, fixed \

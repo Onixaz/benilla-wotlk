@@ -20,6 +20,7 @@ use crate::creature_anim::MovementState;
 use crate::net::{
     ActiveMover, DisplayFacing, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfPlayer,
 };
+use crate::transport::TransportRider;
 
 /// Keeps [`Embodied`] on the attached body (the possessed unit, else our own, else nobody) and
 /// [`ActiveMover`] on it while it is ours to move; runs before the controller.
@@ -30,7 +31,11 @@ pub(super) fn maintain_embodiment(
     self_body: Query<Entity, With<SelfPlayer>>,
     attached: Query<Entity, With<Embodied>>,
     steering: Query<Entity, With<ActiveMover>>,
-    mut facings: Query<(&mut Transform, &DisplayFacing)>,
+    mut facings: Query<(
+        &mut Transform,
+        Option<&DisplayFacing>,
+        Option<&TransportRider>,
+    )>,
     mut held: Local<Option<u64>>,
 ) {
     let (self_guid, index) = (&guids.0, &guids.1);
@@ -62,8 +67,14 @@ pub(super) fn maintain_embodiment(
     if let Some(e) = steer {
         if !steering.contains(e) {
             // The mover shows its movement facing (`0x735f75`), where another unit may still turn.
-            if let Ok((mut t, facing)) = facings.get_mut(e) {
-                if let Some(yaw) = facing.raw() {
+            // Aboard a transport it is that one's facing and its own there (`0x717ec0`).
+            let rides = facings.get(e).ok().and_then(|(_, _, r)| {
+                let r = r?;
+                let on = facings.get(*index.0.get(&r.transport_guid)?).ok()?.0;
+                Some(super::server_ride::yaw_of(on.rotation) + r.local_orientation)
+            });
+            if let Ok((mut t, facing, _)) = facings.get_mut(e) {
+                if let Some(yaw) = rides.or_else(|| facing?.raw()) {
                     t.rotation = Quat::from_rotation_y(yaw);
                 }
             }

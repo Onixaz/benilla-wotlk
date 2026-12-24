@@ -751,7 +751,11 @@ pub(super) fn other_units_update(world: &mut World) {
         let unit = world
             .get_resource::<crate::net::GuidIndex>()
             .and_then(|i| i.0.get(&guid).copied());
-        if unit.is_some_and(|e| world.get::<crate::net::Spline>(e).is_some()) {
+        // One whose move waits on its vehicle keeps its queue whole (`0x6ef8b5`).
+        if unit.is_some_and(|e| {
+            world.get::<crate::net::Spline>(e).is_some()
+                || world.get::<crate::vehicle::TransitWait>(e).is_some()
+        }) {
             continue;
         }
         let mut player = world.resource_mut::<Player>();

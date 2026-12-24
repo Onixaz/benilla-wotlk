@@ -44,7 +44,7 @@ pub(crate) use passenger::{
     begin_removals, end_removals, flush_transit_wait, hold_move, leave_seat, party_seat_events,
     set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait, SEATED,
 };
-pub(crate) use ride::{seat_of, seat_tail, SeatPose, VehicleSeatLoop};
+pub(crate) use ride::{seat_of, seat_tail, SeatPose, SeatTurns, VehicleSeatLoop};
 
 use bevy::prelude::*;
 

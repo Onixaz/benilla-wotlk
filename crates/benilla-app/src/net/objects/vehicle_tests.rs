@@ -89,6 +89,32 @@ fn path(guid: u64, aboard: bool, x: f32, exit_voluntary: bool) -> SessionEvent {
     }
 }
 
+/// `ev`, its end forced as a seat's enter or exit is (`0x6eb688`).
+fn forced(mut ev: SessionEvent) -> SessionEvent {
+    if let SessionEvent::MonsterMove { spline_flags, .. } = &mut ev {
+        *spline_flags = 0x80_0000;
+    }
+    ev
+}
+
+/// A relayed move of `guid` at `x`, off any transport, on its way forward.
+fn relayed(guid: u64, x: f32, time: u32) -> SessionEvent {
+    SessionEvent::UnitMove {
+        guid,
+        position: [x, 0.0, 0.0],
+        orientation: 0.0,
+        flags: crate::creature_anim::move_flags::FORWARD,
+        pitch: 0.0,
+        time,
+        verb: RelayVerb::Pose,
+        fall_time: 0,
+        jump: None,
+        transport: None,
+        flags2: 0,
+        spline_elevation: 0.0,
+    }
+}
+
 /// Us, a creature and a vehicle whose seat 0 is `seat`.
 fn world(seat: VehicleSeatRec) -> App {
     let mut app = crate::game_plugins::schedule_tests::headless_client();
@@ -377,6 +403,12 @@ fn a_seat_change_of_our_own_unit_is_told_as_it_is_made() {
     assert_eq!((tail.guid, tail.seat), (CART, 0));
     // We stood at the origin, the cart at 5 yd.
     assert!((tail.pos.x + 5.0).abs() < 1.0e-4, "{tail:?}");
+    // The seat's path still runs, which lets no such change through (`0x71ef4b`, `0x9904e0`).
+    send(w, vec![path(ME, false, 8.0, false)]);
+    assert!(told(&rx).is_empty(), "refused under a path");
+    // Seated with no path, the change off is told.
+    send(w, vec![forced(path(ME, true, 0.0, false))]);
+    rx.try_iter().count();
     send(w, vec![path(ME, false, 8.0, false)]);
     let off = told(&rx);
     assert!(matches!(off.as_slice(), [None]), "one change off: {off:?}");
@@ -406,13 +438,7 @@ fn a_seat_s_enter_is_over_as_it_is_read() {
             })
             .collect()
     };
-    let enter = |guid| {
-        let mut ev = path(guid, true, 0.0, false);
-        if let SessionEvent::MonsterMove { spline_flags, .. } = &mut ev {
-            *spline_flags = 0x80_0000;
-        }
-        ev
-    };
+    let enter = |guid| forced(path(guid, true, 0.0, false));
     send(w, vec![enter(MOB)]);
     assert!(done(&rx).is_empty(), "not the mover's");
     send(w, vec![enter(ME)]);
@@ -442,4 +468,115 @@ fn a_vehicle_losing_its_data_puts_its_passengers_off() {
     assert!(!aboard(w, MOB));
     assert_eq!(state(w, MOB), 5, "its exit from the row it kept");
     assert!(w.get::<crate::vehicle::Vehicle>(entity(w, CART)).is_none());
+}
+
+/// A monster move flushes its unit's queue (`0x73c90b`): a move relayed before it, still waiting for
+/// its time, neither takes the unit off the seat it boards nor puts it back on the one it leaves.
+#[test]
+fn a_boarding_drops_the_moves_relayed_before_it() {
+    use crate::net::RemoteMotion;
+    for rooted in [false, true] {
+        let mut app = world(exit_seat(0));
+        let w = app.world_mut();
+        let e = entity(w, MOB);
+        send(w, vec![relayed(MOB, 3.0, 1_000), relayed(MOB, 4.0, 9_000)]);
+        w.flush();
+        let queued = |w: &World| w.get::<RemoteMotion>(e).map(|rm| rm.pending.len());
+        assert_eq!(queued(w), Some(1), "one waits for its time");
+        if rooted {
+            let mut word = crate::net::UnitMoveModes::default();
+            word.set(benilla_protocol::SplineMode::Root, true);
+            w.entity_mut(e).insert(word);
+        }
+        send(w, vec![forced(path(MOB, true, 0.0, false))]);
+        assert_eq!((aboard(w, MOB), queued(w)), (true, None), "{rooted}");
+        send(w, vec![relayed(MOB, 5.0, 9_100), relayed(MOB, 6.0, 19_000)]);
+        send(w, vec![forced(path(MOB, false, 8.0, false))]);
+        assert_eq!((aboard(w, MOB), queued(w)), (false, None), "{rooted}");
+    }
+}
+
+/// One held for the vehicle's anim flushes the queue as it begins to wait (`0x74c08a`), the unit
+/// halted where it is.
+#[test]
+fn a_held_move_drops_the_moves_relayed_before_it() {
+    use crate::net::{RemoteBody, RemoteMotion};
+    let mut app = world(waiting_seat());
+    let w = app.world_mut();
+    model(w);
+    let e = entity(w, MOB);
+    send(w, vec![relayed(MOB, 3.0, 1_000), relayed(MOB, 4.0, 9_000)]);
+    w.flush();
+    send(w, vec![path(MOB, true, 0.0, false)]);
+    assert!(w.get::<TransitWait>(e).is_some());
+    assert!(w.get::<RemoteMotion>(e).expect("kept").pending.is_empty());
+    let block = w.get::<RemoteBody>(e).expect("kept").block;
+    assert_eq!(block.flags & benilla_movement::flags::MOVING, 0);
+}
+
+/// A move off a vehicle takes the unit off its transport first, then faces it as the move says
+/// (`0x73c926`, `0x73d218`) and puts it at its end (`0x6f11e9`), wherever it moved before it boarded.
+#[test]
+fn a_unit_put_off_a_seat_ends_where_and_as_its_move_says() {
+    let mut app = world(exit_seat(0));
+    let w = app.world_mut();
+    let e = entity(w, MOB);
+    // The bodies' step, twice: its first run only takes the clock.
+    let step = |w: &mut World| {
+        for _ in 0..2 {
+            w.run_system_cached(crate::net::motion::move_spline_units)
+                .expect("runs");
+        }
+    };
+    let place = |w: &World| {
+        let t = w.get::<Transform>(e).expect("held");
+        let [x, y, _] = benilla_assets::coords::bevy_to_wow(t.translation);
+        ([x, y], t.rotation.to_euler(EulerRot::YXZ).0)
+    };
+    // It moved in view before it boarded, so its body has drawn it elsewhere.
+    send(w, vec![forced(path(MOB, false, 20.0, false))]);
+    step(w);
+    assert_eq!(place(w).0, [30.0, 0.0]);
+    send(w, vec![forced(path(MOB, true, 0.0, false))]);
+    // Its place on the cart, which the seat carries it to.
+    w.get_mut::<Transform>(e).expect("held").translation =
+        benilla_assets::coords::wow_to_bevy([15.0, 0.0, 0.0]);
+    step(w);
+    assert_eq!(place(w).0, [15.0, 0.0], "its seat's, not its body's");
+    let mut off = forced(path(MOB, false, 40.0, false));
+    if let SessionEvent::MonsterMove { facing, .. } = &mut off {
+        *facing = MonsterMoveFacing::Angle(1.5);
+    }
+    send(w, vec![off]);
+    step(w);
+    let (at, yaw) = place(w);
+    assert_eq!(at, [50.0, 0.0]);
+    assert!((yaw - 1.5).abs() < 1.0e-5, "{yaw}");
+}
+
+/// A move on the ride its unit already has is taken with that ride out of view: the setter changes
+/// nothing and asks for no transport (`0x6ec414`-`0x6ec424`).
+#[test]
+fn a_move_on_the_ride_held_needs_no_transport_in_view() {
+    let mut app = world(exit_seat(0));
+    let w = app.world_mut();
+    let e = entity(w, MOB);
+    w.entity_mut(e).insert(TransportRider {
+        transport_guid: CART + 1,
+        local_pos: [0.0; 3],
+        local_orientation: 0.0,
+        seat: -1,
+    });
+    let mut ev = path(MOB, true, 1.0, false);
+    if let SessionEvent::MonsterMove {
+        transport, seat, ..
+    } = &mut ev
+    {
+        (*transport, *seat) = (Some(CART + 1), -1);
+    }
+    send(w, vec![ev.clone()]);
+    assert_eq!(spline_start(w, MOB), Some(1.0));
+    w.entity_mut(e).remove::<(Spline, TransportRider)>();
+    send(w, vec![ev]);
+    assert_eq!(spline_start(w, MOB), None, "a change to it is dropped");
 }

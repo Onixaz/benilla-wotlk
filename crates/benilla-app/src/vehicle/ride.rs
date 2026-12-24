@@ -210,6 +210,7 @@ pub(super) struct SeatPlace {
 /// The models a seat and its passenger are placed by.
 #[derive(SystemParam)]
 pub(super) struct SeatModels<'w, 's> {
+    #[allow(clippy::type_complexity)] // the body, its bones, its mount and its display, one read
     vehicles: Query<
         'w,
         's,
@@ -402,6 +403,7 @@ pub(super) fn world_frame(world: &World, unit: Entity) -> Option<(Vec3, f32)> {
 /// [`carried`] for a system.
 #[derive(SystemParam)]
 pub(super) struct RideFrames<'w, 's> {
+    #[allow(clippy::type_complexity)] // a unit's frame and what it rides, one read
     units: Query<
         'w,
         's,
@@ -459,6 +461,25 @@ fn seat_hold(
     })
 }
 
+/// What the display facing asks of a seat (`0x73616c`).
+#[derive(SystemParam)]
+pub(crate) struct SeatTurns<'w, 's> {
+    tables: Option<Res<'w, VehicleTables>>,
+    vehicles: Query<'w, 's, &'static Vehicle>,
+}
+
+impl SeatTurns<'_, '_> {
+    /// Whether a unit in `seat` of `vehicle` turns toward what it faces: in a seat with `0x400`
+    /// (`0x736175`), or with no seat row (`0x736173`).
+    pub(crate) fn lets(&self, vehicle: Entity, seat: i8) -> bool {
+        let row = self.tables.as_ref().and_then(|tables| {
+            let id = self.vehicles.get(vehicle).ok()?.id;
+            tables.seat(id, usize::try_from(seat).ok()?)
+        });
+        row.is_none_or(|r| r.flags & SEAT_ALLOWS_TURNING != 0)
+    }
+}
+
 /// [`seat_hold`] of the held unit `guid`.
 pub(crate) fn seat_of(world: &World, guid: u64) -> Option<SeatHold> {
     let index = &world.get_resource::<GuidIndex>()?.0;
@@ -488,6 +509,7 @@ pub(super) fn follow_vehicles(
         &Passenger,
         Option<&Guid>,
         Option<&mut crate::net::RemoteMotion>,
+        Option<&crate::net::DisplayFacing>,
     )>,
     mut player: Option<ResMut<Player>>,
     rig: Option<Res<crate::player::CameraControl>>,
@@ -497,7 +519,7 @@ pub(super) fn follow_vehicles(
         .as_deref()
         .and_then(|p| p.mover(self_guid.and_then(|g| g.0)));
     let mut seated = false;
-    for (entity, passenger, guid, motion) in &mut passengers {
+    for (entity, passenger, guid, motion, facing) in &mut passengers {
         let rider = units
             .get(entity)
             .ok()
@@ -535,7 +557,10 @@ pub(super) fn follow_vehicles(
             let id = vehicles.get(v).ok()?.id;
             Some((carried(v, &read, &index, 0)?.1, id))
         });
-        let mut shown = yaw;
+        // Shown turned on its seat as far as its display facing is (`+0xaa0` at `0x717ecd`).
+        let mut shown = facing
+            .and_then(crate::net::DisplayFacing::deck)
+            .map_or(yaw, |turned| yaw - rider.local_orientation + turned);
         if let Some(player) = player.as_deref_mut().filter(|_| moves) {
             seated = true;
             let hold = seat_hold(&rider, passenger, vehicle, yaw, &tables);
@@ -593,6 +618,7 @@ pub(super) fn ride_seats(
             Option<&super::aim::MoveFlags2>,
             Option<&SeatRecord>,
             Option<&Transit>,
+            Option<&crate::net::DisplayFacing>,
         ),
         Or<(With<Passenger>, With<SeatRide>)>,
     >,
@@ -614,7 +640,9 @@ pub(super) fn ride_seats(
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, net, passenger, rider, ride, in_transit, flags2, record, transit) in &passengers {
+    for (entity, net, passenger, rider, ride, in_transit, flags2, record, transit, turned) in
+        &passengers
+    {
         let wanted = passenger.and_then(|p| {
             let (guid, slot) = held_seat(p, record)?;
             let v = *index.0.get(&guid)?;
@@ -622,7 +650,11 @@ pub(super) fn ride_seats(
             // Through a pre-delay the facing it sat at (`0x74ac04`).
             let facing = match transit {
                 Some(t) if p.state != SEATED => t.seat_facing,
-                _ => rider.map_or(0.0, |r| r.local_orientation),
+                // Seated, its display facing there (`+0xaa0` at `0x74aaf8`).
+                _ => turned
+                    .and_then(crate::net::DisplayFacing::deck)
+                    .or(rider.map(|r| r.local_orientation))
+                    .unwrap_or(0.0),
             };
             let place = models.place(seat, v, entity, facing, &poses)?;
             Some((p, v, slot, seat, place))

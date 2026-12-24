@@ -121,6 +121,15 @@ impl RemoteBody {
         }
     }
 
+    /// The queue's flush on the block (`0x6ed7e0`): nothing left to blend toward, and off a path
+    /// (`walks`) halted (`0x6ed871`).
+    pub(in crate::net) fn flush(&mut self, walks: bool) {
+        self.block.set_blend(None, 0);
+        if !walks {
+            self.block.halt();
+        }
+    }
+
     /// Puts the body where something other than the move put it; the anchors move with it.
     fn relocate(&mut self, pos: Vec3) {
         let [x, y, z] = bevy_to_wow(pos);
