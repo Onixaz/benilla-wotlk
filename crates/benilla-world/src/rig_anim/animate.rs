@@ -3,8 +3,9 @@
 //!
 //! 12340 takes every second linked model on its worker thread and the others on the caller
 //! (`0x81ce70`, `0x821b21`), and a model's own animate reaches the models attached to it
-//! (`0x82e550` at `0x830956`), once a frame by the scene's stamp (`0x82f10d`). Here the trees whose
-//! root moved are placed first, then the due rigs by how many bones their frame hangs from, each
+//! (`0x82e550` at `0x830956`), once a frame by the scene's stamp (`0x82f10d`). Here every worker of
+//! the pool takes a share, as a model reads no other but the one it hangs on: the trees whose root
+//! moved are placed first, then the due rigs by how many bones their frame hangs from, each
 //! step joined before the next, so a parent stands before what hangs on it and no node is written
 //! twice.
 
@@ -159,7 +160,9 @@ impl Pass<'_, '_, '_> {
     }
 
     /// Poses `holder`'s bones on its frame: the chain, the rows, the anchors and what hangs on
-    /// them. A parked rig keeps its last pose and rows, and only its anchors follow the frame.
+    /// them. 12340 animates only the models its culls listed (`0x821b6e`, unlinked at `0x823f5c`);
+    /// a parked one here keeps its pose and rows alike, but its anchors follow the frame, since
+    /// the sounds, picks and names on them read where they stand.
     ///
     /// # Safety
     /// The rig's frame may not be written, and no other task may pose this rig, during the call.
@@ -391,9 +394,14 @@ pub(super) fn animate_models(
         write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
     }
     if let Some(started) = started {
+        let ms = started.elapsed().as_secs_f32() * 1000.0;
+        // Against every resident node, and every skinned rig that is not parked.
+        let every = nodes.iter().len() + anchors.iter().len();
+        let skinned = || rigs.iter().filter(|r| r.2.is_some());
+        let parked = skinned().filter(|r| r.3).count();
+        let listed = skinned().count() - parked;
         eprintln!(
-            "[rig-finalize] trees={trees} walked={walked} refreshed={posed} threads={threads} ms={:.3}",
-            started.elapsed().as_secs_f32() * 1000.0
+            "[rig-finalize] trees={trees} walked={walked}/{every} refreshed={posed}/{listed} parked={parked} threads={threads} ms={ms:.3}",
         );
     }
 }
