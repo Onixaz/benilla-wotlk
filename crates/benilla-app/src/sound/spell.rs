@@ -52,13 +52,14 @@ fn route_spell_kit_sounds(
 }
 
 /// A missile's flight ends the loops its targeting kit plays on the target (`0x6ff410`), named by
-/// the fade stamp. A cast's own kit clears come as [`SpellKitSound`]s, in order with the plays.
+/// the fade stamp. A cast's and a channel object's kit clears come as [`SpellKitSound`]s, in order
+/// with the plays.
 fn end_flight_loops(out: &mut SoundOutput, c: &KitEffectClear) {
     let (Some(spell_id), Some(fade)) = (c.spell_id, c.fade) else {
         return;
     };
     let hold = LoopHold::Targeting(fade);
-    stop_spell_loops(out, c.entity, |l| l == SpellLoop { spell_id, hold });
+    stop_spell_loops(out, c.entity, |l| l.spell_id == spell_id && l.hold == hold);
 }
 
 /// The effect-list clear stops each looping effect's sound it ends, a one-shot rings out
@@ -81,16 +82,23 @@ fn end_loops(out: &mut SoundOutput, end: SpellKitSound) {
         SpellKitSound::EndSpell { entity, spell_id } => {
             stop_spell_loops(out, entity, |l| l.spell_id == spell_id);
         }
+        SpellKitSound::EndKit { entity, kit_id } => {
+            stop_spell_loops(out, entity, |l| l.kit_id == kit_id);
+        }
         SpellKitSound::Play { .. } | SpellKitSound::PlayAt { .. } => {}
     }
 }
 
 /// How a kit's sound at a point plays: a held looping one as its effect's own, any other once.
-fn point_play(hold: Option<(Entity, u32, LoopHold)>, looping: bool) -> PlayExtras {
+fn point_play(hold: Option<(Entity, u32, u32, LoopHold)>, looping: bool) -> PlayExtras {
     let owner = hold.filter(|_| looping);
     PlayExtras {
-        source: owner.map(|(entity, _, _)| entity),
-        spell_loop: owner.map(|(_, spell_id, hold)| SpellLoop { spell_id, hold }),
+        source: owner.map(|(entity, ..)| entity),
+        spell_loop: owner.map(|(_, spell_id, kit_id, hold)| SpellLoop {
+            spell_id,
+            kit_id,
+            hold,
+        }),
         once: owner.is_none(),
         fixed_position: true,
         ..default()
@@ -118,11 +126,16 @@ fn route_kit_events(
                 entity,
                 kit_sound,
                 spell_id,
+                kit_id,
                 hold,
             } => {
-                let spell_loop = hold
-                    .filter(|_| kit_looping(kits, kit_sound))
-                    .map(|hold| SpellLoop { spell_id, hold });
+                let spell_loop =
+                    hold.filter(|_| kit_looping(kits, kit_sound))
+                        .map(|hold| SpellLoop {
+                            spell_id,
+                            kit_id,
+                            hold,
+                        });
                 if played_now.contains(&(entity, kit_sound, spell_loop)) {
                     continue;
                 }
@@ -172,7 +185,9 @@ fn route_kit_events(
                     warn!("spell kit sound {kit_sound}: {e:#}");
                 }
             }
-            SpellKitSound::EndPrecast { .. } | SpellKitSound::EndSpell { .. } => {
+            SpellKitSound::EndPrecast { .. }
+            | SpellKitSound::EndSpell { .. }
+            | SpellKitSound::EndKit { .. } => {
                 end_loops(out, *ev);
             }
         }
@@ -226,18 +241,23 @@ impl LoopRig {
                 entity,
                 kit_sound,
                 spell_id,
+                kit_id,
                 hold: Some(hold),
             }
             | SpellKitSound::PlayAt {
                 kit_sound,
-                hold: Some((entity, spell_id, hold)),
+                hold: Some((entity, spell_id, kit_id, hold)),
                 ..
             } = msg
             {
                 let fade = super::kit::ChannelFade::from_silence(1.0, 1.0);
                 let mut c = super::kit::silent_loop(&mut self.device, kit_sound, entity, 0, fade);
                 (c.effect, c.fade) = (None, None);
-                c.spell_loop = Some(SpellLoop { spell_id, hold });
+                c.spell_loop = Some(SpellLoop {
+                    spell_id,
+                    kit_id,
+                    hold,
+                });
                 self.out.channels.push(c);
             }
             end_loops(&mut self.out, msg);
@@ -284,7 +304,7 @@ mod tests {
         let impact = point_play(None, true);
         assert!(!loops(impact.force_loop, impact.once, 0x200));
         assert!(impact.source.is_none() && impact.spell_loop.is_none());
-        let held = Some((id(1), 133, LoopHold::Targeting(42)));
+        let held = Some((id(1), 133, 5, LoopHold::Targeting(42)));
         let looping = point_play(held, true);
         assert!(loops(looping.force_loop, looping.once, 0x200));
         assert!(looping.fixed_position);
@@ -293,6 +313,7 @@ mod tests {
             looping.spell_loop,
             Some(SpellLoop {
                 spell_id: 133,
+                kit_id: 5,
                 hold: LoopHold::Targeting(42)
             })
         );
@@ -311,6 +332,7 @@ mod tests {
             entity,
             kit_sound: HUM,
             spell_id,
+            kit_id: 5,
             hold: Some(hold),
         }
     }
