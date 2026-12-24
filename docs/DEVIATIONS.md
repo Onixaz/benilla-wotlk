@@ -325,8 +325,34 @@ means and records the difference here.
 
 - **12340:** A seated passenger's stand state plays on its torso. At the end of SitGroundDown (96) the
   chooser asks which anim the torso holds (`0x71e233`, `0x8267e0`), is told 96, which the ended anim
-  still names, and picks 96 again, so the passenger sits down over and over.
+  still names, and picks 96 again. On a seat with an upper anim the end plays that pick
+  (`0x737d0c`-`0x737d16`), so the passenger sits down over and over.
 - **benilla:** goes on to SitGround (97), as a unit out of a seat does.
+
+### Vehicle: a passenger's loot kneel
+
+- **12340:** A base re-pick of a unit that already kneels to loot offers no anim, to leave the kneel
+  playing (`0x7242fb`, `0x7242fd`). For a seated passenger the re-pick turns no anim into anim 0
+  (`0x73ac7e`-`0x73ac92`), and the Stand it plays clears the torso, so any re-pick while it loots ends
+  its kneel.
+- **benilla:** the kneel plays on, as on a unit out of a seat.
+
+### Animation: a flinch over a Knockdown
+
+- **12340:** A wound's flinch is blended in over the bone's running anim (`0x736714`), which plays on
+  under it. The play still reports that anim as cut (`0x832ab0` calls `0x8269c0` at `0x832d32`,
+  whichever of the bone's two slots it fills), and the report drops the lock the anim held
+  (`0x73bd3c`, `0x73bd4b`). On a model with no torso bone, where the flinch goes to the base
+  (`0x7366b0`-`0x7366dd`), a Knockdown still playing refuses nothing more, and the next anim cuts it.
+- **benilla:** the lock holds until the Knockdown ends or is cut.
+
+### Animation: a death during a tier transition
+
+- **12340:** While a takeoff, hover or landing transition plays, the base refuses every anim, a death
+  too (`0x7386c7`), and the death's one play is lost. On a dead unit the base then refuses any anim but
+  a dead one (`0x73864f`-`0x738661`), so the transition's own successor is refused as well and the unit
+  dies with no death anim.
+- **benilla:** plays the death at the transition's end.
 
 ### Duel countdown: a zero count
 
