@@ -387,9 +387,14 @@ fn track(tracking: Tracking, released: Option<Entity>) {
                      (bone {key_bone:?}, fixed {fixed:?}) at {now:.3} s"
                 );
                 wait.play(&mut commands, vehicle, anim, key_bone);
-                // An exit's anim on the whole model ends the seat's ride loop there (`0x7479e0`).
-                if !entering && key_bone.is_none() {
-                    super::ride::end_ride_loop(&mut commands, vehicle, side.seat);
+                // An exit's anim on the ride loop's own bone takes it over (`0x7479e0`).
+                if !entering {
+                    match key_bone {
+                        None => super::ride::end_ride_loop(&mut commands, vehicle, side.seat),
+                        Some(kb) => super::ride::key_bones(&mut commands, vehicle, move |k| {
+                            k.forget_ride(e, kb);
+                        }),
+                    }
                 }
                 commands.entity(e).insert(TransitWait {
                     start_s: now,
@@ -496,7 +501,7 @@ pub(super) struct VehicleWaits<'w, 's> {
             &'static AnimationPlayer,
             &'static AnimationTransitions,
             &'static benilla_assets::ModelAnimations,
-            Option<&'static mut benilla_world::rig_anim::KeyBoneAnims>,
+            Option<&'static benilla_world::rig_anim::KeyBoneAnims>,
         ),
     >,
     /// The vehicles whose model queues the anim until it loads.
@@ -513,19 +518,15 @@ impl VehicleWaits<'_, '_> {
     fn play(&mut self, commands: &mut Commands, vehicle: Entity, anim: u16, key_bone: Option<u8>) {
         if let Some(kb) = key_bone {
             let catalog = self.anim_data.as_deref().map(|d| &d.0);
-            if let Ok((_, _, _, anims, mut bone_anims)) = self.anims.get_mut(vehicle) {
+            if let Ok((_, _, _, anims, _)) = self.anims.get(vehicle) {
                 if anims.pose.key_bone(kb).is_some() {
                     if let Some(clip) =
                         crate::creature_anim::resolved_clip_index(anims, anim, catalog)
                     {
                         let duration = anims.clips[clip].duration;
-                        if let Some(kba) = bone_anims.as_deref_mut() {
-                            kba.play(kb, clip, duration, false);
-                        } else {
-                            let mut kba = benilla_world::rig_anim::KeyBoneAnims::default();
-                            kba.play(kb, clip, duration, false);
-                            commands.entity(vehicle).insert(kba);
-                        }
+                        super::ride::key_bones(commands, vehicle, move |k| {
+                            k.play(kb, clip, duration, false);
+                        });
                     }
                 }
             }
@@ -575,7 +576,8 @@ impl VehicleWaits<'_, '_> {
                     }
                 }
             }
-            return slot.finished;
+            // A ride loop on the bone cut the anim or followed its end (`0x748f91`, `0x757396`).
+            return slot.finished || slot.looping;
         }
         if w.entering
             && grab_events

@@ -13,7 +13,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::messages::TransportPose;
 use benilla_world::model_fade::DespawnFade;
-use benilla_world::rig_anim::{RigFrame, RigPose};
+use benilla_world::rig_anim::{KeyBoneAnims, RigFrame, RigPose};
 
 use crate::entities::mount::{MountBody, MountChild};
 use crate::entities::BoneAttach;
@@ -41,8 +41,20 @@ pub(crate) struct SeatRide {
     pub(super) anchor: Entity,
     /// The anchor's local transform as last written.
     local: Transform,
-    /// The vehicle's key-bone slot armed by this seat's `0x20000` ride loop (`0x756f80`), if any.
-    loop_bone: Option<u8>,
+    /// Whether this seat's `0x20000` ride loop plays on a key bone of the vehicle (`0x756f80`).
+    key_loop: bool,
+}
+
+impl SeatRide {
+    /// Only this seat's own loop on the vehicle ends as its passenger leaves the seated state, on
+    /// either bone (`0x748a24`-`0x748aa6`).
+    fn end_loop(&self, commands: &mut Commands, passenger: Entity) {
+        if self.key_loop {
+            key_bones(commands, self.vehicle, move |k| k.end_ride(passenger));
+        } else {
+            end_ride_loop(commands, self.vehicle, self.seat);
+        }
+    }
 }
 
 /// On a seat anchor: the passenger whose rig it carries, so it goes when the passenger does.
@@ -71,6 +83,20 @@ pub(crate) struct SeatPose {
     pub(crate) seated_lower: bool,
 }
 
+impl SeatPose {
+    /// Whether the seat's lower anim takes the base (`0x738e47`-`0x738e86`), so its passenger's own
+    /// picks go on the torso; a pose with an upper pair is a seated one.
+    pub(crate) fn holds_base(&self) -> bool {
+        let any = |pair: [Option<u16>; 2]| pair[0].or(pair[1]).is_some();
+        self.seated_lower || any(self.lower) && any(self.upper)
+    }
+
+    /// The upper anim (`0x747bd0`): the start until it is `spent`, then the loop.
+    pub(crate) fn upper_anim(&self, spent: bool) -> Option<u16> {
+        self.upper[0].filter(|_| !spent).or(self.upper[1])
+    }
+}
+
 /// On a vehicle: the whole-model ride loops seated passengers' `0x20000` seats play on it
 /// (`0x7489c0`, through `0x756f80`), keyed by seat index so exiting one seat never clears
 /// another seat's loop. Per-bone loops (`bone < 35`) live in [`benilla_world::rig_anim::KeyBoneAnims`].
@@ -94,6 +120,19 @@ impl VehicleSeatLoop {
         self.0.retain(|&(s, _)| s != seat);
         self.0.is_empty()
     }
+}
+
+/// Runs `f` on `vehicle`'s key-bone anims.
+pub(super) fn key_bones(
+    commands: &mut Commands,
+    vehicle: Entity,
+    f: impl FnOnce(&mut KeyBoneAnims) + Send + 'static,
+) {
+    commands.queue(move |world: &mut World| {
+        if let Ok(mut e) = world.get_entity_mut(vehicle) {
+            f(&mut e.entry::<KeyBoneAnims>().or_default().get_mut());
+        }
+    });
 }
 
 /// Ends `seat`'s whole-model ride loop on `vehicle` (`0x7577e0`).
@@ -298,7 +337,6 @@ pub(super) fn ride_seats(
             Option<&MountChild>,
             Option<&mut VehicleSeatLoop>,
             Option<&benilla_assets::ModelAnimations>,
-            Option<&mut benilla_world::rig_anim::KeyBoneAnims>,
         ),
         Without<DespawnFade>,
     >,
@@ -375,13 +413,8 @@ pub(super) fn ride_seats(
                 } else {
                     commands.entity(entity).remove::<(SeatRide, SeatPose)>();
                 }
-                // Only this seat's own ride loop on the vehicle ends with the ride.
-                if let Some(kb) = r.loop_bone {
-                    if let Ok((.., Some(mut kba))) = vehicles.get_mut(r.vehicle) {
-                        kba.stop(kb);
-                    }
-                } else {
-                    end_ride_loop(&mut commands, r.vehicle, r.seat);
+                if r.state == SEATED {
+                    r.end_loop(&mut commands, entity);
                 }
                 continue;
             }
@@ -420,8 +453,8 @@ pub(super) fn ride_seats(
             }
             if state_changed {
                 // The ride's loop ends as the passenger leaves its seated state (`0x748a24`-`0x748aa6`).
-                if r.state == SEATED && r.loop_bone.is_none() {
-                    end_ride_loop(&mut commands, r.vehicle, r.seat);
+                if r.state == SEATED {
+                    r.end_loop(&mut commands, entity);
                 }
                 // Entering the exit's pre-delay (state 4) switches to the exit's anims (`0x747b20`).
                 match pose {
@@ -463,10 +496,11 @@ pub(super) fn ride_seats(
         // A seat flagged `0x20000` loops its ride anim (column 35) on the vehicle while seated
         // (`0x7489c0`, through `0x756f80`): on its key bone when `< 35` (excluding 26), else on
         // the whole model.
-        let mut loop_bone = None;
-        if let Some(anim) = seat_anim(seat.vehicle_anims[2]).filter(|_| seat.flags & 0x2_0000 != 0)
+        let mut key_loop = false;
+        if let Some(anim) = seat_anim(seat.vehicle_anims[2])
+            .filter(|_| seat.flags & 0x2_0000 != 0 && p.state == SEATED)
         {
-            if let Ok((_, _, _, _, seat_loop, anims, bone_anims)) = vehicles.get_mut(vehicle) {
+            if let Ok((_, _, _, _, seat_loop, anims)) = vehicles.get_mut(vehicle) {
                 match super::passenger::vehicle_anim_bone(seat.vehicle_anim_bones[2]) {
                     Some(kb) => {
                         if let Some(anims) = anims.filter(|a| a.pose.key_bone(kb).is_some()) {
@@ -474,14 +508,10 @@ pub(super) fn ride_seats(
                                 crate::creature_anim::resolved_clip_index(anims, anim, catalog)
                             {
                                 let duration = anims.clips[clip].duration;
-                                if let Some(mut kba) = bone_anims {
-                                    kba.play(kb, clip, duration, true);
-                                } else {
-                                    let mut kba = benilla_world::rig_anim::KeyBoneAnims::default();
-                                    kba.play(kb, clip, duration, true);
-                                    commands.entity(vehicle).insert(kba);
-                                }
-                                loop_bone = Some(kb);
+                                key_bones(&mut commands, vehicle, move |k| {
+                                    k.ride(entity, kb, clip, duration);
+                                });
+                                key_loop = true;
                             }
                         }
                     }
@@ -503,7 +533,7 @@ pub(super) fn ride_seats(
             state: p.state,
             anchor,
             local,
-            loop_bone,
+            key_loop,
         });
         match pose {
             Some(pose) => commands.entity(entity).insert(pose),
@@ -581,7 +611,7 @@ mod tests {
                     state: SEATED,
                     anchor,
                     local: Transform::default(),
-                    loop_bone: None,
+                    key_loop: false,
                 },
                 GlobalTransform::default(),
                 crate::entities::VisualAttached,
@@ -599,7 +629,8 @@ mod tests {
         );
     }
 
-    /// A passenger whose exit begins ends its ride loop (`0x748a24`-`0x748aa6`), not another's.
+    /// A passenger whose exit begins ends its ride loop (`0x748a24`-`0x748aa6`), not another's, on a
+    /// key bone too (`0x757872`-`0x75789c`).
     #[test]
     fn an_exits_pre_delay_ends_the_ride_loop() {
         use bevy::ecs::system::RunSystemOnce;
@@ -654,7 +685,7 @@ mod tests {
                     state: SEATED,
                     anchor,
                     local: Transform::default(),
-                    loop_bone: None,
+                    key_loop: false,
                 },
             ))
             .id();
@@ -663,6 +694,18 @@ mod tests {
             w.run_system_once(ride_seats).unwrap();
             let rides = w.entity(cart).get::<VehicleSeatLoop>().unwrap();
             assert_eq!(rides.0, left, "state {state}");
+        }
+        let mut bones = KeyBoneAnims::default();
+        bones.ride(rider, 4, 0, 1.0);
+        w.entity_mut(cart).insert(bones);
+        let mut ride = w.entity_mut(rider).into_mut::<SeatRide>().unwrap();
+        (ride.key_loop, ride.state) = (true, SEATED);
+        for (state, loops) in [(SEATED, true), (4, false)] {
+            w.entity_mut(rider).get_mut::<Passenger>().unwrap().state = state;
+            w.run_system_once(ride_seats).unwrap();
+            let bones = w.entity(cart).get::<KeyBoneAnims>().unwrap();
+            assert_eq!(bones.get(4).is_some(), loops, "key bone, state {state}");
+            assert_eq!(w.entity(cart).get::<VehicleSeatLoop>().unwrap().0.len(), 1);
         }
     }
 

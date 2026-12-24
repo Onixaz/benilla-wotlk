@@ -244,6 +244,13 @@ impl Rig {
         });
     }
 
+    fn stands(&mut self, stand_state: u8) {
+        self.insert(MovementState {
+            stand_state,
+            ..Default::default()
+        });
+    }
+
     /// Runs `ms` in tenths of a second and two frames to settle.
     fn run(&mut self, ms: u64) {
         for _ in 0..ms / 100 {
@@ -1165,7 +1172,9 @@ fn passenger(upper: Option<u16>) -> Rig {
 
 /// A seated passenger's Ready idle, ranged idle, state emote and loot kneel go on its torso over the
 /// seat's lower anim (`0x738e88`-`0x738edb`), ahead of the seat's upper one (`0x7485b0`), which
-/// comes back after.
+/// comes back after. A Stand claims the pick yet goes nowhere at a base play (`0x738ec3`), and plays
+/// at the torso's own end where the seat has an upper anim (`0x737d0c`-`0x737d16`); without one no
+/// pick leaves the torso to that end too, which unsets it (`0x737dbf`).
 #[test]
 fn a_seated_passengers_idles_take_its_torso() {
     use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
@@ -1181,7 +1190,9 @@ fn a_seated_passengers_idles_take_its_torso() {
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(READY)));
         rig.remove::<Engaged>();
         rig.app.update();
-        assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper), "Ready over");
+        assert_eq!(rig.torso(), upper.or(Some(READY)), "Ready over");
+        rig.end_torso();
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper));
 
         rig.app.insert_resource(crate::sound::EmoteSounds(
             benilla_formats::EmoteSoundCatalog::default()
@@ -1194,7 +1205,9 @@ fn a_seated_passengers_idles_take_its_torso() {
         assert_eq!(rig.torso(), Some(READY), "ahead of the state emote");
         rig.remove::<Engaged>();
         rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 26));
-        assert_eq!(rig.torso(), upper, "a Stand goes nowhere");
+        assert_eq!(rig.torso(), Some(READY), "a Stand goes nowhere");
+        rig.end_torso();
+        assert_eq!(rig.torso(), upper.map(|_| STAND), "at the torso's end");
 
         rig.insert((
             Wielded {
@@ -1255,18 +1268,200 @@ fn a_seated_passengers_ready_gives_way_to_a_kit_and_a_hold() {
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "an enter");
 }
 
-/// The Ready idle cuts the seat's upper start, which is not spent and plays anew after it.
+/// The end of a seat's upper start spends it, a cut one too (`0x73bbda`-`0x73bbef`, `0x748535`): the
+/// loop comes after a Ready idle, a hold or a kit that cut it.
 #[test]
-fn a_ready_idle_cuts_a_seats_upper_start() {
-    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
-    rig.insert(SeatPose {
-        upper: [Some(CHEER), Some(SEAT_TORSO)],
-        ..seated(None)
-    });
-    assert_eq!(rig.torso(), Some(CHEER));
+fn a_cut_seat_upper_start_is_spent() {
+    let start = || {
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.insert(SeatPose {
+            upper: [Some(CHEER), Some(SEAT_TORSO)],
+            ..seated(None)
+        });
+        assert_eq!(rig.torso(), Some(CHEER));
+        rig
+    };
+    let mut rig = start();
     rig.insert(Engaged(0));
     assert_eq!(rig.torso(), Some(READY));
     rig.remove::<Engaged>();
     rig.app.update();
-    assert_eq!(rig.torso(), Some(CHEER));
+    assert_eq!(rig.torso(), Some(SEAT_TORSO), "after a Ready");
+    let mut rig = start();
+    rig.insert(hold(HOLD));
+    assert_eq!(rig.torso(), Some(HOLD));
+    rig.remove::<CastHold>();
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(SEAT_TORSO), "after a hold");
+    let mut rig = start();
+    rig.play(WAVE);
+    assert_eq!(rig.torso(), Some(WAVE));
+    rig.end_torso();
+    assert_eq!(rig.torso(), Some(SEAT_TORSO), "after a kit");
+    let mut rig = start();
+    rig.end_torso();
+    assert_eq!(rig.torso(), Some(SEAT_TORSO), "played out");
+}
+
+/// A seat's upper anim over no lower one is the base's (`0x738e7d`-`0x738e86`), its start once and
+/// then its loop, behind the Ready idle, the stand state and the state emote (`0x724653`).
+#[test]
+fn a_seats_upper_anim_without_a_lower_one_takes_the_base() {
+    use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
+    let upper_only = SeatPose {
+        upper: [Some(CHEER), Some(SEAT_TORSO)],
+        ..Default::default()
+    };
+    let board = || {
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.insert(upper_only);
+        assert_eq!((rig.base(), rig.torso()), (Some(CHEER), None));
+        rig
+    };
+    let mut rig = board();
+    rig.run(900);
+    assert_eq!(rig.base(), Some(CHEER));
+    rig.run(300);
+    assert_eq!((rig.base(), rig.torso()), (Some(SEAT_TORSO), None));
+    rig.run(3000);
+    assert_eq!(rig.base(), Some(SEAT_TORSO), "a loop");
+    rig.play(WAVE);
+    assert_eq!((rig.base(), rig.torso()), (Some(WAVE), None), "a kit");
+    rig.run(1200);
+    assert_eq!(rig.base(), Some(SEAT_TORSO));
+
+    let mut rig = board();
+    rig.insert(Engaged(0));
+    assert_eq!((rig.base(), rig.torso()), (Some(READY), None));
+    rig.remove::<Engaged>();
+    rig.app.update();
+    assert_eq!(rig.base(), Some(SEAT_TORSO), "the cut start is spent");
+
+    rig.app.insert_resource(crate::sound::EmoteSounds(
+        benilla_formats::EmoteSoundCatalog::default().with_row(7, EAT.into(), 0),
+    ));
+    rig.insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        (FIELD_UNIT_HEALTH, 100),
+        (FIELD_UNIT_NPC_EMOTESTATE, 7),
+    ])));
+    assert_eq!((rig.base(), rig.torso()), (Some(EAT), None));
+
+    let mut rig = board();
+    rig.stands(1);
+    assert_eq!((rig.base(), rig.torso()), (Some(96), None));
+}
+
+/// The stand-state stage (`0x71e1f0`) puts a seated passenger's pose on its torso over the seat's
+/// lower anim: the way down once, the pose, the way up, then the seat's upper anim. It goes behind the
+/// Ready idle and ahead of the state emote.
+#[test]
+fn a_seated_passengers_stand_state_takes_its_torso() {
+    let clips = [(READY, 1.0, true), (99, 1.0, false), (100, 1.0, true)];
+    for upper in [None, Some(SEAT_TORSO)] {
+        let mut rig = Rig::with_clips(&clips);
+        // The seat's own anim is another than the pose's.
+        rig.insert(SeatPose {
+            lower: [None, Some(MOUNT)],
+            ..seated(upper)
+        });
+        assert_eq!((rig.base(), rig.torso()), (Some(MOUNT), upper));
+        rig.stands(1);
+        assert_eq!((rig.base(), rig.torso()), (Some(MOUNT), Some(96)));
+        rig.end_torso();
+        // Without an upper anim only an upper-body pick follows (`0x737d18`-`0x737d3b`).
+        assert_eq!(rig.torso(), upper.map(|_| SIT), "sat down");
+        rig.run(3000);
+        // The base's own end picks too (`0x73ba72`), which seats the pose with no upper anim again.
+        assert_eq!(rig.torso(), Some(SIT), "holds the pose");
+        if upper.is_some() {
+            rig.end_torso();
+            assert_eq!(rig.torso(), Some(SIT), "past its passes");
+        }
+        rig.insert(Engaged(0));
+        assert_eq!(rig.torso(), Some(READY), "ahead of the pose");
+        rig.remove::<Engaged>();
+        rig.app.update();
+        assert_eq!(rig.torso(), Some(SIT));
+        rig.stands(3);
+        assert_eq!(rig.torso(), Some(100), "from another state");
+        rig.stands(1);
+        rig.stands(0);
+        assert_eq!((rig.base(), rig.torso()), (Some(MOUNT), Some(98)));
+        rig.end_torso();
+        assert_eq!((rig.base(), rig.torso()), (Some(MOUNT), upper));
+    }
+}
+
+/// A looping torso pick runs the passes its arm rolled, then the end picks again (`0x737c85`).
+#[test]
+fn a_seated_passengers_looping_pick_ends_with_its_passes() {
+    use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
+    let emote = |state| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_NPC_EMOTESTATE, state),
+        ]))
+    };
+    let mut rig = passenger(None);
+    rig.app.insert_resource(crate::sound::EmoteSounds(
+        benilla_formats::EmoteSoundCatalog::default().with_row(7, EAT.into(), 0),
+    ));
+    rig.insert(emote(7));
+    rig.run(3000);
+    assert_eq!(rig.torso(), Some(EAT), "each end picks it again");
+    rig.insert(emote(0));
+    assert_eq!(rig.torso(), Some(EAT), "no pick at a base play");
+    rig.run(1200);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
+}
+
+/// Every stand state's anim (`0x71e223`-`0x71e304`).
+#[test]
+fn each_stand_state_names_its_anim() {
+    let pick = |prev, stand| super::super::select::stand_pick(prev, stand, None, false, false);
+    let anims = [
+        (0, 1, 96),
+        (1, 1, 97),
+        (0, 3, 99),
+        (3, 3, 100),
+        (0, 4, 102),
+        (4, 5, 103),
+        (0, 6, 104),
+        (0, 7, 6),
+        (0, 8, 114),
+        (8, 8, 115),
+        (1, 0, 98),
+        (3, 0, 101),
+        (8, 0, 116),
+    ];
+    for (prev, stand, id) in anims {
+        assert_eq!(pick(prev, stand), Some(Some(id)), "{prev} to {stand}");
+    }
+    for (prev, stand) in [(0, 0), (4, 0), (0, 2), (0, 9)] {
+        assert_eq!(pick(prev, stand), None, "{prev} to {stand}");
+    }
+    assert_eq!(pick(7, 7), Some(None), "lies on");
+}
+
+/// The shuffle (`0x71e180`) goes on a seated passenger's torso behind the Ready idle (`0x72460b`):
+/// Shuffle Left 11 or Right 12, to the torso's own end where the seat has no upper anim.
+#[test]
+fn a_turning_seated_passenger_shuffles_on_its_torso() {
+    for (turn, id) in [(move_flags::LEFT, 11), (move_flags::RIGHT, 12)] {
+        for upper in [None, Some(SEAT_TORSO)] {
+            let mut rig = Rig::with_clips(&[(READY, 1.0, true), (11, 1.0, true), (12, 1.0, true)]);
+            rig.insert(seated(upper));
+            rig.moves(turn);
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(id)));
+            rig.insert(Engaged(0));
+            assert_eq!(rig.torso(), Some(READY), "ahead of the shuffle");
+            rig.remove::<Engaged>();
+            rig.moves(MoveFlags::empty());
+            assert_eq!(rig.torso(), upper.or(Some(READY)));
+            if upper.is_none() {
+                rig.end_torso();
+            }
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper));
+        }
+    }
 }

@@ -1416,10 +1416,12 @@ pub(crate) struct AnimDriver {
     /// The first observation is the create baseline, not a field-update edge (`0x73f460` fires
     /// nothing on a create block).
     anim_stand_seen: bool,
-    /// The seat's base start has played out (the passenger's flag `0x2`, `0x7484e0`).
+    /// The seat's base start has ended or been cut (the passenger's flag `0x2`, `0x7484e0`).
     seat_lower_spent: bool,
-    /// The seat's torso start has played out (flag `0x4`).
+    /// The seat's upper start has ended or been cut (flag `0x4`, `0x748535`).
     seat_upper_spent: bool,
+    /// The stand state before a base re-pick of this pass, `None` with none.
+    repicked: Option<u8>,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
@@ -1531,6 +1533,8 @@ impl AnimDriver {
                 node,
                 id,
                 looping: false,
+                passes: 1,
+                picked: false,
             }),
             ..Self::default()
         }
@@ -1552,6 +1556,10 @@ struct Overlay {
     node: bevy::animation::graph::AnimationNodeIndex,
     id: u16,
     looping: bool,
+    /// The passes a looping play runs to its end, as rolled.
+    passes: u32,
+    /// The chooser's own pick over a seat's lower anim, which any other pick replaces.
+    picked: bool,
 }
 
 /// A key-bone cross-fade: `out` holds the outgoing pose, `None` over the base; `left`/`total` span
@@ -1615,6 +1623,7 @@ impl Default for AnimDriver {
             anim_stand_seen: false,
             seat_lower_spent: false,
             seat_upper_spent: false,
+            repicked: None,
             seat_end: None,
             dead: false,
             load_anim: None,

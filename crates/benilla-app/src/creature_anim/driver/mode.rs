@@ -43,6 +43,8 @@ pub(super) struct Frame<'a> {
     pub(super) seat_pose: Option<u16>,
     /// That anim is a start or an exit's end, played once.
     pub(super) seat_once: Option<u16>,
+    /// The upper anim of a seat without a lower one (`0x7485b0`), and whether it is its start.
+    pub(super) seat_upper: Option<(u16, bool)>,
     /// The anim asked for while the model loaded, offered ahead of the default pick (`0x72465c`).
     pub(super) load_pick: Option<u16>,
     pub(super) looting: bool,
@@ -139,6 +141,7 @@ pub(crate) struct PickKey {
     /// The passenger's seat state: its set re-picks a live passenger (`0x748e58`).
     seat_pose: Option<u16>,
     seat_once: Option<u16>,
+    seat_upper: Option<u16>,
     anim_tier: u8,
     /// The base one-shot's end (`0x73b510` re-picks at `0x73ba72`).
     base_done: bool,
@@ -182,6 +185,7 @@ impl PickKey {
                 .map(|k| (k.spell_id, k.anim.anim_id, k.flags)),
             seat_pose: f.seat_pose,
             seat_once: f.seat_once,
+            seat_upper: f.seat_upper.map(|(id, _)| id),
             anim_tier: f.anim_tier,
             base_done,
         }
@@ -204,26 +208,90 @@ fn state_anim(f: &Frame<'_>) -> Option<u16> {
     })
 }
 
-/// A living seated passenger's picks ahead of its seat's upper anim (`0x7485b0`), each played on
-/// the torso over the seat's lower anim (`0x738e88`-`0x738edb`), in the chooser's order: the loot
-/// kneel (`0x724280`), the Ready idle (`0x71e0d0`), the ranged idle (`0x714f90`), the state emote
-/// (`0x7171c0`). The id asked for, and whether it plays once and holds its last frame: a re-pick
-/// over Loot offers no anim, nor one over the Load (`0x714fc0`).
-pub(super) fn seated_pick(f: &Frame<'_>, drv: &AnimDriver) -> Option<(u16, bool)> {
+/// What the chooser offers a seated passenger's torso.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TorsoPick {
+    /// No stage claims the pick, and the default none over a seat's lower anim (`0x71e35a`).
+    None,
+    /// A stage claims it with no anim: what plays stays.
+    Held,
+    /// The cast hold.
+    Hold,
+    /// An anim, as asked for, and whether it plays once.
+    Play { raw: u16, once: bool },
+}
+
+/// The pick of a living passenger whose seat's lower anim has the base (`0x724500`), its stand state
+/// `prev` at the last pick and `playing` on its torso: submerge (`0x71dff0`), the loot kneel
+/// (`0x724280`), the cast hold (`0x724330`), the Ready idle (`0x71e0d0`), the shuffle (`0x71e180`),
+/// the ranged idle (`0x714f90`), the stand state (`0x71e1f0`), the state emote (`0x7171c0`), a
+/// Stand's too, then the seat's `upper` anim (`0x7485b0`).
+pub(super) fn seated_pick(
+    f: &Frame<'_>,
+    drv: &AnimDriver,
+    prev: u8,
+    playing: Option<u16>,
+    upper: Option<(u16, bool)>,
+) -> TorsoPick {
+    let play = |raw, once| TorsoPick::Play { raw, once };
+    let stand = f.mv.stand_state;
+    match (prev, stand) {
+        (9, 9) => return play(select::SUBMERGED, false),
+        (_, 9) => return play(select::SUBMERGE, true), // `0x73f112`
+        // `0x73f17a`-`0x73f199`.
+        (9, _) if f.anims.owns(select::BIRTH) => return play(select::BIRTH, true),
+        (9, _) => return play(select::EMERGE, true),
+        _ => {}
+    }
+    // A re-pick over Loot offers no anim (`0x7242fd`), nor one over the Load (`0x714fc0`).
+    let clamps = |id| match playing {
+        Some(p) if p == id => TorsoPick::Held,
+        _ => play(id, true),
+    };
     if f.looting {
-        return Some((select::LOOT, true));
+        return clamps(select::LOOT);
+    }
+    if f.cast_hold.is_some() {
+        return TorsoPick::Hold;
     }
     if f.engaged {
-        return Some((ready_anim(f.wielded.and_then(|w| w.armed_main())), false));
+        return play(ready_anim(f.wielded.and_then(|w| w.armed_main())), false);
+    }
+    let turns = f.mv.flags & (move_flags::LEFT | move_flags::RIGHT);
+    let behavior = playing.map(|id| select::behavior_of(id, f.catalog));
+    if !turns.is_empty() && move_event::may_turn(&f.mv, drv.arm.holds(), behavior) {
+        let left = turns.intersects(move_flags::LEFT);
+        let id = if left {
+            select::SHUFFLE_LEFT
+        } else {
+            select::SHUFFLE_RIGHT
+        };
+        return play(id, false);
     }
     if select::ranged_idle_gate(f.auto_repeat, drv.sheath_cur) {
         let load = select::ranged_load_anim(f.wielded.and_then(|w| w.ranged));
-        return Some((load, select::is_ranged_load(load)));
+        return if select::is_ranged_load(load) {
+            clamps(load)
+        } else {
+            play(load, false)
+        };
     }
-    // A Stand asked for goes nowhere (`0x738ec3`).
-    state_anim(f)
-        .filter(|&id| id != STAND)
-        .map(|id| (id, false))
+    let swimming = f.mv.flags.intersects(move_flags::SWIMMING);
+    let death_start = match f.catalog.filter(|_| f.anim_tier != 0) {
+        Some(cat) => f.anims.resolve_tier(select::DEATH_START, f.anim_tier, cat),
+        None => select::DEATH_START,
+    };
+    let has_death_start = f.anims.owns(death_start);
+    match select::stand_pick(prev, stand, playing, swimming, has_death_start) {
+        Some(Some(id)) => return play(id, select::is_stand_change(id)),
+        Some(None) => return TorsoPick::Held,
+        None => {}
+    }
+    match (state_anim(f), upper) {
+        (Some(id), _) => play(id, false),
+        (None, Some((id, once))) => play(id, once),
+        (None, None) => TorsoPick::None,
+    }
 }
 
 /// Whether a re-pick cuts the full-body one-shot of `mode`: it does, but over a pose, which picks
@@ -254,6 +322,7 @@ pub(super) fn run(
         kit_override,
         seat_pose,
         seat_once,
+        seat_upper,
         load_pick,
         looting,
         engaged,
@@ -335,6 +404,7 @@ pub(super) fn run(
             key != PickKey {
                 seat_pose: key.seat_pose,
                 seat_once: key.seat_once,
+                seat_upper: key.seat_upper,
                 base_done: p.base_done && key.base_done,
                 ..p
             }
@@ -345,6 +415,14 @@ pub(super) fn run(
         prev_key != Some(key) && !replayed
     };
     drv.pick_key = Some(key);
+    let first_stand = !drv.anim_stand_seen;
+    if event || drv.mode == Mode::Gait && drv.gait.is_none() {
+        drv.repicked = Some(if first_stand {
+            mv.stand_state
+        } else {
+            drv.anim_stand_state
+        });
+    }
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
     // Submerge (201) (`0x73f112`); leaving 9 for 0 plays Birth (127)
     // when the model has it, else Emerge (224) (`0x73f17a`-`0x73f199`); any other change runs the
@@ -355,10 +433,11 @@ pub(super) fn run(
     // and `0x73f1a0`; its only clear, `0x73c06a` inside `0x73bff0`'s synchronous call to `0x73b510`
     // (the mount anim end handler), has no counterpart since the mount transition arms directly,
     // so `0x73ac9b`'s gate on the previous-state store always passes.
-    let first_stand = !drv.anim_stand_seen;
     drv.anim_stand_seen = true;
-    if !first_stand && mv.stand_state != drv.anim_stand_state {
+    let stands = !first_stand && mv.stand_state != drv.anim_stand_state;
+    if stands {
         let old = drv.anim_stand_state;
+        drv.repicked = Some(old);
         let new = mv.stand_state;
         stow_for_stand(drv, new, mounted, is_self, never_sheathe, net);
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
@@ -871,7 +950,33 @@ pub(super) fn run(
                 }
                 return;
             }
-            if let Some(sp) = special.filter(|_| !claimed && !settled) {
+            // A pose the last pick already stood in is picked at its loop (`0x71e22a`).
+            let held_pose = special.filter(|sp| {
+                !claimed
+                    && !settled
+                    && !stands
+                    && !first_stand
+                    && matches!(sp, select::Special::Pose(_))
+            });
+            if let Some(sp) = held_pose {
+                play_requested(
+                    &mut drv.arm,
+                    tr,
+                    player,
+                    anims,
+                    sp.loop_id(),
+                    true,
+                    relaxed,
+                    1.0,
+                    catalog,
+                    rng,
+                    &mut drv.loop_window,
+                    override_id,
+                    override_raw,
+                );
+                drv.mode = Mode::Looping(sp);
+                drv.gait = None;
+            } else if let Some(sp) = special.filter(|_| !claimed && !settled) {
                 drv.mode = enter_special(
                     &mut drv.arm,
                     sp,
@@ -925,7 +1030,10 @@ pub(super) fn run(
                 ) {
                     turning.flags &= !(move_flags::LEFT | move_flags::RIGHT);
                 }
-                let base = base_candidates(&turning, walk, ready, ranged_load, state_anim);
+                // A seat's upper anim over no lower one is a base pick behind the state emote
+                // (`0x724653`): only a lower one moves it onto the torso (`0x738e7d`-`0x738e86`).
+                let idle = state_anim.or(seat_upper.map(|(id, _)| id));
+                let base = base_candidates(&turning, walk, ready, ranged_load, idle);
                 let cands = base.as_slice();
                 // The stationary cast/channel pin (`[unit+0xb4]`), full-body over the Ready and
                 // state-emote idles; a held cast splits onto the torso on `0x2e0000f`
@@ -1097,6 +1205,8 @@ pub(super) fn run(
                             || target == select::LOOT
                             || Some(target) == cast_start
                             || Some(target) == seat_once
+                            || state_anim.is_none()
+                                && seat_upper.is_some_and(|(id, once)| once && id == raw)
                             || Some(raw) == load_pick && kit.is_none() && seat_pose.is_none()
                             || select::is_submerge_oneshot(target)
                         {

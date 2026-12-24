@@ -183,6 +183,18 @@ fn unset_key_bone(drv: &mut AnimDriver, player: &mut AnimationPlayer) {
     }
 }
 
+/// Spends the seat's starts whose bone's anim ended or was cut (`0x7484e0`): the bone's own under a
+/// seat that holds the base with an upper anim left, else both (`0x74854d`).
+fn spend_seat_starts(drv: &mut AnimDriver) {
+    let [base, key] = std::mem::take(&mut drv.arm.ended);
+    let Some(seat) = drv.seat else {
+        return;
+    };
+    let both = !seat.holds_base() || seat.upper_anim(drv.seat_upper_spent).is_none();
+    drv.seat_lower_spent |= base || key && both;
+    drv.seat_upper_spent |= key || base && both;
+}
+
 /// The cross-fade's λ this frame, decaying 1 → 0 over the window.
 fn fade_lambda(f: &OverlayFade) -> f32 {
     select::blend_lambda(if f.total > 0.0 { f.left / f.total } else { 0.0 })
@@ -270,6 +282,8 @@ fn transplant_up(
         node: upper,
         id,
         looping: false,
+        passes: 1,
+        picked: false,
     });
     drv.arm.arm(Bone::Key, id, None);
     if benilla_assets::trace::enabled() {
@@ -958,19 +972,14 @@ fn drive_unit(
     let seat = seat_pose.copied().filter(|_| !dead);
     // A passenger's ride loop on this vehicle's base.
     let ride = seat_loop.and_then(crate::vehicle::VehicleSeatLoop::active_anim);
-    if seat.is_some() {
-        mv.stand_state = 0;
-    }
     let mut seat_left = None;
-    if seat != drv.seat {
-        // A new seat state clears the start flags and resets a seat-upper start overlay
-        // (`0x7489c0`). An exit's end runs `0x74b9c0` while alive (`0x748d0d`): on the ground or
+    let seat_changed = seat != drv.seat;
+    if seat_changed {
+        // A new seat state clears the start flags (`0x748e4a`) and a living unit's key bone
+        // (`0x748cdc`). An exit's end runs `0x74b9c0` while alive (`0x748d0d`): on the ground or
         // under the seat's forcing flag it plays its anim, a run's JumpEnd as JumpLandRun; else
         // Fall 40 in a fall and the swim idle 41 swimming.
-        if drv
-            .overlay
-            .is_some_and(|ov| !ov.looping && drv.seat.and_then(|s| s.upper[0]) == Some(ov.id))
-        {
+        if drv.overlay.is_some_and(|ov| !dead || ov.picked) {
             retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
         }
         let left = drv.seat.filter(|s| s.exits || s.end.is_some());
@@ -1000,7 +1009,9 @@ fn drive_unit(
         drv.seat = seat;
         drv.seat_lower_spent = false;
         drv.seat_upper_spent = false;
+        drv.arm.ended = [false; 2];
     }
+    spend_seat_starts(&mut drv);
     let seat_tier = |id: u16| match catalog.filter(|_| anim_tier != 0) {
         Some(cat) => anims.resolve_tier(id, anim_tier, cat),
         None => id,
@@ -1016,11 +1027,13 @@ fn drive_unit(
             }
         }
     }
-    // The base's seat anim: the start until it plays out, then the loop (`0x747b20`); an exit's
-    // end once, after.
+    // The base's seat anim: the start until it ends or is cut, then the loop (`0x747b20`); an
+    // exit's end once, after. A start spent by the torso's end plays on (`0x74854d`).
+    let gait = drv.gait;
+    let runs = |s: &u16| gait == Some(seat_tier(*s));
     let lower_start = seat
         .and_then(|s| s.lower[0])
-        .filter(|_| !drv.seat_lower_spent);
+        .filter(|s| !drv.seat_lower_spent || runs(s));
     if let Some(start) = lower_start.or(drv.seat_end) {
         let start_id = seat_tier(start);
         // Only a clip the model lacks altogether is spent at once; a resolved clip (including a
@@ -1037,9 +1050,27 @@ fn drive_unit(
             drv.gait = None;
         }
     }
+    // The upper anim of a seat without a lower one is the base's (`0x7485b0`), its start once.
+    let upper_only = seat.filter(|s| !s.holds_base());
+    if let Some(start) = upper_only.and_then(|s| s.upper[0]).map(seat_tier) {
+        let missing = anims.find(resolved(anims, start, catalog).id).is_none();
+        if !drv.seat_upper_spent
+            && (missing
+                || drv.gait == Some(start) && oneshot_finished(&player, anims, start, catalog))
+        {
+            drv.seat_upper_spent = true;
+            drv.gait = None;
+        }
+    }
+    let seat_upper = upper_only.and_then(|s| {
+        let id = s.upper_anim(drv.seat_upper_spent)?;
+        Some((id, !drv.seat_upper_spent && s.upper[0] == Some(id)))
+    });
+    let gait = drv.gait;
+    let runs = |s: &u16| gait == Some(seat_tier(*s));
     let seat_once = seat
         .and_then(|s| s.lower[0])
-        .filter(|_| !drv.seat_lower_spent)
+        .filter(|s| !drv.seat_lower_spent || runs(s))
         .or(drv.seat_end.filter(|_| seat.is_none()));
     let seat_pose = seat_once.or_else(|| seat.and_then(|s| s.lower[1]));
     let seat_once = seat_once.map(seat_tier);
@@ -1202,7 +1233,8 @@ fn drive_unit(
     // was refused, a stand state already stored at its loop.
     let thawed = std::mem::replace(&mut drv.arm.frozen, frozen) && !frozen;
     if (drv.arm.leave_ride(ride.is_some()) || thawed) && !drv.arm.closed() {
-        let pose = current_special(&mv, false).filter(|s| matches!(s, select::Special::Pose(_)));
+        let pose = current_special(&mv, false)
+            .filter(|s| matches!(s, select::Special::Pose(_)) && seat_pose.is_none());
         drv.mode = match (pose, drv.mode) {
             (Some(sp), Mode::Entering(at) | Mode::Looping(at)) if sp == at => drv.mode,
             (Some(sp), _) => Mode::Entering(sp),
@@ -1438,7 +1470,16 @@ fn drive_unit(
     };
     // The chain calls loot before standState, after the fall stage: a looting unit kneels
     // rather than sits, but still jumps.
-    let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
+    // A seat's lower anim keeps the base from a stand state too (`0x738e47`).
+    let is_pose = |s: &select::Special| matches!(s, select::Special::Pose(_));
+    let special = special.filter(|s| !((looting || seat_pose.is_some()) && is_pose(s)));
+    if seat_pose.is_some()
+        && matches!(&drv.mode,
+            Mode::Entering(s) | Mode::Looping(s) | Mode::Exiting(s, _) if is_pose(s))
+    {
+        drv.mode = Mode::Gait;
+        drv.gait = None;
+    }
 
     // ── Sheath state: the committed cache (`[+0xd40]`), not the descriptor byte, adopting the byte
     // whenever it changes. Every sheath-state set snaps except the manual toggle's, whose ceremony
@@ -1538,7 +1579,7 @@ fn drive_unit(
         cast_anim: cast_hold.is_some(),
         channeling: store.is_some_and(|s| s.0.unit_channel_spell() != 0),
         attacking: engaged,
-        seated_lower: seat.is_some_and(|p| p.seated_lower),
+        seated_lower: seat.is_some_and(|p| p.holds_base()),
     };
     // ── This frame's one-shots, each routed per play from live state (`route_oneshot`): masked
     // onto the SpineLow overlay beside `mode`, or full-body on the base track. A wound is a
@@ -1830,6 +1871,8 @@ fn drive_unit(
                 node,
                 id,
                 looping: false,
+                passes: 1,
+                picked: false,
             });
             drv.arm.arm(Bone::Key, id, catalog);
             masked_played = true;
@@ -2132,6 +2175,8 @@ fn drive_unit(
     let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
     // One play arms the torso, then the base (`0x73954e`, `0x739572`), so the lock is asked once.
     let before = drv.arm;
+    drv.repicked = None;
+    drv.arm.armed = false;
     let frame = mode::Frame {
         entity,
         anims,
@@ -2146,6 +2191,7 @@ fn drive_unit(
         kit_override: kit_override.filter(|_| !mounted),
         seat_pose,
         seat_once,
+        seat_upper,
         load_pick,
         looting: looting && !casting_over_movement,
         engaged,
@@ -2177,6 +2223,15 @@ fn drive_unit(
         moved,
     };
     mode::run(frame, &mut drv, &mut tr, &mut player, rng);
+    // A state change picks (`0x748e58`), as the base's own end does (`0x73ba72`).
+    if drv.repicked.is_none() && (seat_changed || drv.arm.armed) {
+        drv.repicked = Some(drv.anim_stand_state);
+    }
+    drv.arm.armed |= before.armed;
+    // The starts are clear again after the state change's own plays (`0x748e63`).
+    if seat_changed {
+        drv.arm.ended = [false; 2];
+    }
     // A pick still owed reads the halt's move on the next pass.
     if !(drv.mode == Mode::Gait && drv.gait.is_none()) {
         drv.halted_walk = None;
@@ -2206,33 +2261,38 @@ fn drive_unit(
 
     // ── Masked one-shot completion: a finished overlay is not stopped but faded to rest, its held
     // final frame cross-fading onto the base over 150 ms.
+    // Over a seat's lower anim the end picks what is next (`0x737c85`), held until then.
+    let mut torso_ended = false;
     if let Some(ov) = drv.overlay {
-        let seat_upper_start_active =
-            !ov.looping && drv.seat.and_then(|s| s.upper[0]) == Some(ov.id);
-        let done = if ov.looping {
-            false // a cast-hold loop: the hold block below owns its release
-        } else if !seat_upper_start_active
-            && find_resolved(anims, ov.id, catalog).is_some_and(|c| c.looping)
-        {
-            // A hold-less looping clip (a kit's seated eat/drink) releases on movement; the
-            // reference's release for this case is untraced. A Special does not release it:
-            // a jump is a bone-0 play and leaves the key bone alone.
-            moving && !drv.arm.closed()
+        let state = player.animation(ov.node);
+        if split.seated_lower {
+            torso_ended = !drv.arm.frozen
+                && state
+                    .is_none_or(|a| a.is_finished() || ov.looping && a.completions() >= ov.passes);
+            if torso_ended {
+                drv.arm.end(Bone::Key);
+            }
         } else {
-            player.animation(ov.node).is_none_or(|a| a.is_finished())
-        };
-        if done {
-            // The seat's torso start played out: its loop takes the torso next (`0x7484e0`).
-            if seat_upper_start_active {
-                drv.seat_upper_spent = true;
+            let done = if ov.looping {
+                false // a cast-hold loop: the hold block below owns its release
+            } else if find_resolved(anims, ov.id, catalog).is_some_and(|c| c.looping) {
+                // A hold-less looping clip (a kit's eat/drink) releases on movement; the
+                // reference's release for this case is untraced. A Special does not release it:
+                // a jump is a bone-0 play and leaves the key bone alone.
+                moving && !drv.arm.closed()
+            } else {
+                state.is_none_or(|a| a.is_finished())
+            };
+            if done {
+                // Freeze on the final frame: the snapshot clamps to `seq.end`.
+                if let Some(a) = player.animation_mut(ov.node) {
+                    a.set_speed(0.0);
+                }
+                retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
             }
-            // Freeze on the final frame: the snapshot clamps to `seq.end`.
-            if let Some(a) = player.animation_mut(ov.node) {
-                a.set_speed(0.0);
-            }
-            retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
         }
     }
+    spend_seat_starts(&mut drv);
 
     // ── The moving cast hold: a caster that translates, swims, flies or rises (`0x2e0000f`,
     // `0x723fe0`) loops the
@@ -2254,92 +2314,126 @@ fn drive_unit(
                 .find(dir.id)
                 .and_then(|c| c.upper_node.map(|node| (h.anim_id, id, node, c, dir)))
         });
-    // With no hold, a seated passenger's torso takes the seat's upper anim (`0x747bd0`), the pick
-    // the base chooser ends on (`0x724500`) moved onto the torso over the seat's base
-    // (`0x7385c0`): its start once, then its loop. A one-shot on the key bone wins while it plays.
-    let mut seat_upper_start = drv
-        .seat
-        .and_then(|s| s.upper[0])
-        .filter(|_| !drv.seat_upper_spent && kit_hold.is_none());
-    if let Some(start) = seat_upper_start {
-        let dir = resolved(anims, start, catalog);
-        let unusable = anims.find(dir.id).is_none_or(|c| c.upper_node.is_none());
-        if unusable {
-            drv.seat_upper_spent = true;
-            seat_upper_start = None;
-        }
-    }
-    let seat_upper = drv
-        .seat
-        .and_then(|s| seat_upper_start.or(s.upper[1]))
-        .filter(|_| kit_hold.is_none())
-        .and_then(|id| {
-            let dir = resolved(anims, id, catalog);
-            anims
-                .find(dir.id)
-                .and_then(|c| c.upper_node.map(|node| (id, id, node, c, dir)))
-        });
-    let seat_upper_once = seat_upper
-        .map(|(id, ..)| id)
-        .filter(|&id| Some(id) == seat_upper_start);
-    // A seated passenger's own picks go ahead of the seat's upper anim, the loot kneel ahead of the
-    // cast hold too (`0x724280`, `0x724330`).
-    let seated_pick = mode::seated_pick(&frame, &drv)
-        .filter(|_| split.seated_lower)
-        .and_then(|(raw, once)| {
+    if split.seated_lower {
+        // The chooser's pick goes on the torso over the seat's lower anim (`0x738e88`-`0x738edb`):
+        // at a base play, which leaves the torso to a Stand or no anim (`0x738ec3`) and asks the
+        // base's lock, and at the torso's own end, past both (`0x737bd0`).
+        let clip_of = |raw: u16| {
             let id = play::base_play_id(seat_tier(raw), override_id, catalog);
             let dir = resolved(anims, id, catalog);
             let c = anims.find(dir.id)?;
-            Some(((raw, id, c.upper_node?, c, dir), once))
+            Some((raw, id, c.upper_node?, c, dir))
+        };
+        let start = drv.seat.and_then(|s| s.upper[0]);
+        drv.seat_upper_spent |= start.is_some_and(|s| clip_of(s).is_none());
+        let spent = drv.seat_upper_spent;
+        let upper = drv.seat.and_then(|s| {
+            let id = s.upper_anim(spent)?;
+            clip_of(id)?;
+            Some((id, !spent && s.upper[0] == Some(id)))
         });
-    let clamps = seated_pick.filter(|p| p.1).map(|((_, id, ..), _)| id);
-    let seated_pick = seated_pick.map(|p| p.0);
-    let loot = seated_pick.filter(|p| p.0 == select::LOOT);
-    // Any of them cuts the seat's upper start.
-    let start_playing = |ov: &Overlay| {
-        !ov.looping && !drv.seat_upper_spent && drv.seat.and_then(|s| s.upper[0]) == Some(ov.id)
-    };
-    // A whole-body model splits nothing onto the torso (`0x738aa8`) but over a seat's lower anim,
-    // which takes the base after that test (`0x738e47`-`0x738ee9`).
-    let masked_hold = loot
-        .or(masked_hold)
-        .or(seated_pick)
-        .or(seat_upper)
-        .filter(|_| !drv.arm.whole_body() || split.seated_lower);
-    match (masked_hold, drv.overlay) {
-        (Some((raw, id, node, c, dir)), prior)
-            if prior.is_none_or(|ov| ov.id != id && (ov.looping || start_playing(&ov)))
-                && !before.refuses(raw, catalog) =>
-        {
-            // Free slot or a stale hold loop: a blended key-bone re-arm.
-            retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
-            let once = seat_upper_once == Some(id);
-            let active = player.play(node);
-            active.replay();
-            if once || clamps == Some(id) {
-                active.set_repeat(bevy::animation::RepeatAnimation::Never);
-            } else {
-                active.repeat();
-            }
-            active.set_weight(0.0); // the fade upkeep raises it this same frame
-            if dir.dir_flags != 0 {
-                dir.apply(active, 1.0, c.duration);
-            }
-            // A seat start ends as a one-shot does, and its end hands the torso to the loop.
-            drv.overlay = Some(Overlay {
-                node,
-                id,
-                looping: !once,
+        let playing = drv.overlay.map(|ov| ov.id);
+        let prev = drv.repicked.take();
+        if torso_ended || prev.is_some() {
+            // A way down's end is no longer that way down: 12340 reads it as still playing and sits
+            // down again for ever (`0x71e233`, `0x8267e0`).
+            let torso = playing.filter(|&id| !(torso_ended && id == 96));
+            let prev = prev.filter(|_| !torso_ended).unwrap_or(mv.stand_state);
+            let pick = mode::seated_pick(&frame, &drv, prev, torso, upper);
+            let play = match pick {
+                mode::TorsoPick::Hold => masked_hold.map(|h| (h, false)),
+                mode::TorsoPick::Play { raw, once } => clip_of(raw).map(|p| (p, once)),
+                mode::TorsoPick::None | mode::TorsoPick::Held => None,
+            };
+            let behavior = |id: u16| select::behavior_of(id, catalog);
+            let play = play.filter(|&((raw, id, ..), _)| {
+                if torso_ended {
+                    // `0x737cfe`-`0x737d41`.
+                    upper.is_some()
+                        || select::is_upper_set(behavior(id)) && drv.playing().0 != Some(id)
+                } else {
+                    behavior(raw) != STAND
+                        && !before.refuses(raw, catalog)
+                        && playing != Some(id)
+                        && drv.overlay.is_none_or(|ov| ov.looping || ov.picked)
+                }
             });
-            drv.arm.arm(Bone::Key, id, catalog);
-            hold_played = Some(id);
+            if let Some(((_, id, node, c, dir), once)) = play {
+                let passes = rng.replay_count(c.replay);
+                let same = drv.overlay.filter(|ov| ov.id == id && ov.looping && !once);
+                let live = same.and_then(|ov| player.animation(ov.node));
+                if let Some(run) = live.map(|a| a.completions()) {
+                    // The same loop runs on into its next passes.
+                    drv.overlay = same.map(|ov| Overlay {
+                        passes: run + passes,
+                        ..ov
+                    });
+                } else {
+                    retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
+                    let active = player.play(node);
+                    active.replay();
+                    if once {
+                        active.set_repeat(bevy::animation::RepeatAnimation::Never);
+                    } else {
+                        active.repeat();
+                    }
+                    active.set_speed(1.0);
+                    active.set_weight(0.0); // the fade upkeep raises it this same frame
+                    if dir.dir_flags != 0 {
+                        dir.apply(active, 1.0, c.duration);
+                    }
+                    drv.overlay = Some(Overlay {
+                        node,
+                        id,
+                        looping: !once,
+                        passes,
+                        picked: true,
+                    });
+                    hold_played = Some(id);
+                }
+                if torso_ended {
+                    drv.arm.arm_after_end(id);
+                } else {
+                    drv.arm.arm(Bone::Key, id, catalog);
+                }
+            } else if torso_ended && pick != mode::TorsoPick::Held {
+                // The key bone is unset (`0x737dbf`).
+                retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
+            }
         }
-        (None, Some(ov)) if ov.looping && !drv.arm.closed() => {
-            // The hold ended or the unit stopped: fade to rest. The reference's release of a
-            // looping hold is untraced.
-            retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
+    } else {
+        // A whole-body model splits nothing onto the torso (`0x738aa8`).
+        match (masked_hold.filter(|_| !drv.arm.whole_body()), drv.overlay) {
+            (Some((raw, id, node, c, dir)), prior)
+                if prior.is_none_or(|ov| ov.id != id && ov.looping)
+                    && !before.refuses(raw, catalog) =>
+            {
+                // Free slot or a stale hold loop: a blended key-bone re-arm.
+                retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
+                let active = player.play(node);
+                active.replay();
+                active.repeat();
+                active.set_weight(0.0); // the fade upkeep raises it this same frame
+                if dir.dir_flags != 0 {
+                    dir.apply(active, 1.0, c.duration);
+                }
+                drv.overlay = Some(Overlay {
+                    node,
+                    id,
+                    looping: true,
+                    passes: rng.replay_count(c.replay),
+                    picked: false,
+                });
+                drv.arm.arm(Bone::Key, id, catalog);
+                hold_played = Some(id);
+            }
+            (None, Some(ov)) if ov.looping && !drv.arm.closed() => {
+                // The hold ended or the unit stopped: fade to rest. The reference's release of a
+                // looping hold is untraced.
+                retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
+            }
+            _ => {}
         }
-        _ => {}
     }
     // The cross-fade advances last, after every arm and release, as the reference's kernel runs λ
     // after the frame's animation play calls.

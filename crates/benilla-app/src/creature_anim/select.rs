@@ -704,6 +704,42 @@ fn claimed_candidates(
     }
 }
 
+/// The stand-state stage (`0x71e1f0`) from the state `prev` the last pick stored, `torso` playing:
+/// `None` where it does not claim the pick, `Some(None)` where it claims it with no anim.
+pub(super) fn stand_pick(
+    prev: u8,
+    stand: u8,
+    torso: Option<u16>,
+    swimming: bool,
+    has_death_start: bool,
+) -> Option<Option<u16>> {
+    let from_stand = prev == 0;
+    Some(Some(match stand {
+        // `0x71e2d3`: the way up.
+        0 => match prev {
+            1 => 98,
+            3 => 101,
+            8 => 116,
+            _ => return None,
+        },
+        1 if from_stand || torso == Some(96) => 96, // `0x71e22a`
+        1 => 97,
+        3 => 99 + u16::from(!from_stand),    // `0x71e24d`
+        4..=6 => 98 + u16::from(stand),      // `0x71e27a`-`0x71e288`
+        7 if prev == 7 => return Some(None), // `0x71e29f`
+        7 if swimming => 132,
+        7 if has_death_start => 472,
+        7 => 6,
+        8 => 114 + u16::from(!from_stand), // `0x71e28f`
+        _ => return None,
+    }))
+}
+
+/// Whether a stand-state pick is a way down or up or a fall dead, played once.
+pub(super) fn is_stand_change(id: u16) -> bool {
+    matches!(id, 6 | 96 | 98 | 99 | 101 | 114 | 116 | 132 | 472)
+}
+
 /// The local auto-repeat standing idle by the ranged item's subclass.
 pub(super) fn ranged_load_anim(ranged: Option<(u8, u8)>) -> u16 {
     match ranged {
@@ -1005,7 +1041,7 @@ pub(super) fn is_airborne(behavior: u16) -> bool {
 }
 
 /// The upper set (`0x71d800`), the BehaviorIDs that may play on the key bone.
-fn is_upper_set(behavior: u16) -> bool {
+pub(super) fn is_upper_set(behavior: u16) -> bool {
     matches!(behavior,
         2 | 8..=10 | 14..=36 | 46..=49 | 51..=74 | 76..=78 | 80..=90 | 105..=113 | 117 | 118
         | 122..=125 | 128..=130 | 133 | 134 | 136..=138 | 153..=156 | 185 | 186 | 195

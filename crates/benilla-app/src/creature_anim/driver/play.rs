@@ -82,6 +82,8 @@ pub(crate) struct BaseArm {
     pub(super) mount: bool,
     /// Whether the base was armed this pass.
     pub(super) armed: bool,
+    /// The [`Bone`]s whose anim ended or was cut since last taken, which spends a seat's starts.
+    pub(super) ended: [bool; 2],
     /// The model's clock is stopped (`[model+0x64]`, `0x735dd0`).
     pub(super) frozen: bool,
     /// Bit `0x4000000` of `[vehicle+0x58]`: a seat's anim plays on the base (`0x756fee`).
@@ -99,6 +101,7 @@ impl Default for BaseArm {
             display: None,
             mount: false,
             armed: false,
+            ended: [false; 2],
             frozen: false,
             seat: None,
         }
@@ -199,6 +202,12 @@ impl BaseArm {
         self.armed |= bone == Bone::Base;
     }
 
+    /// `id` played on the key bone at its last anim's end, past the helper (`0x737ece`): no bit.
+    pub(super) fn arm_after_end(&mut self, id: u16) {
+        self.end(Bone::Key);
+        self.held[Bone::Key as usize] = Some((id, 0));
+    }
+
     /// The end of `bone`'s sequence: its bit clears (`0x73bd2e`-`0x73be6d`), and the latch goes
     /// unless a bone still holds its anim (`0x73bc81`-`0x73bcfa`).
     pub(super) fn end(&mut self, bone: Bone) {
@@ -209,6 +218,7 @@ impl BaseArm {
             return;
         };
         self.bits &= !bit;
+        self.ended[bone as usize] = true;
         if !self
             .held
             .iter()
@@ -238,8 +248,8 @@ impl BaseArm {
     /// The held Birth or Submerge whose end is awaited.
     pub(super) fn held(&self) -> Option<u16> {
         self.held[Bone::Base as usize]
+            .filter(|&(_, bit)| bit & (BIRTH_HOLD | SUBMERGE_HOLD) != 0)
             .map(|(id, _)| id)
-            .filter(|_| self.holds())
     }
 
     /// Whether `0x400008` is set, so the submerge stage claims the pick with no id (`0x71dffc`).
@@ -308,7 +318,7 @@ pub(super) fn end_finished(
     if drv.overlay.is_some_and(|ov| {
         player
             .animation(ov.node)
-            .is_none_or(|a| a.is_finished() || ov.looping && a.completions() > 0)
+            .is_none_or(|a| a.is_finished() || ov.looping && a.completions() >= ov.passes)
     }) {
         drv.arm.end(Bone::Key);
     }

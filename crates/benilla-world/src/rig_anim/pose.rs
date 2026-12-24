@@ -222,6 +222,37 @@ pub struct KeyBoneAnim {
 #[component(storage = "SparseSet")]
 pub struct KeyBoneAnims {
     pub slots: Vec<KeyBoneAnim>,
+    /// The loops claimed on a key bone, each by its passenger: another anim on the bone cuts one and
+    /// its end brings it back (`0x747980`).
+    rides: Vec<KeyBoneRide>,
+}
+
+impl KeyBoneAnim {
+    /// The end of an anim over a claimed bone brings the ride loop back (`0x757396`).
+    /// 12340 bug, not kept: `0x7573c7` replays the ended anim in the loop's place.
+    fn resume(&mut self, rides: &[KeyBoneRide]) {
+        let ride = rides.iter().rfind(|r| r.key_bone == self.key_bone);
+        if let Some(r) = ride.filter(|_| self.finished) {
+            *self = Self {
+                clip: r.clip,
+                elapsed: 0.0,
+                prev_elapsed: 0.0,
+                duration: r.duration,
+                looping: true,
+                finished: false,
+                ..*self
+            };
+        }
+    }
+}
+
+/// A passenger's claim on a key bone (`0x756d10`) and the loop it plays there.
+#[derive(Clone, Copy, Debug)]
+struct KeyBoneRide {
+    rider: Entity,
+    key_bone: u8,
+    clip: usize,
+    duration: f32,
 }
 
 impl KeyBoneAnims {
@@ -243,9 +274,36 @@ impl KeyBoneAnims {
         }
     }
 
-    /// Clear `key_bone`'s slot (`0x735820`).
-    pub fn stop(&mut self, key_bone: u8) {
-        self.slots.retain(|s| s.key_bone != key_bone);
+    /// `rider`'s ride loop: played at once (`0x748f91`), then claimed on its bone (`0x748fb5`).
+    pub fn ride(&mut self, rider: Entity, key_bone: u8, clip: usize, duration: f32) {
+        self.play(key_bone, clip, duration, true);
+        self.rides.retain(|r| r.rider != rider);
+        self.rides.push(KeyBoneRide {
+            rider,
+            key_bone,
+            clip,
+            duration,
+        });
+    }
+
+    /// `rider`'s own exit anim plays on `key_bone`: its ride's claim there goes, the anim plays on
+    /// (`0x7479e0`).
+    pub fn forget_ride(&mut self, rider: Entity, key_bone: u8) {
+        self.rides
+            .retain(|r| r.rider != rider || r.key_bone != key_bone);
+    }
+
+    /// `rider` leaves its ride (`0x7577e0`): the bone stops, unless another claims it or listens to
+    /// an enter or exit anim there.
+    pub fn end_ride(&mut self, rider: Entity) {
+        let Some(at) = self.rides.iter().position(|r| r.rider == rider) else {
+            return;
+        };
+        let kb = self.rides.remove(at).key_bone;
+        if !self.rides.iter().any(|r| r.key_bone == kb) {
+            self.slots
+                .retain(|s| s.key_bone != kb || !(s.looping || s.finished));
+        }
     }
 
     /// Look up the slot for `key_bone`.
@@ -362,7 +420,8 @@ pub(super) fn pose_one(
     });
     // Per-key-bone overrides (`0x756f80`) layer onto their key bone's subtree.
     if let Some(mut key_bones) = key_bones {
-        for slot in &mut key_bones.slots {
+        let KeyBoneAnims { slots, rides } = &mut *key_bones;
+        for slot in slots {
             let Some(dt) = step else {
                 // Held: the slot re-layers at its clock.
                 if slot.finished && !slot.looping {
@@ -383,6 +442,7 @@ pub(super) fn pose_one(
                     slot.finished = true;
                 }
             }
+            slot.resume(rides);
             if slot.finished && !slot.looping {
                 continue;
             }
@@ -505,6 +565,48 @@ mod tests {
     use bevy::animation::{animated_field, AnimatedBy, AnimationClip};
 
     use super::*;
+
+    /// A ride loop on a key bone comes back after another passenger's anim there and stops as its
+    /// rider leaves (`0x7577e0`), but not under another's claim or a playing anim; the rider's own
+    /// exit anim there takes the claim (`0x7479e0`).
+    #[test]
+    fn a_key_bones_ride_loop_lasts_until_its_rider_leaves() {
+        let [a, b] = [1, 2].map(|i| Entity::from_raw_u32(i).unwrap());
+        let playing = |k: &KeyBoneAnims| k.get(4).map(|s| (s.clip, s.looping));
+        let ends = |k: &mut KeyBoneAnims| {
+            let KeyBoneAnims { slots, rides } = k;
+            slots[0].finished = true;
+            slots[0].resume(rides);
+        };
+        let mut k = KeyBoneAnims::default();
+        k.ride(a, 4, 7, 1.0);
+        assert_eq!(playing(&k), Some((7, true)));
+        k.play(4, 8, 1.0, false);
+        assert_eq!(playing(&k), Some((8, false)), "another's enter cuts it");
+        ends(&mut k);
+        assert_eq!(playing(&k), Some((7, true)), "and it comes back");
+        assert!(!k.get(4).unwrap().finished);
+        k.ride(b, 4, 9, 1.0);
+        k.end_ride(b);
+        assert_eq!(playing(&k), Some((9, true)), "claimed by another");
+        k.end_ride(a);
+        assert_eq!(playing(&k), None);
+
+        k.ride(a, 4, 7, 1.0);
+        k.play(4, 8, 1.0, false);
+        k.end_ride(a);
+        assert_eq!(playing(&k), Some((8, false)), "an enter plays on");
+        ends(&mut k);
+        assert_eq!(playing(&k), Some((8, false)), "with nothing after it");
+
+        k.ride(a, 4, 7, 1.0);
+        k.forget_ride(a, 5);
+        k.play(4, 8, 1.0, false);
+        k.forget_ride(a, 4);
+        k.end_ride(a);
+        ends(&mut k);
+        assert_eq!(playing(&k), Some((8, false)), "its own exit");
+    }
 
     #[derive(Clone, Default)]
     struct ClipSpec {
