@@ -382,9 +382,9 @@ impl Creatures {
             .map(|m| (m.blood_display, m.blood_model))
     }
 
-    /// A built display's booth framing (model-local, pre-scale): its authored cameras, index 0 of
-    /// `cameraLookup` for the round portrait and raw index 1 for a `<PlayerModel>` pane, with each
-    /// path's fallback for a model that has none.
+    /// A built display's booth framing (model-local, pre-scale): its authored cameras, `cameraLookup`
+    /// 0 for the round portrait and 1 for a `<PlayerModel>` pane, with each path's fallback for a
+    /// model that has none.
     pub(crate) fn display_anchors(
         &self,
         display_id: u32,
@@ -393,11 +393,10 @@ impl Creatures {
         dm.parts.as_ref()?; // not yet built
         Some(crate::portrait::PortraitAnchors {
             camera: dm.portrait_camera,
+            camera_rejected: dm.portrait_camera_rejected,
             pane_camera: dm.pane_camera,
             bbox_center: dm.bake_center_local,
-            head: crate::portrait::head_anchor(&dm.skeleton, &dm.attachments),
-            pivot_height: dm.pivot_height_local,
-            ground_radius: dm.ground_radius_local,
+            stand_sphere: dm.idle_seq_bounds.unwrap_or_default(),
         })
     }
 

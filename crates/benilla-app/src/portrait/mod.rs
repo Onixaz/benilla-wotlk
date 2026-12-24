@@ -38,7 +38,7 @@ use benilla_assets::materials::WowModelMaterial;
 
 mod framing;
 pub(crate) use framing::{
-    attachment_point, head_anchor, pane_projection, PortraitAnchors, WowPortraitProjection,
+    attachment_point, pane_projection, PortraitAnchors, WowPortraitProjection,
 };
 use framing::{body_frame, frame, PORTRAIT_FOV};
 mod booth;
@@ -697,11 +697,11 @@ fn booth_anchors(
     let Some(display_id) = display_id else {
         return Some(PortraitAnchors {
             camera: None,
+            camera_rejected: false,
             pane_camera: None,
             bbox_center: Vec3::ZERO,
-            head: None,
-            pivot_height: 0.0,
-            ground_radius: 0.0,
+            // No model to take a sphere from: a person's.
+            stand_sphere: (Vec3::Y, 1.0),
         });
     };
     creatures?.display_anchors(display_id)
@@ -711,14 +711,13 @@ fn booth_anchors(
 fn log_frame(token: &str, a: &PortraitAnchors, cam: &Transform) {
     if booth_log() {
         eprintln!(
-            "[booth] {token} frame eye=({:.3},{:.3},{:.3}) authored_cam={} pivot={:.3} head_y={:.3} gr={:.3}",
+            "[booth] {token} frame eye=({:.3},{:.3},{:.3}) authored_cam={} rejected={} stand_sphere={:?}",
             cam.translation.x,
             cam.translation.y,
             cam.translation.z,
             a.camera.is_some(),
-            a.pivot_height,
-            a.head.map_or(f32::NAN, |h| h.y),
-            a.ground_radius,
+            a.camera_rejected,
+            a.stand_sphere,
         );
     }
 }

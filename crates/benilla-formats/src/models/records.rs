@@ -139,7 +139,7 @@ pub fn parse_m2_lights(model: &M2Model) -> Vec<M2Light> {
 /// the bake takes camera `cameraLookup[0]` and builds `lookAt(position, target, up-from-roll)` with
 /// the diagonal-FOV perspective (half-angle `(fov/2)/√(aspect²+1)`) at a fixed 4:3, a vertical
 /// half-angle of `0.3·fov`, with nothing on top. Model space, radians.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct M2PortraitCamera {
     /// The diagonal opening angle, not fovy.
     pub fov: f32,
@@ -151,18 +151,61 @@ pub struct M2PortraitCamera {
     pub roll: f32,
 }
 
-/// The portrait camera, `cameraLookup[0]` into the camera table as the reference selects it;
-/// `None` without one, the `0xffff` sentinel included.
-pub fn parse_m2_portrait_camera(model: &M2Model) -> Option<M2PortraitCamera> {
-    let idx = *model.camera_lookup.first()? as usize;
-    parse_m2_camera(model, idx)
+/// A camera picked by its role, as the reference's `0x8278e0` and `0x827960` pick it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum M2CameraPick {
+    /// `cameraLookup` has no entry for the role: past its end, or the `0xffff` sentinel.
+    Unlisted,
+    /// Listed, but the loader rejected the record ([`accepted_cameras`]).
+    Rejected,
+    Camera(M2PortraitCamera),
+}
+
+impl M2CameraPick {
+    pub fn camera(self) -> Option<M2PortraitCamera> {
+        match self {
+            Self::Camera(c) => Some(c),
+            Self::Unlisted | Self::Rejected => None,
+        }
+    }
+}
+
+/// How many leading camera records the reference's loader (`0x833520`) creates: it stops at the
+/// first whose fov is outside (0, π) or whose near clip is not below its far clip, and every
+/// record from there on has no camera.
+fn accepted_cameras(model: &M2Model) -> usize {
+    model
+        .cameras
+        .iter()
+        .take_while(|c| c.fov > 0.0 && c.fov < std::f32::consts::PI && c.far_clip > c.near_clip)
+        .count()
+}
+
+fn pick_camera(model: &M2Model, role: usize) -> M2CameraPick {
+    match model.camera_lookup.get(role) {
+        None | Some(0xffff) => M2CameraPick::Unlisted,
+        Some(&i) => parse_m2_camera(model, usize::from(i))
+            .map_or(M2CameraPick::Rejected, M2CameraPick::Camera),
+    }
+}
+
+/// The unit portrait's camera, `cameraLookup[0]`.
+pub fn parse_m2_portrait_camera(model: &M2Model) -> M2CameraPick {
+    pick_camera(model, 0)
+}
+
+/// A `<PlayerModel>` pane's camera, `cameraLookup[1]` (`0x5974a0`). `None` when unlisted or
+/// rejected: the widget tests the camera itself, and builds its fixed one for both.
+pub fn parse_m2_pane_camera(model: &M2Model) -> Option<M2PortraitCamera> {
+    pick_camera(model, 1).camera()
 }
 
 /// One camera record by table index, the glue screens' `Model:SetCamera(idx)` path: their one
 /// camera has the `0xffff` sentinel in its lookup slot, so the client indexes the table directly.
-/// Key 0 of each track; a moving camera is sampled through [`M2PaneCamera::at`].
+/// Key 0 of each track; a moving camera is sampled through [`M2PaneCamera::at`]. `None` for a
+/// record the loader rejects.
 pub fn parse_m2_camera(model: &M2Model, index: usize) -> Option<M2PortraitCamera> {
-    let cam = model.cameras.get(index)?;
+    let cam = model.cameras[..accepted_cameras(model)].get(index)?;
     let base_plus_key = |base: [f32; 3], track: &benilla_m2::M2Vec3SplineTrack| {
         let k = track.keys.first().map_or([0.0; 3], |(_, k)| k.value);
         [base[0] + k[0], base[1] + k[1], base[2] + k[2]]
@@ -321,11 +364,10 @@ impl M2PaneCamera {
     }
 }
 
-/// The whole camera table in file order, the index space of `Model:SetCamera(n)`; empty for most
-/// models.
+/// The camera table in file order up to the first rejected record, the index space of
+/// `Model:SetCamera(n)`; empty for most models.
 pub fn parse_m2_pane_cameras(model: &M2Model) -> Vec<M2PaneCamera> {
-    model
-        .cameras
+    model.cameras[..accepted_cameras(model)]
         .iter()
         .map(|cam| {
             let key0 = |t: &benilla_m2::M2Vec3SplineTrack| {
