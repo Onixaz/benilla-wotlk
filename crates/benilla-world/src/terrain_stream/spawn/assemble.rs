@@ -256,15 +256,13 @@ pub fn spawn_model_entities(
             light,
             seq_owner,
             crate::model_render::Stage2::of(sub),
+            crate::model_render::batch_alpha(sub.alpha_anim.as_ref()),
         );
-        // The fade's blend twin, the cutout itself when already blended or never fading. A multiply
-        // batch (Mod, Mod2x) keeps its cutout too: it reads no alpha, so the shader fades its
-        // colour toward the blend identity, the reference's preset-5 mechanism.
-        let blend = if steady_interior_prop
-            || matches!(
-                sub.blend,
-                ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
-            ) {
+        // The blend twin of the fade or of the batch's own partial alpha, the cutout itself when
+        // already blended or nothing makes it see-through. A multiply batch (Mod, Mod2x) keeps its
+        // cutout too: it reads no alpha, and draws whole until culled.
+        let own_alpha = sub.alpha_anim.is_some() || sub.geometry.always_transparent;
+        let blend = if !needs_twin(sub.blend, !steady_interior_prop, own_alpha) {
             cutout.clone()
         } else {
             // The source blend decides the twin's cutout: only AlphaKey alpha-tests while fading.
@@ -295,6 +293,7 @@ pub fn spawn_model_entities(
                 light,
                 seq_owner,
                 crate::model_render::Stage2::of(sub),
+                crate::model_render::batch_alpha(sub.alpha_anim.as_ref()),
             )
         };
         // One classification for the census tally and the diverts, so the two cannot drift.
@@ -788,8 +787,20 @@ pub fn spawn_model_entities(
                 .on_doodad_host(arm),
             );
         }
-        // `DoodadFade` lets the fade system drive the tag; a steady interior prop never fades.
-        if !steady_interior_prop {
+        // `DoodadFade` lets the fade system drive the tag; a steady interior prop never fades, but
+        // its batch blends while its own alpha is partial.
+        if steady_interior_prop {
+            if blend != cutout {
+                commands
+                    .entity(entity)
+                    .insert(crate::model_fade::AlphaTwin {
+                        steady: cutout,
+                        blend,
+                        zfill: None, // as for any placed doodad
+                        always_transparent: sub.geometry.always_transparent,
+                    });
+            }
+        } else {
             commands.entity(entity).insert(DoodadFade {
                 size: fade.size,
                 local_center: fade_center,
@@ -941,8 +952,30 @@ fn shared_geometry(sections: &[Option<u16>]) -> Vec<bool> {
         .collect()
 }
 
+/// Whether a placed batch wants a blend twin beside its authored material: a solid one, whose
+/// placement `fades` with distance, or that is see-through of its own: its alpha can drop under 1, or
+/// its base material blends (`0x821f32`-`0x821f68`).
+fn needs_twin(blend: ModelBlend, fades: bool, own_alpha: bool) -> bool {
+    matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest) && (fades || own_alpha)
+}
+
 #[cfg(test)]
 mod tests {
+    /// A lit interior prop never fades, yet its solid batch blends at a partial alpha as any
+    /// other does; a batch that blends or multiplies is its own twin.
+    #[test]
+    fn an_interior_props_solid_batch_with_its_own_alpha_takes_a_twin() {
+        use super::{needs_twin, ModelBlend};
+        for solid in [ModelBlend::Opaque, ModelBlend::AlphaTest] {
+            assert!(needs_twin(solid, false, true), "{solid:?} indoors");
+            assert!(!needs_twin(solid, false, false), "{solid:?} at full alpha");
+            assert!(needs_twin(solid, true, false), "{solid:?} outdoors");
+        }
+        for own in [ModelBlend::Blend, ModelBlend::Mod, ModelBlend::Mod2x] {
+            assert!(!needs_twin(own, true, true), "{own:?}");
+        }
+    }
+
     use super::*;
 
     /// `World\critter\birds\Bird01.m2` (`benilla-extract animboundscan`): a 1.2 × 1.8 × 0.23 yd

@@ -43,8 +43,14 @@ pub struct MatAnim {
     /// The gseq attach anchor (secs, shared clock), stamped by the first [`sample_mat_anim`] pass:
     /// the reference snapshots the scene clock once per instance at attach (model `+0x68`).
     gseq_attach: Option<f64>,
-    /// The last sampled combined factor (colour-alpha × weight), read by the visibility authority.
+    /// The last sampled combined factor, colour-alpha × weight: the batch's whole own alpha, which
+    /// culls it and picks the pass it draws in.
     pub current: f32,
+    /// What [`Self::current`] scales the instance's alpha by in the `MeshTag`
+    /// ([`benilla_formats::AlphaAnim::instance_factor`]).
+    pub factor: f32,
+    /// The unit lane drew the batch through its blend twin for [`Self::current`] last frame.
+    pub blended: bool,
 }
 
 impl MatAnim {
@@ -56,6 +62,7 @@ impl MatAnim {
         // Seed at both clocks' 0: nothing is armed, and the gseq cursor opens at its anchor.
         let current = anim.sample(None, 0.0, 0.0);
         Self {
+            factor: anim.instance_factor(current),
             anim,
             host: None,
             seq: None,
@@ -66,6 +73,7 @@ impl MatAnim {
             doodad_lane: false,
             gseq_attach: None,
             current,
+            blended: false,
         }
     }
 
@@ -79,8 +87,14 @@ impl MatAnim {
         let mut m = Self::new(anim, now, false);
         m.drives_tag = true;
         m.seq = seq;
-        m.current = m.anim.sample(seq, 0.0, 0.0);
+        m.set(m.anim.sample(seq, 0.0, 0.0));
         m
+    }
+
+    /// Take a new sample.
+    fn set(&mut self, current: f32) {
+        self.current = current;
+        self.factor = self.anim.instance_factor(current);
     }
 
     /// Read the sequence and clock from `host`'s live `AnimationPlayer` each frame, for an effect
@@ -239,7 +253,7 @@ fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
     if m.seq != seq || m.gseq_attach.is_none() || m.current.to_bits() != current.to_bits() {
         m.seq = seq;
         m.gseq_attach = Some(attach);
-        m.current = current;
+        m.set(current);
     }
 }
 

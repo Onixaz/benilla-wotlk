@@ -780,8 +780,8 @@ type AuraParts<'w, 's> = Query<
 ///
 /// Each part gets the reference's product: the ramped aura alpha × the batch's animated colour
 /// alpha × its appear/despawn ramp, recomputed from state so a rerun cannot compound. A cutout or
-/// opaque batch ignores instance alpha, so a translucent unit's parts move to their blend material,
-/// keyed on the instance alpha alone.
+/// opaque batch ignores alpha, so a part moves to its blend material while that product is under
+/// 0.99999.
 pub(crate) fn apply_aura_alpha(
     time: Res<Time>,
     mut commands: Commands,
@@ -857,7 +857,7 @@ fn author_cards(
         };
         // From the animation's own factor, not the tag, so the card's alpha animation survives and
         // the release lands on the card's own value.
-        let authored = anim.map_or(1.0, |a| a.current);
+        let authored = anim.map_or(1.0, |a| a.factor);
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored * alpha);
         if tag.0 != bits {
             tag.0 = bits;
@@ -935,14 +935,15 @@ fn author_descendants(
                 }
                 None => 1.0,
             };
-            let combined = alpha * anim.map_or(1.0, |a| a.current) * ramp;
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, combined);
+            let (own, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
+            let combined = alpha * own * ramp;
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * factor * ramp);
             if tag.0 != bits {
                 tag.0 = bits;
             }
-            // The instance alpha alone picks the pass; the far-side-of-water axis composes on top.
+            // The whole alpha picks the pass; the far-side-of-water axis composes on top.
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(lit, benilla_world::model_render::is_partial_alpha(combined)),
                 far_side,
                 far_twins,
             )

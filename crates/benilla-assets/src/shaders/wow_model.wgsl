@@ -46,7 +46,8 @@ struct ModelParams {
     // w = 1. Zero elsewhere.
     wmo_unified: vec4<f32>,
     // An M2 batch's pixel combiner (`wow_combine`): x = its shader code + 1, 0 for the one-stage
-    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set.
+    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set; z = 1 less
+    // the batch's constant alpha.
     combiner: vec4<f32>,
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
@@ -111,6 +112,8 @@ struct WowLight {
 
 // The M2 cutout alpha-test reference, 224/255; in sync with `materials::VANILLA_ALPHA_KEY_REF`.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
+// The alpha test of a see-through M2 batch, 1/255 (`0xa45564`), less a rounding margin.
+const MULTIPLY_ALPHA_REF: f32 = 0.0039;
 
 // The detail-doodad pass's stage-0 `D3DSAMP_MIPMAPLODBIAS = +0.25`.
 const DETAIL_DOODAD_LOD_BIAS: f32 = 0.25;
@@ -843,7 +846,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     let interior_fogged = (raw_tag & 0x40000000u) != 0u;
     let fade_tag = raw_tag & 0x3fffffffu;
     let alpha6 = f32(fade_tag & 0x3fu) / 63.0;
-    var obj_fade = select(alpha6, 1.0, fade_tag == 0u);
+    // The batch's constant alpha is the material's, a float as in the reference (`0x82031f`): six
+    // bits would round 1/255 up fourfold.
+    var obj_fade = select(alpha6, 1.0, fade_tag == 0u) * (1.0 - m.combiner.z);
 #ifdef WOW_MERGED_FADE
     // A merged blob's per-vertex fade composes where the tag fade does, so it feathers the same.
     obj_fade = obj_fade * in.merged_fade;
@@ -1075,8 +1080,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
 #endif // WOW_UNLIT_M2
     // An M2 Mod or Mod2x batch draws its texel times the blend identity: the reference zeroes its
     // tint·M2Color term and sets the primary colour to 1.0 (mode 5, `0x8202cb`) or 0.5 (mode 6,
-    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it. Its alpha still
-    // does, through the lerp below.
+    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it, and its program
+    // leaves the alpha out of the colour (below).
     let is_mod = (u32(m.clutter_fade.z) & 128u) != 0u;
     let is_mod2x = (u32(m.clutter_fade.z) & 256u) != 0u;
     if ((is_mod || is_mod2x) && !is_wmo) {
@@ -1141,13 +1146,13 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     if (is_additive) {
         out_rgb = out_rgb * faded_alpha;
     }
-    // Mod (bit 7) and Mod2x (bit 8) read no source alpha, so the fade rides the colour as in the
-    // reference: texenv preset 5, `mix(prev.rgb, tex.rgb, prev.a)`, with the primary colour forced
-    // to the blend identity (white, or 0.5 grey for Mod2x) and prev.a the instance alpha. The fog
-    // above commutes with this because its white and grey are that identity.
-    if (is_mod || is_mod2x) {
-        let identity = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
-        out_rgb = mix(identity, out_rgb, obj_fade);
+    // Mod (bit 7) and Mod2x (bit 8) read no source alpha, and `Combiners_Mod` leaves alpha out of
+    // the colour, so a fading batch keeps its whole strength until the cull at 0.0001 (`0x821ef0`),
+    // the Visibility authority's. The alpha test every see-through M2 batch has, at 1/255
+    // (`0xa45564`, set at `0x81ff88`), drops a wing sheet's clear texels, whose colour would
+    // multiply here: they draw as the blend's identity, white or 0.5 grey.
+    if ((is_mod || is_mod2x) && !is_wmo && faded_alpha < MULTIPLY_ALPHA_REF) {
+        out_rgb = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
     }
     // Raw gamma out: blending happens in gamma like the reference's byte framebuffer; the frame
     // decodes once, in the FFXGlow combine.
