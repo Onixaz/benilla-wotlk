@@ -16,6 +16,8 @@ mod resolve; // the per-frame time-of-day resolve and the interior-fog crossfade
 pub use blob::LightBlob;
 pub(crate) use character_ambient::unit_ambient;
 pub use character_ambient::CharacterAmbient;
+#[cfg(test)]
+pub(crate) use global_light::mark_drawn_lights;
 pub use global_light::{
     in_scene_table, new_shared_light_buffer, LightDrawn, LightOwner, SharedLightBuffer,
     WorldPointLight,

@@ -86,7 +86,8 @@ const POINT_PACK_RADIUS: f32 = 300.0;
 #[require(LightDrawn)]
 pub struct LightOwner {
     pub(crate) fade: crate::particles::EmitterFade,
-    /// The placement's anim or cull root; `None` for a placement spawned without one.
+    /// The placement's anim or cull root, a new one at each wake; `None` while the placement sleeps
+    /// past its fade distance, where 12340 links no model (`0x7999bc`, `0x791daf`).
     pub(crate) root: Option<Entity>,
 }
 
@@ -114,15 +115,14 @@ pub fn in_scene_table(gated: bool, drawn: bool) -> bool {
 
 /// Sets [`LightDrawn`] on each gated light by whether its owner is in the scene this frame, by its
 /// root's place on the scene animate list ([`crate::scene_list::ModelLinks`]).
-fn mark_drawn_lights(
+pub(crate) fn mark_drawn_lights(
     links: crate::scene_list::ModelLinks,
     mut lights: Query<(Option<&LightOwner>, &mut LightDrawn), With<WorldPointLight>>,
 ) {
     for (owner, mut marked) in &mut lights {
         // The model's update links its lights for each model on the list (`0x821bfd`,
         // `0x828b83`).
-        let root = owner.and_then(|o| o.root);
-        let drawn = root.is_none_or(|r| links.linked(r));
+        let drawn = owner.is_none_or(|o| o.root.is_some_and(|r| links.linked(r)));
         marked.set_if_neq(LightDrawn(drawn));
     }
 }
@@ -501,7 +501,7 @@ mod tests {
     }
 
     /// A model's light follows its root's place on the scene animate list (`0x821bfd`): linked, it
-    /// is in the table; stopped, it leaves; a placement with no root keeps it.
+    /// is in the table; stopped, it leaves; a sleeping placement, which has no root, lights nothing.
     #[test]
     fn a_model_light_follows_its_roots_animate_link() {
         let mut app = App::new();
@@ -522,19 +522,19 @@ mod tests {
                 .id()
         };
         let lamp = light(&mut app, Some(root));
-        let bare = light(&mut app, None);
+        let asleep = light(&mut app, None);
         let drawn = |app: &mut App| {
             app.update();
-            [lamp, bare].map(|e| app.world().get::<LightDrawn>(e).unwrap().0)
+            [lamp, asleep].map(|e| app.world().get::<LightDrawn>(e).unwrap().0)
         };
-        assert_eq!(drawn(&mut app), [true, true], "linked");
+        assert_eq!(drawn(&mut app), [true, false], "linked");
         app.world_mut()
             .entity_mut(root)
             .insert(crate::scene_list::SceneAnimLinked(false));
-        assert_eq!(drawn(&mut app), [false, true], "stopped");
+        assert_eq!(drawn(&mut app), [false, false], "stopped");
         app.world_mut()
             .entity_mut(root)
             .insert(crate::scene_list::SceneAnimLinked(true));
-        assert_eq!(drawn(&mut app), [true, true], "linked again");
+        assert_eq!(drawn(&mut app), [true, false], "linked again");
     }
 }

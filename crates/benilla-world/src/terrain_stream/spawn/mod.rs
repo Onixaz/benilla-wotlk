@@ -3,6 +3,8 @@
 mod assemble;
 mod dormancy;
 mod fx;
+#[cfg(test)]
+mod lamp_tests;
 pub(crate) mod prop_light;
 
 pub use assemble::{spawn_model_entities, SpawnMode, SpawnedModel};
@@ -277,6 +279,7 @@ pub(super) fn spawn_loaded_placements(
                             s.awake = true;
                             row.awake = true;
                             s.live = ents;
+                            s.link_lights(&mut commands, host.as_ref().map(|h| h.root()));
                             spawned_n += 1;
                         }
                     }
@@ -360,6 +363,7 @@ pub(super) fn spawn_loaded_placements(
                         s.awake = true;
                         row.awake = true;
                         s.live = ents;
+                        s.link_lights(&mut commands, host.as_ref().map(|h| h.root()));
                         spawned_n += 1;
                     }
                 }
@@ -489,6 +493,7 @@ pub(super) fn spawn_loaded_placements(
                                 mask: entity_batches,
                                 awake: !matches!(mode, SpawnMode::DivertOnly),
                                 live: ents.clone(),
+                                lights: Vec::new(),
                                 fade: fade.clone(),
                                 shade,
                                 object: object.clone(),
@@ -521,6 +526,7 @@ pub(super) fn spawn_loaded_placements(
                         }
                     }
                     let root = host.as_ref().map(|h| h.root());
+                    let first_light = ents.len();
                     spawn_lights_for(
                         &mut commands,
                         &m.lights,
@@ -529,6 +535,9 @@ pub(super) fn spawn_loaded_placements(
                         root,
                         &mut ents,
                     );
+                    if let Some(s) = p.sleeper.as_mut() {
+                        s.lights = ents[first_light..].to_vec();
+                    }
                     tag_world_object(&mut commands, &ents[first_kept..], &object);
                     if let Some((target, r)) = fade_near_target() {
                         let pos = p.transform.translation;
@@ -1020,6 +1029,7 @@ pub(super) fn spawn_loaded_placements(
                     mask: entity_batches,
                     awake: !matches!(mode, SpawnMode::DivertOnly),
                     live: ents.clone(),
+                    lights: Vec::new(),
                     fade: fade.clone(),
                     shade,
                     object: object.clone(),
@@ -1051,6 +1061,7 @@ pub(super) fn spawn_loaded_placements(
                     welds.add_prop(unique_id, verts, tris);
                 }
             }
+            let first_light = ents.len();
             spawn_lights_for(
                 &mut commands,
                 &m.lights,
@@ -1060,6 +1071,9 @@ pub(super) fn spawn_loaded_placements(
                 host.as_ref().map(|h| h.root()),
                 &mut ents,
             );
+            if let Some(s) = d.sleeper.as_mut() {
+                s.lights = ents[first_light..].to_vec();
+            }
             tag_world_object(&mut commands, &ents[first_kept..], &object);
             p.entities.extend(ents);
             d.spawned = true;
