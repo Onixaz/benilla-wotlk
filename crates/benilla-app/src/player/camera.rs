@@ -1880,6 +1880,12 @@ pub(super) fn seat_camera(
     let arm_length = rig.collision_arm.step(open, boom_len, dt);
     let frac = (arm_length / boom_len).clamp(0.0, 1.0);
     let seated = head + boom * frac;
+    // Clear of a waterline at the eye, unless the arm is in all the way (`0x6061d8`).
+    let seated = if rig.distance > 0.0 && arm_length > 0.0 {
+        collide.hold_off_water(head, seated)
+    } else {
+        seated
+    };
     // The head bob is a world-space translation of the eye, added last into the slot
     // [`crate::camera_shake`] writes, as the reference folds the bob into the shake's accumulator
     // and applies the pair once. Zero when nothing bobs.
@@ -1894,10 +1900,8 @@ pub(super) fn seat_camera(
             cam_t.set_changed();
         }
     }
-    // The eye is never moved for liquid, as in the reference (no liquid-height query): the
-    // submersion probe flips the frame once the lowest near-plane corner crosses the surface, a few
-    // inches at `nearclip`'s 0.1. `WOW_CAM_DUMP`: the realized pose per frame, bit-exact; `open`
-    // beside the eased arm shows a hit/miss alternation in the cast before the camera moves.
+    // `WOW_CAM_DUMP`: the realized pose per frame, bit-exact; `open` beside the eased arm shows a
+    // hit/miss alternation in the cast before the camera moves.
     if cam_dump_enabled() {
         // `follow`: the offset, classified state, input word and `elapsed/dur+delay` (`-1`
         // unarmed); `off` moving while unarmed means something else moved the camera.
@@ -2330,6 +2334,82 @@ mod tests {
         assert_eq!(at(4.0), 0.0);
         assert!((at(5.1) - 0.5).abs() < 1e-5);
         assert_eq!(at(6.5), 1.0);
+    }
+
+    /// The seat holds the eye off the water, whatever `cameraWaterCollision` says, and leaves a
+    /// camera with its arm in where it is (`0x6061d8`).
+    #[test]
+    fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
+        use avian3d::prelude::PhysicsPlugins;
+        use benilla_world::collision::{MoverTraceExclusions, WorldCollision};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.init_resource::<MoverTraceExclusions>().add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ));
+        app.init_asset::<Mesh>();
+        app.world_mut()
+            .spawn(benilla_world::collision::waterline_for_tests());
+        app.finish();
+        app.cleanup();
+        app.update();
+        // The eye's distance and height, from a pivot 0.05 yd over the surface along a level arm.
+        for (water_collision, distance, want) in [
+            (true, 4.0, 2.0 / 9.0),
+            (false, 4.0, 2.0 / 9.0),
+            (true, 0.0, 0.05),
+        ] {
+            app.world_mut()
+                .spawn((FlyCam::test_default(), Transform::default()));
+            let seat =
+                move |collide: WorldCollision, mut cams: Query<(&mut FlyCam, &mut Transform)>| {
+                    let (mut cam, mut at) = cams.single_mut().expect("one camera");
+                    let feet = Vec3::new(0.0, -1.45, 0.0);
+                    seat_camera(
+                        0.01,
+                        0.0,
+                        feet,
+                        feet + Vec3::Y * 1.5,
+                        1.5,
+                        &mut CameraControl::at_distance_for_test(distance),
+                        &mut cam,
+                        &mut at,
+                        &collide,
+                        &FollowInput {
+                            cfg: FollowConfig::default(),
+                            face_yaw: 0.0,
+                            command: 0,
+                        },
+                        &DynamicsInput {
+                            options: super::super::camera_dynamics::CameraOptions {
+                                water_collision,
+                                ..default()
+                            },
+                            smooth_style: FollowStyle::default(),
+                            tracking_style: FollowStyle::default(),
+                            subject: Default::default(),
+                            nearclip: 0.1,
+                            surface_y: None,
+                        },
+                    );
+                    at.translation
+                };
+            let at = app.world_mut().run_system_once(seat).unwrap();
+            assert!(
+                (at - Vec3::new(0.0, want, distance)).length() < 2e-3,
+                "{water_collision}, {distance} yd out: {at}"
+            );
+            let cam = app
+                .world_mut()
+                .query_filtered::<Entity, With<FlyCam>>()
+                .single(app.world())
+                .expect("one camera");
+            app.world_mut().despawn(cam);
+        }
     }
 
     #[test]
