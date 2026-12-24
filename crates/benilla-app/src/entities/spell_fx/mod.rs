@@ -747,21 +747,23 @@ pub(super) struct WorldPlantFx {
 /// The client's re-plant gate, distance² > 1e-3 in world units.
 const REPLANT_EPS_SQ: f32 = 1e-3;
 
-/// The plant transform: the owner's position, yaw only and scale, then the row's offset turned by
-/// the yaw but not scaled, and its turn inside the yaw (`0x6f8c31`).
+/// The plant transform: the owner's position and yaw only at `size`
+/// ([`crate::entities::effect_size`]), then the row's offset turned by the yaw but not scaled, and
+/// its turn inside the yaw (`0x6f8c31`).
 fn world_plant_transform(
     owner: &GlobalTransform,
+    size: f32,
     attach: Option<&benilla_formats::ModelAttach>,
     name_scale: Option<benilla_formats::EffectScale>,
 ) -> Transform {
-    let (scale, rotation, translation) = owner.to_scale_rotation_translation();
+    let (_, rotation, translation) = owner.to_scale_rotation_translation();
     let (yaw, _, _) = rotation.to_euler(EulerRot::YXZ);
     let yaw = Quat::from_rotation_y(yaw);
     let (offset, turn) = attach.map_or((Vec3::ZERO, Quat::IDENTITY), model_attach_local);
     Transform {
         translation: translation + yaw * offset,
         rotation: yaw * turn,
-        scale: name_scale.map_or(scale, |s| Vec3::splat(s.planted(scale.x))),
+        scale: Vec3::splat(name_scale.map_or(size, |s| s.planted(size))),
     }
 }
 
@@ -814,7 +816,12 @@ pub(super) fn tend_world_plants(
     mut commands: Commands,
     time: Res<Time>,
     mut plants: Query<(Entity, &WorldPlantFx, &mut Transform, Option<&FxOrphan>)>,
-    owners: Query<&GlobalTransform>,
+    owners: Query<(
+        &GlobalTransform,
+        Option<&crate::net::NetEntity>,
+        Option<&crate::net::ObjectStore>,
+    )>,
+    sizes: crate::entities::effect_size::EffectSizes,
 ) {
     for (root, plant, mut t, orphan) in &mut plants {
         if let Some(o) = orphan {
@@ -823,12 +830,16 @@ pub(super) fn tend_world_plants(
             }
             continue;
         }
-        let Ok(owner) = owners.get(plant.owner) else {
+        let Ok((owner, net, store)) = owners.get(plant.owner) else {
             commands.entity(root).despawn();
             continue;
         };
-        let at = world_plant_transform(owner, plant.attach.as_ref(), plant.name_scale);
-        if plant.follow && at.translation.distance_squared(t.translation) > REPLANT_EPS_SQ {
+        if !plant.follow {
+            continue;
+        }
+        let size = sizes.of(net, store, owner);
+        let at = world_plant_transform(owner, size, plant.attach.as_ref(), plant.name_scale);
+        if at.translation.distance_squared(t.translation) > REPLANT_EPS_SQ {
             *t = at;
         }
     }
@@ -1189,11 +1200,12 @@ pub(super) fn attach_spell_fx(
         &GlobalTransform,
         Has<crate::entities::VisualAttached>,
         Option<&crate::net::NetEntity>,
+        Option<&crate::net::ObjectStore>,
     )>,
     fx: Option<ResMut<SpellFx>>,
     asset_server: Res<AssetServer>,
     spells: Option<Res<crate::ui_action::Spells>>,
-    creatures: Option<Res<crate::entities::Creatures>>,
+    sizes: crate::entities::effect_size::EffectSizes,
     visuals: Option<Res<crate::creature_anim::SpellVisuals>>,
     time: Res<Time>,
     mut wow_materials: ResMut<Assets<WowModelMaterial>>,
@@ -1208,11 +1220,11 @@ pub(super) fn attach_spell_fx(
         return;
     };
     let now = time.elapsed_secs();
-    for (unit, mut att, bones, mut pose, unit_gt, body_built, net) in &mut units {
+    for (unit, mut att, bones, mut pose, unit_gt, body_built, net, store) in &mut units {
         // A model flagged to hide them drops the hand-attachment models (`0x6f8d6e`).
         let hides_hands = net
             .and_then(|n| n.display_id)
-            .zip(creatures.as_deref())
+            .zip(sizes.creatures.as_deref())
             .is_some_and(|(d, c)| c.hides_hand_effects(d));
         att.instances.retain_mut(|inst| {
             if hides_hands && matches!(inst.tag, 1 | 2) {
@@ -1301,7 +1313,12 @@ pub(super) fn attach_spell_fx(
                     inst.persistent && spell_has_root_aura(spells.as_deref(), inst.spell_id);
                 let root = commands
                     .spawn((
-                        world_plant_transform(unit_gt, inst.attach.as_ref(), name_scale),
+                        world_plant_transform(
+                            unit_gt,
+                            sizes.of(net, store, unit_gt),
+                            inst.attach.as_ref(),
+                            name_scale,
+                        ),
                         Visibility::default(),
                         WorldPlantFx {
                             owner: unit,
@@ -2686,6 +2703,61 @@ mod tests {
             })
             .collect();
         assert_eq!(twins, [Some((steady, blend, Some(prime))), None, None]);
+    }
+
+    /// A world plant takes its unit's size, a large model's box in (`0x6f7950`), held to its row's
+    /// bounds, at the spawn and when a root aura's re-plants.
+    #[test]
+    fn a_world_plant_takes_the_size_of_its_unit() {
+        use crate::entities::effect_size::tests::{creatures, wearing, LARGE, SMALL};
+        const PATH: &str = "Spells\\Ring.mdx";
+        const CAPPED: u32 = 51;
+        let bounds = |max| benilla_formats::EffectScale {
+            scale: 1.0,
+            min: 0.01,
+            max,
+        };
+        for (display, effect, want) in [(SMALL, 50, 1.0), (LARGE, 50, 3.0), (LARGE, CAPPED, 2.0)] {
+            let (mut app, _, _) = standing(&[]);
+            app.insert_resource(creatures());
+            app.insert_resource(crate::creature_anim::SpellVisuals(
+                benilla_formats::SpellVisualCatalog::from_tables_with_paths(
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                )
+                .with_effect_scale(50, bounds(100.0))
+                .with_effect_scale(CAPPED, bounds(2.0)),
+            ));
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert(PATH.to_string(), super::super::display::empty_display());
+            app.world_mut().spawn((
+                GlobalTransform::default(),
+                wearing(display),
+                FxAttached {
+                    instances: vec![FxInstance {
+                        tag: benilla_formats::WORLD_EFFECT_TAG,
+                        effect,
+                        path: PATH.to_string(),
+                        root: None,
+                        persistent: true,
+                        ..instance(Entity::PLACEHOLDER, true)
+                    }],
+                },
+            ));
+            app.update();
+            let mut plants = app
+                .world_mut()
+                .query_filtered::<&Transform, With<WorldPlantFx>>();
+            let scales: Vec<f32> = plants.iter(app.world()).map(|t| t.scale.x).collect();
+            assert_eq!(scales.len(), 1);
+            assert!(
+                (scales[0] - want).abs() < 1e-5,
+                "{display} {effect}: {scales:?}"
+            );
+        }
     }
 
     /// A map change clears the cache: the spawn pass rebuilds the entry and keeps the instance.

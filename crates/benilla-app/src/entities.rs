@@ -111,6 +111,7 @@ use spell_fx::{attach_spell_fx, resolve_spell_fx};
 
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
+pub(crate) mod effect_size;
 use dest_fx::{
     arm_ground_effects, attach_ground_fx_models, record_spells_in_transit, spawn_ground_bursts,
     tick_shard_emitters, SpellsInTransit,
@@ -282,6 +283,34 @@ impl Creatures {
         display_id: u32,
     ) -> Option<benilla_formats::MissileCollision> {
         self.catalog.missile_collision(display_id)
+    }
+
+    /// Displays with a loaded model of the given header box.
+    #[cfg(test)]
+    pub(crate) fn sized_for_tests(
+        catalog: CreatureCatalog,
+        boxes: impl IntoIterator<Item = (u32, [Vec3; 2])>,
+    ) -> Self {
+        let models = boxes
+            .into_iter()
+            .map(|(id, bbox_local)| {
+                let model = DisplayModel {
+                    bbox_local,
+                    ..display::empty_display()
+                };
+                (id, model)
+            })
+            .collect();
+        Self { catalog, models }
+    }
+
+    /// A display's model header box, `[min, max]` in Bevy model space, once its model has loaded
+    /// and its parts are built; `None` before.
+    pub(crate) fn loaded_box(&self, display_id: u32) -> Option<[Vec3; 2]> {
+        self.models
+            .get(&display_id)
+            .filter(|dm| dm.parts.is_some())
+            .map(|dm| dm.bbox_local)
     }
 
     /// Whether a display id has a model row behind it (`CreatureDisplayInfo` →

@@ -114,6 +114,9 @@ struct ModelRow {
     missile_collision: [f32; 3],
     /// `GeoBoxMin` and `GeoBoxMax` (fields 17-22, `+0x44`-`+0x58`), raw model units, WoW axes.
     geo_box: [[f32; 3]; 2],
+    /// `WorldEffectScale` (field 23, `+0x5c`): the size of an effect planted on the unit
+    /// (`0x6f79a4`).
+    world_effect_scale: f32,
 }
 
 /// A model's missile hit sphere inputs (`0x6fbff0`), before the unit's scale.
@@ -199,6 +202,34 @@ impl CreatureCatalog {
             catalog.display.insert(id, display);
         }
         catalog
+    }
+
+    /// One display per `(display id, WorldEffectScale, creatureModelScale)`.
+    pub fn from_effect_scales(rows: impl IntoIterator<Item = (u32, f32, f32)>) -> Self {
+        let mut catalog = Self::default();
+        for (id, world_effect_scale, scale) in rows {
+            let model = ModelRow {
+                scale: 1.0,
+                world_effect_scale,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                scale,
+                ..Default::default()
+            };
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
+    /// The size a display's model row gives an effect planted on its unit; 1 with no row.
+    pub fn world_effect_scale(&self, display_id: u32) -> f32 {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .map_or(1.0, |m| m.world_effect_scale)
     }
 
     /// One display per `(display id, Flags, FootprintTextureID, shake id)`: a yard square of print,
@@ -654,6 +685,7 @@ pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
                                 f32::from_bits(u32_at(r, corner + i).unwrap_or(0))
                             })
                         }),
+                        world_effect_scale: u32_at(r, 23).map_or(1.0, f32::from_bits),
                     },
                 );
             }
@@ -940,6 +972,7 @@ mod tests {
             death_thud_shake: 0,
             missile_collision: [0.0; 3],
             geo_box: [[0.0; 3]; 2],
+            world_effect_scale: 1.0,
         }
     }
 
@@ -1108,6 +1141,22 @@ mod tests {
             "lich king {lich_king}, flower {flower}, wolf pet {pet}, wild {}",
             cat.unit_model_scale(903, Some(wolf), false)
         );
+    }
+
+    /// `WorldEffectScale` on 12340 data: above 0 on every row a display wears, and 1 on most.
+    #[test]
+    fn world_effect_scales_read_as_scales_on_real_data() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+        let scales: Vec<f32> = cat.models.values().map(|m| m.world_effect_scale).collect();
+        assert!(
+            scales.iter().all(|s| (0.01..100.0).contains(s)),
+            "{scales:?}"
+        );
+        let plain = scales.iter().filter(|s| **s == 1.0).count();
+        assert!(plain * 2 > scales.len(), "{plain} of {}", scales.len());
+        assert!(plain < scales.len(), "some model scales its effects");
     }
 
     /// HumanMale's Base boot print (id 1) has a length of 12 inches and a width of 10, which is
