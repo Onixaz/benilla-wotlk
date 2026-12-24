@@ -42,8 +42,8 @@ pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
     UnitWmoRoom, WmoInteriorKeys,
 };
-pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 pub use objects::WmoObject;
+pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
 use seed::dominant_axes;
@@ -392,8 +392,8 @@ pub fn floods(model: &WmoModel) -> bool {
 
 /// The placements the eye stands in, by the viewer's locate (`0x7d59b0`): each with its portal
 /// walk's seeds.
-#[derive(Clone, Copy, Default)]
-struct ViewerPlacements {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct ViewerPlacements {
     /// The viewer's placement (`0xcd87a4`), a moved one when no map placement holds the eye.
     viewer: Option<(Entity, DownRaySeeds)>,
     /// The moved placement beside it (`0xcd87a0`).
@@ -463,6 +463,8 @@ pub(crate) fn compute_wmo_pvs(
     mut sort_portal: ResMut<SortPortalView>,
     mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
     mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize, usize)>>,
+    // The last walks' viewer placements and portal view, which every other walk is run under.
+    mut last_within: Local<(ViewerPlacements, Option<SortPortalView>)>,
 ) {
     // No world camera yet: keep last frame's sets, all visible.
     let Some((cam_t, proj)) = cam.iter().next() else {
@@ -473,11 +475,15 @@ pub(crate) fn compute_wmo_pvs(
         .read()
         .any(|e| matches!(e, AssetEvent::Added { .. } | AssetEvent::Modified { .. }));
     let mut any_added = false;
+    let mut stirred = bevy::ecs::entity::EntityHashSet::default();
     let mut moved_placements = 0;
-    for (_, inst, _, moved) in &mut instances {
+    for (entity, inst, _, moved) in &mut instances {
         // This system wrote its own fields before this read, so a change is a placement that
         // landed or moved.
-        any_added |= inst.is_changed() || moved.as_ref().is_some_and(|m| m.is_changed());
+        if inst.is_changed() || moved.as_ref().is_some_and(|m| m.is_changed()) {
+            any_added = true;
+            stirred.insert(entity);
+        }
         moved_placements += usize::from(moved.is_some());
     }
     let pvs_key = (
@@ -486,12 +492,11 @@ pub(crate) fn compute_wmo_pvs(
         instances.iter().len(),
         moved_placements,
     );
-    if dump_to.is_none()
-        && !wmo_changed
-        && !any_added
-        && !streamer.is_changed()
-        && *last_pvs == Some(pvs_key)
-    {
+    // Nothing every walk reads moved, so a walk comes out as the last one did unless its own
+    // placement or the viewer's moved. Performance deviation: 12340 walks them all each frame.
+    let still =
+        dump_to.is_none() && !wmo_changed && !streamer.is_changed() && *last_pvs == Some(pvs_key);
+    if still && !any_added {
         return;
     }
     *last_pvs = Some(pvs_key);
@@ -539,6 +544,7 @@ pub(crate) fn compute_wmo_pvs(
     hits.sort_by_key(|(order, _)| *order);
     let hits: Vec<_> = hits.into_iter().map(|(_, hit)| hit).collect();
     let within = ViewerPlacements::of(&hits);
+    let same_viewer = still && last_within.0 == within;
     let viewer = within.viewer.map(|(entity, _)| entity);
     // The viewer's walk runs first: its portal view is the rect the others' exterior groups are
     // culled in (`0x79aa56`).
@@ -552,13 +558,23 @@ pub(crate) fn compute_wmo_pvs(
     // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
     // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
+    let mut walks = 0;
     for entity in placements {
+        // The viewer's walk came first and published what the others are run under.
+        if same_viewer
+            && Some(entity) != viewer
+            && last_within.1 == sort_view
+            && !stirred.contains(&entity)
+        {
+            continue;
+        }
         let Ok((_, mut inst, _, moved)) = instances.get_mut(entity) else {
             continue;
         };
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
+        walks += 1;
         let groups = model.group_nav.len();
         // A WMO the flood could not narrow (no portal graph, every group drawn from outside) is
         // never culled, and never on the interior-fog lane. Written through the change gate:
@@ -738,6 +754,8 @@ pub(crate) fn compute_wmo_pvs(
             inst.set_changed();
         }
     }
+    *last_within = (within, sort_view);
+    probe.walks = walks;
     if camera_fog.0 != fog_target {
         camera_fog.0 = fog_target;
     }
@@ -2639,6 +2657,63 @@ mod tests {
             .run_system_once(compute_wmo_pvs)
             .expect("the flood runs");
         (world, building, clip)
+    }
+
+    /// Under a still camera a ship's move walks it and the viewer's building alone, and leaves every
+    /// set as a walk of them all does.
+    #[test]
+    fn a_moved_placement_is_walked_without_the_ones_that_stood() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, building, _) = flooded_stairwell();
+        let mut place = |x: f32| {
+            let held = world.get::<WmoPortalInstance>(building).unwrap();
+            let instance = WmoPortalInstance {
+                handle: held.handle.clone(),
+                world_from_local: Affine3A::from_translation(wow_to_bevy([x, 0.0, 0.0])),
+                name_set: 0,
+                visible: vec![true; 2],
+                interior_fog: vec![false; 2],
+                liquid_visited: vec![false; 2],
+                views: Vec::new(),
+                flooded: vec![None; 2],
+            };
+            world.spawn(instance).id()
+        };
+        let (stands, ship) = (place(200.0), place(400.0));
+        world.entity_mut(ship).insert(WmoMovedPlacement);
+        let pass = world.register_system(compute_wmo_pvs);
+        world.run_system(pass).unwrap();
+        assert_eq!(world.resource::<WmoCullProbe>().walks, 3);
+
+        world
+            .get_mut::<WmoPortalInstance>(ship)
+            .unwrap()
+            .world_from_local
+            .translation
+            .y += 5.0;
+        world.run_system(pass).unwrap();
+        assert_eq!(world.resource::<WmoCullProbe>().walks, 2);
+
+        let sets = |world: &World| {
+            [building, stands, ship].map(|e| {
+                let inst = world.get::<WmoPortalInstance>(e).unwrap();
+                (
+                    inst.visible.clone(),
+                    inst.interior_fog.clone(),
+                    inst.views.len(),
+                )
+            })
+        };
+        let skipped = sets(&world);
+        world.run_system_once(compute_wmo_pvs).unwrap();
+        assert_eq!(world.resource::<WmoCullProbe>().walks, 3);
+        assert_eq!(skipped, sets(&world));
+
+        // A moved camera walks them all.
+        let mut camera = world.query_filtered::<&mut GlobalTransform, With<WorldCamera>>();
+        *camera.single_mut(&mut world).unwrap() = GlobalTransform::from_xyz(0.0, 12.0, -0.5);
+        world.run_system(pass).unwrap();
+        assert_eq!(world.resource::<WmoCullProbe>().walks, 3);
     }
 
     /// An interior doodad host of `group` at a WoW point.
