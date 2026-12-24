@@ -422,6 +422,8 @@ fn project_ring(
         max_z: radius,
         min_y: -vert,
         max_y: vert,
+        // Mode 1 for the selection and the click-to-move ring (`0x725a6d`, `0x727716`).
+        down_faces: false,
     };
     decals.project(
         out,
@@ -1101,6 +1103,35 @@ mod tests {
         assert!((super::move_ring_radius(250) - 0.625).abs() < 1e-5);
         assert!((super::move_ring_radius(375) - 0.5).abs() < 1e-5);
         assert!((super::move_ring_radius(500) - 0.625).abs() < 1e-5);
+    }
+
+    /// The rings pass mode 1 (`0x725a6d`, `0x727716`), without the bit that keeps the faces that
+    /// point down: a ceiling in the box takes none.
+    #[test]
+    fn a_ring_leaves_out_a_face_that_points_down() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+        let landed = |face: [u32; 3]| {
+            let mut world = World::new();
+            world.spawn((
+                benilla_world::collision::GroundDecalSurface,
+                avian3d::prelude::Collider::trimesh(
+                    vec![
+                        Vec3::new(-9.0, 0.5, -9.0),
+                        Vec3::new(9.0, 0.5, -9.0),
+                        Vec3::new(0.0, 0.5, 9.0),
+                    ],
+                    vec![face],
+                ),
+            ));
+            world
+                .run_system_once(|decals: super::WorldDecal| {
+                    super::project_ring(&mut Vec::new(), &decals, Vec3::ZERO, 1.0, 0.0)
+                })
+                .unwrap()
+        };
+        assert!(landed([0, 2, 1]), "a floor");
+        assert!(!landed([0, 1, 2]), "a ceiling");
     }
 
     #[test]
