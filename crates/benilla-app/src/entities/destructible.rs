@@ -5,7 +5,8 @@
 //!
 //! The reference builds all four models when the template lands (`0x710be0`) and shows the one
 //! the flags pick (`0x70dfa0`), whatever `GAMEOBJECT_DISPLAYID` says: here the picked state's
-//! display is the entity's live display, and a change swaps the model as a display move does.
+//! display is the entity's live display, and a change swaps the model as a display move does. The
+//! map holds a def for every state's model, and the picked one is solid ([`BuildingDefs`]).
 //!
 //! Each state model carries up to three doodad sets beside set 0: the destruction set a change
 //! into the state plays once, the impact set a hit plays, and the ambient set that loops while
@@ -25,6 +26,9 @@ use benilla_world::terrain_stream::PendingCollider;
 use benilla_world::world_unit::MovedObject;
 
 use super::VisualAttached;
+
+mod defs;
+pub(crate) use defs::{tend_building_defs, BuildingDefs};
 
 /// `AnimationData` Stand, Custom0, Custom1 and Custom2.
 const STAND: u16 = 0;

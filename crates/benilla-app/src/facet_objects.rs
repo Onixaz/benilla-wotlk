@@ -2,8 +2,9 @@
 //! each GameObject with an M2 display, its placement as the reference builds its matrix
 //! (`0x70cbe0`), whether its type may be solid now, and whether it is placed as a doodad of its own
 //! (a transport or trapdoor, `0x711a10`), and the WMO group its link cast hit; and each GameObject
-//! with a WMO display, which the map places as a map object of its own (`0x783500`). Published
-//! ahead of the world's stream stage in the order the objects came.
+//! with a WMO display, which the map places as a map object of its own (`0x783500`), a
+//! destructible building as one for each damage state ([`BuildingDefs`]). Published ahead of the
+//! world's stream stage in the order the objects came.
 
 use benilla_assets::coords::{bevy_rotation_to_wow, bevy_to_wow};
 use benilla_movement::math::{Matrix, Vec3 as MVec3};
@@ -15,6 +16,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
+use crate::entities::destructible::{tend_building_defs, BuildingDefs, DestructibleBuilding};
 use crate::entities::GameObjects;
 use crate::net::{Guid, NetEntity, ObjectStore};
 use crate::transport::DeckPassenger;
@@ -60,6 +62,14 @@ impl Plugin for FacetObjectsPlugin {
                 publish_facet_objects
                     .in_set(crate::game_loop::StreamStep::Interest)
                     .before(benilla_world::schedule::WorldStage::Stream),
+            )
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                // The packets' handlers swap a building's defs (`0x70dfa0`), so our mover, which
+                // runs in the movement idle after them, meets the state they left.
+                tend_building_defs
+                    .before(benilla_world::schedule::WorldStage::Input)
+                    .run_if(any_with_component::<DestructibleBuilding>),
             );
     }
 }
@@ -88,7 +98,7 @@ fn has_ext(path: &str, ext: &str) -> bool {
 
 /// Whether a model path names a WMO, which the map places as a map object (`0x783500` compares
 /// the extension past the last dot).
-fn is_wmo(path: &str) -> bool {
+pub(crate) fn is_wmo(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("wmo"))
 }
@@ -115,25 +125,22 @@ pub(crate) fn world_object_matrix(t: &Transform) -> Matrix {
     object_matrix(MVec3::new(x, y, z), bevy_rotation_to_wow(t.rotation), 1.0)
 }
 
-/// A WMO GameObject's def, as its matrix and the faces' id: a moving one by its own matrix and
-/// with its guid as the id; any other at its create position turned about z by its facing
-/// (`0x7bf120`), id 0. A destructible building places none here (`0x711a10` skips type 33).
-fn wmo_pose(
-    guid: u64,
-    go_type: u32,
-    transform: &Transform,
-    wire: &WirePosition,
-) -> Option<(Matrix, u64)> {
-    if go_type == DESTRUCTIBLE_BUILDING {
-        return None;
-    }
-    if moves_world_object(go_type) {
-        return Some((world_object_matrix(transform), guid));
-    }
+/// The matrix of a def that stays where its object was created: that position turned about z by the
+/// facing (`0x7bf120`).
+pub(crate) fn placed_matrix(wire: &WirePosition) -> Matrix {
     let (s, c) = (wire.facing * 0.5).sin_cos();
     let [x, y, z] = wire.at;
-    let matrix = object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0);
-    Some((matrix, 0))
+    object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0)
+}
+
+/// The def of a WMO GameObject that has one, as its matrix and the faces' id: a moving one by its
+/// own matrix and with its guid as the id; any other where it was created, id 0.
+fn wmo_pose(guid: u64, go_type: u32, transform: &Transform, wire: &WirePosition) -> (Matrix, u64) {
+    if moves_world_object(go_type) {
+        (world_object_matrix(transform), guid)
+    } else {
+        (placed_matrix(wire), 0)
+    }
 }
 
 /// One M2 game object as read this frame, its model borrowed until it lands in the list.
@@ -143,14 +150,17 @@ struct Seen<'a> {
     o: FacetObject,
 }
 
-/// One WMO game object as read this frame.
+/// One def of a WMO game object as read this frame, its columns [`FacetWmoObject`]'s.
 struct SeenWmo<'a> {
     order: u64,
     guid: u64,
+    part: u8,
     model: &'a str,
     matrix: Matrix,
     id: u64,
     hidden: bool,
+    solid: bool,
+    moved: bool,
 }
 
 /// What a streamed object is read by.
@@ -163,6 +173,7 @@ type StreamedObject = (
     Option<&'static DeckPassenger>,
     Option<&'static UnitWmoRoom>,
     Option<&'static Visibility>,
+    Option<&'static BuildingDefs>,
 );
 
 /// What the published objects are read from, as it changed since the last run. Every streamed
@@ -181,6 +192,7 @@ struct Published<'w, 's> {
                 Changed<NetEntity>,
                 Changed<ObjectStore>,
                 Changed<DeckPassenger>,
+                Added<BuildingDefs>,
             )>,
         ),
     >,
@@ -199,6 +211,8 @@ struct Published<'w, 's> {
             )>,
         ),
     >,
+    /// The buildings whose defs changed state, or climb or sink.
+    buildings: Query<'w, 's, &'static BuildingDefs, (With<WirePosition>, Changed<BuildingDefs>)>,
     gone: RemovedComponents<'w, 's, WirePosition>,
     off_deck: RemovedComponents<'w, 's, DeckPassenger>,
 }
@@ -213,7 +227,7 @@ impl Published<'_, '_> {
 }
 
 /// Whether the client hides an object, which its def says (`0x783a60`).
-fn hides(shown: Option<&Visibility>) -> bool {
+pub(crate) fn hides(shown: Option<&Visibility>) -> bool {
     shown == Some(&Visibility::Hidden)
 }
 
@@ -252,7 +266,7 @@ fn publish_facet_objects(
 ) {
     let Some(gos) = gos else { return };
     if !published.changed() && !gos.is_added() {
-        for (guid, _, store, transform, wire, deck, room, shown) in &published.moved {
+        for (guid, _, store, transform, wire, deck, room, shown, building) in &published.moved {
             if deck.is_some() {
                 continue;
             }
@@ -268,7 +282,7 @@ fn publish_facet_objects(
                     (o.position, o.room) = now;
                     out.moved(at);
                 }
-            } else {
+            } else if building.is_none() {
                 let list = &mut out_wmos.bypass_change_detection().0;
                 let Some(o) = list.iter_mut().find(|o| o.guid == guid.0) else {
                     continue;
@@ -285,29 +299,56 @@ fn publish_facet_objects(
                 }
             }
         }
+        for d in published.buildings.iter().flat_map(|b| &b.defs) {
+            let list = &mut out_wmos.bypass_change_detection().0;
+            let held = list
+                .iter_mut()
+                .find(|o| (o.guid, o.part) == (d.guid, d.part));
+            if let Some(o) = held.filter(|o| *o != d) {
+                o.clone_from(d);
+                out_wmos.set_changed();
+            }
+        }
         return;
     }
     let mut now: Vec<Seen> = Vec::new();
     let mut wmos: Vec<SeenWmo> = Vec::new();
-    for (guid, net, store, transform, wire, deck, room, shown) in &objects {
+    for (guid, net, store, transform, wire, deck, room, shown, building) in &objects {
         if net.kind != EntityKind::GameObject || deck.is_some() {
             continue;
         }
+        let came = wire.order;
+        wmos.extend(building.into_iter().flat_map(|b| &b.defs).map(|d| SeenWmo {
+            order: came,
+            guid: d.guid,
+            part: d.part,
+            model: &d.model,
+            matrix: d.matrix,
+            id: d.id,
+            hidden: d.hidden,
+            solid: d.solid,
+            moved: d.moved,
+        }));
         let Some(model) = net.display_id.and_then(|d| gos.model_path(d)) else {
             continue;
         };
         let fields = &store.0;
         let go_type = fields.gameobject_type_id() as u32;
-        let came = wire.order;
         if is_wmo(model) {
-            if let Some((matrix, id)) = wmo_pose(guid.0, go_type, transform, wire) {
+            // A building's defs come with its template (`0x712400` -> `0x710be0`), none before it.
+            if go_type != DESTRUCTIBLE_BUILDING {
+                let (matrix, id) = wmo_pose(guid.0, go_type, transform, wire);
                 wmos.push(SeenWmo {
                     order: came,
                     guid: guid.0,
+                    part: 0,
                     model,
                     matrix,
                     id,
                     hidden: hides(shown),
+                    solid: true,
+                    // It takes the object's own matrix from the start (`0x711cc1`).
+                    moved: moves_world_object(go_type),
                 });
             }
             continue;
@@ -352,10 +393,13 @@ fn write_wmos(list: &mut Vec<FacetWmoObject>, now: &mut [SeenWmo]) -> bool {
         let Some(o) = list.get_mut(k) else {
             list.push(FacetWmoObject {
                 guid: s.guid,
+                part: s.part,
                 model: s.model.to_owned(),
                 matrix: s.matrix,
                 id: s.id,
                 hidden: s.hidden,
+                solid: s.solid,
+                moved: s.moved,
             });
             continue;
         };
@@ -364,8 +408,9 @@ fn write_wmos(list: &mut Vec<FacetWmoObject>, now: &mut [SeenWmo]) -> bool {
             o.model.push_str(s.model);
             changed = true;
         }
-        if (o.guid, o.matrix, o.id, o.hidden) != (s.guid, s.matrix, s.id, s.hidden) {
-            (o.guid, o.matrix, o.id, o.hidden) = (s.guid, s.matrix, s.id, s.hidden);
+        let now = (s.guid, s.part, s.matrix, s.id, s.hidden, s.solid, s.moved);
+        if (o.guid, o.part, o.matrix, o.id, o.hidden, o.solid, o.moved) != now {
+            (o.guid, o.part, o.matrix, o.id, o.hidden, o.solid, o.moved) = now;
             changed = true;
         }
     }
@@ -443,13 +488,12 @@ mod tests {
             Transform::from_translation(benilla_assets::coords::wow_to_bevy([10.0, 20.0, 30.0]))
                 .with_rotation(Quat::from_rotation_y(0.5));
         let wire = WirePosition::next([1.0, 2.0, 3.0], 0.5);
-        let (matrix, id) = wmo_pose(7, MO_TRANSPORT, &t, &wire).unwrap();
+        let (matrix, id) = wmo_pose(7, MO_TRANSPORT, &t, &wire);
         assert_eq!(id, 7);
         assert_eq!(&matrix.rows[3][..3], &[10.0, 20.0, 30.0]);
-        let (matrix, id) = wmo_pose(8, 5, &t, &wire).unwrap();
+        let (matrix, id) = wmo_pose(8, 5, &t, &wire);
         assert_eq!(id, 0);
         assert_eq!(&matrix.rows[3][..3], &[1.0, 2.0, 3.0]);
-        assert!(wmo_pose(9, DESTRUCTIBLE_BUILDING, &t, &wire).is_none());
     }
 
     fn seen(order: u64, guid: u64, model: &str, x: f32) -> Seen<'_> {
