@@ -29,19 +29,9 @@ impl GxFader {
 }
 
 /// Where a fader at distance `d` moves from `current`, by the entity path's own
-/// [`crate::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`]. A fader
-/// with def flag `0x800` skips the feather (`0x791d65`/`0x791d6a`): steady to its far edge, gone
-/// beyond (`0x791d5a`, the cull's `0x7999bc` skip).
-fn fade_step(size: f32, no_fade: bool, d: f32, current: FadeClass) -> FadeClass {
-    use crate::model_fade::{doodad_fade_alpha as alpha, doodad_fade_alpha_no_feather as flat};
-    if no_fade {
-        return match current {
-            FadeClass::Steady if flat(size, d) > 0.0 => FadeClass::Steady,
-            FadeClass::Steady => FadeClass::Gone,
-            _ if flat(size, d + FADE_HYST) > 0.0 => FadeClass::Steady,
-            _ => FadeClass::Gone,
-        };
-    }
+/// [`crate::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`].
+fn fade_step(size: f32, d: f32, current: FadeClass) -> FadeClass {
+    use crate::model_fade::doodad_fade_alpha as alpha;
     match current {
         FadeClass::Steady => {
             let a = alpha(size, d);
@@ -76,19 +66,14 @@ fn fade_step(size: f32, no_fade: bool, d: f32, current: FadeClass) -> FadeClass 
 
 /// How far a fader `d` yd away in `class` may move before [`fade_step`] can answer differently:
 /// its distance to that class's own exits, at its band's alpha thresholds
-/// (`doodad_fade_alpha_at`'s 0.99 and 0.01), or the far edge and its hysteresis for a no-feather
-/// fader. Steady leaves past the steady edge, Gone inside the gone edge, and Feather
+/// (`doodad_fade_alpha_at`'s 0.99 and 0.01). Steady leaves past the steady edge, Gone inside the gone edge, and Feather
 /// [`FADE_HYST`] beyond either. A fader with no band never changes.
-fn class_slack(near: f32, far: f32, no_fade: bool, d: f32, class: FadeClass) -> f32 {
+fn class_slack(near: f32, far: f32, d: f32, class: FadeClass) -> f32 {
     if near == f32::MAX {
         return f32::MAX;
     }
-    let (steady_edge, gone_edge) = if no_fade {
-        (far, far - FADE_HYST)
-    } else {
-        let span = far - near;
-        (near + 0.01 * span, far - 0.01 * span)
-    };
+    let span = far - near;
+    let (steady_edge, gone_edge) = (near + 0.01 * span, far - 0.01 * span);
     let to_exit = match class {
         FadeClass::Steady => steady_edge - d,
         FadeClass::Gone => d - gone_edge,
@@ -143,8 +128,7 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
                 size: f.size,
                 local_center: f.local_center,
                 sphere: Some((f.center, f.radius)),
-                no_fade: f.no_fade,
-                judged: false,
+                no_fade: false,
                 cutout: b.cutout.clone(),
                 blend: b.blend.clone(),
                 always_transparent: b.geometry.always_transparent,
@@ -238,8 +222,8 @@ fn scan_faders(
         }
         let d = f.center.distance(cam_pos);
         let old = f.class();
-        let new = fade_step(f.size, f.no_fade, d, old);
-        slack = slack.min(class_slack(f.near, f.far, f.no_fade, d, new));
+        let new = fade_step(f.size, d, old);
+        slack = slack.min(class_slack(f.near, f.far, d, new));
         if new == old {
             continue;
         }
@@ -717,12 +701,12 @@ mod tests {
             let mut d = 0.0f32;
             while d < far + 40.0 {
                 for class in [FadeClass::Steady, FadeClass::Feather, FadeClass::Gone] {
-                    let here = fade_step(size, false, d, class);
-                    let slack = class_slack(near, far, false, d, here);
+                    let here = fade_step(size, d, class);
+                    let slack = class_slack(near, far, d, here);
                     for frac in [-0.999f32, -0.5, 0.5, 0.999] {
                         let moved = (d + slack.min(500.0) * frac).max(0.0);
                         assert_eq!(
-                            fade_step(size, false, moved, here),
+                            fade_step(size, moved, here),
                             here,
                             "size {size} d {d} moved {moved} slack {slack} in {here:?}"
                         );
@@ -773,7 +757,6 @@ mod tests {
         });
         b.fade = Some(GxFadeSeed {
             size: 0.5, // fade level 0: the 25..30 yd band
-            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -842,81 +825,19 @@ mod tests {
     fn the_exile_step_enters_exact_and_exits_sticky() {
         // A 0.5 yd prop is fade level 0, the 25..30 yd band at any `environmentDetail`.
         let r = 0.5;
-        assert_eq!(
-            fade_step(r, false, 24.0, FadeClass::Steady),
-            FadeClass::Steady
-        );
-        assert_eq!(
-            fade_step(r, false, 25.0, FadeClass::Steady),
-            FadeClass::Steady
-        );
-        assert_eq!(
-            fade_step(r, false, 25.5, FadeClass::Steady),
-            FadeClass::Feather
-        );
+        assert_eq!(fade_step(r, 24.0, FadeClass::Steady), FadeClass::Steady);
+        assert_eq!(fade_step(r, 25.0, FadeClass::Steady), FadeClass::Steady);
+        assert_eq!(fade_step(r, 25.5, FadeClass::Steady), FadeClass::Feather);
         // A teleport past the band end goes straight to Gone.
-        assert_eq!(
-            fade_step(r, false, 35.0, FadeClass::Steady),
-            FadeClass::Gone
-        );
+        assert_eq!(fade_step(r, 35.0, FadeClass::Steady), FadeClass::Gone);
         // Exits need the 1 yd margin: at 25.5 the probe at 26.5 still feathers.
-        assert_eq!(
-            fade_step(r, false, 25.5, FadeClass::Feather),
-            FadeClass::Feather
-        );
-        assert_eq!(
-            fade_step(r, false, 24.0, FadeClass::Feather),
-            FadeClass::Steady
-        );
-        assert_eq!(
-            fade_step(r, false, 29.5, FadeClass::Feather),
-            FadeClass::Feather
-        );
-        assert_eq!(
-            fade_step(r, false, 31.0, FadeClass::Feather),
-            FadeClass::Gone
-        );
+        assert_eq!(fade_step(r, 25.5, FadeClass::Feather), FadeClass::Feather);
+        assert_eq!(fade_step(r, 24.0, FadeClass::Feather), FadeClass::Steady);
+        assert_eq!(fade_step(r, 29.5, FadeClass::Feather), FadeClass::Feather);
+        assert_eq!(fade_step(r, 31.0, FadeClass::Feather), FadeClass::Gone);
         // Gone feathers again as soon as alpha is nonzero, and needs the margin for Steady.
-        assert_eq!(
-            fade_step(r, false, 29.9, FadeClass::Gone),
-            FadeClass::Feather
-        );
-        assert_eq!(fade_step(r, false, 30.0, FadeClass::Gone), FadeClass::Gone);
-        assert_eq!(
-            fade_step(r, false, 23.9, FadeClass::Gone),
-            FadeClass::Steady
-        );
-    }
-
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather: a no-feather fader stays
-    /// steady at alpha 1.0 through the band (never exiled) and is gone past its far edge.
-    #[test]
-    fn a_no_feather_fader_stays_steady_to_its_far_edge_and_is_gone_beyond() {
-        let r = 0.5; // fade level 0: far 30 yd
-        assert_eq!(
-            fade_step(r, true, 24.0, FadeClass::Steady),
-            FadeClass::Steady
-        );
-        assert_eq!(
-            fade_step(r, true, 27.0, FadeClass::Steady),
-            FadeClass::Steady
-        );
-        assert_eq!(
-            fade_step(r, true, 30.0, FadeClass::Steady),
-            FadeClass::Steady
-        );
-        assert_eq!(fade_step(r, true, 31.0, FadeClass::Steady), FadeClass::Gone);
-        // The 1 yd hysteresis holds a gone fader until the probe is inside the far edge.
-        assert_eq!(fade_step(r, true, 29.5, FadeClass::Gone), FadeClass::Gone);
-        assert_eq!(fade_step(r, true, 28.9, FadeClass::Gone), FadeClass::Steady);
-        let (near, far) = crate::model_fade::fade_band(r).unwrap();
-        assert_eq!(
-            class_slack(near, far, true, 27.0, FadeClass::Steady),
-            30.0 - 27.0 - SLACK_EPS
-        );
-        assert_eq!(
-            class_slack(near, far, true, 31.0, FadeClass::Gone),
-            31.0 - (30.0 - FADE_HYST) - SLACK_EPS
-        );
+        assert_eq!(fade_step(r, 29.9, FadeClass::Gone), FadeClass::Feather);
+        assert_eq!(fade_step(r, 30.0, FadeClass::Gone), FadeClass::Gone);
+        assert_eq!(fade_step(r, 23.9, FadeClass::Gone), FadeClass::Steady);
     }
 }

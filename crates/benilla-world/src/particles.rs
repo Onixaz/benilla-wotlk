@@ -10,7 +10,7 @@ use benilla_formats::{ParamsNow, ParticleEmitterDef};
 use bevy::prelude::*;
 
 #[cfg(test)]
-mod animate_list_tests;
+pub(crate) mod animate_list_tests;
 pub mod buffer;
 mod depthdump;
 mod dumps;

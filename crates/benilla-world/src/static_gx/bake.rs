@@ -486,7 +486,6 @@ mod tests {
         let g = tri([0.0; 3]);
         let seed = || super::super::GxFadeSeed {
             size: 0.8,
-            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),

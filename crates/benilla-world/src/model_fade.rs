@@ -25,11 +25,10 @@ pub struct DoodadFade {
     /// takes its own box.
     pub(crate) sphere: Option<(Vec3, f32)>,
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather at alpha 1.0 (`0x791d5a`): the
-    /// class of the cull that visits it cuts it (`0x7999bc`).
+    /// class of the cull that visits it cuts it (`0x7999bc`), through its [`DoodadAnimHost`].
+    ///
+    /// [`DoodadAnimHost`]: crate::doodad_anim::DoodadAnimHost
     pub(crate) no_fade: bool,
-    /// The batch rides an anim host, through which the scene culls judge it; without one a
-    /// flag-`0x800` batch is cut at its own level's far edge.
-    pub(crate) judged: bool,
     /// The steady material, in the submesh's authored blend mode.
     pub(crate) cutout: Handle<WowModelMaterial>,
     /// Its `AlphaMode::Blend` twin, drawn only while feathering.
@@ -154,25 +153,6 @@ pub fn doodad_fade_alpha_at(size: f32, dist: f32, scale: f32) -> f32 {
 /// [`doodad_fade_alpha_at`] at the live scale.
 pub fn doodad_fade_alpha(size: f32, dist: f32) -> f32 {
     doodad_fade_alpha_at(size, dist, fade_scale())
-}
-
-/// The alpha of a doodad whose def flag `0x800` skips the feather (`0x791d65`/`0x791d6a`, alpha
-/// 1.0 from `0x791d5a`): `1.0` up to its fade level's far edge, `0.0` beyond, where the cull's
-/// fade-level skip (`0x7999bc`) cuts it.
-pub fn doodad_fade_alpha_no_feather_at(size: f32, dist: f32, scale: f32) -> f32 {
-    let Some((_, far)) = fade_band_at(size, scale) else {
-        return 1.0;
-    };
-    if dist > far {
-        0.0
-    } else {
-        1.0
-    }
-}
-
-/// [`doodad_fade_alpha_no_feather_at`] at the live scale.
-pub fn doodad_fade_alpha_no_feather(size: f32, dist: f32) -> f32 {
-    doodad_fade_alpha_no_feather_at(size, dist, fade_scale())
 }
 
 /// The largest side of a model box `(min, max)` placed by `transform`: the rotated box's world
@@ -1447,29 +1427,6 @@ mod tests {
             None,
             "WMO group geometry never fades"
         );
-    }
-
-    /// Def flag `0x800` (`0x791d65`/`0x791d6a`, alpha `0x791d5a`) skips the feather but the cull
-    /// (`0x7999bc`) still cuts the doodad past its level's far edge.
-    #[test]
-    fn the_no_feather_alpha_is_flat_inside_the_band_and_culled_past_its_far_edge() {
-        // Size 0.6 is level 0: the 25..30 yd band.
-        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 10.0, 1.0), 1.0);
-        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 27.0, 1.0), 1.0);
-        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 30.0, 1.0), 1.0);
-        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 31.0, 1.0), 0.0);
-        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 1000.0, 1.0), 0.0);
-        assert_eq!(
-            doodad_fade_alpha_no_feather_at(f32::INFINITY, 1000.0, 1.0),
-            1.0,
-            "WMO group geometry has no band"
-        );
-        assert_eq!(
-            doodad_fade_alpha_no_feather_at(2.0, 120.0, 1.5),
-            1.0,
-            "level 1's far edge scales with environmentDetail (to 150 yd)"
-        );
-        assert_eq!(doodad_fade_alpha_no_feather_at(2.0, 151.0, 1.5), 0.0);
     }
 
     /// Opaque over 0.99, culled at 0.01, linear between.

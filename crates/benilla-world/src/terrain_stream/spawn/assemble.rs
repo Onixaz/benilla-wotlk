@@ -159,6 +159,10 @@ pub fn spawn_model_entities(
     let rig_root = host.as_ref().map(|h| h.root);
     // The root whose player arms the loader-idle chain, which the sequence-keyed consumers read.
     let arm = host.as_ref().and_then(|h| h.seq.map(|_| h.root));
+    // Under def flag `0x800` nothing but the class of its chunk's cull cuts a doodad (`0x7999bc`),
+    // so all of it rides a root that cull judges: the static lanes and the stored cards cut by
+    // the doodad's own distance.
+    let classed = fade.no_fade && m2.is_some();
     // An emitter-, ribbon- or light-bearing placement with no anim host still gets a root the
     // scene culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects
     // tick and its lights link only while it is on the list.
@@ -166,7 +170,10 @@ pub fn spawn_model_entities(
         && !dormant
         && (!entity_hosted || fade.instance.is_some())
         && m2.is_some_and(|(m, _)| {
-            !m.emitters.is_empty() || !m.ribbons.is_empty() || m.lights.iter().any(|l| l.spawns())
+            classed
+                || !m.emitters.is_empty()
+                || !m.ribbons.is_empty()
+                || m.lights.iter().any(|l| l.spawns())
         }))
     .then(|| {
         commands
@@ -180,7 +187,8 @@ pub fn spawn_model_entities(
     if let Some(root) = synthetic_root {
         out.push(root);
     }
-    let mut skinned_meshes: Vec<Entity> = Vec::new();
+    // The batches the host's verdict draws, a not-yet-skinned part's too.
+    let mut judged: Vec<Entity> = Vec::new();
     // The parts with a `SkinnedTwin`, which the lazy rig's wake promotes to skinned.
     let mut lazy_parts: Vec<Entity> = Vec::new();
     // Every `continue` below leaves its batch's `None` in place.
@@ -301,6 +309,7 @@ pub fn spawn_model_entities(
         // One classification for the census tally and the diverts, so the two cannot drift.
         let class = crate::static_merge::BatchClass {
             excluded: animated
+                || classed
                 || sub.billboard.is_some()
                 || sub.alpha_anim.is_some()
                 || seq_owner.is_some()
@@ -383,7 +392,6 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
-                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -429,7 +437,6 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
-                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -623,7 +630,7 @@ pub fn spawn_model_entities(
             }
             let entity = part_entity.id();
             lazy_parts.push(entity);
-            skinned_meshes.push(entity);
+            judged.push(entity);
             (entity, local_center)
         } else if let Some(info) = &sub.billboard {
             // An animated doodad's card follows its billboard bone's anchor; a static one keeps
@@ -640,6 +647,7 @@ pub fn spawn_model_entities(
             let storable = crate::card_store::enabled()
                 && card.follows().is_none()
                 && !entity_hosted
+                && !classed
                 && sub.alpha_anim.is_none()
                 && crate::model_fade::fade_band(fade.size).is_some();
             if storable {
@@ -665,8 +673,7 @@ pub fn spawn_model_entities(
                         size: fade.size,
                         local_center: Vec3::ZERO,
                         sphere: Some((fade.center, fade.radius)),
-                        no_fade: fade.no_fade,
-                        judged: false,
+                        no_fade: false,
                         cutout,
                         blend,
                         always_transparent: sub.geometry.always_transparent,
@@ -748,12 +755,14 @@ pub fn spawn_model_entities(
                 commands
                     .entity(entity)
                     .insert(crate::rig_palette::RigPart(root));
-                // The draw gate's list is about visibility, so a not-yet-skinned part counts.
-                skinned_meshes.push(entity);
+                judged.push(entity);
             }
             (entity, local_center)
         };
         by_batch[batch_idx] = Some(entity);
+        if classed && !judged.contains(&entity) {
+            judged.push(entity);
+        }
         // Says the payload is a probe slot, so the exterior-payload writer passes it by; cards too,
         // as `entity_shade` reaches a card by walking up from its owner.
         if probe_slot.is_some() {
@@ -797,7 +806,6 @@ pub fn spawn_model_entities(
                 local_center: fade_center,
                 sphere: (!entity_hosted).then_some((fade.center, fade.radius)),
                 no_fade: fade.no_fade,
-                judged: host.is_some(),
                 cutout,
                 blend,
                 always_transparent: sub.geometry.always_transparent,
@@ -837,7 +845,7 @@ pub fn spawn_model_entities(
             }
         }
         commands.entity(h.root).insert(DoodadAnimHost {
-            meshes: skinned_meshes,
+            meshes: std::mem::take(&mut judged),
             // The caller's gate itself, not a second construction of it.
             fade: fade.clone(),
             clip: h.clip,
@@ -894,7 +902,7 @@ pub fn spawn_model_entities(
                 });
         }
         commands.entity(root).insert(DoodadAnimHost {
-            meshes: Vec::new(),
+            meshes: judged,
             fade: fade.clone(),
             clip: None,
             armed_at: 0.0,
@@ -1023,5 +1031,83 @@ mod tests {
             shared_geometry(&[None, Some(0), Some(0), None]),
             vec![false, true, true, false]
         );
+    }
+
+    /// Spawns a one-batch map doodad with no animation, under def flag `0x800` or not, and answers
+    /// its batches with what its host judges.
+    fn spawned(no_fade: bool, dormant: bool) -> (SpawnedModel, World) {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WowModelMaterial>>();
+        let mut model = crate::particles::animate_list_tests::recursion_model(Vec::new());
+        model.submeshes = vec![crate::model_forms::tests::sub(3)];
+        let spawned = world
+            .run_system_once(
+                move |mut commands: Commands, mut materials: ResMut<Assets<WowModelMaterial>>| {
+                    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+                    let light = Buffer::from(device.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: 16,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }));
+                    let mut gx = crate::static_gx::StaticGx::default();
+                    let mut fade = crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO);
+                    fade.no_fade = no_fade;
+                    spawn_model_entities(
+                        &mut commands,
+                        &mut MaterialCache::default(),
+                        &mut materials,
+                        &light,
+                        &model.submeshes,
+                        crate::model_forms::FormSlices {
+                            stat: &[(Handle::default(), None)],
+                            skin: None,
+                            billboard: None,
+                        },
+                        Transform::IDENTITY,
+                        &crate::static_gx::testkit::object(7),
+                        ShadeSel::Matte,
+                        None,
+                        Some(&fade),
+                        1.0,
+                        Vec3::ZERO,
+                        None,
+                        Some((&model, 0.0)),
+                        &mut Default::default(),
+                        &mut Default::default(),
+                        &mut Default::default(),
+                        false,
+                        None,
+                        None,
+                        Some((&mut gx, crate::static_gx::GxSite::Doodad { owner: (0, 0) })),
+                        if dormant {
+                            SpawnMode::DivertOnly
+                        } else {
+                            SpawnMode::Full
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        (spawned, world)
+    }
+
+    /// Def flag `0x800` leaves the cut to the class of the chunk's cull (`0x7999bc`), so the
+    /// doodad's batches ride a host that cull judges, not a lane that cuts by its own distance.
+    #[test]
+    fn an_unanimated_no_feather_doodad_rides_a_host_its_chunks_cull_judges() {
+        let (bare, _) = spawned(false, false);
+        assert!(bare.host.is_none() && bare.by_batch == [None], "baked");
+        let (classed, world) = spawned(true, false);
+        let batch = classed.by_batch[0].expect("an entity");
+        let host = world
+            .get::<DoodadAnimHost>(classed.host.expect("a host").root)
+            .unwrap();
+        assert_eq!(host.batches(), [batch]);
+        assert!(host.fade.no_fade);
+        let (asleep, _) = spawned(true, true);
+        assert!(asleep.host.is_none() && asleep.by_batch == [None]);
+        assert_eq!(asleep.entity_batches, [true], "left for its wake");
     }
 }
