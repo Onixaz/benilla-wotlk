@@ -1660,6 +1660,8 @@ mod tests {
         assert!(!res::<NameConfig>(&app).has(name_bit::PLAYER_PVP_TITLE));
         apply(&mut app, "UnitNameFriendlyGuardianName", "1");
         assert!(res::<NameConfig>(&app).has(name_bit::FRIENDLY_GUARDIAN));
+        apply(&mut app, "unitHighlights", "0");
+        assert!(!res::<crate::target::UnitHighlights>(&app).0);
         apply(&mut app, "ChatBubbles", "0");
         assert!(!res::<BubbleConfig>(&app).all);
         apply(&mut app, "chatbubblesparty", "0");
@@ -2087,6 +2089,7 @@ mod tests {
             .init_resource::<ClickConfig>()
             .init_resource::<crate::target::AssistAttack>()
             .init_resource::<crate::target::StopAttackOnTargetChange>()
+            .init_resource::<crate::target::UnitHighlights>()
             .init_resource::<LootConfig>()
             .init_resource::<NameConfig>()
             .init_resource::<ClutterConfig>()
