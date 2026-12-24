@@ -234,8 +234,8 @@ impl Ray {
 
     /// Where the ray crosses a triangle, as a share of its length (`0x983490`).
     fn crossing(&self, [a, b, c]: [Vec3; 3]) -> Option<f32> {
-        /// The slack at a triangle's edges.
-        const EDGE: f32 = 1e-5;
+        /// The slack at a triangle's edges (`0xa32f78`, passed at `0x7c6670` and `0x7c6b56`).
+        const EDGE: f32 = 0.002;
         let (dir, e1, e2) = (sub(self.to, self.from), sub(b, a), sub(c, a));
         let p = cross(dir, e2);
         let det = dot(e1, p);
@@ -468,6 +468,27 @@ mod tests {
                 Floor::Wmo(Some(7)),
                 "{flags:#x}"
             );
+        }
+    }
+
+    #[test]
+    fn a_floor_reaches_a_little_past_its_edge() {
+        // Wider boxes than the 20 yard floor, so only the faces' edges decide.
+        let wide = || {
+            let mut def = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+            let mut model = Model::clone(def.model.as_deref().unwrap());
+            for b in model.group_bounds.iter_mut().chain([&mut model.bounds]) {
+                (b.min.x, b.min.y, b.max.x, b.max.y) = (-12.0, -12.0, 12.0, 12.0);
+            }
+            def.prepare(Arc::new(model));
+            Arc::new(def)
+        };
+        for (past, answers) in [(0.01, Floor::Wmo(Some(7))), (0.2, Floor::Ground)] {
+            let far = 10.0 + past;
+            for (x, y) in [(far, 2.0), (-far, 2.0), (2.0, far), (2.0, -far)] {
+                let floor = under(&[wide()], Vec3::new(x, y, 1.0), Some(-3.0));
+                assert_eq!(floor, answers, "{x} {y}");
+            }
         }
     }
 
