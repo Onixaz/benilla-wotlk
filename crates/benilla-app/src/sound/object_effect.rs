@@ -762,8 +762,8 @@ struct EffectOwners<'w, 's> {
 
 /// Runs each owner's manager, and nothing for an object without one, as the visible objects' walk
 /// does (`0x744140` -> `0x744100`, which tests the manager's pointer): a package is looked up when
-/// a display or a mount changes. A unit's starts, swaps or drops on its display or despawn and takes
-/// its movement flags and played sequences when they change; a GameObject's starts once on its
+/// a display or a mount changes. A unit's starts, swaps or drops on its display or despawn and
+/// takes its movement flags and played sequences when they change; a GameObject's starts once on its
 /// template's display and takes a car's sequence, a ship's state and its model's ship keys. Each
 /// cue plays, each held loop keeps sounding (starting again one whose channel is gone, culled out
 /// of range or never opened), and every effect sound follows its attachment and its modifier, as

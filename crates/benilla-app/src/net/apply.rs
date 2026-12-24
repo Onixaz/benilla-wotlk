@@ -22,7 +22,8 @@ pub(crate) fn apply_net_updates(world: &mut World) {
     super::handlers::dispatch_queued(world, &rx);
 }
 
-/// Tags our own streamed entity with [`SelfPlayer`] by looking [`SelfGuid`] up in the [`super::GuidIndex`].
+/// Tags our own streamed entity with [`SelfPlayer`] by looking [`SelfGuid`] up in the
+/// [`super::GuidIndex`].
 /// A pass of its own, not at spawn, so either arrival order of our guid and our create block works;
 /// a cross-map worldport re-streams the avatar and it is tagged again.
 pub(crate) fn tag_self_player(
