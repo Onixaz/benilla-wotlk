@@ -1354,6 +1354,7 @@ impl Default for Waiting {
 /// Ensure a [`DisplayModel`] for every display id in use and build its parts once the model loads.
 /// The displays are asked for when one changes, as the reference loads a model at the change, and
 /// while one is still loading (its loaded flag, `0x734390`).
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn update_display_models(
     // For corpses: `CORPSE_FLAG_BONES` decides which cache holds the model.
     (entities, changed, mut waiting): (
@@ -1660,6 +1661,7 @@ fn update_display_models(
 ///
 /// Every part is a part of a unit whose bit is clear while no unit has it set, so nothing runs
 /// then; the pass after the last one clears its parts.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn apply_unit_base_model_hide(
     mut commands: Commands,
     changed: Query<

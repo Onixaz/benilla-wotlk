@@ -2534,6 +2534,7 @@ type CastUnit = (
 /// - Channel: `UNIT_CHANNEL_SPELL`'s change, as the field handler has it (`0x73f4f0` ->
 ///   `0x73eb50`); observers have no packet. A set field holds the channel kit's anim and rings its
 ///   sound once, a cleared one drops it.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn route_cast_visuals(
     mut commands: Commands,
     mut events: MessageReader<CastEvent>,
