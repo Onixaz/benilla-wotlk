@@ -576,18 +576,6 @@ pub fn surfaces_at<'a>(
         .filter_map(move |w| w.surface_z_at(wow[0], wow[1]))
 }
 
-/// [`liquid_at`] over the water kinds only, for the wade splash, footstep depth and spline depth;
-/// swimming and the submerged atmosphere take every kind.
-pub fn water_surface_at<'a>(
-    water: impl Iterator<Item = &'a WaterChunkInfo>,
-    wow: [f32; 3],
-    claim: LiquidClaim,
-) -> Option<f32> {
-    liquid_at(water.filter(|w| !w.kind.is_fullbright()), wow, claim).map(|h| h.surface_z)
-}
-
-// No wade constant: wading is the complement of swimming (`player::swim_enter_depth`).
-
 /// The eye's accept margin on the water kinds, `z < surface + 0.01` strict (compared against the
 /// f32 `0x3c23d70a`); the WMO magma/slime compare has none.
 const SUBMERSION_EPS: f32 = 0.01;
@@ -1263,17 +1251,14 @@ mod tests {
         }
     }
 
-    /// Lava and slime are swimmable but never water to the wade splash and depth consumers.
+    /// Magma and slime answer as water does.
     #[test]
-    fn fullbright_kinds_swim_but_are_not_water() {
-        let lava = wmo_info(1, LiquidKind::Magma, 6.0);
-        let here = [5.0, 5.0, 0.0];
-        let hit = liquid_at([&lava].into_iter(), here, inside(1)).expect("lava is a swim volume");
-        assert_eq!(hit.kind, LiquidKind::Magma);
-        assert!(
-            water_surface_at([&lava].into_iter(), here, inside(1)).is_none(),
-            "magma must not read as water"
-        );
+    fn every_kind_is_a_liquid() {
+        for kind in [LiquidKind::Magma, LiquidKind::Slime] {
+            let pool = wmo_info(1, kind, 6.0);
+            let hit = liquid_at([&pool].into_iter(), [5.0, 5.0, 0.0], inside(1));
+            assert_eq!(hit.map(|h| (h.kind, h.surface_z)), Some((kind, 6.0)));
+        }
     }
 
     /// Containment tests the cells, not the box, which spans dry ground.

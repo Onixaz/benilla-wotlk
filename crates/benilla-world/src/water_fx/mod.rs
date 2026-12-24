@@ -28,7 +28,7 @@ use crate::liquid::{FoamPatch, WaterChunkInfo, WaterIndex};
 use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
 use crate::schedule::WorldStage;
 use crate::view::WorldCamera;
-use crate::world_unit::{ViewerUnit, WorldUnit};
+use crate::world_unit::{NoLiquidFlags, ViewerUnit, WorldUnit};
 use benilla_assets::{AssetSet, WorldAssets};
 
 use params::{foam_params, foam_uv, rand01, record_alpha, record_size, WadeState};
@@ -331,6 +331,9 @@ fn drive_unit(
     };
 }
 
+/// Every streamed unit that can leave foam: one given no liquid flags leaves none (`0x71cbbc`).
+type StreamedFoamer = (Without<ViewerUnit>, Without<NoLiquidFlags>);
+
 /// Runs the driver for the avatar on its movement flags, and for streamed units on the proxies.
 fn emit_water_foam(
     time: Res<Time>,
@@ -338,7 +341,7 @@ fn emit_water_foam(
     mut foam: ResMut<WaterFoam>,
     viewer: Res<crate::view::Viewer>,
     self_unit: Query<&WorldUnit, With<ViewerUnit>>,
-    units: Query<(Entity, &Transform, &WorldUnit), Without<ViewerUnit>>,
+    units: Query<(Entity, &Transform, &WorldUnit), StreamedFoamer>,
     water: Query<(Entity, &WaterChunkInfo, &FoamPatch)>,
     index: Res<WaterIndex>,
 ) {
@@ -616,6 +619,12 @@ mod tests {
             Transform::from_translation(wow_to_bevy([2.0, 2.0, 3.5])),
             unit(),
         ));
+        // A unit given no liquid flags, in the same water.
+        app.world_mut().spawn((
+            Transform::from_translation(wow_to_bevy([4.0, 4.0, 3.5])),
+            unit(),
+            NoLiquidFlags,
+        ));
         // The dry control, far outside every indexed cell.
         app.world_mut().spawn((
             Transform::from_translation(wow_to_bevy([500.0, 500.0, 3.5])),
@@ -630,7 +639,11 @@ mod tests {
             .enumerate()
             .filter_map(|(i, r)| r.as_ref().map(|_| i))
             .collect();
-        assert_eq!(live.len(), 1, "one record: the wader's, not the dry unit's");
+        assert_eq!(
+            live.len(),
+            1,
+            "one record: the wader's, not the unflagged nor the dry unit's"
+        );
         assert!(
             live[0] >= SELF_SLOTS,
             "a streamed unit allocates from the other partition"

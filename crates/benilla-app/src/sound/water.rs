@@ -176,7 +176,7 @@ mod tests {
             for (depth, past) in [(0.7, false), (0.9, true)] {
                 let mut world = World::new();
                 benilla_world::world_point::init_world_point_resources(&mut world);
-                benilla_world::liquid::lay_square_for_tests(&mut world, kind, depth);
+                benilla_world::world_point::lay_liquid_for_tests(&mut world, kind, depth);
                 let unit = world.spawn_empty().id();
                 let got = world
                     .run_system_once(move |point: WorldPoint| {
@@ -199,7 +199,7 @@ mod tests {
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let mut world = World::new();
         benilla_world::world_point::init_world_point_resources(&mut world);
-        benilla_world::liquid::lay_square_for_tests(&mut world, liquid, 1.0);
+        benilla_world::world_point::lay_liquid_for_tests(&mut world, liquid, 1.0);
         let kits = benilla_formats::load_race_splash_sounds(&mut chain).expect("ChrRaces");
         world.insert_resource(RaceSplashes(kits));
         super::super::deviceless_rig(&mut world, chain);
