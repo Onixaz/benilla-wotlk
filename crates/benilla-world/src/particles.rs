@@ -466,6 +466,11 @@ impl ParticleEmitter {
         self.on_owner_loss = OwnerLoss::Drain;
     }
 
+    /// Switch to [`OwnerLoss::Free`]: the effect is released, so its particles go with it.
+    pub fn free_on_owner_loss(&mut self) {
+        self.on_owner_loss = OwnerLoss::Free;
+    }
+
     /// The cloud's live world anchor, the census probe's distance subject.
     pub fn anchor_world(&self) -> Vec3 {
         self.anchor_pos

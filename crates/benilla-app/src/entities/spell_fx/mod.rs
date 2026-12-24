@@ -30,7 +30,9 @@ use benilla_world::particles;
 use benilla_world::vis_chain::VisChainOnly;
 
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
-pub(super) use lifecycle::advance_fx_anim;
+#[cfg(test)]
+pub(super) use lifecycle::tests as lifecycle_tests;
+pub(super) use lifecycle::{advance_fx_anim, burst_decay};
 use lifecycle::{
     clamped_ms, clip_start, decay_span, inv_speed, scaled_ms, scene_ms, FxAnimLife, FxClipStart,
     FxDecay, FxRelive, ANIM_HOLD,
@@ -703,6 +705,21 @@ pub(super) fn end_root(
     commands.entity(root).despawn();
 }
 
+/// Release an instance root at once, its live particles with it, as the reference frees an effect
+/// whose last reference goes (`0x6fa390`).
+pub(super) fn release_root(
+    commands: &mut Commands,
+    emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
+    root: Entity,
+) {
+    for mut e in emitters.iter_mut() {
+        if e.anchor() == Some(root) {
+            e.free_on_owner_loss();
+        }
+    }
+    commands.entity(root).despawn();
+}
+
 impl FxAttached {
     /// The anims of the kits whose models still live on the unit, decaying ones gone to the
     /// destroy list (`0x744870`); a state kit's are [`crate::creature_anim::AnimKitEffects`].
@@ -829,6 +846,7 @@ pub(super) fn resolve_spell_fx(
     asset_server: Res<AssetServer>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
     bodies: Query<(Has<crate::entities::VisualAttached>, Option<&BoneAttach>)>,
+    points: Query<(Entity, &super::dest_fx::GroundFx)>,
     (mut list_clears, spells): (
         MessageReader<UnitEffectClear>,
         Option<Res<crate::ui_action::Spells>>,
@@ -851,7 +869,11 @@ pub(super) fn resolve_spell_fx(
     }
     // A kit clear ends the kit's models at once, before the frame's plays (`0x744ca0`-`0x744cd0`),
     // one playing its `Decay` too: a spell clear leaves that on the unit's list (`0x743250`).
+    // Those at a point are on the unit's list as well.
     for clear in kit_clears.read() {
+        for (root, _) in points.iter().filter(|(_, point)| point.ended_by(clear)) {
+            end_root(&mut commands, &mut emitters, root);
+        }
         if let Ok(mut attached) = units.get_mut(clear.entity) {
             attached.instances.retain(|i| {
                 if i.kit_id != clear.kit_id

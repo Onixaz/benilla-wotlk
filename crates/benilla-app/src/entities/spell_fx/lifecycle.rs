@@ -355,6 +355,18 @@ fn arm_decay(player: &mut AnimationPlayer, armed: AnimationNodeIndex, anims: &Mo
         .replay();
 }
 
+/// The completion of a one-pass effect at a point (`0x744870`): start the model's `Decay` over
+/// whatever plays and answer its span, or `None` where the model has none.
+pub(crate) fn burst_decay(anims: &ModelAnimations, player: &mut AnimationPlayer) -> Option<f32> {
+    let decay = anims.find(ANIM_DECAY)?;
+    player.stop_all();
+    player
+        .play(decay.node)
+        .set_repeat(RepeatAnimation::Never)
+        .replay();
+    Some(decay.duration)
+}
+
 /// How long a reaped instance keeps rendering: its model's `Decay` span, or `None` when it authors
 /// none and is destroyed at once.
 pub(crate) fn decay_span(anims: Option<&ModelAnimations>) -> Option<f32> {
@@ -365,13 +377,13 @@ pub(crate) fn decay_span(anims: Option<&ModelAnimations>) -> Option<f32> {
 pub(super) use tests::decaying_anims;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use benilla_assets::AnimClip;
     use bevy::animation::RepeatAnimation;
 
     /// One clip of `anim_id` with the M2 loop flag `looping`, on graph node `node`.
-    fn clip(anim_id: u16, node: usize, looping: bool) -> AnimClip {
+    pub(crate) fn clip(anim_id: u16, node: usize, looping: bool) -> AnimClip {
         AnimClip {
             anim_id,
             seq_index: node,
@@ -451,7 +463,22 @@ mod tests {
         test_anims(&[clip(ANIM_DECAY, 0, false)])
     }
 
-    fn test_anims(clips: &[AnimClip]) -> ModelAnimations {
+    /// A one-pass effect's end plays `Decay` once over the pass, and is the end without one.
+    #[test]
+    fn a_burst_plays_its_decay_once_after_the_pass() {
+        let mut player = AnimationPlayer::default();
+        player.play(AnimationNodeIndex::new(0)).repeat();
+        let without = test_anims(&[clip(0, 0, true)]);
+        assert_eq!(burst_decay(&without, &mut player), None);
+        assert_eq!(repeat(&player, 0), RepeatAnimation::Forever, "left alone");
+
+        let with = test_anims(&[clip(0, 0, true), clip(ANIM_DECAY, 1, true)]);
+        assert_eq!(burst_decay(&with, &mut player), Some(1.0));
+        assert!(player.animation(AnimationNodeIndex::new(0)).is_none());
+        assert_eq!(repeat(&player, 1), RepeatAnimation::Never);
+    }
+
+    pub(crate) fn test_anims(clips: &[AnimClip]) -> ModelAnimations {
         ModelAnimations {
             graph: Handle::default(),
             clips: clips.to_vec(),

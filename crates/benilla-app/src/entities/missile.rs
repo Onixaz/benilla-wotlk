@@ -856,7 +856,7 @@ fn arrival_handoff(
                 Some(MissKind::Stuck) => return AfterArrival::Stick,
                 Some(MissKind::Glance) => return AfterArrival::Glance,
                 Some(MissKind::Reflect) => return AfterArrival::Reflect,
-                Some(MissKind::Resisted) => resist_burst(at, turn, out),
+                Some(MissKind::Resisted) => resist_burst(target, at, turn, out),
                 Some(MissKind::Wide) | None => {}
             }
         }
@@ -1044,8 +1044,9 @@ fn hop(
     Hop::On
 }
 
-/// The resist burst at the landing, at the missile's facing and its row's scale (`0x703191`).
-fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
+/// The resist burst at the landing, at the missile's facing and its row's scale, in the list of the
+/// unit that resisted, of no spell (`0x703191`).
+fn resist_burst(target: Entity, at: Vec3, turn: Quat, out: &mut ArrivalOut) {
     let Some(visuals) = out.visuals.as_deref() else {
         return;
     };
@@ -1062,7 +1063,9 @@ fn resist_burst(at: Vec3, turn: Quat, out: &mut ArrivalOut) {
         attach: None,
         scale,
         turn: Quat::from_rotation_y(turn.to_euler(EulerRot::YXZ).0),
-        held_by: None,
+        owner: Some((target, 0)),
+        kit_id: 0,
+        looping: false,
         ride: None,
     });
 }
@@ -3681,6 +3684,43 @@ mod tests {
                 "code {code}"
             );
         }
+    }
+
+    /// The resist burst is in the list of the unit that resisted, for one pass, at the row's scale
+    /// from 1: its flags are `0x20`, without the unit's size (`0x703171`).
+    #[test]
+    fn a_resist_burst_belongs_to_the_unit_that_resisted() {
+        let mut app = flying_app();
+        app.insert_resource(SpellVisuals(
+            benilla_formats::SpellVisualCatalog::from_tables_with_paths(
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .with_hardcoded(RESIST_EFFECT, 10, "Spells\\Resist.mdx"),
+        ));
+        let caster = caster(&mut app, Vec3::ZERO);
+        let target = app
+            .world_mut()
+            .spawn(
+                GlobalTransform::from_xyz(2.4, 0.0, 0.0)
+                    .mul_transform(Transform::from_scale(Vec3::splat(3.0))),
+            )
+            .id();
+        let mut spawn = go(caster, target, false);
+        spawn.targets = vec![(target, Some(7))];
+        app.world_mut().write_message(spawn);
+        let mut bursts = Vec::new();
+        for _ in 0..200 {
+            step(&mut app, 0.02);
+            bursts.extend(
+                app.world_mut()
+                    .resource_mut::<Messages<crate::entities::dest_fx::GroundBurst>>()
+                    .drain()
+                    .map(|b| (b.owner, b.kit_id, b.looping, b.scale)),
+            );
+        }
+        assert_eq!(bursts, [(Some((target, 0)), 0, false, 1.0)]);
     }
 
     /// A reflect with no outcome of its own flies back and lands on the caster as a hit.
