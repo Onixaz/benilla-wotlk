@@ -574,7 +574,7 @@ pub(crate) struct Arrival(pub(crate) f32);
 pub(crate) struct NoBlobShadow;
 
 /// The map entity list's one link sequence (`0x7c0670`): whatever makes a map entity, wire object,
-/// missile or effect model, takes its place from it as it is made. A head link takes
+/// missile, effect model or shard emitter, takes its place from it as it is made. A head link takes
 /// the next smaller negative key (`0x7c06c1`), a tail link the next larger positive one
 /// (`0x7c06cd`).
 #[derive(Resource, Default)]
@@ -630,6 +630,19 @@ impl MapLinks {
         self.tail += 1;
         MapLinkOrder(self.tail)
     }
+
+    /// A dynamic object's create: its own head link, and the next one, which its shard emitter
+    /// takes in the same create (`0x70532d`).
+    fn head_with_emitter(&mut self) -> MapLinkOrder {
+        let own = self.head();
+        self.head();
+        own
+    }
+}
+
+/// The head link right after a dynamic object's own, held for the shard emitter its create makes.
+fn emitter_link(object: MapLinkOrder) -> MapLinkOrder {
+    MapLinkOrder(object.0 - 1)
 }
 
 /// Note each new wire entity as it is created, in order, for [`stamp_arrivals`] to stamp its
@@ -665,7 +678,11 @@ pub(crate) fn stamp_arrivals(
             // `0x743760`, `0x715d90`).
             let heads = matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject)
                 || type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0;
-            let order = if heads { links.head() } else { links.tail() };
+            let order = match net.kind {
+                EntityKind::DynamicObject => links.head_with_emitter(),
+                _ if heads => links.head(),
+                _ => links.tail(),
+            };
             commands.entity(entity).try_insert(order);
             // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
             if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {

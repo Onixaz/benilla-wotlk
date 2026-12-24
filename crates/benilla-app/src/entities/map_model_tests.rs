@@ -1,5 +1,6 @@
-//! The models no wire object draws as its body, a missile and an effect placed by position, as map
-//! entities: their links, the culls' answer and the keys that play.
+//! The models no wire object draws as its body, a missile, an effect placed by position, a dynamic
+//! object's own model and its shard emitter, as map entities: their links, the culls' answer and
+//! the keys that play.
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{AnimClip, ClipEvent, ModelAnimations, ModelJoint, ModelSkeleton};
@@ -7,6 +8,7 @@ use benilla_world::scene_list::{MapLinkOrder, SceneAnimLinked, SceneKept};
 use benilla_world::view::WorldCamera;
 use bevy::animation::graph::AnimationNodeIndex;
 
+use super::dest_fx::{attach_ground_fx_models, spawn_ground_bursts, GroundBurst};
 use super::*;
 use crate::creature_anim::AnimSoundEvent;
 
@@ -163,4 +165,93 @@ pub(super) fn scene_of(app: &App, entity: Entity) -> (bool, bool) {
         app.world().get::<SceneAnimLinked>(entity).unwrap().0,
         app.world().get::<SceneKept>(entity).unwrap().0,
     )
+}
+
+fn scene_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .add_message::<GroundBurst>()
+        .add_message::<crate::creature_anim::UnitEffectClear>()
+        .add_systems(
+            Update,
+            (spawn_ground_bursts, attach_ground_fx_models).chain(),
+        );
+    add_scene(&mut app);
+    app
+}
+
+fn burst(app: &mut App, at: [f32; 3]) -> Entity {
+    app.world_mut().write_message(GroundBurst {
+        path: "burst".into(),
+        pos: wow_to_bevy(at),
+        attach: None,
+        scale: 1.0,
+        turn: Quat::IDENTITY,
+        held_by: None,
+        ride: None,
+    });
+    let before: Vec<Entity> = bursts(app);
+    app.update();
+    let after = bursts(app);
+    after
+        .into_iter()
+        .find(|e| !before.contains(e))
+        .expect("the burst spawns")
+}
+
+fn bursts(app: &mut App) -> Vec<Entity> {
+    app.world_mut()
+        .query_filtered::<Entity, With<dest_fx::GroundFx>>()
+        .iter(app.world())
+        .collect()
+}
+
+fn net(kind: EntityKind) -> impl Bundle {
+    (
+        NetEntity {
+            kind,
+            display_id: None,
+            scale: 1.0,
+        },
+        Transform::default(),
+    )
+}
+
+/// An effect placed by position tail-links the map entity list as it is made (`0x6f9926`), after a
+/// unit created before it; a GameObject created later still head-links (`0x7c06c1`).
+#[test]
+fn an_effect_model_links_after_the_units_before_it() {
+    let mut app = scene_app();
+    app.world_mut()
+        .resource_mut::<spell_fx::SpellFx>()
+        .models
+        .insert("burst".into(), keyed_model(&[*b"$SND"]));
+    let unit = app.world_mut().spawn(net(EntityKind::Unit)).id();
+    app.update();
+    let effect = burst(&mut app, [40.0, 0.0, 0.0]);
+    let later = app.world_mut().spawn(net(EntityKind::Unit)).id();
+    let chest = app.world_mut().spawn(net(EntityKind::GameObject)).id();
+    app.update();
+    assert_eq!(
+        [chest, unit, effect, later].map(|e| order(&app, e)),
+        [-1, 1, 2, 3]
+    );
+}
+
+/// An effect placed by position is set animating at any distance (`0x7934df`-`0x7934e6`) and draws
+/// only while the culls keep it; its event callback finds no target unit (`0x6f7b2e`), so no key of
+/// its plays, in view or out.
+#[test]
+fn an_effect_model_animates_out_of_view_and_plays_no_key() {
+    let mut app = scene_app();
+    app.world_mut()
+        .resource_mut::<spell_fx::SpellFx>()
+        .models
+        .insert("burst".into(), keyed_model(&[*b"$SND"]));
+    let seen = burst(&mut app, [40.0, 0.0, 0.0]);
+    let behind = burst(&mut app, [-300.0, 0.0, 0.0]);
+    let keys = cross_keys(&mut app, &[seen, behind]);
+    assert_eq!(scene_of(&app, seen), (true, true));
+    assert_eq!(scene_of(&app, behind), (true, false));
+    assert_eq!(keys, []);
 }

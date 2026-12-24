@@ -85,6 +85,7 @@ use crate::creature_anim::events::{fire_unit_keys, KeyOut, ScannedUnit, UnitTrac
 use crate::creature_anim::{
     advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
 };
+use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
 use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
@@ -121,12 +122,33 @@ type UnkeyedModel = (
     Has<ObjectHidden>,
     &'static GlobalTransform,
     Option<&'static MapLinkOrder>,
-    Option<&'static MapModel>,
+    MapModelKind,
 );
+/// A map model's cull facts, and the two kinds whose keys play: a shard emitter's shards and a
+/// dynamic object's own model. A missile sets no event callback, and an effect placed by position
+/// has no target for its own to play at (`0x6f7b2c`), so neither has a key to fire.
+type MapModelKind = (
+    Option<&'static MapModel>,
+    Option<&'static Children>,
+    Has<ShardEmitter>,
+    Has<AreaModel>,
+);
+/// A shard or a dynamic object's own model, whose keys play.
+type KeyedMapModel = Or<(With<Shard>, With<AreaModel>)>;
+
+/// The map models whose keys play, and what made each.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct KeyedMapModels<'w, 's> {
+    models: Query<'w, 's, ScannedGo, KeyedMapModel>,
+    emitters: Query<'w, 's, &'static Children, With<ShardEmitter>>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
 /// The unkeyed visuals are those the two keyed walks skip: no animations or player, or a
-/// GameObject neither keyed nor driven and a unit without a driver.
+/// GameObject neither keyed nor driven and a unit without a driver. A shard takes its emitter's
+/// step.
 pub(crate) type UnkeyedFilter = (
     With<SceneAnimLinked>,
+    Without<Shard>,
     Or<(
         Without<ModelAnimations>,
         Without<AnimationPlayer>,
@@ -140,6 +162,10 @@ enum Model {
     Doodad,
     Object,
     Unit,
+    /// A shard emitter: its shards' links, at its own step.
+    Shards,
+    /// A dynamic object's own model.
+    Area,
 }
 
 /// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`):
@@ -159,6 +185,8 @@ pub(crate) struct AnimateList {
     last: TrackMemory,
     /// The units' two track memories.
     units: UnitTracks,
+    /// The shards' keys so far, of which every fourth may play (`0x7f9d8d`).
+    shard_keys: u32,
     /// The keys the walk fired this frame, and each firing model's run of them.
     fired: Vec<AnimSoundEvent>,
     runs: Vec<(SetStep, Entity, std::ops::Range<usize>)>,
@@ -171,6 +199,12 @@ impl AnimateList {
         let mut linked = self.linked.clone();
         linked.sort_unstable_by_key(|&(step, entity, _)| walk_key(step, entity));
         linked.into_iter().map(|(_, entity, _)| entity).collect()
+    }
+
+    /// Whether `entity`'s event track holds a place, for tests.
+    #[cfg(test)]
+    pub(crate) fn remembers(&self, entity: Entity) -> bool {
+        self.last.contains_key(&entity)
     }
 }
 
@@ -374,7 +408,7 @@ pub(crate) fn cull_scene_anim_list(
         );
     }
     // The remaining attached visuals and the map models: their effects follow the same membership.
-    for (entity, bounds, room, hidden, world, link, model) in &unkeyed {
+    for (entity, bounds, room, hidden, world, link, (model, shards, emits, area)) in &unkeyed {
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = link.copied().unwrap_or_default();
@@ -384,6 +418,24 @@ pub(crate) fn cull_scene_anim_list(
         );
         // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
         write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
+        if area {
+            match step.set() {
+                Some(step) => list.linked.push((step, entity, Model::Area)),
+                None => _ = list.last.remove(&entity),
+            }
+        }
+        if emits {
+            // Its callback sets each shard in turn (`0x7fb375`), at the emitter's step.
+            for &shard in shards.into_iter().flatten() {
+                write_link(shard, step.set().is_some());
+                if step.set().is_none() {
+                    list.last.remove(&shard);
+                }
+            }
+            if let Some(step) = step.set() {
+                list.linked.push((step, entity, Model::Shards));
+            }
+        }
         keep(
             entity,
             bounds.is_none() || step.kept(),
@@ -466,6 +518,7 @@ pub(crate) fn fire_scene_anim_keys(
     doodads: Query<ScannedDoodad>,
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
+    map_models: KeyedMapModels,
     placed: crate::pass_now::PlacedNow,
     mut list: ResMut<AnimateList>,
     mut out: MessageWriter<AnimSoundEvent>,
@@ -491,6 +544,7 @@ pub(crate) fn fire_scene_anim_keys(
         linked,
         last,
         units: unit_tracks,
+        shard_keys,
         fired,
         runs,
     } = list;
@@ -511,14 +565,31 @@ pub(crate) fn fire_scene_anim_keys(
                 }
             }
             Model::Object => {
-                if let Ok(((_, anims, player, _, world, pose), _, _)) = gos.get(entity) {
-                    let world = placed.global(entity).unwrap_or(*world);
-                    let root = pose.and_then(|p| placed.global(p.joints_root));
-                    let frame = EventFrame {
-                        world: &world,
-                        rig: pose.zip(root.as_ref()),
+                if let Ok((go, _, _)) = gos.get(entity) {
+                    fire_object(go, &placed, last, fired);
+                }
+            }
+            Model::Shards => {
+                // The emitter head-links its shards oldest first, so the newest is walked first.
+                let shards = map_models.emitters.get(entity).into_iter().flatten().rev();
+                for shard in map_models.models.iter_many(shards) {
+                    let keys = &mut ShardKeys {
+                        seen: shard_keys,
+                        out: fired,
                     };
-                    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, fired);
+                    fire_object(shard, &placed, last, keys);
+                }
+            }
+            Model::Area => {
+                if let (Ok(model), Ok(object)) = (
+                    map_models.models.get(entity),
+                    map_models.parents.get(entity),
+                ) {
+                    let keys = &mut AreaKeys {
+                        object: object.parent(),
+                        out: fired,
+                    };
+                    fire_object(model, &placed, last, keys);
                 }
             }
             Model::Unit => {
@@ -536,6 +607,56 @@ pub(crate) fn fire_scene_anim_keys(
     for (_, _, run) in runs.iter() {
         for key in &fired[run.clone()] {
             out.write(*key);
+        }
+    }
+}
+
+/// Fires the event keys one object's model crossed this frame, at its place now.
+fn fire_object(
+    (entity, anims, player, _, world, pose): bevy::ecs::query::ROQueryItem<'_, '_, ScannedGo>,
+    placed: &crate::pass_now::PlacedNow,
+    last: &mut TrackMemory,
+    out: &mut impl KeyOut,
+) {
+    let world = placed.global(entity).unwrap_or(*world);
+    let root = pose.and_then(|p| placed.global(p.joints_root));
+    let frame = EventFrame {
+        world: &world,
+        rig: pose.zip(root.as_ref()),
+    };
+    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, out);
+}
+
+/// The shards' event callback (`0x7f9d80`): one count over every shard's keys, and a key plays only
+/// as each fourth of them, if it is a sound.
+struct ShardKeys<'a> {
+    seen: &'a mut u32,
+    out: &'a mut Vec<AnimSoundEvent>,
+}
+
+impl KeyOut for ShardKeys<'_> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        *self.seen = self.seen.wrapping_add(1);
+        if *self.seen & 3 == 0 && key.ident == *b"$SND" {
+            self.out.push(key);
+        }
+    }
+}
+
+/// A dynamic object's event callback (`0x704f20` -> `0x704c30`): its model's sounds
+/// (`0x704c60`) and the camera shakes a key names (`0x704c68`), as the object's own.
+struct AreaKeys<'a> {
+    object: Entity,
+    out: &'a mut Vec<AnimSoundEvent>,
+}
+
+impl KeyOut for AreaKeys<'_> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        if matches!(&key.ident, b"$SND" | b"$SHK") {
+            self.out.push(AnimSoundEvent {
+                entity: self.object,
+                ..key
+            });
         }
     }
 }
