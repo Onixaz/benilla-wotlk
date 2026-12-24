@@ -49,14 +49,15 @@ impl WaterIndex {
     }
 }
 
-/// Rebuild [`WaterIndex`] in full when a surface streams in or out.
+/// Rebuild [`WaterIndex`] in full when a surface streams in or out, or moves with the
+/// GameObject it is in.
 pub(crate) fn maintain_water_index(
     mut index: ResMut<WaterIndex>,
-    added: Query<(), Added<WaterChunkInfo>>,
+    changed: Query<(), Changed<WaterChunkInfo>>,
     mut removed: RemovedComponents<WaterChunkInfo>,
     chunks: Query<(Entity, &WaterChunkInfo)>,
 ) {
-    if removed.read().next().is_none() && added.is_empty() {
+    if removed.read().next().is_none() && changed.is_empty() {
         return;
     }
     index.cells.clear();
@@ -95,7 +96,7 @@ mod tests {
         )
     }
 
-    /// An app with just the maintainer, so `Added`/`RemovedComponents` drive it as they do live.
+    /// An app with just the maintainer, so `Changed`/`RemovedComponents` drive it as they do live.
     fn app() -> App {
         let mut app = App::new();
         app.init_resource::<WaterIndex>()

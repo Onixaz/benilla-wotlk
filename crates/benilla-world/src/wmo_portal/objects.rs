@@ -4,14 +4,17 @@
 
 use std::sync::Arc;
 
+use bevy::ecs::lifecycle::HookContext;
+use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
 use benilla_assets::WmoModel;
 
 use super::{
     WmoFootprint, WmoGroupVis, WmoMovedPlacement, WmoPlacementId, WmoPlacementOrder,
-    WmoPortalInstance,
+    WmoPortalInstance, WmoRoom,
 };
+use crate::liquid::{spawn_wmo_liquids, LiquidAssets, WaterChunkInfo, WmoPool};
 use crate::terrain_stream::{FacetMap, Placements};
 use crate::world_unit::ObjectHidden;
 
@@ -151,6 +154,115 @@ pub(crate) fn place_wmo_objects(
     }
 }
 
+/// The liquid of a placed [`WmoObject`]'s groups, each surface with its group: world roots, as a
+/// placed building's are, which follow the object and go with this.
+#[derive(Component)]
+#[component(on_replace = drain_pools)]
+pub(crate) struct ObjectPools {
+    model: AssetId<WmoModel>,
+    /// Where the surfaces' footprints were last placed.
+    at: bevy::math::Affine3A,
+    surfaces: Vec<(Entity, u16)>,
+}
+
+/// Gives each WMO GameObject's placement its groups' liquid, as the liquid pass draws a group
+/// whatever def it is in (`0x793d20`), and the liquid query reads it where the def stands
+/// (`0x7a09d0`); both go with the placement. Its MOLT fixtures get no lights: nothing in 12340 fills
+/// a def's light list, which `0x7b5d00` clears.
+#[allow(clippy::type_complexity)] // the placed objects and the lifted ones
+pub(crate) fn pool_wmo_objects(
+    mut commands: Commands,
+    wmos: Res<Assets<WmoModel>>,
+    liquids: Option<Res<LiquidAssets>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut placed: Query<
+        (
+            Entity,
+            &WmoPortalInstance,
+            &Transform,
+            Option<&mut ObjectPools>,
+        ),
+        With<WmoObjectDef>,
+    >,
+    lifted: Query<Entity, (With<ObjectPools>, Without<WmoPortalInstance>)>,
+) {
+    for entity in &lifted {
+        commands.entity(entity).try_remove::<ObjectPools>();
+    }
+    for (entity, instance, at, pools) in &mut placed {
+        let Some(model) = wmos.get(&instance.handle) else {
+            continue;
+        };
+        let pool = |group: u16| {
+            WmoPool::new(
+                Some(WmoRoom {
+                    instance: entity,
+                    group,
+                }),
+                at,
+                model.group_bounds.get(usize::from(group)),
+            )
+        };
+        if let Some(mut pools) = pools {
+            if pools.model == instance.handle.id() {
+                if pools.at != instance.world_from_local {
+                    pools.at = instance.world_from_local;
+                    for &(surface, group) in &pools.surfaces {
+                        if let Some(Some(lq)) = model.group_liquids.get(usize::from(group)) {
+                            commands
+                                .entity(surface)
+                                .try_insert((*at, WaterChunkInfo::of_pool(lq, at, pool(group))));
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        let mut surfaces = Vec::new();
+        for (group, lq) in model.group_liquids.iter().enumerate() {
+            let Some(lq) = lq else { continue };
+            let group = group as u16;
+            let mut spawned = Vec::new();
+            spawn_wmo_liquids(
+                &mut commands,
+                std::iter::once(lq),
+                liquids.as_deref(),
+                &mut meshes,
+                *at,
+                model
+                    .group_bounds
+                    .get(usize::from(group))
+                    .is_some_and(|g| g.interior),
+                pool(group),
+                &model.material_diff_color,
+                &mut spawned,
+            );
+            for surface in spawned {
+                commands
+                    .entity(surface)
+                    .insert(WmoGroupVis::of_object(entity, group));
+                surfaces.push((surface, group));
+            }
+        }
+        commands.entity(entity).try_insert(ObjectPools {
+            model: instance.handle.id(),
+            at: instance.world_from_local,
+            surfaces,
+        });
+    }
+}
+
+fn drain_pools(mut world: DeferredWorld, ctx: HookContext) {
+    let surfaces = world
+        .get::<ObjectPools>(ctx.entity)
+        .map(|p| p.surfaces.clone())
+        .unwrap_or_default();
+    let mut commands = world.commands();
+    for (surface, _) in surfaces {
+        commands.entity(surface).try_despawn();
+    }
+}
+
 /// Takes the placement down, leaving the object.
 fn lift(mut entity: EntityWorldMut) {
     entity.remove::<(
@@ -234,5 +346,74 @@ mod tests {
         step(&mut world);
         assert!(world.get::<WmoPortalInstance>(entity).is_some());
         assert_eq!(world.get::<WmoPlacementOrder>(entity), Some(&order));
+    }
+
+    /// A model with one flat 10-yd pool in its one group, and the assets that draw it.
+    fn pooled_world() -> (World, Entity) {
+        let (mut world, entity) = world_with(ship);
+        world.init_resource::<Assets<Mesh>>();
+        world.insert_resource(crate::liquid::LiquidAssets::drawing_still());
+        let positions = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]];
+        let pool = benilla_formats::LiquidMesh {
+            grid: [2, 2],
+            wet: vec![true],
+            shared: vec![false],
+            positions: positions.map(|[x, y]| [x, y, 1.0]).to_vec(),
+            uvs: vec![[0.0; 2]; 4],
+            depths: vec![1.0; 4],
+            indices: vec![0, 1, 2, 2, 1, 3],
+            liquid_type: 1,
+            material_id: None,
+            height_range: None,
+            kind: benilla_formats::LiquidKind::Still,
+        };
+        let model = world.get::<WmoObject>(entity).unwrap().model.clone();
+        world
+            .resource_mut::<Assets<WmoModel>>()
+            .get_mut(&model)
+            .unwrap()
+            .group_liquids = vec![Some(pool)];
+        (world, entity)
+    }
+
+    fn pool_step(world: &mut World) {
+        step(world);
+        world.run_system_once(pool_wmo_objects).unwrap();
+    }
+
+    /// The liquid pass draws a GameObject's groups as a building's (`0x793d20`), and the liquid
+    /// query reads them where the def stands (`0x7a09d0`).
+    #[test]
+    fn a_wmo_objects_pool_follows_it_and_goes_with_its_placement() {
+        let (mut world, entity) = pooled_world();
+        pool_step(&mut world);
+        let surfaces = |world: &mut World| {
+            world
+                .query::<(&WaterChunkInfo, &Transform, &WmoGroupVis)>()
+                .iter(world)
+                .map(|(info, at, room)| {
+                    assert_eq!(room.instance, entity);
+                    let [x, y, _] = benilla_assets::coords::bevy_to_wow(at.translation);
+                    (at.translation, info.surface_z_at(x + 5.0, y + 5.0))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            surfaces(&mut world),
+            [(Vec3::new(1.0, 2.0, 3.0), Some(3.0))],
+            "a yard over the object's own height"
+        );
+        let moved = Vec3::new(101.0, 7.0, -40.0);
+        world.get_mut::<Transform>(entity).unwrap().translation = moved;
+        pool_step(&mut world);
+        assert_eq!(surfaces(&mut world), [(moved, Some(8.0))]);
+        *world.get_mut::<Visibility>(entity).unwrap() = Visibility::Hidden;
+        pool_step(&mut world);
+        assert!(surfaces(&mut world).is_empty(), "a hidden def has none");
+        *world.get_mut::<Visibility>(entity).unwrap() = Visibility::Inherited;
+        pool_step(&mut world);
+        assert_eq!(surfaces(&mut world).len(), 1);
+        world.despawn(entity);
+        assert!(surfaces(&mut world).is_empty(), "nor has a removed one");
     }
 }

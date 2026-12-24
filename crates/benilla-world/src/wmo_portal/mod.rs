@@ -42,7 +42,7 @@ pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
     UnitWmoRoom, WmoInteriorKeys,
 };
-pub(crate) use objects::place_wmo_objects;
+pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 pub use objects::WmoObject;
 use probe::TraceLog;
 pub use probe::WmoCullProbe;

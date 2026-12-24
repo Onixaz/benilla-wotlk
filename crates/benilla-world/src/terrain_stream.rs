@@ -488,6 +488,7 @@ impl Plugin for TerrainPlugin {
                     // After the transports' tick, which ran ahead of the stage, and the facet map,
                     // whose defs it names.
                     crate::wmo_portal::place_wmo_objects,
+                    crate::wmo_portal::pool_wmo_objects,
                     sync_interior_volumes,
                 )
                     .chain()
