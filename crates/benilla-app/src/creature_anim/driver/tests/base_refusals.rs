@@ -1,6 +1,6 @@
 //! The base play's refusals and the kit latch, through [`super::drive_animations`].
 
-use super::super::super::{AnimKitEffects, AnimPlayFlags, BaseRearm, Mode};
+use super::super::super::{AnimKitEffects, AnimPlayFlags, BaseRearm, Mode, RepickBy};
 use super::*;
 use crate::vehicle::SeatPose;
 
@@ -42,6 +42,13 @@ const SETTLE: u16 = 464;
 const READY: u16 = 25;
 const LOOT: u16 = 50;
 const LOAD_BOW: u16 = 105;
+
+/// A handler that re-picks whatever the state is.
+const ALWAYS: RepickBy = RepickBy {
+    stand: false,
+    always: true,
+    enter: false,
+};
 
 /// The kits' and gaits' clips; the locking ones last two seconds.
 const CLIPS: [(u16, f32, bool); 37] = [
@@ -99,6 +106,23 @@ fn mounted_on(display: u32) -> crate::net::ObjectStore {
     crate::net::ObjectStore(ObjectFields::from_pairs(&[
         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
         (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, display),
+    ]))
+}
+
+/// The state emote 7's Eat.
+fn eat_emote() -> crate::sound::EmoteSounds {
+    crate::sound::EmoteSounds(benilla_formats::EmoteSoundCatalog::default().with_row(
+        7,
+        EAT.into(),
+        0,
+    ))
+}
+
+/// A living unit in the state emote `id`.
+fn emote_state(id: u32) -> crate::net::ObjectStore {
+    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE, id),
     ]))
 }
 
@@ -233,12 +257,25 @@ impl Rig {
         e.get_mut::<AnimationPlayer>().unwrap().stop(node);
     }
 
-    /// A packet, behind every kit queued so far, that changes what the base is picked from.
-    fn packet(&mut self, bundle: impl Bundle) {
+    /// A packet, behind every kit queued so far, that writes `bundle` and re-picks by `by`.
+    fn packet(&mut self, by: RepickBy, bundle: impl Bundle) {
         self.seq += 1;
-        let cue = super::super::super::RepickCue(self.seq);
-        let mut e = self.app.world_mut().entity_mut(self.unit);
-        e.insert((cue, bundle));
+        let (world, seq) = (self.app.world_mut(), self.seq);
+        world.entity_mut(self.unit).insert(bundle);
+        by.stamp_at(world, self.unit, seq);
+    }
+
+    /// The target is set and a re-pick reads it.
+    fn engages(&mut self) {
+        self.packet(ALWAYS, Engaged(0));
+        self.app.update();
+    }
+
+    /// The target goes and a re-pick reads that.
+    fn disengages(&mut self) {
+        self.remove::<Engaged>();
+        self.packet(ALWAYS, ());
+        self.app.update();
     }
 
     /// The torso's anim plays out.
@@ -1311,7 +1348,7 @@ fn a_default_re_pick_keeps_settle_and_any_other_cuts_it() {
     rig.app.update();
     assert_eq!(rig.base(), Some(RUN));
     let mut rig = settling();
-    rig.insert(Engaged(0));
+    rig.engages();
     rig.app.update();
     assert_eq!(rig.base(), Some(READY));
 }
@@ -1345,10 +1382,9 @@ fn a_seated_passengers_idles_take_its_torso() {
     };
     for upper in [None, Some(SEAT_TORSO)] {
         let mut rig = passenger(upper);
-        rig.insert(Engaged(0));
+        rig.engages();
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(READY)));
-        rig.remove::<Engaged>();
-        rig.app.update();
+        rig.disengages();
         assert_eq!(rig.torso(), upper.or(Some(READY)), "Ready over");
         rig.end_torso();
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper));
@@ -1360,7 +1396,7 @@ fn a_seated_passengers_idles_take_its_torso() {
         ));
         rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 7));
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(EAT)));
-        rig.insert(Engaged(0));
+        rig.engages();
         assert_eq!(rig.torso(), Some(READY), "ahead of the state emote");
         rig.remove::<Engaged>();
         rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 26));
@@ -1379,6 +1415,8 @@ fn a_seated_passengers_idles_take_its_torso() {
         rig.app
             .world_mut()
             .write_message(SheathRequest { entity, state: 2 });
+        rig.app.update();
+        rig.packet(ALWAYS, ());
         rig.app.update();
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOAD_BOW)));
         let once = |rig: &Rig| {
@@ -1402,7 +1440,7 @@ fn a_seated_passengers_idles_take_its_torso() {
 #[test]
 fn a_seated_passengers_ready_gives_way_to_a_kit_and_a_hold() {
     let mut rig = passenger(Some(SEAT_TORSO));
-    rig.insert(Engaged(0));
+    rig.engages();
     rig.play(WAVE);
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(WAVE)));
     rig.end_torso();
@@ -1441,10 +1479,9 @@ fn a_cut_seat_upper_start_is_spent() {
         rig
     };
     let mut rig = start();
-    rig.insert(Engaged(0));
+    rig.engages();
     assert_eq!(rig.torso(), Some(READY));
-    rig.remove::<Engaged>();
-    rig.app.update();
+    rig.disengages();
     assert_eq!(rig.torso(), Some(SEAT_TORSO), "after a Ready");
     let mut rig = start();
     rig.insert(hold(HOLD));
@@ -1490,10 +1527,9 @@ fn a_seats_upper_anim_without_a_lower_one_takes_the_base() {
     assert_eq!(rig.base(), Some(SEAT_TORSO));
 
     let mut rig = board();
-    rig.insert(Engaged(0));
+    rig.engages();
     assert_eq!((rig.base(), rig.torso()), (Some(READY), None));
-    rig.remove::<Engaged>();
-    rig.app.update();
+    rig.disengages();
     assert_eq!(rig.base(), Some(SEAT_TORSO), "the cut start is spent");
 
     rig.app.insert_resource(crate::sound::EmoteSounds(
@@ -1536,10 +1572,9 @@ fn a_seated_passengers_stand_state_takes_its_torso() {
             rig.end_torso();
             assert_eq!(rig.torso(), Some(SIT), "past its passes");
         }
-        rig.insert(Engaged(0));
+        rig.engages();
         assert_eq!(rig.torso(), Some(READY), "ahead of the pose");
-        rig.remove::<Engaged>();
-        rig.app.update();
+        rig.disengages();
         assert_eq!(rig.torso(), Some(SIT));
         rig.stands(3);
         assert_eq!(rig.torso(), Some(100), "from another state");
@@ -1624,6 +1659,24 @@ fn a_pick_with_no_anim_clears_a_seated_passengers_torso() {
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "a Stand");
 }
 
+/// A re-pick of a looting passenger offers no anim over its kneel (`0x7242fd`), and the kneel plays on.
+/// 12340 plays 0 for it (`0x73ac7e`-`0x73ac92`) and cuts it.
+#[test]
+fn a_re_pick_leaves_a_seated_looters_kneel() {
+    use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH};
+    let mut rig = passenger(None);
+    let looting = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        (FIELD_UNIT_HEALTH, 100),
+        (FIELD_UNIT_FLAGS, 0x400),
+    ]));
+    rig.packet(ALWAYS, looting);
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOOT)));
+    rig.packet(ALWAYS, ());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(LOOT)));
+}
+
 /// Under the base's own end bit `0x20` is clear (`0x73bee8`, `0x738a51`): a pick with no anim leaves
 /// the torso as it is, and the seat's upper anim takes it from a kit (`0x73b574`), a swing too.
 #[test]
@@ -1669,7 +1722,7 @@ fn a_seated_passengers_fighting_torso_outlasts_a_ready_idle() {
     };
     for id in [HOLD, MELEE, CAST] {
         let mut rig = board(id);
-        rig.insert(Engaged(0));
+        rig.engages();
         assert_eq!(rig.torso(), Some(id), "a Ready idle over {id}");
         rig.end_torso();
         assert_eq!(rig.torso(), Some(READY), "{id} over");
@@ -1681,7 +1734,7 @@ fn a_seated_passengers_fighting_torso_outlasts_a_ready_idle() {
         assert_eq!(rig.torso(), Some(102), "a chair over {id}");
     }
     let mut rig = board(WAVE);
-    rig.insert(Engaged(0));
+    rig.engages();
     assert_eq!(rig.torso(), Some(READY), "over an emote");
     // Another weapon's Ready waits for the end of this one's pass.
     let ready = super::super::select::ready_anim(Some((2, 7)));
@@ -1730,10 +1783,9 @@ fn a_seated_passenger_submerges_on_its_torso() {
     let mut rig = Rig::with_clips(&clips);
     rig.insert(seated(Some(SEAT_TORSO)));
     rig.stands(9);
-    rig.insert(Engaged(0));
+    rig.engages();
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "an event");
-    rig.remove::<Engaged>();
-    rig.app.update();
+    rig.disengages();
     assert_eq!(rig.torso(), Some(SUBMERGED), "the next, its bit gone");
 
     let mut rig = Rig::with_clips(&clips);
@@ -1769,7 +1821,7 @@ fn a_loading_passengers_anim_plays_on_its_torso() {
         rig.unload();
         rig.insert(seated(upper));
         if engaged {
-            rig.insert(Engaged(0));
+            rig.engages();
         }
         rig.play(WAVE);
         rig.app.update();
@@ -1802,8 +1854,8 @@ fn a_seat_keeps_the_old_base_anim_on_the_torso() {
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
 }
 
-/// A kit's play takes the same routing: a Stand clears the torso, a shuffle goes under a swing. A
-/// re-pick of its pass that no packet told of counts as ahead of it.
+/// A kit's play takes the same routing: a Stand clears the torso, a shuffle goes under a swing. An
+/// attack start of its pass is no re-pick (`0x754ff0`).
 #[test]
 fn a_kit_over_a_seat_routes_by_what_plays() {
     let mut rig = Rig::with_clips(&[(READY, 1.0, true), (11, 1.0, true)]);
@@ -1839,53 +1891,49 @@ fn a_kit_and_a_stand_change_of_one_pass_play_in_arrival_order() {
             };
             let mut rig = board();
             rig.queue(kit, false);
-            rig.packet(stands(state));
+            rig.packet(RepickBy::STAND, stands(state));
             rig.app.update();
             assert_eq!(rig.torso(), Some(anim), "{kit}, then state {state}");
             let mut rig = board();
-            rig.packet(stands(state));
+            rig.packet(RepickBy::STAND, stands(state));
             rig.queue(kit, false);
             rig.app.update();
             assert_eq!(rig.torso(), Some(kit), "state {state}, then {kit}");
             rig.end_torso();
             assert_eq!(rig.torso(), Some(after), "{kit} over");
-            // A change no packet told of is not lost.
-            let mut rig = board();
-            rig.queue(kit, false);
-            rig.stands(state);
-            assert_eq!(rig.torso(), Some(anim), "{kit} and our own state {state}");
         }
     }
 }
 
-/// So are a kit and a state emote, a Ready idle or a cast hold; two kits with a re-pick between them
-/// leave the second.
+/// So are a kit and the re-pick of a state emote (`0x73f4d9`), a cast's end or a cast hold; two kits
+/// with a re-pick between them leave the second.
 #[test]
 fn a_kit_and_a_re_pick_of_one_pass_play_in_arrival_order() {
     let board = || {
         let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.app.insert_resource(eat_emote());
         rig.insert(seated(None));
         rig
     };
     let mut rig = board();
     rig.queue(WAVE, false);
-    rig.packet(Engaged(0));
+    rig.packet(ALWAYS, emote_state(7));
     rig.app.update();
-    assert_eq!(rig.torso(), Some(READY), "a Ready behind the wave");
+    assert_eq!(rig.torso(), Some(EAT), "a state emote behind the wave");
     let mut rig = board();
-    rig.packet(Engaged(0));
+    rig.packet(ALWAYS, emote_state(7));
     rig.queue(WAVE, false);
     rig.app.update();
-    assert_eq!(rig.torso(), Some(WAVE), "a wave behind the Ready");
+    assert_eq!(rig.torso(), Some(WAVE), "a wave behind the state emote");
     let mut rig = board();
     rig.queue(WAVE, false);
-    rig.packet(Engaged(0));
+    rig.packet(ALWAYS, emote_state(7));
     rig.queue(CHEER, false);
     rig.app.update();
     assert_eq!(rig.torso(), Some(CHEER), "the second kit");
     // A cast's end re-picks over the kit ahead of it (`0x7fec7a`).
     let mut rig = board();
-    rig.insert(Engaged(0));
+    rig.engages();
     rig.queue(WAVE, false);
     rig.seq += 1;
     let (entity, seq) = (rig.unit, rig.seq);
@@ -1898,6 +1946,190 @@ fn a_kit_and_a_re_pick_of_one_pass_play_in_arrival_order() {
         rig.insert(CastHold { seq, ..hold(HOLD) });
         assert_eq!(rig.torso(), Some(want), "a hold of stamp {seq}");
     }
+}
+
+/// A seated wave or swing outlives an attack start and an attack stop of its frame: neither calls the
+/// re-pick (`0x756834`-`0x75689c`, `0x756b75`).
+#[test]
+fn a_seated_kit_outlives_an_attack_start_and_an_attack_stop() {
+    for kit in [WAVE, MELEE] {
+        for behind in [true, false] {
+            let mut rig = passenger(None);
+            for starts in [true, false] {
+                let packet = |rig: &mut Rig| {
+                    if starts {
+                        let mut e = rig.app.world_mut().entity_mut(rig.unit);
+                        e.insert(Engaged(9));
+                    } else {
+                        rig.remove::<Engaged>();
+                    }
+                };
+                if !behind {
+                    packet(&mut rig);
+                }
+                rig.queue(kit, false);
+                if behind {
+                    packet(&mut rig);
+                }
+                for _ in 0..3 {
+                    rig.app.update();
+                    let seen = (rig.base(), rig.torso());
+                    assert_eq!(seen, (Some(SIT), Some(kit)), "starts {starts}");
+                }
+            }
+        }
+    }
+}
+
+/// Off a seat the base's plays keep their arrival order too: a stand change's own play (`0x73f112`,
+/// `0x73f1ad`) and a kit's (`0x73b389`), the later one last.
+#[test]
+fn a_kit_and_a_stand_change_of_one_pass_take_the_base_in_arrival_order() {
+    let stands = |stand_state| MovementState {
+        stand_state,
+        ..Default::default()
+    };
+    for (state, down, held) in [(1, 96, SIT), (9, SUBMERGE, SUBMERGED)] {
+        let mut rig = Rig::new();
+        rig.queue(SPECIAL, false);
+        rig.packet(RepickBy::STAND, stands(state));
+        rig.app.update();
+        assert_eq!(rig.base(), Some(down), "the kit, then state {state}");
+        rig.run(1500);
+        assert_eq!(rig.base(), Some(held));
+
+        let mut rig = Rig::new();
+        rig.packet(RepickBy::STAND, stands(state));
+        rig.queue(SPECIAL, false);
+        rig.app.update();
+        assert_eq!(rig.base(), Some(SPECIAL), "state {state}, then the kit");
+        rig.app.update();
+        assert_eq!(rig.base(), Some(SPECIAL));
+        rig.run(1500);
+        assert_eq!(rig.base(), Some(held), "the kit over");
+    }
+}
+
+/// A Stand asked for over a Stand plays on, by the id last asked for on the bone and not by its clip
+/// (`0x738000`, `0x82673c`): a kit whose anim the model lacks starts the Stand it falls back to again.
+#[test]
+fn a_kit_that_falls_back_to_stand_starts_it_again() {
+    const LACKED: u16 = 126;
+    for (asked, restarts) in [(STAND, false), (LACKED, true)] {
+        let mut rig = Rig::new();
+        advance(&mut rig.app, 500);
+        let before = base_time(&rig);
+        assert!(before > 0.4, "{before}");
+        rig.play(asked);
+        assert_eq!(rig.base(), Some(STAND));
+        assert_eq!(base_time(&rig) < before, restarts, "{asked}");
+        advance(&mut rig.app, 300);
+        // The fallback's id is the one asked for, so a Stand is a new anim over it.
+        let before = base_time(&rig);
+        rig.play(STAND);
+        assert_eq!(base_time(&rig) < before, restarts, "a Stand over {asked}");
+    }
+}
+
+/// A state emote's re-pick (`0x73f4d9`) cuts the kit ahead of it off a seat too, and a kit behind it
+/// plays.
+#[test]
+fn a_state_emote_and_a_kit_of_one_pass_take_the_base_in_arrival_order() {
+    for emote_last in [true, false] {
+        let mut rig = Rig::new();
+        rig.app.insert_resource(eat_emote());
+        if emote_last {
+            rig.queue(SPECIAL, false);
+        }
+        rig.packet(ALWAYS, emote_state(7));
+        if !emote_last {
+            rig.queue(SPECIAL, false);
+        }
+        rig.app.update();
+        rig.app.update();
+        let want = if emote_last { EAT } else { SPECIAL };
+        assert_eq!(rig.base(), Some(want));
+        rig.run(1500);
+        assert_eq!(rig.base(), Some(EAT));
+    }
+}
+
+/// Our melee enter's re-pick (`0x6e286d`) picks a running swing again (`0x71e0ff`-`0x71e117`), which
+/// parks it over itself at twice its rate (`0x7387d1`); any other picks the Ready idle.
+#[test]
+fn our_melee_enter_keeps_a_running_swing() {
+    for (by, keeps) in [(RepickBy::ENTER, true), (ALWAYS, false)] {
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.play(MELEE);
+        rig.packet(by, Engaged(9));
+        rig.app.update();
+        rig.app.update();
+        let want = if keeps { MELEE } else { READY };
+        assert_eq!(rig.base(), Some(want), "{by:?}");
+        assert_eq!(rig.drv().deferred, keeps.then_some(MELEE), "{by:?}");
+        if keeps {
+            let node = rig.nodes[&MELEE];
+            let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
+            assert_eq!(player.unwrap().animation(node).unwrap().speed(), 2.0);
+        }
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.packet(by, Engaged(9));
+        rig.app.update();
+        assert_eq!(rig.base(), Some(READY), "{by:?}: no swing");
+    }
+}
+
+/// A passenger killed in its seat plays no death without `UNIT_FIELD_FLAGS_2 & 0x20000`
+/// (`0x729277`-`0x72929d`) and picks none (`0x724089`-`0x7240a3`): its seat's anims stay until the seat
+/// state goes to 5 or 0, where the death plays (`0x748ce3`-`0x748cf2`). With the flag it dies at once.
+#[test]
+fn a_passenger_killed_in_its_seat_dies_as_it_leaves() {
+    use crate::vehicle::{Passenger, SEATED};
+    let killed = |flags2| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS_2, flags2),
+        ]))
+    };
+    let seat = |state| Passenger {
+        vehicle: 5,
+        seat: 0,
+        state,
+    };
+    for (leaves_by, upper) in [
+        (Some(5), None),
+        (None, None),
+        (Some(5), Some(SEAT_TORSO)),
+        (None, Some(SEAT_TORSO)),
+    ] {
+        let mut rig = passenger(upper);
+        rig.insert(seat(SEATED));
+        rig.insert(killed(0));
+        for _ in 0..12 {
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper), "seated");
+            advance(&mut rig.app, 100);
+        }
+        // Every other play is refused on the dead (`0x73864f`).
+        rig.play(WAVE);
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper), "a kit");
+        // The exit's pre-delay is no exit yet.
+        rig.insert(seat(4));
+        assert_eq!(rig.base(), Some(SIT), "state 4");
+        rig.remove::<SeatPose>();
+        match leaves_by {
+            Some(state) => rig.insert(seat(state)),
+            None => {
+                rig.remove::<Passenger>();
+                rig.app.update();
+            }
+        }
+        assert_eq!(rig.base(), Some(DEATH), "leaves by {leaves_by:?}");
+        assert!(base_time(&rig) < 0.01, "from its start");
+    }
+    let mut rig = passenger(None);
+    rig.insert(seat(SEATED));
+    rig.insert(killed(0x2_0000));
+    assert_eq!(rig.base(), Some(DEATH), "under the flag");
 }
 
 /// The end of a seat's lower start is the base's own (`0x748541`, `0x73b554`-`0x73b574`), its bit
@@ -2117,9 +2349,9 @@ fn a_turning_seated_passenger_shuffles_on_its_torso() {
             rig.insert(seated(upper));
             rig.moves(turn);
             assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(id)));
-            rig.insert(Engaged(0));
+            rig.engages();
             assert_eq!(rig.torso(), Some(READY), "ahead of the shuffle");
-            rig.remove::<Engaged>();
+            rig.disengages();
             rig.moves(MoveFlags::empty());
             assert_eq!(rig.torso(), upper.or(Some(READY)));
             if upper.is_none() {

@@ -874,7 +874,7 @@ fn a_halted_turner_keeps_the_run_its_event_picked() {
 }
 
 /// The move a halt's event found is that pick's alone: a later re-pick of any kind reads the halted
-/// word, here engagement's (`0x6e286d`) taking the Ready idle.
+/// word, here our melee enter's (`0x6e286d`) taking the Ready idle.
 #[test]
 fn a_halted_runner_engaged_takes_the_ready_idle() {
     let (mut app, host, anim) = body(Body::Own);
@@ -890,6 +890,7 @@ fn a_halted_runner_engaged_takes_the_ready_idle() {
     app.update();
     assert_eq!(gait_of(&app, anim), Some(5));
     app.world_mut().entity_mut(anim).insert(Engaged(0));
+    super::super::super::RepickBy::ENTER.stamp(app.world_mut(), anim);
     app.update();
     assert_eq!(gait_of(&app, anim), Some(25));
 }
@@ -1551,10 +1552,10 @@ fn an_event_in_the_pass_a_seat_exit_ends_in_re_picks() {
     }
 }
 
-/// The events that are no move's re-pick there too: engagement (`0x6e286d`), in the exit's
+/// The events that are no move's re-pick there too: our melee enter (`0x6e286d`), in the exit's
 /// last pass or while its end plays.
 #[test]
-fn an_engagement_as_a_seat_exit_ends_re_picks() {
+fn a_melee_enter_as_a_seat_exit_ends_re_picks() {
     for end in [None, Some(39)] {
         for late in [false, true] {
             let (mut app, _, anim) = fighter(Body::Own);
@@ -1571,7 +1572,10 @@ fn an_engagement_as_a_seat_exit_ends_re_picks() {
                 app.update();
                 assert_eq!(gait_of(&app, anim), end.or(Some(12)));
             }
-            app.world_mut().entity_mut(anim).insert(Engaged(0));
+            app.world_mut()
+                .entity_mut(anim)
+                .insert(super::super::super::AttackSent);
+            super::super::super::RepickBy::ENTER.stamp(app.world_mut(), anim);
             for _ in 0..2 {
                 app.update();
                 assert_eq!(gait_of(&app, anim), Some(25), "end {end:?} late {late}");
@@ -1658,5 +1662,64 @@ fn an_event_in_a_fall_leaves_the_seat_exits_fall() {
         app.update();
         assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall));
         assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
+    }
+}
+
+/// A precast kit put on a unit falling off an edge plays at once (`0x73b352`-`0x73b389`), over the run
+/// it froze in the air, and once; a channel's kit re-picks the fall instead (`0x73b34b`, `0x724266`).
+#[test]
+fn a_precast_kit_shows_at_once_on_a_faller() {
+    const SPELL: u32 = 20793;
+    let clip = |app: &App, anim: Entity| {
+        let e = app.world().entity(anim);
+        let node = e
+            .get::<AnimationTransitions>()
+            .unwrap()
+            .get_main_animation();
+        let clips = &e.get::<ModelAnimations>().unwrap().clips;
+        clips.iter().find(|c| Some(c.node) == node).unwrap().anim_id
+    };
+    // The kit's own play splits onto a faller's torso (`0x723e30`).
+    let torso = |app: &App, anim: Entity| {
+        let e = app.world().entity(anim);
+        e.get::<AnimDriver>().unwrap().overlay.map(|o| o.id)
+    };
+    for (channels, over, base, upper) in [
+        (false, MoveFlags::empty(), 5, Some(54)),
+        (false, move_flags::FORWARD, 5, Some(54)),
+        (true, MoveFlags::empty(), 40, None),
+        // A moving hold goes to the torso.
+        (true, move_flags::FORWARD, 40, Some(54)),
+    ] {
+        let (mut app, host, anim) = body(Body::Watched);
+        moves(&mut app, host, move_flags::FORWARD, 7.0);
+        raise(&mut app, host);
+        app.update();
+        moves(&mut app, host, over | move_flags::FALLING, 7.0);
+        airs(&mut app, host, -5.0, None, Some(ARC));
+        app.update();
+        assert_eq!(clip(&app, anim), 5, "the run off the edge");
+        app.world_mut().entity_mut(anim).insert((
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (
+                    benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
+                    if channels { SPELL } else { 0 },
+                ),
+            ])),
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 7,
+                play: Default::default(),
+                anim_id: 54,
+                spell_id: SPELL,
+            },
+        ));
+        for _ in 0..3 {
+            app.update();
+            let shows = (clip(&app, anim), torso(&app, anim));
+            assert_eq!(shows, (base, upper), "channels {channels} over {over:?}");
+        }
     }
 }

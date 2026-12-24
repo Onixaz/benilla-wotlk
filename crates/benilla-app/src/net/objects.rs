@@ -2835,15 +2835,21 @@ const UNIT_FLAG2_FEIGN_DEATH: u32 = 0x1;
 /// `UNIT_FIELD_FLAGS_2` bit `0x40`, force movement.
 const UNIT_FLAG2_FORCE_MOVEMENT: u32 = 0x40;
 
+/// Stamps any unit's base re-picks of one values update in its turn among the packets' plays.
+fn stamp_repicks(sc: &mut Scene, guid: u64, repicks: crate::creature_anim::RepickBy) {
+    if let Some(&e) = sc.index.0.get(&guid).filter(|_| repicks.any()) {
+        let seq = sc.play_seq.next();
+        sc.commands
+            .queue(move |world: &mut World| repicks.stamp_at(world, e, seq));
+    }
+}
+
 fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     use benilla_protocol::field::{
         FIELD_PLAYER_FARSIGHT, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_2, FIELD_UNIT_DISPLAYID,
         FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
     };
-    if let Some(&e) = sc.index.0.get(&guid).filter(|_| merged.repicks) {
-        let cue = crate::creature_anim::RepickCue(sc.play_seq.next());
-        sc.commands.entity(e).insert(cue);
-    }
+    stamp_repicks(sc, guid, merged.repicks);
     // The entry watch (`0x707960`), the count watch (`0x707720`), the charges watch (`0x707880`), then the enchant watch (`0x708bd0`), each its own handler in field order.
     if let Some(old) = merged.item_entry {
         item_entry_watch(sc, guid, old);
@@ -4014,8 +4020,16 @@ fn merge_fields(
     if let Ok(mut s) = stores.get_mut(entity) {
         let copy = s.0.unit_mount_copy();
         let mut mount_zeroed = false;
+        let mut loot_repicks = false;
         merge_store_fields(&mut s.0, delta, entity, guid, |e| {
-            merged.repicks |= crate::creature_anim::field_repicks(&e);
+            let repicks = crate::creature_anim::field_repicks(&e, own);
+            // The loot flag's waits for the update's health.
+            if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
+                loot_repicks = repicks.always;
+            } else {
+                merged.repicks.stand |= repicks.stand;
+                merged.repicks.always |= repicks.always;
+            }
             mount_zeroed |=
                 e.unit_field(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID) && e.new == 0;
             if own
@@ -4246,6 +4260,8 @@ fn merge_fields(
             }
             edges.write(e);
         });
+        // The loot flag re-picks a living unit alone (`0x73c37c`-`0x73c380`).
+        merged.repicks.always |= loot_repicks && s.0.unit_health().is_some_and(|h| h as i32 > 0);
         // The mount field's zero while passengers ride holds the copy (`0x74046f`).
         if mount_zeroed && seated.is_some_and(|q| q.iter().any(|p| p.vehicle == guid)) {
             s.0.hold_mount(copy);
@@ -4282,8 +4298,8 @@ type GuidHalves = (Option<u32>, Option<u32>);
 /// What [`merge_fields`] saw.
 #[derive(Default)]
 struct Merged {
-    /// A field that re-picks the unit's base moved.
-    repicks: bool,
+    /// What of the moved fields re-picks the unit's base.
+    repicks: crate::creature_anim::RepickBy,
     /// Our own combat flag moved, now set or clear (`0x728fa3`).
     combat_moved: Option<bool>,
     /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).

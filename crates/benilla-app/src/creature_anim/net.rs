@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::{
     Engaged, EnvDamageTable, KitPush, MountFlourish, PendingImpacts, PlaySeq, RangedHold,
-    RepickCue, SheathRequest, SwingImpact, SwingMessage,
+    SheathRequest, SwingImpact, SwingMessage,
 };
 use crate::net::{AiReactionMessage, EmoteKind, EmoteMessage, GuidIndex, NetHandlerApp, SelfGuid};
 use crate::swing_refusal::SwingRefusalEdge;
@@ -44,23 +44,13 @@ fn on_attack_start(
     self_guid: Res<SelfGuid>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     swing: Option<ResMut<super::SwingFlags>>,
-    mut play_seq: ResMut<PlaySeq>,
 ) {
     if let SessionEvent::AttackStart { attacker, victim } = ev {
         // Our attack start clears the swing-sent flag (`0x755009`).
         if let Some(mut swing) = swing.filter(|_| self_guid.0 == Some(attacker)) {
             swing.sent = false;
         }
-        let cue = RepickCue(play_seq.next());
-        attack_start(
-            attacker,
-            victim,
-            cue,
-            &mut commands,
-            &index,
-            &self_guid,
-            &mut ui,
-        );
+        attack_start(attacker, victim, &mut commands, &index, &self_guid, &mut ui);
     }
 }
 
@@ -73,7 +63,6 @@ fn on_attack_stop(
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut flush: SwingFlushes,
     swing: Option<ResMut<super::SwingFlags>>,
-    mut play_seq: ResMut<PlaySeq>,
 ) {
     if let SessionEvent::AttackStop {
         attacker,
@@ -90,7 +79,6 @@ fn on_attack_stop(
                 attacker,
                 victim,
                 face_victim,
-                cue: RepickCue(play_seq.next()),
             },
             &mut commands,
             &index,
@@ -340,13 +328,12 @@ fn on_play_spell_visual(
 fn attack_start(
     attacker: u64,
     victim: u64,
-    cue: RepickCue,
     commands: &mut Commands,
     index: &GuidIndex,
     self_guid: &SelfGuid,
     ui: &mut crate::ui_script::live::UiEvents,
 ) {
-    // The Ready idle rides this window: the client's gate is the auto-attack target being set.
+    // The victim's guid alone (`0x754ff0`): the Ready stage reads it at the next re-pick (`0x71e0e3`).
     debug!("net: attack start {attacker:#x} → {victim:#x}");
     // An unstreamed attacker does nothing (`0x75686c`).
     let Some(&e) = index.0.get(&attacker) else {
@@ -356,7 +343,7 @@ fn attack_start(
     // drawn idle.
     commands
         .entity(e)
-        .insert((Engaged(victim), cue))
+        .insert(Engaged(victim))
         .remove::<RangedHold>();
     if self_guid.0 == Some(attacker) {
         ui.fire("PLAYER_ENTER_COMBAT", Vec::new());
@@ -369,7 +356,6 @@ struct AttackStop {
     attacker: u64,
     victim: u64,
     face_victim: bool,
-    cue: RepickCue,
 }
 
 /// A unit stopped melee auto-attack (`0x756770`): the swing ends, a set `face_victim` holds the
@@ -388,18 +374,14 @@ fn attack_stop(
         attacker,
         victim,
         face_victim,
-        cue,
     } = stop;
     debug!("net: attack stop {attacker:#x} → {victim:#x} face={face_victim}");
     let Some(&e) = index.0.get(&attacker) else {
         return;
     };
-    // The swing-sent target clears (`0x75677c`); the combat mode stays, so a hunter's auto-ranged
-    // mode outlives its melee leave's echo (`0x756770` calls no teardown).
-    commands
-        .entity(e)
-        .insert(cue)
-        .remove::<(Engaged, super::AttackSent)>();
+    // The victim's guid clears (`0x75677c`), read at the next re-pick. The combat
+    // mode stays, so a hunter's auto-ranged outlives its leave's echo.
+    commands.entity(e).remove::<(Engaged, super::AttackSent)>();
     // A pending swing flushes as text only, its feedback signalled here (`0x756770` -> `0x756180`);
     // death and stun arrive as this packet.
     let flushed = super::impact::flush_swing(&mut flush.pending, e);

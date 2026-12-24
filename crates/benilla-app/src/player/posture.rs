@@ -307,6 +307,14 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
     if closed {
         set_stand(world, 0);
     }
+    // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
+    let me = world
+        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next();
+    if let Some(me) = me {
+        crate::creature_anim::RepickBy::STAND.stamp(world, me);
+    }
 }
 
 /// The reference's local-apply early-out: the predicted stand state is written only on a change.
@@ -322,6 +330,21 @@ fn predict(pending: &mut Option<u8>, s: u8, stand_now: u8) -> bool {
 #[cfg(test)]
 mod setter_tests {
     use super::predict;
+
+    /// Our own stand change re-picks our base behind its tail (`0x73f083`, `0x73f1ad`), in its turn
+    /// among the packets' plays.
+    #[test]
+    fn our_own_change_stamps_its_re_pick() {
+        use bevy::prelude::*;
+        let mut w = World::new();
+        let me = w.spawn(crate::net::SelfPlayer).id();
+        w.init_resource::<crate::creature_anim::PlaySeq>();
+        let before = w.resource_mut::<crate::creature_anim::PlaySeq>().next();
+        super::changed_tail(&mut w, 1);
+        let cue = w.get::<crate::creature_anim::RepickCue>(me).unwrap();
+        assert!(cue.stand > before);
+        assert_eq!((cue.always, cue.enter), (0, 0));
+    }
 
     #[test]
     fn the_local_half_writes_the_prediction_only_on_a_change() {

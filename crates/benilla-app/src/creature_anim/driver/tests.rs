@@ -1771,6 +1771,82 @@ fn a_rise_with_no_jump_event_plays_no_jump_start_and_lands() {
     }
 }
 
+/// A model first loaded in mid-jump saw no jump event: its load's re-pick (`0x73e9a0`) takes Fall 40
+/// (`0x724266`), which plays on to the landing.
+#[test]
+fn a_model_loaded_in_mid_jump_falls() {
+    use super::super::select::{Mode, Special};
+    for fall in [
+        FallStart::Jump(3),
+        FallStart::Knockback(3),
+        FallStart::Speed,
+    ] {
+        let mut app = app();
+        let unit = jumper(&mut app);
+        let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(fall),
+            ..Default::default()
+        });
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(mode(&app), Mode::Looping(Special::Fall), "{fall:?}");
+        }
+        // A jump begun after the load plays its own.
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(FallStart::Jump(4)),
+            ..Default::default()
+        });
+        app.update();
+        assert_eq!(mode(&app), Mode::Entering(Special::Jump), "after {fall:?}");
+    }
+}
+
+/// A second knockback in the air plays Fall 40 again (`0x73edab`): over a kit's one-shot of the first
+/// one's fall, and over a Fall that plays on (`0x738000`).
+#[test]
+fn a_second_knockback_in_the_air_takes_the_base_again() {
+    use super::super::select::{Mode, Special};
+    // In the air, or behind a landing of the same update.
+    for (second, falls, lands) in [(2, true, false), (2, true, true), (1, false, false)] {
+        let mut app = app();
+        app.insert_resource(Mover(lands));
+        let unit = jumper(&mut app);
+        app.update(); // settle: Stand
+        let knocked = |id| MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(FallStart::Knockback(id)),
+            ..Default::default()
+        };
+        let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+        app.world_mut().entity_mut(unit).insert(knocked(1));
+        app.update();
+        assert_eq!(mode(&app), Mode::Looping(Special::Fall));
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: 57,
+            seq: 1,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert!(matches!(mode(&app), Mode::Swing { id: 57, .. }));
+        app.world_mut().entity_mut(unit).insert(knocked(second));
+        app.update();
+        let now = mode(&app);
+        assert_eq!(
+            now == Mode::Looping(Special::Fall),
+            falls,
+            "{second} {lands}: {now:?}"
+        );
+    }
+}
+
 /// A jump that lands on a slope and slides off again within one frame still lands: 12340 runs its
 /// landing pick per move (`0x73d2b0`), so JumpLandRun plays though the frame ends airborne.
 #[test]
@@ -4001,16 +4077,21 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
         "fire → re-pull → hold, once per shot"
     );
 
-    // The volley ends: the cancel's base recompute.
+    // The volley's cancel only clears the bit (`0x715ac0`): the hold plays to its own end.
     app.world_mut()
         .entity_mut(unit)
         .remove::<crate::creature_anim::AutoRepeatArmed>();
     app.update();
     app.update();
+    assert_eq!(gait(&app), Some(109), "the cancel re-picks nothing");
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::net::MoveEventCue::next());
+    app.update();
     assert_eq!(
         gait(&app),
         Some(0),
-        "dropping the arm recomputes out of the hold and the shooter stands up"
+        "the next re-pick stands the shooter up"
     );
 }
 
@@ -6007,10 +6088,10 @@ mod emote_state {
         );
     }
 
-    /// The re-pick of a seated unit goes to its pose, so the one-shot over it is left to finish and
-    /// the sit-down entry is not replayed.
+    /// The re-pick over a one-shot of a unit sitting on the ground picks the sit loop, the torso's
+    /// anim being no way down (`0x71e22a`-`0x71e23f`), and cuts it (`0x738c92`).
     #[test]
-    fn a_pose_under_the_one_shot_is_not_cut() {
+    fn a_re_pick_over_a_sitters_one_shot_goes_to_the_sit_loop() {
         use crate::creature_anim::select::Special;
         let mut app = app_with_rows();
         let npc = unit(&mut app, YIELDING);
@@ -6018,6 +6099,8 @@ mod emote_state {
             stand_state: 1,
             ..Default::default()
         });
+        app.update();
+        app.update();
         let swing = Mode::Swing {
             id: 118,
             under: Some(Special::Pose(1)),
@@ -6028,11 +6111,7 @@ mod emote_state {
             .unwrap()
             .mode = swing;
         interact(&mut app, Some(npc));
-        assert!(
-            !matches!(mode(&app, npc), Mode::Gait | Mode::Entering(_)),
-            "no forced Gait, so no replay of the entry: {:?}",
-            mode(&app, npc)
-        );
+        assert_eq!(mode(&app, npc), Mode::Looping(Special::Pose(1)));
     }
 
     #[test]
@@ -11162,33 +11241,15 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             120,
         ),
         (
-            "engagement (0x6e286d)",
+            "our melee enter (0x6e286d)",
             None,
             Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert(Engaged(0));
+                let world = app.world_mut();
+                world.entity_mut(unit).insert(super::super::AttackSent);
+                super::super::RepickBy::ENTER.stamp(world, unit);
             }),
             0,
             25,
-        ),
-        (
-            "wielded main hand (0x6e2142)",
-            Some(Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert((
-                    Engaged(0),
-                    Wielded {
-                        main: None,
-                        ..Default::default()
-                    },
-                ));
-            })),
-            Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert(Wielded {
-                    main: Some((2, 0x7)),
-                    ..Default::default()
-                });
-            }),
-            25,
-            26,
         ),
         (
             "wielded ranged (0x6e2142)",
@@ -11209,46 +11270,6 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
                 });
             }),
             25,
-            105,
-        ),
-        (
-            "auto-repeat armed (the ranged idle's untraced re-pick)",
-            Some(Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert((
-                    Wielded {
-                        ranged: Some((2, 0x2)),
-                        ..Default::default()
-                    },
-                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 2)]),
-                ));
-            })),
-            Box::new(|app, unit| {
-                app.world_mut()
-                    .entity_mut(unit)
-                    .insert(crate::creature_anim::AutoRepeatArmed);
-            }),
-            0,
-            105,
-        ),
-        (
-            "sheath byte",
-            Some(Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert((
-                    crate::creature_anim::AutoRepeatArmed,
-                    Wielded {
-                        ranged: Some((2, 0x2)),
-                        ..Default::default()
-                    },
-                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 0)]),
-                ));
-            })),
-            Box::new(|app, unit| {
-                app.world_mut().entity_mut(unit).insert(alive_store(&[(
-                    benilla_protocol::field::FIELD_UNIT_BYTES_2,
-                    2,
-                )]));
-            }),
-            0,
             105,
         ),
         (
@@ -11308,7 +11329,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             91,
         ),
         (
-            "mount animation (0x73f660)",
+            "mount animation, with its state kit (0x73b34b)",
             Some(Box::new(|app, unit| {
                 app.world_mut().entity_mut(unit).insert((
                     alive_store(&[(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 25871)]),
@@ -11365,6 +11386,116 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
         assert!(plays_node(&app, unit, nodes[&to]), "{name}: plays {to}");
         app.update();
         assert_eq!(gait_of(&app, unit), Some(to), "{name}: holds with no event");
+    }
+}
+
+/// The inputs no handler re-picks for: the base plays on through the change, and the next re-pick
+/// reads it (`0x71e0e3`, `0x714f93`-`0x714fa6`).
+#[test]
+fn a_change_with_no_event_waits_for_the_next_re_pick() {
+    let rows: &[(u16, bool)] = &[(0, true), (25, true), (26, true), (105, false)];
+    let cat_rows: Vec<(u16, u16, u32)> = rows.iter().map(|&(id, ..)| (id, 0, 0)).collect();
+    type Step = Box<dyn Fn(&mut App, Entity)>;
+    let cases: Vec<(&str, Option<Step>, Step, u16, u16)> = vec![
+        (
+            "attack start (0x754ff0)",
+            None,
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Engaged(0));
+            }),
+            0,
+            25,
+        ),
+        (
+            "attack stop (0x756770)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Engaged(0));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).remove::<Engaged>();
+            }),
+            25,
+            0,
+        ),
+        (
+            "main hand (0x6e2142 is the ranged slot's)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    Engaged(0),
+                    Wielded {
+                        main: None,
+                        ..Default::default()
+                    },
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(Wielded {
+                    main: Some((2, 0x7)),
+                    ..Default::default()
+                });
+            }),
+            25,
+            26,
+        ),
+        (
+            "auto-repeat bit (0x715ac0)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    Wielded {
+                        ranged: Some((2, 0x2)),
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 2)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::creature_anim::AutoRepeatArmed);
+            }),
+            0,
+            105,
+        ),
+        (
+            "sheath state (0x736d30)",
+            Some(Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert((
+                    crate::creature_anim::AutoRepeatArmed,
+                    Wielded {
+                        ranged: Some((2, 0x2)),
+                        ..Default::default()
+                    },
+                    alive_store(&[(benilla_protocol::field::FIELD_UNIT_BYTES_2, 0)]),
+                ));
+            })),
+            Box::new(|app, unit| {
+                app.world_mut().entity_mut(unit).insert(alive_store(&[(
+                    benilla_protocol::field::FIELD_UNIT_BYTES_2,
+                    2,
+                )]));
+            }),
+            0,
+            105,
+        ),
+    ];
+    for (name, init, change, from, to) in cases {
+        let mut app = app();
+        let (unit, _) = spawn_on_clips(&mut app, fallback_catalog(&cat_rows), rows);
+        if let Some(init) = init {
+            init(&mut app, unit);
+        }
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(from), "{name}: settled");
+        change(&mut app, unit);
+        app.update();
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(from), "{name}: no event");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::net::MoveEventCue::next());
+        app.update();
+        assert_eq!(gait_of(&app, unit), Some(to), "{name}: the next re-pick");
     }
 }
 

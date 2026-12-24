@@ -417,6 +417,8 @@ pub(crate) fn start_attack_local(
             last.clear_auto_ranged_reason();
         }
     });
+    // Its tail re-picks our base (`0x6e286d`).
+    commands.queue(move |world: &mut World| RepickBy::ENTER.stamp(world, entity));
 }
 
 /// The attack icon (`0x72c2b0`), the Attack pseudo-spell: in combat mode (`in_mode`, the melee test
@@ -733,29 +735,99 @@ impl PlaySeq {
     }
 }
 
-/// The [`PlaySeq`] stamp of the last packet that may re-pick the unit's base (`0x73ac30`), which
-/// orders that re-pick among the frame's kit plays: a values update or a melee start or stop.
+/// The [`PlaySeq`] stamps of the unit's last re-picks of the base (`0x73ac30`) by what called them,
+/// 0 for none, which order each among the frame's kit plays.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct RepickCue(pub(crate) u64);
+pub(crate) struct RepickCue {
+    /// The stand state's write, whose handler picks only on a change (`0x73f0d1`).
+    pub(crate) stand: u64,
+    /// A handler that picks whatever the state is now.
+    pub(crate) always: u64,
+    /// Our melee enter, whose flag `0x40` spares a running swing (`0x6e286d`, `0x71e0ff`).
+    pub(crate) enter: u64,
+}
 
-/// Whether a unit's moved descriptor field re-picks its base: the stand state (`0x73f060`), the
-/// creep flag (`0x73c856`), the state emote (`0x73f4d9`), the loot flag (`0x73c391`), the channel
-/// (`0x73eb50`) and the mount (`0x73d8f3`, `0x73d9fd`).
-pub(crate) fn field_repicks(e: &crate::net::FieldChanged) -> bool {
-    use benilla_protocol::field::{
-        FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_FLAGS, FIELD_UNIT_MOUNTDISPLAYID,
-        FIELD_UNIT_NPC_EMOTESTATE,
+/// What of a unit's change re-picks its base.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RepickBy {
+    pub(crate) stand: bool,
+    pub(crate) always: bool,
+    pub(crate) enter: bool,
+}
+
+impl RepickBy {
+    pub(crate) const STAND: Self = Self {
+        stand: true,
+        always: false,
+        enter: false,
     };
-    let moved = e.old ^ e.new;
-    e.is_unit()
-        && match e.index {
-            FIELD_UNIT_BYTES_1 => moved & 0x0002_00ff != 0,
-            FIELD_UNIT_FLAGS => moved & select::UNIT_FLAG_LOOTING != 0,
-            FIELD_UNIT_NPC_EMOTESTATE | FIELD_UNIT_CHANNEL_SPELL | FIELD_UNIT_MOUNTDISPLAYID => {
-                true
-            }
-            _ => false,
+    pub(crate) const ENTER: Self = Self {
+        stand: false,
+        always: false,
+        enter: true,
+    };
+
+    pub(crate) fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// Stamps the unit's re-picks as the next play of the order.
+    pub(crate) fn stamp(self, world: &mut World, entity: Entity) {
+        if !self.any() || world.get_entity(entity).is_err() {
+            return;
         }
+        let seq = world.get_resource_or_init::<PlaySeq>().next();
+        self.stamp_at(world, entity, seq);
+    }
+
+    /// Stamps them with `seq`, over the unit's earlier ones of the same call.
+    pub(crate) fn stamp_at(self, world: &mut World, entity: Entity, seq: u64) {
+        let Ok(mut e) = world.get_entity_mut(entity) else {
+            return;
+        };
+        let mut cue = e.get::<RepickCue>().copied().unwrap_or_default();
+        for (hit, at) in [
+            (self.stand, &mut cue.stand),
+            (self.always, &mut cue.always),
+            (self.enter, &mut cue.enter),
+        ] {
+            if hit {
+                *at = seq;
+            }
+        }
+        e.insert(cue);
+    }
+}
+
+/// What of a unit's moved descriptor field re-picks its base: the stand state (`0x73f060`), the
+/// creep flag (`0x73c856`), the state emote (`0x73f4d9`), the loot flag (`0x73c391`) but on our own
+/// player (`0x73c35d`), the channel's end (`0x73ecdc`), the mount (`0x73d8f3`, `0x73d9fd`), the
+/// health back above 0 (`0x73d56a`) and the dead flag's clear (`0x73c64b`, its word is #2061).
+pub(crate) fn field_repicks(e: &crate::net::FieldChanged, own: bool) -> RepickBy {
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
+        FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID, FIELD_UNIT_NPC_EMOTESTATE, UNIT_DYNFLAG_DEAD,
+    };
+    if !e.is_unit() {
+        return RepickBy::default();
+    }
+    let moved = e.old ^ e.new;
+    let always = match e.index {
+        FIELD_UNIT_BYTES_1 => moved & 0x0002_0000 != 0,
+        FIELD_UNIT_FLAGS => !own && moved & select::UNIT_FLAG_LOOTING != 0,
+        FIELD_UNIT_NPC_EMOTESTATE | FIELD_UNIT_MOUNTDISPLAYID => moved != 0,
+        // A channel set runs its kit instead (`0x73ecf4`).
+        FIELD_UNIT_CHANNEL_SPELL => moved != 0 && e.new == 0,
+        // The value is signed (`0x73f401`-`0x73f434`).
+        FIELD_UNIT_HEALTH => (e.old as i32) <= 0 && (e.new as i32) > 0,
+        FIELD_UNIT_DYNAMIC_FLAGS => moved & e.old & UNIT_DYNFLAG_DEAD != 0,
+        _ => false,
+    };
+    RepickBy {
+        stand: e.index == FIELD_UNIT_BYTES_1 && moved & 0xff != 0,
+        always,
+        enter: false,
+    }
 }
 
 /// A cast lifecycle edge on a streamed unit, off the wire.
@@ -1356,7 +1428,7 @@ pub(crate) struct AnimDriver {
     /// refused while a lock holds (`0x73869b`), so a stun's knockdown survives the root's Stand.
     arm: driver::play::BaseArm,
     /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
-    /// (`0x73ac30`); between events the pick holds.
+    /// (`0x73ac30`); between events the pick holds. The [`RepickCue`] and the interact cue force one.
     pick_key: Option<driver::mode::PickKey>,
     /// The move events seen on the unit (`0x73ed10`), each a re-pick.
     moves: move_event::MovesSeen,
@@ -1443,7 +1515,7 @@ pub(crate) struct AnimDriver {
     /// one (`0x73bee8`).
     base_ended: bool,
     /// The [`RepickCue`] last seen.
-    repick_cue: u64,
+    repick_cue: RepickCue,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
@@ -1452,6 +1524,10 @@ pub(crate) struct AnimDriver {
     passed: bool,
     /// On a dead unit, whether its death play (`0x73af80`) is still to come.
     death_owed: Option<bool>,
+    /// Killed seated without its death play (`0x729299`), which its seat's exit owes (`0x748cf2`).
+    dead_in_seat: bool,
+    /// The stamp of the last cast hold played in mid-air, past the frozen pick.
+    air_hold: Option<u64>,
     /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
     load_anim: Option<u16>,
     /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
@@ -1657,11 +1733,13 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             repicked: None,
             base_ended: false,
-            repick_cue: 0,
+            repick_cue: RepickCue::default(),
             seat_end: None,
             dead: false,
             passed: false,
             death_owed: None,
+            dead_in_seat: false,
+            air_hold: None,
             load_anim: None,
             rides: Default::default(),
         }

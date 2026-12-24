@@ -53,6 +53,15 @@ pub(super) struct Frame<'a> {
     pub(super) engaged: bool,
     /// Whether the fall stage claims the pick (`0x7245a5`, `0x723350`).
     pub(super) falls: bool,
+    /// Whether the cast hold is a precast's and not a channel's.
+    pub(super) precast: bool,
+    /// The raw loot flag, ours the open session.
+    pub(super) loot_flag: bool,
+    /// Whether the base's one-shot of this pass was asked for behind the pass's stand change.
+    pub(super) kit_stands: bool,
+    /// Whether a player has its ranged sheath drawn (`0x6e2123`).
+    pub(super) draws_ranged: bool,
+    pub(super) mount_body: bool,
     /// Whether an arc that lands with an anim ended this pass (`0x73d320`).
     pub(super) touchdown: bool,
     /// Whether the move event's own play of the arc's Special is due (`0x73ed7f`, `0x73edab`).
@@ -102,7 +111,9 @@ pub(super) struct Frame<'a> {
 
 /// The inputs of the base pick whose change is a re-pick event in 12340, each a caller of the
 /// re-pick `0x73ac30`. A change re-picks; between changes nothing re-runs the chooser, so a pick
-/// holds until the next event. The stand-state edge is handled apart (`0x73f060`).
+/// holds until the next event. The stand-state edge is handled apart (`0x73f060`). The attack
+/// target, the sheath state, the auto-repeat bit, the melee weapons and the anim tier are no event:
+/// the next one reads them (`0x71e0e3`, `0x714fa6`, `0x736d30`, `0x73af00`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct PickKey {
     /// The move events so far ([`super::super::move_event::MovesSeen`]).
@@ -114,15 +125,8 @@ pub(crate) struct PickKey {
     stealthed: bool,
     /// The Special the movement asks for, the move events' direct plays (`0x73ed7f`, `0x73edab`).
     special: Option<select::Special>,
-    /// Engagement, which picks the Ready idle (`0x6e286d`).
-    engaged: bool,
-    /// The wielded main hand and ranged item (`0x6e2142`).
-    main_hand: Option<(u8, u8)>,
+    /// The ranged item, whose change re-picks a player with its ranged sheath drawn (`0x6e2142`).
     ranged: Option<(u8, u8)>,
-    /// The ranged idle's gate, auto-repeat and the committed sheath; their re-pick site is
-    /// untraced, so each change counts as one.
-    auto_repeat: bool,
-    sheath: Option<u8>,
     /// The state emote (`0x73f4d9`). The interact target's set and clear (`0x51fdaf`, `0x518db0`)
     /// force an event directly, whatever the emote state does.
     state_anim: Option<u16>,
@@ -132,10 +136,12 @@ pub(crate) struct PickKey {
     cast_start: Option<u16>,
     casting_over_movement: bool,
     /// The loot kneel: the loot response, release and clear (`0x6d55a8`, `0x6d5a39`,
-    /// `0x6cede1`) and `UNIT_FLAG_LOOTING` (`0x73c391`).
-    looting: bool,
+    /// `0x6cede1`) and `UNIT_FLAG_LOOTING` (`0x73c391`), whatever else holds the kneel back.
+    loot_flag: bool,
     /// The mount create and destroy (`0x73d8f3`, `0x73d9fd`).
     mounted: bool,
+    /// Written silently (`0x724acf`), but only by an aura whose state kit re-picks as it plays and as
+    /// it ends (`0x73b34b`, `0x6f8839`).
     mount_anim: u16,
     /// The first qualifying anim-kit effect: the kit play re-picks (`0x73b34b`), as does an
     /// anim effect's move to the destroy list (`0x6f8839`).
@@ -144,12 +150,18 @@ pub(crate) struct PickKey {
     seat_pose: Option<u16>,
     seat_once: Option<u16>,
     seat_upper: Option<u16>,
-    anim_tier: u8,
+    /// A mount's own: the rider's transition play, which re-picks at its end, takes the pair.
+    mount_tier: Option<u8>,
     /// The base one-shot's end (`0x73b510` re-picks at `0x73ba72`).
     base_done: bool,
 }
 
 impl PickKey {
+    /// The loot flag the last pick saw.
+    pub(super) fn loot_flag(&self) -> bool {
+        self.loot_flag
+    }
+
     /// The cast edge's stamp of the hold the last pick saw.
     pub(super) fn cast_seq(&self) -> Option<u64> {
         self.cast.map(|(_, _, seq)| seq)
@@ -161,9 +173,10 @@ impl PickKey {
             && drv
                 .gait
                 .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
-        // A cast's own play cuts a fall's frozen gait (`0x73b35d`, #1222); the pin waits for the end
-        // of the freeze instead, so its change is held back until then.
-        let (cast, cast_start) = drv.pick_key.filter(|_| f.falls).map_or_else(
+        // A precast in a fall is its own play (`0x73b389`), no re-pick, and its pin waits for the
+        // landing's; a channel's kit re-picks at once (`0x73b34b`).
+        let channels = f.cast_hold.is_some() && !f.precast;
+        let (cast, cast_start) = drv.pick_key.filter(|_| f.falls && !channels).map_or_else(
             || {
                 let hold = f.cast_hold.map(|h| (h.anim_id, h.play.0, h.seq));
                 (hold, f.cast_start)
@@ -175,16 +188,12 @@ impl PickKey {
             flying: f.mv.flying,
             stealthed: f.mv.stealthed,
             special: f.special,
-            engaged: f.engaged,
-            main_hand: f.wielded.and_then(|w| w.armed_main()),
             ranged: f.wielded.and_then(|w| w.ranged),
-            auto_repeat: f.auto_repeat,
-            sheath: drv.sheath_cur,
             state_anim: state_anim(f),
             cast,
             cast_start,
             casting_over_movement: f.casting_over_movement,
-            looting: f.looting,
+            loot_flag: f.loot_flag,
             mounted: f.mounted,
             mount_anim: f.mount_anim,
             kit: f
@@ -193,7 +202,7 @@ impl PickKey {
             seat_pose: f.seat_pose,
             seat_once: f.seat_once,
             seat_upper: f.seat_upper.map(|(id, _)| id),
-            anim_tier: f.anim_tier,
+            mount_tier: f.mount_body.then_some(f.anim_tier),
             base_done,
         }
     }
@@ -417,12 +426,6 @@ impl SeatedPlay<'_> {
     }
 }
 
-/// Whether a re-pick cuts the full-body one-shot of `mode`: it does, but over a pose, which picks
-/// its own id again.
-pub(super) fn swing_repicks(mode: Mode) -> bool {
-    matches!(mode, Mode::Swing { under, .. } if !matches!(under, Some(select::Special::Pose(_))))
-}
-
 /// Run one frame of the mode machine over `drv`.
 pub(super) fn run(
     f: Frame<'_>,
@@ -451,6 +454,11 @@ pub(super) fn run(
         looting,
         engaged,
         falls,
+        loot_flag: _,
+        precast: _,
+        kit_stands,
+        draws_ranged,
+        mount_body: _,
         touchdown,
         arc_start,
         replayed,
@@ -519,6 +527,7 @@ pub(super) fn run(
     // An end is the event, not the play after it.
     let prev_key = drv.pick_key.map(|p| PickKey {
         base_done: p.base_done && key.base_done,
+        ranged: if draws_ranged { p.ranged } else { key.ranged },
         ..p
     });
     // A seat's own change to state 0 re-picks nothing (`0x748e2e`); any other event of the pass runs
@@ -585,7 +594,9 @@ pub(super) fn run(
         stow_for_stand(drv, new, mounted, is_self, never_sheathe, net);
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
         // the old state as its previous stand state (`0x71dff0`'s `[unit+0x9f8]`).
-        let plays = !latched && !mounted && seat_pose.is_none() && seat_once.is_none();
+        // A one-shot asked for behind the change has the base, the change's own play cut (`0x73b389`).
+        let plays =
+            !latched && !mounted && seat_pose.is_none() && seat_once.is_none() && !kit_stands;
         match new {
             9 => {
                 if plays {
@@ -848,11 +859,9 @@ pub(super) fn run(
             let silent = no_landing && special.is_none();
             let under = under.filter(|sp| !(silent && sp.is_arc()));
             drv.mode = Mode::Swing { id, under };
-            // A landing plays over any base (`0x73d387`, `0x73d3c1`).
-            let under =
-                under
-                    .or((touchdown && !mounted && seat_pose.is_none())
-                        .then_some(select::Special::Fall));
+            // A landing plays over any base (`0x73d387`, `0x73d3c1`), a new arc's own play over it.
+            let lands = touchdown && special.is_none() && !mounted && seat_pose.is_none();
+            let under = under.or(lands.then_some(select::Special::Fall));
             if special != under {
                 // The replaced state changed: the next event play (a Special entry, the latch's
                 // Fall) takes bone 0 plainly, but a live cast or combat clip facing a locomotion

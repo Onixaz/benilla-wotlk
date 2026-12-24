@@ -534,7 +534,8 @@ fn the_name_and_creature_answers_release_the_plate() {
 #[test]
 fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
     use benilla_protocol::field::{
-        FIELD_UNIT_BYTES_1, FIELD_UNIT_FLAGS, FIELD_UNIT_NPC_EMOTESTATE,
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
+        FIELD_UNIT_MOUNTDISPLAYID, FIELD_UNIT_NPC_EMOTESTATE,
     };
     let mut app = world();
     let w = app.world_mut();
@@ -566,7 +567,70 @@ fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
         let [.., before, after] = seqs[..] else {
             panic!("two waves");
         };
-        let at = cue(w).expect("stamped").0;
+        let at = cue(w).expect("stamped");
+        let at = at.stand.max(at.always);
         assert!(before < at && at < after, "{before} {at} {after}");
+    }
+    // Each value in its turn, and whether it re-picks.
+    for (field, value, re_picks) in [
+        // A channel set runs its kit (`0x73ecf4`), its end the re-pick (`0x73ec64`, `0x73ecdc`).
+        (FIELD_UNIT_CHANNEL_SPELL, 5, false),
+        (FIELD_UNIT_CHANNEL_SPELL, 6, false),
+        (FIELD_UNIT_CHANNEL_SPELL, 0, true),
+        (FIELD_UNIT_MOUNTDISPLAYID, 2404, true),
+        (FIELD_UNIT_MOUNTDISPLAYID, 0, true),
+        // The dead flag's clear alone (`0x73c64b`).
+        (FIELD_UNIT_DYNAMIC_FLAGS, 0x20, false),
+        (FIELD_UNIT_DYNAMIC_FLAGS, 0x24, false),
+        (FIELD_UNIT_DYNAMIC_FLAGS, 0, true),
+        // Health back above 0 alone (`0x73f401`-`0x73f434`, `0x73d56a`).
+        (FIELD_UNIT_HEALTH, 50, false),
+        (FIELD_UNIT_HEALTH, 0, false),
+        // The loot flag not at health 0 (`0x73c37c`-`0x73c380`).
+        (FIELD_UNIT_FLAGS, 0x8, false),
+        (FIELD_UNIT_FLAGS, 0x408, false),
+        (FIELD_UNIT_HEALTH, 50, true),
+        (FIELD_UNIT_FLAGS, 0x8, true),
+    ] {
+        let before = cue(w);
+        dispatch(w, vec![values(field, value)]);
+        assert_eq!(cue(w) != before, re_picks, "{field:#x} = {value:#x}");
+    }
+    // Our own loot flag re-picks nothing (`0x73c35d`-`0x73c374`), our other fields do.
+    let me = entity(w, ME).unwrap();
+    let mine = |field, value| SessionEvent::ObjectValues {
+        guid: ME,
+        fields: ObjectFields::from_pairs(&[(field, value)]),
+    };
+    let own = |w: &World| w.get::<crate::creature_anim::RepickCue>(me).copied();
+    dispatch(w, vec![mine(FIELD_UNIT_FLAGS, 0x408)]);
+    dispatch(w, vec![mine(FIELD_UNIT_FLAGS, 0x8)]);
+    assert_eq!(own(w), None);
+    dispatch(w, vec![mine(FIELD_UNIT_NPC_EMOTESTATE, 7)]);
+    assert!(own(w).is_some());
+}
+
+/// An attack start writes the victim's guid and an attack stop clears it (`0x754ff0`, `0x756770`);
+/// neither re-picks the base, our own packets neither.
+#[test]
+fn an_attack_start_and_an_attack_stop_re_pick_nothing() {
+    use crate::creature_anim::{Engaged, RepickCue};
+    let mut app = world();
+    let w = app.world_mut();
+    for (attacker, victim) in [(MOB, ME), (ME, MOB)] {
+        let e = entity(w, attacker).unwrap();
+        dispatch(w, vec![SessionEvent::AttackStart { attacker, victim }]);
+        assert_eq!(w.get::<Engaged>(e).map(|e| e.0), Some(victim));
+        assert_eq!(w.get::<RepickCue>(e), None, "a start");
+        dispatch(
+            w,
+            vec![SessionEvent::AttackStop {
+                attacker,
+                victim,
+                face_victim: false,
+            }],
+        );
+        assert!(w.get::<Engaged>(e).is_none());
+        assert_eq!(w.get::<RepickCue>(e), None, "a stop");
     }
 }
