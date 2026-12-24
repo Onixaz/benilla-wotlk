@@ -78,6 +78,8 @@ pub(crate) enum SpellKitSound {
         entity: Entity,
         kit_sound: u32,
         spell_id: u32,
+        /// The `SpellVisualKit` that plays it, which a kit clear matches.
+        kit_id: u32,
         hold: Option<LoopHold>,
     },
     /// The unit's precast effects end, of `spell_id` or of any spell (`0x7fec2f`).
@@ -87,13 +89,16 @@ pub(crate) enum SpellKitSound {
     },
     /// Every effect of the spell on the unit ends (`0x743b40` with force 1).
     EndSpell { entity: Entity, spell_id: u32 },
+    /// Every effect of the kit on the unit ends, of any spell (`0x744ca0`): the old channel
+    /// object's (`0x73a557`).
+    EndKit { entity: Entity, kit_id: u32 },
     /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
     /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound; a flight's targeting
-    /// kit loops (`0x745454`) as `hold`'s effect until it ends.
+    /// kit loops (`0x745454`) as `hold`'s effect, by unit, spell and kit, until it ends.
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
-        hold: Option<(Entity, u32, LoopHold)>,
+        hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
 
@@ -720,7 +725,7 @@ fn play_point_targeting_kit(
         sounds.write(SpellKitSound::PlayAt {
             pos: at,
             kit_sound,
-            hold: Some((caster, spell_id, LoopHold::Targeting(0))),
+            hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
 }
@@ -1417,6 +1422,7 @@ fn play_kit(
             entity,
             kit_sound,
             spell_id,
+            kit_id: kit.id,
             hold: play.loop_hold(),
         });
     }
@@ -2414,6 +2420,7 @@ fn play_precast_kit(
             entity,
             kit_sound,
             spell_id,
+            kit_id: kit.id,
             hold: Some(LoopHold::Precast),
         });
     }
@@ -2478,6 +2485,7 @@ fn play_channel_kit(
             entity,
             kit_sound,
             spell_id,
+            kit_id: kit.id,
             hold: Some(LoopHold::State),
         });
     }
@@ -3390,6 +3398,11 @@ pub(super) fn route_cast_visuals(
                 ] {
                     if id != 0 {
                         clear_visual_kit(kit_clears, target, visuals.0.kit(id));
+                        // The effects' looping sounds stop with them (`0x6f885d`).
+                        out.sounds.write(SpellKitSound::EndKit {
+                            entity: target,
+                            kit_id: id,
+                        });
                     }
                 }
             }
@@ -4024,6 +4037,7 @@ pub(crate) fn arm_aura_state_fx(
                 entity,
                 kit_sound,
                 spell_id,
+                kit_id: kit.id,
                 hold: Some(LoopHold::State),
             });
         }

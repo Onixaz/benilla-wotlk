@@ -667,13 +667,6 @@ impl FxAttached {
     }
 }
 
-impl FxInstance {
-    /// Whether the reap of `(spell_id, class)` ends it: live, persistent and that spell's.
-    fn reaped_by(&self, spell_id: u32, class: FxClass) -> bool {
-        !self.decaying && self.persistent && self.spell_id == spell_id && class.reaps(self.class)
-    }
-}
-
 /// End an instance root at once: its emitters drain and the model goes.
 pub(super) fn end_root(
     commands: &mut Commands,
@@ -830,23 +823,12 @@ pub(super) fn resolve_spell_fx(
         };
         ops.entry(entity).or_default().push(ev);
     }
-    // A kit clear ends the live models of the kit at once (`0x744ca0`-`0x744cd0`), before the frame's
-    // plays. One its own spell's reap ends this frame is left to that reap, which plays its `Decay`.
+    // A kit clear ends the kit's models at once, before the frame's plays (`0x744ca0`-`0x744cd0`),
+    // one playing its `Decay` too: a spell clear leaves that on the unit's list (`0x743250`).
     for clear in kit_clears.read() {
         if let Ok(mut attached) = units.get_mut(clear.entity) {
-            let reaped = |i: &FxInstance| {
-                let edges = ops.get(&clear.entity);
-                edges.into_iter().flatten().any(|e| match e {
-                    SpellKitFx::Reap {
-                        spell_id, class, ..
-                    } => i.reaped_by(*spell_id, *class),
-                    _ => false,
-                })
-            };
             attached.instances.retain(|i| {
-                if i.decaying
-                    || reaped(i)
-                    || i.kit_id != clear.kit_id
+                if i.kit_id != clear.kit_id
                     || clear.spell_id.is_some_and(|id| id != i.spell_id)
                     || clear
                         .fade
@@ -1118,7 +1100,7 @@ fn reap_matching(
     emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
 ) {
     instances.retain_mut(|i| {
-        if !i.reaped_by(spell_id, class) {
+        if i.decaying || !i.persistent || i.spell_id != spell_id || !class.reaps(i.class) {
             return true;
         }
         debug!(
@@ -2249,13 +2231,19 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// A kit clear alone ends a model at once; with its own spell's reap in the same frame, a cast's
-    /// end, the model plays its `Decay` out.
+    /// A kit clear ends the kit's model at once, whether its own spell's reap comes in the same frame,
+    /// came before and left it playing its `Decay`, or never comes (`0x743250`, `0x744ca0`).
     #[test]
-    fn a_kit_clear_leaves_a_model_its_spell_reaps_to_its_decay() {
+    fn a_kit_clear_ends_a_decaying_model_too() {
         const PATH: &str = "decay.m2";
         const KIT: u32 = 9;
-        for reap in [false, true] {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Reap {
+            None,
+            SameFrame,
+            Before,
+        }
+        for reap in [Reap::None, Reap::SameFrame, Reap::Before] {
             let (mut app, unit) = resolving();
             app.world_mut().resource_mut::<SpellFx>().models.insert(
                 PATH.into(),
@@ -2282,12 +2270,17 @@ mod tests {
                 .unwrap()
                 .instances[0]
                 .root = Some(root);
-            if reap {
+            if reap != Reap::None {
                 app.world_mut().write_message(SpellKitFx::Reap {
                     entity: unit,
                     spell_id: 0,
                     class: FxClass::Hold,
                 });
+            }
+            if reap == Reap::Before {
+                app.update();
+                let decaying = &app.world().get::<FxAttached>(unit).unwrap().instances;
+                assert!(matches!(&decaying[..], [i] if i.decaying), "it decays");
             }
             app.world_mut().write_message(KitEffectClear {
                 entity: unit,
@@ -2296,16 +2289,9 @@ mod tests {
                 fade: None,
             });
             app.update();
-            let decaying: Vec<bool> = app
-                .world()
-                .get::<FxAttached>(unit)
-                .unwrap()
-                .instances
-                .iter()
-                .map(|i| i.decaying)
-                .collect();
-            assert_eq!(decaying, if reap { vec![true] } else { vec![] });
-            assert_eq!(app.world().get_entity(root).is_ok(), reap);
+            let left = &app.world().get::<FxAttached>(unit).unwrap().instances;
+            assert!(left.is_empty(), "{reap:?}");
+            assert!(app.world().get_entity(root).is_err(), "{reap:?}");
         }
     }
 
