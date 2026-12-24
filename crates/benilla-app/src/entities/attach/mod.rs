@@ -1158,7 +1158,7 @@ fn display_label(handle: &ModelHandle) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use bevy::ecs::world::CommandQueue;
@@ -1247,23 +1247,31 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Image>()
             .init_asset::<Mesh>()
-            .init_asset::<benilla_assets::materials::WowModelMaterial>()
-            .init_resource::<benilla_world::model_render::ModelMaterials>()
-            .init_resource::<super::super::corpse::BonesModels>()
-            .init_resource::<SkinComposites>()
-            .init_resource::<merge::MergedFormsCache>()
-            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
-            .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
-            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
-            .init_resource::<benilla_world::rig_palette::RigPalettes>()
-            .init_resource::<benilla_world::collision::ColliderEpoch>()
-            .insert_resource(CubeAssets {
-                mesh: Handle::default(),
-                player_mesh: Handle::default(),
-                player_mat: Handle::default(),
-                npc_mat: Handle::default(),
-            });
+            .init_asset::<benilla_assets::materials::WowModelMaterial>();
+        init_build(app.world_mut());
         app
+    }
+
+    /// What the build reads beside the asset server, where `world` lacks it.
+    pub(in crate::entities) fn init_build(world: &mut World) {
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>();
+        world.init_resource::<benilla_world::model_render::ModelMaterials>();
+        world.init_resource::<super::super::corpse::BonesModels>();
+        world.init_resource::<SkinComposites>();
+        world.init_resource::<merge::MergedFormsCache>();
+        world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+        world.init_resource::<benilla_world::doodad_anim::TintAnimMaterials>();
+        world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        world.init_resource::<benilla_world::collision::ColliderEpoch>();
+        world.insert_resource(CubeAssets {
+            mesh: Handle::default(),
+            player_mesh: Handle::default(),
+            player_mat: Handle::default(),
+            npc_mat: Handle::default(),
+        });
     }
 
     #[test]
