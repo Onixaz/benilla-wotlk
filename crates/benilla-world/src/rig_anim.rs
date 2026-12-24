@@ -69,3 +69,10 @@ pub fn place_plugin(app: &mut App) {
     place::plugin(app);
     animate::init(app);
 }
+
+/// The places and the scene's animate, with no track sampled.
+#[cfg(test)]
+pub(crate) fn scene_plugin(app: &mut App) {
+    place_plugin(app);
+    animate::plugin(app);
+}
