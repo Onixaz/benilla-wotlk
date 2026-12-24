@@ -97,6 +97,7 @@ pub(crate) use by_name::{
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
+pub(crate) use by_name::{match_distance, unheld_group_match, GROUP_DIST};
 // The reaction decode and its faction catalog, which also tint the target frame
 // (`TargetFrame_CheckFaction`); `duel_rung` is the same walk, for `/reaction`.
 #[cfg(test)]
@@ -424,6 +425,14 @@ pub(crate) fn on_cvar(
 
 /// Targeting: click-to-select + the ground selection ring.
 pub(crate) struct TargetPlugin;
+
+/// Whether no `M` waits, so its drain, a setter step a message, has nothing to run: 12340 calls the
+/// setter from the asker itself.
+fn nothing_asked<M: Message>(world: &World) -> bool {
+    world
+        .get_resource::<Messages<M>>()
+        .is_none_or(|asks| asks.is_empty())
+}
 
 impl Plugin for TargetPlugin {
     fn build(&self, app: &mut App) {

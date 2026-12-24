@@ -415,6 +415,12 @@ impl ParticleEmitter {
         self.frozen
     }
 
+    /// [`EmitterFrames::sort_group`], for dependent-crate tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sort_group(&self) -> Option<u64> {
+        self.sort_group
+    }
+
     /// The authored def, for the particle census probe ([`crate::capture`]).
     pub fn def(&self) -> &ParticleEmitterDef {
         &self.def

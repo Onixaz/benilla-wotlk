@@ -49,7 +49,46 @@ pub struct FacetObject {
 
 /// The game objects the app streams in, in the order they came: the input the facet map links.
 #[derive(Resource, Default, Clone, Debug)]
-pub struct FacetObjects(pub Vec<FacetObject>);
+pub struct FacetObjects {
+    pub list: Vec<FacetObject>,
+    /// What changed in the list since the map last took it in.
+    due: Due,
+}
+
+/// What of the list the map has yet to take in.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Due {
+    /// The whole list.
+    All,
+    /// The entries at these places, which moved; the rest stand.
+    Moved(Vec<usize>),
+}
+
+impl Default for Due {
+    fn default() -> Self {
+        Self::Moved(Vec::new())
+    }
+}
+
+impl FacetObjects {
+    /// The list changed: an object came, went or is another than it was.
+    pub fn changed(&mut self) {
+        self.due = Due::All;
+    }
+
+    /// Only the entry at `at` moved.
+    pub fn moved(&mut self, at: usize) {
+        if let Due::Moved(m) = &mut self.due {
+            if !m.contains(&at) {
+                m.push(at);
+            }
+        }
+    }
+
+    pub(super) fn take_due(&mut self) -> Due {
+        std::mem::take(&mut self.due)
+    }
+}
 
 /// Where a linked object sits: a chunk by tile and chunk index, or a WMO group by def and group.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,7 +113,7 @@ pub(super) struct Linked {
 #[derive(Default)]
 pub(super) struct Objects {
     list: Vec<Linked>,
-    by_guid: HashMap<u64, usize>,
+    by_guid: bevy::platform::collections::HashMap<u64, usize>,
     /// The map changed under them: every object links afresh, in the order they came.
     stale: bool,
 }
@@ -82,6 +121,10 @@ pub(super) struct Objects {
 impl Objects {
     pub(super) fn mark_stale(&mut self) {
         self.stale = true;
+    }
+
+    pub(super) fn is_stale(&self) -> bool {
+        self.stale
     }
 }
 
@@ -111,33 +154,37 @@ impl FacetMap {
             self.reindex();
         }
         for o in objects {
-            let model = models(&o.model);
-            match self.objects.by_guid.get(&o.guid).copied() {
-                Some(i) => {
-                    let l = &self.objects.list[i];
-                    if l.input == *o && l.model.is_some() == model.is_some() && !self.objects.stale
-                    {
-                        continue;
-                    }
-                    self.unlink(o.guid);
-                    let built = build(o, model);
-                    self.objects.list[i] = built;
-                    if !self.objects.stale {
-                        self.link(i);
-                    }
-                }
-                None => {
-                    self.objects.list.push(build(o, model));
-                    let i = self.objects.list.len() - 1;
-                    self.objects.by_guid.insert(o.guid, i);
-                    if !self.objects.stale {
-                        self.link(i);
-                    }
-                }
-            }
+            self.set_object(o, models(&o.model));
         }
         if self.objects.stale {
             self.relink_all();
+        }
+    }
+
+    /// Takes in one object as it stands, the others as they were: nothing for one that stands and
+    /// whose model is read as before, else it is linked afresh.
+    pub(super) fn set_object(&mut self, o: &FacetObject, model: Option<Arc<doodad::Model>>) {
+        match self.objects.by_guid.get(&o.guid).copied() {
+            Some(i) => {
+                let l = &self.objects.list[i];
+                if l.input == *o && l.model.is_some() == model.is_some() && !self.objects.stale {
+                    return;
+                }
+                self.unlink(o.guid);
+                let built = build(o, model);
+                self.objects.list[i] = built;
+                if !self.objects.stale {
+                    self.link(i);
+                }
+            }
+            None => {
+                self.objects.list.push(build(o, model));
+                let i = self.objects.list.len() - 1;
+                self.objects.by_guid.insert(o.guid, i);
+                if !self.objects.stale {
+                    self.link(i);
+                }
+            }
         }
     }
 

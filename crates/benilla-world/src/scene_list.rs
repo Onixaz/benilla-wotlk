@@ -784,18 +784,21 @@ pub fn within_reach(eye: Vec3, centre: Vec3) -> bool {
 
 /// The world-space WoW box of a model-space box under a world frame.
 pub fn world_box(world: &GlobalTransform, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
-    let mut lo = Vec3::INFINITY;
-    let mut hi = Vec3::NEG_INFINITY;
-    for x in [min.x, max.x] {
-        for y in [min.y, max.y] {
-            for z in [min.z, max.z] {
-                let p = Vec3::from(bevy_to_wow(world.transform_point(Vec3::new(x, y, z))));
-                lo = lo.min(p);
-                hi = hi.max(p);
-            }
-        }
+    // Each axis of the box adds its own least and most, which its eight corners reach.
+    let a = world.affine();
+    let mut lo = Vec3::from(a.translation);
+    let mut hi = lo;
+    for (axis, near, far) in [
+        (a.matrix3.x_axis, min.x, max.x),
+        (a.matrix3.y_axis, min.y, max.y),
+        (a.matrix3.z_axis, min.z, max.z),
+    ] {
+        let (p, q) = (Vec3::from(axis) * near, Vec3::from(axis) * far);
+        lo += p.min(q);
+        hi += p.max(q);
     }
-    (lo, hi)
+    let (p, q) = (Vec3::from(bevy_to_wow(lo)), Vec3::from(bevy_to_wow(hi)));
+    (p.min(q), p.max(q))
 }
 
 /// A body's model header box and bounding radius, model space in Bevy axes and unscaled: what its
@@ -1610,6 +1613,29 @@ pub fn doodad_step(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_world_box_holds_the_turned_boxs_corners() {
+        let world = GlobalTransform::from(
+            Transform::from_xyz(5840.0, 650.0, -590.0)
+                .with_rotation(Quat::from_euler(EulerRot::YXZ, 0.7, 0.3, -1.1))
+                .with_scale(Vec3::splat(1.3)),
+        );
+        let (min, max) = (Vec3::new(-1.0, 0.0, -2.0), Vec3::new(3.0, 4.0, 0.5));
+        let (lo, hi) = world_box(&world, min, max);
+        let (mut want_lo, mut want_hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for i in 0..8 {
+            let pick = |bit: usize, a: f32, b: f32| if i & bit == 0 { a } else { b };
+            let corner = Vec3::new(
+                pick(1, min.x, max.x),
+                pick(2, min.y, max.y),
+                pick(4, min.z, max.z),
+            );
+            let p = Vec3::from(bevy_to_wow(world.transform_point(corner)));
+            (want_lo, want_hi) = (want_lo.min(p), want_hi.max(p));
+        }
+        assert!(lo.abs_diff_eq(want_lo, 2e-3) && hi.abs_diff_eq(want_hi, 2e-3));
+    }
 
     /// The set step of a verdict, panicking on stop or not reached.
     fn as_set(step: ModelStep) -> SetStep {

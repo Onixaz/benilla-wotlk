@@ -1005,8 +1005,10 @@ pub(super) fn apply_server_moves(
             player.face_yaw = yaw;
             player.model_yaw = yaw;
             // The new mover reports from its own unit's last-sent angles, a fresh unit's -10 and
-            // the float maximum (`0x73f8bc`), and with no deferred turn or pitch.
+            // the float maximum (`0x73f8bc`), told of no fall (`0x73fb3a`), and with no deferred
+            // turn or pitch.
             player.reported_angles = Default::default();
+            player.told_falling = false;
             player.deferred_pitch = Default::default();
             player.deferred_turn = Default::default();
             // `MovementState` comes with the `SelfPlayer` tag, not here: a worldport re-streams

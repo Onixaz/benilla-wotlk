@@ -71,12 +71,14 @@ pub struct M2Model {
     /// The unit-frame portrait camera, `cameraLookup[0]`, rendered as authored: `lookAt` and the
     /// record's perspective, with no framing on top.
     pub portrait_camera: Option<PortraitCamera>,
+    /// The portrait camera is listed but the loader rejected it, so the reference bakes the
+    /// portrait with no camera set; `false` for a model that lists none.
+    pub portrait_camera_rejected: bool,
     /// The camera table's first record, the glue scenes' `Model:SetCamera(0)`; their
     /// `cameraLookup[0]` is the `0xffff` none sentinel.
     pub camera0: Option<PortraitCamera>,
-    /// The camera table's second record, which a `<PlayerModel>` (paper doll, inspect, pet page)
-    /// renders through: raw index 1, not through `cameraLookup`. `None` with fewer than two
-    /// cameras, where the reference builds a fixed camera.
+    /// `cameraLookup[1]`, which a `<PlayerModel>` (paper doll, inspect, pet page) renders through.
+    /// `None` when unlisted or rejected, where the reference builds a fixed camera.
     pub pane_camera: Option<PortraitCamera>,
     /// The whole camera table by raw index, for `SetCamera(n)`; an index past its end leaves the
     /// pane on the orthographic leg.
@@ -690,9 +692,11 @@ impl AssetLoader for M2ModelLoader {
             near: c.near_clip,
             far: c.far_clip,
         };
-        let portrait_camera = parse_m2_portrait_camera(&m2).map(to_bevy);
+        let portrait_pick = parse_m2_portrait_camera(&m2);
+        let portrait_camera_rejected = portrait_pick == benilla_formats::M2CameraPick::Rejected;
+        let portrait_camera = portrait_pick.camera().map(to_bevy);
         let camera0 = benilla_formats::parse_m2_camera(&m2, 0).map(to_bevy);
-        let pane_camera = benilla_formats::parse_m2_camera(&m2, 1).map(to_bevy);
+        let pane_camera = benilla_formats::parse_m2_pane_camera(&m2).map(to_bevy);
         let cameras: Vec<PaneCamera> = benilla_formats::parse_m2_pane_cameras(&m2)
             .into_iter()
             .map(|c| PaneCamera {
@@ -731,6 +735,7 @@ impl AssetLoader for M2ModelLoader {
             attachment_visibility,
             markers,
             portrait_camera,
+            portrait_camera_rejected,
             camera0,
             pane_camera,
             cameras,

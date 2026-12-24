@@ -52,6 +52,7 @@ pub use spawn::{
     m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode, SpawnedModel,
 };
 // The position queries and the area authority.
+pub(crate) use facets::TileChunks;
 pub use facets::{
     answer_hash, chunk_add_order, AreaOrder, DoodadChunkRef, FacetMap, FacetModels, FacetObject,
     FacetObjects, FacetTile, FacetWmoObject, FacetWmoObjects, WorldFacets,

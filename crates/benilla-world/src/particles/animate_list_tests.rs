@@ -1327,6 +1327,7 @@ fn recursion_model(emitters: Vec<ModelEmitter>) -> benilla_assets::M2Model {
         attachment_visibility: Default::default(),
         markers: Vec::new(),
         portrait_camera: None,
+        portrait_camera_rejected: false,
         camera0: None,
         pane_camera: None,
         cameras: Vec::new(),

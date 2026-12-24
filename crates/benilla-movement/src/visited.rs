@@ -10,14 +10,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub struct Visited(HashSet<usize, BuildHasherDefault<AddressHasher>>);
 
 impl Visited {
-    /// Whether the def at `p` is stamped already.
-    pub fn has<T>(&self, p: *const T) -> bool {
-        self.0.contains(&(p as usize))
-    }
-
-    /// Stamps the def at `p`.
-    pub fn stamp<T>(&mut self, p: *const T) {
-        self.0.insert(p as usize);
+    /// Stamps the def at `p`; whether it was not stamped yet.
+    pub fn meet<T>(&mut self, p: *const T) -> bool {
+        self.0.insert(p as usize)
     }
 }
 
@@ -50,9 +45,8 @@ mod tests {
     fn a_stamped_def_is_met_and_no_other() {
         let (a, b) = (1u32, 2u32);
         let mut v = Visited::default();
-        assert!(!v.has(&a));
-        v.stamp(&a);
-        assert!(v.has(&a));
-        assert!(!v.has(&b));
+        assert!(v.meet(&a));
+        assert!(!v.meet(&a));
+        assert!(v.meet(&b));
     }
 }

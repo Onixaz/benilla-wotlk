@@ -38,7 +38,7 @@ use benilla_assets::materials::WowModelMaterial;
 
 mod framing;
 pub(crate) use framing::{
-    attachment_point, head_anchor, pane_projection, PortraitAnchors, WowPortraitProjection,
+    attachment_point, pane_projection, PortraitAnchors, WowPortraitProjection,
 };
 use framing::{body_frame, frame, PORTRAIT_FOV};
 mod booth;
@@ -46,7 +46,8 @@ mod booth;
 pub(crate) use booth::BoothTwins;
 use booth::{
     clear_booth_rig, spawn_booth_effects, spawn_booth_model, spawn_booth_own_emitters,
-    BoothBillboardSpec, BoothEffects, BoothInstance, BoothMotion, BoothPart, BoothRider,
+    spawn_pane_effects, BoothBillboardSpec, BoothEffects, BoothInstance, BoothMotion, BoothPart,
+    BoothRider,
 };
 mod dressup;
 pub(crate) use dressup::{DressUpBake, DressUpLook, DressUpPreview};
@@ -697,11 +698,11 @@ fn booth_anchors(
     let Some(display_id) = display_id else {
         return Some(PortraitAnchors {
             camera: None,
+            camera_rejected: false,
             pane_camera: None,
             bbox_center: Vec3::ZERO,
-            head: None,
-            pivot_height: 0.0,
-            ground_radius: 0.0,
+            // No model to take a sphere from: a person's.
+            stand_sphere: (Vec3::Y, 1.0),
         });
     };
     creatures?.display_anchors(display_id)
@@ -711,14 +712,13 @@ fn booth_anchors(
 fn log_frame(token: &str, a: &PortraitAnchors, cam: &Transform) {
     if booth_log() {
         eprintln!(
-            "[booth] {token} frame eye=({:.3},{:.3},{:.3}) authored_cam={} pivot={:.3} head_y={:.3} gr={:.3}",
+            "[booth] {token} frame eye=({:.3},{:.3},{:.3}) authored_cam={} rejected={} stand_sphere={:?}",
             cam.translation.x,
             cam.translation.y,
             cam.translation.z,
             a.camera.is_some(),
-            a.pivot_height,
-            a.head.map_or(f32::NAN, |h| h.y),
-            a.ground_radius,
+            a.camera_rejected,
+            a.stand_sphere,
         );
     }
 }
@@ -1018,6 +1018,14 @@ impl Plugin for PortraitPlugin {
                     .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(booth::push_booth_mat_alpha),
+            )
+            // And its ribbons, drawn with the model frames (`0x495410`).
+            .add_systems(
+                PostUpdate,
+                booth::push_booth_pane_ribbons
+                    .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .after(booth::push_booth_pane_emitters),
             )
             // `WOW_CREATE_TEST`: the create-screen preview instrument.
             .add_systems(
@@ -2375,6 +2383,19 @@ fn sync_body_booth(
             booth_light.pane.buffer.as_ref(),
             &booth_effects,
             BoothInstance::default(),
+        );
+        // The model's own particles and trails (a voidwalker's eyes, a phoenix's wings).
+        spawn_pane_effects(
+            commands,
+            &mut booth_rig,
+            booth.root,
+            &booth.layer,
+            booth_light.pane.buffer.as_ref(),
+            rig.as_ref().is_some_and(|r| r.animations.is_some()),
+            creatures
+                .zip(display_id)
+                .map(|(c, d)| c.display_effects(d))
+                .unwrap_or_default(),
         );
         booth.turn.rebaked();
         // Live, emitters or not: rendered every frame its pane is drawn.
@@ -3742,6 +3763,122 @@ mod tests {
         assert_eq!(
             pipe_settle(true, true, PIPELINE_SETTLING_SECS + 0.1),
             PipeSettle::Expired,
+        );
+    }
+
+    /// A body pane runs its model's own particles and trails on its own layer (12340 animates and
+    /// draws both for every model of a scene, `0x828a00`), and a new model or an emptied pane
+    /// leaves none behind. An emitter that throws whole models stays out.
+    #[test]
+    fn a_pane_runs_its_models_own_particles_and_trails_and_leaves_none_behind() {
+        use benilla_world::{particles::ParticleEmitter, ribbons::RibbonTrail};
+        let emitter = |geometry: bool| benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: geometry.then(Handle::default),
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let ribbon = benilla_assets::ModelRibbon {
+            def: benilla_world::testing::plain_ribbon_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+        };
+        let mut app = App::new();
+        let layer = RenderLayers::layer(TABARD_LAYER);
+        let root = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
+            .id();
+        let mut booths = Booths::default();
+        booths.0.insert(
+            TABARD_SLOT.to_string(),
+            Booth::new(layer.clone(), root, BoothTarget::Frame),
+        );
+        app.insert_resource(booths);
+        app.insert_resource(PortraitImages::default());
+        app.insert_resource(BoothLight::default());
+        app.insert_resource(TabardBooth::default());
+        app.insert_resource(benilla_world::rig_palette::RigPalettes::default());
+        app.insert_resource(Assets::<WowModelMaterial>::default());
+        init_lane(&mut app);
+        app.insert_resource(GxAspect::default());
+        app.insert_resource(Creatures::with_effects([
+            (
+                1130,
+                vec![emitter(false), emitter(false), emitter(true)],
+                vec![ribbon],
+            ),
+            (49, Vec::new(), Vec::new()),
+        ]));
+        let mut panes = BoothPanes::default();
+        panes.0.insert(TABARD_SLOT.to_string(), 1.0);
+        app.insert_resource(panes);
+        let net = |display: u32| NetEntity {
+            kind: benilla_protocol::EntityKind::Player,
+            display_id: Some(display),
+            scale: 1.0,
+        };
+        let unit = app
+            .world_mut()
+            .spawn((crate::net::SelfPlayer, net(1130)))
+            .id();
+        app.world_mut().spawn((
+            PortraitPart {
+                static_mesh: Handle::default(),
+                skinned_mesh: None,
+                material: Handle::default(),
+                twins: BoothTwins::default(),
+                loops: PreviewLoops::default(),
+                sort: None,
+            },
+            ChildOf(unit),
+        ));
+        app.add_systems(Update, sync_tabard_pane);
+        let count = |app: &mut App| {
+            let world = app.world_mut();
+            let on_layer = |l: &RenderLayers| *l == layer;
+            let emitters: Vec<bool> = world
+                .query_filtered::<&RenderLayers, With<ParticleEmitter>>()
+                .iter(world)
+                .map(on_layer)
+                .collect();
+            let ribbons: Vec<bool> = world
+                .query_filtered::<&RenderLayers, With<RibbonTrail>>()
+                .iter(world)
+                .map(on_layer)
+                .collect();
+            assert!(emitters.iter().chain(&ribbons).all(|on| *on));
+            (emitters.len(), ribbons.len())
+        };
+        app.update();
+        assert_eq!(count(&mut app), (2, 1), "the model's own effects");
+
+        // The pane is drawn again after a close: a fresh copy, not a second one.
+        app.world_mut().resource_mut::<BoothPanes>().0.clear();
+        app.update();
+        app.world_mut()
+            .resource_mut::<BoothPanes>()
+            .0
+            .insert(TABARD_SLOT.to_string(), 1.0);
+        app.update();
+        assert_eq!(count(&mut app), (2, 1), "reopened");
+
+        // Another model takes the unit, as a morph does.
+        app.world_mut()
+            .entity_mut(unit)
+            .insert((net(49), ModelRevision(1)));
+        app.update();
+        assert_eq!(
+            count(&mut app),
+            (0, 0),
+            "the old model's effects went with it"
         );
     }
 }

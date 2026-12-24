@@ -8,8 +8,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use benilla_movement::doodad::Doodad;
 use benilla_movement::math::{Bounds, Matrix, Vec3};
-use benilla_movement::matrix::affine_inverse;
+use benilla_movement::matrix::{affine_inverse, turned_box};
 use benilla_movement::wmo::{self, PlacedWmo};
 use bevy::prelude::*;
 
@@ -39,6 +40,16 @@ struct Held {
     uid: u32,
     root: Arc<wmo::Model>,
     props: Vec<Prop>,
+    /// Its doodads by MODD index while it is re-placed, kept for its room.
+    doodads: Vec<Placing>,
+}
+
+/// One MODD doodad while its def is re-placed: the held one, and whether it stands at the new
+/// matrix yet.
+#[derive(Default)]
+struct Placing {
+    doodad: Option<Arc<Doodad>>,
+    placed: bool,
 }
 
 /// The map's WMO game objects, by guid.
@@ -75,6 +86,61 @@ fn place(input: &FacetWmoObject, uid: u32, root: &Arc<wmo::Model>, props: &[Prop
     def.prepare(root.clone());
     place_props(&mut def, props);
     def
+}
+
+/// Moves `def`, placed by [`place`] from the same root and `props`, to `input` in place: the same
+/// boxes and doodads in the same order, over the storage it holds (`0x7b64f0`).
+fn re_place(
+    def: &mut PlacedWmo,
+    input: &FacetWmoObject,
+    root: &wmo::Model,
+    props: &[Prop],
+    doodads: &mut Vec<Placing>,
+) {
+    def.id = input.id;
+    def.matrix = input.matrix;
+    def.inverse = affine_inverse(&input.matrix);
+    def.bounds = turned_box(&def.matrix, &root.bounds);
+    // One hold of each doodad, however many groups link it, so it can be written.
+    doodads.clear();
+    doodads.resize_with(
+        props
+            .iter()
+            .map(|p| usize::from(p.index) + 1)
+            .max()
+            .unwrap_or(0),
+        Placing::default,
+    );
+    for (g, b) in def.groups.iter_mut().zip(&root.group_bounds) {
+        g.bounds = turned_box(&def.matrix, b);
+        g.objects.clear();
+        for d in g.doodads.drain(..) {
+            if let Some(slot) = doodads.get_mut(d.unique_id as usize) {
+                slot.doodad.get_or_insert(d);
+            }
+        }
+    }
+    for p in props {
+        let slot = &mut doodads[usize::from(p.index)];
+        if !slot.placed {
+            slot.placed = true;
+            let d = def.doodad(
+                u32::from(p.index),
+                p.position,
+                p.orientation,
+                p.scale,
+                p.model.clone(),
+            );
+            match slot.doodad.as_mut().and_then(Arc::get_mut) {
+                Some(held) => *held = d,
+                None => slot.doodad = Some(Arc::new(d)),
+            }
+        }
+        if let Some(d) = slot.doodad.clone() {
+            def.add_doodad(p.group, d);
+        }
+    }
+    doodads.clear();
 }
 
 impl FacetMap {
@@ -130,6 +196,7 @@ impl FacetMap {
                     uid,
                     root,
                     props,
+                    doodads: Vec::new(),
                 },
             );
         }
@@ -146,13 +213,15 @@ impl FacetMap {
         }
         h.input.matrix = matrix;
         h.input.id = id;
-        let def = place(&h.input, h.uid, &h.root, &h.props);
         if let Some(slot) = self
             .def_slots
             .get(&h.uid)
             .and_then(|&at| self.defs.get_mut(at))
         {
-            *slot = Arc::new(def);
+            match Arc::get_mut(slot) {
+                Some(def) => re_place(def, &h.input, &h.root, &h.props, &mut h.doodads),
+                None => *slot = Arc::new(place(&h.input, h.uid, &h.root, &h.props)),
+            }
         }
     }
 
