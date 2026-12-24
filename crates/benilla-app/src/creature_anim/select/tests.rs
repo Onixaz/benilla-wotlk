@@ -1873,3 +1873,24 @@ fn a_seated_passengers_special_attack_moves_to_the_torso() {
     }
     assert_eq!(route_oneshot(1, 1, &seated), FullBody, "a death");
 }
+
+/// Our own arc on a server's path reads as the jump or the knockback it began with, its word
+/// without `FALLING` (`0x7233a1`).
+#[test]
+fn our_arc_on_a_path_takes_the_jump_or_the_fall() {
+    let on = |fall, falls| {
+        let own = MovementState {
+            flags: move_flags::FORWARD,
+            fall,
+            air: Some(AirState {
+                falls,
+                gravity_off: false,
+            }),
+            ..Default::default()
+        };
+        current_special(&unify(Some(&own), None, None, None, false, None))
+    };
+    assert_eq!(on(Some(FallStart::Jump(1)), true), Some(Special::Jump));
+    assert_eq!(on(Some(FallStart::Knockback(1)), true), Some(Special::Fall));
+    assert_eq!(on(None, false), None);
+}

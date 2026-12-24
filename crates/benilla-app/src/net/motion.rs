@@ -18,7 +18,8 @@ mod spline;
 mod tests;
 
 pub(crate) use body::{
-    created_path, monster_move as body_monster_move, path_gait, PathGait, UnitBody,
+    created_path, gravity_state_changed, monster_move as body_monster_move, path_gait, PathGait,
+    UnitBody,
 };
 pub(super) use body::{mark_spline_drowns, move_spline_units};
 pub(in crate::net) use facing::resolve_facing;

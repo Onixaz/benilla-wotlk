@@ -251,7 +251,7 @@ impl MoveBlock {
     }
 
     /// Whether a live parabolic spline holds the body in the air (`0x723391`-`0x7233a6`).
-    fn on_parabola(&self) -> bool {
+    pub fn on_parabola(&self) -> bool {
         self.flags2 & PARABOLIC_3D != 0
             && self
                 .live_spline()

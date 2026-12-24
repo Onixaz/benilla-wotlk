@@ -213,6 +213,26 @@ impl PlayerUnit<'_> {
         }
     }
 
+    /// `0x6eba60` on our body as its gravity changes: off, its fall stops and lands (`0x6ebafc`),
+    /// with no landing report (`0x73d3d0`); on, a fall is tried.
+    fn gravity_changed(&mut self, b: &mut MoveBlock) {
+        let (old, jumped) = (b.flags, b.falls_with_speed());
+        crate::net::gravity_state_changed(b);
+        // The word without its gravity bit (`0x6ebacd`).
+        self.repick.stepped(old & !mf::DISABLE_GRAVITY, b, jumped);
+        if old & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
+            self.asked.fall = None;
+            self.asked.landing = Some((benilla_movement::fall::drop_below_apex(b), b.lands_soft()));
+        }
+    }
+
+    /// A path of the flags `path` is over, a parabolic one's arc with it.
+    fn arc_over(&mut self, path: u32) {
+        if path & benilla_movement::spline::PARABOLIC != 0 {
+            self.asked.fall = None;
+        }
+    }
+
     /// The executor over the events due at `time` (`0x6ef860`), in queue order: a movement event
     /// under the block's hold, a root or a pending root is dropped unsent (`0x6ef927`,
     /// `0x6ef967`, `0x6ef98f`); any other runs its verb on the block, and one whose verb ran goes
@@ -521,8 +541,15 @@ impl PlayerUnit<'_> {
                     }
                 }
                 (M::FeatherFall, on) => b.feather_fall(on),
-                (M::DisableGravity, true) => b.flags |= mf::DISABLE_GRAVITY,
-                (M::DisableGravity, false) => b.flags &= !mf::DISABLE_GRAVITY,
+                // A change moves the anchors (`0x98b310`), then stops the fall or tries one
+                // (`0x6f0052`, `0x6f0088`).
+                (M::DisableGravity, on) => {
+                    if (b.flags & mf::DISABLE_GRAVITY != 0) != on {
+                        b.flags ^= mf::DISABLE_GRAVITY;
+                        b.update_anchors(false);
+                        self.gravity_changed(b);
+                    }
+                }
                 (M::CanFly, true) => b.flags |= mf::CAN_FLY,
                 // A revoke ends a flight in progress (`0x98c240` at `0x6f03bc`), with no report.
                 (M::CanFly, false) => {
@@ -542,7 +569,7 @@ impl PlayerUnit<'_> {
                 let l = k.launch;
                 b.launch(MVec2::new(l.cos_angle, l.sin_angle), l.xy_speed, l.zspeed);
                 self.asked.launched = true;
-                self.asked.fall = Some(FallStart::Knockback);
+                self.asked.fall = Some(FallStart::Knockback(time));
             }
             // A teleport is applied at its receipt; the executor sends its echo.
             A::Teleport(_) => {}
@@ -765,10 +792,11 @@ impl Unit for PlayerUnit<'_> {
             return Executed::Listed;
         }
         if let Some(p) = self.path.as_mut().filter(|p| p.live()) {
-            let id = p.id;
+            let (id, flags) = (p.id, p.flags);
             p.stop(b);
-            self.repick.path_stopped(p.flags, b);
+            self.repick.path_stopped(flags, b);
             *self.path = None;
+            self.arc_over(flags);
             self.asked.spline_done = Some((id, drop_path(b)));
         }
         Executed::Unlisted
@@ -796,6 +824,11 @@ impl Unit for PlayerUnit<'_> {
         self.path.as_mut()?.plot(b, time)
     }
 
+    /// `0x6e9cfb`: a parabolic path leaving the ground is the jump event.
+    fn spline_jumped(&mut self, _: &MoveBlock, time: u32) {
+        self.asked.fall = Some(FallStart::Jump(time));
+    }
+
     fn framed(
         &mut self,
         before: &MoveBlock,
@@ -819,6 +852,7 @@ impl Unit for PlayerUnit<'_> {
                 *self.path = None;
                 self.asked.spline_done = Some((id, drop_path(b)));
                 self.repick.path_ended(flags, e.flags, b);
+                self.arc_over(flags);
             }
         }
         self.repick.stepped(e.flags, b, e.fell_with_speed);
@@ -1931,6 +1965,47 @@ mod tests {
         assert_eq!(fall(0), Some(FallStart::Jump(100)));
         assert_eq!(fall(mf::ROOT), None);
         assert_eq!(fall(mf::FALLING), None, "already in the air");
+    }
+
+    /// Our gravity going off stops the fall and lands it (`0x6f0088`, `0x6ebafc`), loud for a jump,
+    /// with no landing report (`0x73d3d0`); coming on, it tries a fall (`0x6f0052`), and a mode already
+    /// so changes nothing (`0x6f0084`).
+    #[test]
+    fn our_gravitys_loss_lands_a_fall() {
+        use benilla_protocol::MoveMode as M;
+        let run = |b: &mut MoveBlock, apply| {
+            let mut player = crate::player::Player::default();
+            player.driven.block = *b;
+            let ack = super::super::movement_net::OwedAck::Mode {
+                msg: crate::net::MoveModeMessage {
+                    guid: 7,
+                    counter: 1,
+                    mode: M::DisableGravity,
+                    apply,
+                    arrival: 0,
+                },
+                flipped: Default::default(),
+                before: Default::default(),
+                before2: 0,
+            };
+            let asked = super::flush_server(&mut player, ack, 100, &[], 0);
+            *b = player.driven.block;
+            (asked, player.driven.repick.take().map(|c| c.1))
+        };
+        let mut b = MoveBlock::default();
+        assert!(b.start_jump(true));
+        let (asked, told) = run(&mut b, true);
+        assert_eq!(
+            b.flags & (mf::FALLING | mf::DISABLE_GRAVITY),
+            mf::DISABLE_GRAVITY
+        );
+        assert!(told.unwrap().landed.is_some_and(|l| l.loud), "the landing");
+        assert!(asked.landing.is_some() && !asked.fall_land);
+        let (asked, told) = run(&mut b, true);
+        assert!(told.is_none_or(|t| t.landed.is_none()) && asked.landing.is_none());
+        let (asked, _) = run(&mut b, false);
+        assert_eq!(b.flags & (mf::FALLING | mf::DISABLE_GRAVITY), mf::FALLING);
+        assert!(asked.landing.is_none());
     }
 
     /// A rising swimmer's step that meets the surface jumps with no queued event (`0x760f63`), and

@@ -302,6 +302,10 @@ impl Unit for RelayUnit<'_> {
                 *self.fall = None;
             }
             relayed_verb(b, p.mv.verb, self.repick);
+            // `0x6ebad7`: gravity's loss lands it too.
+            if b.flags & mf::FALLING == 0 {
+                *self.fall = None;
+            }
             let next = self.pending.front_mut().map(|n| {
                 n.armed = true;
                 status_of(&n.mv, fire_of(n))
@@ -579,6 +583,9 @@ fn move_body(
         // re-picks (`0x741096`, `0x7409e8`).
         repick.stepped(before, block, jumped);
         let applied = relayed_verb(block, p.mv.verb, &mut repick);
+        if block.flags & mf::FALLING == 0 {
+            *fall = None;
+        }
         repick.event(applied);
         block.start_delay_ms = 0;
         let mut unit = RelayUnit {
@@ -1347,6 +1354,32 @@ mod tests {
             assert_eq!(told.first(), Some(&want), "{what}");
             // The second jump lands too.
             assert_eq!(told.len(), 1 + usize::from(want.is_some()), "{what}");
+        }
+    }
+
+    /// What starts a unit up again behind its landing in one update is no jump event and leaves none of
+    /// the last one: a hover's own start (`0x6eefa0`), and a falling status behind gravity's loss
+    /// (`0x6ebad7`).
+    #[test]
+    fn a_fall_begun_behind_a_landing_is_not_the_last_jump() {
+        let mut hover = mv(move_flags::HOVER, 0.0, RelayVerb::Hover);
+        hover.jump = None;
+        let mut off = airborne(RelayVerb::Gravity, 1.0, 5.0);
+        off.flags = move_flags::FALLING | move_flags::DISABLE_GRAVITY;
+        let on = airborne(RelayVerb::Pose, 1.0, 5.0);
+        for (what, moves) in [("a hover", vec![hover]), ("gravity", vec![off, on])] {
+            // Taken in the update, and at once behind the clock (`0x6eb8ef`).
+            for at in [1210.0, 1200.0] {
+                let mut b = runner_block();
+                let mut q =
+                    VecDeque::from([queued(1010.0, airborne(RelayVerb::Jump, 0.0, 7.955547))]);
+                let fall = fall_after(&mut b, &mut q, None, 1000, 1200);
+                assert_eq!(fall, Some(FallStart::Jump(1010)));
+                q.extend(moves.iter().map(|m| queued(at, m.clone())));
+                let fall = fall_after(&mut b, &mut q, fall, 1200, 1250);
+                assert_eq!(fall, Some(FallStart::Speed), "{what} at {at}");
+                assert!(q.is_empty());
+            }
         }
     }
 

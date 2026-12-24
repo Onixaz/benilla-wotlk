@@ -1748,7 +1748,7 @@ fn a_rise_with_no_jump_event_plays_no_jump_start_and_lands() {
     use super::super::select::{Mode, Special};
     for (fall, flown) in [
         (FallStart::Speed, Mode::Gait),
-        (FallStart::Knockback, Mode::Looping(Special::Fall)),
+        (FallStart::Knockback(1), Mode::Looping(Special::Fall)),
     ] {
         let mut app = app();
         let unit = jumper(&mut app);

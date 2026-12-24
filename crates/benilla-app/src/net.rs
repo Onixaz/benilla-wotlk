@@ -45,7 +45,9 @@ use motion::{
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
 };
-pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
+pub(crate) use motion::{
+    body_monster_move, created_path, gravity_state_changed, path_gait, PathGait, UnitBody,
+};
 pub(crate) use motion::{
     jump_seed, CreatureSwimming, FacingStep, MonsterMoveCue, MoveEventCue, RemoteBody,
     RemoteMotion, Spline, SplineStopped, SwimFlyTransition, UnitMoveModes,

@@ -434,17 +434,18 @@ pub(crate) enum FallStart {
     /// The jump event, which plays JumpStart 37 (`0x73ed7b`), told apart by its time or its
     /// path's id.
     Jump(u32),
-    /// Our knockback's launch, which plays Fall 40 at once (`0x73eda7`).
-    Knockback,
+    /// Our knockback's launch, which plays Fall 40 at once (`0x73eda7`), told apart by its time.
+    Knockback(u32),
     /// A speed with no event, as on a unit first seen in mid-jump: the pose holds, and the landing
     /// still plays its pick (`0x73d320`).
     Speed,
 }
 
 impl FallStart {
-    /// The start of the fall `b` is in after its moves, `held` being what their events left.
+    /// The start of the fall `b` is in after its moves, a parabolic path's arc one too (`0x7233a1`),
+    /// `held` being what their events left.
     pub(crate) fn of(held: Option<Self>, b: &benilla_movement::block::MoveBlock) -> Option<Self> {
-        if b.flags & benilla_movement::flags::FALLING == 0 {
+        if b.flags & benilla_movement::flags::FALLING == 0 && !b.on_parabola() {
             return None;
         }
         held.or_else(|| b.falls_with_speed().then_some(Self::Speed))
@@ -1041,7 +1042,7 @@ pub(super) fn current_special(mv: &MovementState) -> Option<Special> {
     if mv.flags.intersects(move_flags::FALLING) {
         match mv.fall {
             _ if mv.flags.intersects(move_flags::FALLING_FAR) => Some(Special::Fall),
-            Some(FallStart::Knockback) => Some(Special::Fall),
+            Some(FallStart::Knockback(_)) => Some(Special::Fall),
             Some(FallStart::Jump(_)) => Some(Special::Jump),
             Some(FallStart::Speed) | None => None,
         }
@@ -1331,7 +1332,16 @@ pub(crate) fn unify(
     // Every leg reads the flying spline live, as the selector does at select time.
     let flying = spline.is_some_and(|s| !s.grounded);
     if let Some(m) = movement {
+        // Our own arc on a server's path is a fall to its events (`0x73ed7f`, `0x73edab`), its word
+        // without `FALLING`.
+        let arcs = m.fall.is_some() && m.air.is_some_and(|a| a.falls);
         return MovementState {
+            flags: m.flags
+                | if arcs {
+                    move_flags::FALLING
+                } else {
+                    MoveFlags::empty()
+                },
             flying,
             air: m.air.map(|a| a.lifted(flying)),
             ..*m
