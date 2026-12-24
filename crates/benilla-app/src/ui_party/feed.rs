@@ -261,7 +261,7 @@ pub(super) fn raid_roster_row(
 
 /// The folded member flags' main tank and main assist marks as the roster's assignment bits
 /// (the raid member's assignment bits: main tank 0x2, main assist 0x4).
-pub(super) fn member_assignments(flags: u8) -> u8 {
+pub(crate) fn member_assignments(flags: u8) -> u8 {
     let mut bits = 0;
     if flags & GROUP_MEMBER_MAIN_TANK != 0 {
         bits |= 0x2;
@@ -2435,6 +2435,7 @@ mod tests {
                 benilla_protocol::SessionEvent::GroupList {
                     group_type: 0,
                     own_flags: 0,
+                    own_assignments: 0,
                     own_roles: 0,
                     members: vec![GroupMemberEntry {
                         name: "Alice".into(),
