@@ -97,16 +97,6 @@ impl ChannelFade {
         }
     }
 
-    /// A fade-out over `out_secs` from full volume.
-    fn ending(out_secs: f32) -> Self {
-        Self {
-            level: 1.0,
-            in_secs: out_secs,
-            out_secs,
-            out: true,
-        }
-    }
-
     pub(super) fn fade_in(&mut self) {
         self.out = false;
     }
@@ -1189,9 +1179,6 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     }
 }
 
-/// The fade an ending effect's loop stops with (`0x9f23d4`).
-const EFFECT_LOOP_FADE: f32 = 0.15;
-
 /// The per-frame channel pump: reap finished channels, step fades and drop a faded-out one, follow
 /// attached objects, cull positional ones beyond cutoff, recompute each volume.
 pub(super) fn pump_channels(
@@ -1209,8 +1196,8 @@ pub(super) fn pump_channels(
         }
         // An ended effect's loop fades out over 0.15 s (`0x6f8843`); a one-shot rings out.
         if ch.looping && ch.handle_of.is_some_and(|root| !transforms.contains(root)) {
-            ch.handle_of = None;
-            ch.fade = Some(ChannelFade::ending(EFFECT_LOOP_FADE));
+            ch.handle.stop(mixer::fade(SPELL_LOOP_FADE_MS));
+            return false;
         }
         if ch.fade.as_mut().is_some_and(|f| !f.step(dt)) {
             ch.handle.stop(mixer::declick());
@@ -1466,8 +1453,7 @@ mod tests {
         let (mut world, _, root, _device) = pumping(true, Follow::Object(Entity::PLACEHOLDER));
         assert_eq!(pump(&mut world, 5.0).len(), 1);
         world.despawn(root);
-        assert_eq!(pump(&mut world, 0.1).len(), 1, "fading");
-        assert_eq!(pump(&mut world, 0.06).len(), 0, "silent and dropped");
+        assert_eq!(pump(&mut world, 0.1).len(), 0);
     }
 
     /// A new sound on an effect's handle stops that effect's last one alone (`0x4c6c96`).
