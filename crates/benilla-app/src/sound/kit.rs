@@ -305,7 +305,7 @@ fn same_kit_cap_blocks(dedupe_exempt: bool, live_same_kit: usize) -> bool {
 }
 
 /// Whether a play loops: the caller's loop mode, else the kit's 0x200 flag (`0x4c6da7`).
-fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
+pub(super) fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
     force_loop || (!once && flags & sound_kit_flags::LOOPING != 0)
 }
 
@@ -399,6 +399,8 @@ pub(super) struct PlayExtras {
     pub(super) variant: Option<usize>,
     /// The entity the channel belongs to ([`ActiveChannel`]'s `source`).
     pub(super) source: Option<Entity>,
+    /// A point play stays at its position even when the caster owns it (`0x745c4d`).
+    pub(super) fixed_position: bool,
     /// Loop regardless of the kit's 0x200 flag, for drivers whose column is the loop authority:
     /// every `CreatureSoundData` column-23 kit is named `*Loop*` yet half lack 0x200. The
     /// reference's loop start is untraced.
@@ -498,6 +500,7 @@ pub(super) fn play_kit_ext(
     let PlayExtras {
         variant,
         source,
+        fixed_position,
         force_loop,
         once,
         dedupe_exempt,
@@ -659,7 +662,7 @@ pub(super) fn play_kit_ext(
     out.channels.push(ActiveChannel {
         kit: id,
         source,
-        tracked: looping && source.is_some() && effect.is_none(),
+        tracked: looping && source.is_some() && effect.is_none() && !fixed_position,
         handle,
         track,
         pos,
