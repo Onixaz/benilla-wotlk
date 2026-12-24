@@ -753,6 +753,17 @@ impl Player {
         self.ride.as_ref().map(|r| r.entity)
     }
 
+    /// Board `deck`, for the tests of what reads the ride.
+    #[cfg(test)]
+    pub(crate) fn board_for_tests(&mut self, deck: Entity) {
+        self.ride = Some(PlayerRide {
+            entity: deck,
+            guid: 1,
+            local_pos: Vec3::ZERO,
+            boat_yaw: 0.0,
+        });
+    }
+
     /// Whether a server spline drives the avatar ([`super::server_ride`]), for instruments. Not
     /// `UnitOnTaxi`, which reads [`crate::player::UNIT_FLAG_TAXI_FLIGHT`].
     pub(crate) fn server_riding(&self) -> bool {
