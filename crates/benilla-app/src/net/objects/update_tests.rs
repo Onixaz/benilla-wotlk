@@ -438,7 +438,7 @@ fn a_unit_destroyed_by_its_death_cries_and_fades_dying() {
 
 /// The rest of the death a destroy runs is behind no seat gate (`0x729299` -> `0x7292a2`): the
 /// attack target cleared (`0x729241`), the effect list as a death's (`0x729362`), the greeting and
-/// emote voice stopped (`0x72937c`, `0x729399`), all ahead of the disable's own (`0x7355a7`,
+/// emote voice cut (`0x72937c`, `0x729399`), all ahead of the disable's own (`0x7355a7`, `0x735068`,
 /// `0x735630`), which is all a destroy with no byte runs.
 #[test]
 fn a_destroys_death_runs_its_ungated_steps_for_a_seated_unit_too() {
@@ -468,19 +468,19 @@ fn a_destroys_death_runs_its_ungated_steps_for_a_seated_unit_too() {
         assert_eq!(deaths(w).0.len(), usize::from(anim), "the gated cry");
         assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), anim);
         assert_eq!(w.get::<Engaged>(e).is_none(), byte);
-        let (mut modes, mut emotes) = (vec![EffectListClear::Release], vec![false]);
+        let (mut modes, mut voices) = (vec![EffectListClear::Release], vec![false]);
         if byte {
             modes.insert(0, EffectListClear::Death);
-            emotes.insert(0, true);
+            voices.insert(0, true);
         }
         let mut clears = w.resource_mut::<Messages<UnitEffectClear>>();
         let clears: Vec<_> = clears.drain().map(|c| (c.entity, c.mode)).collect();
         let modes: Vec<_> = modes.into_iter().map(|m| (e, m)).collect();
         assert_eq!(clears, modes, "byte {byte}, seated {seated}");
         let mut stops = w.resource_mut::<Messages<UnitVoicesEnd>>();
-        let stops: Vec<_> = stops.drain().map(|s| (s.entity, s.emote)).collect();
-        let emotes: Vec<_> = emotes.into_iter().map(|m| (e, m)).collect();
-        assert_eq!(stops, emotes, "byte {byte}, seated {seated}");
+        let stops: Vec<_> = stops.drain().map(|s| (s.entity, s.death)).collect();
+        let voices: Vec<_> = voices.into_iter().map(|m| (e, m)).collect();
+        assert_eq!(stops, voices, "byte {byte}, seated {seated}");
     }
 }
 

@@ -2122,7 +2122,7 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         }
     }
     // The disable releases the effect list, so nothing the object wore fades out with it
-    // (`0x7355a7`), then stops the unit's greeting (`0x735630`).
+    // (`0x7355a7`); it fades out the unit's body loop and greeting (`0x735068`, `0x735630`).
     let entity = ent.id();
     ent.world_scope(|world| {
         crate::sound::stop_voices(world, entity, false);

@@ -266,12 +266,14 @@ fn play_window_greetings(
     }
 }
 
-/// A despawning unit stops its greeting.
+/// A freed unit fades out its body loop (`0x734bc9`) and cuts its greeting (`0x734bbf`) and whatever
+/// else it holds.
 pub(super) fn stop_on_despawn(
     mut removed: RemovedComponents<NetEntity>,
     mut out: NonSendMut<SoundOutput>,
 ) {
     for entity in removed.read() {
+        kit::release_body_loop(&mut out, entity);
         kit::stop_source(&mut out, entity);
     }
 }

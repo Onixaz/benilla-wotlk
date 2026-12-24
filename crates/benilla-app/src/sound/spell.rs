@@ -248,7 +248,7 @@ impl LoopRig {
     pub(super) fn hold(&mut self, unit: Entity, latch: super::kit::Latch) {
         let fade = super::kit::ChannelFade::from_silence(1.0, 1.0);
         let mut c = super::kit::silent_loop(&mut self.device, 1, unit, 0, fade);
-        c.latch = latch;
+        (c.effect, c.fade, c.latch) = (None, None, latch);
         self.out.channels.push(c);
     }
 
