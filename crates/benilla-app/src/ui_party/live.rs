@@ -107,6 +107,7 @@ impl PartyLive<'_, '_> {
             real_party_members: group.real_party_members,
             real_raid_members: group.real_raid_members,
             real_leader_guid: group.real_leader,
+            own_assignments: group.own_assignments,
             member_assignments,
             opt_out_of_loot: group.opt_out_of_loot,
         })

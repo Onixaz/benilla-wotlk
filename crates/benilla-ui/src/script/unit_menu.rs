@@ -101,14 +101,18 @@ fn assignment_flag(
     }
 }
 
-/// A group member's assignment bits: their raid row's, else their party slot's.
-fn assignments_of(model: &Model, guid: u64) -> u8 {
+/// A group member's assignment bits: their raid row's (`0x52ca17`), else our own byte or their party
+/// slot's (`0x52c9a0`). We count as a member even ungrouped (`0x52c680`).
+fn assignments_of(model: &Model, guid: u64) -> Option<u8> {
     let at = model.group_membership(guid);
     if let Some(m) = at.raid_row.and_then(|i| model.raid_row(i)) {
-        return m.assignments;
+        return Some(m.assignments);
     }
-    at.party_slot
-        .map_or(0, |i| model.group_cells().member_assignments[i.min(3)])
+    let cells = model.group_cells();
+    if guid != 0 && guid == cells.own_guid {
+        return Some(cells.own_assignments);
+    }
+    at.party_slot.map(|i| cells.member_assignments[i.min(3)])
 }
 
 fn flag_value(b: bool) -> Value {
@@ -332,12 +336,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let named = optional_string(lua, &member);
             let model = crate::script::model_mut_of(lua);
             if let Some(name) = named {
-                let Some(guid) = guid_of(&model, &name).filter(|&g| in_my_group(&model, g)) else {
+                let Some(bits) = guid_of(&model, &name).and_then(|g| assignments_of(&model, g))
+                else {
                     drop(model);
                     crate::script::ui_errors::show_now_s(lua, "ERR_TARGET_NOT_IN_GROUP_S", name);
                     return Ok(MultiValue::new());
                 };
-                let held = assignments_of(&model, guid) & flag != 0;
+                let held = bits & flag != 0;
                 return Ok(MultiValue::from_vec(vec![flag_value(held)]));
             }
             let cells = model.group_cells();

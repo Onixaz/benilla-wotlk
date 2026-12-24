@@ -53,6 +53,7 @@ pub use spawn::{
     m2_anim_bound, m2_fade, point_light, spawn_model_entities, SpawnMode, SpawnedModel,
 };
 // The position queries and the area authority.
+pub(crate) use facets::TileChunks;
 pub use facets::{
     answer_hash, chunk_add_order, AreaOrder, DoodadChunkRef, FacetMap, FacetModels, FacetObject,
     FacetObjects, FacetTile, FacetWmoObject, FacetWmoObjects, WorldFacets,
@@ -475,16 +476,6 @@ impl Plugin for TerrainPlugin {
                     .chain()
                     .in_set(WorldStage::Stream)
                     // No world, and no chain, until a character is in one.
-                    .run_if(crate::schedule::world_is_live),
-            )
-            // `WOW_BLOB_VIS=1`: the blob-visibility dump.
-            .add_systems(
-                PostUpdate,
-                merge::log_blob_vis
-                    // An instrument with no 12340 counterpart, with the render that reads the cull.
-                    .in_set(crate::schedule::WorldWork::Render)
-                    .before(crate::scene_draw::ViewFill)
-                    .run_if(merge::blob_vis_enabled)
                     .run_if(crate::schedule::world_is_live),
             )
             // Ungated: the glue screens' character preview requests forms before any world. Before

@@ -177,11 +177,6 @@ impl Plugin for NetPlugin {
                     .after(crate::transport::ground_deck_riders)
                     .before(WorldStage::Input),
             )
-            // An instrument with no 12340 counterpart: the count the frame's packets left.
-            .add_systems(
-                Update,
-                population_pulse.in_set(crate::game_loop::NetStep::Handlers),
-            )
             .add_systems(
                 Startup,
                 motion::load_chase_rates.after(benilla_assets::AssetSet::Open),
@@ -189,12 +184,18 @@ impl Plugin for NetPlugin {
     }
 }
 
+/// Trace tag `pop`'s line, which the dev build registers when the tag is traced.
+pub(crate) fn population_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        // The count the frame's packets left.
+        population_pulse.in_set(crate::game_loop::NetStep::Handlers),
+    );
+}
+
 /// Trace tag `pop`: once a second, the count of entities in the object index, which shows whether
 /// the world arrives after a teleport or waits for the server's ~20 s relocation timer.
 fn population_pulse(index: Res<GuidIndex>, time: Res<Time>, mut last: Local<f32>) {
-    if !benilla_assets::trace::enabled_for("pop") {
-        return;
-    }
     let now = time.elapsed_secs();
     if now - *last < 1.0 {
         return;

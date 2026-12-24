@@ -24,6 +24,8 @@ pub use overrides::LightOverrides;
 pub use prop_probes::{PropProbeSlot, PropProbes, MAX_PROP_PROBES, PROBE_ROWS};
 // The std430 layout stays in the crate: off-world producers state values through `LightBlob`,
 // never a row index.
+#[cfg(feature = "dev")]
+pub(crate) use prop_probes::publish_prop_probes;
 pub(crate) use prop_probes::{prop_probe_region_offset, prop_probe_rows};
 pub use resolve::WmoCrossfade;
 use resolve::{apply_sky_backdrop, setup_lighting, update_time_lighting};

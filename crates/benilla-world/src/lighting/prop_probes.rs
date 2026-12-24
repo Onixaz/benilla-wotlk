@@ -176,7 +176,7 @@ pub(crate) struct PropProbeExtract {
 }
 
 /// Main world, after the spawners: publishes the rows written this frame, if any.
-pub(super) fn publish_prop_probes(
+pub(crate) fn publish_prop_probes(
     mut probes: ResMut<PropProbes>,
     mut out: ResMut<PropProbeExtract>,
 ) {

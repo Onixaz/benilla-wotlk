@@ -159,6 +159,8 @@ pub mod ground_fx;
 pub mod held_state;
 pub mod inline_view;
 pub mod instance_tint;
+#[cfg(feature = "dev")]
+pub mod instruments;
 pub mod interact;
 pub mod interior;
 pub mod layout_keys;

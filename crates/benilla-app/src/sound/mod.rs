@@ -37,7 +37,7 @@ mod net;
 mod object_effect;
 // Crate-visible for the dev stall watchdog, which asks `output::device_open`.
 pub(crate) mod output;
-mod probe;
+pub(crate) mod probe;
 mod reverb;
 mod sheathe;
 mod spell;
@@ -523,11 +523,6 @@ impl Plugin for SoundPlugin {
                 // At the camera, after day and night's inputs (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`), before
                 // the render's consumers read it.
                 update_audio_listener.in_set(crate::game_loop::WorldStep::Listener),
-                // A dev chord with no 12340 counterpart, read with the frame's raw keys ahead of
-                // their dispatch, as the last-input stamp is.
-                toggle_mute
-                    .in_set(crate::game_loop::GameLoop::Input)
-                    .before(crate::ui_script::UiPress),
                 // The device's state, on the sound engine's heartbeat, which the poll runs
                 // (`0x87c9be` registers `0x87c4b0` on it).
                 (apply_master_volume, apply_focus_gate, poll_mix_health)
@@ -535,7 +530,6 @@ impl Plugin for SoundPlugin {
                     .in_set(crate::game_loop::NetStep::Startup),
             ),
         );
-        probe::plugin(app);
         kit::plugin(app);
         liquid_loop::plugin(app);
         zone::plugin(app);
@@ -601,6 +595,19 @@ fn update_audio_listener(
             mixer.set_listener(listener.pos, listener.rot);
         }
     }
+}
+
+/// The dev build's sound affordances, with no 12340 counterpart: the mute chord and the panel's
+/// play request.
+pub(crate) fn dev_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        // Read with the frame's raw keys ahead of their dispatch, as the last-input stamp is.
+        toggle_mute
+            .in_set(crate::game_loop::GameLoop::Input)
+            .before(crate::ui_script::UiPress),
+    );
+    kit::debug_systems(app);
 }
 
 /// The dev chord + `M` flips [`SoundConfig::muted`]; the chord never collides with a game

@@ -97,6 +97,7 @@ pub(crate) use by_name::{
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
+pub(crate) use by_name::{match_distance, unheld_group_match, GROUP_DIST};
 // The reaction decode and its faction catalog, which also tint the target frame
 // (`TargetFrame_CheckFaction`); `duel_rung` is the same walk, for `/reaction`.
 #[cfg(test)]
@@ -422,8 +423,27 @@ pub(crate) fn on_cvar(
     }
 }
 
+/// The melee probe's press, the player's Attack, which its plugin registers.
+pub(crate) fn attack_probe_systems(app: &mut App) {
+    app.add_message::<AttackNearestRequest>().add_systems(
+        Update,
+        crate::ui_action::attack_nearest_probe
+            .after(script::assist_requests)
+            .before(flash::drive_flash)
+            .in_set(TargetUpdate),
+    );
+}
+
 /// Targeting: click-to-select + the ground selection ring.
 pub(crate) struct TargetPlugin;
+
+/// Whether no `M` waits, so its drain, a setter step a message, has nothing to run: 12340 calls the
+/// setter from the asker itself.
+fn nothing_asked<M: Message>(world: &World) -> bool {
+    world
+        .get_resource::<Messages<M>>()
+        .is_none_or(|asks| asks.is_empty())
+}
 
 impl Plugin for TargetPlugin {
     fn build(&self, app: &mut App) {
@@ -455,7 +475,6 @@ impl Plugin for TargetPlugin {
             .init_resource::<scan::LastFriend>()
             .init_resource::<scan::DirectionalTarget>()
             .add_message::<WorldDropClick>()
-            .add_message::<AttackNearestRequest>()
             .add_message::<TargetByNameRequest>()
             .add_message::<AssistRequest>()
             .add_message::<click::DeselectGuid>()
@@ -511,9 +530,8 @@ impl Plugin for TargetPlugin {
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
                     // `scan::commit`.
                     (script::target_by_name_requests, script::assist_requests).chain(),
-                    // The melee probe's press, the player's Attack; the TAB keys and ATTACKTARGET
-                    // run their bodies' `TargetNearestEnemy` and `AttackTarget` as script calls.
-                    crate::ui_action::attack_nearest_probe,
+                    // The TAB keys and ATTACKTARGET run their bodies' `TargetNearestEnemy` and
+                    // `AttackTarget` as script calls.
                     flash::drive_flash,
                     // The last-enemy stamp before the ring's death-clear, so a hostile that dies
                     // selected is still remembered (the reference's `TargetLastEnemy` has no

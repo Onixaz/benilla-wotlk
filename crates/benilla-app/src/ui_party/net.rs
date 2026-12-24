@@ -290,6 +290,7 @@ struct ListBefore {
 struct ListTail {
     group_type: u8,
     own_flags: u8,
+    own_assignments: u8,
     own_roles: u8,
     members: Vec<GroupMemberEntry>,
     /// The list's row count, kept once the rows are written.
@@ -338,6 +339,7 @@ fn on_list(
     let SessionEvent::GroupList {
         group_type,
         own_flags,
+        own_assignments,
         own_roles,
         members,
         leader,
@@ -415,6 +417,7 @@ fn on_list(
     let tail = ListTail {
         group_type,
         own_flags,
+        own_assignments,
         own_roles,
         rows: members.len(),
         members,
@@ -561,7 +564,7 @@ fn list_loot(world: &mut World, tail: ListTail) {
     };
     match tail.loot.filter(|_| tail.rows != 0) {
         Some(new) => {
-            group.own_flags = tail.own_flags;
+            group.own_assignments = tail.own_assignments;
             group.own_roles = tail.own_roles;
             // The dungeon finder's status byte (`0x6d8f9b`).
             group.lfg_flags = tail.lfg_status;
@@ -715,9 +718,11 @@ fn list_roster(world: &mut World, mut tail: ListTail) {
         }
         RosterStep::None => {
             let members = std::mem::take(&mut tail.members);
-            world
-                .resource_mut::<GroupState>()
-                .write_roster(tail.group_type, members);
+            world.resource_mut::<GroupState>().write_roster(
+                tail.group_type,
+                tail.own_flags,
+                members,
+            );
             list_end(world, tail);
         }
     }
@@ -759,7 +764,7 @@ fn roster_rebuild(world: &mut World, mut tail: ListTail) {
         let mut group = world.resource_mut::<GroupState>();
         group.roster_battleground = Some(tail.battleground);
         group.raid_names_pending = 0;
-        group.write_roster(tail.group_type, members);
+        group.write_roster(tail.group_type, tail.own_flags, members);
         // Our row off the active player at list time (`0x6d9002`); without one the stored row stands.
         group.raid_self = me.or(group.raid_self);
     }
@@ -815,7 +820,7 @@ fn roster_clear(world: &mut World, mut tail: ListTail) {
     let members = std::mem::take(&mut tail.members);
     world
         .resource_mut::<GroupState>()
-        .write_roster(tail.group_type, members);
+        .write_roster(tail.group_type, tail.own_flags, members);
     let mut ui = world.resource_mut::<UiEvents>();
     if let RosterStep::Cleared { dropped: true } = tail.roster {
         ui.fire("RAID_ROSTER_UPDATE", Vec::new());
@@ -2203,6 +2208,7 @@ mod tests {
         SessionEvent::GroupList {
             group_type,
             own_flags: 0,
+            own_assignments: 0,
             own_roles: 0,
             members,
             leader,
@@ -2767,6 +2773,64 @@ mod tests {
         assert_eq!(at_line, Some(0), "the old dungeon difficulty at the line");
         UiEvents::walk_for_test(&mut world);
         assert_eq!(world.resource::<GroupState>().difficulties.dungeon, 1);
+    }
+
+    /// In a party our assignment is gone from the leave's acknowledgement on (`0x6cbf16`), before the
+    /// empty list.
+    #[test]
+    fn our_assignment_between_the_leave_ack_and_list() {
+        check_assignment(0);
+    }
+
+    /// In a raid the acknowledgement clears the party byte alone: our row's rank and assignment stand
+    /// until the list (`0x52ca17`).
+    #[test]
+    fn our_assignment_clears_but_our_raid_rank_stands() {
+        check_assignment(GROUPTYPE_RAID);
+    }
+
+    /// Our assistant rank and main-assist mark, as Lua reads them, across a leave in a group of `kind`.
+    fn check_assignment(kind: u8) {
+        use crate::ui_script::live::with_live_world;
+        use benilla_protocol::messages::{GROUP_MEMBER_ASSISTANT, GROUP_MEMBER_MAIN_ASSIST};
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut world, _rx) = list_world();
+        world.spawn((crate::net::Guid(ME), crate::net::SelfPlayer));
+        world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        let mut list = group_list(kind, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
+        if let SessionEvent::GroupList {
+            own_flags,
+            own_assignments,
+            ..
+        } = &mut list
+        {
+            *own_assignments = 0x85;
+            *own_flags = GROUP_MEMBER_MAIN_ASSIST | GROUP_MEMBER_ASSISTANT;
+        }
+        handle(&mut world, run_list, list);
+        assert_eq!(world.resource::<GroupState>().own_assignments, 0x85);
+
+        let read = |world: &mut World| {
+            with_live_world(world, |s| {
+                s.eval::<(bool, bool)>(
+                    "return IsRaidOfficer() == 1, GetPartyAssignment('MAINASSIST', 'player') == 1",
+                )
+                .unwrap()
+            })
+            .unwrap()
+        };
+        let raid = kind == GROUPTYPE_RAID;
+        assert_eq!(read(&mut world), (raid, true));
+
+        let ack = command_result(party_operation::LEAVE, party_result::OK);
+        world.run_system_once_with(on_command_result, ack).unwrap();
+        UiEvents::walk_for_test(&mut world);
+        assert_eq!(read(&mut world), (raid, raid));
+        assert_eq!(world.resource::<GroupState>().own_assignments, 0);
+
+        handle(&mut world, run_list, leave_list());
+        assert_eq!(read(&mut world), (false, false));
     }
 
     /// `0x52d852`, `0x6d8a82`, `0x6d91e7`: the clear-all zeroes our role byte, so after a disband a

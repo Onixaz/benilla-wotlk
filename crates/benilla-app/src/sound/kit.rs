@@ -305,7 +305,7 @@ fn same_kit_cap_blocks(dedupe_exempt: bool, live_same_kit: usize) -> bool {
 }
 
 /// Whether a play loops: the caller's loop mode, else the kit's 0x200 flag (`0x4c6da7`).
-fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
+pub(super) fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
     force_loop || (!once && flags & sound_kit_flags::LOOPING != 0)
 }
 
@@ -399,6 +399,8 @@ pub(super) struct PlayExtras {
     pub(super) variant: Option<usize>,
     /// The entity the channel belongs to ([`ActiveChannel`]'s `source`).
     pub(super) source: Option<Entity>,
+    /// A point play stays at its position even when the caster owns it (`0x745c4d`).
+    pub(super) fixed_position: bool,
     /// Loop regardless of the kit's 0x200 flag, for drivers whose column is the loop authority:
     /// every `CreatureSoundData` column-23 kit is named `*Loop*` yet half lack 0x200. The
     /// reference's loop start is untraced.
@@ -498,6 +500,7 @@ pub(super) fn play_kit_ext(
     let PlayExtras {
         variant,
         source,
+        fixed_position,
         force_loop,
         once,
         dedupe_exempt,
@@ -659,7 +662,7 @@ pub(super) fn play_kit_ext(
     out.channels.push(ActiveChannel {
         kit: id,
         source,
-        tracked: looping && source.is_some() && effect.is_none(),
+        tracked: looping && source.is_some() && effect.is_none() && !fixed_position,
         handle,
         track,
         pos,
@@ -1288,6 +1291,16 @@ fn evict_kit_cache(
     }
 }
 
+/// The debug panel's play request, on the heartbeat ahead of the cache's drop.
+pub(super) fn debug_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        apply_kit_debug
+            .before(evict_kit_cache)
+            .in_set(crate::game_loop::NetStep::Startup),
+    );
+}
+
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Startup, load_sound_kits.after(AssetSet::Open))
@@ -1297,15 +1310,11 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (
-                // The panel's play request, an instrument with no 12340 counterpart, and the cache's
-                // drop on a map change, on the sound engine's heartbeat (`0x87c9be` -> `0x87c4b0`)
-                // behind the stream that announces the map.
-                (apply_kit_debug, evict_kit_cache)
-                    .chain()
-                    .before(super::poll_mix_health)
-                    .in_set(crate::game_loop::NetStep::Startup),
-            ),
+            // The cache's drop on a map change, on the sound engine's heartbeat (`0x87c9be` ->
+            // `0x87c4b0`) behind the stream that announces the map.
+            evict_kit_cache
+                .before(super::poll_mix_health)
+                .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
