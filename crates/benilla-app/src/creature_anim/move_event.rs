@@ -226,11 +226,8 @@ pub(super) fn may_turn(state: &super::MovementState, held: bool, torso: Option<u
 /// (`0x71daa0`).
 pub(super) fn refuses_turn(behavior: u16) -> bool {
     super::select::is_cast_anim(behavior)
-        || matches!(behavior,
-            60..=74 | 76..=78 | 80..=84 | 113 | 136..=138 | 178 | 185 | 186 | 195
-            | 107 | 111 | 112
-            | 46 | 105 | 109
-            | 49 | 106 | 110)
+        || super::select::is_emote_anim(behavior)
+        || matches!(behavior, 107 | 111 | 112 | 46 | 105 | 109 | 49 | 106 | 110)
 }
 
 /// The move events the driver has seen on its unit, and how many there were.

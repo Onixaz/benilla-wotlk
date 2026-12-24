@@ -832,6 +832,22 @@ pub(super) fn is_cast_anim(id: u16) -> bool {
     matches!(id, 2 | 32 | 33 | 53 | 54)
 }
 
+/// The emotes (`0x71d940`), by BehaviorID.
+pub(super) fn is_emote_anim(behavior: u16) -> bool {
+    matches!(behavior,
+        60..=74 | 76..=78 | 80..=84 | 113 | 136..=138 | 178 | 185 | 186 | 195)
+}
+
+/// The Ready idles (`0x71dae0`), by BehaviorID.
+pub(super) fn is_ready_anim(behavior: u16) -> bool {
+    matches!(behavior, 25..=29)
+}
+
+/// The precast holds (`0x71d410`), by BehaviorID.
+pub(super) fn is_precast_anim(behavior: u16) -> bool {
+    matches!(behavior, 51 | 52)
+}
+
 /// The state-emote resolver's verdict: the row's `AnimID` for the unit's `UNIT_NPC_EMOTESTATE`,
 /// `None` when it passes over. A state with no row passes over, a row whose `AnimID` is 0 claims
 /// the base for Stand (stores `row+8` as it is), and the current interact NPC passes over a row
@@ -1171,10 +1187,10 @@ pub(super) fn is_forced_full_body(behavior: u16) -> bool {
 }
 
 /// EmoteEat, the `/eat` and `/drink` loop.
-const EMOTE_EAT: u16 = 61;
+pub(super) const EMOTE_EAT: u16 = 61;
 
 /// EmoteWork, which takes the key bone while swimming or flying, split or not (`0x738b9a`).
-const EMOTE_WORK: u16 = 62;
+pub(super) const EMOTE_WORK: u16 = 62;
 
 /// One unit's inputs to the split test.
 #[derive(Clone, Copy, Default)]

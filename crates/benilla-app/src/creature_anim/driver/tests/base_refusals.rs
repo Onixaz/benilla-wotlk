@@ -1172,9 +1172,9 @@ fn passenger(upper: Option<u16>) -> Rig {
 
 /// A seated passenger's Ready idle, ranged idle, state emote and loot kneel go on its torso over the
 /// seat's lower anim (`0x738e88`-`0x738edb`), ahead of the seat's upper one (`0x7485b0`), which
-/// comes back after. A Stand claims the pick yet goes nowhere at a base play (`0x738ec3`), and plays
-/// at the torso's own end where the seat has an upper anim (`0x737d0c`-`0x737d16`); without one no
-/// pick leaves the torso to that end too, which unsets it (`0x737dbf`).
+/// comes back after. A pick with no anim, or a Stand, leaves a Ready idle on the torso to its own end
+/// (`0x738be8`, `0x738c71`), where a Stand plays if the seat has an upper anim
+/// (`0x737d0c`-`0x737d16`) and no pick unsets it (`0x737dbf`).
 #[test]
 fn a_seated_passengers_idles_take_its_torso() {
     use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
@@ -1205,7 +1205,7 @@ fn a_seated_passengers_idles_take_its_torso() {
         assert_eq!(rig.torso(), Some(READY), "ahead of the state emote");
         rig.remove::<Engaged>();
         rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 26));
-        assert_eq!(rig.torso(), Some(READY), "a Stand goes nowhere");
+        assert_eq!(rig.torso(), Some(READY), "a Stand leaves a Ready");
         rig.end_torso();
         assert_eq!(rig.torso(), upper.map(|_| STAND), "at the torso's end");
 
@@ -1392,7 +1392,8 @@ fn a_seated_passengers_stand_state_takes_its_torso() {
     }
 }
 
-/// A looping torso pick runs the passes its arm rolled, then the end picks again (`0x737c85`).
+/// A looping torso pick runs the passes its arm rolled, then the end picks again (`0x737c85`); the
+/// state emote's own end cuts it at once (`0x738b84`, `0x738eae`-`0x738edb`).
 #[test]
 fn a_seated_passengers_looping_pick_ends_with_its_passes() {
     use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
@@ -1410,9 +1411,407 @@ fn a_seated_passengers_looping_pick_ends_with_its_passes() {
     rig.run(3000);
     assert_eq!(rig.torso(), Some(EAT), "each end picks it again");
     rig.insert(emote(0));
-    assert_eq!(rig.torso(), Some(EAT), "no pick at a base play");
-    rig.run(1200);
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
+}
+
+/// A re-pick with no anim (`0x73ac92`) or a Stand cuts what it finds on the torso and shows the seat's
+/// pose (`0x738b84`, `0x738eae`-`0x738edb`): a stand pose, a shuffle, a loot kneel, an emote kit.
+#[test]
+fn a_pick_with_no_anim_clears_a_seated_passengers_torso() {
+    use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
+    let fields = |field, value| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (field, value),
+        ]))
+    };
+    let board = || {
+        let mut rig = Rig::with_clips(&[
+            (102, 1.0, true),
+            (103, 1.0, true),
+            (11, 1.0, true),
+            (LOOT, 1.0, false),
+        ]);
+        rig.insert(seated(None));
+        rig
+    };
+    let mut rig = board();
+    rig.stands(4);
+    assert_eq!(rig.torso(), Some(102));
+    rig.stands(5);
+    assert_eq!(rig.torso(), Some(103));
+    rig.stands(0);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "a chair");
+
+    let mut rig = board();
+    rig.moves(move_flags::LEFT);
+    assert_eq!(rig.torso(), Some(11));
+    rig.moves(MoveFlags::empty());
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "a turn");
+
+    let mut rig = board();
+    rig.insert(fields(FIELD_UNIT_FLAGS, 0x400));
+    assert_eq!(rig.torso(), Some(LOOT));
+    rig.insert(fields(FIELD_UNIT_FLAGS, 0));
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "a loot");
+
+    let mut rig = board();
+    rig.app.insert_resource(crate::sound::EmoteSounds(
+        benilla_formats::EmoteSoundCatalog::default().with_row(26, STAND.into(), 0),
+    ));
+    rig.play(WAVE);
+    assert_eq!(rig.torso(), Some(WAVE));
+    rig.insert(fields(FIELD_UNIT_NPC_EMOTESTATE, 26));
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "a Stand");
+}
+
+/// Under the base's own end bit `0x20` is clear (`0x73bee8`, `0x738a51`): a pick with no anim leaves
+/// the torso as it is, and the seat's upper anim takes it from a kit (`0x73b574`), a swing too.
+#[test]
+fn the_bases_own_end_leaves_the_torso_or_gives_it_the_seats_anim() {
+    const LAUGH: u16 = 70;
+    const LONG_SWING: u16 = 18;
+    let clips = [(LAUGH, 20.0, false), (LONG_SWING, 20.0, false)];
+    for id in [LAUGH, LONG_SWING] {
+        for upper in [None, Some(SEAT_TORSO)] {
+            let mut rig = Rig::with_clips(&clips);
+            rig.insert(seated(upper));
+            rig.app.update();
+            rig.play(id);
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(id)));
+            rig.run(3000);
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper.or(Some(id))));
+        }
+    }
+}
+
+/// What the torso holds decides what may replace it (`0x738bdd`-`0x738c41`): a melee, Ready, cast or
+/// precast anim stays under a Ready idle, a shuffle or no anim, to its own end, and any other
+/// pick cuts it; an emote gives way to all.
+#[test]
+fn a_seated_passengers_fighting_torso_outlasts_a_ready_idle() {
+    let clips = [
+        (READY, 1.0, true),
+        (26, 1.0, true),
+        (11, 1.0, true),
+        (102, 1.0, true),
+    ];
+    let board = |id: u16| {
+        let mut rig = Rig::with_clips(&clips);
+        rig.insert(seated(None));
+        if id == HOLD {
+            rig.insert(hold(HOLD));
+            rig.remove::<CastHold>();
+        } else {
+            rig.play(id);
+        }
+        assert_eq!(rig.torso(), Some(id));
+        rig
+    };
+    for id in [HOLD, MELEE, CAST] {
+        let mut rig = board(id);
+        rig.insert(Engaged(0));
+        assert_eq!(rig.torso(), Some(id), "a Ready idle over {id}");
+        rig.end_torso();
+        assert_eq!(rig.torso(), Some(READY), "{id} over");
+        let mut rig = board(id);
+        rig.moves(move_flags::LEFT);
+        assert_eq!(rig.torso(), Some(id), "a turn over {id}");
+        let mut rig = board(id);
+        rig.stands(4);
+        assert_eq!(rig.torso(), Some(102), "a chair over {id}");
+    }
+    let mut rig = board(WAVE);
+    rig.insert(Engaged(0));
+    assert_eq!(rig.torso(), Some(READY), "over an emote");
+    // Another weapon's Ready waits for the end of this one's pass.
+    let ready = super::super::select::ready_anim(Some((2, 7)));
+    assert_ne!(ready, READY);
+    rig.insert(Wielded {
+        main: Some((2, 7)),
+        ..Default::default()
+    });
+    assert_eq!(rig.torso(), Some(READY), "a new weapon");
+    rig.end_torso();
+    assert_eq!(rig.torso(), Some(ready));
+}
+
+/// The submerge stage on a seated passenger's torso: under a playing Submerge or Birth every re-pick
+/// offers no anim (`0x71dffc`), which the base's own end leaves to it and an event cuts to the seat's
+/// pose; then Submerged. Out to 0 plays Birth ahead of Emerge (`0x73f17a`), to
+/// any other state the chooser's Emerge first (`0x71e044`), and a model without them goes on to the
+/// next stages (`0x71e064`).
+#[test]
+fn a_seated_passenger_submerges_on_its_torso() {
+    const EMERGE: u16 = 224;
+    let clips = [(READY, 1.0, true), (EMERGE, 1.0, false), (102, 1.0, true)];
+    let long = |rig: &mut Rig| {
+        let node = rig.drv().overlay.unwrap().node;
+        let mut e = rig.app.world_mut().entity_mut(rig.unit);
+        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+        player.animation_mut(node).unwrap().set_speed(0.0);
+    };
+    let mut rig = Rig::with_clips(&clips);
+    rig.insert(seated(Some(SEAT_TORSO)));
+    rig.stands(9);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(SUBMERGE)));
+    long(&mut rig);
+    rig.run(3000);
+    assert_eq!(rig.torso(), Some(SUBMERGE), "under the base's end");
+    rig.end_torso();
+    assert_eq!(rig.torso(), Some(SUBMERGED));
+    rig.stands(0);
+    assert_eq!(rig.torso(), Some(BIRTH));
+    long(&mut rig);
+    rig.run(3000);
+    assert_eq!(rig.torso(), Some(BIRTH), "a Birth holds too");
+    rig.end_torso();
+    assert_eq!(rig.torso(), Some(SEAT_TORSO));
+
+    let mut rig = Rig::with_clips(&clips);
+    rig.insert(seated(Some(SEAT_TORSO)));
+    rig.stands(9);
+    rig.insert(Engaged(0));
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "an event");
+    rig.remove::<Engaged>();
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(SUBMERGED), "the next, its bit gone");
+
+    let mut rig = Rig::with_clips(&clips);
+    rig.insert(seated(None));
+    rig.stands(9);
+    rig.end_torso();
+    rig.stands(4);
+    assert_eq!(rig.torso(), Some(EMERGE), "to a chair");
+
+    let mut rig = Rig::with_clips(&clips);
+    let mut e = rig.app.world_mut().entity_mut(rig.unit);
+    let mut anims = e.get_mut::<ModelAnimations>().unwrap();
+    for id in [EMERGE, BIRTH] {
+        anims.animation_lookup[usize::from(id)] = 0xffff;
+    }
+    rig.insert(seated(None));
+    rig.stands(9);
+    rig.end_torso();
+    rig.stands(4);
+    assert_eq!(rig.torso(), Some(102), "a model without them");
+}
+
+/// Stand state 7 plays the death itself (`0x73f130`), DeathStart or a swimmer's Drown, on a seated
+/// passenger's torso.
+#[test]
+fn a_seated_passenger_falls_dead_on_its_torso() {
+    for (flags, id) in [(MoveFlags::empty(), 466), (move_flags::SWIMMING, DROWN)] {
+        let mut rig = Rig::with_clips(&[(466, 1.0, false)]);
+        rig.insert(seated(None));
+        rig.insert(MovementState {
+            flags,
+            stand_state: 7,
+            ..Default::default()
+        });
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(id)));
+    }
+}
+
+/// `0x72465c`: the anim asked for while a seated passenger's model loaded goes on its torso, behind
+/// the seat's upper anim and every claim.
+#[test]
+fn a_loading_passengers_anim_plays_on_its_torso() {
+    for (upper, engaged, want) in [
+        (None, false, Some(WAVE)),
+        (Some(SEAT_TORSO), false, Some(SEAT_TORSO)),
+        (None, true, Some(READY)),
+    ] {
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.unload();
+        rig.insert(seated(upper));
+        if engaged {
+            rig.insert(Engaged(0));
+        }
+        rig.play(WAVE);
+        rig.app.update();
+        rig.load();
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), want));
+        rig.app.update();
+        assert_eq!(rig.torso(), want);
+        if want == Some(WAVE) {
+            rig.end_torso();
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "once");
+        }
+    }
+}
+
+/// A seat taken over a playing base with nothing to pick leaves that anim on the torso
+/// (`0x738eb5`-`0x738edb`) to its end, but a Stand (`0x738ec3`).
+#[test]
+fn a_seat_keeps_the_old_base_anim_on_the_torso() {
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.app.update();
+    assert_eq!(rig.base(), Some(RUN));
+    rig.app
+        .world_mut()
+        .entity_mut(rig.unit)
+        .insert(MovementState::default());
+    rig.insert(seated(None));
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(RUN)));
+    rig.end_torso();
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
+}
+
+/// A kit's play takes the same routing: a Stand clears the torso, a shuffle goes under a swing, and a
+/// kit is behind the re-pick of its own pass (`0x73b34b`, `0x73b389`).
+#[test]
+fn a_kit_over_a_seat_routes_by_what_plays() {
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true), (11, 1.0, true)]);
+    rig.insert(seated(None));
+    rig.play(WAVE);
+    rig.play(STAND);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
+    rig.play(MELEE);
+    rig.play(11);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(MELEE)));
+    rig.play(EAT);
+    assert_eq!(rig.torso(), Some(EAT));
+    rig.queue(WAVE, false);
+    rig.insert(Engaged(0));
+    assert_eq!(rig.torso(), Some(WAVE));
+}
+
+/// The whole routing of a base play over a seat's lower anim.
+#[test]
+fn a_base_play_over_a_seat_routes_by_what_plays() {
+    use super::super::mode::{SeatedPlay, TorsoPlay};
+    use TorsoPlay::{Base, Keep, Kit, Request};
+    let plain = SeatedPlay {
+        catalog: None,
+        torso: None,
+        base: Some(MOUNT),
+        precast: false,
+        ranged: false,
+        whole_body: false,
+        swims: false,
+        own_end: false,
+        kit: false,
+    };
+    let on = |torso| SeatedPlay {
+        torso: Some(torso),
+        ..plain
+    };
+    let ended = |torso| SeatedPlay {
+        own_end: true,
+        ..on(torso)
+    };
+    let work = 69;
+    let shuffle = 11;
+    for (play, id, want) in [
+        (plain, STAND, Base),
+        (plain, WAVE, Request),
+        (
+            SeatedPlay {
+                base: Some(STAND),
+                ..plain
+            },
+            STAND,
+            Keep,
+        ),
+        (on(WAVE), STAND, Base),
+        (on(WAVE), shuffle, Request),
+        // `0x738bdd`, `0x738bfc`: a cast up or a drawn bow guards any torso.
+        (
+            SeatedPlay {
+                precast: true,
+                ..on(WAVE)
+            },
+            STAND,
+            Keep,
+        ),
+        (
+            SeatedPlay {
+                ranged: true,
+                ..on(WAVE)
+            },
+            READY,
+            Keep,
+        ),
+        (
+            SeatedPlay {
+                ranged: true,
+                ..plain
+            },
+            READY,
+            Base,
+        ),
+        (
+            SeatedPlay {
+                precast: true,
+                ..on(STAND)
+            },
+            READY,
+            Request,
+        ),
+        // `0x738c09`-`0x738c23`.
+        (on(MELEE), READY, Keep),
+        (on(READY), shuffle, Keep),
+        (on(MELEE), work, Request),
+        (on(CAST), WAVE, Request),
+        (on(HOLD), LOOT, Request),
+        // `0x738ff0`-`0x73909d`.
+        (ended(WAVE), STAND, Keep),
+        (ended(WAVE), READY, Request),
+        (ended(READY), READY, Keep),
+        (ended(MELEE), SEAT_TORSO, Request),
+        (ended(MELEE), HOLD, Request),
+        (ended(CAST), HOLD, Keep),
+        (
+            SeatedPlay {
+                base: Some(MELEE),
+                ..ended(WAVE)
+            },
+            shuffle,
+            Base,
+        ),
+        (ended(MELEE), EAT, Request),
+        // `0x738d0e`: the whole body.
+        (
+            SeatedPlay {
+                whole_body: true,
+                ..on(MELEE)
+            },
+            READY,
+            Request,
+        ),
+        (
+            SeatedPlay {
+                whole_body: true,
+                ..on(WAVE)
+            },
+            STAND,
+            Keep,
+        ),
+        (on(READY), SPECIAL, Request),
+        // `0x71e400`: the kit's anim takes a playing torso, or a base slot that goes there.
+        (
+            SeatedPlay {
+                kit: true,
+                ..on(READY)
+            },
+            STAND,
+            Kit,
+        ),
+        (
+            SeatedPlay {
+                kit: true,
+                ..ended(MELEE)
+            },
+            READY,
+            Kit,
+        ),
+        (SeatedPlay { kit: true, ..plain }, STAND, Kit),
+        (SeatedPlay { kit: true, ..plain }, WAVE, Request),
+    ] {
+        assert_eq!(play.torso(id), want, "{id} over {:?}", play.torso);
+    }
 }
 
 /// Every stand state's anim (`0x71e223`-`0x71e304`).

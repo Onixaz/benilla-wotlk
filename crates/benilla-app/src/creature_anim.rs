@@ -1420,8 +1420,11 @@ pub(crate) struct AnimDriver {
     seat_lower_spent: bool,
     /// The seat's upper start has ended or been cut (flag `0x4`, `0x748535`).
     seat_upper_spent: bool,
-    /// The stand state before a base re-pick of this pass, `None` with none.
-    repicked: Option<u8>,
+    /// The base re-pick of this pass, `None` with none.
+    repicked: Option<Repick>,
+    /// The base's anim ended and its re-pick is yet to come: the enable bit `0x20` is clear for that
+    /// one (`0x73bee8`).
+    base_ended: bool,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
@@ -1430,6 +1433,15 @@ pub(crate) struct AnimDriver {
     load_anim: Option<u16>,
     /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
     rides: crate::vehicle::VehicleSeatLoop,
+}
+
+/// A base re-pick (`0x73ac30`).
+#[derive(Clone, Copy)]
+struct Repick {
+    /// The stand state before it.
+    prev: u8,
+    /// Whether an event asked for it, not the base's own end alone.
+    event: bool,
 }
 
 /// The last anim asked of a unit while its model loaded (`[unit+0xb8c]`, `0x738637`), for the base
@@ -1624,6 +1636,7 @@ impl Default for AnimDriver {
             seat_lower_spent: false,
             seat_upper_spent: false,
             repicked: None,
+            base_ended: false,
             seat_end: None,
             dead: false,
             load_anim: None,

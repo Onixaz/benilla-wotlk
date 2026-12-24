@@ -12,7 +12,7 @@ use crate::sound::EmoteSounds;
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, STAND};
 use super::super::{
     anim_kit_flag, move_event, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold,
-    MovementState, Wielded,
+    MovementState, Repick, Wielded,
 };
 use super::play::{
     apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id,
@@ -213,7 +213,7 @@ fn state_anim(f: &Frame<'_>) -> Option<u16> {
 pub(super) enum TorsoPick {
     /// No stage claims the pick, and the default none over a seat's lower anim (`0x71e35a`).
     None,
-    /// A stage claims it with no anim: what plays stays.
+    /// A stage claims it with no anim, which the torso's own end leaves as it is (`0x737cf4`).
     Held,
     /// The cast hold.
     Hold,
@@ -222,26 +222,42 @@ pub(super) enum TorsoPick {
 }
 
 /// The pick of a living passenger whose seat's lower anim has the base (`0x724500`), its stand state
-/// `prev` at the last pick and `playing` on its torso: submerge (`0x71dff0`), the loot kneel
-/// (`0x724280`), the cast hold (`0x724330`), the Ready idle (`0x71e0d0`), the shuffle (`0x71e180`),
-/// the ranged idle (`0x714f90`), the stand state (`0x71e1f0`), the state emote (`0x7171c0`), a
-/// Stand's too, then the seat's `upper` anim (`0x7485b0`).
+/// `prev` at the last pick and `playing` its torso anim (`0x717260`): submerge (`0x71dff0`), the loot
+/// kneel (`0x724280`), the cast hold (`0x724330`), the Ready idle (`0x71e0d0`), the shuffle
+/// (`0x71e180`), the ranged idle (`0x714f90`), the stand state (`0x71e1f0`), the state emote
+/// (`0x7171c0`), a Stand's too, the seat's `upper` anim (`0x7485b0`), then the anim asked for while
+/// the model loaded (`0x72465c`). The fall (`0x7245a5`) and movement (`0x7245b9`) stages claim nothing:
+/// a passenger never moves itself (`0x5fac90`, #1883). A stand state that just changed into
+/// or out of 9 or into 7 plays `direct`, past the chooser (`0x73f060`).
 pub(super) fn seated_pick(
     f: &Frame<'_>,
     drv: &AnimDriver,
     prev: u8,
     playing: Option<u16>,
     upper: Option<(u16, bool)>,
+    direct: bool,
 ) -> TorsoPick {
     let play = |raw, once| TorsoPick::Play { raw, once };
     let stand = f.mv.stand_state;
     match (prev, stand) {
-        (9, 9) => return play(select::SUBMERGED, false),
-        (_, 9) => return play(select::SUBMERGE, true), // `0x73f112`
+        (0..=8, 9) if direct => return play(select::SUBMERGE, true), // `0x73f112`
+        (0..=6 | 8.., 7) if direct => {
+            // `0x73f130`, for a torso not dead already (`0x73af9f`).
+            let lies = playing.is_some_and(|id| select::is_dead_or_dying(id, f.catalog));
+            return match lies {
+                true => TorsoPick::Held,
+                false => play(select::death_play(f.mv.flags, false), true),
+            };
+        }
         // `0x73f17a`-`0x73f199`.
-        (9, _) if f.anims.owns(select::BIRTH) => return play(select::BIRTH, true),
-        (9, _) => return play(select::EMERGE, true),
+        (9, 0) if direct && f.anims.owns(select::BIRTH) => return play(select::BIRTH, true),
+        (9, 0) if direct => return play(select::EMERGE, true),
         _ => {}
+    }
+    match select::submerge_pick(f.anims, &drv.arm, prev, stand, playing, false) {
+        Some(Some(id)) => return play(id, select::is_submerge_oneshot(id)),
+        Some(None) => return TorsoPick::Held,
+        None => {}
     }
     // A re-pick over Loot offers no anim (`0x7242fd`), nor one over the Load (`0x714fc0`).
     let clamps = |id| match playing {
@@ -287,10 +303,117 @@ pub(super) fn seated_pick(
         Some(None) => return TorsoPick::Held,
         None => {}
     }
-    match (state_anim(f), upper) {
-        (Some(id), _) => play(id, false),
-        (None, Some((id, once))) => play(id, once),
-        (None, None) => TorsoPick::None,
+    match (state_anim(f), upper, f.load_pick) {
+        (Some(id), ..) => play(id, false),
+        (None, Some((id, once)), _) => play(id, once),
+        (None, None, Some(id)) => play(id, true),
+        (None, None, None) => TorsoPick::None,
+    }
+}
+
+/// Where a base play over a seat's lower anim leaves the torso.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TorsoPlay {
+    /// As it is.
+    Keep,
+    /// The base's anim of before the play goes on there (`0x738eb5`-`0x738edb`).
+    Base,
+    /// The anim asked for.
+    Request,
+    /// The anim-kit effect's anim in its place (`0x71e400`).
+    Kit,
+}
+
+/// What a base play over a seat's lower anim reads.
+#[derive(Clone, Copy)]
+pub(super) struct SeatedPlay<'a> {
+    pub(super) catalog: Option<&'a AnimDataCatalog>,
+    /// The key bone's anim, and the base's.
+    pub(super) torso: Option<u16>,
+    pub(super) base: Option<u16>,
+    /// Bit `0x400` of `[unit+0xa38]` with no channel (`0x738a1f`-`0x738a35`).
+    pub(super) precast: bool,
+    /// The sheath state is 2 (`0x738bfc`).
+    pub(super) ranged: bool,
+    /// Bit `0x20000` (`0x738aa8`, `0x738d0e`).
+    pub(super) whole_body: bool,
+    /// Swimming or flying (`0x738ba5`).
+    pub(super) swims: bool,
+    /// The play is the base's own end, its bit `0x20` clear (`0x7389e8`, `0x738a51`).
+    pub(super) own_end: bool,
+    /// An anim-kit effect replaces the base's anim, and the torso's when it has one (`0x738db0`).
+    pub(super) kit: bool,
+}
+
+impl SeatedPlay<'_> {
+    /// The torso of a base play that asks for `id`, 0 for no anim (`0x73ac92`): the routing
+    /// (`0x738b7f`-`0x738ca7`, `0x738ff0`-`0x73909d`), then the seat's (`0x738e88`-`0x738ee9`).
+    pub(super) fn torso(&self, id: u16) -> TorsoPlay {
+        let of = |id: u16| select::behavior_of(id, self.catalog);
+        let request = of(id);
+        let current = self.torso.or(self.base).map(of);
+        let is = |test: fn(u16) -> bool| current.is_some_and(test);
+        let fights = is(select::is_combat_anim) || is(select::is_ready_anim);
+        let casts = is(select::is_cast_anim) || is(select::is_precast_anim);
+        let ready = select::is_ready_anim(request) || id == 0;
+        let work = 69; // `0x738bd8`
+        let emotes = select::is_emote_anim(request) && id != work;
+        let on_base = self.base.map(of);
+        // What the routing puts on the torso, `None` where it plays nothing there.
+        let routed = if self.whole_body || select::is_forced_full_body(request) {
+            None // `0x738d2c`
+        } else if id == select::EMOTE_EAT || id == select::EMOTE_WORK && self.swims {
+            Some(TorsoPlay::Request) // `0x738b84`, `0x738bb0`
+        } else if self.own_end {
+            let lifts = |b| select::is_combat_anim(b) || select::is_cast_anim(b);
+            if select::is_locomotion(id) && on_base.is_some_and(lifts) {
+                Some(TorsoPlay::Base) // `0x738c77`
+            } else if self.torso.is_some()
+                && (fights && ready || casts && (ready || select::is_precast_anim(request)))
+            {
+                // The torso's anim goes to the base's slot, which the seat's takes, and -1 to the
+                // torso's (`0x73908f`), which plays nothing (`0x738048`).
+                return if self.kit {
+                    TorsoPlay::Kit
+                } else {
+                    TorsoPlay::Keep
+                };
+            } else {
+                None // `0x738c92`
+            }
+        } else if !emotes
+            && (self.precast || fights || casts || self.ranged)
+            && (ready || select::is_locomotion(id))
+        {
+            // `0x738c71`.
+            Some(if self.torso.is_some() {
+                TorsoPlay::Keep
+            } else {
+                TorsoPlay::Base
+            })
+        } else {
+            Some(TorsoPlay::Request) // `0x738b84`, `0x738c23`
+        };
+        if self.kit && self.torso.is_some() {
+            return TorsoPlay::Kit; // `0x71e52e`
+        }
+        // A Stand in the torso's slot gives way to the base's slot (`0x738e97`-`0x738eae`).
+        let plays = |b: Option<u16>| b.is_some_and(|b| b != STAND);
+        let slot = match routed {
+            None => None,
+            Some(TorsoPlay::Request) => plays(Some(request)).then_some(TorsoPlay::Request),
+            Some(TorsoPlay::Base) => plays(on_base).then_some(TorsoPlay::Base),
+            Some(_) => plays(current).then_some(TorsoPlay::Keep),
+        };
+        // The base's slot holds the kit's anim, the one it had where the request went to the torso,
+        // else the request; a Stand goes nowhere (`0x738ec1`-`0x738ec3`).
+        slot.unwrap_or(match routed {
+            _ if self.kit => TorsoPlay::Kit,
+            Some(TorsoPlay::Request) if plays(on_base) => TorsoPlay::Base,
+            Some(TorsoPlay::Request) => TorsoPlay::Keep,
+            _ if plays(Some(request)) => TorsoPlay::Request,
+            _ => TorsoPlay::Keep,
+        })
     }
 }
 
@@ -414,13 +537,25 @@ pub(super) fn run(
     } else {
         prev_key != Some(key) && !replayed
     };
+    // Whether anything but the base's own end came.
+    let asked = !replayed
+        && prev_key.is_none_or(|p| {
+            key != PickKey {
+                base_done: key.base_done,
+                ..p
+            }
+        });
+    drv.base_ended |= key.base_done;
     drv.pick_key = Some(key);
     let first_stand = !drv.anim_stand_seen;
     if event || drv.mode == Mode::Gait && drv.gait.is_none() {
-        drv.repicked = Some(if first_stand {
-            mv.stand_state
-        } else {
-            drv.anim_stand_state
+        drv.repicked = Some(Repick {
+            prev: if first_stand {
+                mv.stand_state
+            } else {
+                drv.anim_stand_state
+            },
+            event: asked,
         });
     }
     // `0x73f060` answers a changed stand state at once, before the mode machine. Entering 9 plays
@@ -437,7 +572,10 @@ pub(super) fn run(
     let stands = !first_stand && mv.stand_state != drv.anim_stand_state;
     if stands {
         let old = drv.anim_stand_state;
-        drv.repicked = Some(old);
+        drv.repicked = Some(Repick {
+            prev: old,
+            event: true,
+        });
         let new = mv.stand_state;
         stow_for_stand(drv, new, mounted, is_self, never_sheathe, net);
         // The state is stored after the pick (`0x73f1be`), so the chooser on the `_` branch reads
@@ -784,8 +922,11 @@ pub(super) fn run(
                     );
                     drv.mode = Mode::Looping(sp);
                 }
-            } else if oneshot_finished(player, anims, id, catalog)
-                || moved && !(parked && drv.deferred.is_some())
+            } else if {
+                let over = oneshot_finished(player, anims, id, catalog);
+                drv.base_ended |= over;
+                over
+            } || moved && !(parked && drv.deferred.is_some())
             {
                 // A finished one-shot recomputes the base, fire clips too: bow ids reach the
                 // dispatcher through its deferred site, and 46/49/107 land on slot 22, a base
