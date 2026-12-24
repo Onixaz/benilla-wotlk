@@ -785,7 +785,7 @@ impl RepickBy {
         self.stamp_at(world, entity, seq);
     }
 
-    /// Stamps them with `seq`, over the unit's earlier ones of the same call.
+    /// Stamps them with `seq`, unless a later one stands.
     pub(crate) fn stamp_at(self, world: &mut World, entity: Entity, seq: u64) {
         let Ok(mut e) = world.get_entity_mut(entity) else {
             return;
@@ -797,7 +797,7 @@ impl RepickBy {
             (self.enter, &mut cue.enter),
         ] {
             if hit {
-                *at = seq;
+                *at = seq.max(*at);
             }
         }
         e.insert(cue);
@@ -868,6 +868,9 @@ pub(crate) enum CastEventKind {
     /// A cast sent with visuals took the free cast state: its precast starts at the press, ahead
     /// of the server's start (`0x80b573`).
     Sent,
+    /// A start took the cast state of another cast, which it cleared first (`0x805392`, `0x80545c`);
+    /// its [`Self::Start`] follows.
+    Replaced,
     /// `SMSG_SPELL_GO`: reaps the precast, plays the cast kit; `ends_cast` when it ended the
     /// unit's cast state (`0x7fed81`).
     Go { ends_cast: bool },
@@ -905,10 +908,11 @@ pub(crate) enum CastEventKind {
     },
 }
 
-/// The anim held while a cast is in flight (`SpellVisualKit` field 2): full-body when standing
-/// (`[unit+0xb4]`), a looping masked overlay when moving; reaped by `spell_id`.
+/// The kit anims a cast or a channel offers the base's pick (`0x724330`), an instant's too (bit
+/// `0x400`, `0x7fa3b4`); its start plays apart ([`PrecastAnim`]). Reaped by `spell_id`.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct CastHold {
+    /// The kit's anim, 0 for none to offer (`0x722597`).
     pub(crate) anim_id: u16,
     pub(crate) spell_id: u32,
     /// A ranged wind-up (`Attributes & 0x2`): the reference brackets it with ranged snaps, so the
@@ -1068,13 +1072,26 @@ pub(crate) struct BaseAnimRecompute {
     pub(crate) play: AnimPlayFlags,
 }
 
-/// A cast's end re-picks the caster's base when its precast kit names a start or an anim
-/// (`0x7fec7a`), so the cast kit's anim after it arms from time 0 even when it is the one playing.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct BaseRearm {
+/// A cast start's own anim play (`0x73b140`): the precast kit's start anim whatever the cast time
+/// (`0x73b202`), else its anim under a cast time (`0x73b356`, `0x73b389`).
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PrecastAnim {
     pub(crate) entity: Entity,
-    /// `PlaySeq` stamp, the cast edge's: the cast kit's anim carries the same and comes after.
+    pub(crate) anim_id: u16,
+    /// `PlaySeq` stamp, the cast edge's.
     pub(crate) seq: u64,
+    pub(crate) play: AnimPlayFlags,
+    pub(crate) kind: PrecastKind,
+}
+
+/// Which of a precast kit's two anims a [`PrecastAnim`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PrecastKind {
+    /// The start anim, one pass.
+    Start,
+    /// The anim, held while the cast runs; the spell's cast kit's anim, when the unit plays it, keeps
+    /// it off (`0x73b220`-`0x73b263`).
+    Hold { cast_kit: Option<u16> },
 }
 
 /// A live kit effect's `AnimID` and the play flags its own kit flags give (`0x73e79d`).
@@ -1559,8 +1576,6 @@ pub(crate) struct AnimDriver {
     dead_in_seat: bool,
     /// Dead by the feign flag or stand state 7 on the last pass, whose plays ask for no seat.
     lies_down: bool,
-    /// The stamp of the last cast hold played in mid-air, past the frozen pick.
-    air_hold: Option<u64>,
     /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
     load_anim: Option<u16>,
     /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
@@ -1772,7 +1787,6 @@ impl Default for AnimDriver {
             death_owed: None,
             dead_in_seat: false,
             lies_down: false,
-            air_hold: None,
             load_anim: None,
             rides: Default::default(),
         }
@@ -1926,7 +1940,7 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<EmoteAnim>()
             .add_message::<QueueNpcEmotes>()
             .add_message::<BaseAnimRecompute>()
-            .add_message::<BaseRearm>()
+            .add_message::<PrecastAnim>()
             .add_message::<MountFlourish>()
             .add_message::<WoundAnim>()
             .add_message::<SheathSwapMessage>()

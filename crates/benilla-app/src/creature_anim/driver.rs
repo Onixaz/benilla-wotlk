@@ -35,9 +35,9 @@ use super::select::{
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
     find_resolved, move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
-    AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, BaseRearm, CastHold, DefenseAnim, EmoteAnim,
-    Engaged, MovementState, NockLatch, Overlay, OverlayFade, SheathRequest, SheathSwapMessage,
-    SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
+    AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, CastHold, DefenseAnim, EmoteAnim, Engaged,
+    MovementState, NockLatch, Overlay, OverlayFade, PrecastAnim, PrecastKind, SheathRequest,
+    SheathSwapMessage, SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -71,8 +71,8 @@ enum OneShotReq {
     Emote(u16, bool, AnimPlayFlags),
     /// A type-0 kit's anim, latched right after its play.
     Latch(u16),
-    /// A cast's end re-picking the base ([`BaseRearm`]).
-    Rearm,
+    /// A cast start's anim ([`PrecastAnim`]).
+    Precast(u16, AnimPlayFlags, PrecastKind),
 }
 
 /// One step of a unit's frame of one-shot calls, in call order.
@@ -84,8 +84,9 @@ enum Arm {
     Latch(u16),
     /// A passenger's enter or exit anim on its vehicle's base (`0x756f80`).
     Seat(u16),
-    /// The base re-picked: a live one-shot ends and the next arm of its id starts from time 0.
-    Rearm,
+    /// A cast start's anim: the id to play, the raw id, whether it keeps the weapons out and which of
+    /// the kit's it is (`0x73b202`, `0x73b389`).
+    Precast(u16, u16, bool, PrecastKind),
     /// The base re-picked by a [`super::RepickCue`], our melee enter (`0x6e286d`) when set.
     Repick(bool),
 }
@@ -499,7 +500,7 @@ pub(super) fn drive_animations(
         Local<bevy::utils::Parallel<Vec<SheathSwapMessage>>>,
         // The displays' model rows, for the whole-body flag.
         Option<Res<crate::entities::Creatures>>,
-        MessageReader<BaseRearm>,
+        MessageReader<PrecastAnim>,
         // A vehicle's record, for its flag `0x10000`.
         Option<Res<crate::vehicle::VehicleTables>>,
         // The models whose clock is stopped.
@@ -529,7 +530,7 @@ pub(super) fn drive_animations(
         interact,
         mut swaps,
         creatures,
-        mut rearms,
+        mut precasts,
         vehicle_tables,
         stopped,
         loading,
@@ -578,12 +579,9 @@ pub(super) fn drive_animations(
     for s in slows.read() {
         pending_slow.insert(s.0);
     }
-    // Ahead of the emotes: a cast kit's anim shares its cast edge's stamp and is the later call.
-    for r in rearms.read() {
-        pending
-            .entry(r.entity)
-            .or_default()
-            .push((OneShotReq::Rearm, r.seq));
+    for p in precasts.read() {
+        let req = OneShotReq::Precast(p.anim_id, p.play, p.kind);
+        pending.entry(p.entity).or_default().push((req, p.seq));
     }
     for e in emotes.read() {
         let reqs = pending.entry(e.entity).or_default();
@@ -622,8 +620,8 @@ pub(super) fn drive_animations(
                 Some((seq, swing_anim(hit, &wielded.copied().unwrap_or_default())))
             }
             OneShotReq::Emote(_, _, play) if play.seat() => None,
-            OneShotReq::Emote(id, ..) => Some((seq, id)),
-            OneShotReq::Latch(_) | OneShotReq::Rearm => None,
+            OneShotReq::Emote(id, ..) | OneShotReq::Precast(id, ..) => Some((seq, id)),
+            OneShotReq::Latch(_) => None,
         });
         if let Some((_, id)) = kept.max_by_key(|k| k.0) {
             par_commands.command_scope(|mut c| {
@@ -645,8 +643,10 @@ pub(super) fn drive_animations(
             continue;
         }
         for &(req, seq) in reqs {
-            let OneShotReq::Emote(id, via_player, play) = req else {
-                continue;
+            let (id, via_player, play) = match req {
+                OneShotReq::Emote(id, via_player, play) => (id, via_player, play),
+                OneShotReq::Precast(id, play, _) => (id, false, play),
+                _ => continue,
             };
             let behavior = units
                 .get(*rider)
@@ -1762,6 +1762,15 @@ fn drive_unit(
     // In `PlaySeq` order, defense last: the reference plays it from the deferred impact scan,
     // after every message handler.
     let tier = anim_tier;
+    // The id a play arms: its Special remap, then the unit's anim tier unless the kit skips it
+    // (`0x73870a`, `0x73875f`).
+    let armed_as = |id: u16, play: AnimPlayFlags| {
+        let id = play.special(id, wielded);
+        match catalog.filter(|_| tier != 0 && play.tier_resolve()) {
+            Some(cat) => anims.resolve_tier(id, tier, cat),
+            None => id,
+        }
+    };
     let mut requests: Vec<(Arm, u64)> = pending
         .get(&entity)
         .map(|v| {
@@ -1776,47 +1785,18 @@ fn drive_unit(
                     // The armed-id test compares the record's own AnimID, before the play
                     // seam's Special remap from the held hands.
                     OneShotReq::Emote(id, via_player, play) => {
-                        let played = play.special(id, wielded);
-                        // The unit's anim tier resolves the id unless the kit skips it (`0x73875f`).
-                        let played = match catalog.filter(|_| tier != 0 && play.tier_resolve()) {
-                            Some(cat) => anims.resolve_tier(played, tier, cat),
-                            None => played,
-                        };
                         let keeps = play.keep_weapons();
-                        (Arm::Play(played, id, via_player, keeps), seq)
+                        (Arm::Play(armed_as(id, play), id, via_player, keeps), seq)
                     }
                     OneShotReq::Latch(id) => (Arm::Latch(id), seq),
-                    OneShotReq::Rearm => (Arm::Rearm, seq),
+                    OneShotReq::Precast(id, play, kind) => {
+                        let keeps = play.keep_weapons();
+                        (Arm::Precast(armed_as(id, play), id, keeps, kind), seq)
+                    }
                 })
                 .collect()
         })
         .unwrap_or_default();
-    // A precast kit is a play of its own (`0x73b389`), so one in a fall shows at once, where the
-    // chooser offers a falling body nothing (`0x7245a5`); its end picks the fall again.
-    let air_hold = cast_hold.filter(|h| {
-        falls
-            && precast
-            && !cast_outranks
-            && !mounted
-            && !seat.is_some_and(|s| s.holds_base())
-            && drv.air_hold != Some(h.seq)
-            && drv.pick_key.is_none_or(|k| k.cast_seq() != Some(h.seq))
-    });
-    if let Some(h) = air_hold {
-        drv.air_hold = Some(h.seq);
-        // The start's latch ends with its one pass (`0x73bc77`).
-        if h.start_anim.is_some() {
-            drv.start_spent = Some(h.seq);
-        }
-        let id = h.start_anim.unwrap_or(h.anim_id);
-        let play = h.play.special(id, wielded);
-        let play = match catalog.filter(|_| tier != 0 && h.play.tier_resolve()) {
-            Some(cat) => anims.resolve_tier(play, tier, cat),
-            None => play,
-        };
-        let turn = requests.partition_point(|&(_, seq)| seq <= h.seq);
-        requests.insert(turn, (Arm::Play(play, id, false, false), h.seq));
-    }
     requests.extend(defense.map(|id| (Arm::Play(id, id, false, false), u64::MAX)));
     // The seat anim the model queued while it loaded plays ahead of them, over the rides then seated.
     if let Some(l) = load_seat {
@@ -1861,11 +1841,21 @@ fn drive_unit(
     // The combat stage's turn (`0x7245f7`), which keeps a running swing for the melee enter.
     let fights = engaged && !moving && !falls && !looting && cast_hold.is_none();
     let mut oneshot_keeps = false;
-    // A base re-pick since the last arm: the same-id keep below has nothing to keep.
-    let mut rearmed = false;
+    // Whether a re-pick came since the base's last arm, so the hold it plays is cut.
+    let mut cut = false;
     for (req, seq) in requests {
-        let (id, raw, armed_test, keeps) = match req {
-            Arm::Play(id, raw, armed_test, keeps) => (id, raw, armed_test, keeps),
+        let (id, raw, armed_test, keeps, precast_kind) = match req {
+            Arm::Play(id, raw, armed_test, keeps) => (id, raw, armed_test, keeps, None),
+            Arm::Precast(id, raw, keeps, kind) => {
+                // The spell's cast kit's anim plays on in the hold's place (`0x73b220`-`0x73b263`).
+                let playing =
+                    armed_id(&drv, &player, &tr, anims).filter(|_| !(cut && drv.overlay.is_none()));
+                if matches!(kind, PrecastKind::Hold { cast_kit: Some(kit) } if playing == Some(kit))
+                {
+                    continue;
+                }
+                (id, raw, false, keeps, Some(kind))
+            }
             Arm::Latch(id) => {
                 drv.arm.set_latch(id);
                 continue;
@@ -1910,6 +1900,20 @@ fn drive_unit(
                 drv.deferred = None;
                 kit_seq = None;
                 base_seq = None;
+                cut = true;
+                // Standing, a torso's cast or melee anim went down to the base at the stop
+                // (`0x73902b`-`0x739096`), and this pick cuts it.
+                let stands = mv.stand_state == 0 && !mounted && !split.seated_lower;
+                if stands
+                    && !falls
+                    && !mv.flags.intersects(move_flags::SPLIT_MOVE)
+                    && drv.overlay.is_some_and(|ov| {
+                        !ov.looping
+                            && (select::is_cast_anim(ov.id) || select::is_combat_anim(ov.id))
+                    })
+                {
+                    retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
+                }
                 if let Mode::Swing { id, .. } = drv.mode {
                     // A gait over a melee or cast clip lifts it to the torso (`0x738c77`).
                     if !falls && moving && select::gait_is_locomotion(&mv, walk) {
@@ -1917,33 +1921,6 @@ fn drive_unit(
                     }
                     drv.mode = Mode::Gait;
                     drv.gait = None;
-                }
-                continue;
-            }
-            Arm::Rearm => {
-                // The base play's head guard: a locked unit re-picks nothing (`0x7385c0`), and a
-                // latched vehicle's re-pick offers nothing.
-                if drv.arm.locked() || (cast_outranks && drv.arm.latch().is_some()) {
-                    continue;
-                }
-                // The cast clear's re-pick (`0x7fec7a`) is an unconditional `0x73ac30` under the
-                // kit's columns (`0x7fec68`), so it forces the chooser whatever the key fields do.
-                drv.pick_key = None;
-                // A base arm clears the cache; mid-air the pick over a one-shot is Fall 40
-                // (`0x724266`).
-                drv.deferred = None;
-                rearmed = true;
-                kit_seq = None;
-                base_seq = None;
-                if matches!(drv.mode, Mode::Swing { .. }) {
-                    drv.mode = Mode::Gait;
-                    drv.gait = None;
-                }
-                if drv.overlay.is_some_and(|ov| !ov.looping) {
-                    retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
-                }
-                if benilla_assets::trace::enabled() {
-                    benilla_assets::trace::line("fct", &format!("anim rearm unit={entity}"));
                 }
                 continue;
             }
@@ -2034,7 +2011,12 @@ fn drive_unit(
         if id == STAND && split.seated_lower {
             continue;
         }
-        if id == STAND
+        // So does a precast over a torso's cast (`0x739049`).
+        let lowers = id == STAND
+            || !mounted
+                && select::is_precast_anim(behavior)
+                && drv.overlay.is_some_and(|ov| select::is_cast_anim(ov.id));
+        if lowers
             && !masked
             && transplant_down(&mut drv, &mut player, &mut tr, anims, catalog, special)
         {
@@ -2067,7 +2049,14 @@ fn drive_unit(
         let kept_override = overridden
             && !masked
             && override_raw.is_some_and(|raw| play::base_keeps_time(&tr, &player, anims, raw));
-        if !std::mem::take(&mut rearmed) && (overlay_live || base_live || kept_override) {
+        // A precast hold is the base's gait, or its start (`0x738000`).
+        let hold_live = precast_kind.is_some()
+            && !masked
+            && !cut
+            && drv.mode == Mode::Gait
+            && drv.gait == Some(id)
+            && !oneshot_finished(&player, anims, id, catalog);
+        if overlay_live || base_live || kept_override || hold_live {
             if kept_override
                 && !base_live
                 && !matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
@@ -2093,9 +2082,16 @@ fn drive_unit(
         // Resolve to a clip this model has, roll its variation and its replay budget (a clamp
         // one-shot authored `(min,max)` plays R times). An override plays with the sequence's own
         // loop flag: a looping kit anim loops rather than running one pass as a one-shot.
+        // On the base over a gait a precast's anim is that gait; in the air or over a pose it runs one
+        // pass, whose end picks again (`0x73ba72`).
+        let gaits = precast_kind.is_some() && id != STAND && !masked && special.is_none() && !falls;
+        // The kit's anim is held (`0x7243cc`), its start plays one pass (`0x73bc77`).
+        let held = matches!(precast_kind, Some(PrecastKind::Hold { .. }))
+            && raw != STAND
+            && (masked || gaits);
         let looping_override = overridden && anims.find(dir.id).is_some_and(|h| h.looping);
         let picked = anims.find(dir.id).map(|h| {
-            if looping_override {
+            if looping_override || held {
                 let (c, budget) = roll_loop(anims, h, relaxed, catalog, rng);
                 (
                     c,
@@ -2145,8 +2141,11 @@ fn drive_unit(
             drv.overlay = Some(Overlay {
                 node,
                 id,
-                looping: false,
-                passes: 1,
+                looping: held,
+                passes: match picked {
+                    Some((_, _, Some((_, budget)))) if held => budget,
+                    _ => 1,
+                },
                 picked: false,
             });
             drv.arm.arm(Bone::Key, id, catalog);
@@ -2184,8 +2183,22 @@ fn drive_unit(
                 );
                 apply_direction(&mut player, c, dir, 1.0);
             }
-            drv.mode = Mode::Swing { id, under: special };
-            drv.gait = None;
+            if gaits {
+                if !held {
+                    drv.loop_window = None;
+                }
+                drv.mode = Mode::Gait;
+                drv.gait = Some(id);
+                drv.gait_rate = 1.0;
+            } else {
+                drv.mode = Mode::Swing { id, under: special };
+                drv.gait = None;
+                // The start's latch ends with its one pass (`0x73bc77`).
+                if precast_kind == Some(PrecastKind::Start) {
+                    drv.start_spent = cast_hold.map(|h| h.seq);
+                }
+            }
+            cut = false;
             base_seq = Some(seq);
             base_played = true;
             played_oneshot = Some(id);
@@ -2223,12 +2236,23 @@ fn drive_unit(
         _ => id,
     };
     if let Some((seq, start)) = cast_start {
-        if drv.gait == Some(start) && oneshot_finished(&player, anims, start, catalog) {
+        let base = drv.gait == Some(hold_armed(start))
+            && oneshot_finished(&player, anims, hold_armed(start), catalog);
+        let torso = drv.overlay.is_some_and(|ov| {
+            ov.id == hold_armed(start) && player.animation(ov.node).is_none_or(|a| a.is_finished())
+        });
+        if base || torso {
             drv.start_spent = Some(seq);
-            drv.gait = None;
             cast_start = None;
         }
+        if base {
+            drv.gait = None;
+        }
     }
+    // A kit with no anim offers nothing after its start (`0x722597`).
+    let kit_hold = kit_hold.filter(|h| h.anim_id != 0 || cast_start.is_some());
+    // What the base plays of the hold ahead of this pass's re-pick.
+    let base_hold = drv.gait.filter(|_| drv.mode == Mode::Gait);
 
     // The whiff slow-down: a miss, dodge or evade plays the rest of the swing at 0.5. Deviation:
     // the reference writes bone 0's rate blindly; we scope it to the swing's own node, because a
@@ -2278,7 +2302,9 @@ fn drive_unit(
             // The held kit anim, armed as its own id, picks itself again only under kit flag
             // `0x40` (`0x7243cc`); without it no id is picked and the model's own end re-rolls.
             let held = kit_hold.filter(|h| {
+                // The movement and fall stages are ahead of the hold's (`0x7245a5`, `0x7245b9`).
                 cast_start.is_none()
+                    && (cast_outranks || !moving && !falls)
                     && drv.gait == Some(hold_armed(h.anim_id))
                     && !h.play.hold_repick()
             });
@@ -2458,8 +2484,8 @@ fn drive_unit(
     let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
     // One play arms the torso, then the base (`0x73954e`, `0x739572`), so the lock is asked once.
     let before = drv.arm;
-    // The stamp of a cast hold this pass offers first.
-    let held = kit_hold.map(|h| h.seq);
+    // The stamp of a channel's hold this pass offers first; a precast's comes with its own play.
+    let held = kit_hold.filter(|_| !precast).map(|h| h.seq);
     let held = held.filter(|_| drv.pick_key.and_then(|k| k.cast_seq()) != held);
     drv.repicked = None;
     let base_before = base_sequence(&tr, &player, anims);
@@ -2565,6 +2591,7 @@ fn drive_unit(
     // final frame cross-fading onto the base over 150 ms.
     // Over a seat's lower anim the end picks what is next (`0x737c85`), held until then.
     let mut torso_ended = false;
+    let mut torso_free = false;
     if let Some(ov) = drv.overlay {
         let state = player.animation(ov.node);
         if split.seated_lower {
@@ -2591,31 +2618,13 @@ fn drive_unit(
                     a.set_speed(0.0);
                 }
                 retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
+                torso_free = true;
             }
         }
     }
     spend_seat_starts(&mut drv);
 
-    // ── The moving cast hold: a caster that translates, swims, flies or rises (`0x2e0000f`,
-    // `0x723fe0`) loops the
-    // hold clip on its torso; a merely turning one stays pinned in the gait slot. A masked one-shot
-    // wins while it plays. A jump does not cancel it: the reference's transplant sends locomotion
-    // to bone 0 while the key bone is armed.
     let mut hold_played: Option<u16> = None;
-    let masked_hold = kit_hold
-        .filter(|_| {
-            // A seat's lower anim holds the base, so the hold takes the torso (`0x723e73`).
-            (mv.flags.intersects(move_flags::SPLIT_CAST_MOVE) || split.seated_lower)
-                && !casting_over_movement
-        })
-        .and_then(|h| {
-            // The masked torso play takes the attachment override like any base play (`0x71e400`).
-            let id = play::base_play_id(h.play.special(h.anim_id, wielded), override_id, catalog);
-            let dir = resolved(anims, id, catalog);
-            anims
-                .find(dir.id)
-                .and_then(|c| c.upper_node.map(|node| (h.anim_id, id, node, c, dir)))
-        });
     let repick = drv.repicked.take();
     let own_end = repick.is_some_and(|r| drv.base_ended && !r.event);
     // An event behind the base's end finds what that end put there (`0x73b574`).
@@ -2764,37 +2773,93 @@ fn drive_unit(
             }
         }
     } else {
-        // A whole-body model splits nothing onto the torso (`0x738aa8`).
-        match (masked_hold.filter(|_| !drv.arm.whole_body()), drv.overlay) {
-            (Some((raw, id, node, c, dir)), prior)
-                if prior.is_none_or(|ov| ov.id != id && ov.looping)
-                    && !before.refuses(raw, catalog) =>
+        // The hold on the key bone, whose own plays are above ([`PrecastAnim`]). A channel's kit only
+        // re-picks (`0x73b34b`), with the fall and the movement ahead of its hold (`0x7245a5`,
+        // `0x7245b9`), so a unit that moves or falls plays none.
+        let on_base = |drv: &AnimDriver, id: u16| drv.mode == Mode::Gait && drv.gait == Some(id);
+        let effective = |id: u16| play::base_play_id(id, override_id, catalog);
+        let hold = kit_hold.filter(|h| h.anim_id != 0);
+        let held = |id: u16| {
+            hold.is_some_and(|h| {
+                let armed = hold_armed(h.anim_id);
+                id == armed || id == effective(armed)
+            })
+        };
+        if drv
+            .overlay
+            .is_some_and(|ov| ov.looping && (!held(ov.id) || on_base(&drv, ov.id)))
+            && !drv.arm.closed()
+        {
+            // The hold ended (`0x7fecd8`) or the base took it (`0x739096`).
+            retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
+        }
+        let splits = mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)
+            && !unsplit
+            && !mounted
+            && !drv.arm.whole_body();
+        let turn = |id: u16| (id, id == hold.map_or(0, |h| hold_armed(h.anim_id)));
+        // A move's own play over the base's precast lifts it (`0x738c77`), a channel's only when it is
+        // a cast anim (`0x739010`).
+        let lifted = base_hold
+            .filter(|&id| splits && moving && !falls && drv.overlay.is_none() && !on_base(&drv, id))
+            .map(turn)
+            .filter(|&(id, holds)| {
+                holds || cast_start.is_some_and(|(_, start)| id == hold_armed(start))
+            })
+            .filter(|&(id, _)| {
+                precast && channel_spell == 0
+                    || select::is_cast_anim(select::behavior_of(id, catalog))
+            });
+        // A swimmer or flyer at rest splits the pick it is offered (`0x723fe0`), at a re-pick and at
+        // its torso's own end (`0x737c85`).
+        let offered = hold
+            .filter(|_| {
+                splits
+                    && !moving
+                    && !falls
+                    && !looting
+                    && !masked_played
+                    && cast_start.is_none()
+                    && (repick.is_some() || torso_free)
+            })
+            .map(|h| turn(hold_armed(h.anim_id)))
+            .filter(|&(id, _)| drv.overlay.is_none_or(|ov| ov.id != id));
+        let raw = hold.map_or(STAND, |h| h.anim_id);
+        if let Some((id, looping)) = lifted.or(offered).filter(|_| !before.refuses(raw, catalog)) {
+            let id = if lifted.is_some() { id } else { effective(id) };
+            let dir = resolved(anims, id, catalog);
+            if let Some((c, node)) = anims
+                .find(dir.id)
+                .and_then(|c| c.upper_node.map(|node| (c, node)))
             {
-                // Free slot or a stale hold loop: a blended key-bone re-arm.
                 retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
                 let active = player.play(node);
                 active.replay();
-                active.repeat();
+                if looping {
+                    active.repeat();
+                } else {
+                    active.set_repeat(bevy::animation::RepeatAnimation::Never);
+                }
+                active.set_speed(1.0);
                 active.set_weight(0.0); // the fade upkeep raises it this same frame
+                if let Some((_, at)) =
+                    base_before.filter(|(b, _)| lifted.is_some() && b.anim_id == c.anim_id)
+                {
+                    active.seek_to(at);
+                }
                 if dir.dir_flags != 0 {
                     dir.apply(active, 1.0, c.duration);
                 }
                 drv.overlay = Some(Overlay {
                     node,
                     id,
-                    looping: true,
+                    looping,
                     passes: rng.replay_count(c.replay),
                     picked: false,
                 });
                 drv.arm.arm(Bone::Key, id, catalog);
                 hold_played = Some(id);
             }
-            (None, Some(ov)) if ov.looping && !drv.arm.closed() => {
-                // The hold ended or the unit stopped: fade to rest. The reference's release of a
-                // looping hold is untraced.
-                retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
-            }
-            _ => {}
         }
     }
     // The cross-fade advances last, after every arm and release, as the reference's kernel runs λ

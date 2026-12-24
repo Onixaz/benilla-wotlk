@@ -127,7 +127,7 @@ pub(super) fn record_casts(
                 }
             }
             // The journal keeps wire edges; the send's own precast opens no row.
-            CastEventKind::Sent => {}
+            CastEventKind::Sent | CastEventKind::Replaced => {}
         }
     }
 }

@@ -1,6 +1,8 @@
 //! The base play's refusals and the kit latch, through [`super::drive_animations`].
 
-use super::super::super::{AnimKitEffects, AnimPlayFlags, BaseRearm, Mode, RepickBy};
+use super::super::super::{
+    AnimKitEffects, AnimPlayFlags, Mode, PrecastAnim, PrecastKind, RepickBy,
+};
 use super::*;
 use crate::vehicle::SeatPose;
 
@@ -248,6 +250,30 @@ impl Rig {
             AnimationPlayer::default(),
             AnimationTransitions::new(),
         ));
+    }
+
+    /// A cast's start: the hold it offers, and its precast's own play (`0x73b389`).
+    fn casts(&mut self, hold: CastHold) {
+        self.queue_cast(hold, None);
+        self.app.update();
+    }
+
+    /// A cast's start in the next frame, of a spell whose cast kit plays `cast_kit`.
+    fn queue_cast(&mut self, hold: CastHold, cast_kit: Option<u16>) {
+        self.seq += 1;
+        let (entity, seq) = (self.unit, self.seq);
+        let world = self.app.world_mut();
+        world.entity_mut(entity).insert(CastHold { seq, ..hold });
+        world.write_message(PrecastAnim {
+            entity,
+            anim_id: hold.start_anim.unwrap_or(hold.anim_id),
+            seq,
+            play: hold.play,
+            kind: match hold.start_anim {
+                Some(_) => PrecastKind::Start,
+                None => PrecastKind::Hold { cast_kit },
+            },
+        });
     }
 
     /// The base's anim plays out by the next frame.
@@ -574,7 +600,8 @@ fn a_sit_refused_under_a_knockdown_is_held_from_its_end() {
 }
 
 /// A moving caster's torso hold and a seat's torso loop come of the base play (`0x73954e`), so a
-/// Knockdown refuses them until its end (`0x7386a1`).
+/// Knockdown refuses them (`0x7386a1`): its end picks the seat's again, and for a runner its gait alone
+/// (`0x7245b9`).
 #[test]
 fn a_knockdown_keeps_a_cast_hold_and_a_seat_loop_off_the_torso() {
     for seat in [false, true] {
@@ -590,7 +617,7 @@ fn a_knockdown_keeps_a_cast_hold_and_a_seat_loop_off_the_torso() {
                 ..Default::default()
             });
         } else {
-            rig.insert(hold(HOLD));
+            rig.casts(hold(HOLD));
         }
         for _ in 0..15 {
             advance(&mut rig.app, 100);
@@ -600,7 +627,7 @@ fn a_knockdown_keeps_a_cast_hold_and_a_seat_loop_off_the_torso() {
         let want = if seat {
             (Some(STAND), Some(SEAT_TORSO))
         } else {
-            (Some(RUN), Some(HOLD))
+            (Some(RUN), None)
         };
         assert_eq!((rig.base(), rig.torso()), want, "seat {seat}: its end");
     }
@@ -628,25 +655,25 @@ fn a_knockdown_refuses_a_swimmers_seat_end() {
     }
 }
 
-/// A cast end's re-pick (`0x7fec7a`) is a base play: under a Knockdown it is refused (`0x7386a1`)
-/// and leaves the torso's anim, which it ends on a free base.
+/// A cast end's re-pick (`0x7fec7a`) is a base play: it cuts a one-shot there, under a Knockdown it is
+/// refused (`0x7386a1`), and a mover's gait leaves the torso's anim (`0x738c92`).
 #[test]
 fn a_knockdown_refuses_a_cast_ends_re_pick() {
-    for locked in [false, true] {
-        let mut rig = Rig::new();
-        rig.moves(move_flags::FORWARD);
-        rig.play(CHEER);
-        if locked {
-            rig.play(KNOCKDOWN);
-        }
-        assert_eq!(rig.torso(), Some(CHEER));
-        rig.app.world_mut().write_message(BaseRearm {
-            entity: rig.unit,
-            seq: 50,
-        });
+    let ends = |rig: &mut Rig| {
+        ALWAYS.stamp_at(rig.app.world_mut(), rig.unit, 50);
         rig.app.update();
-        assert_eq!(rig.torso(), locked.then_some(CHEER), "locked {locked}");
+    };
+    for (kit, want) in [(CHEER, STAND), (KNOCKDOWN, KNOCKDOWN)] {
+        let mut rig = Rig::new();
+        rig.play(kit);
+        ends(&mut rig);
+        assert_eq!(rig.base(), Some(want), "over {kit}");
     }
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.play(CHEER);
+    ends(&mut rig);
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(CHEER)));
 }
 
 /// A moving caster on a whole-body model has no torso to hold with (`0x738aa8`).
@@ -655,7 +682,7 @@ fn a_whole_body_model_puts_no_moving_hold_on_the_torso() {
     for whole_body in [false, true] {
         let mut rig = Rig::with_flag(whole_body);
         rig.moves(move_flags::FORWARD);
-        rig.insert(hold(HOLD));
+        rig.casts(hold(HOLD));
         let want = if whole_body {
             (Some(HOLD), None)
         } else {
@@ -786,7 +813,15 @@ fn a_torso_kits_latch_outlasts_the_bases_ends_and_keeps_a_cast_hold_off() {
     rig.app.update();
     rig.app.update();
     assert_eq!(rig.drv().special_idle(), None);
-    assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
+    assert_eq!((rig.base(), rig.torso()), (Some(STAND), None));
+    // The torso's end picks for the key bone alone (`0x737dbf`); the base's own next end takes the hold.
+    for _ in 0..200 {
+        if rig.base() == Some(HOLD) {
+            return;
+        }
+        advance(&mut rig.app, 100);
+    }
+    panic!("the hold never took the base");
 }
 
 /// A looping kit on the torso ends its latch at its pass's end (`0x73bc81`) and plays on.
@@ -826,7 +861,7 @@ fn a_whole_body_passengers_torso_takes_what_the_seat_holds_off_the_base() {
         }
         let mut rig = Rig::with_flag(whole_body);
         rig.insert(seated(None));
-        rig.insert(hold(HOLD));
+        rig.casts(hold(HOLD));
         rig.app.update();
         assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(HOLD)));
     }
@@ -896,7 +931,7 @@ fn a_stopped_model_takes_no_play_and_re_picks_when_it_runs() {
             rig.play(id);
             assert_eq!((rig.base(), rig.torso()), (held, None), "{id}");
         }
-        rig.insert(hold(HOLD));
+        rig.casts(hold(HOLD));
         rig.moves(move_flags::FORWARD);
         assert_eq!((rig.base(), rig.torso()), (held, None), "a run");
         rig.app
@@ -1468,7 +1503,7 @@ fn a_seated_passengers_ready_gives_way_to_a_kit_and_a_hold() {
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(WAVE)));
     rig.end_torso();
     assert_eq!(rig.torso(), Some(READY));
-    rig.insert(hold(HOLD));
+    rig.casts(hold(HOLD));
     assert_eq!(rig.torso(), Some(HOLD));
 
     let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
@@ -1507,7 +1542,7 @@ fn a_cut_seat_upper_start_is_spent() {
     rig.disengages();
     assert_eq!(rig.torso(), Some(SEAT_TORSO), "after a Ready");
     let mut rig = start();
-    rig.insert(hold(HOLD));
+    rig.casts(hold(HOLD));
     assert_eq!(rig.torso(), Some(HOLD));
     rig.remove::<CastHold>();
     rig.app.update();
@@ -1735,7 +1770,7 @@ fn a_seated_passengers_fighting_torso_outlasts_a_ready_idle() {
         let mut rig = Rig::with_clips(&clips);
         rig.insert(seated(None));
         if id == HOLD {
-            rig.insert(hold(HOLD));
+            rig.casts(hold(HOLD));
             rig.remove::<CastHold>();
         } else {
             rig.play(id);
@@ -1960,14 +1995,21 @@ fn a_kit_and_a_re_pick_of_one_pass_play_in_arrival_order() {
     rig.queue(WAVE, false);
     rig.seq += 1;
     let (entity, seq) = (rig.unit, rig.seq);
-    rig.app.world_mut().write_message(BaseRearm { entity, seq });
+    ALWAYS.stamp_at(rig.app.world_mut(), entity, seq);
     rig.app.update();
     assert_eq!(rig.torso(), Some(READY), "a cast's end");
-    for (seq, want) in [(0, WAVE), (9, HOLD)] {
+    for behind in [false, true] {
         let mut rig = board();
-        rig.queue(WAVE, false);
-        rig.insert(CastHold { seq, ..hold(HOLD) });
-        assert_eq!(rig.torso(), Some(want), "a hold of stamp {seq}");
+        if behind {
+            rig.queue(WAVE, false);
+        }
+        rig.queue_cast(hold(HOLD), None);
+        if !behind {
+            rig.queue(WAVE, false);
+        }
+        rig.app.update();
+        let want = if behind { HOLD } else { WAVE };
+        assert_eq!(rig.torso(), Some(want), "a hold behind the wave: {behind}");
     }
 }
 
@@ -2449,6 +2491,176 @@ fn each_stand_state_names_its_anim() {
         assert_eq!(pick(prev, stand), None, "{prev} to {stand}");
     }
     assert_eq!(pick(7, 7), Some(None), "lies on");
+}
+
+/// A timed cast's precast is a base play (`0x73b389`): it cuts a live one-shot at once, and the pick
+/// holds it.
+#[test]
+fn a_timed_precast_takes_the_base_over_a_live_one_shot() {
+    let mut rig = Rig::new();
+    rig.play(WAVE);
+    rig.run(300);
+    assert_eq!(rig.base(), Some(WAVE));
+    rig.casts(hold(HOLD));
+    assert_eq!(rig.base(), Some(HOLD));
+    rig.run(3000);
+    assert_eq!(rig.base(), Some(HOLD), "a loop");
+    rig.remove::<CastHold>();
+    rig.app.update();
+    assert_eq!(rig.base(), Some(STAND));
+}
+
+/// An instant's precast is never played (`0x73b358`): its kit only waits for a pick (`0x724330`).
+#[test]
+fn a_hold_with_no_play_waits_for_the_next_pick() {
+    let mut rig = Rig::new();
+    rig.insert(hold(HOLD));
+    rig.run(300);
+    assert_eq!(rig.base(), Some(STAND));
+    rig.play(WAVE);
+    rig.run(1200);
+    assert_eq!(rig.base(), Some(HOLD), "the wave's end picks it");
+}
+
+/// While the unit plays the spell's cast kit's anim a timed precast leaves it (`0x73b220`-`0x73b263`,
+/// `0x73b35a`), and its end picks the hold (`0x7243f2`). A re-pick between them cut it.
+#[test]
+fn a_timed_precast_keeps_the_cast_kits_running_anim() {
+    let mut rig = Rig::new();
+    rig.play(CAST);
+    rig.run(300);
+    rig.queue_cast(hold(HOLD), Some(CAST));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(CAST));
+    rig.run(1000);
+    assert_eq!(rig.base(), Some(HOLD), "its end");
+
+    // The go and the next start of one pass.
+    let mut rig = Rig::new();
+    rig.queue(CAST, false);
+    rig.queue_cast(hold(HOLD), Some(CAST));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(CAST));
+
+    // Another spell's anim is no cast kit's.
+    let mut rig = Rig::new();
+    rig.play(CAST);
+    rig.queue_cast(hold(HOLD), Some(RELEASE));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(HOLD));
+
+    // A start that replaces a cast re-picks first (`0x805392`).
+    let mut rig = Rig::new();
+    rig.play(CAST);
+    rig.seq += 1;
+    ALWAYS.stamp_at(rig.app.world_mut(), rig.unit, rig.seq);
+    rig.queue_cast(hold(HOLD), Some(CAST));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(HOLD));
+
+    // A runner's torso keeps it, and its end leaves the torso free (`0x737dbf`).
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.play(CAST);
+    rig.queue_cast(hold(HOLD), Some(CAST));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(CAST)));
+    rig.end_torso();
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), None));
+}
+
+/// A start anim plays at once over anything, the cast kit's anim too (`0x73b1ef`-`0x73b20c`), for one
+/// pass, whose end picks the kit's anim (`0x73bc77`, `0x724330`), or none where it names none
+/// (`0x722597`).
+#[test]
+fn a_start_anim_plays_at_once_then_the_hold() {
+    for (anim_id, after) in [(HOLD, HOLD), (0, STAND)] {
+        for live in [WAVE, CAST] {
+            let mut rig = Rig::new();
+            rig.play(live);
+            rig.casts(CastHold {
+                start_anim: Some(KICK),
+                ..hold(anim_id)
+            });
+            assert_eq!(rig.base(), Some(KICK), "over {live}");
+            rig.run(800);
+            assert_eq!(rig.base(), Some(KICK), "to its end");
+            rig.run(500);
+            assert_eq!(rig.base(), Some(after), "over {live}");
+        }
+    }
+}
+
+/// A precast obeys the lock (`0x7386a1`) and the arrival order (`0x73b389`): under a Knockdown it is
+/// lost, and a later kit has the base.
+#[test]
+fn a_precast_obeys_the_lock_and_the_arrival_order() {
+    let mut rig = Rig::new();
+    rig.play(KNOCKDOWN);
+    rig.casts(hold(HOLD));
+    assert_eq!(rig.base(), Some(KNOCKDOWN));
+    for precast_last in [false, true] {
+        let mut rig = Rig::new();
+        if precast_last {
+            rig.queue(SPECIAL, false);
+        }
+        rig.queue_cast(hold(HOLD), None);
+        if !precast_last {
+            rig.queue(SPECIAL, false);
+        }
+        rig.app.update();
+        let want = if precast_last { HOLD } else { SPECIAL };
+        assert_eq!(rig.base(), Some(want));
+    }
+}
+
+/// A standing caster's hold goes to its torso as it runs off (`0x738c77`), and comes back to the base
+/// as it stops (`0x739067`).
+#[test]
+fn a_hold_follows_its_caster_between_the_base_and_the_torso() {
+    let mut rig = Rig::new();
+    rig.casts(hold(HOLD));
+    rig.moves(move_flags::FORWARD);
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(HOLD)));
+    rig.moves(MoveFlags::empty());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
+}
+
+/// A channel's kit only re-picks (`0x73b34b`): the movement and the fall are ahead of its hold
+/// (`0x7245a5`, `0x7245b9`), so a runner's torso gets none and a channeler that runs off drops it, a
+/// cast anim aside (`0x739010`); a swimmer at rest is offered it on its torso.
+#[test]
+fn a_channels_hold_never_goes_to_a_movers_torso() {
+    let channels = |anim_id| {
+        (
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL, 20793),
+            ])),
+            hold(anim_id),
+        )
+    };
+    for id in [HOLD, RELEASE] {
+        let mut rig = Rig::new();
+        rig.moves(move_flags::FORWARD);
+        rig.insert(channels(id));
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), None), "{id}");
+        rig.moves(MoveFlags::empty());
+        rig.app.update();
+        assert_eq!(rig.base(), Some(id), "the stop picks it");
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        let lifted = (id == RELEASE).then_some(RELEASE);
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), lifted));
+    }
+    let mut rig = Rig::new();
+    rig.moves(move_flags::SWIMMING);
+    rig.insert(channels(HOLD));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(SWIM_IDLE), Some(HOLD)));
 }
 
 /// A pose's stand state, its loop and its way up.

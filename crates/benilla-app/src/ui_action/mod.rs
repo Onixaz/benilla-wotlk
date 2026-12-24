@@ -249,6 +249,28 @@ impl Spells {
         self.cast_time_unclamped_ms(def, caster_level, mods).max(0) as u32
     }
 
+    /// Whether a caster's own cast-time getter gives more than 0: a unit's (`0x71ad20`), for which a
+    /// ranged slot always does, or a player's (`0x6d68d0`), which adds 500 ms to one (`0x6d69d0`) and
+    /// `mods` for our own (`0x6d696e`). Haste scales a time and never ends it.
+    pub(crate) fn has_cast_time(
+        &self,
+        def: &benilla_formats::SpellDisplay,
+        caster_level: u32,
+        player: bool,
+        mods: Option<&crate::spell::SpellModifiers>,
+    ) -> bool {
+        let ranged = def.attributes & 0x2 != 0;
+        if ranged && !player {
+            return true;
+        }
+        let row = self.cast_times.get(def.casting_time_index);
+        let mut time = row.map_or(0, |r| r.resolved_ms(caster_level, def.base_level));
+        if let Some(mods) = mods {
+            time = mods.apply(def, crate::spell::OP_CAST_TIME, time);
+        }
+        time.saturating_add(if ranged { 500 } else { 0 }) > 0
+    }
+
     /// The learned spell the spell book's learn hook keeps for an `Effect[0]` (`0x5420a5`), each
     /// learn overwriting it, so the book's last in ascending id order.
     pub(crate) fn learned_with_effect(&self, learned: &BTreeSet<u32>, effect: u32) -> Option<u32> {

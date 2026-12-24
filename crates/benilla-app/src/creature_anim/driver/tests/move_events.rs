@@ -1720,8 +1720,8 @@ fn a_precast_kit_shows_at_once_on_a_faller() {
         (false, MoveFlags::empty(), 5, Some(54)),
         (false, move_flags::FORWARD, 5, Some(54)),
         (true, MoveFlags::empty(), 40, None),
-        // A moving hold goes to the torso.
-        (true, move_flags::FORWARD, 40, Some(54)),
+        // The fall is ahead of the hold whatever moves (`0x7245a5`).
+        (true, move_flags::FORWARD, 40, None),
     ] {
         let (mut app, host, anim) = body(Body::Watched);
         moves(&mut app, host, move_flags::FORWARD, 7.0);
@@ -1748,6 +1748,10 @@ fn a_precast_kit_shows_at_once_on_a_faller() {
                 spell_id: SPELL,
             },
         ));
+        // A channel's kit is no play of its own (`0x73b34b`).
+        if !channels {
+            app.world_mut().write_message(precast_of(anim, 54, 7));
+        }
         for _ in 0..3 {
             app.update();
             let shows = (clip(&app, anim), torso(&app, anim));

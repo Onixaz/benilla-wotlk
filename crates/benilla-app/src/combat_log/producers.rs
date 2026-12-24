@@ -161,29 +161,19 @@ impl LogCtx<'_, '_> {
         }
     }
 
-    /// The spell's cast time (`0x71ad20`, the player's `0x6d68d0`) is nonzero: a ranged spell
-    /// always, else the level-scaled row, the player's own after its cast-time modifiers.
+    /// The caster's own cast-time getter gives more than 0 ([`crate::ui_action::Spells::has_cast_time`]).
     fn has_cast_time(&self, caster: u64, d: &SpellDisplay) -> bool {
-        if d.attributes & 0x2 != 0 {
-            return true;
-        }
-        let Some(spells) = self.spells.as_deref() else {
-            return false;
-        };
-        let Some(row) = spells.cast_times.get(d.casting_time_index) else {
-            return false;
-        };
-        let level = self
-            .store(caster)
-            .and_then(|s| s.0.unit_level())
-            .unwrap_or(0);
-        let mut time = row.resolved_ms(level, d.base_level);
-        if self.me() == Some(caster) {
-            if let Some(mods) = self.spell_mods.as_deref() {
-                time = mods.apply(d, crate::spell::OP_CAST_TIME, time);
-            }
-        }
-        time > 0
+        let store = self.store(caster);
+        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
+        let own = self.me() == Some(caster);
+        let player = own
+            || store.is_some_and(|s| {
+                s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
+            });
+        let mods = self.spell_mods.as_deref().filter(|_| own);
+        self.spells
+            .as_deref()
+            .is_some_and(|s| s.has_cast_time(d, level, player, mods))
     }
 
     /// A periodic heal's duration past 30 s floats nothing over the player (`0x750860`).

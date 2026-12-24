@@ -130,8 +130,8 @@ pub(crate) struct PickKey {
     /// The state emote (`0x73f4d9`). The interact target's set and clear (`0x51fdaf`, `0x518db0`)
     /// force an event directly, whatever the emote state does.
     state_anim: Option<u16>,
-    /// The cast and channel pin: the channel change (`0x73eb50`), the cast state clear
-    /// (`0x7fec7a`) and the kit play (`0x73b34b`).
+    /// The hold: a channel's kit play (`0x73b34b`) and either one's end (`0x73ecdc`, `0x7fec7a`). A
+    /// precast's start is a play of its own (`0x73b389`), no re-pick.
     cast: Option<(u16, u8, u64)>,
     cast_start: Option<u16>,
     casting_over_movement: bool,
@@ -167,16 +167,6 @@ impl PickKey {
             && drv
                 .gait
                 .is_some_and(|g| oneshot_finished(player, f.anims, g, f.catalog));
-        // A precast in a fall is its own play (`0x73b389`), no re-pick, and its pin waits for the
-        // landing's; a channel's kit re-picks at once (`0x73b34b`).
-        let channels = f.cast_hold.is_some() && !f.precast;
-        let (cast, cast_start) = drv.pick_key.filter(|_| f.falls && !channels).map_or_else(
-            || {
-                let hold = f.cast_hold.map(|h| (h.anim_id, h.play.0, h.seq));
-                (hold, f.cast_start)
-            },
-            |p| (p.cast, p.cast_start),
-        );
         Self {
             moves: drv.moves.count,
             flying: f.mv.flying,
@@ -184,8 +174,8 @@ impl PickKey {
             special: f.special,
             ranged: f.wielded.and_then(|w| w.ranged),
             state_anim: state_anim(f),
-            cast,
-            cast_start,
+            cast: f.cast_hold.map(|h| (h.anim_id, h.play.0, h.seq)),
+            cast_start: f.cast_start,
             casting_over_movement: f.casting_over_movement,
             loot_flag: f.loot_flag,
             mounted: f.mounted,
@@ -519,7 +509,15 @@ pub(super) fn run(
     // The re-pick events this frame: a changed input re-picks (`0x73ac30`), else the pick holds.
     let key = PickKey::of(&f, drv, player);
     // An end is the event, not the play after it.
+    let precast_on = f.precast && f.cast_hold.is_some();
     let prev_key = drv.pick_key.map(|p| PickKey {
+        cast: if precast_on { key.cast } else { p.cast },
+        cast_start: if precast_on {
+            key.cast_start
+        } else {
+            p.cast_start
+        },
+        casting_over_movement: p.casting_over_movement || precast_on && key.casting_over_movement,
         base_done: p.base_done && key.base_done,
         ranged: if draws_ranged { p.ranged } else { key.ranged },
         ..p
@@ -1182,16 +1180,11 @@ pub(super) fn run(
                 // The stationary cast/channel pin (`[unit+0xb4]`), full-body over the Ready and
                 // state-emote idles; a held cast splits onto the torso on `0x2e0000f`
                 // (`0x723fe0`), never the turn bits, so a turning caster keeps the pin.
-                // A whole-body model has no torso split, so a moving cast's own play takes the base
-                // (`0x738aa8`) until the next event re-picks the gait.
-                let whole_body_cast =
-                    drv.arm.whole_body() && prev_key.is_some_and(|k| k.cast != key.cast);
                 let hold_cands;
                 let cands: &[u16] = match cast_hold {
                     Some(h)
                         if !mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)
-                            || casting_over_movement
-                            || whole_body_cast =>
+                            || casting_over_movement =>
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);

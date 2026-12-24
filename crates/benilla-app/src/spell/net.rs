@@ -2019,6 +2019,20 @@ fn spell_start(
         // Our sent trajectory cast sets no state and plays no precast at its start: `0x8053cd`
         // skips a trajectory-marked cast, whose visuals played at the press.
         let trajectory = local_trajectory.is_some_and(|l| l.has(e, spell_id));
+        // The start clears another cast's state first (`0x805392`, `0x80545c`).
+        let replaces = !trajectory
+            && casting
+                .get(e)
+                .is_ok_and(|held| held.spell_id != spell_id && (held.hidden || shows_bar));
+        if replaces {
+            cast_events.write(CastEvent {
+                entity: e,
+                spell_id,
+                kind: CastEventKind::Replaced,
+                cast_count,
+                seq,
+            });
+        }
         // Whether this start sets the state, and with it plays the precast.
         let visuals = match casting.get(e).ok().copied() {
             _ if trajectory => false,
@@ -4310,7 +4324,11 @@ mod tests {
         hold(&mut app, 133, 0, true);
         start(&mut app, 6, 6136, 0);
         assert_eq!(held(&app), Some((6136, 6, false)));
-        assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: true }]);
+        let replaced = [
+            CastEventKind::Replaced,
+            CastEventKind::Start { visuals: true },
+        ];
+        assert_eq!(edges(&mut app), replaced);
         // Over a started state the instant sets nothing and plays no precast.
         start(&mut app, 7, 116, 0);
         assert_eq!(held(&app), Some((6136, 6, false)));

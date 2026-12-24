@@ -118,6 +118,29 @@ fn catalog() -> AnimData {
     ]))
 }
 
+/// A timed cast's start: the hold it offers, and its precast's own play.
+fn starts(app: &mut App, unit: Entity, hold: CastHold) {
+    app.world_mut().entity_mut(unit).insert(hold);
+    let id = hold.start_anim.unwrap_or(hold.anim_id);
+    let mut play = precast_of(unit, id, hold.seq);
+    play.play = hold.play;
+    if hold.start_anim.is_some() {
+        play.kind = super::super::PrecastKind::Start;
+    }
+    app.world_mut().write_message(play);
+}
+
+/// The play of a timed precast's anim (`0x73b389`).
+fn precast_of(entity: Entity, anim_id: u16, seq: u64) -> super::super::PrecastAnim {
+    super::super::PrecastAnim {
+        entity,
+        anim_id,
+        seq,
+        play: Default::default(),
+        kind: super::super::PrecastKind::Hold { cast_kit: None },
+    }
+}
+
 /// A bare `app.update()`'s clock step: nonzero, since a zero delta never ticks a transition.
 const FRAME_STEP: std::time::Duration = std::time::Duration::from_millis(1);
 
@@ -157,7 +180,7 @@ fn app() -> App {
         .add_message::<crate::creature_anim::SwingSlowdown>()
         .add_message::<EmoteAnim>()
         .add_message::<super::super::BaseAnimRecompute>()
-        .add_message::<super::super::BaseRearm>()
+        .add_message::<super::super::PrecastAnim>()
         .add_message::<WoundAnim>()
         .add_message::<SheathRequest>()
         .add_message::<SheathSwapMessage>();
@@ -283,14 +306,18 @@ fn stationary_cast_hold_stows_an_engaged_casters_weapon() {
     app.update();
     assert_eq!(sheath(&app), Some(1), "engaged Ready idle draws");
 
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20793,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        },
+    );
     app.update();
     assert_eq!(sheath(&app), Some(0), "the cast hold stows the staff");
 
@@ -380,14 +407,18 @@ fn moving_cast_hold_keeps_its_stow_between_plays() {
     app.update();
     assert_eq!(sheath(&app), Some(1), "engaged runner draws");
 
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20793,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        },
+    );
     app.update();
     assert_eq!(sheath(&app), Some(0), "the masked hold's retake stows");
 
@@ -578,14 +609,18 @@ fn cast_hold_stows_even_when_the_model_lacks_the_spell_anims() {
     app.update();
     assert_eq!(sheath(&app), Some(1), "engaged Ready draws");
 
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20792,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20792,
+        },
+    );
     app.update();
     assert_eq!(
         sheath(&app),
@@ -2650,6 +2685,7 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
             },
         ))
         .id();
+    app.world_mut().write_message(precast_of(unit, 51, 1));
     app.update();
     assert!(
         app.world()
@@ -2989,17 +3025,21 @@ fn a_step_off_re_picks_as_on_the_ground_until_its_fall_is_far() {
     app.update();
     app.update();
     assert_eq!(gait(&app), Some(0), "the fall's start is no event");
-    app.world_mut().entity_mut(unit).insert(CastHold {
-        ranged: false,
-        start_anim: None,
-        seq: 0,
-        play: Default::default(),
-        anim_id: 51,
-        spell_id: 20793,
-    });
+    starts(
+        &mut app,
+        unit,
+        CastHold {
+            ranged: false,
+            start_anim: None,
+            seq: 0,
+            play: Default::default(),
+            anim_id: 51,
+            spell_id: 20793,
+        },
+    );
     app.update();
     app.update();
-    assert_eq!(gait(&app), Some(51), "the cast's re-pick takes its pin");
+    assert_eq!(gait(&app), Some(51), "the cast's own play");
     app.world_mut()
         .entity_mut(unit)
         .insert(MovementState::default());
@@ -5538,14 +5578,18 @@ mod base_anim_lock {
             e.insert(walk(move_flags::FORWARD));
             app.update();
             assert_eq!(gait_of(&app, unit), Some(4));
-            app.world_mut().entity_mut(unit).insert(CastHold {
-                ranged: false,
-                start_anim: None,
-                seq: 0,
-                play: Default::default(),
-                anim_id,
-                spell_id: 20793,
-            });
+            starts(
+                &mut app,
+                unit,
+                CastHold {
+                    ranged: false,
+                    start_anim: None,
+                    seq: 0,
+                    play: Default::default(),
+                    anim_id,
+                    spell_id: 20793,
+                },
+            );
             app.update();
             app.update();
             assert_eq!(gait_of(&app, unit), Some(anim_id), "the cast's own play");
@@ -6325,8 +6369,7 @@ fn a_cast_end_rearm_restarts_the_running_cast_anim() {
         app.update(); // settle: Stand holds bone 0
         let go = |app: &mut App, seq: u64| {
             if rearm {
-                app.world_mut()
-                    .write_message(super::super::BaseRearm { entity: unit, seq });
+                super::super::RepickBy::ALWAYS.stamp_at(app.world_mut(), unit, seq);
             }
             app.world_mut().write_message(EmoteAnim {
                 entity: unit,
@@ -6596,14 +6639,18 @@ fn a_cast_during_the_latch_does_not_pick_its_kit_anim() {
     let pick = |stage: u8| {
         let mut app = app();
         let unit = eater(&mut app);
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: 51,
-            spell_id: 20793,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: 51,
+                spell_id: 20793,
+            },
+        );
         app.update();
         assert_eq!(
             drv_of(&app, unit).gait,
@@ -8122,14 +8169,18 @@ fn an_outranking_vehicle_keeps_its_precast_over_movement() {
     for (vehicle, want) in [(0x1_0000, PRECAST), (0, 5)] {
         let mut app = app();
         let unit = thrower(&mut app, vehicle);
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: PRECAST,
-            spell_id: 66456,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: PRECAST,
+                spell_id: 66456,
+            },
+        );
         app.update();
         assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
         drive(&mut app, unit);
@@ -8188,14 +8239,18 @@ fn a_cast_hold_waits_out_the_latched_cast_anim_and_follows_it_at_once() {
     for self_player in [false, true] {
         let mut app = app();
         let unit = plain_caster(&mut app, self_player);
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: PRECAST,
-            spell_id: 66456,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: PRECAST,
+                spell_id: 66456,
+            },
+        );
         app.update();
         assert_eq!(driver(&app, unit).playing(), (Some(PRECAST), None));
         throw(&mut app, unit, super::super::AnimPlayFlags::LATCHES);
@@ -9728,14 +9783,18 @@ fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
         app.update();
         assert_eq!(sheath(&app), Some(1), "drawn while standing");
         // ReadySpellDirected (51) carries WeaponFlags `&4`: the play's reconcile force-stows.
-        app.world_mut().entity_mut(unit).insert(CastHold {
-            ranged: false,
-            start_anim: None,
-            seq: 0,
-            play: Default::default(),
-            anim_id: 51,
-            spell_id: 20793,
-        });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: 51,
+                spell_id: 20793,
+            },
+        );
         app.update();
         let want = if flagged { 1 } else { 0 };
         assert_eq!(
@@ -11299,21 +11358,24 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             235,
         ),
         (
-            "cast hold (0x73eb50, 0x7fec7a)",
+            "a channel's hold (0x73eb50, 0x73b34b)",
             None,
             Box::new(move |app, unit| {
-                app.world_mut().entity_mut(unit).insert(cast(None));
+                let channel = benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert((alive_store(&[(channel, 1)]), cast(None)));
             }),
             0,
             32,
         ),
         (
-            "precast start anim (0x73bc77)",
+            "a precast start's own play (0x73b202)",
             Some(Box::new(move |app, unit| {
-                app.world_mut().entity_mut(unit).insert(cast(Some(33)));
+                starts(app, unit, cast(Some(33)));
             })),
             Box::new(move |app, unit| {
-                app.world_mut().entity_mut(unit).insert(cast(Some(34)));
+                starts(app, unit, cast(Some(34)));
             }),
             33,
             34,
@@ -11774,10 +11836,7 @@ fn a_cast_clear_kit_with_no_casting_hold_re_picks_over_the_one_shot() {
         app.world().entity(unit).get::<CastHold>().is_none(),
         "no cast hold"
     );
-    app.world_mut().write_message(super::super::BaseRearm {
-        entity: unit,
-        seq: 1,
-    });
+    super::super::RepickBy::ALWAYS.stamp_at(app.world_mut(), unit, 1);
     app.update();
     assert_eq!(
         gait_of(&app, unit),
