@@ -78,6 +78,8 @@ pub(crate) enum SpellKitSound {
         entity: Entity,
         kit_sound: u32,
         spell_id: u32,
+        /// The `SpellVisualKit` that plays it, which a kit clear matches.
+        kit_id: u32,
         hold: Option<LoopHold>,
     },
     /// The unit's precast effects end, of `spell_id` or of any spell (`0x7fec2f`).
@@ -87,13 +89,16 @@ pub(crate) enum SpellKitSound {
     },
     /// Every effect of the spell on the unit ends (`0x743b40` with force 1).
     EndSpell { entity: Entity, spell_id: u32 },
+    /// Every effect of the kit on the unit ends, of any spell (`0x744ca0`): the old channel
+    /// object's (`0x73a557`).
+    EndKit { entity: Entity, kit_id: u32 },
     /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
     /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound; a flight's targeting
-    /// kit loops (`0x745454`) as `hold`'s effect until it ends.
+    /// kit loops (`0x745454`) as `hold`'s effect, by unit, spell and kit, until it ends.
     PlayAt {
         pos: Vec3,
         kit_sound: u32,
-        hold: Option<(Entity, u32, LoopHold)>,
+        hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
 
@@ -176,6 +181,8 @@ pub(crate) struct FxSlot {
     pub(crate) attach: Option<benilla_formats::ModelAttach>,
     /// Kit flag `0x200`: its particles and ribbons keep their own alpha (`0x74483a`).
     pub(crate) own_alpha: bool,
+    /// The kit that plays it, which a kit clear matches (`0x744ca0`); 0 for an effect of no kit.
+    pub(crate) kit_id: u32,
     /// The kit's anim, which the effect carries in the unit's effect list (`0x71f591`).
     pub(crate) kit_anim: Option<super::KitAnim>,
 }
@@ -373,9 +380,10 @@ mod list_clear_tests {
 }
 
 /// The clear of one kit's effects on a unit (`0x744bd0`), the precast kit's at a cast's end
-/// (`0x7fec2f`) and a missile's targeting kit at its flight's end (`0x6ff410`); consumed by
-/// `crate::entities::chain_beam` for persistent beams and `crate::aura_visual` for anim-rate
-/// effects.
+/// (`0x7fec2f`), a missile's targeting kit at its flight's end (`0x6ff410`) and
+/// the channel spell's kits on the old channel object (`0x73a557`); consumed by
+/// `crate::entities::spell_fx` for models, `crate::entities::chain_beam` for persistent beams and
+/// `crate::aura_visual` for anim-rate effects.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KitEffectClear {
     pub(crate) entity: Entity,
@@ -717,7 +725,7 @@ fn play_point_targeting_kit(
         sounds.write(SpellKitSound::PlayAt {
             pos: at,
             kit_sound,
-            hold: Some((caster, spell_id, LoopHold::Targeting(0))),
+            hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
 }
@@ -735,6 +743,7 @@ fn resolve_kit_effects(visuals: &SpellVisualCatalog, kit: &VisualKit) -> Vec<FxS
             scale: 1.0,
             attach,
             own_alpha,
+            kit_id: kit.id,
             kit_anim,
         })
     };
@@ -761,6 +770,7 @@ fn precast_missile_slot(visuals: &SpellVisualCatalog, stages: &VisualStages) -> 
         scale: 1.0,
         attach: None,
         own_alpha: false,
+        kit_id: 0,
         kit_anim: None,
     })
 }
@@ -1412,6 +1422,7 @@ fn play_kit(
             entity,
             kit_sound,
             spell_id,
+            kit_id: kit.id,
             hold: play.loop_hold(),
         });
     }
@@ -2277,8 +2288,8 @@ fn play_impact(
     }
 }
 
-/// A cast's end clears its precast kit's effects on the caster, of any spell (`0x7fecc0`, `0x7fec2f`).
-fn clear_precast_kit(
+/// Clear the kit's effects of any spell at cast end or channel retarget (`0x7fec2f`, `0x73a557`).
+fn clear_visual_kit(
     clears: &mut MessageWriter<KitEffectClear>,
     entity: Entity,
     kit: Option<&VisualKit>,
@@ -2409,6 +2420,7 @@ fn play_precast_kit(
             entity,
             kit_sound,
             spell_id,
+            kit_id: kit.id,
             hold: Some(LoopHold::Precast),
         });
     }
@@ -2473,6 +2485,7 @@ fn play_channel_kit(
             entity,
             kit_sound,
             spell_id,
+            kit_id: kit.id,
             hold: Some(LoopHold::State),
         });
     }
@@ -2538,6 +2551,13 @@ type CastUnit = (
     Has<crate::net::SelfPlayer>,
 );
 
+/// Each unit's channel spell and object as last read, and the guid lookup for the old object.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct ChannelPoll<'w, 's> {
+    previous: Local<'s, EntityHashMap<(u32, Option<u64>)>>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+}
+
 /// The cast-edge router: wire [`CastEvent`]s and the public channel field → animation intents.
 ///
 /// - Start: the precast kit's anim becomes the [`CastHold`] (stage 4) and its sound rings.
@@ -2568,7 +2588,7 @@ pub(super) fn route_cast_visuals(
         Query<&CastHold>,
         Query<(Entity, &ObjectStore), (Changed<ObjectStore>, Without<ItemObject>)>,
     ),
-    mut channel_cache: Local<EntityHashMap<u32>>,
+    mut channels: ChannelPoll,
 ) {
     let (Some(visuals), Some(spells)) = (visuals.as_deref(), spells.as_deref()) else {
         return; // no client data
@@ -2888,7 +2908,7 @@ pub(super) fn route_cast_visuals(
                     |s| s.precast,
                     || weapon_src.caster(ev.entity),
                 );
-                clear_precast_kit(kit_clears, ev.entity, kit.as_ref());
+                clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
                 // A ranged-slot GO redraws ranged before the cast kit (gate `Attributes & 0x2`,
                 // stages 0 and 4): what redraws a bow an emote lowered.
                 if spells
@@ -3077,7 +3097,7 @@ pub(super) fn route_cast_visuals(
                     |s| s.precast,
                     || weapon_src.caster(ev.entity),
                 );
-                clear_precast_kit(kit_clears, ev.entity, kit.as_ref());
+                clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
             }
         }
     }
@@ -3353,14 +3373,42 @@ pub(super) fn route_cast_visuals(
     // `MSG_CHANNEL_*` do not); a cleared field drops the hold even with no other wire trace.
     for (entity, store) in &changed {
         let cur = store.0.unit_channel_spell();
-        let prev = channel_cache.get(&entity).copied().unwrap_or(0);
-        if cur == prev {
+        let object = store.0.unit_channel_object();
+        let (prev, old) = channels.previous.get(&entity).copied().unwrap_or_default();
+        // The values callback watches the GUID and spell together (`0x741f50`, 12 bytes).
+        if (cur, object) == (prev, old) {
             continue;
         }
-        if cur == 0 {
-            channel_cache.remove(&entity);
+        if (cur, object) == (0, None) {
+            channels.previous.remove(&entity);
         } else {
-            channel_cache.insert(entity, cur);
+            channels.previous.insert(entity, (cur, object));
+        }
+        // Clear the previous object's state, impact and both impact variants (`0x73a557`-`0x73a592`).
+        if prev != 0 && store.is_unit() {
+            let target = old.and_then(|guid| channels.index.as_ref()?.0.get(&guid).copied());
+            if let (Some(target), Some(stages)) =
+                (target, resolve_stages(spells, &visuals.0, prev, || None))
+            {
+                for id in [
+                    stages.state,
+                    stages.impact,
+                    stages.caster_impact,
+                    stages.target_impact,
+                ] {
+                    if id != 0 {
+                        clear_visual_kit(kit_clears, target, visuals.0.kit(id));
+                        // The effects' looping sounds stop with them (`0x6f885d`).
+                        out.sounds.write(SpellKitSound::EndKit {
+                            entity: target,
+                            kit_id: id,
+                        });
+                    }
+                }
+            }
+        }
+        if cur == prev {
+            continue;
         }
         // The old spell's effects are cleared and its aura slots unarmed, either way (`0x73eb50`).
         if prev != 0 {
@@ -3404,7 +3452,7 @@ pub(super) fn route_cast_visuals(
         }
     }
     // Streamed units despawn on range-out; drop their cache rows.
-    channel_cache.retain(|e, _| units.contains(*e));
+    channels.previous.retain(|e, _| units.contains(*e));
 }
 
 /// One aura slot as the applied core keeps it (`unit+0xedc`): the slot's live spell and effect
@@ -3989,6 +4037,7 @@ pub(crate) fn arm_aura_state_fx(
                 entity,
                 kit_sound,
                 spell_id,
+                kit_id: kit.id,
                 hold: Some(LoopHold::State),
             });
         }
@@ -4082,6 +4131,7 @@ pub(super) fn arm_loot_fx(
                     scale: 1.0,
                     attach: None,
                     own_alpha: false,
+                    kit_id: 0,
                     kit_anim: None,
                 }],
             });
@@ -4255,6 +4305,7 @@ pub(super) fn arm_go_loot_fx(
                     scale,
                     attach: None,
                     own_alpha: false,
+                    kit_id: 0,
                     kit_anim: None,
                 }],
             });
@@ -4323,6 +4374,7 @@ pub(super) fn arm_unit_edge_fx(
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         });
@@ -4366,6 +4418,7 @@ pub(super) fn arm_mount_poof_fx(
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         });
@@ -4419,6 +4472,7 @@ fn hardcoded_one_shot(visuals: &SpellVisuals, entity: Entity, name: &str) -> Opt
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }],
     })

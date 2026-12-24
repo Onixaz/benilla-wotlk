@@ -184,6 +184,7 @@ pub(super) fn fire_breath(
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         });

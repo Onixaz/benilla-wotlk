@@ -74,9 +74,21 @@ pub(crate) struct AreaSpiritHealer {
     /// Written only by the healer set, [`Self::store_healer`].
     healer: Option<u64>,
     deadline: Option<Instant>,
+    /// The clock a test holds still, so a loaded machine reads the same seconds.
+    #[cfg(test)]
+    pub(crate) test_now: Option<Instant>,
 }
 
 impl AreaSpiritHealer {
+    /// The clock the wave is armed and read by (`0x524b35`, `0x516b9e`).
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
+        Instant::now()
+    }
+
     /// `SMSG_AREA_SPIRIT_HEALER_TIME` after its poll (`0x524b10`): arms the clock only for the held healer and a positive time; whether it did, so `AREA_SPIRIT_HEALER_IN_RANGE` fires.
     pub(crate) fn on_time(&mut self, healer: u64, ms: u32, now: Instant) -> bool {
         let arms = self.healer == Some(healer) && ms as i32 > 0;
@@ -429,7 +441,10 @@ mod net {
         }
         let arms = world
             .get_non_send_resource_mut::<AreaSpiritHealer>()
-            .is_some_and(|mut s| s.on_time(healer, ms, std::time::Instant::now()));
+            .is_some_and(|mut s| {
+                let now = s.now();
+                s.on_time(healer, ms, now)
+            });
         if let (true, Some(mut ui)) = (arms, world.get_resource_mut::<UiEvents>()) {
             ui.fire("AREA_SPIRIT_HEALER_IN_RANGE", Vec::new());
         }

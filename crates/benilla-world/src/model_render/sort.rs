@@ -14,13 +14,19 @@
 //! for particles, the model's for ribbons. A full tie draws batches, then ribbons, then particles.
 //!
 //! Bevy sorts `Transparent3d` by each draw's own bound centre, so after the queue this pass gives
-//! every M2 batch's and effect's item the distance its key ranks at: the model's or the batch's view depth,
-//! plus its rank inside the model in [`RANK_STEP`]s.
+//! every M2 batch's and effect's item the distance its key ranks at: the model's or the batch's
+//! view depth, plus its rank inside the model in [`RANK_STEP`]s. Two lists of the reference draw
+//! before that one, so what is on them ranks a rung below it:
+//!
+//! - the eye's far side of the water plane (`0x4f916b`), at [`FAR_SIDE_BIAS`];
+//! - a layer over a solid base ([`BatchSort::over_solid`]), which at full alpha is in the opaque
+//!   list (`0x821f52`-`0x821f68`), ordered there by layer (`0x81ead0`), at [`SOLID_LAYERS`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use benilla_formats::{BatchSort, RenderSubmesh};
 use bevy::core_pipeline::core_3d::Transparent3d;
+use bevy::mesh::MeshTag;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_phase::{sort_phase_system, DrawFunctions, ViewSortedRenderPhases};
@@ -28,11 +34,17 @@ use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
+use crate::doodad_anim::MatAnim;
 use crate::particles::render::{DrawEffects, EffectMeta};
+use crate::sky_order::{FAR_SIDE_BIAS, SOLID_LAYERS};
+use crate::straddle::StraddleTwinOf;
 
 /// Yards between two ranks inside one model: [`super::BATCH_ORDER_SORT_EPS`], over f32 noise at
 /// 500 yd and under the owner-last rung's 1-yd floor for the model's effects.
 const RANK_STEP: f32 = super::BATCH_ORDER_SORT_EPS;
+
+/// [`RANK_STEP`] on the two lower rungs: one f32 ulp there (2⁻⁸), where 1e-3 rounds away.
+const RUNG_RANK_STEP: f32 = 0.003_906_25;
 
 /// An M2 batch's transparent key and the model instance it ranks within.
 #[derive(Component, Clone, Copy, Debug)]
@@ -110,6 +122,7 @@ struct ExtractedM2Sort {
     /// On a spherical billboard bone, the scaled WoW offset from the pivot, which [`Self::center`]
     /// then holds, to the sort centre: X toward the eye, Y right, Z up ([`Self::center_in`]).
     facing: Option<Vec3>,
+    list: List,
 }
 
 impl ExtractedM2Sort {
@@ -124,6 +137,37 @@ impl ExtractedM2Sort {
     }
 }
 
+/// The reference's list a batch in the transparent phase draws in, first to last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum List {
+    /// A layer over a solid base at full alpha: the opaque list.
+    Solid,
+    /// The eye's far side of the water plane, before the water.
+    Far,
+    /// The near side, after it.
+    Near,
+}
+
+impl List {
+    /// `full` is whether the batch's whole alpha is at least 0.99999.
+    fn of(key: &BatchSort, full: bool, far: bool) -> Self {
+        match (key.over_solid && full, far) {
+            (true, _) => List::Solid,
+            (false, true) => List::Far,
+            (false, false) => List::Near,
+        }
+    }
+
+    /// An effect's, by the water-side bias its lane gave it ([`EffectMeta::sort_of`]).
+    fn of_effect(bias: f32) -> Self {
+        if bias < 0.0 {
+            List::Far
+        } else {
+            List::Near
+        }
+    }
+}
+
 /// The visible M2 batches' keys by main-world entity: a mesh has no render-world entity of its
 /// own, so a `Transparent3d` item names its batch by [`MainEntity`].
 #[derive(Resource, Default)]
@@ -135,14 +179,23 @@ fn extract_m2_sort(
     // A parked part is never visible, so its tables are skipped whole.
     parts: Extract<
         Query<
-            (Entity, &ViewVisibility, &M2BatchSort, &GlobalTransform),
+            (
+                Entity,
+                &ViewVisibility,
+                &M2BatchSort,
+                &GlobalTransform,
+                Option<&MeshTag>,
+                Has<super::FarSideOfWater>,
+                Option<&StraddleTwinOf>,
+            ),
             Without<super::park::ParkedMesh>,
         >,
     >,
+    alphas: Extract<Query<&MatAnim>>,
     anchors: Extract<Query<&GlobalTransform>>,
 ) {
     sorts.0.clear();
-    for (entity, visibility, sort, transform) in &parts {
+    for (entity, visibility, sort, transform, tag, far, twin_of) in &parts {
         if !visibility.get() {
             continue;
         }
@@ -163,6 +216,12 @@ fn extract_m2_sort(
             ),
         };
         let scale = transform.affine().matrix3.x_axis.length();
+        // The tag holds the whole alpha in 64 steps, the sampler the batch's own exactly.
+        let full = !sort.key.over_solid
+            || !tag.is_some_and(|t| crate::mesh_tag::translucent(t.0))
+                && !alphas
+                    .get(twin_of.map_or(entity, |t| t.0))
+                    .is_ok_and(|a| super::is_partial_alpha(a.current));
         sorts.0.insert(
             MainEntity::from(entity),
             ExtractedM2Sort {
@@ -175,6 +234,7 @@ fn extract_m2_sort(
                     .key
                     .billboard_pivot
                     .map(|p| (Vec3::from(sort.key.center) - Vec3::from(p)) * scale),
+                list: List::of(&sort.key, full, far || twin_of.is_some()),
             },
         );
     }
@@ -183,6 +243,7 @@ fn extract_m2_sort(
 /// One M2 item's place: its index in the phase, its model, and its keys.
 struct Ranked {
     item: usize,
+    list: List,
     group: u64,
     sort_depth: f32,
     plane: i16,
@@ -193,7 +254,8 @@ struct Ranked {
     index: u16,
 }
 
-/// Rewrite the M2 batches' and their models' effects' distances in every view's transparent phase before it sorts.
+/// Rewrite the M2 batches' and their models' effects' distances in every view's transparent phase
+/// before it sorts.
 fn order_m2_transparent(
     views: Query<&ExtractedView>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
@@ -215,8 +277,9 @@ fn order_m2_transparent(
                 if let Some((s, bias)) = effects.sort_of(item.batch_range.start) {
                     ranked.push(Ranked {
                         item: i,
+                        list: List::of_effect(bias),
                         group: s.group,
-                        sort_depth: rangefinder.distance(&s.origin) + bias,
+                        sort_depth: rangefinder.distance(&s.origin),
                         plane: s.plane,
                         depth: s.center.distance_squared(eye),
                         kind: Some(s.kind),
@@ -248,6 +311,7 @@ fn order_m2_transparent(
             };
             ranked.push(Ranked {
                 item: i,
+                list: s.list,
                 group: s.group,
                 sort_depth,
                 plane: s.key.priority_plane.into(),
@@ -264,13 +328,17 @@ fn order_m2_transparent(
 }
 
 /// Order `ranked` and hand each item its distance: the reference's order inside one sort depth of
-/// one model is plane, element depth farther first, element type, layer, index, and each run of one model at one
-/// sort depth draws in it a [`RANK_STEP`] apart. Distances grow toward the eye, so ascending is
-/// back to front.
+/// one model is plane, element depth farther first, element type, layer, index, and each run of
+/// one model at one sort depth draws in it a [`RANK_STEP`] apart. Distances grow toward the eye, so
+/// ascending is back to front. The solid list has no depth: it runs by layer across every model.
 fn assign(ranked: &mut [Ranked], mut set: impl FnMut(usize, f32)) {
     ranked.sort_by(|a, b| {
-        a.group
-            .cmp(&b.group)
+        if (a.list, b.list) == (List::Solid, List::Solid) {
+            return (a.layer, a.group, a.index).cmp(&(b.layer, b.group, b.index));
+        }
+        a.list
+            .cmp(&b.list)
+            .then(a.group.cmp(&b.group))
             .then(a.sort_depth.total_cmp(&b.sort_depth))
             .then(a.plane.cmp(&b.plane))
             .then(b.depth.total_cmp(&a.depth))
@@ -281,10 +349,18 @@ fn assign(ranked: &mut [Ranked], mut set: impl FnMut(usize, f32)) {
     let mut rank = 0.0;
     for k in 0..ranked.len() {
         let r = &ranked[k];
-        let same_run =
-            k > 0 && ranked[k - 1].group == r.group && ranked[k - 1].sort_depth == r.sort_depth;
-        rank = if same_run { rank + RANK_STEP } else { 0.0 };
-        set(r.item, r.sort_depth + rank);
+        let same_run = k > 0 && {
+            let p = &ranked[k - 1];
+            p.list == r.list
+                && (r.list == List::Solid || p.group == r.group && p.sort_depth == r.sort_depth)
+        };
+        rank = if same_run { rank + 1.0 } else { 0.0 };
+        let distance = match r.list {
+            List::Solid => SOLID_LAYERS + rank * RUNG_RANK_STEP,
+            List::Far => r.sort_depth + FAR_SIDE_BIAS + rank * RUNG_RANK_STEP,
+            List::Near => r.sort_depth + rank * RANK_STEP,
+        };
+        set(r.item, distance);
     }
 }
 
@@ -321,6 +397,7 @@ mod tests {
             push: 0,
             material_layer: 0,
             index: 3,
+            over_solid: false,
             projected: false,
         };
         let mut main = MainWorld::default();
@@ -373,6 +450,7 @@ mod tests {
     ) -> Ranked {
         Ranked {
             item,
+            list: List::Near,
             group,
             sort_depth,
             plane,
@@ -448,6 +526,7 @@ mod tests {
                 push: 0,
                 material_layer: 0,
                 index: 1,
+                over_solid: false,
                 projected: false,
             },
             group: 1,
@@ -455,6 +534,7 @@ mod tests {
             center: pivot,
             radius: 0.343,
             facing: Some(Vec3::new(0.112, 0.0, 0.0)),
+            list: List::Near,
         };
         for eye in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::new(1.0, 0.8, -1.0)] {
             let eye = pivot + eye * 4.0;
@@ -487,5 +567,216 @@ mod tests {
         ]);
         assert_eq!((d[1], d[3]), (-20.0, -35.5));
         assert!(d[2] < d[0] && d[0] < -49.9, "{d:?}");
+    }
+
+    /// 12340 draws the far side of the water plane, the water, then the near side (`0x4f916b`,
+    /// `0x4f91b9`): a model's own order, its effects' places included, holds on either side, at any
+    /// distance.
+    #[test]
+    fn a_far_batch_draws_under_the_water_and_a_near_one_over_it() {
+        use crate::sky_order::{WATER_BIAS, WORLD_VIEW_Z_FLOOR};
+        for near_z in [-1.0, -50.0, WORLD_VIEW_Z_FLOOR] {
+            for bias in [FAR_SIDE_BIAS, 0.0] {
+                let list = List::of_effect(bias);
+                assert_eq!(list == List::Far, bias == FAR_SIDE_BIAS);
+                let on = |r: Ranked| Ranked { list, ..r };
+                let cloud = Ranked {
+                    kind: Some(EffectKind::Particles),
+                    ..item(4, 1, near_z, 3, 0.0, 0)
+                };
+                let d = order(vec![
+                    on(item(0, 1, near_z, 6, 0.0, 0)),
+                    on(item(1, 1, near_z, 1, 0.0, 1)),
+                    on(item(2, 1, near_z, 1, 0.0, 2)),
+                    on(item(3, 2, near_z - 5.0, 0, 0.0, 0)),
+                    on(cloud),
+                ]);
+                assert!(d[3] < d[1] && d[1] < d[2], "{list:?} {d:?}");
+                assert!(d[2] < d[4] && d[4] < d[0], "{list:?} {d:?}");
+                for x in d {
+                    // The water's own key is its rung plus its view depth.
+                    match list {
+                        List::Far => assert!(x < WATER_BIAS + WORLD_VIEW_Z_FLOOR, "{x}"),
+                        _ => assert!(x > WATER_BIAS, "{x}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Both of the classifier's outputs, a marked batch and a straddling batch's far half, reach
+    /// the pass on the far list.
+    #[test]
+    fn extraction_puts_a_marked_batch_and_a_waterline_twin_on_the_far_list() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::render::MainWorld;
+        let part = || {
+            (
+                M2BatchSort {
+                    key: BatchSort {
+                        model_depth: true,
+                        priority_plane: 0,
+                        center: [0.0; 3],
+                        billboard_pivot: None,
+                        radius: 1.0,
+                        push: 0,
+                        material_layer: 0,
+                        index: 0,
+                        over_solid: false,
+                        projected: false,
+                    },
+                    group: 7,
+                    origin: SortOrigin::Part,
+                },
+                ViewVisibility::default(),
+                GlobalTransform::IDENTITY,
+            )
+        };
+        let mut main = MainWorld::default();
+        let near = main.spawn(part()).id();
+        let far = main.spawn((part(), super::super::FarSideOfWater)).id();
+        let twin = main.spawn((part(), StraddleTwinOf(near))).id();
+        for e in [near, far, twin] {
+            use bevy::camera::visibility::SetViewVisibility;
+            let mut vis = main.get_mut::<ViewVisibility>(e).expect("spawned");
+            vis.set_visible();
+        }
+        let mut render = World::new();
+        render.init_resource::<M2Sorts>();
+        render.insert_resource(main);
+        render
+            .run_system_once(extract_m2_sort)
+            .expect("extract runs");
+        let sorts = &render.resource::<M2Sorts>().0;
+        let list = |e| sorts[&MainEntity::from(e)].list;
+        assert_eq!(
+            (list(near), list(far), list(twin)),
+            (List::Near, List::Far, List::Far)
+        );
+    }
+
+    /// A layer over a solid base draws before everything see-through, the far side included, by
+    /// layer whatever the depth, the plane or the model.
+    #[test]
+    fn solid_layers_draw_first_and_by_layer() {
+        let solid = |r: Ranked, layer: u16| Ranked {
+            list: List::Solid,
+            layer,
+            ..r
+        };
+        let d = order(vec![
+            solid(item(0, 1, -5.0, 0, 0.0, 7), 2),
+            solid(item(1, 1, -90.0, 3, 0.0, 3), 1),
+            solid(item(2, 2, -10.0, -4, 0.0, 9), 1),
+            solid(item(3, 1, -5.0, 0, 0.0, 4), 1),
+            Ranked {
+                list: List::Far,
+                ..item(4, 3, crate::sky_order::WORLD_VIEW_Z_FLOOR, -9, 0.0, 0)
+            },
+            item(5, 1, -5.0, -9, 0.0, 8),
+        ]);
+        assert!(d[1] < d[3] && d[3] < d[2] && d[2] < d[0], "{d:?}");
+        assert!(d[0] < d[4] && d[4] < d[5], "{d:?}");
+        // The painted sky is under it, so a layer shows through its base's cut-out holes.
+        assert!(d[1] > crate::sky_order::WMO_SKYBOX_BIAS);
+    }
+
+    /// The change of list at 0.99999, by the sampled alpha and by the instance's in the tag, and
+    /// the far side of a marked batch and of a waterline twin.
+    #[test]
+    fn a_batch_leaves_the_solid_list_below_full_alpha() {
+        use benilla_formats::{AlphaAnim, AlphaSeq, ScalarAnim};
+        let constant = |v: f32| {
+            let weight = Some(ScalarAnim {
+                period: 0.0,
+                step: true,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, v)],
+            });
+            AlphaAnim::new(vec![AlphaSeq {
+                color: None,
+                weight,
+            }])
+            .expect("a constant is worth carrying")
+        };
+        let key = |over_solid| BatchSort {
+            model_depth: true,
+            priority_plane: 0,
+            center: [0.0; 3],
+            billboard_pivot: None,
+            radius: 1.0,
+            push: 0,
+            material_layer: 1,
+            index: 1,
+            over_solid,
+            projected: false,
+        };
+        let list = |over_solid: bool, own: f32, instance: f32, far: bool| {
+            use bevy::ecs::system::RunSystemOnce;
+            use bevy::render::MainWorld;
+            let mut main = MainWorld::default();
+            let mut part = main.spawn((
+                M2BatchSort {
+                    key: key(over_solid),
+                    group: 7,
+                    origin: SortOrigin::Part,
+                },
+                ViewVisibility::default(),
+                GlobalTransform::IDENTITY,
+                MeshTag(crate::mesh_tag::with_alpha(0, instance)),
+                MatAnim::resting(std::sync::Arc::new(constant(own))),
+            ));
+            if far {
+                part.insert(crate::model_render::FarSideOfWater);
+            }
+            let part = part.id();
+            // The far half of a straddling batch reads its batch's alpha.
+            let twin = main
+                .spawn((
+                    M2BatchSort {
+                        key: key(over_solid),
+                        group: 7,
+                        origin: SortOrigin::Part,
+                    },
+                    ViewVisibility::default(),
+                    GlobalTransform::IDENTITY,
+                    MeshTag(crate::mesh_tag::with_alpha(0, instance)),
+                    StraddleTwinOf(part),
+                ))
+                .id();
+            for e in [part, twin] {
+                use bevy::camera::visibility::SetViewVisibility;
+                main.get_mut::<ViewVisibility>(e)
+                    .expect("spawned")
+                    .set_visible();
+            }
+            let mut render = World::new();
+            render.init_resource::<M2Sorts>();
+            render.insert_resource(main);
+            render
+                .run_system_once(extract_m2_sort)
+                .expect("extract runs");
+            let sorts = &render.resource::<M2Sorts>().0;
+            (
+                sorts[&MainEntity::from(part)].list,
+                sorts[&MainEntity::from(twin)].list,
+            )
+        };
+        for (own, instance) in [(1.0, 1.0), (0.99999, 1.0)] {
+            for far in [false, true] {
+                assert_eq!(
+                    list(true, own, instance, far),
+                    (List::Solid, List::Solid),
+                    "{own} x {instance}"
+                );
+            }
+        }
+        for (own, instance) in [(0.9999, 1.0), (0.5, 1.0), (1.0, 0.5)] {
+            assert_eq!(list(true, own, instance, false), (List::Near, List::Far));
+            assert_eq!(list(true, own, instance, true).0, List::Far);
+        }
+        assert_eq!(list(false, 1.0, 1.0, false), (List::Near, List::Far));
+        assert_eq!(list(false, 1.0, 1.0, true).0, List::Far);
     }
 }

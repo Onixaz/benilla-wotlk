@@ -32,7 +32,10 @@ type PartRow = (
     Option<&'static mut MeshMaterial3d<WowModelMaterial>>,
     Option<&'static Aabb>,
     Option<&'static WmoGroupVis>,
-    Option<&'static crate::doodad_anim::MatAnim>,
+    (
+        Option<&'static crate::doodad_anim::MatAnim>,
+        Option<&'static crate::model_fade::AlphaTwin>,
+    ),
     Option<&'static BaseModelPart>,
     Has<crate::exterior_cull::ExteriorScene>,
     Has<super::FarSideOfWater>,
@@ -44,13 +47,10 @@ type PartRow = (
         Option<&'static RenderFade>,
         Option<&'static PendingAppearFade>,
         Option<&'static crate::scene_list::SceneKept>,
+        Option<&'static super::WaterlineClip>,
         Has<super::park::ParkedMesh>,
     ),
 );
-
-/// The batch's full alpha below which the reference skips it (`0x9e8cd0` compared at
-/// `0x821ef0`-`0x821efd`); an equal value draws.
-const MIN_DRAW_ALPHA: f32 = 0.0001;
 
 /// How many walks a left-out doodad's batch waits for its turn to be judged for its parking, which
 /// waits half a second itself. A performance deviation: 12340 reaches no batch of a model its culls
@@ -197,12 +197,12 @@ pub(super) fn apply_model_visibility(
         mat,
         aabb,
         group_vis,
-        mat_anim,
+        (mat_anim, alpha_twin),
         base_model,
         exterior,
         far_side,
         card,
-        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, _),
+        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, waterline, _),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>|
      -> Walked {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
@@ -320,7 +320,7 @@ pub(super) fn apply_model_visibility(
             _ => 1.0,
         };
         let alpha = fade_alpha * instance * mat_factor;
-        if alpha < MIN_DRAW_ALPHA {
+        if !benilla_formats::batch_draws(alpha) {
             hide(&mut vis);
             return Walked::Undrawn;
         }
@@ -353,7 +353,7 @@ pub(super) fn apply_model_visibility(
         let room_fog = group_vis.map(|gv| inst.is_some_and(|i| gv.interior_fogged_by(i)));
 
         // The two tag fields this system owns, in one read-modify-write: the alpha (fade ×
-        // material factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
+        // what the material leaves of its factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
         // props included (their probe payload keeps bits 0..=15 as alpha), and the room's
         // interior-fog bit. The unit lane's alpha is `entities::apply_unit_mat_alpha`'s.
         if let Some(mut tag) = tag {
@@ -361,7 +361,8 @@ pub(super) fn apply_model_visibility(
             if fade.is_some() || mat_anim.is_some_and(|m| !m.composes_unit_tag()) {
                 // `with_alpha` keeps a visible card dimmed to 0 off the `MeshTag == 0` opaque
                 // sentinel.
-                bits = crate::mesh_tag::with_alpha(bits, alpha);
+                let factor = mat_anim.map_or(1.0, |m| m.factor);
+                bits = crate::mesh_tag::with_alpha(bits, fade_alpha * instance * factor);
             }
             if let Some(on) = room_fog {
                 bits = crate::mesh_tag::with_interior_fog(bits, on);
@@ -370,7 +371,10 @@ pub(super) fn apply_model_visibility(
                 tag.0 = bits;
             }
         }
-        if let Some(f) = fade {
+        if let Some((steady, blend, always_transparent)) = fade
+            .map(|f| (&f.cutout, &f.blend, f.always_transparent))
+            .or(alpha_twin.map(|t| (&t.steady, &t.blend, t.always_transparent)))
+        {
             if let Some(mut mat) = mat {
                 // The reference sorts a batch into the transparent pass on its full alpha
                 // (`A = fade × colourAlpha × weight`, `0x821a20`), not on the distance fade alone,
@@ -380,15 +384,16 @@ pub(super) fn apply_model_visibility(
                 // The transparent pick reads the full product `A` (`0x821f4c`-`0x821f68`), and a
                 // base material blending above AlphaKey is transparent at every alpha
                 // (`0x821f32`-`0x821f4c`).
-                let blended = f.always_transparent || is_partial_alpha(alpha);
-                let base = if blended { &f.blend } else { &f.cutout };
+                let blended = always_transparent || is_partial_alpha(alpha);
+                let base = if blended { blend } else { steady };
                 // A feathering doodad beyond the water plane takes its pick's far twin
                 // (`sky_order::FAR_SIDE_BIAS`); an opaque draw settles by depth. A twin not
                 // built yet keeps the base until next frame.
-                let want = if far_side && blended {
-                    far_twins.far_of(base).unwrap_or(base)
-                } else {
-                    base
+                // One across the plane takes the copy clipped to its near half.
+                let want = match waterline.filter(|_| blended) {
+                    Some(clip) => far_twins.waterline_of(base, clip).unwrap_or(base),
+                    None if far_side && blended => far_twins.far_of(base).unwrap_or(base),
+                    None => base,
                 };
                 if mat.0 != *want {
                     mat.0 = want.clone();
@@ -869,9 +874,16 @@ mod tests {
 
     /// A steady doodad batch whose alpha sits below 1 (`BF2_OilSlick_02`, a constant 0.2) draws
     /// its blend twin at rest, as the reference's transparent pass takes it; at full alpha it
-    /// keeps the authored material.
+    /// keeps the authored material. So does a batch no fade writes, a spell effect's or a lit
+    /// interior prop's, by its [`crate::model_fade::AlphaTwin`].
     #[test]
     fn a_partial_alpha_batch_blends_at_rest() {
+        for fades in [true, false] {
+            partial_alpha_at_rest(fades);
+        }
+    }
+
+    fn partial_alpha_at_rest(fades: bool) {
         let mut app = App::new();
         app.init_resource::<DebugState>()
             .init_resource::<Time>()
@@ -914,7 +926,12 @@ mod tests {
                 MeshTag(0),
                 MeshMaterial3d(cutout.clone()),
                 crate::doodad_anim::MatAnim::new(constant(0.2), 0.0, true),
-                crate::model_fade::DoodadFade {
+            ))
+            .id();
+        if fades {
+            app.world_mut()
+                .entity_mut(part)
+                .insert(crate::model_fade::DoodadFade {
                     size: 1.0,
                     local_center: Vec3::ZERO,
                     sphere: None,
@@ -922,9 +939,17 @@ mod tests {
                     cutout: cutout.clone(),
                     blend: blend.clone(),
                     always_transparent: false,
-                },
-            ))
-            .id();
+                });
+        } else {
+            app.world_mut()
+                .entity_mut(part)
+                .insert(crate::model_fade::AlphaTwin {
+                    steady: cutout.clone(),
+                    blend: blend.clone(),
+                    zfill: None,
+                    always_transparent: false,
+                });
+        }
         let material = |app: &App| {
             app.world()
                 .entity(part)

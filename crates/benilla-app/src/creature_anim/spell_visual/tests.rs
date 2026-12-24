@@ -684,6 +684,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         HashMap::from([(
             STATE_KIT,
             VisualKit {
+                id: STATE_KIT,
                 // Slot 4 is the spell-hand tag (KIT_SLOT_TAGS[4] = 0x16), bread's shipped slot.
                 effect_slots: [
                     None,
@@ -752,6 +753,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: STATE_KIT,
                 kit_anim: None,
             }],
             "bread at the spell hand"
@@ -1702,6 +1704,7 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }],
         "the build leg puffs the druid-morph cloud at the base attach"
@@ -1723,6 +1726,7 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }]
     );
@@ -5017,7 +5021,7 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
                 SpellKitSound::PlayAt {
                     pos,
                     kit_sound: 77,
-                    hold: Some((owner, SPELL, super::LoopHold::Targeting(0))),
+                    hold: Some((owner, SPELL, KIT, super::LoopHold::Targeting(0))),
                 } if owner == caster => Some(pos),
                 _ => None,
             })
@@ -6597,4 +6601,140 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
         [(cast, None)],
         "the cast kit plays once"
     );
+}
+
+/// A changed channel object, or an ended channel, clears the old spell's state, impact, caster-impact
+/// and target-impact kits off the old object alone; no old object or spell clears nothing (`0x73a520`).
+#[test]
+fn channel_object_change_clears_only_the_previous_objects_four_kits() {
+    use crate::net::{GuidIndex, ObjectStore};
+    use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
+    let store = |object, spell| {
+        ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (FIELD_UNIT_CHANNEL_OBJECT, object),
+                (FIELD_UNIT_CHANNEL_OBJECT + 1, 0),
+                (FIELD_UNIT_CHANNEL_SPELL, spell),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Unit),
+        )
+    };
+    let mut app = app();
+    let stages = VisualStages {
+        impact: 1,
+        state: 2,
+        caster_impact: 5,
+        target_impact: 6,
+        cast: 7,
+        ..default()
+    };
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(VISUAL, stages)]),
+        [1, 2, 5, 6, 7]
+            .map(|id| (id, VisualKit { id, ..default() }))
+            .into(),
+    )));
+    let old = app.world_mut().spawn(store(0, 0)).id();
+    let new = app.world_mut().spawn(store(0, 0)).id();
+    let mut index = GuidIndex::default();
+    index.0.extend([(11, old), (12, new)]);
+    app.insert_resource(index);
+    let caster = app.world_mut().spawn(store(0, SPELL)).id();
+    app.update();
+    let mut change = |object, spell| {
+        app.world_mut()
+            .entity_mut(caster)
+            .insert(store(object, spell));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+    assert!(change(11, SPELL).is_empty());
+    assert!(change(11, SPELL).is_empty());
+    let expected = [2, 1, 5, 6].map(|kit_id| super::KitEffectClear {
+        entity: old,
+        kit_id,
+        spell_id: None,
+        fade: None,
+    });
+    assert_eq!(change(12, SPELL), expected);
+    assert_eq!(
+        change(12, 0),
+        expected.map(|clear| super::KitEffectClear {
+            entity: new,
+            ..clear
+        })
+    );
+    assert!(change(99, SPELL).is_empty());
+    assert!(change(11, SPELL).is_empty());
+    assert_eq!(change(0, 0), expected);
+}
+
+/// A changed channel object stops the looping sound the old spell's state kit holds on the old
+/// object, whatever spell plays it, with its aura still up (`0x73a557`, `0x6f885d`); the new
+/// object's loop and another kit's stay.
+#[test]
+fn channel_object_change_stops_the_old_objects_kit_loop() {
+    use crate::net::{GuidIndex, ObjectStore};
+    use benilla_protocol::field::{
+        FIELD_OBJECT_TYPE, FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL,
+    };
+    const STATE: u32 = 949;
+    const OTHER: u32 = 950;
+    let channel = |object| {
+        ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x9),
+                (FIELD_UNIT_CHANNEL_OBJECT, object),
+                (FIELD_UNIT_CHANNEL_SPELL, SPELL),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Unit),
+        )
+    };
+    let mut app = app();
+    let stages = VisualStages {
+        state: STATE,
+        ..default()
+    };
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(VISUAL, stages)]),
+        [STATE, OTHER]
+            .map(|id| (id, VisualKit { id, ..default() }))
+            .into(),
+    )));
+    let old = app.world_mut().spawn(unit_with_channel(0)).id();
+    let new = app.world_mut().spawn(unit_with_channel(0)).id();
+    let mut index = GuidIndex::default();
+    index.0.extend([(11, old), (12, new)]);
+    app.insert_resource(index);
+    let caster = app.world_mut().spawn(channel(11)).id();
+    app.update();
+    let mut rig = crate::sound::LoopRig::new();
+    let play = |entity, kit_sound, spell_id, kit_id| SpellKitSound::Play {
+        entity,
+        kit_sound,
+        spell_id,
+        kit_id,
+        hold: Some(super::LoopHold::State),
+    };
+    rig.take([
+        play(old, 1, SPELL, STATE),
+        play(old, 2, SPELL + 1, STATE),
+        play(old, 3, SPELL, OTHER),
+        play(new, 1, SPELL, STATE),
+    ]);
+    app.world_mut()
+        .resource_mut::<Messages<SpellKitSound>>()
+        .clear();
+    app.world_mut().entity_mut(caster).insert(channel(12));
+    app.update();
+    rig.take(
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain(),
+    );
+    assert_eq!(rig.live(), [(old, 3, SPELL), (new, 1, SPELL)]);
 }

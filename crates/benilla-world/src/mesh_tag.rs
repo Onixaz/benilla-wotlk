@@ -20,7 +20,7 @@
 //!   (`sun_scale.x`). Bit 14 marks a unit's part, whose ambient takes the character ambient
 //!   ([`UNIT_LIGHT_BIT`]). Bits 15..=18 are reserved.
 //! - Interior probe slot (an interior M2 prop or entity: interior material, `model_flags.z` set,
-//!   not a WMO): bits 6..=18 are the SH-probe table slot ([`crate::lighting::PropProbes`]).
+//!   not a WMO): bits 6..=18 are the probe table slot ([`crate::lighting::PropProbes`]).
 //!   [`probe_bits`] always carries a non-zero alpha, so slot 0 is valid.
 //!
 //! The writers, deconflicted by field and by order:
@@ -76,7 +76,7 @@ const SHADE_SHIFT: u32 = 6;
 /// Bit 14 of the exterior payload: a unit's part, its ambient times the character ambient
 /// (`crate::lighting::CharacterAmbient`, row 0 `.w`), as the light selection treats a unit body.
 const UNIT_LIGHT_BIT: u32 = 0x0000_4000;
-/// Bits 6..=18 of the interior payload: the SH-probe table slot (13 bits, 8192 slots).
+/// Bits 6..=18 of the interior payload: the probe table slot (13 bits, 8192 slots).
 const PROBE_MASK: u32 = 0x0007_ffc0;
 const PROBE_SHIFT: u32 = 6;
 /// Bits 19..=29, both modes: the rig slot, `0` for none.
