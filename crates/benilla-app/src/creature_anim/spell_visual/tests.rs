@@ -4481,6 +4481,50 @@ fn the_channel_poll_reports_the_spell_it_leaves() {
     assert_eq!(left(&mut app), vec![(unit, RANGED_SPELL)]);
 }
 
+/// A channel that replaces another ends the old spell's loops before its own kit goes out
+/// (`0x73ebb4`, then `0x73ecf6`), and one that ends does alone.
+#[test]
+fn a_new_channel_ends_the_old_ones_loops_before_its_kit() {
+    const OLD: u32 = 4;
+    const NEW: u32 = 5;
+    const CHANNEL: u32 = 9;
+    let mut app = app();
+    let kit = VisualKit {
+        flags: 0,
+        ..waiting_kit(CHANNEL, Some(52))
+    };
+    let stages = VisualStages {
+        channel: CHANNEL,
+        ..Default::default()
+    };
+    let (visuals, spells) = beam_tables(NEW, 6, stages, vec![kit]);
+    app.insert_resource(visuals).insert_resource(spells);
+    let unit = app.world_mut().spawn(unit_with_channel(OLD)).id();
+    app.update();
+    let heard = |app: &mut App| -> Vec<(bool, u32)> {
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitSound>>()
+            .drain()
+            .filter_map(|s| match s {
+                SpellKitSound::EndSpell { spell_id, .. } => Some((false, spell_id)),
+                SpellKitSound::Play { kit_sound, .. } => Some((true, kit_sound)),
+                _ => None,
+            })
+            .collect()
+    };
+    heard(&mut app);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(unit_with_channel(NEW));
+    app.update();
+    assert_eq!(heard(&mut app), [(false, OLD), (true, CHANNEL)]);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(unit_with_channel(0));
+    app.update();
+    assert_eq!(heard(&mut app), [(false, NEW)]);
+}
+
 /// A missile hit plays the state kit only on a living target holding the spell's aura, an active
 /// one when the kit sets `0x80` (`0x702f17`, `0x702f25`, `0x702f2e`).
 #[test]

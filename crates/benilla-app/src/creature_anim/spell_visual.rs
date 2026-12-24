@@ -3367,6 +3367,11 @@ pub(super) fn route_cast_visuals(
         }
         // The old spell's effects are cleared and its aura slots unarmed, either way (`0x73eb50`).
         if prev != 0 {
+            // Its loops end ahead of the new channel's kit (`0x73ebb4`, `0x73ecf6`).
+            out.sounds.write(SpellKitSound::EndSpell {
+                entity,
+                spell_id: prev,
+            });
             channel_left.write(ChannelSpellLeft {
                 entity,
                 spell_id: prev,
@@ -3475,6 +3480,18 @@ fn clear_spell_effects(
     entity: Entity,
     spell_id: u32,
 ) {
+    sounds.write(SpellKitSound::EndSpell { entity, spell_id });
+    clear_spell_visuals(fx, procs, clears, entity, spell_id);
+}
+
+/// The clear's effects, without the loops they play.
+fn clear_spell_visuals(
+    fx: &mut MessageWriter<SpellKitFx>,
+    procs: &mut MessageWriter<AuraProc>,
+    clears: &mut MessageWriter<SpellEffectClear>,
+    entity: Entity,
+    spell_id: u32,
+) {
     for class in [FxClass::AuraState, FxClass::Hold] {
         fx.write(SpellKitFx::Reap {
             entity,
@@ -3483,7 +3500,6 @@ fn clear_spell_effects(
         });
     }
     procs.write(AuraProc::Reap { entity, spell_id });
-    sounds.write(SpellKitSound::EndSpell { entity, spell_id });
     clears.write(SpellEffectClear { entity, spell_id });
 }
 
@@ -3710,16 +3726,9 @@ pub(crate) fn arm_aura_state_fx(
             reached: false,
         });
     };
-    // The router's channel poll ran first this frame.
+    // The router's channel poll ran first this frame and ended the spell's loops.
     for left in channel_left.read() {
-        clear_spell_effects(
-            &mut fx,
-            &mut procs,
-            &mut sounds,
-            &mut clears,
-            left.entity,
-            left.spell_id,
-        );
+        clear_spell_visuals(&mut fx, &mut procs, &mut clears, left.entity, left.spell_id);
         for s in state.slots.get_mut(&left.entity).into_iter().flatten() {
             // `0x73eb50` clears every stored slot holding the leaving channel spell.
             if s.stored == left.spell_id {
