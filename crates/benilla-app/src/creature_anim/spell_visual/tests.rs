@@ -1422,7 +1422,7 @@ fn a_targetless_dest_go_spawns_a_ground_missile_whose_arrival_sounds_at_the_poin
     assert!(
         matches!(
             sounds[..],
-            [SpellKitSound::PlayAt { pos, kit_sound }] if pos == at && kit_sound == BOOM
+            [SpellKitSound::PlayAt { pos, kit_sound, hold: None }] if pos == at && kit_sound == BOOM
         ),
         "the area kit's sound, at the landing point: {sounds:?}"
     );
@@ -1500,7 +1500,7 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
     assert!(
         matches!(
             sounds[..],
-            [SpellKitSound::PlayAt { pos, kit_sound }] if pos == at && kit_sound == SPARK
+            [SpellKitSound::PlayAt { pos, kit_sound, hold: None }] if pos == at && kit_sound == SPARK
         ),
         "the kit sound at the point: {sounds:?}"
     );
@@ -2648,7 +2648,7 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter(|s| {
-                matches!(s, SpellKitSound::PlayAt { pos, kit_sound } if *pos == at && *kit_sound == BOOM)
+                matches!(s, SpellKitSound::PlayAt { pos, kit_sound, hold: None } if *pos == at && *kit_sound == BOOM)
             })
             .count()
     };
@@ -2783,7 +2783,11 @@ fn a_go_plays_the_area_kits_at_each_extra_point() {
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter_map(|s| match s {
-                SpellKitSound::PlayAt { pos, kit_sound } => Some((kit_sound, pos)),
+                SpellKitSound::PlayAt {
+                    pos,
+                    kit_sound,
+                    hold: None,
+                } => Some((kit_sound, pos)),
                 _ => None,
             })
             .collect()
@@ -3158,6 +3162,7 @@ fn the_impact_kit_is_the_casters_on_the_caster_and_the_targets_elsewhere() {
         [SpellKitSound::PlayAt {
             pos,
             kit_sound: 100,
+            hold: None,
         }] => assert_eq!(*pos, at),
         other => panic!("one point sound of the impact kit, got {other:?}"),
     }
@@ -4913,7 +4918,7 @@ fn a_beam_spells_flag_1_impact_kit_waits_for_the_beam_or_drops_at_the_timeout() 
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter(|s| {
-                matches!(s, SpellKitSound::PlayAt { pos, kit_sound: IMPACT_SOUND } if *pos == at)
+                matches!(s, SpellKitSound::PlayAt { pos, kit_sound: IMPACT_SOUND, hold: None } if *pos == at)
             })
             .count()
     };
@@ -5013,7 +5018,11 @@ fn a_held_ground_targeting_kit_plants_at_its_point_on_the_casters_reach() {
             .resource_mut::<Messages<SpellKitSound>>()
             .drain()
             .filter_map(|s| match s {
-                SpellKitSound::PlayAt { pos, kit_sound: 77 } => Some(pos),
+                SpellKitSound::PlayAt {
+                    pos,
+                    kit_sound: 77,
+                    hold: Some((owner, SPELL, super::LoopHold::Targeting(0))),
+                } if owner == caster => Some(pos),
                 _ => None,
             })
             .collect()

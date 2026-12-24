@@ -46,7 +46,7 @@ fn compose_rig_models(
     // it; the anchors, other entities, take their seats after.
     let anchors_ro = anchors.as_readonly();
     rigs.par_iter_mut().for_each(|mut rig| {
-        if !rig.pose_dirty {
+        if !rig.pose_dirty || rig.unlinked {
             return;
         }
         rig.compose();
@@ -309,13 +309,14 @@ pub fn finalize_rig_worlds(
     let cam_turned = *last_cam_basis != cam_basis;
     *last_cam_basis = cam_basis;
     // Refresh a rig that is pose-dirty, whose model frame moved, or that billboards when the
-    // camera turned — never a parked one: its rows go stale on purpose, and the wake re-raises
-    // `pose_dirty` before this runs.
+    // camera turned — never a parked or unlinked one: its rows go stale on purpose, and the wake
+    // re-raises `pose_dirty` before this runs.
     refresh.clear();
     {
         let roots_changed = worlds_params.p0();
         for (holder, rig, _, parked, _) in &rigs {
             if !parked
+                && !rig.unlinked
                 && (rig.pose_dirty
                     || roots_changed.contains(rig.joints_root)
                     || (rig.has_billboard && cam_turned))

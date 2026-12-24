@@ -1026,6 +1026,10 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
     map.move_wmo_object(GUID, placed(there).matrix, GUID);
     assert_eq!(object_ids(&map, column(there), wmo::WMO), vec![GUID]);
     assert!(object_ids(&map, column(here), wmo::WMO).is_empty());
+    // Moved in place, it is the def a ship placed there takes: every box and every doodad.
+    let mut fresh = FacetMap::new(false, |_, _| false);
+    fresh.set_wmo_objects(&[placed(there)], &app);
+    assert_eq!(format!("{:?}", map.defs), format!("{:?}", fresh.defs));
 
     map.set_wmo_objects(&[], &app);
     assert!(!map.holds_wmo_object(GUID));

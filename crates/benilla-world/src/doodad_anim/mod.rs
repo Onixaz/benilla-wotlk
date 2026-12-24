@@ -20,7 +20,7 @@ use crate::vis_chain::VisChainOnly;
 
 mod lazy;
 mod light_anim;
-mod mat_anim;
+pub(crate) mod mat_anim;
 pub(crate) use lazy::{LazyRig, SkinnedTwin};
 pub use light_anim::{sample_light_anims, LightAnimClock};
 use mat_anim::tick_anim_materials;
@@ -849,12 +849,7 @@ impl Plugin for DoodadAnimPlugin {
         // writers left it and the visibility its draw gate reads.
         app.add_systems(
             PostUpdate,
-            (
-                tick_anim_materials,
-                // After the tick, so the probe's `row` column is this frame's write.
-                mat_anim::matanim_probe,
-            )
-                .chain()
+            tick_anim_materials
                 // After the time advance's keys (`0x81c9c0` at `0x79ac08`), as the animate follows it.
                 .in_set(crate::schedule::WorldWork::Render)
                 // Ahead of the straddle twins, which copy the material the tick leaves.

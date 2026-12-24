@@ -87,9 +87,14 @@ pub(crate) enum SpellKitSound {
     },
     /// Every effect of the spell on the unit ends (`0x743b40` with force 1).
     EndSpell { entity: Entity, spell_id: u32 },
-    /// Ring this kit at a world point, the kit play's `extra` override: a missile's ground arrival.
-    /// Always a one-shot: no shipped ground-arrival kit loops.
-    PlayAt { pos: Vec3, kit_sound: u32 },
+    /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
+    /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound; a flight's targeting
+    /// kit loops (`0x745454`) as `hold`'s effect until it ends.
+    PlayAt {
+        pos: Vec3,
+        kit_sound: u32,
+        hold: Option<(Entity, u32, LoopHold)>,
+    },
 }
 
 /// The effect a looping kit sound belongs to, by what ends it besides its spell's clear and the
@@ -712,7 +717,11 @@ fn play_point_targeting_kit(
         });
     }
     if let Some(kit_sound) = kit.sound {
-        sounds.write(SpellKitSound::PlayAt { pos: at, kit_sound });
+        sounds.write(SpellKitSound::PlayAt {
+            pos: at,
+            kit_sound,
+            hold: Some((caster, spell_id, LoopHold::Targeting(0))),
+        });
     }
 }
 
@@ -1637,7 +1646,12 @@ fn play_models_at(
         }
     }
     if let Some(kit_sound) = kit.sound {
-        sounds.write(SpellKitSound::PlayAt { pos, kit_sound });
+        // Impacts and area plays with a spell clear the loop bit (`0x7453f8`, `0x745467`).
+        sounds.write(SpellKitSound::PlayAt {
+            pos,
+            kit_sound,
+            hold: None,
+        });
     }
     if let Some(group) = kit.shake {
         shakes.write(SpellKitShake::PlayAt { pos, group });
@@ -2529,7 +2543,7 @@ type CastUnit = (
     Has<crate::net::SelfPlayer>,
 );
 
-/// Each unit's channel spell and object as last polled, and the guid lookup for the old object.
+/// Each unit's channel spell and object as last read, and the guid lookup for the old object.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ChannelPoll<'w, 's> {
     previous: Local<'s, EntityHashMap<(u32, Option<u64>)>>,
@@ -2543,8 +2557,10 @@ pub(super) struct ChannelPoll<'w, 's> {
 ///   `Spell.dbc` Speed is 0, else fly a [`MissileSpawn`].
 /// - Impact: a missile arrived on this unit ([`play_impact`]).
 /// - Fail: the hold drops silently.
-/// - Channel: `UNIT_CHANNEL_SPELL` polled per frame; observers have no packet. A set field holds
-///   the channel kit's anim and rings its sound once, a cleared one drops it.
+/// - Channel: `UNIT_CHANNEL_SPELL`'s change, as the field handler has it (`0x73f4f0` ->
+///   `0x73eb50`); observers have no packet. A set field holds the channel kit's anim and rings its
+///   sound once, a cleared one drops it.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn route_cast_visuals(
     mut commands: Commands,
     mut events: MessageReader<CastEvent>,
@@ -2560,7 +2576,10 @@ pub(super) fn route_cast_visuals(
     spells: Option<Res<crate::ui_action::Spells>>,
     mut weapon_src: WeaponVisualSrc,
     units: Query<CastUnit, Without<ItemObject>>,
-    holds: Query<&CastHold>,
+    (holds, changed): (
+        Query<&CastHold>,
+        Query<(Entity, &ObjectStore), (Changed<ObjectStore>, Without<ItemObject>)>,
+    ),
     mut channels: ChannelPoll,
 ) {
     let (Some(visuals), Some(spells)) = (visuals.as_deref(), spells.as_deref()) else {
@@ -3342,9 +3361,9 @@ pub(super) fn route_cast_visuals(
         }
     }
 
-    // The channel poll: `UNIT_CHANNEL_SPELL` edges drive an observed unit's channel (the self-only
+    // The channel: `UNIT_CHANNEL_SPELL` edges drive an observed unit's channel (the self-only
     // `MSG_CHANNEL_*` do not); a cleared field drops the hold even with no other wire trace.
-    for (entity, store, ..) in &units {
+    for (entity, store) in &changed {
         let cur = store.0.unit_channel_spell();
         let object = store.0.unit_channel_object();
         let (prev, old) = channels.previous.get(&entity).copied().unwrap_or_default();
@@ -3352,7 +3371,11 @@ pub(super) fn route_cast_visuals(
         if (cur, object) == (prev, old) {
             continue;
         }
-        channels.previous.insert(entity, (cur, object));
+        if (cur, object) == (0, None) {
+            channels.previous.remove(&entity);
+        } else {
+            channels.previous.insert(entity, (cur, object));
+        }
         // Clear the previous object's state, impact and both impact variants (`0x73a557`-`0x73a592`).
         if prev != 0 && store.is_unit() {
             let target = old.and_then(|guid| channels.index.as_ref()?.0.get(&guid).copied());
@@ -3390,7 +3413,7 @@ pub(super) fn route_cast_visuals(
                     class: FxClass::Hold,
                 });
             }
-            // No ranged fallback on the channel poll.
+            // No ranged fallback on the channel.
             if let Some(kit) = resolve_kit(spells, &visuals.0, cur, |s| s.channel, || None) {
                 play_channel_kit(
                     &mut commands,

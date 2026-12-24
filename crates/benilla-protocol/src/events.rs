@@ -1436,6 +1436,8 @@ pub enum SessionEvent {
     GroupList {
         group_type: u8,
         own_flags: u8,
+        /// The unmodified header byte stored for the party (`0x6d8f83`).
+        own_assignments: u8,
         /// Our own LFG role bits, as [`GroupMemberEntry::roles`].
         own_roles: u8,
         members: Vec<GroupMemberEntry>,

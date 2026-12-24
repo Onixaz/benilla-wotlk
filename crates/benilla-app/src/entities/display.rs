@@ -39,7 +39,7 @@ pub(super) struct EntityPart {
     /// The M2 variant the interior classifier ([`benilla_world::interior`]) swaps to inside a WMO
     /// room: the plain day/night matte, sun ×1.0. A WMO part's interior is baked into `material`.
     pub(super) material_interior: Option<Handle<WowModelMaterial>>,
-    /// The interior-prop variant, whose `MeshTag` the shader reads as an SH-probe slot. Units and
+    /// The interior-prop variant, whose `MeshTag` the shader reads as a probe slot. Units and
     /// GameObjects alike take it: the reference registers every entity M2 with one entity-node
     /// fill, so one law lights them all indoors.
     pub(super) material_interior_bake: Option<Handle<WowModelMaterial>>,
@@ -178,7 +178,9 @@ pub(crate) struct DisplayModel {
     pub(super) ground_radius_local: f32,
     /// The authored portrait camera the portrait booth frames through.
     pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
-    /// Camera-table index 1, the rig a `<PlayerModel>` widget renders through; without it the
+    /// The portrait camera is listed but the loader rejected it.
+    pub(super) portrait_camera_rejected: bool,
+    /// `cameraLookup[1]`, the rig a `<PlayerModel>` widget renders through; without it the
     /// reference uses its fixed fallback camera.
     pub(super) pane_camera: Option<benilla_assets::PortraitCamera>,
     /// A bow's `$WTT`/`$WTB` string anchors, `[top, bottom]` as
@@ -192,8 +194,8 @@ pub(crate) struct DisplayModel {
     /// The Stand sequence box's z-extent, the chat bubble's anchor height: a file constant, so the
     /// bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
-    /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
-    /// GameObject (the reference's `[def+0x5c]` anchor).
+    /// The vertex-box centre in Bevy model space, the point a GameObject's light attaches from (the
+    /// reference's `[node+0x5c]`) and a portrait looks at.
     pub(super) bake_center_local: Vec3,
     /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
     /// (`0x7438e0`); zero without bounds.
@@ -316,6 +318,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         swim_pivot_drop_local: 0.0,
         ground_radius_local: 0.0,
         portrait_camera: None,
+        portrait_camera_rejected: false,
         pane_camera: None,
         bbox_z_local: 0.0,
         stand_box_z_local: 0.0,
@@ -376,6 +379,7 @@ pub(super) fn build_parts(
     let mut swim_pivot_drop_local = 0.0;
     let mut ground_radius_local = 0.0;
     let mut portrait_camera = None;
+    let mut portrait_camera_rejected = false;
     let mut pane_camera = None;
     let mut bbox_z_local = 0.0;
     let mut stand_box_z_local = 0.0;
@@ -461,6 +465,7 @@ pub(super) fn build_parts(
             first_seq_span = model.first_seq_span;
             idle_seq_bounds = model.idle_seq_bounds;
             portrait_camera = model.portrait_camera;
+            portrait_camera_rejected = model.portrait_camera_rejected;
             pane_camera = model.pane_camera;
             if gameobject {
                 collider = model_local_collider(model.collision.as_ref());
@@ -609,6 +614,7 @@ pub(super) fn build_parts(
     dm.swim_pivot_drop_local = swim_pivot_drop_local;
     dm.ground_radius_local = ground_radius_local;
     dm.portrait_camera = portrait_camera;
+    dm.portrait_camera_rejected = portrait_camera_rejected;
     dm.pane_camera = pane_camera;
     dm.bbox_z_local = bbox_z_local;
     dm.stand_box_z_local = stand_box_z_local;

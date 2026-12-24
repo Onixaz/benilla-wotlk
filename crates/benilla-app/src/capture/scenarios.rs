@@ -153,8 +153,8 @@ pub(super) const WATER_EYE: [f32; 3] = [-9527.0, -310.6, 70.8];
 pub(super) const WATER_LOOK: [f32; 3] = [-9499.4, -351.3, 61.4];
 
 /// The Lion's Pride Inn common room at Goldshire: the hearth's MOCV-alpha self-illumination, a
-/// daylight window, the chandelier, props; it exercises portal culling, the interior bake, MOLT
-/// point lights and WMO props.
+/// daylight window, the chandelier, props; it exercises portal culling, the interior bake
+/// and WMO props.
 ///
 /// The camera must stand over a floor face: over a floorless pocket the portal cull's down-ray
 /// reads outside and culls the containing group.

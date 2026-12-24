@@ -17,21 +17,16 @@ struct WowLight {
     light_spec: vec4<f32>,
     fog_color: vec4<f32>,
     fog_params: vec4<f32>,
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    sh_c16: vec4<f32>,
+    _unused: array<vec4<f32>, 6>,
+    shadow_mode: vec4<f32>,
     _water: array<vec4<f32>, 4>,
     grade: vec4<f32>,
     wmo_fog_color: vec4<f32>,
     wmo_fog_params: vec4<f32>,
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // lighting::prop_probes: 8192 slots of 7 rows; the buffer's later regions are not mirrored.
-    prop_probes: array<vec4<f32>, 57344>,
+    // lighting::prop_probes: 8192 slots of 3 rows; the buffer's later regions are not mirrored.
+    prop_probes: array<vec4<f32>, 24576>,
 }
 @group(0) @binding(32) var<storage, read> wow_light: WowLight;
 
@@ -65,7 +60,7 @@ const WORD_CLASS_TRANS: u32 = 33554432u; // 1 << 25: tint.w == 2, a TRANS batch
 const WORD_WINDOW: u32 = 67108864u;    // 1 << 26: sidn.w, the WINDOW midpoint light
 const WORD_HAS_VC: u32 = 134217728u;   // 1 << 27: the batch authors vertex colours
 // INTERIOR without WMO is an interior M2 prop, the entity shader's `interior_prop =
-// flags.z && !flags.x`: probe lighting, interior fog, no point lights.
+// flags.z && !flags.x`: probe lighting, interior fog.
 const WORD_MATTE: u32 = 268435456u;    // 1 << 28: ShadeSel::Matte, fixed intensity 1.0
 
 // The alpha-test cutout reference 224/255, as wow_model.wgsl's VANILLA_ALPHA_KEY.
@@ -78,30 +73,46 @@ fn wow_normalize(v: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), normalize(v), l2 > 1e-12);
 }
 
-fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>) -> vec3<f32> {
+// Whether a model at `anchor` gathers the lamp at `lamp`. 12340 files each lamp in a 20-yard cell of
+// the world's ground plane (`0x834c70`), and a model walks a block of two cells by two, the ones
+// nearest its origin (`0x81e400`), so a lamp reaches it from 10 to 30 yards along each axis. Height
+// does not count, and neither does the model's size: it passes a radius of 0 (`0x831b2a`). The grid
+// repeats every 1,280 yards, which is left out: a lamp that far adds nothing.
+fn lamp_in_cells(lamp: vec3<f32>, anchor: vec3<f32>) -> bool {
+    // WoW x and y are Bevy −z and −x, and a floor is not symmetric.
+    let first_x = floor(-anchor.z * 0.05 - 0.5);
+    let first_y = floor(-anchor.x * 0.05 - 0.5);
+    let last_x = floor(-anchor.z * 0.05 + 0.5);
+    let last_y = floor(-anchor.x * 0.05 + 0.5);
+    let cell_x = floor(-lamp.z * 0.05);
+    let cell_y = floor(-lamp.x * 0.05);
+    return cell_x >= first_x && cell_x <= last_x && cell_y >= first_y && cell_y <= last_y;
+}
+
+fn point_light_sum(P: vec3<f32>, N: vec3<f32>, anchor: vec3<f32>, slots: u32) -> vec3<f32> {
     let count = u32(wow_light.point_count.x);
-    var sel = array<u32, 3>(0u, 0u, 0u);
-    var sd = array<f32, 3>(1e30, 1e30, 1e30);
+    var sel = array<u32, 4>(0u, 0u, 0u, 0u);
+    var sd = array<f32, 4>(1e30, 1e30, 1e30, 1e30);
     for (var i = 0u; i < count; i = i + 1u) {
         let pos_range = wow_light.points[2u * i];
         let dv = pos_range.xyz - anchor;
         let d2 = dot(dv, dv);
-        if (d2 > pos_range.w * pos_range.w) {
+        // Clutter, which takes three, keeps the lamp's own range.
+        let near = select(d2 <= pos_range.w * pos_range.w, lamp_in_cells(pos_range.xyz, anchor), slots == 4u);
+        if (!near || d2 >= sd[slots - 1u]) {
             continue;
         }
-        if (d2 < sd[0]) {
-            sd[2] = sd[1]; sel[2] = sel[1];
-            sd[1] = sd[0]; sel[1] = sel[0];
-            sd[0] = d2; sel[0] = i;
-        } else if (d2 < sd[1]) {
-            sd[2] = sd[1]; sel[2] = sel[1];
-            sd[1] = d2; sel[1] = i;
-        } else if (d2 < sd[2]) {
-            sd[2] = d2; sel[2] = i;
+        // Insert by distance; the farthest falls out.
+        var s = slots - 1u;
+        for (; s > 0u && d2 < sd[s - 1u]; s = s - 1u) {
+            sd[s] = sd[s - 1u];
+            sel[s] = sel[s - 1u];
         }
+        sd[s] = d2;
+        sel[s] = i;
     }
     var sum = vec3<f32>(0.0);
-    for (var s = 0u; s < 3u; s = s + 1u) {
+    for (var s = 0u; s < slots; s = s + 1u) {
         if (sd[s] > 9.9e29) {
             break;
         }
@@ -172,11 +183,11 @@ fn vertex(v: GxVertex) -> GxVsOut {
     out.uv = v.uv;
     out.word = v.word;
     out.color = v.color;
-    // Up to 3 nearest point lights, chosen from the placement origin. WMO surfaces take none,
-    // as in the reference; interior props neither: the probe holds their group's MOLR lights.
+    // The four nearest point lights, chosen from the placement origin, for interior props too
+    // (wow_model.wgsl). WMO surfaces take none, as in the reference.
     var point_lit = vec3<f32>(0.0);
-    if ((v.word & (WORD_WMO | WORD_INTERIOR)) == 0u) {
-        point_lit = point_light_sum(world, v.normal, v.anchor);
+    if ((v.word & WORD_WMO) == 0u) {
+        point_lit = point_light_sum(world, v.normal, v.anchor, 4u);
     }
     out.lit_primary = gx_lit_primary(v.word, recs[v.word & 0xffffu], v.normal, point_lit, v.color);
     return out;
@@ -193,7 +204,7 @@ fn gx_lit_primary(
     color: vec4<f32>,
 ) -> vec3<f32> {
     // Both faces light from the submitted normal (no GL_LIGHT_MODEL_TWO_SIDE in the reference).
-    // A zero normal lights with the DC terms alone.
+    // A zero normal lights with the ambient alone.
     let n_lit = wow_normalize(normal);
     let L = -normalize(wow_light.light_sun.xyz);
     let ndotl = max(dot(n_lit, L), 0.0);
@@ -236,7 +247,7 @@ fn gx_lit_primary(
         let lit_int_base = select(lit_nl, lit_window, window);
         // Interior batch classes: INT is unlit (the bake is the room's light), TRANS lerps lit
         // to bake by MOCV alpha, EXT is plain lit_nl. Exterior groups take lit_nl at sun scale 1,
-        // no terrain shade and no SH lobe (prog 198/VS 151).
+        // no terrain shade (prog 198/VS 151).
         var lit_wmo_interior = vec3<f32>(1.0);
         if (class_trans) {
             lit_wmo_interior = mix(vec3<f32>(1.0), lit_int_base, trans_a);
@@ -258,57 +269,22 @@ fn gx_lit_primary(
         // GL_COLOR_MATERIAL: MOCV multiplies the lit terms inside the clamp; emission adds beside.
         return clamp(vc.rgb * (lit_wmo + point_lit) + sidn_e, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    let quad = vec4<f32>(n_lit.x * n_lit.y, n_lit.y * n_lit.z, n_lit.z * n_lit.z, n_lit.x * n_lit.z);
-    let x2y2 = n_lit.x * n_lit.x - n_lit.y * n_lit.y;
-    if ((word & WORD_INTERIOR) != 0u) {
-        // ---- interior M2 props: wow_model.wgsl's interior-prop branch ----
-        // The spawn-folded SH probe (MODD ambient, fixed-axis diffuse, the group's MOLR lobes);
-        // its soft wrap is the reference's, not a hard max(N·L, 0).
-        let probe = 7u * ((rec.w >> 1u) & 0x1fffu);
-        let n1 = vec4<f32>(n_lit, 1.0);
-        let lit_prop = clamp(
-            vec3<f32>(
-                dot(wow_light.prop_probes[probe + 0u], n1)
-                    + dot(wow_light.prop_probes[probe + 3u], quad)
-                    + wow_light.prop_probes[probe + 6u].x * x2y2,
-                dot(wow_light.prop_probes[probe + 1u], n1)
-                    + dot(wow_light.prop_probes[probe + 4u], quad)
-                    + wow_light.prop_probes[probe + 6u].y * x2y2,
-                dot(wow_light.prop_probes[probe + 2u], n1)
-                    + dot(wow_light.prop_probes[probe + 5u], quad)
-                    + wow_light.prop_probes[probe + 6u].z * x2y2,
-            ),
-            vec3<f32>(0.0),
-            vec3<f32>(1.0),
-        );
-        return clamp(lit_prop + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    // ---- exterior ADT doodads and exterior MODD props ----
-    // Model2.bls order-2 SH sun lobe at intensity 0.5 Shaded (MCSH), 1.0 Matte, 2.5 Lit.
-    // Deviation: the `min(I, 1)` cap, as in wow_model.wgsl, since lifting it takes sun-facing
-    // surfaces past 1.0; Matte keeps its own bit so it stays 1.0 if the cap goes.
+    // ---- models: wow_model.wgsl's one direct light, then the points, in one clamp ----
+    // An exterior doodad takes the sun at intensity 0.5 Shaded (MCSH) or 1.0 Matte; Lit's 2.5 is
+    // held at 1, as in wow_model.wgsl.
     let shade_t = select(1.0, 0.0, (word & WORD_SHADE_LIT) != 0u);
     let intensity = min(select(mix(2.5, 0.5, shade_t), 1.0, (word & WORD_MATTE) != 0u), 1.0);
-    let sun_dc = wow_light.grade.yzw * intensity;
-    let sun_lobe = vec3<f32>(
-        wow_light.sh_c10_r.w + sun_dc.x
-            + intensity
-                * (dot(wow_light.sh_c10_r.xyz, n_lit) + dot(wow_light.sh_c13_r, quad)
-                    + wow_light.sh_c16.x * x2y2),
-        wow_light.sh_c10_g.w + sun_dc.y
-            + intensity
-                * (dot(wow_light.sh_c10_g.xyz, n_lit) + dot(wow_light.sh_c13_g, quad)
-                    + wow_light.sh_c16.y * x2y2),
-        wow_light.sh_c10_b.w + sun_dc.z
-            + intensity
-                * (dot(wow_light.sh_c10_b.xyz, n_lit) + dot(wow_light.sh_c13_b, quad)
-                    + wow_light.sh_c16.z * x2y2),
-    );
-    let lit_doodad = clamp(sun_lobe, vec3<f32>(0.0), vec3<f32>(1.0));
-    // Sun disabled (light_sun.w) falls back to the FFP matte, like the entity path.
-    let lit = select(lit_nl, lit_doodad, wow_light.light_sun.w > 0.5);
-    // FFP combine: the light sum saturates first, then the texture modulates it.
-    return clamp(lit + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
+    var ambient = wow_light.light_ambient.rgb;
+    var direct = wow_light.light_diffuse.rgb * intensity;
+    var nl = ndotl;
+    if ((word & WORD_INTERIOR) != 0u) {
+        // An interior M2 prop: its probe's ambient, direct colour and axis.
+        let probe = 3u * ((rec.w >> 1u) & 0x1fffu);
+        ambient = wow_light.prop_probes[probe].rgb;
+        direct = wow_light.prop_probes[probe + 1u].rgb;
+        nl = max(dot(n_lit, wow_light.prop_probes[probe + 2u].xyz), 0.0);
+    }
+    return clamp(ambient + direct * nl + point_lit, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // The reference's fog curve (every world vertex program, `0x7ecd80`): the linear factor
@@ -441,7 +417,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
             (in.word & WORD_INTERIOR) != 0u,
-            wow_light.sh_c16.w > 0.5,
+            wow_light.shadow_mode.w > 0.5,
             wow_light.fog_params.z,
         );
         if (shadow < 1.0) {

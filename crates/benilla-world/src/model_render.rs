@@ -13,7 +13,7 @@ mod batch;
 pub mod lazy;
 pub mod park;
 mod sort;
-mod visibility;
+pub(crate) mod visibility;
 
 pub use batch::{
     BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, OffWorldBatch, SkyboxBatch,
@@ -135,9 +135,8 @@ pub enum ShadeSel {
     Matte,
     /// The base sits on MCSH-shadowed terrain: the reference's dim 0.5.
     Shaded,
-    /// An authored M2 light rig (the glue create booth): the SH probe in slot 0 of the material's
-    /// own light buffer, on the reference's `Model2.bls` curve, plus up to three nearest point
-    /// lights; no sun or MCSH.
+    /// An authored M2 light rig (the glue create booth): the probe in slot 0 of the material's own
+    /// light buffer, plus the four nearest point lights; no sun or MCSH.
     Rig,
 }
 
@@ -1099,17 +1098,6 @@ pub fn plugin(app: &mut App) {
         (visibility::apply_model_visibility, take_up_shown)
             .chain()
             .in_set(ModelVisSet),
-    );
-    // `WOW_VIS_TRACE=<label>` traces one model's placements.
-    if let Some(trace) = visibility::VisTrace::from_env() {
-        app.insert_resource(trace);
-    }
-    app.add_systems(
-        PostUpdate,
-        visibility::trace_model_visibility
-            // An instrument with no 12340 counterpart, with the render that reads the cull.
-            .in_set(crate::schedule::WorldWork::Render)
-            .before(crate::scene_draw::ViewFill),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(

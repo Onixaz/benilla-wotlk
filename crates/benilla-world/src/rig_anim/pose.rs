@@ -40,6 +40,9 @@ pub struct RigPose {
     /// The root frame the last world pass composed the rows from, so a moved root re-poses the
     /// skin even when `pose_dirty` is clear (a tile or booth settled after the passes).
     pub(crate) last_root: Option<Affine3A>,
+    /// Out of the scene's animate list: no frame pass poses it (`0x821a20` walks linked models
+    /// only), whether or not it has parked.
+    pub(crate) unlinked: bool,
 }
 
 impl RigPose {
@@ -70,6 +73,7 @@ impl RigPose {
             anchors: Vec::new(),
             pose_dirty: true,
             last_root: None,
+            unlinked: false,
         };
         rig.compose();
         rig
@@ -94,6 +98,15 @@ impl RigPose {
                 ),
                 None => parent,
             } * local;
+        }
+    }
+
+    /// Take the rig off the frame's pose passes, or back on with its pose due.
+    pub fn set_unlinked(rig: &mut Mut<Self>, unlinked: bool) {
+        if rig.unlinked != unlinked {
+            let rig = rig.bypass_change_detection();
+            rig.unlinked = unlinked;
+            rig.pose_dirty |= !unlinked;
         }
     }
 
@@ -296,6 +309,9 @@ fn pose_rigs<F: bevy::ecs::query::QueryFilter>(step: Option<f32>, rigs: &mut Que
     // Parallel: a rig reads shared clips and writes only its own pose.
     rigs.par_iter_mut()
         .for_each(|(player, anims, mut rig, key_bones)| {
+            if rig.unlinked {
+                return;
+            }
             pose_one(step, player, anims, &mut rig, key_bones);
         });
 }

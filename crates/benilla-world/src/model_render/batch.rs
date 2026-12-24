@@ -24,7 +24,7 @@ pub struct BatchVariants {
     pub steady: Handle<WowModelMaterial>,
     /// Interior matte: day/night at sun ×1.0, the reference's null-node fallback.
     pub interior: Handle<WowModelMaterial>,
-    /// Interior bake: the model's SH probe by its `MeshTag` slot, every entity M2's indoor look.
+    /// Interior bake: the model's probe by its `MeshTag` slot, every entity M2's indoor look.
     pub interior_bake: Handle<WowModelMaterial>,
     /// The bake's blend twin, so a fade indoors stays probe-lit.
     pub interior_bake_blend: Handle<WowModelMaterial>,
@@ -397,7 +397,7 @@ impl M2BatchMaterials<'_> {
                 blend,
                 two_sided,
                 false, // a composite sheet is never a WMO batch
-                probe, // interior-PROP mode: the shader reads the MeshTag as an SH-probe slot
+                probe, // interior-PROP mode: the shader reads the MeshTag as a probe slot
                 false, // …never UNLIT
                 false, // …nor additive
                 fade,
@@ -492,7 +492,7 @@ impl M2BatchMaterials<'_> {
             // A billboard card culls by the material's `0x04` flag, like any other batch.
             sub.two_sided,
             sub.wmo_batch.is_some(),
-            // SH-probe mode when a variant asks; otherwise the authored interior bit (WMO only).
+            // Probe mode when a variant asks; otherwise the authored interior bit (WMO only).
             probe || sub.interior,
             sub.emissive,
             sub.additive,

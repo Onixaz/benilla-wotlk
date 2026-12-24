@@ -455,22 +455,23 @@ fn may_swap(standing: bool, art_ready: bool, body_ready: bool, waited: f32) -> b
 }
 
 /// A glue scene's light rig, folded as a scene model's gather (`0x81e400`, `0x834f60`): directional
-/// ambients sum, each directional's diffuse × intensity becomes an SH lobe
-/// ([`benilla_world::lighting::prop_probe_coeffs`]), and point lights go to the point table with
-/// the model light constructor's fixed falloff `1/(0.7·d + 0.03·d²)` (`0x834a40`); the authored
+/// ambients sum, each directional keeps its diffuse × intensity until [`sun_fold`] merges them into
+/// the one direct light a model takes, and point lights go to the point table with the model light
+/// constructor's fixed falloff `1/(0.7·d + 0.03·d²)` (`0x834a40`); the authored
 /// attenuation radii are not read.
 #[derive(Debug)]
 struct SceneRig {
     /// The summed directional ambient; a point light adds none (`0x834f60`).
     ambient: [f32; 3],
-    /// The directional lobes, toward-light and committed; folded into probe slot 0.
-    lobes: Vec<(Vec3, [f32; 3])>,
+    /// The directionals, toward-light and committed; [`sun_fold`] leaves one, which goes to probe
+    /// slot 0.
+    suns: Vec<(Vec3, [f32; 3])>,
     /// The point lights: Bevy position and committed colour.
     points: Vec<(Vec3, [f32; 3])>,
 }
 
-/// Range packed with a scene point light: the reference gather has no range gate; the device takes
-/// the 3 nearest (`0x8353d0`).
+/// Range packed with a scene point light. Only clutter reads one, and a glue scene has none: its
+/// models take the four nearest lamps (`0x834fa9`) in their cells, as in the world.
 const SCENE_POINT_RANGE: f32 = 1.0e6;
 
 /// Fold the scene model's lights into a [`SceneRig`]. A directional's to-light direction is its
@@ -478,7 +479,7 @@ const SCENE_POINT_RANGE: f32 = 1.0e6;
 /// matrix's −Z, never the def position.
 fn scene_rig(lights: &[benilla_assets::ModelLight]) -> SceneRig {
     let mut ambient = [0.0f32; 3];
-    let mut lobes: Vec<(Vec3, [f32; 3])> = Vec::new();
+    let mut suns: Vec<(Vec3, [f32; 3])> = Vec::new();
     let mut points = Vec::new();
     for l in lights.iter().map(|l| &l.def) {
         let color = l.diffuse_color.map(|c| c * l.diffuse_intensity);
@@ -491,12 +492,12 @@ fn scene_rig(lights: &[benilla_assets::ModelLight]) -> SceneRig {
                 *a += c * l.ambient_intensity;
             }
             // Toward-light unit vector, as the probe fold expects (it re-normalizes).
-            lobes.push((benilla_assets::coords::wow_to_bevy(l.bone_z), color));
+            suns.push((benilla_assets::coords::wow_to_bevy(l.bone_z), color));
         }
     }
     SceneRig {
         ambient,
-        lobes,
+        suns,
         points,
     }
 }
@@ -516,7 +517,7 @@ fn ghost_rig() -> SceneRig {
         // `LightIntBand` 38 = 0x001A3855 → (26, 56, 85).
         ambient: [26.0 / 255.0, 56.0 / 255.0, 85.0 / 255.0],
         // `LightIntBand` 37 = 0x005E99C6 → (94, 153, 198), on the to-light `(0,0,+1)`.
-        lobes: vec![(
+        suns: vec![(
             benilla_assets::coords::wow_to_bevy([0.0, 0.0, 1.0]),
             [94.0 / 255.0, 153.0 / 255.0, 198.0 / 255.0],
         )],
@@ -533,7 +534,7 @@ fn ghost_rig() -> SceneRig {
 fn custom_rig(set: &[benilla_ui::widget::ModelLight], scene: SceneRig) -> SceneRig {
     let mut rig = SceneRig {
         ambient: [0.0; 3],
-        lobes: Vec::new(),
+        suns: Vec::new(),
         points: scene.points,
     };
     for l in set.iter().filter(|l| l.enabled) {
@@ -545,7 +546,7 @@ fn custom_rig(set: &[benilla_ui::widget::ModelLight], scene: SceneRig) -> SceneR
                 *a += c;
             }
             let to_light = l.vector.map(|v| -v);
-            rig.lobes
+            rig.suns
                 .push((benilla_assets::coords::wow_to_bevy(to_light), l.diffuse));
         }
     }
@@ -575,7 +576,7 @@ fn stage_rig(model: &[benilla_assets::ModelLight], lights: &PaneLights, ghost: b
 fn sun_fold(rig: SceneRig) -> SceneRig {
     let lum = |c: [f32; 3]| 0.212671 * c[0] + 0.71516 * c[1] + 0.072169 * c[2];
     let (mut per_channel, mut weighted, mut sum) = ([Vec3::ZERO; 3], Vec3::ZERO, [0.0f32; 3]);
-    for &(to_light, color) in &rig.lobes {
+    for &(to_light, color) in &rig.suns {
         let travel = -to_light.normalize_or_zero();
         for c in 0..3 {
             per_channel[c] += travel * color[c];
@@ -598,7 +599,7 @@ fn sun_fold(rig: SceneRig) -> SceneRig {
     }
     SceneRig {
         ambient,
-        lobes: vec![(-travel, diffuse)],
+        suns: vec![(-travel, diffuse)],
         points: rig.points,
     }
 }
@@ -612,7 +613,7 @@ fn scene_light_blob(rig: &SceneRig, fog: Option<SceneFog>) -> benilla_world::lig
         far: 1.0,
     });
     let mut blob = benilla_world::lighting::LightBlob::model(rig.ambient, [0.0; 3], Vec3::NEG_Y)
-        .probe(rig.ambient, &rig.lobes)
+        .probe(rig.ambient, rig.suns.first().copied())
         .fog_span(span.rgb, span.near, span.far, fog.is_some())
         .dial(1.0);
     for (pos, color) in &rig.points {
@@ -1003,7 +1004,7 @@ pub(super) fn sync_glue_scene(
                 "glue scene: re-lit{} — ambient {:?}, {} directional, {} point light(s)",
                 if ghost { " (ghost)" } else { "" },
                 rig.ambient,
-                rig.lobes.len(),
+                rig.suns.len(),
                 rig.points.len(),
             );
         }
@@ -1041,15 +1042,11 @@ pub(super) fn sync_glue_scene(
         scene.stage = preview.stage;
         scene.ghost = ghost;
         scene.lights = preview.lights.clone();
-        let dc = blob.probe_dc();
+        let (ambient, direct) = blob.probe_light();
         info!(
-            "create scene: UI_{token} rig — ambient {:?}, {} directional, {} point light(s), probe              dc ({:.2},{:.2},{:.2})",
-            rig.ambient,
-            rig.lobes.len(),
+            "create scene: UI_{token} rig — ambient {ambient:.2?}, direct {direct:.2?}, {} point \
+             light(s)",
             blob.point_count(),
-            dc[0],
-            dc[1],
-            dc[2],
         );
         // Built now: one backdrop model, the booth-lane exception to the paced rule.
         let scene_handle = scene
@@ -1180,6 +1177,8 @@ pub(super) fn sync_glue_scene(
             scene.root,
             &booth.layer,
             Some(&light),
+            // One authored clip loops forever, as a doodad's does.
+            benilla_world::particles::EmitClock::Pinned,
             &model.emitters,
         );
         if emitters > 0 {
@@ -1828,6 +1827,8 @@ pub(super) fn sync_glue_pet(
         scene.pet_root,
         &booth.layer,
         Some(&light),
+        // One authored clip loops forever, as a doodad's does.
+        benilla_world::particles::EmitClock::Pinned,
         &pet.emitters,
     );
     // `anchor` writes the pose buffer, `finish` commits it.
@@ -2270,8 +2271,8 @@ mod tests {
             rig.points.is_empty(),
             "a ghost selection discards the scene-DB gather whole"
         );
-        assert_eq!(rig.lobes.len(), 1);
-        let (to_light, diffuse) = rig.lobes[0];
+        assert_eq!(rig.suns.len(), 1);
+        let (to_light, diffuse) = rig.suns[0];
         // Bevy +Y is up: `wow_to_bevy([0,0,1])`. Overhead, not underfoot.
         assert_eq!(to_light, Vec3::Y, "lit from directly overhead (WoW Z up)");
         // `LightIntBand` 37 = 0x005E99C6 → (94,153,198); 38 = 0x001A3855 → (26,56,85).
@@ -2317,7 +2318,7 @@ mod tests {
 
     /// A pane set replaces the scene's directional lights and keeps its lamps (the reset,
     /// `0x4e2730`, clears only the directional sums): the race light's travel direction becomes a
-    /// lobe toward its negation.
+    /// directional toward its negation.
     #[test]
     fn a_pane_set_replaces_the_scene_directionals_and_keeps_its_lamps() {
         let model = stage_lights();
@@ -2329,7 +2330,7 @@ mod tests {
         let rig = custom_rig(&lights[1][0], scene_rig(&model));
         assert_eq!(rig.ambient, [0.15; 3], "the scene's 0.27 ambient is gone");
         assert_eq!(
-            rig.lobes,
+            rig.suns,
             vec![
                 (
                     benilla_assets::coords::wow_to_bevy([0.0, 0.0, 1.0]),
@@ -2346,7 +2347,7 @@ mod tests {
         // With no set the scene lights itself; one directional folds to itself.
         let own = stage_rig(&model, &PaneLights::default(), false);
         assert_eq!(own.ambient, [0.27; 3]);
-        assert_eq!(own.lobes.len(), 1);
+        assert_eq!(own.suns.len(), 1);
     }
 
     /// The ghost fork reads the ghost array: its own set if the pane gave one, else the preset;
@@ -2373,9 +2374,9 @@ mod tests {
         let dark = stage_rig(&model, &off, false);
         assert_eq!(dark.ambient, [0.0; 3]);
         assert!(
-            dark.lobes.iter().all(|(_, c)| *c == [0.0; 3]),
+            dark.suns.iter().all(|(_, c)| *c == [0.0; 3]),
             "{:?}",
-            dark.lobes
+            dark.suns
         );
         assert_eq!(dark.points.len(), 1);
     }
@@ -2388,46 +2389,46 @@ mod tests {
         let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
         let one = sun_fold(SceneRig {
             ambient: [0.1; 3],
-            lobes: vec![(Vec3::Y, [0.6, 0.5, 0.4])],
+            suns: vec![(Vec3::Y, [0.6, 0.5, 0.4])],
             points: Vec::new(),
         });
-        assert_eq!(one.lobes.len(), 1);
-        assert!(one.lobes[0].0.abs_diff_eq(Vec3::Y, 1e-6));
-        assert!(close(one.lobes[0].1, [0.6, 0.5, 0.4]), "{:?}", one.lobes);
+        assert_eq!(one.suns.len(), 1);
+        assert!(one.suns[0].0.abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(close(one.suns[0].1, [0.6, 0.5, 0.4]), "{:?}", one.suns);
         assert!(close(one.ambient, [0.1; 3]), "{:?}", one.ambient);
 
         let opposed = sun_fold(SceneRig {
             ambient: [0.0; 3],
-            lobes: vec![(Vec3::X, [0.8; 3]), (Vec3::NEG_X, [0.8; 3])],
+            suns: vec![(Vec3::X, [0.8; 3]), (Vec3::NEG_X, [0.8; 3])],
             points: Vec::new(),
         });
         // No luminance direction: the sun defaults straight down with diffuse −0.25·1.6.
         assert!(
-            opposed.lobes[0].0.abs_diff_eq(Vec3::Y, 1e-6),
+            opposed.suns[0].0.abs_diff_eq(Vec3::Y, 1e-6),
             "{:?}",
-            opposed.lobes
+            opposed.suns
         );
-        assert!(close(opposed.lobes[0].1, [-0.4; 3]));
+        assert!(close(opposed.suns[0].1, [-0.4; 3]));
         assert!(close(opposed.ambient, [0.4; 3]));
 
         let split = sun_fold(SceneRig {
             ambient: [0.0; 3],
-            lobes: vec![(Vec3::X, [1.0; 3]), (Vec3::NEG_X, [0.5; 3])],
+            suns: vec![(Vec3::X, [1.0; 3]), (Vec3::NEG_X, [0.5; 3])],
             points: Vec::new(),
         });
         // proj = 1 − 0.5 = 0.5, sum 1.5: diffuse 0.625 − 0.375, ambient 0.25·(1.5 − 0.5).
-        assert!(split.lobes[0].0.abs_diff_eq(Vec3::X, 1e-6));
-        assert!(close(split.lobes[0].1, [0.25; 3]), "{:?}", split.lobes);
+        assert!(split.suns[0].0.abs_diff_eq(Vec3::X, 1e-6));
+        assert!(close(split.suns[0].1, [0.25; 3]), "{:?}", split.suns);
         assert!(close(split.ambient, [0.25; 3]));
         let capped = sun_fold(SceneRig {
             ambient: [0.0; 3],
-            lobes: vec![(Vec3::X, [2.0; 3])],
+            suns: vec![(Vec3::X, [2.0; 3])],
             points: Vec::new(),
         });
-        assert!(close(capped.lobes[0].1, [1.0; 3]), "capped at 1");
+        assert!(close(capped.suns[0].1, [1.0; 3]), "capped at 1");
     }
 
-    /// The rig fold (`0x834f60`): directionals sum ambient and become lobes along bone +Z (never
+    /// The rig fold (`0x834f60`): directionals sum ambient and point along bone +Z (never
     /// the def position); points land on the point table as colour × intensity, their ambient
     /// unread.
     #[test]
@@ -2479,7 +2480,7 @@ mod tests {
             "over-gamut preserved: {c:?}"
         );
         assert_eq!(
-            rig.lobes,
+            rig.suns,
             vec![
                 (
                     benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),

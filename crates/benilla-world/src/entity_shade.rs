@@ -22,6 +22,9 @@ use crate::mesh_tag::{
 };
 use crate::terrain_stream::{doodad_ground_shade, ShadeResolve, TerrainStreamer};
 
+#[cfg(feature = "dev")]
+pub(crate) mod census;
+
 /// The rate of `t` (0 = intensity 2.5, 1 = 0.5): the reference's linear step, 3.3333 intensity
 /// units/s over the mix's 2.0-wide span.
 const SHADE_RAMP_PER_SEC: f32 = 3.3333 / 2.0;
@@ -36,9 +39,9 @@ const AMBIENT_RAMP_PER_SEC: f32 = 2.0;
 /// `[+0xc] & 2` interior gate). The unregistered fallback's ×1.0 is another law.
 const DAYNIGHT_T: f32 = 0.75;
 
-/// Deviation: the lit outdoor target is intensity 1.0, not the reference's 2.5, because
-/// `wow_model.wgsl` caps the intensity at 1.0 (`min(I, 1)`) and a chase through the capped span
-/// would stall unseen. Back to 0.0 together with lifting that cap.
+/// The lit outdoor target, intensity 1.0. The reference aims at 2.5 (`0x7a1e72`) and holds the
+/// intensity at 1 after every step (`0x7a2032`), so a node leaving a shadow stops at 1.0 and starts
+/// back down from there; aiming past the cap here would stall the next chase.
 const LIT_T: f32 = 0.75;
 
 /// The settled-ramp epsilon on `t` and each ambient channel, under half a byte.
@@ -170,52 +173,6 @@ pub(crate) fn detect_shade_reclaims(
     }
 }
 
-/// `WOW_SHADE_CENSUS=<secs>` (unparseable: 5): a periodic count of the [`DoodadDefLit`] parts and
-/// of the tagged parts under a shade root, the marked ones among them.
-fn shade_census_every() -> Option<f32> {
-    static EVERY: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *EVERY.get_or_init(|| {
-        std::env::var("WOW_SHADE_CENSUS")
-            .ok()
-            .map(|v| v.parse().unwrap_or(5.0))
-    })
-}
-
-/// The `WOW_SHADE_CENSUS` printer.
-fn census_shade_marks(
-    marked: Query<(), With<DoodadDefLit>>,
-    roots: Query<Entity, With<GroundShade>>,
-    children: Query<&Children>,
-    tagged: Query<(), With<MeshTag>>,
-    time: Res<Time>,
-    mut next: Local<f32>,
-) {
-    let Some(every) = shade_census_every() else {
-        return;
-    };
-    let now = time.elapsed_secs();
-    if now < *next {
-        return;
-    }
-    *next = now + every;
-    let mut under_roots = 0usize;
-    let mut marked_under_roots = 0usize;
-    for r in &roots {
-        for e in children.iter_descendants(r) {
-            if tagged.get(e).is_ok() {
-                under_roots += 1;
-                if marked.get(e).is_ok() {
-                    marked_under_roots += 1;
-                }
-            }
-        }
-    }
-    info!(
-        "shade-census: DoodadDefLit total {} | tagged parts under a shade root {under_roots}, of which marked {marked_under_roots}",
-        marked.iter().count(),
-    );
-}
-
 pub(crate) struct EntityShadePlugin;
 
 impl Plugin for EntityShadePlugin {
@@ -228,11 +185,7 @@ impl Plugin for EntityShadePlugin {
         // cull (`crate::scene_list::SceneKept`).
         app.init_resource::<ShadeDirtyRoots>().add_systems(
             Update,
-            (
-                detect_shade_reclaims,
-                update_ground_shade,
-                census_shade_marks,
-            )
+            (detect_shade_reclaims, update_ground_shade)
                 .chain()
                 .after(classify_entity_interior)
                 .after(crate::model_fade::apply_despawn_fade)
