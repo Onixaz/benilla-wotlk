@@ -1456,6 +1456,10 @@ pub(crate) struct AnimDriver {
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
     dead: bool,
+    /// Whether a pass has run on this model.
+    passed: bool,
+    /// On a dead unit, whether its death play (`0x73af80`) is still to come.
+    death_owed: Option<bool>,
     /// The [`LoadAnim`] offered or playing (`[unit+0xb90]`).
     load_anim: Option<u16>,
     /// The seats' ride loops last seen on this vehicle, whose new one plays at once.
@@ -1667,6 +1671,8 @@ impl Default for AnimDriver {
             repick_cue: 0,
             seat_end: None,
             dead: false,
+            passed: false,
+            death_owed: None,
             load_anim: None,
             rides: Default::default(),
         }

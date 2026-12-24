@@ -942,8 +942,10 @@ fn drive_unit(
     // Latched before the death override so an early return still consumes the edge: a unit
     // that mounts and dies in one frame must not arm Mount over Death later.
     let mount_edge = std::mem::replace(&mut drv.mount_display, mount_display) != mount_display;
-    // Nothing chosen yet: a corpse streamed in settles on its end pose.
-    let first = drv.gait.is_none() && drv.mode == Mode::Gait;
+    // The model's first pass, 12340's re-pick at its load (`0x73e9a0`): a unit already dead there
+    // takes the dead pose, and one that dies on a later pass owes its death play (`0x73af80`).
+    let first = !std::mem::replace(&mut drv.passed, true);
+    drv.death_owed = store_dead.then(|| drv.death_owed.unwrap_or(!first));
     let path = body.and_then(crate::net::path_gait);
     let mut mv = unify(
         movement,
@@ -1332,20 +1334,20 @@ fn drive_unit(
                 Some((pose_after(Some(id)).unwrap_or(id), play, false))
             } else if lying {
                 None
-            } else if store_dead {
-                // A witnessed death runs the death play (`0x73af80`); a unit streamed in dead
-                // settles on Death.
-                let id = if first {
-                    DEATH
-                } else {
-                    select::death_play(mv.flags, spline_drowns)
-                };
+            } else if drv.death_owed == Some(true) {
+                let id = select::death_play(mv.flags, spline_drowns);
                 Some((id, AnimPlayFlags::default(), false))
             } else {
                 pose_after(torso).map(|id| (id, AnimPlayFlags::default(), false))
             };
         // 12340 bug: a death under a tier transition is refused (`0x7386c7`) and nothing plays it
         // after (`0x73864f` refuses the successor); here it plays at the transition's end.
+        let waits = arm.is_some_and(|(id, ..)| drv.arm.refuses(id, catalog)) && !drv.arm.closed();
+        if store_dead && !waits {
+            // One refused under a passenger's anim (`0x738695`) is lost: the re-pick as the ride
+            // ends takes the dead pose (`0x7578ba`).
+            drv.death_owed = Some(false);
+        }
         if let Some((id, mut play, restart)) = arm.filter(|&(id, ..)| !drv.arm.refuses(id, catalog))
         {
             // The rebuilt model replays its pose with the dying kits' flags (`0x73e7e7`).
@@ -1373,8 +1375,7 @@ fn drive_unit(
             let dir = resolved(anims, played, catalog);
             if let Some(c) = anims.find(dir.id).or_else(|| anims.find(STAND)) {
                 // A witnessed death rolls its variation; a streamed-in corpse takes the head.
-                let settle = first && !restart;
-                let c = if settle {
+                let c = if first && !restart {
                     c
                 } else {
                     anims.pick_variation(c.anim_id, rng.draw()).unwrap_or(c)
@@ -1385,12 +1386,6 @@ fn drive_unit(
                 }
                 if dir.dir_flags != 0 && dir.id == c.anim_id {
                     dir.apply(active, 1.0, c.duration);
-                }
-                // Streamed in dead: settled at the play's end, not replayed; a held mode is already.
-                if settle && !c.looping && dir.dir_flags == 0 {
-                    active.seek_to(c.duration);
-                } else if settle && dir.dir_flags == 1 {
-                    active.seek_to(0.0);
                 }
             }
             // A blended bone-0 arm overwrites bone 0's secondary slot, evicting a full-body wound;

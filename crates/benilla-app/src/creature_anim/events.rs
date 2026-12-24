@@ -416,7 +416,7 @@ mod tests {
         }
     }
 
-    /// The corpse settle's `seek_to(duration)`: a body streamed in dead replays no collapse keys.
+    /// A corpse holding Death's last frame (`0x826494`) replays no collapse keys.
     #[test]
     fn an_arm_deep_in_the_timeline_never_opens_the_head() {
         let (mut last, unit, death, _) = track();

@@ -32,6 +32,9 @@ const LAND: u16 = 200;
 const SUBMERGE: u16 = 201;
 const SUBMERGED: u16 = 202;
 const FLY_DEATH: u16 = 230;
+const DROWNED: u16 = 132;
+const DEATH_START: u16 = 466;
+const DEATH_END_HOLD: u16 = 472;
 const TO_FLY: u16 = 458;
 const TO_HOVER: u16 = 459;
 const TO_GROUND: u16 = 460;
@@ -881,6 +884,118 @@ fn a_death_starts_a_stopped_body() {
     assert!(unit.get::<AnimRateFreeze>().is_none());
 }
 
+/// The time of the base's clip, which runs at its own speed.
+fn base_time(rig: &Rig) -> f32 {
+    let node = main_node(&rig.app, rig.unit).unwrap();
+    let unit = rig.app.world().entity(rig.unit);
+    let player = unit.get::<AnimationPlayer>().unwrap();
+    let active = player.animation(node).unwrap();
+    assert_eq!(active.speed(), 1.0);
+    active.seek_time()
+}
+
+/// A unit killed while a lock refused its re-pick plays its death from the start (`0x73af80`):
+/// DeathStart where the model has it, Death where not. A Knockdown, a taxi anim and a whole-body
+/// swing or cast let it in at once (`0x7386b4`, `0x7386e6`), a tier transition at its end.
+#[test]
+fn a_death_in_a_refused_window_plays_from_its_start() {
+    for owns in [false, true] {
+        let more: &[(u16, f32, bool)] = if owns {
+            &[(DEATH_START, 1.0, false), (DEATH_END_HOLD, 1.0, true)]
+        } else {
+            &[]
+        };
+        let want = if owns { DEATH_START } else { DEATH };
+        for lock in [MELEE, CAST, KNOCKDOWN, LIFT_OFF, LAND, TO_FLY] {
+            for refused in [false, true] {
+                let mut rig = Rig::with_clips(more);
+                rig.drv_mut().arm.set_display(Some(1), |_| true);
+                rig.insert(mounted_on(0));
+                rig.play(lock);
+                assert!(rig.drv().arm.locked(), "{lock}");
+                if refused {
+                    rig.moves(move_flags::FORWARD);
+                    rig.moves(MoveFlags::empty());
+                    assert_eq!(rig.base(), Some(lock), "the run is refused");
+                    assert_eq!(rig.drv().gait, None, "{lock}");
+                }
+                rig.insert(killed());
+                if lock == TO_FLY {
+                    assert_eq!(rig.base(), Some(lock), "refused (`0x7386c7`)");
+                    rig.stop_base();
+                    rig.app.update();
+                }
+                let at = format!("{lock}, refused {refused}, owns {owns}");
+                assert_eq!(rig.base(), Some(want), "{at}");
+                assert!(base_time(&rig) < 0.01, "{at}: from its start");
+                advance(&mut rig.app, 300);
+                let t = base_time(&rig);
+                assert_eq!(rig.base(), Some(want), "{at}");
+                assert!((t - 0.3).abs() < 0.02, "{at}: runs on, {t}");
+            }
+        }
+    }
+}
+
+/// A unit dead at its model's load has no death play: the load's re-pick (`0x73e9a0`) takes the dead
+/// pose, DeathEndHold on a model with DeathStart (`0x724163`), else Dead, or Drowned swimming
+/// (`0x7241e5`). One that lives again and is killed again plays its death.
+#[test]
+fn a_unit_streamed_in_dead_takes_the_dead_pose() {
+    let start: &[(u16, f32, bool)] = &[(DEATH_START, 1.0, false), (DEATH_END_HOLD, 1.0, true)];
+    let drowned: &[(u16, f32, bool)] = &[(DROWNED, 1.0, true)];
+    for (more, swims, pose, plays) in [
+        (&[][..], false, DEAD, DEATH),
+        (drowned, true, DROWNED, DROWN),
+        (start, false, DEATH_END_HOLD, DEATH_START),
+    ] {
+        let mut rig = Rig::with_clips(more);
+        rig.unload();
+        if swims {
+            rig.moves(move_flags::SWIMMING);
+        }
+        rig.insert(killed());
+        rig.load();
+        assert_eq!(rig.base(), Some(pose));
+        rig.run(2500);
+        assert_eq!(rig.base(), Some(pose), "held");
+        rig.insert(mounted_on(0));
+        assert_ne!(rig.base(), Some(pose), "alive");
+        rig.insert(killed());
+        assert_eq!(rig.base(), Some(plays), "killed in view");
+    }
+}
+
+/// A model without Dead holds the last frame of Death, by Dead's own fallback direction
+/// (`0x82643c`, `0x826494`), from the first pass on.
+#[test]
+fn a_corpse_without_a_dead_clip_lies_at_the_end_of_death() {
+    let mut app = app();
+    let rows = fallback_catalog(&[(0, 0, 0), (DEATH, 0, 0), (DEAD, DEATH, 0x20)]);
+    let (unit, nodes) = spawn_on_clips(&mut app, rows, &[(0, true), (DEATH, false)]);
+    app.world_mut().entity_mut(unit).insert(killed());
+    app.update();
+    let (speed, t) = speed_and_time(&app, unit, nodes[&DEATH]).expect("Death");
+    assert!(
+        speed == 0.0 && t > 0.9,
+        "held on its last frame ({speed}, {t})"
+    );
+}
+
+/// A unit whose clock was stopped from its first pass has played nothing, and its death still starts
+/// the clock (`0x729220`) and plays.
+#[test]
+fn a_unit_stopped_from_its_load_dies_with_its_death_play() {
+    let mut rig = Rig::new();
+    rig.insert((mounted_on(0), crate::aura_visual::AnimRateFreeze::default()));
+    rig.unload();
+    rig.load();
+    assert_eq!(rig.drv().gait, None, "refused (`0x738673`)");
+    rig.insert(killed());
+    assert_eq!(rig.base(), Some(DEATH));
+    assert!(base_time(&rig) < 0.01);
+}
+
 /// `0x738695`: while a passenger's enter anim plays on its vehicle's base, armed past every lock
 /// (`0x756fd7`), no base play goes in, a birth or a move neither; its end re-picks (`0x75738f`).
 #[test]
@@ -917,7 +1032,8 @@ fn a_seats_anim_closes_its_vehicles_base_to_its_end() {
 }
 
 /// A passenger's ride loop replays on its vehicle and closes it (`0x747980`) until the passenger
-/// leaves (`0x7577e0`), a death of the vehicle's too.
+/// leaves (`0x7577e0`), a death of the vehicle's too, whose play is lost (`0x738695`): the re-pick as
+/// the passenger leaves takes the dead pose (`0x7578ba`, `0x7241e5`).
 #[test]
 fn a_ride_loop_closes_its_vehicles_base_until_its_passenger_leaves() {
     use crate::vehicle::VehicleSeatLoop;
@@ -949,7 +1065,7 @@ fn a_ride_loop_closes_its_vehicles_base_until_its_passenger_leaves() {
             .entity_mut(rig.unit)
             .remove::<VehicleSeatLoop>();
         rig.app.update();
-        assert_eq!(rig.base(), Some(if dies { DEATH } else { RUN }), "it left");
+        assert_eq!(rig.base(), Some(if dies { DEAD } else { RUN }), "it left");
     }
 }
 

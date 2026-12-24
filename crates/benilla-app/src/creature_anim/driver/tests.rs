@@ -6609,7 +6609,7 @@ fn a_tiered_hold_resolves_unless_kit_flag_0x8_and_runs_on_at_its_end() {
     }
 }
 
-/// The dead-pose rows: Stand, Death, Dead, Fall, Drowned, and FlyDeath on the fly tier.
+/// The dead-pose rows: Stand, Death, Dead, Fall, Drowned, and FlyDeath and FlyDead on the fly tier.
 fn death_catalog() -> AnimData {
     let row = |behavior: u16, tier: u8| AnimEntry {
         weapon_flags: 0,
@@ -6631,6 +6631,7 @@ fn death_catalog() -> AnimData {
         (131, falls_to(1, 131, 0)),
         (132, row(132, 0)),
         (230, row(1, 1)),
+        (235, falls_to(6, 6, 1)),
         (466, falls_to(1, 466, 0)),
         (469, falls_to(466, 466, 1)),
     ]))
@@ -6654,6 +6655,7 @@ fn spawn_mortal(
         (40, 4.0, true),
         (132, 4.0, true),
         (230, 1.0, false),
+        (235, 4.0, true),
         (131, 1.0, false),
         (14, 4.0, true),
         (193, 4.0, true),
@@ -6900,15 +6902,15 @@ fn a_state_kits_dying_anim_plays_with_its_flags_when_it_arms() {
 }
 
 /// A display swap's rebuilt model replays the dead pose with the dying kits' flags (`0x73e7e7`):
-/// a kit flagged `0x8` keeps a fly-tier corpse off FlyDeath only through the swap, as the death
+/// a kit flagged `0x8` keeps a fly-tier corpse off FlyDead only through the swap, as the death
 /// pick passes `0x4` alone.
 #[test]
 fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
     use super::super::{AnimPlayFlags as P, SwapReplay};
     for (swap, play, node_id) in [
-        (false, P::NO_TIER, 230),
-        (true, P::NO_TIER, 1),
-        (true, 0, 230),
+        (false, P::NO_TIER, 235),
+        (true, P::NO_TIER, 6),
+        (true, 0, 235),
     ] {
         let mut app = app();
         let (unit, nodes) = spawn_mortal(&mut app, true, 1);
@@ -6922,7 +6924,7 @@ fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
             });
         }
         app.update();
-        assert_eq!(gait_of(&app, unit), Some(1));
+        assert_eq!(gait_of(&app, unit), Some(6));
         let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
         assert!(
             player.animation(nodes[&node_id]).is_some(),
@@ -6936,7 +6938,7 @@ fn a_swap_replays_the_dead_pose_with_the_dying_kits_flags() {
 }
 
 /// A display swap under half through a dying anim plays it again from its start on the rebuilt
-/// model (`0x73e496`); without it a dead unit's first pass settles at the end.
+/// model (`0x73e496`); without it a dead unit's first pass takes the dead pose (`0x73e9a0`).
 #[test]
 fn a_swap_mid_death_restarts_the_death_anim() {
     use super::super::SwapReplay;
@@ -6951,11 +6953,11 @@ fn a_swap_mid_death_restarts_the_death_anim() {
         }
         app.update();
         let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
-        let t = player.animation(nodes[&1]).unwrap().seek_time();
+        let death = player.animation(nodes[&1]).map(|a| a.seek_time());
         if restart {
-            assert!(t < 0.5, "replayed from its start: {t}");
+            assert!(death.unwrap() < 0.5, "replayed from its start: {death:?}");
         } else {
-            assert!(t >= 1.0, "settled at its end: {t}");
+            assert!(death.is_none() && player.is_playing_animation(nodes[&6]));
         }
     }
 }
