@@ -87,9 +87,14 @@ pub(crate) enum SpellKitSound {
     },
     /// Every effect of the spell on the unit ends (`0x743b40` with force 1).
     EndSpell { entity: Entity, spell_id: u32 },
-    /// Ring this kit at a world point, the kit play's `extra` override: a missile's ground arrival.
-    /// Always a one-shot: no shipped ground-arrival kit loops.
-    PlayAt { pos: Vec3, kit_sound: u32 },
+    /// Ring this kit at a world point, the kit play's `extra` override. An impact or area kit plays
+    /// once (`0x7453f8`, `0x745467`), though shipped ones name a looping sound; a flight's targeting
+    /// kit loops (`0x745454`) as `hold`'s effect until it ends.
+    PlayAt {
+        pos: Vec3,
+        kit_sound: u32,
+        hold: Option<(Entity, u32, LoopHold)>,
+    },
 }
 
 /// The effect a looping kit sound belongs to, by what ends it besides its spell's clear and the
@@ -709,7 +714,11 @@ fn play_point_targeting_kit(
         });
     }
     if let Some(kit_sound) = kit.sound {
-        sounds.write(SpellKitSound::PlayAt { pos: at, kit_sound });
+        sounds.write(SpellKitSound::PlayAt {
+            pos: at,
+            kit_sound,
+            hold: Some((caster, spell_id, LoopHold::Targeting(0))),
+        });
     }
 }
 
@@ -1632,7 +1641,12 @@ fn play_models_at(
         }
     }
     if let Some(kit_sound) = kit.sound {
-        sounds.write(SpellKitSound::PlayAt { pos, kit_sound });
+        // Impacts and area plays with a spell clear the loop bit (`0x7453f8`, `0x745467`).
+        sounds.write(SpellKitSound::PlayAt {
+            pos,
+            kit_sound,
+            hold: None,
+        });
     }
     if let Some(group) = kit.shake {
         shakes.write(SpellKitShake::PlayAt { pos, group });

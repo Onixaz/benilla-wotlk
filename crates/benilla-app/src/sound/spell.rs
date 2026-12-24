@@ -11,8 +11,8 @@ use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
-    kit_looping, play_kit, play_kit_ext, stop_spell_loops, KitRef, PlayExtras, SoundCategory,
-    SoundKits, SpellLoop,
+    kit_looping, play_kit_ext, stop_spell_loops, KitRef, PlayExtras, SoundCategory, SoundKits,
+    SpellLoop,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -85,6 +85,18 @@ fn end_loops(out: &mut SoundOutput, end: SpellKitSound) {
     }
 }
 
+/// How a kit's sound at a point plays: a held looping one as its effect's own, any other once.
+fn point_play(hold: Option<(Entity, u32, LoopHold)>, looping: bool) -> PlayExtras {
+    let owner = hold.filter(|_| looping);
+    PlayExtras {
+        source: owner.map(|(entity, _, _)| entity),
+        spell_loop: owner.map(|(_, spell_id, hold)| SpellLoop { spell_id, hold }),
+        once: owner.is_none(),
+        fixed_position: true,
+        ..default()
+    }
+}
+
 /// Ring and stop this frame's kit sounds.
 #[allow(clippy::too_many_arguments)] // the router's full sound state
 fn route_kit_events(
@@ -139,11 +151,14 @@ fn route_kit_events(
                     warn!("spell kit sound {kit_sound}: {e:#}");
                 }
             }
-            SpellKitSound::PlayAt { pos, kit_sound } => {
-                // A bare positional one-shot with no owner or dedup: its one caller is a
-                // missile's ground arrival.
+            SpellKitSound::PlayAt {
+                pos,
+                kit_sound,
+                hold,
+            } => {
+                let extras = point_play(hold, kit_looping(kits, kit_sound));
                 debug!("spell kit sound {kit_sound} at {pos:?}");
-                if let Err(e) = play_kit(
+                if let Err(e) = play_kit_ext(
                     kits,
                     assets,
                     out,
@@ -152,6 +167,7 @@ fn route_kit_events(
                     KitRef::Id(kit_sound),
                     Some(pos),
                     SoundCategory::Sfx,
+                    extras,
                 ) {
                     warn!("spell kit sound {kit_sound}: {e:#}");
                 }
@@ -211,6 +227,11 @@ impl LoopRig {
                 kit_sound,
                 spell_id,
                 hold: Some(hold),
+            }
+            | SpellKitSound::PlayAt {
+                kit_sound,
+                hold: Some((entity, spell_id, hold)),
+                ..
             } = msg
             {
                 let fade = super::kit::ChannelFade::from_silence(1.0, 1.0);
@@ -221,6 +242,10 @@ impl LoopRig {
             }
             end_loops(&mut self.out, msg);
         }
+    }
+
+    pub(crate) fn end_flight(&mut self, clear: &KitEffectClear) {
+        end_flight_loops(&mut self.out, clear);
     }
 
     /// The live loops' `(unit, kit sound, spell)`, oldest first.
@@ -235,6 +260,45 @@ impl LoopRig {
 mod tests {
     use super::*;
     use crate::creature_anim::EffectListClear;
+    use crate::sound::kit::loops;
+
+    /// The shipped impact-area kits that name a looping sound, which must not loop.
+    #[test]
+    fn shipped_impact_area_kits_include_looping_sounds() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).unwrap();
+        let visuals = benilla_formats::load_spell_visual_catalog(&mut chain).unwrap();
+        let kits = SoundKits::new(benilla_formats::load_sound_kit_catalog(&mut chain).unwrap());
+        let count = visuals
+            .visuals()
+            .filter_map(|(_, stages)| visuals.kit(stages.impact_area_kit)?.sound)
+            .filter(|&sound| kit_looping(&kits, sound))
+            .count();
+        assert_eq!(count, 4);
+    }
+
+    /// An impact at a point clears the loop bit (`0x7453f8`); a flight's targeting kit keeps it, as its
+    /// effect's sound (`0x745454`).
+    #[test]
+    fn point_impact_plays_a_looping_row_once() {
+        let impact = point_play(None, true);
+        assert!(!loops(impact.force_loop, impact.once, 0x200));
+        assert!(impact.source.is_none() && impact.spell_loop.is_none());
+        let held = Some((id(1), 133, LoopHold::Targeting(42)));
+        let looping = point_play(held, true);
+        assert!(loops(looping.force_loop, looping.once, 0x200));
+        assert!(looping.fixed_position);
+        assert_eq!(looping.source, Some(id(1)));
+        assert_eq!(
+            looping.spell_loop,
+            Some(SpellLoop {
+                spell_id: 133,
+                hold: LoopHold::Targeting(42)
+            })
+        );
+        let plain = point_play(held, false);
+        assert!(plain.once && plain.source.is_none() && plain.spell_loop.is_none());
+    }
 
     const HUM: u32 = 3012;
 
