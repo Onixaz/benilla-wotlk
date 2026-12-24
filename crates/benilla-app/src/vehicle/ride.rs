@@ -187,22 +187,58 @@ fn joint_offset(seat: &VehicleSeatRec, points: Option<&BoneAttach>) -> Option<Ve
     seat_point(seat, points).map(|(_, offset)| offset)
 }
 
-/// A seated unit's position is its vehicle's (`0x749d80`): its rig hangs from the seat, and what
-/// reads the unit's own frame, ours or a remote's, follows the vehicle with it.
+/// How deep a chain of rides a place is carried through.
+const RIDE_DEPTH: usize = 8;
+
+/// What a place on a ride is carried through: each unit's frame, its seat and its ride.
+type RideUnits<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        Option<&'static Passenger>,
+        Option<&'static TransportRider>,
+    ),
+>;
+
+/// The world position and facing of `unit` (`0x717fc0`, `0x717ec0`): a seated one's local place and
+/// facing through its vehicle's, up the chain of rides (`0x717f7a`); any other's own.
+fn ride_frame(
+    unit: Entity,
+    units: &RideUnits,
+    index: &GuidIndex,
+    depth: usize,
+) -> Option<(Vec3, f32)> {
+    let (own, seat, rider) = units.get(unit).ok()?;
+    let carried = seat
+        .zip(rider)
+        .filter(|(p, r)| p.state == SEATED && p.vehicle == r.transport_guid)
+        .filter(|_| depth < RIDE_DEPTH)
+        .and_then(|(p, r)| {
+            let (at, yaw) = ride_frame(*index.0.get(&p.vehicle)?, units, index, depth + 1)?;
+            let local = Quat::from_rotation_y(yaw) * wow_to_bevy(r.local_pos);
+            Some((at + local, yaw + r.local_orientation))
+        });
+    Some(carried.unwrap_or_else(|| {
+        let yaw = own.rotation.to_euler(EulerRot::YXZ).0;
+        (own.translation, yaw)
+    }))
+}
+
+/// A seated unit's position is its local place through its vehicle ([`ride_frame`]): its rig hangs
+/// from the seat, and what reads the unit's own frame, ours or a remote's, follows the vehicle with
+/// it.
 #[allow(clippy::type_complexity)] // a Bevy system's full input set
 pub(super) fn follow_vehicles(
     index: Res<GuidIndex>,
-    vehicles: Query<&Transform, (With<Vehicle>, Without<Passenger>)>,
-    mut passengers: Query<
-        (
-            &Passenger,
-            &mut Transform,
-            Option<&mut crate::net::RemoteMotion>,
-            Option<&TransportRider>,
-            Has<crate::net::Embodied>,
-        ),
-        Without<Vehicle>,
-    >,
+    mut units: RideUnits,
+    mut passengers: Query<(
+        Entity,
+        &Passenger,
+        Option<&TransportRider>,
+        Option<&mut crate::net::RemoteMotion>,
+        Has<crate::net::Embodied>,
+    )>,
     me: Query<(), (With<crate::net::Embodied>, Without<Passenger>)>,
     mut player: Option<ResMut<crate::player::Player>>,
 ) {
@@ -211,7 +247,7 @@ pub(super) fn follow_vehicles(
             player.seat_tail = None;
         }
     }
-    for (passenger, mut transform, motion, rider, driven) in &mut passengers {
+    for (entity, passenger, rider, motion, driven) in &mut passengers {
         if driven {
             if let Some(player) = player.as_deref_mut() {
                 let tail = rider
@@ -234,14 +270,13 @@ pub(super) fn follow_vehicles(
         if passenger.state != SEATED {
             continue;
         }
-        let Some(&vehicle) = index.0.get(&passenger.vehicle) else {
+        let Some((at, _)) = ride_frame(entity, &units, &index, 0) else {
             continue;
         };
-        let Ok(at) = vehicles.get(vehicle).map(|t| t.translation) else {
-            continue;
-        };
-        if transform.translation != at {
-            transform.translation = at;
+        if let Ok((mut transform, ..)) = units.get_mut(entity) {
+            if transform.translation != at {
+                transform.translation = at;
+            }
         }
         if let Some(mut motion) = motion {
             motion.wow_pos = benilla_assets::coords::bevy_to_wow(at);
@@ -584,8 +619,8 @@ mod tests {
         );
     }
 
-    /// A seated unit's frame is the vehicle's as it moves, and our own carries its seat's tail
-    /// onto the wire until it leaves.
+    /// A seated unit's place is its local one through its vehicle's facing and position, and our own
+    /// carries its seat's tail onto the wire until it leaves.
     #[test]
     fn a_seated_unit_follows_its_vehicle_and_owes_the_tail() {
         use crate::player::Player;
@@ -598,7 +633,8 @@ mod tests {
                     id: 7,
                     raw_facing: 0.0,
                 },
-                Transform::from_xyz(4.0, 0.0, 2.0),
+                Transform::from_xyz(4.0, 0.0, 2.0)
+                    .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
             ))
             .id();
         let mut index = GuidIndex::default();
@@ -623,12 +659,13 @@ mod tests {
             ))
             .id();
         w.run_system_once(follow_vehicles).unwrap();
-        assert_eq!(
-            w.entity(me).get::<Transform>().unwrap().translation,
-            Vec3::new(4.0, 0.0, 2.0)
-        );
+        // A quarter turn left puts the vehicle's front (WoW +X) on Bevy's -X and its left (WoW +Y)
+        // on +Z.
+        let want = Vec3::new(4.0 - 1.0, 3.0, 2.0 + 2.0);
+        let at = w.entity(me).get::<Transform>().unwrap().translation;
+        assert!(at.distance(want) < 1.0e-5, "{at}");
         let player = w.resource::<Player>();
-        assert_eq!(player.pos, Vec3::new(4.0, 0.0, 2.0));
+        assert_eq!(player.pos, at);
         let tail = player.seat_tail.expect("seated, the tail is owed");
         assert_eq!((tail.guid, tail.seat), (BIKE, 1));
         assert_eq!(tail.orientation, 0.5);
@@ -638,6 +675,64 @@ mod tests {
         assert!(
             w.resource::<Player>().seat_tail.is_none(),
             "out of the seat"
+        );
+    }
+
+    /// A rider's place goes through its vehicle's own ride, each turned by its facing on the one
+    /// below (`0x717f7a`).
+    #[test]
+    fn a_place_goes_up_the_chain_of_rides() {
+        use bevy::ecs::system::RunSystemOnce;
+        const SHIP: u64 = 0xF150_0000_0000_0001;
+        const GUN: u64 = 0xF150_0000_0000_0002;
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let mut w = World::new();
+        let vehicle = |id| Vehicle {
+            id,
+            raw_facing: 0.0,
+        };
+        let on = |guid, local_pos, local_orientation| {
+            (
+                Passenger {
+                    vehicle: guid,
+                    seat: 0,
+                    state: SEATED,
+                },
+                TransportRider {
+                    transport_guid: guid,
+                    local_pos,
+                    local_orientation,
+                    seat: 0,
+                },
+                Transform::default(),
+            )
+        };
+        let ship = w
+            .spawn((
+                vehicle(7),
+                Transform::from_xyz(10.0, 5.0, 0.0).with_rotation(Quat::from_rotation_y(quarter)),
+            ))
+            .id();
+        let gun = w
+            .spawn((vehicle(8), on(SHIP, [2.0, 0.0, 1.0], quarter)))
+            .id();
+        let gunner = w.spawn(on(GUN, [3.0, 0.0, 0.5], 0.0)).id();
+        let mut index = GuidIndex::default();
+        index.0.insert(SHIP, ship);
+        index.0.insert(GUN, gun);
+        w.insert_resource(index);
+        w.run_system_once(follow_vehicles).unwrap();
+        let at = |e: Entity| w.entity(e).get::<Transform>().unwrap().translation;
+        // The ship's front is -X; the gun, turned half round in all, fronts +Z.
+        assert!(
+            at(gun).distance(Vec3::new(8.0, 6.0, 0.0)) < 1.0e-5,
+            "{}",
+            at(gun)
+        );
+        assert!(
+            at(gunner).distance(Vec3::new(8.0, 6.5, 3.0)) < 1.0e-5,
+            "{}",
+            at(gunner)
         );
     }
 
