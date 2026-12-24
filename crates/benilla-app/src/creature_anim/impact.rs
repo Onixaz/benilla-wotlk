@@ -283,6 +283,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
     }

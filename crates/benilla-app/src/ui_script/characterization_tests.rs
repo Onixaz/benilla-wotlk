@@ -15569,6 +15569,7 @@ fn impact_key(rig: &mut Rig, attacker: u64) -> Vec<Seen> {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
     rig.run(2);
     rig.take()
@@ -16211,6 +16212,7 @@ fn a_frames_missile_miss_logs_ahead_of_its_impact_keys_unit_combat() {
         data: 0,
         anim_id: 0,
         pos: None,
+        effect: None,
     });
     world.write_message(crate::entities::MissileMiss {
         caster: me,

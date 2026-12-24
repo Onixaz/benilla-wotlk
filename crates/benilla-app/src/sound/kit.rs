@@ -97,6 +97,16 @@ impl ChannelFade {
         }
     }
 
+    /// A fade-out over `out_secs` from full volume.
+    fn ending(out_secs: f32) -> Self {
+        Self {
+            level: 1.0,
+            in_secs: out_secs,
+            out_secs,
+            out: true,
+        }
+    }
+
     pub(super) fn fade_in(&mut self) {
         self.out = false;
     }
@@ -127,8 +137,10 @@ pub(crate) struct ActiveChannel {
     /// The entity this channel belongs to; [`Latch`] says whether it also holds a latch, which
     /// the pump's reap releases when the sound stops.
     source: Option<Entity>,
-    /// A source-tagged loop follows its unit; one-shots stay put.
-    tracked: bool,
+    /// The object the sound follows until it ends or the object goes (`0x879f70`).
+    attached: Option<Entity>,
+    /// The kit effect whose one sound handle this channel holds, its model root.
+    handle_of: Option<Entity>,
     handle: mixer::StaticSoundHandle,
     /// The spatial track keeping the 3D voice alive; `None` = 2D (main track).
     track: Option<mixer::SpatialTrackHandle>,
@@ -146,7 +158,7 @@ pub(crate) struct ActiveChannel {
     /// The channel's own fade ([`ChannelFade`]), `None` for a sound that starts and stops whole.
     pub(super) fade: Option<ChannelFade>,
     /// The object effect this channel plays, which with `source` names it to its manager
-    /// ([`super::object_effect`]); its manager places it, so it is never `tracked`.
+    /// ([`super::object_effect`]); its manager places it, so it is never `attached`.
     pub(super) effect: Option<u32>,
     /// The spell effect whose loop this is, its sound handle (`effect+0x34`).
     pub(super) spell_loop: Option<SpellLoop>,
@@ -426,6 +438,40 @@ pub(super) struct PlayExtras {
     pub(super) effect: Option<u32>,
     /// The spell effect the channel loops for ([`ActiveChannel`]'s `spell_loop`).
     pub(super) spell_loop: Option<SpellLoop>,
+    /// What the sound follows.
+    pub(super) follow: Follow,
+    /// The kit effect whose sound handle the play takes, stopping its last sound (`0x4c6c96`).
+    pub(super) handle_of: Option<Entity>,
+}
+
+/// What a positioned sound follows; a flat one follows nothing (`0x4c5c93`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Follow {
+    /// A loop its `source`; a one-shot stays where it starts.
+    #[default]
+    SourceLoop,
+    /// This object, loop or not (`0x4c5c80`).
+    Object(Entity),
+    /// Nothing.
+    Stay,
+}
+
+impl Follow {
+    /// The object a channel opened at `pos` is attached to.
+    fn attach(
+        self,
+        pos: Option<Vec3>,
+        source: Option<Entity>,
+        looping: bool,
+        effect: Option<u32>,
+    ) -> Option<Entity> {
+        pos?;
+        match self {
+            Self::SourceLoop => source.filter(|_| looping && effect.is_none()),
+            Self::Object(object) => Some(object),
+            Self::Stay => None,
+        }
+    }
 }
 
 /// A unit's voice chain for its vocals: a Death Knight's (the reference's player filter name),
@@ -508,6 +554,8 @@ pub(super) fn play_kit_ext(
         fade,
         effect,
         spell_loop,
+        follow,
+        handle_of,
     } = extras;
     // No sound starts under the loading screen ([`SoundConfig::world_hold`]): the reference's
     // world load blocks, so the events these would voice pass unheard.
@@ -550,13 +598,18 @@ pub(super) fn play_kit_ext(
 
     // Duplicate suppression, the gate's other arm: kit flag 0x20 and a same-kit channel still live
     // drop the play (lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
-    let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
-    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit) {
+    let live_same_kit = |out: &SoundOutput| out.channels.iter().filter(|c| c.kit == id).count();
+    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit(out)) {
         return Ok(false);
     }
 
+    // Past the gates, the handle's last sound stops for the new one (`0x4c6c96`).
+    if let Some(handle) = handle_of {
+        stop_handle(out, handle);
+    }
+
     // The same-kit cap ([`SAME_KIT_MAX`]) for kits the flag leaves ungated.
-    if same_kit_cap_blocks(dedupe_exempt, live_same_kit) {
+    if same_kit_cap_blocks(dedupe_exempt, live_same_kit(out)) {
         out.copies_dropped += 1;
         return Ok(false);
     }
@@ -659,7 +712,8 @@ pub(super) fn play_kit_ext(
     out.channels.push(ActiveChannel {
         kit: id,
         source,
-        tracked: looping && source.is_some() && effect.is_none(),
+        attached: follow.attach(pos, source, looping, effect),
+        handle_of,
         handle,
         track,
         pos,
@@ -681,6 +735,17 @@ pub(super) fn play_kit_ext(
         _chain_track: chain_track,
     });
     Ok(true)
+}
+
+/// Stop the sound on a kit effect's handle at once (`0x4c6390`).
+fn stop_handle(out: &mut SoundOutput, handle: Entity) {
+    out.channels.retain_mut(|c| {
+        let stop = c.handle_of == Some(handle);
+        if stop {
+            c.handle.stop(mixer::declick());
+        }
+        !stop
+    });
 }
 
 /// The state of `unit`'s live bark: `[unit+0xb20]` live and `[unit+0xb24]`; `None` is a free slot.
@@ -814,12 +879,12 @@ impl ActiveChannel {
         self.pitch
     }
 
-    /// Cut the channel loose from its source and effect: the despawn reaper and the tracked follow
+    /// Cut the channel loose from its source and effect: the despawn reaper and the follow
     /// lose it, so it ends where it stands.
     pub(super) fn detach(&mut self) {
         self.source = None;
         self.effect = None;
-        self.tracked = false;
+        self.attached = None;
     }
 }
 
@@ -937,7 +1002,8 @@ pub(crate) fn play_file(
     out.channels.push(ActiveChannel {
         kit: 0,
         source: None,
-        tracked: false,
+        attached: None,
+        handle_of: None,
         handle,
         track: None,
         pos: None,
@@ -980,7 +1046,8 @@ pub(super) fn silent_loop(
     ActiveChannel {
         kit,
         source: Some(source),
-        tracked: false,
+        attached: None,
+        handle_of: None,
         handle: manager.play(data.loop_region(..)).expect("play"),
         track: None,
         pos: None,
@@ -1122,8 +1189,11 @@ pub(super) fn load_sound_kits(mut commands: Commands, assets: Option<Res<WorldAs
     }
 }
 
+/// The fade an ending effect's loop stops with (`0x9f23d4`).
+const EFFECT_LOOP_FADE: f32 = 0.15;
+
 /// The per-frame channel pump: reap finished channels, step fades and drop a faded-out one, follow
-/// tracked sources, cull positional ones beyond cutoff, recompute each volume.
+/// attached objects, cull positional ones beyond cutoff, recompute each volume.
 pub(super) fn pump_channels(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
@@ -1137,25 +1207,22 @@ pub(super) fn pump_channels(
         if ch.handle.state() == PlaybackState::Stopped {
             return false;
         }
+        // An ended effect's loop fades out over 0.15 s (`0x6f8843`); a one-shot rings out.
+        if ch.looping && ch.handle_of.is_some_and(|root| !transforms.contains(root)) {
+            ch.handle_of = None;
+            ch.fade = Some(ChannelFade::ending(EFFECT_LOOP_FADE));
+        }
         if ch.fade.as_mut().is_some_and(|f| !f.step(dt)) {
             ch.handle.stop(mixer::declick());
             return false;
         }
         let faded = ch.gain * ch.fade.map_or(1.0, |f| f.level());
-        // A tracked loop follows its unit; a despawned source keeps its last position until the
-        // despawn reaper stops the channel.
-        if ch.tracked {
-            if let Some(p) = ch
-                .source
-                .and_then(|s| transforms.get(s).ok())
-                .map(|t| t.translation)
-            {
-                if ch.pos != Some(p) {
-                    ch.pos = Some(p);
-                    if let Some(track) = ch.track.as_mut() {
-                        mixer::set_track_position(track, p);
-                    }
-                }
+        // An attached sound sits at its object's position, not where it was played; once the
+        // object is gone it plays on where it last was (`0x879fd5`).
+        if let Some(object) = ch.attached {
+            match transforms.get(object) {
+                Ok(t) => ch.place(t.translation),
+                Err(_) => ch.attached = None,
             }
         }
         // Write only on change: `set_volume` queues an audio-thread command even when the value
@@ -1316,6 +1383,122 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world running the pump over `channel`, with its unit and effect root.
+    fn pumping(looping: bool, follow: Follow) -> (World, Entity, Entity, impl Sized) {
+        let mut world = World::new();
+        let unit = world.spawn(Transform::from_xyz(1.0, 0.0, 0.0)).id();
+        let root = world.spawn(Transform::default()).id();
+        let mut device = kira::AudioManager::new(Default::default()).expect("a mock device");
+        let fade = ChannelFade::from_silence(1.0, 1.0);
+        let at = Some(Vec3::ZERO);
+        let follow = match follow {
+            Follow::Object(_) => Follow::Object(unit),
+            other => other,
+        };
+        let channel = ActiveChannel {
+            source: None,
+            effect: None,
+            fade: None,
+            pos: at,
+            attached: follow.attach(at, None, looping, None),
+            handle_of: Some(root),
+            looping,
+            ..silent_loop(&mut device, 1, unit, 0, fade)
+        };
+        world.insert_non_send_resource(SoundOutput {
+            mixer: None,
+            channels: vec![channel],
+            probe: None,
+            zone_streams: 0,
+            glue_streams: 0,
+            cinematic_streams: 0,
+            movie_streams: 0,
+            voices_stolen: 0,
+            voices_denied: 0,
+            copies_dropped: 0,
+            engine: super::super::engine::EngineSettings::default(),
+            voice_filters: super::super::dsp::VoiceFilters::default(),
+        });
+        world.init_resource::<SoundConfig>();
+        world.init_resource::<AudioListener>();
+        world.init_resource::<Time<Real>>();
+        (world, unit, root, device)
+    }
+
+    /// Run the pump `secs` on; the live channels' places.
+    fn pump(world: &mut World, secs: f32) -> Vec<Option<Vec3>> {
+        use bevy::ecs::system::RunSystemOnce;
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_secs_f32(secs));
+        world.run_system_once(pump_channels).expect("pump");
+        let out = world.non_send_resource::<SoundOutput>();
+        out.channels.iter().map(|c| c.pos).collect()
+    }
+
+    /// An effect's one-shot sits at its moving unit's own position (`0x879f70`), plays on past the
+    /// effect's end (`0x6f8868`) and past the unit's going, where it last was (`0x879fd5`), out of
+    /// the despawn reaper's reach; one whose effect stays put never moves.
+    #[test]
+    fn an_attached_one_shot_follows_its_unit_and_outlives_it() {
+        let (mut world, unit, root, _device) = pumping(false, Follow::Object(Entity::PLACEHOLDER));
+        assert_eq!(pump(&mut world, 0.1), [Some(Vec3::X)]);
+        let there = Vec3::new(5.0, 1.0, 0.0);
+        *world.get_mut::<Transform>(unit).unwrap() = Transform::from_translation(there);
+        assert_eq!(pump(&mut world, 0.1), [Some(there)]);
+        world.despawn(root);
+        assert_eq!(pump(&mut world, 1.0), [Some(there)]);
+        world.despawn(unit);
+        let mut out = world.non_send_resource_mut::<SoundOutput>();
+        assert_eq!(stop_source(&mut out, unit), 0);
+        assert_eq!(pump(&mut world, 0.1), [Some(there)]);
+
+        let (mut world, unit, _, _device) = pumping(false, Follow::Stay);
+        *world.get_mut::<Transform>(unit).unwrap() = Transform::from_translation(there);
+        assert_eq!(pump(&mut world, 0.1), [Some(Vec3::ZERO)]);
+    }
+
+    /// An effect's loop plays while the effect lives and fades out over 0.15 s with it
+    /// (`0x6f884f`).
+    #[test]
+    fn an_effects_loop_ends_with_the_effect() {
+        let (mut world, _, root, _device) = pumping(true, Follow::Object(Entity::PLACEHOLDER));
+        assert_eq!(pump(&mut world, 5.0).len(), 1);
+        world.despawn(root);
+        assert_eq!(pump(&mut world, 0.1).len(), 1, "fading");
+        assert_eq!(pump(&mut world, 0.06).len(), 0, "silent and dropped");
+    }
+
+    /// A new sound on an effect's handle stops that effect's last one alone (`0x4c6c96`).
+    #[test]
+    fn a_handles_new_sound_stops_its_last() {
+        let (mut world, unit, root, _device) = pumping(false, Follow::Stay);
+        let mut out = world.non_send_resource_mut::<SoundOutput>();
+        stop_handle(&mut out, unit);
+        assert_eq!(out.channels.len(), 1, "another effect's");
+        stop_handle(&mut out, root);
+        assert!(out.channels.is_empty());
+    }
+
+    /// A flat sound is attached to nothing (`0x4c5c93`); by default only a sourced loop follows,
+    /// and never an object effect's, which its manager places.
+    #[test]
+    fn only_a_positioned_sound_is_attached() {
+        let id = |n| Entity::from_raw_u32(n).expect("a test entity id");
+        let (unit, source) = (id(1), Some(id(2)));
+        let at = Some(Vec3::ZERO);
+        assert_eq!(
+            Follow::Object(unit).attach(at, None, false, None),
+            Some(unit)
+        );
+        assert_eq!(Follow::Object(unit).attach(None, None, false, None), None);
+        assert_eq!(Follow::Stay.attach(at, source, true, None), None);
+        assert_eq!(Follow::SourceLoop.attach(at, source, true, None), source);
+        assert_eq!(Follow::SourceLoop.attach(None, source, true, None), None);
+        assert_eq!(Follow::SourceLoop.attach(at, source, false, None), None);
+        assert_eq!(Follow::SourceLoop.attach(at, source, true, Some(3)), None);
+    }
 
     /// Pinned as the 13 dwords at `.data`.
     #[test]

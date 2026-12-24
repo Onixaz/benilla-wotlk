@@ -589,11 +589,15 @@ impl FxInstance {
     /// The target its event callback plays at (`0x6f7b2e`): its `unit`, but none for a kit's world
     /// effect (`0x6f7c40`) or a loot sparkle (`0x6fa5b0`, `0x705900`, `0x70d080`), and the held
     /// missile model has no callback (`0x722950`).
-    fn key_target(&self, unit: Entity) -> Option<Entity> {
+    fn key_target(&self, unit: Entity, root: Entity) -> Option<KeyTarget> {
         let none = self.tag == benilla_formats::WORLD_EFFECT_TAG
             || self.spell_id == LOOT_SPARKLE_KEY
             || self.precast.is_some();
-        (!none).then_some(unit)
+        (!none).then_some(KeyTarget {
+            unit,
+            root,
+            spell_id: self.spell_id,
+        })
     }
 }
 
@@ -1456,22 +1460,56 @@ fn collect_keys(
     pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
 }
 
-/// What an effect's event callback writes (`0x6f7b00`): a wound key flinches the target unit
-/// (`0x736640` at `0x6f7b5e`), any other goes out as a key at it.
+/// Whose keys an effect's event callback plays: its target unit, its model root and its spell.
+#[derive(Clone, Copy)]
+struct KeyTarget {
+    unit: Entity,
+    root: Entity,
+    spell_id: u32,
+}
+
+/// What an effect's event callback reads and writes (`0x6f7b00`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct FxKeys<'w> {
     sounds: MessageWriter<'w, AnimSoundEvent>,
     wounds: MessageWriter<'w, crate::creature_anim::WoundAnim>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    visuals: Option<Res<'w, crate::creature_anim::SpellVisuals>>,
 }
 
-impl crate::creature_anim::events::KeyOut for FxKeys<'_> {
+/// One effect's callback: a wound key flinches the target unit (`0x736640` at `0x6f7b5e`), any
+/// other goes out as the effect's own sound at it.
+struct EffectKeys<'a, 'w> {
+    out: &'a mut FxKeys<'w>,
+    target: KeyTarget,
+}
+
+impl crate::creature_anim::events::KeyOut for EffectKeys<'_, '_> {
     fn fire(&mut self, key: AnimSoundEvent) {
+        let KeyTarget {
+            unit,
+            root,
+            spell_id,
+        } = self.target;
         if key.ident == *b"$HIT" {
-            self.wounds
-                .write(crate::creature_anim::WoundAnim { entity: key.entity });
-        } else {
-            self.sounds.write(key);
+            self.out
+                .wounds
+                .write(crate::creature_anim::WoundAnim { entity: unit });
+            return;
         }
+        // The effect's flag 0x200000, off its spell's visual row (`0x7453a3`), keeps the sound put.
+        let stays = crate::creature_anim::spell_visual::effect_sound_stays(
+            self.out.spells.as_deref(),
+            self.out.visuals.as_deref(),
+            spell_id,
+        );
+        self.out.sounds.write(AnimSoundEvent {
+            effect: Some(crate::creature_anim::EffectSound {
+                root,
+                follows: !stays,
+            }),
+            ..key
+        });
     }
 }
 
@@ -1480,7 +1518,7 @@ impl crate::creature_anim::events::KeyOut for FxKeys<'_> {
 /// and nothing without a target (`0x6f7b2e`).
 fn deliver_keys(
     clip: &benilla_assets::AnimClip,
-    target: Option<Entity>,
+    target: Option<KeyTarget>,
     frame: &crate::creature_anim::EventFrame<'_>,
     keys: &[FiredKey],
     out: &mut FxKeys,
@@ -1488,10 +1526,11 @@ fn deliver_keys(
     let Some(target) = target else {
         return;
     };
+    let out = &mut EffectKeys { out, target };
     for k in keys {
         let e = &clip.events[k.event as usize];
         if matches!(&e.ident, b"$SND" | b"$HIT") {
-            crate::creature_anim::events::fire_clip_event(clip, target, e, frame, out);
+            crate::creature_anim::events::fire_clip_event(clip, target.unit, e, frame, out);
         }
     }
 }
@@ -1509,7 +1548,7 @@ fn walk_looping(
     prev: i64,
     elapsed: i64,
     stop_at_completion: bool,
-    target: Option<Entity>,
+    target: Option<KeyTarget>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
     out: &mut FxKeys,
@@ -1582,7 +1621,7 @@ fn walk_clamped(
     end_rel: i64,
     prev: i64,
     elapsed: i64,
-    target: Option<Entity>,
+    target: Option<KeyTarget>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
     out: &mut FxKeys,
@@ -1724,7 +1763,7 @@ pub(super) fn fire_fx_anim_events(
                 );
                 continue;
             }
-            let target = inst.key_target(unit);
+            let target = inst.key_target(unit, root);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
             let Some(root_world) = placed.global(root) else {
@@ -2201,6 +2240,72 @@ mod tests {
             let planted = tag == benilla_formats::WORLD_EFFECT_TAG;
             assert_eq!(link, planted.then_some(1), "{case}");
         }
+    }
+
+    /// An attached effect's sound names its own model, whose handle it takes (`0x6f7c05`), and
+    /// follows the unit unless the spell's first visual row has flag 0x10 (`0x7453a3`,
+    /// `0x6f7c13`).
+    #[test]
+    fn an_attached_effects_sound_follows_unless_its_visual_keeps_it_put() {
+        use crate::creature_anim::{EffectSound, SpellVisuals, WoundAnim};
+        use crate::entities::map_model_tests::keyed_model;
+        const PUT: u32 = 7;
+        let visuals = [(1, 0x10), (2, 0xef)].map(|(id, flags)| {
+            let row = benilla_formats::VisualStages {
+                flags,
+                ..Default::default()
+            };
+            (id, row)
+        });
+        let spells = [(PUT, 1), (13033, 2)].map(|(id, visual)| {
+            let spell = benilla_formats::SpellDisplay {
+                visual,
+                ..Default::default()
+            };
+            (id, spell)
+        });
+        let (mut app, unit, _) = standing(&[]);
+        app.add_message::<AnimSoundEvent>()
+            .add_message::<WoundAnim>()
+            .init_resource::<benilla_assets::AnimRng>()
+            .insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
+                ..crate::ui_action::Spells::empty_for_tests()
+            })
+            .insert_resource(SpellVisuals(
+                benilla_formats::SpellVisualCatalog::from_tables(visuals.into(), HashMap::new()),
+            ))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .add_systems(Update, fire_fx_anim_events.after(attach_spell_fx));
+        // A spell with no row at all follows too.
+        let instances: Vec<_> = [PUT, 13033, 0]
+            .map(|spell_id| FxInstance {
+                spell_id,
+                root: None,
+                ..instance(Entity::PLACEHOLDER, true)
+            })
+            .into();
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(instances[0].path.clone(), keyed_model(&[*b"$SND"]));
+        app.world_mut()
+            .entity_mut(unit)
+            .insert((crate::entities::VisualAttached, FxAttached { instances }));
+        let mut fired = Vec::new();
+        for _ in 0..9 {
+            app.update();
+            let mut sent = app.world_mut().resource_mut::<Messages<AnimSoundEvent>>();
+            fired.extend(sent.drain().map(|e| (e.entity, e.effect)));
+        }
+        let roots = instances_of(&app, unit);
+        let want = [false, true, true].iter().zip(roots).map(|(&follows, r)| {
+            let root = r.1.expect("it spawned");
+            (unit, Some(EffectSound { root, follows }))
+        });
+        assert_eq!(fired, want.collect::<Vec<_>>());
     }
 
     /// The reference's rebuild drains every effect node and re-creates what persists.

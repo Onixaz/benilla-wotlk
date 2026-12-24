@@ -3391,6 +3391,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.05);
         assert!(missiles(&mut app).is_empty(), "the key only latches");
@@ -3426,6 +3427,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: Some(fired),
+            effect: None,
         });
         step(&mut app, 0.016);
         assert!(
@@ -3458,6 +3460,7 @@ mod tests {
                 data: 0,
                 anim_id: 46,
                 pos: Some(Vec3::new(9.0, 9.0, 9.0)),
+                effect: None,
             });
             step(&mut app, 0.016);
             assert!(
@@ -3512,6 +3515,7 @@ mod tests {
                 data: 0,
                 anim_id: 0,
                 pos: Some(marker),
+                effect: None,
             });
             step(&mut app, 0.016);
             assert_eq!(
@@ -3544,6 +3548,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.016);
         step(&mut app, 0.016);
@@ -3626,6 +3631,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.016);
         step(&mut app, 0.016);
@@ -4025,6 +4031,7 @@ mod tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         step(&mut app, 0.05);
         step(&mut app, 0.05);

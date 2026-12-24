@@ -1251,7 +1251,7 @@ pub(crate) use spline_tier::{
 pub(crate) mod events;
 pub(crate) use events::{
     advance_track, footfall_culls, footfall_side, is_footstep_sound, scan_events, AnimSoundEvent,
-    EventFrame, TrackMemory,
+    EffectSound, EventFrame, TrackMemory,
 };
 
 /// The `$BTH` breath puffs in a snow zone.
@@ -2007,6 +2007,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(
@@ -2019,6 +2020,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(
@@ -2032,6 +2034,7 @@ mod nock_latch_tests {
             data: 0,
             anim_id: 0,
             pos: None,
+            effect: None,
         });
         app.update();
         assert!(

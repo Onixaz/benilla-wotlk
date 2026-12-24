@@ -25,6 +25,17 @@ pub(crate) struct AnimSoundEvent {
     /// fire as the event kernel does for every dispatcher. Not the object's origin: 149 of 244
     /// shipped `$DSL` keys sit off it, up to 67.6 yd. `None` uses the object's own transform.
     pub(crate) pos: Option<Vec3>,
+    /// The attached kit effect whose callback fired the key at `entity`; `None` for a model's own.
+    pub(crate) effect: Option<EffectSound>,
+}
+
+/// What an attached kit effect's event callback gives its `$SND` (`0x6f7b00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EffectSound {
+    /// The effect's model root, which holds its one sound handle (`0x6f7c05`).
+    pub(crate) root: Entity,
+    /// The sound follows the target unit (`0x6f7c13` clear).
+    pub(crate) follows: bool,
 }
 
 /// The frame a fired key's world point resolves in: a rigged model composes the key's bone-local
@@ -304,6 +315,7 @@ pub(crate) fn fire_clip_event(
         data: e.data,
         anim_id: clip.anim_id,
         pos: Some(pos),
+        effect: None,
     });
 }
 
