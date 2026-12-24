@@ -2,9 +2,9 @@
 //! ([`benilla_world::decal`]). A print is projected once when its foot plants and its triangles
 //! replay with the current alpha until it fades, as the reference's per-frame draw does.
 //!
-//! - Surface: `TerrainType.Flags & 1` (Snow and Sand) on the unit's one resolved surface
-//!   (the unit object's `+0xc60`), which the decal, the spray and `$FSD` share; indoors it is the
-//!   building's floor.
+//! - Surface: `TerrainType.Flags & 1` (Snow and Sand, `0x79fab8`) on the unit's one resolved
+//!   surface (the unit object's `+0xa40`, `0x723b61`), which the decal, the spray and `$FSD` share;
+//!   in a building or on a dock it is the floor's.
 //! - Trigger: the per-foot tags `$xL*`/`$xR*` of [`AnimSoundEvent`], placed at the event's authored
 //!   offset through the live bone; `$FSD` is sound-only.
 //! - Ink and size: `CreatureModelData.FootprintTextureID` to `FootprintTextures.dbc`, Length and
@@ -34,10 +34,12 @@ use crate::entities::Creatures;
 use crate::net::{Embodied, NetEntity, ObjectStore};
 use crate::sound::footsteps::Footsteps;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_formats::FootstepCatalog;
 use benilla_world::decal::{DecalFrame, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
+use benilla_world::world_point::{Subject, WorldPoint};
 
 /// 6000 ms.
 const LIFETIME: f32 = 6.0;
@@ -132,6 +134,19 @@ type RootState = (
     Option<&'static MovementState>,
 );
 
+/// Whether a unit placed by `at` leaves prints, by the surface under the unit, not a per-foot sample
+/// (module doc).
+fn leaves_prints(
+    world: &WorldPoint,
+    steps: &FootstepCatalog,
+    who: Subject,
+    at: &GlobalTransform,
+) -> bool {
+    world
+        .terrain_type(steps, who, at)
+        .is_some_and(|t| steps.terrain_leaves_footprints(t))
+}
+
 /// Spawns and caches a print for each gated per-foot plant.
 fn spawn_footprints(
     mut events: MessageReader<AnimSoundEvent>,
@@ -144,7 +159,7 @@ fn spawn_footprints(
     footsteps: Option<Res<Footsteps>>,
     creatures: Option<Res<Creatures>>,
     ink: Option<Res<FootprintInk>>,
-    world: benilla_world::world_point::WorldPoint,
+    world: WorldPoint,
     decals: WorldDecal,
     mut prints: ResMut<Footprints>,
 ) {
@@ -194,13 +209,7 @@ fn spawn_footprints(
         if footfall_culls(eye, foot) {
             continue;
         }
-        // The unit's surface, not a per-foot sample (the unit object's `+0xc60`, module doc).
-        let terrain = world.terrain_type(
-            &footsteps.0,
-            benilla_world::world_point::Subject::Unit(ev.entity),
-            transform.translation(),
-        );
-        if !terrain.is_some_and(|t| footsteps.0.terrain_leaves_footprints(t)) {
+        if !leaves_prints(&world, &footsteps.0, Subject::Unit(ev.entity), transform) {
             continue;
         }
         // The facing maps to the frame's -z axis, so v = 0 is the toe; the reference's sign is
@@ -318,6 +327,37 @@ fn push_footprints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A unit on the floor of a GameObject that is no transport leaves prints by the floor's
+    /// material: on snow, not on wood, and none where the object is hidden.
+    #[test]
+    fn an_objects_floor_takes_prints_by_its_material() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let steps = std::sync::Arc::new(steps);
+        for (terrain, takes) in [(3, true), (4, false)] {
+            let (mut world, unit, show) = crate::sound::footsteps::tests::on_deck(terrain, 0);
+            for (shown, takes) in [(true, takes), (false, false)] {
+                show(&mut world, shown);
+                let steps = steps.clone();
+                let leaves = move |point: WorldPoint| {
+                    leaves_prints(
+                        &point,
+                        &steps,
+                        Subject::Unit(unit),
+                        &GlobalTransform::default(),
+                    )
+                };
+                assert_eq!(
+                    world.run_system_once(leaves).unwrap(),
+                    takes,
+                    "{terrain} {shown}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn fade_matches_the_reference_ramp() {

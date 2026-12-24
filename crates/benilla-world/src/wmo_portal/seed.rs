@@ -23,10 +23,11 @@
 use benilla_assets::column_grid::ColumnGrid;
 use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel, WmoPortalInfo, WmoPortalRef};
 pub use benilla_formats::triangle_z_at as floor_z_at;
+use benilla_movement::portal::holds as point_in_poly_dominant;
 
 use super::{
-    point_in_poly_2d, portal_poly, EXTERIOR, LINK_GROUP_SKIP, MAX_FLOOR_DROP, NEAREST_TIE_EPS,
-    PORTAL_NEAR_PARALLEL, PORTAL_PLANE_SNAP,
+    portal_poly, EXTERIOR, LINK_GROUP_SKIP, MAX_FLOOR_DROP, NEAREST_TIE_EPS, PORTAL_NEAR_PARALLEL,
+    PORTAL_PLANE_SNAP,
 };
 
 /// The down-ray's verdict: the camera's group and, when the nearest crossing was a portal, the
@@ -598,24 +599,6 @@ fn ray_claim(
         depth,
         outdoor,
     })
-}
-
-/// Point-in-polygon with the plane's dominant axis projected out, for a point on or near the plane.
-fn point_in_poly_dominant(verts: &[[f32; 3]], plane: [f32; 4], p: [f32; 3]) -> bool {
-    let (u, v) = dominant_axes(plane);
-    point_in_poly_2d(verts.iter().map(|q| (q[u], q[v])), (p[u], p[v]))
-}
-
-/// The two axes spanning a plane's dominant-axis projection (drop the normal's largest component).
-pub(super) fn dominant_axes(plane: [f32; 4]) -> (usize, usize) {
-    let [nx, ny, nz, _] = plane;
-    if nx.abs() >= ny.abs() && nx.abs() >= nz.abs() {
-        (1, 2)
-    } else if ny.abs() >= nz.abs() {
-        (0, 2)
-    } else {
-        (0, 1)
-    }
 }
 
 #[cfg(test)]

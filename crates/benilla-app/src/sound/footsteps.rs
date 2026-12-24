@@ -1,9 +1,9 @@
 //! Footsteps: the `$FSD` tag through the terrain chain, `surface under the unit → TerrainType ×
 //! the unit's footstep class → FootstepTerrainLookup → SoundEntries`.
 //!
-//! The surface is [`benilla_world::surface`]'s: a building that owns the column supplies its
-//! floor's material, and only outdoors does the ADT ground-effect layer decide. `None` is the
-//! reference's -1 and is silent.
+//! The surface is [`benilla_world::surface`]'s: the floor of a building, a dock or a ship supplies
+//! its material, and the ADT ground-effect layer decides only where the ground is nearer. `None` is
+//! the reference's -1 and is silent.
 //!
 //! Only `$FSD` sounds; the per-foot side tags (`$FL`, `$FR`, `$SL`, …) go to the visual footfall
 //! ([`crate::footprints`]) and play nothing ([`crate::creature_anim::is_footstep_sound`]).
@@ -43,6 +43,7 @@ use crate::player::swim_enter_depth;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
+use benilla_world::world_point::{Subject, WorldPoint};
 
 use super::creature::CreatureVoices;
 use super::kit::{play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory, SoundKits};
@@ -71,6 +72,28 @@ fn load_footsteps(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
 }
 
+/// The step's kit for a unit of footstep class `class` placed by `at`, `depth` under water: the surface
+/// under it, then the class's dry or splash column. `None` is silent.
+fn step_kit(
+    world: &WorldPoint,
+    steps: &FootstepCatalog,
+    class: u32,
+    who: Subject,
+    at: &GlobalTransform,
+    depth: Option<f32>,
+) -> Option<u32> {
+    // `None` is the reference's -1: silent, never the ground beneath a floor.
+    let terrain = world.terrain_type(steps, who, at)?;
+    // No row for this class and terrain is silent (ethereal classes).
+    let (dry, splash) = steps.resolve_terrain(class, terrain)?;
+    let kit = match depth {
+        Some(_) if splash != 0 => splash,
+        _ => dry,
+    };
+    debug!("footstep: terrain {terrain} class {class} kit {kit}");
+    (kit != 0).then_some(kit)
+}
+
 fn footstep_sounds(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: a mount's steps fire on the mount child, whose local Transform is
@@ -87,7 +110,7 @@ fn footstep_sounds(
     items: Option<Res<Items>>,
     net_commands: Res<NetCommands>,
     voices: Option<Res<CreatureVoices>>,
-    world: benilla_world::world_point::WorldPoint,
+    world: WorldPoint,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -164,7 +187,7 @@ fn footstep_sounds(
         // Wading picks the splash slot; swimming (deeper than the wade ceiling) is silent.
         let wow = bevy_to_wow(transform.translation());
         // The unit's own room claim, so an indoor floor under an ADT lake is dry.
-        let who = benilla_world::world_point::Subject::Unit(ev.entity);
+        let who = Subject::Unit(ev.entity);
         let depth = world
             .water_surface_at(who, wow)
             .map(|s| s - wow[2])
@@ -173,27 +196,9 @@ fn footstep_sounds(
         if depth.is_some_and(|d| d > wade_max) {
             continue;
         }
-        // `None` is the reference's -1: silent, never the ground beneath a floor.
-        let Some(terrain) = world.terrain_type(&footsteps.0, who, transform.translation()) else {
+        let Some(kit) = step_kit(&world, &footsteps.0, class, who, transform, depth) else {
             continue;
         };
-        let Some((dry, splash)) = footsteps.0.resolve_terrain(class, terrain) else {
-            continue; // no row for this class/terrain: silent (ethereal classes)
-        };
-        let kit = match depth {
-            Some(_) if splash != 0 => splash,
-            _ => dry,
-        };
-        if kit == 0 {
-            continue;
-        }
-        // Which surface answered: the kit name alone does not tell a WMO floor from the ADT.
-        debug!(
-            "footstep: {} terrain {terrain} class {class} kit {kit}",
-            world
-                .room_group(who)
-                .map_or_else(|| "adt".to_string(), |g| format!("wmo g{g}"))
-        );
         if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
@@ -224,4 +229,127 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         );
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use benilla_assets::WmoModel;
+    use benilla_movement::math::{Bounds, Matrix, Vec3 as MVec3};
+    use benilla_movement::{doodad, wmo};
+    use benilla_world::terrain_stream::{FacetMap, FacetModels, FacetWmoObject};
+    use std::sync::Arc;
+
+    /// The ship's one model.
+    pub(crate) struct Hull(WmoModel);
+    impl FacetModels for Hull {
+        fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+            None
+        }
+        fn wmo(&self, _: &str) -> Option<&WmoModel> {
+            Some(&self.0)
+        }
+    }
+
+    /// A model that is one level floor at its origin, 18 yards wide, whose faces are of `terrain`
+    /// type.
+    pub(crate) fn hull(terrain: u32) -> Hull {
+        let corner = |x: f32, y: f32| MVec3::new(x, y, 0.0);
+        let bounds = Bounds::new(MVec3::new(-9.0, -9.0, 0.0), MVec3::new(9.0, 9.0, 9.0));
+        let group = wmo::Group {
+            vertices: vec![
+                corner(-9.0, -9.0),
+                corner(9.0, -9.0),
+                corner(9.0, 9.0),
+                corner(-9.0, 9.0),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            face_flags: vec![0x20; 2],
+            face_materials: vec![0; 2],
+            nodes: vec![wmo::BspNode {
+                flags: 4,
+                neg: 0xffff,
+                pos: 0xffff,
+                count: 2,
+                ..Default::default()
+            }],
+            refs: vec![0, 1],
+            ..Default::default()
+        };
+        Hull(WmoModel {
+            movement: Some(Arc::new(wmo::Model {
+                bounds,
+                group_bounds: vec![bounds],
+                group_flags: vec![0x8],
+                ground_types: vec![terrain],
+                portals: Default::default(),
+                loaded: true,
+                groups: vec![Some(Arc::new(group))],
+            })),
+            ..Default::default()
+        })
+    }
+
+    /// A world without ground, where a unit stands on the floor of a GameObject whose faces are of
+    /// `terrain` type; the unit, and what hides the object or shows it. `id` is its def's: a
+    /// transport's guid, or 0 for an object that stays where it is.
+    pub(crate) fn on_deck(terrain: u32, id: u64) -> (World, Entity, impl Fn(&mut World, bool)) {
+        let hull = hull(terrain);
+        let show = move |world: &mut World, shown: bool| {
+            let mut matrix = Matrix::default();
+            for i in 0..4 {
+                matrix.rows[i][i] = 1.0;
+            }
+            let object = FacetWmoObject {
+                guid: 1,
+                model: "deck.wmo".into(),
+                matrix,
+                id,
+                hidden: !shown,
+            };
+            let mut map = world.resource_mut::<FacetMap>();
+            map.set_wmo_objects(&[object], &hull);
+        };
+        let mut world = World::new();
+        benilla_world::world_point::init_world_point_resources(&mut world);
+        show(&mut world, true);
+        let unit = world.spawn(GlobalTransform::default()).id();
+        (world, unit, show)
+    }
+
+    /// The deck gives the step its material's sound, and a hidden ship none.
+    #[test]
+    fn a_step_on_a_deck_sounds_of_the_deck() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let steps = Arc::new(steps);
+        let mut kits = Vec::new();
+        // Wood, then snow.
+        for terrain in [4, 3] {
+            let (mut world, unit, show) = on_deck(terrain, 1);
+            let kit = |world: &mut World| {
+                let steps = steps.clone();
+                let step = move |point: WorldPoint| {
+                    step_kit(
+                        &point,
+                        &steps,
+                        7,
+                        Subject::Unit(unit),
+                        &GlobalTransform::default(),
+                        None,
+                    )
+                };
+                world.run_system_once(step).unwrap()
+            };
+            let on = kit(&mut world);
+            assert_eq!(on, steps.resolve_terrain(7, terrain).map(|(dry, _)| dry));
+            assert!(on.is_some());
+            show(&mut world, false);
+            assert_eq!(kit(&mut world), None, "hidden");
+            kits.push(on);
+        }
+        assert_ne!(kits[0], kits[1]);
+    }
 }

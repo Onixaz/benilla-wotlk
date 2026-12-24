@@ -27,9 +27,7 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
-pub(crate) use interior::{
-    column_in_collision_bounds, surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT,
-};
+pub(crate) use interior::{column_in_collision_bounds, WmoAreas, POSITION_PROBE_LIFT};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
@@ -43,7 +41,6 @@ pub use interior::{
 };
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
-use seed::dominant_axes;
 pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
 
@@ -51,6 +48,7 @@ use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::view::WorldCamera;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoGroupNav, WmoModel, WmoPortalInfo};
+use benilla_movement::portal::{holds as outline_holds, in_polygon as point_in_poly_2d};
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::Projection;
 use bevy::math::{Affine3A, Vec4};
@@ -81,10 +79,10 @@ const W_CLAMP_SUB: f32 = 1.0e-5;
 const RECT_EPS: f32 = 0.001;
 /// Near-parallel threshold on the ray-plane denominator (`0.0001`): below it the down-ray crosses a
 /// portal only through the snap.
-const PORTAL_NEAR_PARALLEL: f32 = 1.0e-4;
+const PORTAL_NEAR_PARALLEL: f32 = benilla_movement::portal::PARALLEL;
 /// The snap window (yd) for a near-parallel portal (the `0.1` pushed): a vertical doorway counts as
 /// crossed only while the eye is this close to its plane.
-const PORTAL_PLANE_SNAP: f32 = 0.1;
+const PORTAL_PLANE_SNAP: f32 = benilla_movement::portal::SNAP;
 /// Nearest-crossing accept eps for the portal leg, in yards: a portal crossing this close below
 /// the nearest face hit still wins, so a floor-hole portal flips the room. The room search
 /// (`0x7d59b0`) compares hit fractions of the 1760 yd ray (`portal - face < 0.0001`), so the
@@ -1106,26 +1104,7 @@ fn eye_on_portal(portal_vertices: &[[f32; 3]], info: &WmoPortalInfo, eye: [f32; 
     let Some(verts) = portal_poly(portal_vertices, info) else {
         return false;
     };
-    // The eye is on the plane, so projecting out the dominant axis keeps it in place.
-    let (u, v) = dominant_axes(info.plane);
-    point_in_poly_2d(verts.iter().map(|p| (p[u], p[v])), (eye[u], eye[v]))
-}
-
-/// Even-odd point-in-polygon on 2-D projected vertices.
-fn point_in_poly_2d(pts: impl Iterator<Item = (f32, f32)> + Clone, p: (f32, f32)) -> bool {
-    let mut inside = false;
-    let mut prev = pts.clone().last();
-    for cur in pts {
-        if let Some(pr) = prev {
-            if (cur.1 > p.1) != (pr.1 > p.1)
-                && p.0 < (pr.0 - cur.0) * (p.1 - cur.1) / (pr.1 - cur.1) + cur.0
-            {
-                inside = !inside;
-            }
-        }
-        prev = Some(cur);
-    }
-    inside
+    outline_holds(verts, info.plane, eye)
 }
 
 /// A portal polygon's NDC bounding rect, as the client builds it: to clip space, clipped against
@@ -2433,7 +2412,6 @@ mod tests {
             doodad_sets: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
-            material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
