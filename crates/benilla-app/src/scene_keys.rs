@@ -436,10 +436,11 @@ pub(crate) fn cull_scene_anim_list(
                 list.linked.push((step, entity, Model::Shards));
             }
         }
+        // The shadow gather skips an entity with no model, the emitter's (`0x7bba55`).
         keep(
             entity,
             bounds.is_none() || step.kept(),
-            !hidden && casts.takes(eye, at.centre, at.radius),
+            !hidden && !emits && casts.takes(eye, at.centre, at.radius),
         );
     }
     let (queries, volume_hits, buffer_hits) = occlusion.query_counts();

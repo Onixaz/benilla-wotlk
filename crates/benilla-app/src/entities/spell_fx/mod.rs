@@ -160,6 +160,8 @@ pub(crate) struct EffectHost {
     /// The attachment id is -1 (kit column 14's world plant): `0x6f8c59` detaches it from any
     /// parent (`0x6f8c6b` -> `0x8274f0`) so the list walk treats it as its own (`0x821bf5`).
     pub detached: bool,
+    /// Its parts cast into no shadow map: a shard, which is no map entity's model (`0x7bba55`).
+    pub shadowless: bool,
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
@@ -277,6 +279,9 @@ pub(crate) fn attach_effect_visuals(
                 // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
                 benilla_world::interact::PickMesh(part.geometry.clone()),
             ));
+            if host.shadowless {
+                child.insert(bevy::light::NotShadowCaster);
+            }
             // The model's batches rank inside one transparent group.
             if let Some(sort) =
                 benilla_world::model_render::M2BatchSort::of(&part.geometry, root.to_bits())
@@ -332,6 +337,9 @@ pub(crate) fn attach_effect_visuals(
             benilla_world::interact::PickMesh(part.geometry.clone()),
             card,
         ));
+        if host.shadowless {
+            spawned.insert(bevy::light::NotShadowCaster);
+        }
         // The model's batches rank inside one transparent group.
         if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
             &part.geometry,
@@ -1311,6 +1319,7 @@ pub(super) fn attach_spell_fx(
                     parent: Some(unit),
                     slot,
                     detached: planted,
+                    shadowless: false,
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),

@@ -39,7 +39,7 @@ pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_previ
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]
-mod base_model_hide_tests;
+pub(super) mod base_model_hide_tests;
 #[cfg(test)]
 mod flags2_body_hide_pins;
 mod redress;

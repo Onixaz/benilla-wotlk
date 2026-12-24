@@ -558,7 +558,10 @@ pub(super) fn attach_ground_fx_models(
                 // A dest-anchored model's flat quads are ground decals; a marker's draw as geometry.
                 inst.ground_anchor,
                 // Chained to nothing: its trail stays world-frozen and its pool finishes in place.
-                super::spell_fx::EffectHost::default(),
+                super::spell_fx::EffectHost {
+                    shadowless: shard,
+                    ..default()
+                },
                 // Not a kit effect on a unit: its own span clock, the plain single-clip arm.
                 None,
                 &mut FxMaterials {
@@ -996,6 +999,76 @@ mod tests {
                 [(fourth, *b"$SND", 1)],
                 "of {two:?} then {one:?}, each newest first"
             );
+        }
+    }
+
+    /// The shadow gather skips an entity with no model (`0x7bba50`-`0x7bba55`), and a shard's
+    /// model is no entity's, so neither casts, the emitter in view or left out within a map's
+    /// reach. An effect placed by position is its entity's model and casts.
+    #[test]
+    fn shards_never_cast_and_a_placed_effect_does() {
+        use bevy::light::NotShadowCaster;
+        for (x, kept) in [(8.0, true), (-8.0, false)] {
+            let (mut app, _, emitter) = shard_app([x, 0.0, 0.0]);
+            app.insert_resource(benilla_world::ext_shadow::EntityCasts::new(
+                benilla_world::ext_shadow::SHADOW_MODE_MAX,
+                Vec3::NEG_Y,
+                None,
+            ));
+            let mut model = rig::keyed_model(&[]);
+            model.parts = Some(
+                [false, true]
+                    .map(super::super::attach::base_model_hide_tests::entity_part)
+                    .to_vec(),
+            );
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert("cast".into(), model);
+            app.world_mut()
+                .get_mut::<ShardEmitter>(emitter)
+                .unwrap()
+                .path = "cast".into();
+            let shard = emit(&mut app, emitter, 1, &[])[0];
+            let place = Transform::from_translation(wow_to_bevy([x, 0.0, 0.0]));
+            let placed = app
+                .world_mut()
+                .spawn((GroundFx::new("cast".into(), true), place))
+                .id();
+            app.update();
+            app.update();
+            // The batches of a model: its own and its card, a world root that follows it.
+            let mut parts = app.world_mut().query_filtered::<(
+                Has<NotShadowCaster>,
+                Option<&ChildOf>,
+                Option<&benilla_world::billboard::BillboardCard>,
+            ), With<benilla_world::model_render::ModelPart>>(
+            );
+            for (root, muted) in [(shard, true), (placed, false)] {
+                let joints = |e: Entity| {
+                    e == root
+                        || app
+                            .world()
+                            .get::<ChildOf>(e)
+                            .is_some_and(|c| c.parent() == root)
+                };
+                let of_root: Vec<bool> = parts
+                    .iter(app.world())
+                    .filter(|(_, parent, card)| {
+                        let body = card.and_then(|c| c.follows());
+                        body.or(parent.map(ChildOf::parent)).is_some_and(joints)
+                    })
+                    .map(|(muted, ..)| muted)
+                    .collect();
+                assert_eq!(of_root, [muted; 2], "at {x}");
+            }
+            let scene = |e: Entity| {
+                let world = app.world();
+                let cast = world.get::<benilla_world::scene_list::SceneCast>(e);
+                (rig::scene_of(&app, e).1, cast.unwrap().0)
+            };
+            assert_eq!(scene(emitter), (kept, false), "at {x}");
+            assert_eq!(scene(placed), (kept, true), "at {x}");
         }
     }
 
