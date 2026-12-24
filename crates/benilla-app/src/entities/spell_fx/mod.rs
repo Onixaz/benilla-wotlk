@@ -1127,6 +1127,7 @@ pub(super) fn attach_spell_fx(
     ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
+    mut links: ResMut<crate::entities::MapLinks>,
 ) {
     let Some(mut fx) = fx else {
         return;
@@ -1223,9 +1224,13 @@ pub(super) fn attach_spell_fx(
             let (root, ground_anchor, slot) = if planted {
                 let follow =
                     inst.persistent && spell_has_root_aura(spells.as_deref(), inst.spell_id);
+                let at = world_plant_transform(unit_gt, inst.attach.as_ref(), name_scale);
                 let root = commands
                     .spawn((
-                        world_plant_transform(unit_gt, inst.attach.as_ref(), name_scale),
+                        at,
+                        GlobalTransform::from(at),
+                        crate::entities::effect_map_model(dm),
+                        links.tail(),
                         Visibility::default(),
                         WorldPlantFx {
                             owner: unit,
@@ -1922,6 +1927,7 @@ mod tests {
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<crate::entities::MapLinks>()
             .add_systems(Update, attach_spell_fx);
         let roots: Vec<Entity> = persistent
             .iter()
@@ -2438,6 +2444,7 @@ mod tests {
         .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
         .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
+        .init_resource::<crate::entities::MapLinks>()
         .add_systems(Update, attach_spell_fx);
 
         let unit = app

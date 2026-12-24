@@ -169,6 +169,8 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("rig_palette::RigPalettes", "record"),
     ("rig_palette::RigSkin", "record"),
     ("rig_rider::RigRider", "record"),
+    ("scene_list::MapModel", "record"),
+    ("scene_list::ModelReach", "record"),
     ("scene_list::Placed", "record"),
     ("scene_list::SceneBounds", "record"),
     ("scene_list::SceneCull", "record"),

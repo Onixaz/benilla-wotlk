@@ -73,8 +73,8 @@ use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNo
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
     self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
-    MapLinkOrder, Placed, SceneAnimLinked, SceneBounds, SceneCast, SceneCull, SceneKept,
-    SceneRooms, SetStep, SortView,
+    MapLinkOrder, MapModel, ModelReach, Placed, SceneAnimLinked, SceneBounds, SceneCast, SceneCull,
+    SceneKept, SceneRooms, SetStep, SortView,
 };
 use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
@@ -121,6 +121,7 @@ type UnkeyedModel = (
     Has<ObjectHidden>,
     &'static GlobalTransform,
     Option<&'static MapLinkOrder>,
+    Option<&'static MapModel>,
 );
 /// The unkeyed visuals are those the two keyed walks skip: no animations or player, or a
 /// GameObject neither keyed nor driven and a unit without a driver.
@@ -372,15 +373,17 @@ pub(crate) fn cull_scene_anim_list(
             casts.takes(eye, at.centre, at.radius),
         );
     }
-    // The remaining attached visuals: their effects follow the same membership, though no key
-    // walk listens for them.
-    for (entity, bounds, room, hidden, world, link) in &unkeyed {
+    // The remaining attached visuals and the map models: their effects follow the same membership.
+    for (entity, bounds, room, hidden, world, link, model) in &unkeyed {
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = link.copied().unwrap_or_default();
-        let step =
-            scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms, &occlusion);
-        write_link(entity, step.set().is_some());
+        let reach = model.map_or(ModelReach::Near, |m| m.reach);
+        let step = scene_list::reach_step(
+            &view, &cull, &at, link, room, hidden, &rooms, &occlusion, reach,
+        );
+        // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
+        write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
         keep(
             entity,
             bounds.is_none() || step.kept(),

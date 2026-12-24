@@ -1142,16 +1142,31 @@ fn stick(
     let facing = base.rotation().inverse();
     commands
         .entity(entity)
-        .remove::<Missile>()
-        .insert(StuckMissile {
-            target,
-            tag,
-            local: facing * (transform.translation - anchor),
-            turn: facing * transform.rotation,
-            until: now + STUCK_SECS,
-            spell_id: missile.spell_id,
-            targeting: missile.targeting,
-        });
+        // Its map entity goes (`0x6feec1`) and the model hangs on the victim's attachment
+        // (`0x831630` at `0x6fef13`), whose place in the scene it follows.
+        .remove::<(
+            Missile,
+            benilla_world::scene_list::MapModel,
+            benilla_world::scene_list::SceneBounds,
+            benilla_world::scene_list::MapLinkOrder,
+            benilla_world::scene_list::SceneAnimLinked,
+            benilla_world::wmo_portal::UnitWmoRoom,
+        )>()
+        .insert((
+            StuckMissile {
+                target,
+                tag,
+                local: facing * (transform.translation - anchor),
+                turn: facing * transform.rotation,
+                until: now + STUCK_SECS,
+                spell_id: missile.spell_id,
+                targeting: missile.targeting,
+            },
+            benilla_world::scene_list::SceneKept::default(),
+            benilla_world::scene_list::SceneCast::default(),
+            benilla_world::model_fade::ParentModel(target),
+            benilla_world::scene_list::AttachedSlot(tag),
+        ));
     play_missile_sequence(commands, entity, key, STUCK_ANIM);
     true
 }
@@ -2219,6 +2234,7 @@ pub(super) fn attach_missile_models(
     ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     mut glows: Option<ResMut<super::item_glow::ItemGlows>>,
+    mut links: ResMut<super::MapLinks>,
 ) {
     let Some(mut fx) = fx else {
         return;
@@ -2260,6 +2276,17 @@ pub(super) fn attach_missile_models(
                 continue;
             }
             missile.parts_spawned = true;
+            // The model's map entity (`0x701d88`), tail-linked, its room link from the model's
+            // origin; it sets itself animating each step (`0x701ed7`), out of view too.
+            commands.entity(entity).insert((
+                super::map_model(
+                    dm,
+                    benilla_world::scene_list::ModelReach::SelfSet,
+                    Vec3::ZERO,
+                    false,
+                ),
+                links.tail(),
+            ));
         }
         let Some(glows) = glows.as_deref_mut() else {
             missile.glow = 0;
@@ -3080,6 +3107,114 @@ mod tests {
             .iter(app.world())
             .map(|(m, t)| (m.arrive_in, t.translation))
             .collect()
+    }
+
+    /// A keyed missile launched at a point off a caster at the origin, drawn in the scene.
+    fn drawn_missile(at: Vec3) -> (App, Entity) {
+        use super::super::map_model_tests as rig;
+        let mut app = app();
+        rig::add_scene(&mut app);
+        app.add_systems(Update, attach_missile_models.after(release_missiles));
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(ERROR_CUBE.into(), rig::keyed_model(&[*b"$SND"]));
+        let unit = app
+            .world_mut()
+            .spawn((
+                crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::default(),
+            ))
+            .id();
+        step(&mut app, 0.0);
+        let caster = caster(&mut app, Vec3::ZERO);
+        let mut spawn = ground_go(caster, at + Vec3::Y * 24.0);
+        spawn.path = Some(ERROR_CUBE.into());
+        spawn.from = Some(at);
+        app.world_mut().write_message(spawn);
+        step(&mut app, 0.0);
+        step(&mut app, 0.0);
+        let missile = app
+            .world_mut()
+            .query_filtered::<Entity, With<Missile>>()
+            .single(app.world())
+            .expect("one missile flies");
+        assert_eq!(rig::order(&app, unit), 1);
+        assert_eq!(
+            rig::order(&app, missile),
+            2,
+            "after the unit made before it"
+        );
+        (app, missile)
+    }
+
+    /// A missile's map entity tail-links as its model stands (`0x701d88`) and sets itself animating
+    /// each step (`0x701ed7`), so out of view at any distance it animates undrawn; it sets no event
+    /// callback, so its model's keys play nowhere.
+    #[test]
+    fn a_missile_animates_out_of_view_and_plays_no_key() {
+        use super::super::map_model_tests as rig;
+        use benilla_assets::coords::wow_to_bevy;
+        for (x, kept) in [(40.0, true), (-300.0, false), (2500.0, false)] {
+            let (mut app, missile) = drawn_missile(wow_to_bevy([x, 0.0, 0.0]));
+            let keys = rig::cross_keys(&mut app, &[missile]);
+            assert_eq!(rig::scene_of(&app, missile), (true, kept), "{x}");
+            assert_eq!(keys, [], "{x}");
+        }
+    }
+
+    /// A blocked missile's map entity goes and its model hangs on the victim (`0x6feec1`,
+    /// `0x831630` at `0x6fef13`), whose place in the scene it takes.
+    #[test]
+    fn a_stuck_missile_leaves_the_map_entity_list() {
+        use benilla_world::model_fade::ParentModel;
+        use benilla_world::scene_list::{MapLinkOrder, MapModel, SceneAnimLinked};
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, entity) =
+            drawn_missile(benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]));
+        let victim = caster(&mut app, Vec3::ZERO);
+        app.world_mut()
+            .get_mut::<BoneAttach>(victim)
+            .unwrap()
+            .points
+            .insert(DEST_FALLBACKS[0], (0, Vec3::ZERO));
+        app.world_mut()
+            .get_mut::<Missile>(entity)
+            .expect("in flight")
+            .aim = Aim::Unit {
+            target: victim,
+            dest_tag: None,
+            offset: Vec3::ZERO,
+            miss: None,
+        };
+        app.world_mut()
+            .run_system_once(
+                move |missiles: Query<(&Missile, &Transform)>,
+                      units: AttachPosQuery,
+                      joints: Query<&GlobalTransform>,
+                      mut commands: Commands| {
+                    let (missile, at) = missiles.get(entity).unwrap();
+                    assert!(stick(
+                        entity,
+                        missile,
+                        at,
+                        0.0,
+                        &units,
+                        &joints,
+                        &mut commands
+                    ));
+                },
+            )
+            .unwrap();
+        let world = app.world();
+        assert!(world.get::<MapModel>(entity).is_none());
+        assert!(world.get::<MapLinkOrder>(entity).is_none());
+        assert!(world.get::<SceneAnimLinked>(entity).is_none());
+        assert_eq!(world.get::<ParentModel>(entity).map(|p| p.0), Some(victim));
     }
 
     /// An item whose display makes no model flies the error cube (`0x7339e1`), the ammo model and

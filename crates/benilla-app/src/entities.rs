@@ -573,23 +573,69 @@ pub(crate) struct Arrival(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
 
-/// The entities whose [`NetEntity`] was added this frame, in the order they were created: the add
-/// observer pushes them so the map link sequence keeps 12340's create order.
+/// The map entity list's one link sequence (`0x7c0670`): whatever makes a map entity, wire object,
+/// missile or effect model, takes its place from it as it is made. A head link takes
+/// the next smaller negative key (`0x7c06c1`), a tail link the next larger positive one
+/// (`0x7c06cd`).
 #[derive(Resource, Default)]
-pub(crate) struct MapLinkQueue(Vec<Entity>);
+pub(crate) struct MapLinks {
+    head: i64,
+    tail: i64,
+    /// The entities whose [`NetEntity`] was added this frame, in the order they were created: the
+    /// add observer pushes them for [`stamp_arrivals`].
+    created: Vec<Entity>,
+}
+
+/// How `dm`'s model stands in the scene's culls: by its header box and sphere, its room link cast
+/// from `link_point` (`0x780240`).
+fn map_model(
+    dm: &DisplayModel,
+    reach: benilla_world::scene_list::ModelReach,
+    link_point: Vec3,
+    all_rooms: bool,
+) -> impl Bundle {
+    (
+        benilla_world::scene_list::MapModel {
+            reach,
+            link_point,
+            all_rooms,
+        },
+        benilla_world::scene_list::SceneBounds {
+            bbox: dm.bbox_local,
+            radius: dm.sphere_radius_local,
+        },
+    )
+}
+
+/// An effect model placed by position (`0x6f9926`), or an aim marker (`0x6fdefd`): its room link
+/// casts from its sphere's centre, the centre of its box (`0x4f5e80`).
+fn effect_map_model(dm: &DisplayModel) -> impl Bundle {
+    map_model(
+        dm,
+        benilla_world::scene_list::ModelReach::Any,
+        (dm.bbox_local[0] + dm.bbox_local[1]) * 0.5,
+        false,
+    )
+}
+
+impl MapLinks {
+    /// A create with the flag `0x8` (`0x781ac6`), at the list's head.
+    pub(crate) fn head(&mut self) -> MapLinkOrder {
+        self.head -= 1;
+        MapLinkOrder(self.head)
+    }
+
+    /// Any other create, at the list's tail.
+    pub(crate) fn tail(&mut self) -> MapLinkOrder {
+        self.tail += 1;
+        MapLinkOrder(self.tail)
+    }
+}
 
 /// Note each new wire entity as it is created, in order, for [`stamp_arrivals`] to stamp its
 /// [`MapLinkOrder`].
-pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut queue: ResMut<MapLinkQueue>) {
-    queue.0.push(ev.entity);
-}
-
-/// The map entity list's two ends' keys: head-linked entities take decreasing negative keys,
-/// tail-linked ones increasing positive keys (`0x7c0670`).
-#[derive(Default)]
-pub(crate) struct MapLinkCursor {
-    head: i64,
-    tail: i64,
+pub(crate) fn queue_map_link_order(ev: On<Add, NetEntity>, mut links: ResMut<MapLinks>) {
+    links.created.push(ev.entity);
 }
 
 /// Stamp each net entity's [`Arrival`], [`MapLinkOrder`] and [`NoBlobShadow`] the frame it streams
@@ -597,14 +643,14 @@ pub(crate) struct MapLinkCursor {
 pub(crate) fn stamp_arrivals(
     mut commands: Commands,
     time: Res<Time>,
-    mut cursor: Local<MapLinkCursor>,
-    queued: Option<ResMut<MapLinkQueue>>,
+    links: Option<ResMut<MapLinks>>,
     names: Option<Res<crate::names::NameCache>>,
     nets: Query<(&NetEntity, Option<&crate::net::ObjectStore>)>,
     arrived: Query<Entity, (Added<NetEntity>, Without<Arrival>)>,
 ) {
-    if let Some(mut queued) = queued {
-        for entity in queued.0.drain(..) {
+    if let Some(mut links) = links {
+        let mut created = std::mem::take(&mut links.created);
+        for entity in created.drain(..) {
             let Ok((net, store)) = nets.get(entity) else {
                 continue;
             };
@@ -619,19 +665,14 @@ pub(crate) fn stamp_arrivals(
             // `0x743760`, `0x715d90`).
             let heads = matches!(net.kind, EntityKind::GameObject | EntityKind::DynamicObject)
                 || type_flags & crate::names::type_flags::HEADS_MAP_ENTITY_LIST != 0;
-            let order = if heads {
-                cursor.head -= 1;
-                cursor.head
-            } else {
-                cursor.tail += 1;
-                cursor.tail
-            };
-            commands.entity(entity).try_insert(MapLinkOrder(order));
+            let order = if heads { links.head() } else { links.tail() };
+            commands.entity(entity).try_insert(order);
             // The create's flag 2 (`0x74386c`) leaves the entity without `0x800` (`0x781ac0`).
             if type_flags & crate::names::type_flags::CASTS_NO_BLOB != 0 {
                 commands.entity(entity).try_insert(NoBlobShadow);
             }
         }
+        links.created = created;
     }
     let now = time.elapsed_secs();
     for entity in &arrived {
@@ -869,7 +910,7 @@ pub(crate) struct EntitiesPlugin;
 
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MapLinkQueue>()
+        app.init_resource::<MapLinks>()
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
@@ -1880,7 +1921,7 @@ mod world_unit_tests {
     fn new_units_and_game_objects_take_the_map_entity_lists_two_ends() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<MapLinkQueue>()
+            .init_resource::<MapLinks>()
             .add_observer(queue_map_link_order)
             .add_systems(Update, stamp_arrivals);
         let order = |app: &App, e: Entity| {
@@ -1914,7 +1955,7 @@ mod world_unit_tests {
     fn a_unit_with_the_template_flag_head_links_the_map_entity_list() {
         let mut app = App::new();
         app.init_resource::<Time>()
-            .init_resource::<MapLinkQueue>()
+            .init_resource::<MapLinks>()
             .init_resource::<crate::names::NameCache>()
             .add_observer(queue_map_link_order)
             .add_systems(Update, stamp_arrivals);
@@ -2158,6 +2199,9 @@ mod attach_bias_tests {
 }
 
 #[cfg(test)]
+mod map_model_tests;
+
+#[cfg(test)]
 mod map_link_walk_tests {
     use super::*;
     use crate::creature_anim::AnimSoundEvent;
@@ -2213,7 +2257,7 @@ mod map_link_walk_tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_resource::<ViewDistance>()
-            .init_resource::<MapLinkQueue>()
+            .init_resource::<MapLinks>()
             .init_resource::<crate::scene_keys::AnimateList>()
             .init_resource::<benilla_world::scene_list::GroupCulls>()
             .init_resource::<benilla_world::scene_doodads::SceneDoodads>()

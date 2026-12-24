@@ -20,6 +20,7 @@ fn fx_app() -> App {
     app.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
     app.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
     app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+    app.init_resource::<crate::entities::MapLinks>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(100),
     ));
