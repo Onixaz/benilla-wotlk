@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::math::{Bounds, Vec3};
 use crate::matrix;
-use crate::portal::Portals;
+use crate::portal::{self, Portals};
 use crate::wmo::{BspNode, Group, Model, PlacedWmo, LEAF, NO_CHILD};
 
 /// How far over the unit's link point the ray starts (`0x9e3004`).
@@ -207,14 +207,16 @@ impl Ray {
         let (start, count) = group.portal_refs;
         let dir = sub(self.to, self.from);
         let length = dot(dir, dir).sqrt();
-        let dir = Vec3::new(dir.x / length, dir.y / length, dir.z / length);
+        let dir = [dir.x / length, dir.y / length, dir.z / length];
+        let from = [self.from.x, self.from.y, self.from.z];
         let nearest = refs
             .iter()
             .skip(usize::from(start))
             .take(usize::from(count))
             // Its other side has to be read (`0x7af613`).
             .filter(|r| matches!(model.groups.get(usize::from(r.group)), Some(Some(_))))
-            .filter_map(|r| all.get(usize::from(r.portal))?.crossing(self.from, dir))
+            .filter_map(|r| all.get(usize::from(r.portal)))
+            .filter_map(|p| portal::crossing(p.plane, &p.corners, from, dir, portal::SNAP))
             .map(|yards| yards / length)
             .filter(|t| *t <= LONGEST)
             .min_by(f32::total_cmp);

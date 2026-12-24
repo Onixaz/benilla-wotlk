@@ -48,7 +48,7 @@ use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::view::WorldCamera;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoGroupNav, WmoModel, WmoPortalInfo};
-use benilla_movement::portal::{holds as outline_holds, in_polygon as point_in_poly_2d};
+use benilla_movement::portal::holds as outline_holds;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::Projection;
 use bevy::math::{Affine3A, Vec4};
@@ -77,12 +77,6 @@ const W_CLAMP_BAND: f32 = 0.001;
 const W_CLAMP_SUB: f32 = 1.0e-5;
 /// Minimum NDC extent of a narrowed rect (`0.001`); a collapse kills the branch.
 const RECT_EPS: f32 = 0.001;
-/// Near-parallel threshold on the ray-plane denominator (`0.0001`): below it the down-ray crosses a
-/// portal only through the snap.
-const PORTAL_NEAR_PARALLEL: f32 = benilla_movement::portal::PARALLEL;
-/// The snap window (yd) for a near-parallel portal (the `0.1` pushed): a vertical doorway counts as
-/// crossed only while the eye is this close to its plane.
-const PORTAL_PLANE_SNAP: f32 = benilla_movement::portal::SNAP;
 /// Nearest-crossing accept eps for the portal leg, in yards: a portal crossing this close below
 /// the nearest face hit still wins, so a floor-hole portal flips the room. The room search
 /// (`0x7d59b0`) compares hit fractions of the 1760 yd ray (`portal - face < 0.0001`), so the
@@ -1386,15 +1380,6 @@ mod tests {
         assert!(!eye_on_portal(&verts, &info, [0.0, 0.0, 5.0]));
         // Within the door's span but off the plane.
         assert!(!eye_on_portal(&verts, &info, [0.5, 0.0, 2.0]));
-    }
-
-    #[test]
-    fn point_in_poly_2d_hits_inside_and_misses_outside() {
-        let sq = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-        assert!(point_in_poly_2d(sq.iter().copied(), (0.0, 0.0)));
-        assert!(point_in_poly_2d(sq.iter().copied(), (-0.9, 0.9)));
-        assert!(!point_in_poly_2d(sq.iter().copied(), (1.5, 0.0)));
-        assert!(!point_in_poly_2d(sq.iter().copied(), (0.0, -1.5)));
     }
 
     #[test]
