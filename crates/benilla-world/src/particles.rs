@@ -30,6 +30,9 @@ pub(crate) use sim::{far_side_of_water, model_far_side, water_height, WaterInter
 /// The largest pool of a child emitter (`0x97ee91`); a parent's has no bound of its own.
 const MAX_CHILD_POOL: usize = 0x1000;
 
+/// The vertices one emitter draws at most (`0xaa2ca4`), a child as well as its parent.
+const MAX_DRAWN_VERTS: usize = 0x4000;
+
 /// The emission scalar, the particle manager's global scale, which only the `particleDensity`
 /// callback (`0x78d860`) writes, through its setter (`0x980f70`).
 #[derive(Resource)]
@@ -915,6 +918,28 @@ fn take_births(is_burst: bool, accumulator: &mut f32, free: usize) -> usize {
     births
 }
 
+/// How many of an emitter's `live` particles are drawn, the first in its list (`0x97e7d3`-`0x97e7ec`):
+/// 4096 with a head or a tail quad, 2048 with both. Those past them live on unseen.
+fn drawn_count(def: &ParticleEmitterDef, live: usize) -> usize {
+    let verts = 4 * (usize::from(def.draws_head()) + usize::from(def.draws_tail()));
+    MAX_DRAWN_VERTS
+        .checked_div(verts)
+        .map_or(live, |most| live.min(most))
+}
+
+/// Moves the particles a depth-sorted emitter draws to the front of its list when it has more than
+/// [`drawn_count`]: the farthest ones, by `depth` of the stored position (`0x97e5a0`-`0x97e642`).
+fn farthest_first(
+    def: &ParticleEmitterDef,
+    particles: &mut [Particle],
+    depth: impl Fn(Vec3) -> f32,
+) {
+    let drawn = drawn_count(def, particles.len());
+    if def.depth_sorted() && drawn < particles.len() {
+        particles.select_nth_unstable_by(drawn, |a, b| depth(b.pos).total_cmp(&depth(a.pos)));
+    }
+}
+
 /// Registers the effect lane and the particle systems; emitters come from [`spawn_emitter`].
 pub struct ParticlePlugin;
 
@@ -1366,6 +1391,21 @@ pub(crate) mod tests {
             22,
             "1.15 is stored as a float just under it"
         );
+    }
+
+    #[test]
+    fn an_emitter_draws_4096_particles_or_half_as_many_with_two_quads() {
+        let drawn = |flags, live| {
+            let def = ParticleEmitterDef {
+                flags,
+                ..plain_def()
+            };
+            drawn_count(&def, live)
+        };
+        assert_eq!(drawn(0x20000, 5000), 4096, "the head");
+        assert_eq!(drawn(0x40000, 5000), 4096, "the tail");
+        assert_eq!(drawn(0x60000, 5000), 2048, "both");
+        assert_eq!(drawn(0x20000, 4000), 4000);
     }
 
     #[test]

@@ -269,6 +269,89 @@ fn a_pours_pool_is_as_large_as_its_rate_needs() {
     );
 }
 
+/// The cap is on the draw: the particles past it live on.
+#[test]
+fn an_emitter_draws_the_first_4096_of_its_particles() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    app.world_mut()
+        .get_mut::<ParticleEmitter>(e)
+        .unwrap()
+        .def
+        .timing = benilla_formats::EmitTiming::constant(6000.0);
+    for _ in 0..12 {
+        app.update();
+    }
+    let before = pushed(&app);
+    app.update();
+    let live = pool(&app, e).0;
+    assert!(live > 4500, "{live} live");
+    assert_eq!(pushed(&app) - before, 4096);
+}
+
+/// Of a depth-sorted emitter's particles the nearest stay undrawn, in the world's frame and in its
+/// model's.
+#[test]
+fn a_depth_sorted_emitter_draws_its_farthest_particles() {
+    for model_space in [false, true] {
+        let mut app = sim_app();
+        let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+        let e = spawn_on_host(&mut app, host);
+        {
+            let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+            c.def.flags |= 0x2;
+            if model_space {
+                c.def.flags |= 0x10;
+            }
+            assert_eq!(c.def.model_space(), model_space);
+            c.def.timing = benilla_formats::EmitTiming::constant(6000.0);
+        }
+        for _ in 0..12 {
+            app.update();
+        }
+        let c = cloud(&app, e);
+        // The camera looks along WoW's +X, Bevy's -Z.
+        let depth = |p: &Particle| {
+            if model_space {
+                p.pos.x
+            } else {
+                -p.pos.z
+            }
+        };
+        let (drawn, left) = c.particles.split_at(4096);
+        assert!(left.len() > 400, "{} undrawn", left.len());
+        let nearest = drawn.iter().map(depth).fold(f32::MAX, f32::min);
+        let farthest = left.iter().map(depth).fold(f32::MIN, f32::max);
+        assert!(nearest >= farthest, "{nearest} drawn, {farthest} not");
+    }
+}
+
+/// A child with a head and a tail quad draws half as many.
+#[test]
+fn a_child_emitter_draws_under_the_same_cap() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        let mut def = crate::testing::plain_particle_def();
+        def.flags |= 0x8000 | 0x40000;
+        def.timing = benilla_formats::EmitTiming::constant(4096.0);
+        let mut child = ChildEmitter::bare(def);
+        child.texture = c.texture.clone();
+        c.accumulator = 1.0;
+        c.children = vec![child];
+    }
+    app.update();
+    let before = pushed(&app);
+    app.update();
+    let c = cloud(&app, e);
+    let kids = c.children[0].particles.len();
+    assert!(kids > 2048, "{kids} live");
+    assert_eq!(pushed(&app) - before, c.live() + 2048);
+}
+
 /// A recursion model's emitter takes its pool from its parent's.
 #[test]
 fn a_child_emitter_bursts_no_more_than_its_pool() {
