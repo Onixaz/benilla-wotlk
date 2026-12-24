@@ -574,6 +574,7 @@ mod tests {
             .init_resource::<WorldTexts>()
             .init_resource::<UiQuads>()
             .init_resource::<ViewSubject>()
+            .init_resource::<benilla_world::camera_step::WorldViewRect>()
             .insert_resource(CameraControl::at_distance_for_test(1.8315))
             .add_systems(Update, float_combat_text);
         let me = app
