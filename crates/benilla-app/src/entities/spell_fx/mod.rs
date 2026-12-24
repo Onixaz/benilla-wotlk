@@ -21,7 +21,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::spell_visual::FxSlot;
 use crate::creature_anim::{
-    AnimSoundEvent, EffectListClear, FxClass, FxStage, SpellKitFx, UnitEffectClear,
+    AnimSoundEvent, EffectListClear, FxClass, FxStage, KitEffectClear, SpellKitFx, UnitEffectClear,
 };
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
@@ -536,6 +536,8 @@ struct FxInstance {
     attach: Option<benilla_formats::ModelAttach>,
     /// The model's particles and ribbons keep their own alpha ([`FxSlot::own_alpha`]).
     own_alpha: bool,
+    /// The kit it was played by, 0 for none ([`FxSlot::kit_id`]).
+    kit_id: u32,
     /// Its kit's anim ([`FxSlot::kit_anim`]).
     kit_anim: Option<crate::creature_anim::KitAnim>,
     root: Option<Entity>,
@@ -641,6 +643,7 @@ impl FxAttached {
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
                 root,
                 expires: None,
@@ -661,6 +664,13 @@ impl FxAttached {
             (k.cast_count, k.seq) = (cast_count, seq);
         }
         self
+    }
+}
+
+impl FxInstance {
+    /// Whether the reap of `(spell_id, class)` ends it: live, persistent and that spell's.
+    fn reaped_by(&self, spell_id: u32, class: FxClass) -> bool {
+        !self.decaying && self.persistent && self.spell_id == spell_id && class.reaps(self.class)
     }
 }
 
@@ -793,6 +803,7 @@ pub(super) fn tend_world_plants(
 pub(super) fn resolve_spell_fx(
     mut commands: Commands,
     mut events: MessageReader<SpellKitFx>,
+    mut kit_clears: MessageReader<KitEffectClear>,
     mut units: Query<&mut FxAttached>,
     fx: Option<ResMut<SpellFx>>,
     time: Res<Time>,
@@ -805,6 +816,7 @@ pub(super) fn resolve_spell_fx(
     ),
 ) {
     let Some(mut fx) = fx else {
+        kit_clears.clear();
         list_clears.clear();
         return;
     };
@@ -817,6 +829,37 @@ pub(super) fn resolve_spell_fx(
             | SpellKitFx::Hold { entity, .. } => *entity,
         };
         ops.entry(entity).or_default().push(ev);
+    }
+    // A kit clear ends the live models of the kit at once (`0x744ca0`-`0x744cd0`), before the frame's
+    // plays. One its own spell's reap ends this frame is left to that reap, which plays its `Decay`.
+    for clear in kit_clears.read() {
+        if let Ok(mut attached) = units.get_mut(clear.entity) {
+            let reaped = |i: &FxInstance| {
+                let edges = ops.get(&clear.entity);
+                edges.into_iter().flatten().any(|e| match e {
+                    SpellKitFx::Reap {
+                        spell_id, class, ..
+                    } => i.reaped_by(*spell_id, *class),
+                    _ => false,
+                })
+            };
+            attached.instances.retain(|i| {
+                if i.decaying
+                    || reaped(i)
+                    || i.kit_id != clear.kit_id
+                    || clear.spell_id.is_some_and(|id| id != i.spell_id)
+                    || clear
+                        .fade
+                        .is_some_and(|fade| i.class != FxClass::Targeting(fade))
+                {
+                    return true;
+                }
+                if let Some(root) = i.root {
+                    end_root(&mut commands, &mut emitters, root);
+                }
+                false
+            });
+        }
     }
     // A list clear lands after the frame's plays, which reached the wire before it.
     let mut cleared: EntityHashMap<EffectListClear> = EntityHashMap::default();
@@ -867,6 +910,7 @@ pub(super) fn resolve_spell_fx(
                         scale,
                         attach,
                         own_alpha,
+                        kit_id,
                         kit_anim,
                     } in effects
                     {
@@ -889,6 +933,7 @@ pub(super) fn resolve_spell_fx(
                             scale: *scale,
                             attach: *attach,
                             own_alpha: *own_alpha,
+                            kit_id: *kit_id,
                             kit_anim: *kit_anim,
                             root: None,
                             expires: None,
@@ -945,6 +990,7 @@ pub(super) fn resolve_spell_fx(
                         scale: slot.scale,
                         attach: None,
                         own_alpha: slot.own_alpha,
+                        kit_id: slot.kit_id,
                         kit_anim: slot.kit_anim,
                         root: None,
                         expires: None,
@@ -1072,7 +1118,7 @@ fn reap_matching(
     emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
 ) {
     instances.retain_mut(|i| {
-        if i.decaying || !i.persistent || i.spell_id != spell_id || !class.reaps(i.class) {
+        if !i.reaped_by(spell_id, class) {
             return true;
         }
         debug!(
@@ -1875,6 +1921,7 @@ mod tests {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
             root: Some(root),
             expires: None,
@@ -2160,6 +2207,7 @@ mod tests {
             .init_resource::<SpellFx>()
             .add_message::<SpellKitFx>()
             .add_message::<UnitEffectClear>()
+            .add_message::<KitEffectClear>()
             .add_systems(Update, resolve_spell_fx);
         let unit = app.world_mut().spawn_empty().id();
         (app, unit)
@@ -2180,6 +2228,7 @@ mod tests {
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         }
@@ -2198,6 +2247,101 @@ mod tests {
             .get::<FxAttached>()
             .map(|a| a.instances.iter().map(|i| (i.effect, i.tag)).collect())
             .unwrap_or_default()
+    }
+
+    /// A kit clear alone ends a model at once; with its own spell's reap in the same frame, a cast's
+    /// end, the model plays its `Decay` out.
+    #[test]
+    fn a_kit_clear_leaves_a_model_its_spell_reaps_to_its_decay() {
+        const PATH: &str = "decay.m2";
+        const KIT: u32 = 9;
+        for reap in [false, true] {
+            let (mut app, unit) = resolving();
+            app.world_mut().resource_mut::<SpellFx>().models.insert(
+                PATH.into(),
+                DisplayModel {
+                    animations: Some(lifecycle::decaying_anims()),
+                    ..crate::entities::display::empty_shell()
+                },
+            );
+            let mut play = begin(unit, 5, 1, PATH);
+            let SpellKitFx::Begin {
+                persistent,
+                effects,
+                ..
+            } = &mut play
+            else {
+                unreachable!()
+            };
+            *persistent = true;
+            effects[0].kit_id = KIT;
+            send(&mut app, play);
+            let root = app.world_mut().spawn_empty().id();
+            app.world_mut()
+                .get_mut::<FxAttached>(unit)
+                .unwrap()
+                .instances[0]
+                .root = Some(root);
+            if reap {
+                app.world_mut().write_message(SpellKitFx::Reap {
+                    entity: unit,
+                    spell_id: 0,
+                    class: FxClass::Hold,
+                });
+            }
+            app.world_mut().write_message(KitEffectClear {
+                entity: unit,
+                kit_id: KIT,
+                spell_id: None,
+                fade: None,
+            });
+            app.update();
+            let decaying: Vec<bool> = app
+                .world()
+                .get::<FxAttached>(unit)
+                .unwrap()
+                .instances
+                .iter()
+                .map(|i| i.decaying)
+                .collect();
+            assert_eq!(decaying, if reap { vec![true] } else { vec![] });
+            assert_eq!(app.world().get_entity(root).is_ok(), reap);
+        }
+    }
+
+    /// A kit's clear on the old channel object takes that kit's models there, no other kit's and none
+    /// on the new object (`0x744ca0`).
+    #[test]
+    fn channel_object_change_drops_the_old_targets_model_in_one_update() {
+        let (mut app, old) = resolving();
+        let new = app.world_mut().spawn_empty().id();
+        for entity in [old, new] {
+            for id in [5, 7] {
+                let mut play = begin(entity, id, 1, "test.m2");
+                let SpellKitFx::Begin { effects, .. } = &mut play else {
+                    unreachable!()
+                };
+                effects[0].kit_id = 100 + id;
+                app.world_mut().write_message(play);
+            }
+        }
+        app.update();
+        let root = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .get_mut::<FxAttached>(old)
+            .unwrap()
+            .instances[0]
+            .root = Some(root);
+        app.world_mut().write_message(KitEffectClear {
+            entity: old,
+            kit_id: 105,
+            spell_id: None,
+            fade: None,
+        });
+        app.update();
+        assert_eq!(slots_of(&app, old), [(7, 1)]);
+        assert!(app.world().get_entity(root).is_err());
+        assert_eq!(slots_of(&app, new), [(5, 1), (7, 1)]);
     }
 
     /// A second play of the same record at the same tag destroys the first.
@@ -2246,6 +2390,7 @@ mod tests {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }
     }
@@ -2456,6 +2601,7 @@ mod tests {
                         scale: 1.0,
                         attach: None,
                         own_alpha: false,
+                        kit_id: 0,
                         kit_anim: None,
                         root: None,
                         expires: None,
@@ -2535,6 +2681,7 @@ mod tests {
                 scale: 1.0,
                 attach: Some(at(row)),
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         };

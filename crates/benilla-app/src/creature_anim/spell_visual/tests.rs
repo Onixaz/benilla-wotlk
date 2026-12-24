@@ -684,6 +684,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         HashMap::from([(
             STATE_KIT,
             VisualKit {
+                id: STATE_KIT,
                 // Slot 4 is the spell-hand tag (KIT_SLOT_TAGS[4] = 0x16), bread's shipped slot.
                 effect_slots: [
                     None,
@@ -752,6 +753,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: STATE_KIT,
                 kit_anim: None,
             }],
             "bread at the spell hand"
@@ -1702,6 +1704,7 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }],
         "the build leg puffs the druid-morph cloud at the base attach"
@@ -1723,6 +1726,7 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }]
     );
@@ -6588,4 +6592,74 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
         [(cast, None)],
         "the cast kit plays once"
     );
+}
+
+/// A changed channel object, or an ended channel, clears the old spell's state, impact, caster-impact
+/// and target-impact kits off the old object alone; no old object or spell clears nothing (`0x73a520`).
+#[test]
+fn channel_object_change_clears_only_the_previous_objects_four_kits() {
+    use crate::net::{GuidIndex, ObjectStore};
+    use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
+    let store = |object, spell| {
+        ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (FIELD_UNIT_CHANNEL_OBJECT, object),
+                (FIELD_UNIT_CHANNEL_OBJECT + 1, 0),
+                (FIELD_UNIT_CHANNEL_SPELL, spell),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Unit),
+        )
+    };
+    let mut app = app();
+    let stages = VisualStages {
+        impact: 1,
+        state: 2,
+        caster_impact: 5,
+        target_impact: 6,
+        cast: 7,
+        ..default()
+    };
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
+        HashMap::from([(VISUAL, stages)]),
+        [1, 2, 5, 6, 7]
+            .map(|id| (id, VisualKit { id, ..default() }))
+            .into(),
+    )));
+    let old = app.world_mut().spawn(store(0, 0)).id();
+    let new = app.world_mut().spawn(store(0, 0)).id();
+    let mut index = GuidIndex::default();
+    index.0.extend([(11, old), (12, new)]);
+    app.insert_resource(index);
+    let caster = app.world_mut().spawn(store(0, SPELL)).id();
+    app.update();
+    let mut change = |object, spell| {
+        app.world_mut()
+            .entity_mut(caster)
+            .insert(store(object, spell));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .drain()
+            .collect::<Vec<_>>()
+    };
+    assert!(change(11, SPELL).is_empty());
+    assert!(change(11, SPELL).is_empty());
+    let expected = [2, 1, 5, 6].map(|kit_id| super::KitEffectClear {
+        entity: old,
+        kit_id,
+        spell_id: None,
+        fade: None,
+    });
+    assert_eq!(change(12, SPELL), expected);
+    assert_eq!(
+        change(12, 0),
+        expected.map(|clear| super::KitEffectClear {
+            entity: new,
+            ..clear
+        })
+    );
+    assert!(change(99, SPELL).is_empty());
+    assert!(change(11, SPELL).is_empty());
+    assert_eq!(change(0, 0), expected);
 }
