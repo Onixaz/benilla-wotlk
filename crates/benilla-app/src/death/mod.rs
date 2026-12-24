@@ -540,14 +540,31 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
     if !runs_death_anim(cx.seated, fields.unit_flags2()) {
         return;
     }
-    // The death anim's log first (`0x7561ed`), then its refresh (`0x756238`).
-    cx.ui
-        .world(move |world| crate::combat_log::unit_dead(world, guid));
+    // The death anim first (`0x7561ed`), then its refresh (`0x756238`).
+    cx.ui.world(move |world| death_anim(world, guid));
     refresh_active_player(fields.unit_health().unwrap_or(0), cx.ui);
 }
 
+/// The death anim's run on `guid` (`0x7561e0`), which its seat holds back whole (`0x729299`): the log
+/// (`0x7561ed`), then the cry (`0x756220`) and the body loop's stop (`0x756227`). A player with
+/// `PLAYER_FLAGS & 0x4000` does not cry (`0x756218`).
+pub(crate) fn death_anim(world: &mut World, guid: u64) {
+    crate::combat_log::unit_dead(world, guid);
+    let unit = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied());
+    let Some((entity, store)) = unit.and_then(|e| Some((e, world.get::<ObjectStore>(e)?))) else {
+        return;
+    };
+    let player = store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player);
+    let cries = !(player && store.0.player_flags() & 0x4000 != 0);
+    if let Some(mut sounds) = world.get_resource_mut::<Messages<crate::sound::DeathSound>>() {
+        sounds.write(crate::sound::DeathSound { entity, cries });
+    }
+}
+
 /// A dead passenger's seat state goes to 5 or 0 (`0x748cf2`): the death anim runs for a unit at no
-/// health, its log first (`0x7561ed`), then our own refresh (`0x756238`).
+/// health, its log, cry and loop stop first (`0x7561ed`), then our own refresh (`0x756238`).
 pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
     let dead = world
         .get_resource::<crate::net::GuidIndex>()
@@ -557,7 +574,7 @@ pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
     if !dead {
         return;
     }
-    crate::combat_log::unit_dead(world, guid);
+    death_anim(world, guid);
     let own = world
         .get_resource::<crate::net::SelfGuid>()
         .is_some_and(|me| me.0 == Some(guid));

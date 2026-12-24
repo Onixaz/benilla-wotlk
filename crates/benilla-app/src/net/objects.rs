@@ -2831,7 +2831,7 @@ fn entry_watch(sc: &mut Scene, guid: u64) {
 /// `UNIT_FIELD_FLAGS` bit `0x100000`, taxi flight.
 const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x10_0000;
 /// `UNIT_FIELD_FLAGS_2` bit `0x1`, feign death.
-const UNIT_FLAG2_FEIGN_DEATH: u32 = 0x1;
+pub(crate) const UNIT_FLAG2_FEIGN_DEATH: u32 = 0x1;
 /// `UNIT_FIELD_FLAGS_2` bit `0x40`, force movement.
 const UNIT_FLAG2_FORCE_MOVEMENT: u32 = 0x40;
 
@@ -2888,7 +2888,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         sc.ui
             .world(move |world| crate::ui_items::watch::bag_slot_changed(world, guid, j, old));
     }
-    // Another unit's death logs its `UNIT_DIED` in its death anim (`0x72929d` -> `0x7561ed`), once per watch that ran it, behind the anim's seated gate (`0x729277`-`0x729299`); our own logs in the player's death (`crate::death`).
+    // Another unit's death logs its `UNIT_DIED` and cries in its death anim (`0x72929d` -> `0x7561ed`), once per watch that ran it, behind the anim's seated gate (`0x729277`-`0x729299`); our own logs in the player's death (`crate::death`).
     let anim = merged.deaths > 0
         && crate::death::runs_death_anim(
             unit_seated(sc, guid),
@@ -2920,7 +2920,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         }
         if logs {
             sc.ui
-                .world(move |world| crate::combat_log::unit_dead(world, guid));
+                .world(move |world| crate::death::death_anim(world, guid));
         }
         sc.ui
             .world(move |world| crate::ui_session::clear_interact_target(world, guid));

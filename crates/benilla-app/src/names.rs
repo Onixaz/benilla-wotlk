@@ -31,6 +31,7 @@ use crate::query_cache::QueryCache;
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x1000000` | [`NO_DEATH_CRY`] |
 /// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
 ///
@@ -54,6 +55,9 @@ pub(crate) mod type_flags {
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;
+
+    /// `0x1000000`: the creature dies with no cry (`0x7474c9`-`0x7474d6`).
+    pub(crate) const NO_DEATH_CRY: u32 = 0x100_0000;
 
     /// `0x400000`: the unit head-links the map entity list (`0x743760` passes flag 8 to `0x7c0670`,
     /// read through `0x715d90`) and links into every overlapping interior group (`0x7c2f80`).
