@@ -165,16 +165,17 @@ pub(crate) fn fire_unit_keys(
         &GlobalTransform,
         Option<&benilla_world::rig_anim::RigPose>,
     ),
-    placed: &benilla_world::rig_anim::AskedPlace,
+    placed: &benilla_world::rig_anim::KeyPlace,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
     out: &mut impl KeyOut,
 ) {
-    // The keys resolve in this frame's world matrix (`0x7197d0` at `0x71fed0`), set ahead of the
-    // time advance, through the bones the last animate posed.
-    let root = pose.and_then(|p| placed.of(p.joints_root));
+    // The keys resolve in the matrices of the last animate (`0x830dc0` returns at `0x830dd2`), not
+    // in the place this frame's pre-animate set.
+    let world = placed.of(entity).unwrap_or(*world);
+    let root = pose.and_then(|p| placed.frame(p));
     let frame = EventFrame {
-        world,
+        world: &world,
         rig: pose.zip(root.as_ref()),
     };
     // Base track: the resolved id's playing variation, each variation its own node and event

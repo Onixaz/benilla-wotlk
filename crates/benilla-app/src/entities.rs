@@ -2279,6 +2279,7 @@ mod map_link_walk_tests {
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_resource::<ViewDistance>()
             .init_resource::<MapLinks>()
+            .init_resource::<benilla_world::rig_anim::MovedModels>()
             .init_resource::<crate::scene_keys::AnimateList>()
             .init_resource::<benilla_world::scene_list::GroupCulls>()
             .init_resource::<benilla_world::scene_doodads::SceneDoodads>()

@@ -489,7 +489,7 @@ pub(super) fn arm_effect_rig(
     if dm.skeleton.joints.is_empty() {
         return (None, false);
     }
-    let pose = benilla_world::rig_anim::RigPose::new(root, &dm.skeleton);
+    let mut pose = benilla_world::rig_anim::RigPose::new(root, &dm.skeleton);
     let mut armed = false;
     if let Some(anims) = dm.animations.as_ref() {
         // The caller's sequence (a thrown weapon's InFlight), else the bootstrap's `Stand`.
@@ -497,6 +497,11 @@ pub(super) fn arm_effect_rig(
             let mut player = AnimationPlayer::default();
             // The stage owns the repeat policy (the re-arm stages repeat a clamping precast).
             let life = FxAnimLife::arm(&mut player, clip, stage.unwrap_or(FxStage::OneShot));
+            // A key at the sequence's start falls before the first animate, which poses the model
+            // for it (`0x83110b`).
+            if clip.events.iter().any(|e| e.time <= 0.0) {
+                pose = pose.posed_from(&player, anims);
+            }
             commands.entity(root).insert((
                 player,
                 AnimationGraphHandle(anims.graph.clone()),
@@ -1661,9 +1666,9 @@ pub(super) fn fire_fx_anim_events(
     // An attached child skipped by the parent's attachment pass (its parent outside the animate
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
-    // The instance root's world frame and rig, the frame its event records are authored in, composed
-    // through its parents at the fire as the key walk does (`0x830dc0` at `0x83110b`).
-    placed: benilla_world::rig_anim::AskedPlace,
+    // The instance root's world frame and rig, the frame its event records are authored in: where
+    // the last animate put them, or under its parent for one made since (`0x830dc0` at `0x83110b`).
+    placed: benilla_world::rig_anim::KeyPlace,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
     mut last: Local<EntityHashMap<FxWalk>>,
@@ -1770,7 +1775,7 @@ pub(super) fn fire_fx_anim_events(
                 continue;
             };
             let pose = poses.get(root).ok();
-            let joints = pose.and_then(|p| placed.of(p.joints_root));
+            let joints = pose.and_then(|p| placed.frame(p));
             let frame = crate::creature_anim::EventFrame {
                 world: &root_world,
                 rig: pose.zip(joints.as_ref()),
@@ -2015,6 +2020,7 @@ mod tests {
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
             .init_resource::<benilla_world::rig_palette::RigPalettes>()
             .init_resource::<crate::entities::MapLinks>()
+            .init_resource::<benilla_world::rig_anim::MovedModels>()
             .add_systems(Update, attach_spell_fx);
         let roots: Vec<Entity> = persistent
             .iter()
@@ -2169,6 +2175,43 @@ mod tests {
             first[0]
         );
         assert!(fired(&mut app).is_empty(), "and only once");
+    }
+
+    /// A key at its sequence's start falls before the effect's first animate, which poses it for the
+    /// key (`0x830dc0` at `0x83110b`): its bone stands where the sequence starts, not at bind.
+    #[test]
+    fn an_effect_keyed_at_its_start_is_posed_as_it_is_made() {
+        let mut model = crate::entities::map_model_tests::keyed_model(&[*b"$SND"]);
+        let anims = model.animations.as_mut().unwrap();
+        let mut events = anims.clips[0].events.to_vec();
+        events[0].time = 0.0;
+        anims.clips[0].events = events.into();
+        let lifted = Vec3::Y * 4.0;
+        let mut source = benilla_assets::PoseSource::default();
+        let mut bones = benilla_assets::PoseClip::default();
+        bones.push(benilla_assets::PoseBone {
+            bone: 0,
+            translation: benilla_assets::PoseTrack::new(&[(0.0, lifted), (1.0, Vec3::ZERO)]),
+            rotation: benilla_assets::PoseTrack::default(),
+            scale: benilla_assets::PoseTrack::default(),
+        });
+        source.clips.push(bones);
+        source.set_node(anims.clips[0].node, 0, 0);
+        anims.pose = std::sync::Arc::new(source);
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let (pose, armed) = arm_effect_rig(
+            &mut world.commands(),
+            root,
+            &model,
+            None,
+            Some(FxStage::OneShot),
+        );
+        assert!(armed);
+        let at = pose
+            .unwrap()
+            .posed_point(&GlobalTransform::IDENTITY, 0, Vec3::ZERO);
+        assert_eq!(at, Some(lifted));
     }
 
     /// An effect's event callback (`0x6f7b00`) plays a sound and a wound at the effect's target

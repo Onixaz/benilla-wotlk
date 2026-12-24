@@ -427,15 +427,20 @@ fn attach_world_pos_offset(
         let (bone, at) = tags
             .into_iter()
             .find_map(|tag| b.points.get(&tag).copied())?;
-        p.posed_point(&joints.frame(p.joints_root)?, bone, at + offset)
+        p.posed_point(&joints.rig_frame(p)?, bone, at + offset)
     });
     Some(point.unwrap_or_else(|| base.translation() + base.rotation() * offset))
 }
 
 /// Where a position helper reads an entity's world frame: where it stands, or, for a key handler
-/// ahead of the animate, where it would ([`benilla_world::rig_anim::AskedPlace`]).
+/// behind the pre-animate, where the last animate had it ([`benilla_world::rig_anim::KeyPlace`]).
 trait Frames {
     fn frame(&self, entity: Entity) -> Option<GlobalTransform>;
+
+    /// The frame a rig's bones hang from.
+    fn rig_frame(&self, rig: &benilla_world::rig_anim::RigPose) -> Option<GlobalTransform> {
+        self.frame(rig.joints_root)
+    }
 }
 
 impl Frames for Query<'_, '_, &GlobalTransform> {
@@ -444,9 +449,13 @@ impl Frames for Query<'_, '_, &GlobalTransform> {
     }
 }
 
-impl Frames for benilla_world::rig_anim::AskedPlace<'_, '_> {
+impl Frames for benilla_world::rig_anim::KeyPlace<'_, '_> {
     fn frame(&self, entity: Entity) -> Option<GlobalTransform> {
         self.of(entity)
+    }
+
+    fn rig_frame(&self, rig: &benilla_world::rig_anim::RigPose) -> Option<GlobalTransform> {
+        benilla_world::rig_anim::KeyPlace::frame(self, rig)
     }
 }
 
@@ -533,7 +542,7 @@ fn launch_world_pos(
             .into_iter()
             .chain(MARKER_CASCADE)
             .find_map(|ident| b.markers.get(&ident).copied())?;
-        p.posed_point(&joints.frame(p.joints_root)?, bone, offset)
+        p.posed_point(&joints.rig_frame(p)?, bone, offset)
     });
     Some(point.unwrap_or_else(|| base.translation()))
 }
@@ -2052,8 +2061,9 @@ pub(super) fn latch_release_keys(
     pending: Res<PendingMissiles>,
     mut latches: ResMut<ReleaseLatches>,
     units: AttachPosQuery,
-    // The key walk runs ahead of the animate: this frame's world matrices (`0x7197d0`).
-    joints: benilla_world::rig_anim::AskedPlace,
+    // An attachment asked for in a key's handler stands where the last animate put it (`0x831330`
+    // at `0x732e89`, through `0x8313be`).
+    joints: benilla_world::rig_anim::KeyPlace,
     torsos: crate::ranged_flex::TorsoQuery,
     anim_data: Option<Res<AnimData>>,
     frame: Res<bevy::diagnostic::FrameCount>,
@@ -2974,6 +2984,7 @@ mod tests {
         app.init_resource::<ReleaseLatches>();
         app.init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<PlaySeq>();
+        app.init_resource::<benilla_world::rig_anim::MovedModels>();
         app.add_message::<MissileSpawn>()
             .add_message::<crate::creature_anim::UnitEffectClear>()
             .add_message::<MissileRelease>()
@@ -3528,6 +3539,63 @@ mod tests {
             assert_eq!(launched.len(), 1, "anim {anim_id}");
             assert_eq!(launched[0].1, want, "anim {anim_id} leaves from its latch");
         }
+    }
+
+    /// The hand arrow a `$BWR` latches stands where the last animate put it (`0x831330` at
+    /// `0x732e89` asks at `0x8313be`, which returns at `0x830dd2`), not at the place the
+    /// pre-animate set since.
+    #[test]
+    fn a_walking_bowmans_release_latches_where_the_last_animate_had_the_arrow() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = app();
+        benilla_world::rig_anim::plugin(&mut app);
+        let arrow = Vec3::new(0.4, 1.6, 0.2);
+        let caster = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(3.0, 0.0, 0.0),
+                benilla_world::rig_anim::SceneMover,
+                BoneAttach {
+                    points: HashMap::from([(
+                        crate::entities::attach_id::HAND_ARROW,
+                        (1u16, Vec3::ZERO),
+                    )]),
+                    markers: HashMap::new(),
+                },
+                crate::ranged_flex::torso_playing(46),
+            ))
+            .id();
+        let pose = benilla_world::testing::test_rig_pose(caster, &[Vec3::ZERO, arrow]);
+        app.world_mut().entity_mut(caster).insert(pose);
+        let target = app
+            .world_mut()
+            .spawn(GlobalTransform::from_xyz(24.0, 1.5, 0.0))
+            .id();
+        app.world_mut().write_message(go(caster, target, true));
+        step(&mut app, 0.016);
+        let world = app.world_mut();
+        world.get_mut::<Transform>(caster).unwrap().translation.x = 9.0;
+        world
+            .run_system_once(
+                benilla_world::rig_anim::place_movers::<With<benilla_world::rig_anim::SceneMover>>,
+            )
+            .unwrap();
+        let stands = world.get::<GlobalTransform>(caster).unwrap().translation();
+        assert_eq!(stands.x, 9.0, "the pre-animate placed it");
+        world.write_message(AnimSoundEvent {
+            entity: caster,
+            ident: *b"$BWR",
+            data: 0,
+            anim_id: 0,
+            pos: None,
+            effect: None,
+        });
+        world.run_system_once(latch_release_keys).unwrap();
+        let latched = world.resource::<ReleaseLatches>().0[&caster];
+        assert!(
+            (latched - (Vec3::X * 3.0 + arrow)).length() < 1e-4,
+            "{latched}"
+        );
     }
 
     #[test]

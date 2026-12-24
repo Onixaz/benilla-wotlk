@@ -3,6 +3,8 @@
 //! rig parks are the game's policy (`creature_anim`); [`AnimParked`] lives here because it gates
 //! the pose evaluator and the billboard joint pass.
 
+use bevy::ecs::lifecycle::HookContext;
+use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
 mod animate;
@@ -17,15 +19,25 @@ pub use compose::PosePost;
 pub use global_seq::GlobalSeqDrive;
 #[cfg(test)]
 pub(crate) use place::place_inserted;
-pub use place::{place_movers, world_of, AskedPlace, MovedModels, MoversPlaced, SceneMover};
+pub use place::{
+    place_movers, world_of, AskedPlace, KeyPlace, MovedModels, MoversPlaced, SceneMover,
+};
 pub use pose::{evaluate_rig_poses, KeyBoneAnim, KeyBoneAnims, RigAnchor, RigFrame, RigPose};
 
 /// Parks this rig's per-bone pose evaluation: the evaluator and the pose post-passes skip it,
 /// while the sequence clocks, the driver state machine and the event scanner keep running.
 #[derive(Component)]
 // Sparse: parking toggles it, and a table column would split every unit's table in two.
-#[component(storage = "SparseSet")]
+#[component(storage = "SparseSet", on_insert = unreached)]
 pub struct AnimParked;
+
+/// The next animate does not reach a parked model, so nothing it posed answers for one
+/// ([`KeyPlace`]) and its next one poses it anew.
+fn unreached(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
+    if let Some(mut rig) = world.get_mut::<RigPose>(entity) {
+        rig.bypass_change_detection().last_root = None;
+    }
+}
 
 /// The masked graph nodes a rig plays as a bone's secondary blend (a wound flinch, a retiring
 /// key-bone clip): 12340 keeps a secondary sequence in the bone state's second slot, so the

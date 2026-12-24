@@ -1,10 +1,11 @@
 //! Where an entity stands in the world before the scene's animate reaches it: placed as it is made,
 //! loaded or attached, and a moved root in the pre-animate.
 
+use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 
-use super::{RigAnchor, RigFrame};
+use super::{RigAnchor, RigFrame, RigPose};
 
 /// The place of a node `local` under `parent`: the animate's product of a model's own place and its
 /// parent's (`0x82f30d`-`0x82f318`, `0x82e35a`-`0x82e365`); a node with no parent stands at its
@@ -21,6 +22,9 @@ pub fn world_of(parent: Option<&GlobalTransform>, local: &Transform) -> GlobalTr
 pub struct MovedModels {
     pub(super) roots: Vec<Entity>,
     pub(super) rigs: Vec<Entity>,
+    /// Where the last animate had each root moved since: 12340 keeps the matrix it animated to
+    /// (`[+0xf4]`) beside the place set for the next (`[+0xb4]`).
+    pub(super) was: EntityHashMap<GlobalTransform>,
 }
 
 impl MovedModels {
@@ -118,16 +122,23 @@ pub fn place_movers<F: QueryFilter + 'static>(
     mut moved: ResMut<MovedModels>,
 ) {
     for (e, local, mut global, parts, hung) in &mut movers {
-        if hung || global.set_if_neq(GlobalTransform::from(*local)) && parts {
+        if hung {
             moved.root(e);
+            continue;
+        }
+        let was = *global;
+        if global.set_if_neq(GlobalTransform::from(*local)) {
+            moved.was.entry(e).or_insert(was);
+            if parts {
+                moved.root(e);
+            }
         }
     }
 }
 
-/// The place of a model asked for ahead of the scene's animate, which 12340 animates then, its
-/// parent first (`0x830dc0`, the parent at `0x830ddf`): an event key's (`0x83110b`). A root stands
-/// where the pre-animate set it; what hangs under it takes each parent's place in turn, a bone as
-/// the last animate posed it.
+/// Where a node stands this frame, for what reads it between the pre-animate and the animate, as
+/// the scene's culls do: a root where its step set it (`0x71fed0`, `0x743377`), and what hangs
+/// under it by each parent's place in turn, a bone as the last animate posed it.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct AskedPlace<'w, 's> {
     nodes: Query<
@@ -148,6 +159,62 @@ impl AskedPlace<'_, '_> {
         match parent {
             None => Some(*global),
             Some(parent) => Some(world_of(self.of(parent.parent()).as_ref(), local)),
+        }
+    }
+}
+
+/// Where a model stands for an event key, and for an attachment the key's handler asks for. 12340
+/// asks the animate for it (`0x83110b`, `0x8313be`), which returns at once for a model the last
+/// scene animated (`0x830dcc`-`0x830dd2`; the stamp moves behind the keys, at `0x821a2d`): the
+/// point is where that animate put it, whatever has moved the model since. Only a model it did not
+/// animate is placed then, its parent first (`0x830ddf`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct KeyPlace<'w, 's> {
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static Transform,
+            &'static GlobalTransform,
+            Option<&'static ChildOf>,
+            Option<&'static RigAnchor>,
+        ),
+    >,
+    rigs: Query<'w, 's, &'static RigPose>,
+    moved: Res<'w, MovedModels>,
+}
+
+impl KeyPlace<'_, '_> {
+    /// The frame `rig`'s bones hang from.
+    pub fn frame(&self, rig: &RigPose) -> Option<GlobalTransform> {
+        match rig.last_root {
+            Some(last) => Some(last.into()),
+            None => self.of(rig.joints_root),
+        }
+    }
+
+    /// Where `entity` stands; `None` for one with no place.
+    pub fn of(&self, entity: Entity) -> Option<GlobalTransform> {
+        let (local, global, parent, anchor) = self.nodes.get(entity).ok()?;
+        let animated = |rig: Entity| {
+            self.rigs
+                .get(rig)
+                .ok()
+                .map(|r| (r.joints_root, r.last_root))
+        };
+        // A bone's anchor stands where the last animate of its model seated it.
+        if anchor.is_some_and(|a| animated(a.rig).is_some_and(|(_, last)| last.is_some())) {
+            return Some(*global);
+        }
+        let own = animated(entity);
+        if let Some((_, Some(last))) = own.filter(|&(frame, _)| frame == entity) {
+            return Some(last.into());
+        }
+        match parent {
+            Some(parent) => Some(world_of(self.of(parent.parent()).as_ref(), local)),
+            // A model the last animate did not reach stands at the place set for this one.
+            None if own.is_some_and(|(_, last)| last.is_none()) => Some(*global),
+            None => Some(*self.moved.was.get(&entity).unwrap_or(global)),
         }
     }
 }

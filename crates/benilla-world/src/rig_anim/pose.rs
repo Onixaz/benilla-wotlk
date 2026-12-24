@@ -3,6 +3,8 @@
 //! contributing nodes (weight not 0, mask clear, channel keyed) fold in ascending node index by
 //! `acc = interpolate(acc, v, w / total)`, and an unkeyed property keeps its value.
 
+use std::ops::DerefMut;
+
 use benilla_assets::{ModelAnimations, ModelSkeleton, PoseSource};
 use bevy::animation::animatable::Animatable;
 use bevy::app::AnimationSystems;
@@ -38,7 +40,7 @@ pub struct RigPose {
     /// `locals` changed since the last animate; starts raised so the bind pose is written.
     pub pose_dirty: bool,
     /// The frame the last animate posed the bones from: a moved one re-poses the skin even when
-    /// `pose_dirty` is clear.
+    /// `pose_dirty` is clear. `None` while no animate reaches the model: made since, or parked.
     pub(crate) last_root: Option<Affine3A>,
     /// The camera's forward, right and up the billboard bones last faced.
     pub(super) faced: Option<(Vec3, Vec3, Vec3)>,
@@ -76,6 +78,14 @@ impl RigPose {
         };
         rig.compose();
         rig
+    }
+
+    /// The rig posed from `player` as it stands: a key that falls as its model is made animates it
+    /// then (`0x830dc0` at `0x83110b`).
+    pub fn posed_from(mut self, player: &AnimationPlayer, anims: &ModelAnimations) -> Self {
+        pose_one(None, player, anims, &mut &mut self, None);
+        self.compose();
+        self
     }
 
     /// Fold `locals` into `model`, the `flags & 0x7` arm included since the anchors are seated
@@ -169,7 +179,7 @@ impl RigPose {
         self.anchors.push((bone, anchor));
         if self.has_special {
             // The next animate seats it, a rebuilt bone's place being its own.
-            self.last_root = None;
+            self.pose_dirty = true;
         }
         Some(anchor)
     }
@@ -320,7 +330,7 @@ pub(super) fn pose_one(
     step: Option<f32>,
     player: &AnimationPlayer,
     anims: &ModelAnimations,
-    rig: &mut Mut<RigPose>,
+    rig: &mut impl DerefMut<Target = RigPose>,
     key_bones: Option<Mut<KeyBoneAnims>>,
 ) {
     let src = &anims.pose;

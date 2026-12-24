@@ -303,6 +303,7 @@ pub(super) fn animate_models(
     mut animated: ResMut<Animated>,
 ) {
     animated.0 = ticks.this_run();
+    moved.was.clear();
     let started = crate::rig_palette::rig_cost_enabled().then(std::time::Instant::now);
     let Animate {
         cam,
@@ -748,33 +749,166 @@ mod tests {
         assert_ne!(global(&app, m.effect), was, "the effect rides it");
     }
 
-    /// A place asked for ahead of the animate is the one the animate gives, but for a bone's own
-    /// turn: the moved root's this frame, down the chain (`0x830dc0`).
-    #[test]
-    fn an_asked_place_is_the_one_the_animate_gives() {
-        #[derive(Resource)]
-        struct Asked(Entity, Option<GlobalTransform>);
+    /// What a system between the pre-animate and the animate is told of one entity.
+    #[derive(Resource)]
+    struct Asked {
+        of: Entity,
+        now: Option<GlobalTransform>,
+        key: Option<GlobalTransform>,
+        frame: Option<GlobalTransform>,
+    }
+
+    /// [`app`] with [`Asked`] asked each frame, where the culls and the key walk stand.
+    fn asking() -> App {
         let mut app = app();
-        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
-        let m = mounted(&mut app, &sk);
-        app.insert_resource(Asked(m.effect, None)).add_systems(
+        app.insert_resource(Asked {
+            of: Entity::PLACEHOLDER,
+            now: None,
+            key: None,
+            frame: None,
+        });
+        app.add_systems(
             PostUpdate,
-            (|places: crate::rig_anim::AskedPlace, mut asked: ResMut<Asked>| {
-                asked.1 = places.of(asked.0);
+            (|now: crate::rig_anim::AskedPlace,
+              keys: crate::rig_anim::KeyPlace,
+              rigs: Query<&RigPose>,
+              mut asked: ResMut<Asked>| {
+                asked.now = now.of(asked.of);
+                asked.key = keys.of(asked.of);
+                asked.frame = rigs.get(asked.of).ok().and_then(|rig| keys.frame(rig));
             })
             .after(crate::rig_anim::MoversPlaced)
             .before(animate_models),
         );
-        app.update();
+        app
+    }
+
+    fn step_x(app: &mut App, e: Entity, by: f32) {
         app.world_mut()
-            .get_mut::<Transform>(m.rider)
+            .get_mut::<Transform>(e)
             .unwrap()
             .translation
-            .x += 3.0;
+            .x += by;
+    }
+
+    #[track_caller]
+    fn same(got: Option<GlobalTransform>, want: GlobalTransform, what: &str) {
+        let got = got.expect("it has a place");
+        assert!(
+            got.affine().abs_diff_eq(want.affine(), 1e-4),
+            "{what}: {:?}, not {:?}",
+            got.translation(),
+            want.translation()
+        );
+    }
+
+    /// A cull asks where a hung model stands this frame: the root's place as its step set it
+    /// (`0x71fed0`), down the chain.
+    #[test]
+    fn a_culls_place_is_this_frames() {
+        let mut app = asking();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
         app.update();
-        let asked = app.world().resource::<Asked>().1.unwrap();
-        let given = global(&app, m.effect);
-        assert!(asked.affine().abs_diff_eq(given.affine(), 1e-4));
+        for e in [m.rider, m.mount, m.seat, m.weapon, m.effect] {
+            app.world_mut().resource_mut::<Asked>().of = e;
+            step_x(&mut app, m.rider, 3.0);
+            app.update();
+            let asked = app.world().resource::<Asked>().now;
+            same(asked, global(&app, e), "the root's move");
+        }
+    }
+
+    /// A key on a model the last animate posed resolves where that animate put it (`0x830dd2`
+    /// returns on its stamp), however its root, a bone above it or its own seat moved since.
+    #[test]
+    fn a_keys_place_is_the_one_the_last_animate_gave() {
+        let mut app = asking();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
+        app.update();
+        for e in [m.rider, m.mount, m.saddle, m.seat, m.weapon, m.effect] {
+            app.world_mut().resource_mut::<Asked>().of = e;
+            let was = global(&app, e);
+            // The frame the rider's bones hang from is its seat, not the rider.
+            let hung = app.world().get::<RigPose>(e).map(|r| r.joints_root);
+            let frame = hung.map(|f| global(&app, f));
+            step_x(&mut app, m.rider, 3.0);
+            let by = global(&app, m.rider).translation().x;
+            turn(&mut app, m.mount, 0, by);
+            app.update();
+            let asked = app.world().resource::<Asked>();
+            same(asked.key, was, "its place");
+            assert_eq!(asked.frame.is_some(), frame.is_some());
+            if let Some(frame) = frame {
+                same(asked.frame, frame, "its bones' frame");
+            }
+            assert_ne!(global(&app, e), was, "{e} did move");
+        }
+        // The weapon off the hand to the saddle, ahead of the key.
+        app.world_mut().resource_mut::<Asked>().of = m.weapon;
+        let was = global(&app, m.weapon);
+        app.world_mut()
+            .entity_mut(m.weapon)
+            .insert(ChildOf(m.saddle));
+        app.update();
+        same(app.world().resource::<Asked>().key, was, "it changed hands");
+        // A model with no bones of its own.
+        let crate_ = app
+            .world_mut()
+            .spawn((SceneMover, Transform::IDENTITY))
+            .id();
+        app.world_mut().resource_mut::<Asked>().of = crate_;
+        app.update();
+        for x in 0..2 {
+            step_x(&mut app, crate_, 1.0);
+            app.update();
+            let want = GlobalTransform::from_xyz(x as f32, 0.0, 0.0);
+            same(app.world().resource::<Asked>().key, want, "boneless");
+        }
+        app.update();
+        let here = global(&app, crate_);
+        same(app.world().resource::<Asked>().key, here, "stood still");
+    }
+
+    /// A model the last animate did not pose is placed for its key then, its parent first
+    /// (`0x830ddf`): one made this frame under a posed parent hangs where that parent's animate put
+    /// the bone, and one listed again stands at the place set this frame.
+    #[test]
+    fn a_key_on_a_model_not_posed_last_frame_places_it_then() {
+        let mut app = asking();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let m = mounted(&mut app, &sk);
+        app.update();
+        let hand = app.world().get::<ChildOf>(m.weapon).unwrap().parent();
+        let bone = global(&app, hand);
+        step_x(&mut app, m.rider, 3.0);
+        let glow = app
+            .world_mut()
+            .spawn((at(0.0, 0.3, 0.0), ChildOf(hand)))
+            .id();
+        rig(&mut app, glow, glow, &sk, &[]);
+        app.world_mut().resource_mut::<Asked>().of = glow;
+        app.update();
+        let want = bone.mul_transform(at(0.0, 0.3, 0.0));
+        let asked = app.world().resource::<Asked>();
+        same(asked.key, want, "made this frame");
+        same(asked.frame, want, "and its bones");
+
+        // Listed again after two moves out of the list.
+        let holder = app.world_mut().spawn((SceneMover, at(1.0, 0.0, 0.0))).id();
+        rig(&mut app, holder, holder, &sk, &[]);
+        app.world_mut().resource_mut::<Asked>().of = holder;
+        app.update();
+        app.world_mut().entity_mut(holder).insert(AnimParked);
+        step_x(&mut app, holder, 1.0);
+        app.update();
+        app.world_mut().entity_mut(holder).remove::<AnimParked>();
+        step_x(&mut app, holder, 1.0);
+        app.update();
+        let asked = app.world().resource::<Asked>();
+        same(asked.key, GlobalTransform::from_xyz(3.0, 0.0, 0.0), "again");
+        same(asked.frame, GlobalTransform::from_xyz(3.0, 0.0, 0.0), "too");
     }
 
     /// What stands before the view comes with it in the frame the camera's step moves it.

@@ -516,7 +516,7 @@ pub(crate) fn fire_scene_anim_keys(
     gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
     map_models: KeyedMapModels,
-    placed: benilla_world::rig_anim::AskedPlace,
+    placed: benilla_world::rig_anim::KeyPlace,
     mut list: ResMut<AnimateList>,
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
@@ -553,7 +553,7 @@ pub(crate) fn fire_scene_anim_keys(
             Model::Doodad => {
                 if let Ok((_, host, anims, world, pose, _)) = doodads.get(entity) {
                     let world = placed.of(entity).unwrap_or(*world);
-                    let root = pose.and_then(|p| placed.of(p.joints_root));
+                    let root = pose.and_then(|p| placed.frame(p));
                     let frame = EventFrame {
                         world: &world,
                         rig: pose.zip(root.as_ref()),
@@ -607,15 +607,15 @@ pub(crate) fn fire_scene_anim_keys(
     }
 }
 
-/// Fires the event keys one object's model crossed this frame, at its place now.
+/// Fires the event keys one object's model crossed this frame, where its last animate put them.
 fn fire_object(
     (entity, anims, player, _, world, pose): bevy::ecs::query::ROQueryItem<'_, '_, ScannedGo>,
-    placed: &benilla_world::rig_anim::AskedPlace,
+    placed: &benilla_world::rig_anim::KeyPlace,
     last: &mut TrackMemory,
     out: &mut impl KeyOut,
 ) {
     let world = placed.of(entity).unwrap_or(*world);
-    let root = pose.and_then(|p| placed.of(p.joints_root));
+    let root = pose.and_then(|p| placed.frame(p));
     let frame = EventFrame {
         world: &world,
         rig: pose.zip(root.as_ref()),
@@ -809,6 +809,7 @@ fn slot_shown(
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<AnimateList>();
+    app.init_resource::<benilla_world::rig_anim::MovedModels>();
     app.init_resource::<scene_list::GroupCulls>();
     app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
     app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
@@ -1185,6 +1186,7 @@ mod tests {
         app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
         app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        app.init_resource::<benilla_world::rig_anim::MovedModels>();
         app.add_message::<AnimSoundEvent>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(200),
@@ -3355,3 +3357,7 @@ mod link_tests;
 #[cfg(test)]
 #[path = "scene_keys_attached_tests.rs"]
 mod attached_tests;
+
+#[cfg(test)]
+#[path = "scene_keys_place_tests.rs"]
+mod place_tests;
