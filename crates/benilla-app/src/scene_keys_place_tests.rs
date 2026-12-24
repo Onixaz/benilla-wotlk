@@ -5,7 +5,7 @@ use super::attached_tests::{clip_app, posed_model};
 use super::*;
 use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::SceneMover;
-use benilla_world::scene_list::AttachedSlot;
+use benilla_world::scene_list::{AttachedSlot, SceneAnimLinked};
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
 const AHEAD: Vec3 = Vec3::new(0.0, 0.0, -40.0);
@@ -69,6 +69,31 @@ fn unit(app: &mut App, at: Vec3) -> Entity {
 
 fn go_to(app: &mut App, e: Entity, at: Vec3) {
     app.world_mut().get_mut::<Transform>(e).unwrap().translation = at;
+}
+
+/// A mount hangs under its rider, whose place alone the pre-animate sets (`0x71fed0`): the culls
+/// judge it where the rider stands this frame, the frame it leaps into view or out of it.
+#[test]
+fn a_ridden_mount_is_culled_where_its_rider_moved_this_frame() {
+    let mut app = scene();
+    let rider = app
+        .world_mut()
+        .spawn((
+            SceneMover,
+            Visibility::default(),
+            Transform::from_translation(-AHEAD),
+        ))
+        .id();
+    let mount = unit(&mut app, Vec3::ZERO);
+    app.world_mut().entity_mut(mount).insert(ChildOf(rider));
+    app.update();
+    for (at, seen) in [(-AHEAD, false), (AHEAD, true), (-AHEAD, false)] {
+        go_to(&mut app, rider, at);
+        app.update();
+        let linked = app.world().get::<SceneAnimLinked>(mount).unwrap().0;
+        let kept = app.world().get::<SceneKept>(mount).unwrap().0;
+        assert_eq!((linked, kept), (seen, seen), "the frame it comes to {at}");
+    }
 }
 
 /// A walking unit's key falls where the last animate had its bone: the key walk (`0x81c9c0` at

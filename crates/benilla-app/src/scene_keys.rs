@@ -382,7 +382,9 @@ pub(crate) fn cull_scene_anim_list(
     // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
     // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
     for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
-        let at = Placed::of(bounds, world);
+        // A mount hangs under its rider, whose place alone the pre-animate sets (`0x71fed0`).
+        let world = placed.of(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
         let step =

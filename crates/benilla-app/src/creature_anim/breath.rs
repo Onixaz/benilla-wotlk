@@ -70,24 +70,29 @@ pub(super) struct LastPuff(EntityHashMap<f32>);
 pub(super) fn classify_breath(
     mut commands: Commands,
     time: Res<Time>,
-    units: Query<(Entity, &GlobalTransform, Option<&BreathEnv>), With<NetEntity>>,
+    units: Query<(Entity, Option<&BreathEnv>), With<NetEntity>>,
     self_units: Query<(), With<SelfPlayer>>,
     areas: Option<Res<AreaTableRes>>,
     world: benilla_world::world_point::WorldPoint,
+    // A mount hangs under its rider, whose place alone the pre-animate sets.
+    placed: benilla_world::rig_anim::AskedPlace,
 ) {
     let Some(areas) = areas else {
         return; // no client data
     };
     let now = time.elapsed_secs();
-    for (entity, transform, env) in &units {
+    for (entity, env) in &units {
         if env.is_some_and(|e| now < e.stale_at) {
             continue;
         }
+        let Some(at) = placed.of(entity) else {
+            continue;
+        };
         // The player's area includes the WMO interior claim; other units get the terrain's.
         let area = if self_units.contains(entity) {
             world.area()
         } else {
-            world.area_id_under(transform.translation())
+            world.area_id_under(at.translation())
         };
         let kind = match area {
             Some(id) if areas.0.is_cold(id) => Breath::Cold,
