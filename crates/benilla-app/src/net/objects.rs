@@ -598,16 +598,9 @@ fn apply_mover(
         commands.entity(e).insert(b);
     }
     seed_unit_word(e, mover, init_tier, commands);
-    match unit_rider(kind, transport) {
-        Some(r) => {
-            commands.entity(e).insert(r);
-        }
-        None => {
-            commands
-                .entity(e)
-                .remove::<crate::transport::TransportRider>();
-        }
-    }
+    // A movement block's transport change (`0x6ea1d0`) carries no cue.
+    let ride = unit_rider(kind, transport);
+    commands.queue(move |world: &mut World| crate::vehicle::set_ride(world, e, ride, false));
     trace_create_spline(guid, spline.as_ref());
     match spline.and_then(create_spline) {
         Some(s) => {
@@ -1127,6 +1120,8 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
         sc.parked
             .expire_oldest(std::time::Instant::now(), PARK_EXPIRE);
         guids.retain(|&g| sc.self_guid.0 != Some(g));
+        // The exits their vehicles' leaving causes wait for the last object (`0x4d7230`).
+        sc.commands.queue(crate::vehicle::begin_removals);
         let mut held_for_unseen = Vec::new();
         for &guid in &guids {
             // `0x4d72ce` -> `0x54abf0`: arena out-of-range `"unseen"` before object deactivation,
@@ -1158,6 +1153,8 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
         }
         guids.retain(|g| !held_for_unseen.contains(g));
         objects_removed(guids, &mut sc.commands, &mut sc.index);
+        // Behind the removals above (`0x4d7391`).
+        sc.commands.queue(crate::vehicle::end_removals);
     }
 }
 
@@ -1202,7 +1199,38 @@ fn on_object_update_end(In(ev): In<SessionEvent>, mut sc: Scene) {
     }
 }
 
-fn on_monster_move(
+/// A monster move (`0x73f590`) on a held unit: its voluntary-exit byte first, then the move, now
+/// or held whole for the seat anim of the vehicle it boards or leaves.
+fn on_monster_move(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::MonsterMove {
+        guid,
+        transport,
+        seat,
+        exit_voluntary,
+        ..
+    } = ev
+    else {
+        return;
+    };
+    let Some(&e) = world.resource::<GuidIndex>().0.get(&guid) else {
+        return;
+    };
+    crate::vehicle::set_exit_voluntary(world, e, exit_voluntary);
+    if !crate::vehicle::hold_move(world, e, transport, seat, &ev) {
+        run_monster_move(world, ev);
+    }
+}
+
+/// Runs a monster move whole (`0x73c8e0`), at its receipt or at the end of its wait (`0x747990`),
+/// its events fired as a handler's are.
+pub(crate) fn run_monster_move(world: &mut World, ev: SessionEvent) {
+    if let Err(e) = world.run_system_cached_with(take_monster_move, ev) {
+        error!("net: a monster move did not run: {e}");
+    }
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+fn take_monster_move(
     In(ev): In<SessionEvent>,
     mut sc: Scene,
     player: Option<Res<crate::player::Player>>,
@@ -1211,6 +1239,7 @@ fn on_monster_move(
         guid,
         transport,
         seat,
+        exit_voluntary: _,
         start,
         spline_id,
         path,
@@ -1392,7 +1421,7 @@ fn on_monster_move(
             &mut sc.commands,
             &sc.index,
             &mut sc.transforms,
-            &mut sc.riders,
+            &sc.riders,
         );
         // A seat's path on the unit we drive is on it from its receipt (`0x73c8e0`).
         if entity.is_some_and(|e| sc.embodied.contains(e)) {
@@ -1444,6 +1473,9 @@ fn driven_move(
         facing,
         cycle,
     );
+    // The packet's transport on our own unit too, which takes it off a seat (`0x73c926`).
+    sc.commands
+        .queue(move |world: &mut World| crate::vehicle::leave_seat(world, e, transport));
     let mut ec = sc.commands.entity(e);
     ec.remove::<(
         crate::creature_anim::NockLatch,
@@ -2010,6 +2042,10 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         ent.world_scope(|world| crate::chat_bubble::unit_disabled(world, guid));
         // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
         ent.world_scope(|world| crate::vehicle::mover_disabled(world, guid));
+        // A vehicle's disable takes its passengers off (`0x7576e0`).
+        if ent.contains::<crate::vehicle::Vehicle>() {
+            ent.world_scope(|world| crate::vehicle::vehicle_disabled(world, guid));
+        }
     }
     ent.remove::<Guid>();
     // The movement disable (`0x6ec390` at `0x735198`) deletes the spline and frees the move queue.
@@ -2059,7 +2095,7 @@ fn monster_move(
     commands: &mut Commands,
     index: &GuidIndex,
     transforms: &mut Query<&mut Transform>,
-    riders: &mut Query<&mut crate::transport::TransportRider>,
+    riders: &Query<&mut crate::transport::TransportRider>,
 ) {
     if let Some(&e) = index.0.get(&guid) {
         // Where we draw the unit, in the packet's frame: a deck packet's `start` is deck-local.
@@ -2108,31 +2144,21 @@ fn monster_move(
                         .map(|(world, yaw)| world - yaw)
                 }
             };
+            let held = riders.get(e).map_or(0.0, |r| r.local_orientation);
+            let ride = crate::transport::TransportRider {
+                transport_guid: t,
+                local_pos: start,
+                local_orientation: local_facing.unwrap_or(held),
+                seat,
+            };
             // A monster move's transport change animates a vehicle seat's enter (`0x73c8e0`).
-            commands.entity(e).insert(crate::vehicle::TransitionCue);
-            match riders.get_mut(e) {
-                Ok(mut rider) => {
-                    rider.transport_guid = t;
-                    rider.seat = seat;
-                    rider.local_pos = start;
-                    if let Some(o) = local_facing {
-                        rider.local_orientation = o;
-                    }
-                }
-                Err(_) => {
-                    commands.entity(e).insert(crate::transport::TransportRider {
-                        transport_guid: t,
-                        local_pos: start,
-                        local_orientation: local_facing.unwrap_or_default(),
-                        seat,
-                    });
-                }
-            }
-        } else if riders.get(e).is_ok() {
-            commands
-                .entity(e)
-                .remove::<crate::transport::TransportRider>()
-                .insert(crate::vehicle::TransitionCue);
+            commands.queue(move |world: &mut World| {
+                crate::vehicle::set_ride(world, e, Some(ride), true);
+            });
+        } else if riders.contains(e) {
+            commands.queue(move |world: &mut World| {
+                crate::vehicle::set_ride(world, e, None, true);
+            });
         }
         // The final facing (moveType 2/3/4) snaps the raw facing and resets the display smoother. A
         // following path overrides it with the tangent each frame, so it sticks only on a stop. A
@@ -5129,7 +5155,7 @@ mod tests {
                     move |mut commands: Commands,
                           index: Res<GuidIndex>,
                           mut transforms: Query<&mut Transform>,
-                          mut riders: Query<&mut crate::transport::TransportRider>| {
+                          riders: Query<&mut crate::transport::TransportRider>| {
                         monster_move(
                             MOB,
                             None,
@@ -5151,7 +5177,7 @@ mod tests {
                             &mut commands,
                             &index,
                             &mut transforms,
-                            &mut riders,
+                            &riders,
                         );
                     },
                 )
@@ -5206,7 +5232,7 @@ mod tests {
                 move |mut commands: Commands,
                       index: Res<GuidIndex>,
                       mut transforms: Query<&mut Transform>,
-                      mut riders: Query<&mut crate::transport::TransportRider>| {
+                      riders: Query<&mut crate::transport::TransportRider>| {
                     monster_move(
                         MOB,
                         Some(BOAT),
@@ -5228,7 +5254,7 @@ mod tests {
                         &mut commands,
                         &index,
                         &mut transforms,
-                        &mut riders,
+                        &riders,
                     );
                 },
             )
@@ -5259,7 +5285,7 @@ mod tests {
                 move |mut commands: Commands,
                       index: Res<GuidIndex>,
                       mut transforms: Query<&mut Transform>,
-                      mut riders: Query<&mut crate::transport::TransportRider>| {
+                      riders: Query<&mut crate::transport::TransportRider>| {
                     monster_move(
                         MOB,
                         None,
@@ -5281,7 +5307,7 @@ mod tests {
                         &mut commands,
                         &index,
                         &mut transforms,
-                        &mut riders,
+                        &riders,
                     );
                 },
             )
@@ -5301,3 +5327,5 @@ mod tests {
 mod relay_tests;
 #[cfg(test)]
 mod update_tests;
+#[cfg(test)]
+mod vehicle_tests;

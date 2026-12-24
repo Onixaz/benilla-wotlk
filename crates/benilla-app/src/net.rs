@@ -27,7 +27,7 @@ mod motion;
 mod objects;
 mod parked;
 pub(crate) mod wire_audit;
-pub(crate) use objects::tear_down;
+pub(crate) use objects::{run_monster_move, tear_down};
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;

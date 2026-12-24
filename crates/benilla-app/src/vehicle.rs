@@ -40,7 +40,8 @@ pub(crate) use control::{
 #[cfg(test)]
 pub(crate) use passenger::Transit;
 pub(crate) use passenger::{
-    flush_transit_wait, party_seat_events, Passenger, TransitWait, TransitionCue, SEATED,
+    begin_removals, end_removals, flush_transit_wait, hold_move, leave_seat, party_seat_events,
+    set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait, SEATED,
 };
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
@@ -163,6 +164,7 @@ impl Plugin for VehiclePlugin {
         app.init_resource::<VehicleTables>()
             .init_resource::<aim::VehicleAim>()
             .init_resource::<SeatStop>()
+            .init_resource::<passenger::Rescues>()
             .init_resource::<MoverGlobal>()
             .init_resource::<shot::TrajectoryCasts>()
             .init_resource::<shot::LocalTrajectoryGos>()
@@ -179,12 +181,15 @@ impl Plugin for VehiclePlugin {
             .add_systems(
                 Update,
                 (
-                    // The seats the frame's packets changed, in the packets' turn.
-                    passenger::track_passengers.in_set(crate::game_loop::NetStep::Handlers),
+                    // The seats the frame's creates brought and the waits that are over; a packet's
+                    // own change runs in its turn.
+                    passenger::track_passengers
+                        .in_set(crate::game_loop::NetStep::Packets)
+                        .after(benilla_world::schedule::WorldStage::Net),
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
                     // Behind the far sight's leg (`0x4fa76c`).
-                    passenger::advance_transits
+                    passenger::walk_passengers
                         .in_set(crate::game_loop::WorldStep::Passengers)
                         .after(crate::far_sight::world_update_leg),
                     // The mover's vehicle rig facts after the packet stream: its legal facing range

@@ -13,13 +13,13 @@ use crate::entities::BoneAttach;
 use crate::net::{GuidIndex, NetEntity};
 use crate::transport::TransportRider;
 
-use super::passenger::Transit;
+use super::passenger::{SeatRecord, Transit, TransitStart};
 use super::ride::{plays_exit_anims, seat_pose, seat_transform, SeatPose, SeatRide};
 use super::{Passenger, Vehicle, VehicleTables};
 
 /// On a passenger in an enter or exit: the free anchor its rig rides.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TransitAnchor(Entity);
+pub(crate) struct TransitAnchor(pub(super) Entity);
 
 /// On a free anchor: the passenger it carries, so it goes when the passenger does.
 #[derive(Component)]
@@ -132,7 +132,7 @@ fn motion_facing(entering: bool, vehicle_yaw: Option<f32>, local: f32, own: f32)
 }
 
 /// A transform's yaw about +Y.
-fn yaw_of(t: &GlobalTransform) -> f32 {
+pub(super) fn yaw_of(t: &GlobalTransform) -> f32 {
     t.compute_transform().rotation.to_euler(EulerRot::YXZ).0
 }
 
@@ -181,6 +181,7 @@ pub(super) fn ride_transits(
         Option<&SeatRide>,
         Option<&TransitAnchor>,
         Option<&super::aim::MoveFlags2>,
+        Option<&SeatRecord>,
     )>,
     left: Query<(Entity, &NetEntity, &TransitAnchor), Without<Transit>>,
     vehicles: Query<(&Vehicle, Option<&BoneAttach>)>,
@@ -207,45 +208,47 @@ pub(super) fn ride_transits(
             .entity(entity)
             .remove::<(TransitAnchor, SeatPose)>();
     }
-    for (entity, _, p, transit, rider, ride, anchor, flags2) in &mut units {
+    let frame = |guid: u64| {
+        let &e = index.0.get(&guid)?;
+        transforms.get(e).ok()
+    };
+    for (entity, _, p, transit, rider, ride, anchor, flags2, record) in &mut units {
         let Some(mut t) = transit else { continue };
-        if !matches!(p.state, 1 | 2 | 5) {
+        let vehicle = index.0.get(&p.vehicle).copied();
+        // The exit's pre-delay holds the seat, or its start once the vehicle is gone (`0x74a7f0`).
+        if !matches!(p.state, 1 | 2 | 5) && !(p.state == 4 && vehicle.is_none()) {
             continue;
         }
-        let entering = p.state != 5;
-        let Some(&vehicle) = index.0.get(&p.vehicle) else {
-            continue;
-        };
-        let Ok((v, vehicle_points)) = vehicles.get(vehicle) else {
-            continue;
-        };
-        let Some(seat) = tables.seat(v.id, usize::from(p.seat)) else {
+        let entering = matches!(p.state, 1 | 2);
+        let on = vehicle.and_then(|e| Some((e, vehicles.get(e).ok()?)));
+        // The row the record kept, which outlives the vehicle.
+        let Some(seat) = record.and_then(|r| r.seat(&tables)).or_else(|| {
+            let (_, (v, _)) = on?;
+            tables.seat(v.id, usize::from(p.seat))
+        }) else {
             continue;
         };
         let Ok(own) = transforms.get(entity) else {
             continue;
         };
-        // The start pose: the seat's anchor leaving a seat, else the model where it stands.
-        let from = match t.from {
-            Some(f) => f,
-            None => {
-                let start = ride
-                    .and_then(|r| transforms.get(r.anchor).ok())
-                    .unwrap_or(own);
-                let f = (start.translation(), yaw_of(start));
-                t.from = Some(f);
-                f
-            }
-        };
+        // A state set with no pose to start from starts at the first drawn.
+        if t.from.is_none() {
+            let start = ride
+                .and_then(|r| transforms.get(r.anchor).ok())
+                .unwrap_or(own);
+            t.from = Some(TransitStart::fixed(start.translation(), yaw_of(start)));
+        }
+        let start = t.from.expect("just taken");
+        let from = (start.now(frame), start.yaw);
         let facing = rider.map_or(0.0, |r| r.local_orientation);
         // The end: the seat entering (`0x7493b0`), the unit's own place leaving.
-        let to = if p.state == 5 {
-            Some(own.translation())
+        let to = if entering {
+            on.and_then(|(e, (_, points))| seat_world(seat, facing, e, points, &poses, &transforms))
         } else {
-            seat_world(seat, facing, vehicle, vehicle_points, &poses, &transforms)
+            Some(own.translation())
         };
         let Some(to) = to else { continue };
-        if t.end_s.is_none() && p.state != 1 {
+        if t.end_s.is_none() && matches!(p.state, 2 | 5) {
             let distance = from.0.distance(to);
             let (duration, gravity, scale) = motion(seat, entering, distance);
             debug!(
@@ -265,12 +268,12 @@ pub(super) fn ride_transits(
             ((now - t.start_s) as f32 / total).clamp(0.0, 1.0)
         };
         // The pre-delay holds the start pose; the motion runs the arc.
-        let (pos, yaw) = if p.state == 1 {
+        let (pos, yaw) = if matches!(p.state, 1 | 4) {
             from
         } else {
             let b = blend(seat, entering, linear);
             let lift = arc(t.gravity, t.arc_scale, total, b);
-            let vehicle_yaw = transforms.get(vehicle).ok().map(yaw_of);
+            let vehicle_yaw = frame(p.vehicle).map(yaw_of);
             let target = unwrap_yaw(
                 from.1,
                 motion_facing(entering, vehicle_yaw, facing, yaw_of(own)),

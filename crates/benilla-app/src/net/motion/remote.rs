@@ -459,22 +459,22 @@ pub(in crate::net) fn apply_move(
     // tail means off. A relayed move's transport change animates a vehicle seat's enter or exit
     // (`0x6ef860`). A rider staying on its deck and seat keeps its tail, which its moving body
     // writes ([`move_remote_units`]).
-    commands.entity(e).insert(crate::vehicle::TransitionCue);
-    match &ev.transport {
-        Some(t) if rider.is_some_and(|r| r.transport_guid == t.guid && r.seat == t.seat) => {}
-        Some(t) => {
-            commands.entity(e).insert(crate::transport::TransportRider {
-                transport_guid: t.guid,
-                local_pos: [t.pos.x, t.pos.y, t.pos.z],
-                local_orientation: t.orientation,
-                seat: t.seat,
-            });
-        }
-        None => {
-            commands
-                .entity(e)
-                .remove::<crate::transport::TransportRider>();
-        }
+    let ride = ev
+        .transport
+        .as_ref()
+        .map(|t| crate::transport::TransportRider {
+            transport_guid: t.guid,
+            local_pos: [t.pos.x, t.pos.y, t.pos.z],
+            local_orientation: t.orientation,
+            seat: t.seat,
+        });
+    let stays = ride
+        .zip(rider)
+        .is_some_and(|(to, r)| r.transport_guid == to.transport_guid && r.seat == to.seat);
+    if !stays {
+        commands.queue(move |world: &mut World| {
+            crate::vehicle::set_ride(world, e, ride, true);
+        });
     }
     let now_falling = ev.flags.intersects(FALLING);
     let was_falling = rm.flags.intersects(FALLING);
