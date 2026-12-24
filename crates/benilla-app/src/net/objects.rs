@@ -120,6 +120,7 @@ pub(crate) struct Scene<'w, 's> {
     items: ResMut<'w, Items>,
     /// The item records' callbacks, in ask order across every subsystem.
     record_waits: NonSendMut<'w, crate::items::RecordWaits>,
+    play_seq: ResMut<'w, crate::creature_anim::PlaySeq>,
     go_templates: ResMut<'w, GameObjectTemplates>,
     death_net: ResMut<'w, crate::death::DeathNet>,
     death_globals: ResMut<'w, crate::death::DeathGlobals>,
@@ -2829,6 +2830,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
         FIELD_PLAYER_FARSIGHT, FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_2, FIELD_UNIT_DISPLAYID,
         FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
     };
+    if let Some(&e) = sc.index.0.get(&guid).filter(|_| merged.repicks) {
+        let cue = crate::creature_anim::RepickCue(sc.play_seq.next());
+        sc.commands.entity(e).insert(cue);
+    }
     // The entry watch (`0x707960`), the count watch (`0x707720`), the charges watch (`0x707880`), then the enchant watch (`0x708bd0`), each its own handler in field order.
     if let Some(old) = merged.item_entry {
         item_entry_watch(sc, guid, old);
@@ -3995,6 +4000,7 @@ fn merge_fields(
         let copy = s.0.unit_mount_copy();
         let mut mount_zeroed = false;
         merge_store_fields(&mut s.0, delta, entity, guid, |e| {
+            merged.repicks |= crate::creature_anim::field_repicks(&e);
             mount_zeroed |=
                 e.unit_field(benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID) && e.new == 0;
             if own
@@ -4261,6 +4267,8 @@ type GuidHalves = (Option<u32>, Option<u32>);
 /// What [`merge_fields`] saw.
 #[derive(Default)]
 struct Merged {
+    /// A field that re-picks the unit's base moved.
+    repicks: bool,
     /// Our own combat flag moved, now set or clear (`0x728fa3`).
     combat_moved: Option<bool>,
     /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).

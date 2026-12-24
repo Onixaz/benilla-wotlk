@@ -733,6 +733,31 @@ impl PlaySeq {
     }
 }
 
+/// The [`PlaySeq`] stamp of the last packet that may re-pick the unit's base (`0x73ac30`), which
+/// orders that re-pick among the frame's kit plays: a values update or a melee start or stop.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RepickCue(pub(crate) u64);
+
+/// Whether a unit's moved descriptor field re-picks its base: the stand state (`0x73f060`), the
+/// creep flag (`0x73c856`), the state emote (`0x73f4d9`), the loot flag (`0x73c391`), the channel
+/// (`0x73eb50`) and the mount (`0x73d8f3`, `0x73d9fd`).
+pub(crate) fn field_repicks(e: &crate::net::FieldChanged) -> bool {
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_FLAGS, FIELD_UNIT_MOUNTDISPLAYID,
+        FIELD_UNIT_NPC_EMOTESTATE,
+    };
+    let moved = e.old ^ e.new;
+    e.is_unit()
+        && match e.index {
+            FIELD_UNIT_BYTES_1 => moved & 0x0002_00ff != 0,
+            FIELD_UNIT_FLAGS => moved & select::UNIT_FLAG_LOOTING != 0,
+            FIELD_UNIT_NPC_EMOTESTATE | FIELD_UNIT_CHANNEL_SPELL | FIELD_UNIT_MOUNTDISPLAYID => {
+                true
+            }
+            _ => false,
+        }
+}
+
 /// A cast lifecycle edge on a streamed unit, off the wire.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct CastEvent {
@@ -1425,6 +1450,8 @@ pub(crate) struct AnimDriver {
     /// The base's anim ended and its re-pick is yet to come: the enable bit `0x20` is clear for that
     /// one (`0x73bee8`).
     base_ended: bool,
+    /// The [`RepickCue`] last seen.
+    repick_cue: u64,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
@@ -1637,6 +1664,7 @@ impl Default for AnimDriver {
             seat_upper_spent: false,
             repicked: None,
             base_ended: false,
+            repick_cue: 0,
             seat_end: None,
             dead: false,
             load_anim: None,

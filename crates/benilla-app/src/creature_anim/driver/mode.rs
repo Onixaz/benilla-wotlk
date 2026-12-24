@@ -43,6 +43,8 @@ pub(super) struct Frame<'a> {
     pub(super) seat_pose: Option<u16>,
     /// That anim is a start or an exit's end, played once.
     pub(super) seat_once: Option<u16>,
+    /// The seat's lower start played out this pass, which its loop follows (`0x748541`).
+    pub(super) seat_start_ended: bool,
     /// The upper anim of a seat without a lower one (`0x7485b0`), and whether it is its start.
     pub(super) seat_upper: Option<(u16, bool)>,
     /// The anim asked for while the model loaded, offered ahead of the default pick (`0x72465c`).
@@ -148,6 +150,11 @@ pub(crate) struct PickKey {
 }
 
 impl PickKey {
+    /// The cast edge's stamp of the hold the last pick saw.
+    pub(super) fn cast_seq(&self) -> Option<u64> {
+        self.cast.map(|(_, _, seq)| seq)
+    }
+
     /// The key of this frame's inputs; `base_done` reads whether the Gait one-shot has ended.
     fn of(f: &Frame<'_>, drv: &AnimDriver, player: &AnimationPlayer) -> Self {
         let base_done = drv.mode == Mode::Gait
@@ -227,8 +234,9 @@ pub(super) enum TorsoPick {
 /// (`0x71e180`), the ranged idle (`0x714f90`), the stand state (`0x71e1f0`), the state emote
 /// (`0x7171c0`), a Stand's too, the seat's `upper` anim (`0x7485b0`), then the anim asked for while
 /// the model loaded (`0x72465c`). The fall (`0x7245a5`) and movement (`0x7245b9`) stages claim nothing:
-/// a passenger never moves itself (`0x5fac90`, #1883). A stand state that just changed into
-/// or out of 9 or into 7 plays `direct`, past the chooser (`0x73f060`).
+/// a passenger never moves itself (`0x5fac90`, #1883). A stand state that just changed into 9 or
+/// from it to 0 plays `direct`, past the chooser (`0x73f060`). State 7's death (`0x73f130`) is the
+/// driver's dead branch, which takes the whole body (#2061).
 pub(super) fn seated_pick(
     f: &Frame<'_>,
     drv: &AnimDriver,
@@ -241,14 +249,6 @@ pub(super) fn seated_pick(
     let stand = f.mv.stand_state;
     match (prev, stand) {
         (0..=8, 9) if direct => return play(select::SUBMERGE, true), // `0x73f112`
-        (0..=6 | 8.., 7) if direct => {
-            // `0x73f130`, for a torso not dead already (`0x73af9f`).
-            let lies = playing.is_some_and(|id| select::is_dead_or_dying(id, f.catalog));
-            return match lies {
-                true => TorsoPick::Held,
-                false => play(select::death_play(f.mv.flags, false), true),
-            };
-        }
         // `0x73f17a`-`0x73f199`.
         (9, 0) if direct && f.anims.owns(select::BIRTH) => return play(select::BIRTH, true),
         (9, 0) if direct => return play(select::EMERGE, true),
@@ -445,6 +445,7 @@ pub(super) fn run(
         kit_override,
         seat_pose,
         seat_once,
+        seat_start_ended,
         seat_upper,
         load_pick,
         looting,
@@ -537,11 +538,15 @@ pub(super) fn run(
     } else {
         prev_key != Some(key) && !replayed
     };
-    // Whether anything but the base's own end came.
+    // Whether anything but the base's own end came, a seat start's with its change to the loop
+    // (`0x73b554`-`0x73b574`).
     let asked = !replayed
         && prev_key.is_none_or(|p| {
+            let seat = if seat_start_ended { key } else { p };
             key != PickKey {
                 base_done: key.base_done,
+                seat_pose: seat.seat_pose,
+                seat_once: seat.seat_once,
                 ..p
             }
         });

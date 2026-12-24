@@ -35,7 +35,6 @@ pub(super) type PerformerQuery<'w, 's> = Query<
 pub(super) fn emote_to_anim(
     mut msgs: MessageReader<EmoteMessage>,
     mut out: MessageWriter<EmoteAnim>,
-    mut play_seq: ResMut<super::PlaySeq>,
     emotes: Option<Res<EmoteSounds>>,
     units: PerformerQuery,
 ) {
@@ -56,7 +55,7 @@ pub(super) fn emote_to_anim(
         out.write(EmoteAnim {
             entity,
             anim_id: anim_id as u16,
-            seq: play_seq.next(),
+            seq: m.seq,
             via_player: true,
             play: Default::default(),
         });
@@ -355,13 +354,12 @@ mod tests {
     fn an_emote_over_a_cast_hold_plays_only_after_it_clears() {
         const WAVE: u32 = 3;
         let mut app = App::new();
-        app.init_resource::<crate::creature_anim::PlaySeq>()
-            .insert_resource(EmoteSounds(
-                benilla_formats::EmoteSoundCatalog::default().with_row(WAVE, 67, 0),
-            ))
-            .add_message::<EmoteMessage>()
-            .add_message::<EmoteAnim>()
-            .add_systems(Update, emote_to_anim);
+        app.insert_resource(EmoteSounds(
+            benilla_formats::EmoteSoundCatalog::default().with_row(WAVE, 67, 0),
+        ))
+        .add_message::<EmoteMessage>()
+        .add_message::<EmoteAnim>()
+        .add_systems(Update, emote_to_anim);
         let unit = app
             .world_mut()
             .spawn(CastHold {
@@ -378,6 +376,7 @@ mod tests {
                 guid: 7,
                 source: Some(unit),
                 kind: EmoteKind::Anim(WAVE),
+                seq: 1,
             });
             app.update();
             app.world_mut()

@@ -3131,6 +3131,8 @@ pub(crate) struct EmoteMessage {
     pub(crate) guid: u64,
     pub(crate) source: Option<Entity>,
     pub(crate) kind: EmoteKind,
+    /// Its `PlaySeq` stamp, in packet order.
+    pub(crate) seq: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

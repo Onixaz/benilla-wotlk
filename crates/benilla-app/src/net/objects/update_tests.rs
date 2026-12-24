@@ -528,3 +528,45 @@ fn the_name_and_creature_answers_release_the_plate() {
     crate::ui_script::live::fire_handler_events(w);
     assert_eq!(seen(w), 2, "the creature answer");
 }
+
+/// A values update that moves a field the base is picked from is stamped in its turn among the
+/// packets' plays (`0x73f060`, `0x73f4d9`), another field's is not.
+#[test]
+fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
+    use benilla_protocol::field::{
+        FIELD_UNIT_BYTES_1, FIELD_UNIT_FLAGS, FIELD_UNIT_NPC_EMOTESTATE,
+    };
+    let mut app = world();
+    let w = app.world_mut();
+    let e = entity(w, MOB).unwrap();
+    let values = |field, value| SessionEvent::ObjectValues {
+        guid: MOB,
+        fields: ObjectFields::from_pairs(&[(field, value)]),
+    };
+    let wave = || SessionEvent::Emote {
+        guid: MOB,
+        emote_id: 3,
+    };
+    let cue = |w: &World| w.get::<crate::creature_anim::RepickCue>(e).copied();
+    dispatch(w, vec![values(FIELD_UNIT_LEVEL, 10)]);
+    dispatch(w, vec![values(FIELD_UNIT_FLAGS, 0x8)]);
+    assert_eq!(cue(w), None);
+    for (field, value) in [
+        (FIELD_UNIT_BYTES_1, 9),
+        (FIELD_UNIT_BYTES_1, 0x2_0009),
+        (FIELD_UNIT_NPC_EMOTESTATE, 7),
+        (FIELD_UNIT_FLAGS, 0x408),
+    ] {
+        dispatch(w, vec![wave(), values(field, value), wave()]);
+        let emotes = w.resource::<Messages<crate::net::EmoteMessage>>();
+        let seqs: Vec<u64> = emotes
+            .iter_current_update_messages()
+            .map(|m| m.seq)
+            .collect();
+        let [.., before, after] = seqs[..] else {
+            panic!("two waves");
+        };
+        let at = cue(w).expect("stamped").0;
+        assert!(before < at && at < after, "{before} {at} {after}");
+    }
+}

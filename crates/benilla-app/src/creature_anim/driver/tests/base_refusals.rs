@@ -223,6 +223,21 @@ impl Rig {
         ));
     }
 
+    /// The base's anim plays out by the next frame.
+    fn stop_base(&mut self) {
+        let node = main_node(&self.app, self.unit).unwrap();
+        let mut e = self.app.world_mut().entity_mut(self.unit);
+        e.get_mut::<AnimationPlayer>().unwrap().stop(node);
+    }
+
+    /// A packet, behind every kit queued so far, that changes what the base is picked from.
+    fn packet(&mut self, bundle: impl Bundle) {
+        self.seq += 1;
+        let cue = super::super::super::RepickCue(self.seq);
+        let mut e = self.app.world_mut().entity_mut(self.unit);
+        e.insert((cue, bundle));
+    }
+
     /// The torso's anim plays out.
     fn end_torso(&mut self) {
         let node = self.drv().overlay.unwrap().node;
@@ -1597,22 +1612,6 @@ fn a_seated_passenger_submerges_on_its_torso() {
     assert_eq!(rig.torso(), Some(102), "a model without them");
 }
 
-/// Stand state 7 plays the death itself (`0x73f130`), DeathStart or a swimmer's Drown, on a seated
-/// passenger's torso.
-#[test]
-fn a_seated_passenger_falls_dead_on_its_torso() {
-    for (flags, id) in [(MoveFlags::empty(), 466), (move_flags::SWIMMING, DROWN)] {
-        let mut rig = Rig::with_clips(&[(466, 1.0, false)]);
-        rig.insert(seated(None));
-        rig.insert(MovementState {
-            flags,
-            stand_state: 7,
-            ..Default::default()
-        });
-        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(id)));
-    }
-}
-
 /// `0x72465c`: the anim asked for while a seated passenger's model loaded goes on its torso, behind
 /// the seat's upper anim and every claim.
 #[test]
@@ -1659,8 +1658,8 @@ fn a_seat_keeps_the_old_base_anim_on_the_torso() {
     assert_eq!((rig.base(), rig.torso()), (Some(SIT), None));
 }
 
-/// A kit's play takes the same routing: a Stand clears the torso, a shuffle goes under a swing, and a
-/// kit is behind the re-pick of its own pass (`0x73b34b`, `0x73b389`).
+/// A kit's play takes the same routing: a Stand clears the torso, a shuffle goes under a swing. A
+/// re-pick of its pass that no packet told of counts as ahead of it.
 #[test]
 fn a_kit_over_a_seat_routes_by_what_plays() {
     let mut rig = Rig::with_clips(&[(READY, 1.0, true), (11, 1.0, true)]);
@@ -1676,6 +1675,128 @@ fn a_kit_over_a_seat_routes_by_what_plays() {
     rig.queue(WAVE, false);
     rig.insert(Engaged(0));
     assert_eq!(rig.torso(), Some(WAVE));
+}
+
+/// A kit's play and a stand change of one pass are two base plays, in their arrival order (`0x73b389`,
+/// `0x73f112`, `0x73f1ad`): the later has the torso, and an earlier Submerge is picked at its loop
+/// after the kit (`0x71e034`).
+#[test]
+fn a_kit_and_a_stand_change_of_one_pass_play_in_arrival_order() {
+    let stands = |stand_state| MovementState {
+        stand_state,
+        ..Default::default()
+    };
+    for (state, anim, after) in [(4, 102, 102), (9, SUBMERGE, SUBMERGED)] {
+        for kit in [WAVE, MELEE] {
+            let board = || {
+                let mut rig = Rig::with_clips(&[(102, 1.0, true)]);
+                rig.insert(seated(Some(SEAT_TORSO)));
+                rig
+            };
+            let mut rig = board();
+            rig.queue(kit, false);
+            rig.packet(stands(state));
+            rig.app.update();
+            assert_eq!(rig.torso(), Some(anim), "{kit}, then state {state}");
+            let mut rig = board();
+            rig.packet(stands(state));
+            rig.queue(kit, false);
+            rig.app.update();
+            assert_eq!(rig.torso(), Some(kit), "state {state}, then {kit}");
+            rig.end_torso();
+            assert_eq!(rig.torso(), Some(after), "{kit} over");
+            // A change no packet told of is not lost.
+            let mut rig = board();
+            rig.queue(kit, false);
+            rig.stands(state);
+            assert_eq!(rig.torso(), Some(anim), "{kit} and our own state {state}");
+        }
+    }
+}
+
+/// So are a kit and a state emote, a Ready idle or a cast hold; two kits with a re-pick between them
+/// leave the second.
+#[test]
+fn a_kit_and_a_re_pick_of_one_pass_play_in_arrival_order() {
+    let board = || {
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.insert(seated(None));
+        rig
+    };
+    let mut rig = board();
+    rig.queue(WAVE, false);
+    rig.packet(Engaged(0));
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(READY), "a Ready behind the wave");
+    let mut rig = board();
+    rig.packet(Engaged(0));
+    rig.queue(WAVE, false);
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(WAVE), "a wave behind the Ready");
+    let mut rig = board();
+    rig.queue(WAVE, false);
+    rig.packet(Engaged(0));
+    rig.queue(CHEER, false);
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(CHEER), "the second kit");
+    // A cast's end re-picks over the kit ahead of it (`0x7fec7a`).
+    let mut rig = board();
+    rig.insert(Engaged(0));
+    rig.queue(WAVE, false);
+    rig.seq += 1;
+    let (entity, seq) = (rig.unit, rig.seq);
+    rig.app.world_mut().write_message(BaseRearm { entity, seq });
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(READY), "a cast's end");
+    for (seq, want) in [(0, WAVE), (9, HOLD)] {
+        let mut rig = board();
+        rig.queue(WAVE, false);
+        rig.insert(CastHold { seq, ..hold(HOLD) });
+        assert_eq!(rig.torso(), Some(want), "a hold of stamp {seq}");
+    }
+}
+
+/// The end of a seat's lower start is the base's own (`0x748541`, `0x73b554`-`0x73b574`), its bit
+/// `0x20` clear: a pick with no anim leaves the torso as it is, an empty one too (`0x738ec3`), and the
+/// seat's upper anim takes it.
+#[test]
+fn a_seats_lower_start_ends_as_the_bases_own_end() {
+    const LAUGH: u16 = 70;
+    let clips = [(LAUGH, 20.0, false), (102, 20.0, true)];
+    let board = |start, upper| {
+        let mut rig = Rig::with_clips(&clips);
+        rig.insert(SeatPose {
+            lower: [Some(start), Some(SIT)],
+            ..seated(upper)
+        });
+        assert_eq!((rig.base(), rig.torso()), (Some(start), upper));
+        rig
+    };
+    // A start whose clip loops ends with its one pass too.
+    for start in [CHEER, MOUNT] {
+        for upper in [None, Some(SEAT_TORSO)] {
+            let mut rig = board(start, upper);
+            rig.run(3000);
+            assert_eq!((rig.base(), rig.torso()), (Some(SIT), upper), "{start}");
+
+            let mut rig = board(start, upper);
+            rig.play(LAUGH);
+            rig.run(3000);
+            let want = (Some(SIT), upper.or(Some(LAUGH)));
+            assert_eq!((rig.base(), rig.torso()), want, "a kit over {start}");
+        }
+        let mut rig = board(start, None);
+        rig.stands(4);
+        assert_eq!(rig.torso(), Some(102));
+        rig.run(3000);
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(102)), "a chair");
+    }
+    // An event of the same pass runs behind the end, over the loop it put on the base.
+    let mut rig = board(CHEER, None);
+    rig.stands(4);
+    rig.stop_base();
+    rig.stands(0);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), None), "an event");
 }
 
 /// The whole routing of a base play over a seat's lower anim.

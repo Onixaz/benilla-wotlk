@@ -371,6 +371,8 @@ type UnitData = (
             Option<&'static MoveEventCue>,
             // Its display, whose model's flag gives the whole-body bit (`0x72db79`).
             Option<&'static crate::net::NetEntity>,
+            // The last packet that may re-pick.
+            Option<&'static super::RepickCue>,
         ),
     ),
 );
@@ -789,10 +791,12 @@ fn drive_unit(
                 monster_move_cue,
                 move_event_cue,
                 net_entity,
+                repick_cue,
             ),
         ),
     ) = item;
     let mount_anim = mount_anim.map_or(select::MOUNT, |m| m.0);
+    let repick_cue = repick_cue.map_or(0, |c| c.0);
     // A mount fades with its host, so it plays on with it too.
     if mount_body.is_some_and(|mb| mount_hosts.get(mb.host).is_ok_and(|host| host.9)) {
         return;
@@ -949,6 +953,9 @@ fn drive_unit(
         creature_swimming,
         move_modes,
     );
+    // The packet since the last pass that may re-pick.
+    let told =
+        (std::mem::replace(&mut drv.repick_cue, repick_cue) != repick_cue).then_some(repick_cue);
     // The move events since the last pass; the polled turn joins them below.
     let own_event = drv.moves.is_new(move_event);
     let landed = drv.moves.landing(found);
@@ -1042,6 +1049,7 @@ fn drive_unit(
     // exit's end once, after. A start spent by the torso's end plays on (`0x74854d`).
     let gait = drv.gait;
     let runs = |s: &u16| gait == Some(seat_tier(*s));
+    let mut seat_start_ended = false;
     let lower_start = seat
         .and_then(|s| s.lower[0])
         .filter(|s| !drv.seat_lower_spent || runs(s));
@@ -1055,6 +1063,7 @@ fn drive_unit(
         {
             drv.base_ended |= !missing;
             if lower_start.is_some() {
+                seat_start_ended = !missing && !seat_changed;
                 drv.seat_lower_spent = true;
             } else {
                 drv.seat_end = None;
@@ -1618,6 +1627,8 @@ fn drive_unit(
     let pre_state = (drv.mode, drv.gait);
     let mut base_played = false;
     let mut masked_played = false;
+    // The stamp of the last torso play, until a re-pick cuts it.
+    let mut kit_seq: Option<u64> = None;
     let mut played_oneshot: Option<u16> = None;
     // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8); false when the template was not received. Read
     // by the parry and the flinch.
@@ -1644,16 +1655,16 @@ fn drive_unit(
     // In `PlaySeq` order, defense last: the reference plays it from the deferred impact scan,
     // after every message handler.
     let tier = anim_tier;
-    let mut requests: Vec<Arm> = pending
+    let mut requests: Vec<(Arm, u64)> = pending
         .get(&entity)
         .map(|v| {
             v.iter()
-                .map(|&(req, _)| match req {
-                    OneShotReq::Emote(id, _, play) if play.seat() => Arm::Seat(id),
+                .map(|&(req, seq)| match req {
+                    OneShotReq::Emote(id, _, play) if play.seat() => (Arm::Seat(id), seq),
                     OneShotReq::Swing(hit_info) => {
                         let id = swing_anim(hit_info, &wielded.copied().unwrap_or_default());
                         debug!("swing: unit {entity} anim {id} (hitInfo {hit_info:#x})");
-                        Arm::Play(id, id, false, false)
+                        (Arm::Play(id, id, false, false), seq)
                     }
                     // The armed-id test compares the record's own AnimID, before the play
                     // seam's Special remap from the held hands.
@@ -1664,20 +1675,21 @@ fn drive_unit(
                             Some(cat) => anims.resolve_tier(played, tier, cat),
                             None => played,
                         };
-                        Arm::Play(played, id, via_player, play.keep_weapons())
+                        let keeps = play.keep_weapons();
+                        (Arm::Play(played, id, via_player, keeps), seq)
                     }
-                    OneShotReq::Latch(id) => Arm::Latch(id),
-                    OneShotReq::Rearm => Arm::Rearm,
+                    OneShotReq::Latch(id) => (Arm::Latch(id), seq),
+                    OneShotReq::Rearm => (Arm::Rearm, seq),
                 })
                 .collect()
         })
         .unwrap_or_default();
-    requests.extend(defense.map(|id| Arm::Play(id, id, false, false)));
+    requests.extend(defense.map(|id| (Arm::Play(id, id, false, false), u64::MAX)));
     // The seat anim the model queued while it loaded plays ahead of them, over the rides then seated.
     if let Some(l) = load_seat {
         commands.entity(entity).try_remove::<super::LoadSeat>();
         drv.rides = l.rides.clone();
-        requests.insert(0, Arm::Seat(l.anim));
+        requests.insert(0, (Arm::Seat(l.anim), 0));
     }
     // The deferred cache (`+0xd60`): once no one-shot is live, the parked combat clip plays. Fresh
     // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
@@ -1690,13 +1702,13 @@ fn drive_unit(
         requests.extend(
             drv.deferred
                 .take()
-                .map(|id| Arm::Play(id, id, false, false)),
+                .map(|id| (Arm::Play(id, id, false, false), 0)),
         );
     }
     let mut oneshot_keeps = false;
     // A base re-pick since the last arm: the same-id keep below has nothing to keep.
     let mut rearmed = false;
-    for req in requests {
+    for (req, seq) in requests {
         let (id, raw, armed_test, keeps) = match req {
             Arm::Play(id, raw, armed_test, keeps) => (id, raw, armed_test, keeps),
             Arm::Latch(id) => {
@@ -1735,6 +1747,7 @@ fn drive_unit(
                 // (`0x724266`).
                 drv.deferred = None;
                 rearmed = true;
+                kit_seq = None;
                 if mode::swing_repicks(drv.mode) {
                     drv.mode = Mode::Gait;
                     drv.gait = None;
@@ -1916,6 +1929,7 @@ fn drive_unit(
             });
             drv.arm.arm(Bone::Key, id, catalog);
             masked_played = true;
+            kit_seq = Some(seq);
             played_oneshot = Some(id);
             oneshot_keeps = keeps;
         } else {
@@ -2217,6 +2231,9 @@ fn drive_unit(
     let casting_over_movement = cast_outranks && !latched && precast && kit_hold.is_some();
     // One play arms the torso, then the base (`0x73954e`, `0x739572`), so the lock is asked once.
     let before = drv.arm;
+    // The stamp of a cast hold this pass offers first.
+    let held = kit_hold.map(|h| h.seq);
+    let held = held.filter(|_| drv.pick_key.and_then(|k| k.cast_seq()) != held);
     drv.repicked = None;
     let base_before = base_sequence(&tr, &player, anims);
     drv.arm.armed = false;
@@ -2234,6 +2251,7 @@ fn drive_unit(
         kit_override: kit_override.filter(|_| !mounted),
         seat_pose,
         seat_once,
+        seat_start_ended,
         seat_upper,
         load_pick,
         looting: looting && !casting_over_movement,
@@ -2362,6 +2380,12 @@ fn drive_unit(
         });
     let repick = drv.repicked.take();
     let own_end = repick.is_some_and(|r| drv.base_ended && !r.event);
+    // An event behind the base's end finds what that end put there (`0x73b574`).
+    let base_before = if drv.base_ended && !own_end {
+        base_sequence(&tr, &player, anims)
+    } else {
+        base_before
+    };
     if repick.is_some() || !split.seated_lower {
         drv.base_ended = false;
     }
@@ -2384,8 +2408,12 @@ fn drive_unit(
             Some((id, !spent && s.upper[0] == Some(id)))
         });
         let torso = drv.overlay.map(|ov| ov.id);
-        // A kit's play comes behind the re-pick it makes itself (`0x73b34b`, `0x73b389`).
-        let repick = repick.filter(|_| !masked_played);
+        // A kit re-picks (`0x73b34b`) or plays (`0x73b389`), never both, so the pass's re-pick is a
+        // call of its own: behind the kit it runs over it, ahead of it the kit has the torso.
+        let restands = |r: &super::Repick| r.prev != mv.stand_state && told.is_none();
+        let repick = repick.filter(|r| {
+            kit_seq.is_none_or(|kit| told.max(held).is_some_and(|s| s > kit) || restands(r))
+        });
         let base_id = base_before.map(|(c, _)| c.anim_id);
         let play = if torso_ended {
             // A way down's end is no longer that way down: 12340 reads it as still playing and sits
