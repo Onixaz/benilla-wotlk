@@ -3341,7 +3341,7 @@ fn precasts(app: &mut App) -> Vec<(u16, u64, super::PrecastKind)> {
         .collect()
 }
 
-/// A start plays the precast kit's start anim whatever the cast time (`0x73b1ef`-`0x73b20c`) and its
+/// A start plays the precast kit's start anim whatever the cast time (`0x73b1ef`-`0x73b207`) and its
 /// anim only under one (`0x73b358`), which the caster's own getter gives (`0x73b275`): a unit's a
 /// ranged slot always (`0x71ad20`), a player's the row and 500 ms, and our own its cast-time modifiers
 /// (`0x6d68d0`). Either way the pick is offered it (`0x7fa3b4`).
@@ -3458,6 +3458,32 @@ fn a_starts_cast_time_decides_whether_its_precast_plays() {
         assert_eq!(run(who, row, attributes, None, cut), want, "{told}");
         let start = vec![(112, 9, Start)];
         assert_eq!(run(who, row, attributes, Some(112), cut), start, "{told}");
+    }
+}
+
+/// A spell whose cast time row is missing has no cast time, a ranged one's either (`0x71ad5e`,
+/// `0x6d6912`).
+#[test]
+fn a_spell_without_a_cast_time_row_has_no_cast_time() {
+    let mut app = app();
+    let mut spells = app.world_mut().resource_mut::<crate::ui_action::Spells>();
+    let ranged = SpellDisplay {
+        attributes: 0x2,
+        casting_time_index: 7,
+        ..Default::default()
+    };
+    for row in [false, true] {
+        if row {
+            let zero = benilla_formats::SpellCastTime {
+                base_ms: 0,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            };
+            spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(7, zero)]);
+        }
+        for player in [false, true] {
+            assert_eq!(spells.has_cast_time(&ranged, 80, player, None), row);
+        }
     }
 }
 

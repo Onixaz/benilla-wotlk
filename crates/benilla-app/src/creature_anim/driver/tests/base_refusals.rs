@@ -2569,7 +2569,28 @@ fn a_timed_precast_keeps_the_cast_kits_running_anim() {
     assert_eq!((rig.base(), rig.torso()), (Some(RUN), None));
 }
 
-/// A start anim plays at once over anything, the cast kit's anim too (`0x73b1ef`-`0x73b20c`), for one
+/// A precast of the hold that plays runs on (`0x738000`), and starts again behind a re-pick, which cut
+/// it (`0x7fec7a`).
+#[test]
+fn a_precast_restarts_its_hold_only_behind_a_re_pick() {
+    for cut in [false, true] {
+        let mut rig = Rig::new();
+        rig.casts(hold(HOLD));
+        rig.run(400);
+        if cut {
+            rig.packet(ALWAYS, ());
+        }
+        rig.queue_cast(hold(HOLD), None);
+        rig.app.update();
+        assert_eq!(rig.base(), Some(HOLD));
+        let node = main_node(&rig.app, rig.unit).unwrap();
+        let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
+        let at = player.animation(node).unwrap().seek_time();
+        assert_eq!(at < 0.1, cut, "behind a re-pick: {cut}, at {at}");
+    }
+}
+
+/// A start anim plays at once over anything, the cast kit's anim too (`0x73b1ef`-`0x73b207`), for one
 /// pass, whose end picks the kit's anim (`0x73bc77`, `0x724330`), or none where it names none
 /// (`0x722597`).
 #[test]

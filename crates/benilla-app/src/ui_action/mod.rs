@@ -259,12 +259,15 @@ impl Spells {
         player: bool,
         mods: Option<&crate::spell::SpellModifiers>,
     ) -> bool {
+        // No row is no time, ranged or not (`0x71ad5e`, `0x6d6912`).
+        let Some(row) = self.cast_times.get(def.casting_time_index) else {
+            return false;
+        };
         let ranged = def.attributes & 0x2 != 0;
         if ranged && !player {
             return true;
         }
-        let row = self.cast_times.get(def.casting_time_index);
-        let mut time = row.map_or(0, |r| r.resolved_ms(caster_level, def.base_level));
+        let mut time = row.resolved_ms(caster_level, def.base_level);
         if let Some(mods) = mods {
             time = mods.apply(def, crate::spell::OP_CAST_TIME, time);
         }
