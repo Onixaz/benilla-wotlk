@@ -44,6 +44,8 @@ pub(crate) use passenger::{
 };
 pub(crate) use ride::{SeatPose, VehicleSeatLoop};
 
+pub(crate) use passenger::is_vehicle_transport;
+
 use bevy::prelude::*;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};

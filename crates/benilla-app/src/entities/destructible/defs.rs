@@ -6,8 +6,11 @@
 //! During a rise ([`Rise`]) more than one is solid: the state that climbs, the one it replaces
 //! where that stays up (`0x70e58b`-`0x70e5a7`), and the intact model at rest, which stays hidden
 //! (`0x70e5af`).
+//!
+//! A body at rest isn't tested against the ground, so a change that may take the floor from under
+//! our mover queues it a fall ([`Player::try_fall`]).
 
-use benilla_movement::math::Matrix;
+use benilla_movement::math::{Bounds, Matrix};
 use benilla_world::terrain_stream::{FacetMap, FacetWmoObject};
 use bevy::prelude::*;
 
@@ -15,8 +18,10 @@ use super::{
     damage_state, state_displays, BuildingSets, DestructibleBuilding, DestructibleModel, Rise,
     DESTRUCTIBLE_STATES,
 };
-use crate::facet_objects::{hides, is_wmo, placed_matrix, WirePosition};
-use crate::net::{Guid, ObjectStore};
+use crate::async_clock::AsyncClock;
+use crate::facet_objects::{hides, is_wmo, own_matrix, placed_matrix, WirePosition};
+use crate::net::{Guid, NetEntity, ObjectStore};
+use crate::player::Player;
 
 /// The part of the intact model that is solid at rest while another state rises (`+0x68`), after
 /// the states' own.
@@ -99,17 +104,19 @@ impl BuildingDefs {
 
     /// Takes the building into `state` (`0x70dfa0`). A building without a row keeps the state it
     /// came in (`0x70e6a6`). A change into a state that rises starts the rise when the new model is
-    /// read (`0x70e3af`); `height` answers a part's model height once it is.
+    /// read (`0x70e3af`); `model` answers a part's model box once it is.
+    ///
+    /// The part left, where the change may drop a body that stands on it: up into the damaged or
+    /// the destroyed state (`0x70e059`-`0x70e06c`), never back down or into the rebuilt one.
     fn change(
         &mut self,
         state: usize,
         row: Option<&DestructibleModel>,
-        height: impl Fn(u8) -> Option<f32>,
+        model: impl Fn(u8) -> Option<Bounds>,
         now: f32,
-    ) {
-        let Some(row) = row.filter(|_| state != self.state) else {
-            return;
-        };
+    ) -> Option<u8> {
+        let row = row.filter(|_| state != self.state)?;
+        let height = |part| model(part).map(|b| b.max.z - b.min.z);
         let from = std::mem::replace(&mut self.state, state);
         self.rise = Rise::plan(row, state, None).and_then(|rise| {
             Some(Climb {
@@ -120,6 +127,7 @@ impl BuildingDefs {
                 from_height: height(from as u8).unwrap_or(0.0),
             })
         });
+        (state > from && state < DESTRUCTIBLE_STATES - 1).then_some(from as u8)
     }
 
     /// Writes every def as the building stands at `now`, `rest` being where it was created; one the
@@ -190,17 +198,19 @@ impl BuildingSets<'_> {
 
 /// Makes each building's defs when its template lands, and hands the map the ones a change of
 /// state, a rise, or the client's hiding it writes, ahead of the mover, as the packet's handler does
-/// (`0x70e6a0` -> `0x70dfa0`). One that stands costs nothing.
+/// (`0x70e6a0` -> `0x70dfa0`), with the fall our mover then tries. One that stands costs nothing.
 #[allow(clippy::type_complexity)] // one query's columns
 pub(crate) fn tend_building_defs(
     mut commands: Commands,
-    time: Res<Time>,
+    clock: AsyncClock,
     sets: BuildingSets,
     mut map: Option<ResMut<FacetMap>>,
+    mut player: Option<ResMut<Player>>,
     mut buildings: Query<
         (
             Entity,
             &Guid,
+            &NetEntity,
             Ref<ObjectStore>,
             Ref<WirePosition>,
             Option<Ref<Visibility>>,
@@ -209,8 +219,8 @@ pub(crate) fn tend_building_defs(
         With<DestructibleBuilding>,
     >,
 ) {
-    let now = time.elapsed_secs();
-    for (entity, guid, store, wire, shown, defs) in &mut buildings {
+    let now = clock.frame().elapsed_secs();
+    for (entity, guid, net, store, wire, shown, defs) in &mut buildings {
         let hidden = hides(shown.as_deref());
         let Some(mut defs) = defs else {
             if let Some(defs) = sets.defs(guid.0, &store, placed_matrix(&wire), hidden) {
@@ -226,12 +236,18 @@ pub(crate) fn tend_building_defs(
             continue;
         }
         let building = defs.bypass_change_detection();
-        building.change(
+        let model = |part| map.as_deref()?.wmo_object_box(guid.0, part);
+        let left = building.change(
             damage_state(store.0.gameobject_flags()),
             sets.row(guid.0, &store),
-            |part| map.as_deref()?.wmo_object_height(guid.0, part),
+            model,
             now,
         );
+        if let (Some(player), Some(floor)) = (&mut player, left.and_then(model)) {
+            if player.stands_in(&own_matrix(&wire, &store, net.scale), &floor) {
+                player.try_fall(clock.now());
+            }
+        }
         if building.write(placed_matrix(&wire), hidden, now) {
             defs.set_changed();
             // The shown ones first (`0x70e01a`, then `0x70e034`): what stood on the state left

@@ -1201,9 +1201,10 @@ fn each_def_of_an_object_is_shown_and_solid_on_its_own() {
     map.set_wmo_objects(&list, &models);
     for (part, want) in (0u8..).zip(all) {
         assert_eq!(answers(&map, part, 1.0), want, "part {part}");
-        assert_eq!(map.wmo_object_height(GUID, part), Some(9.0));
+        let model = map.wmo_object_box(GUID, part).expect("read");
+        assert_eq!((model.min.z, model.max.z), (0.0, 9.0));
     }
-    assert_eq!(map.wmo_object_height(GUID, 4), None, "not one of its defs");
+    assert_eq!(map.wmo_object_box(GUID, 4), None, "not one of its defs");
 
     for (shown, solid) in all {
         map.place_wmo_object(&def(0, !shown, solid));

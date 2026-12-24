@@ -133,6 +133,18 @@ pub(crate) fn placed_matrix(wire: &WirePosition) -> Matrix {
     object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0)
 }
 
+/// A GameObject's own matrix where the server created it (`0x70cbe0`): its rotation whole, not the
+/// facing alone, and its scale.
+pub(crate) fn own_matrix(wire: &WirePosition, store: &ObjectStore, scale: f32) -> Matrix {
+    let [x, y, z] = wire.at;
+    let rotation = store.0.gameobject_rotation();
+    object_matrix(
+        MVec3::new(x, y, z),
+        rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
+        scale,
+    )
+}
+
 /// The def of a WMO GameObject that has one, as its matrix and the faces' id: a moving one by its
 /// own matrix and with its guid as the id; any other where it was created, id 0.
 fn wmo_pose(guid: u64, go_type: u32, transform: &Transform, wire: &WirePosition) -> (Matrix, u64) {

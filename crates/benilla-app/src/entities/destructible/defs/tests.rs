@@ -11,7 +11,7 @@ use benilla_movement::math::{Bounds, Vec3 as MVec3};
 use benilla_protocol::field::{FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_FLAGS};
 use benilla_protocol::{EntityKind, ObjectFields};
 use benilla_world::schedule::WorldStage;
-use benilla_world::terrain_stream::{FacetModels, FacetObject, FacetWmoObjects};
+use benilla_world::terrain_stream::{FacetModels, FacetObject, FacetWmoObjects, WorldFacets};
 
 use super::super::Destructibles;
 use super::*;
@@ -19,7 +19,8 @@ use crate::char_select::{ClientState, InWorldGated};
 use crate::entities::GameObjects;
 use crate::game_loop::{IdleHandler, IdleWork};
 use crate::go_templates::GameObjectTemplates;
-use crate::net::NetEntity;
+use crate::net::MoveKind;
+use crate::player::{idle_update, stand_at};
 use crate::sound::footsteps::tests::{hull_at, Hull};
 
 const ENTRY: u32 = 190_219;
@@ -440,4 +441,155 @@ fn a_standing_building_publishes_nothing() {
     turn(&mut app, building, 0x200);
     assert_eq!(changes(&mut app), 1);
     assert_eq!(changes(&mut app), 0);
+}
+
+/// What our mover's events sent in the frame.
+#[derive(Resource, Default)]
+struct Told(Vec<MoveKind>);
+
+/// How high the four states' floors lie where only the destroyed one is low.
+const FLOORS: [f32; 4] = [8.0, 8.0, 2.0, 8.0];
+
+/// A building in `flags`' state, its states' floors `floors` up, and our mover at rest 8 yards up
+/// in it, moved by its own update where our control runs it.
+fn rested_on(
+    row: Option<DestructibleModel>,
+    floors: [f32; 4],
+    flags: u32,
+    edit: impl Fn(&mut Player),
+) -> (App, Entity) {
+    let mut app = client(row);
+    let mut player = Player::default();
+    stand_at(&mut player, [1.0, 2.0, 8.0]);
+    edit(&mut player);
+    app.insert_resource(player)
+        .init_resource::<Told>()
+        .add_systems(
+            IdleWork(IdleHandler::Movement),
+            (|mut player: ResMut<Player>,
+              facets: WorldFacets,
+              clock: AsyncClock,
+              mut told: ResMut<Told>| {
+                told.0 = idle_update(&mut player, clock.now(), &mut facets.source());
+            })
+            .in_set(crate::player::PlayerControlSet)
+            .in_set(WorldStage::Input)
+            .in_set(InWorldGated),
+        );
+    land_template(&mut app);
+    let mut read = app.world_mut().resource_mut::<Read>();
+    for (d, z) in DISPLAYS.into_iter().zip(floors) {
+        read.0.insert(format!("w{d}.wmo"), hull_at(d, z));
+    }
+    let building = arrive(&mut app, flags);
+    for _ in 0..3 {
+        assert!(told(&mut app).is_empty(), "at rest");
+    }
+    assert_eq!(height(&app), 8.0);
+    (app, building)
+}
+
+/// Runs a frame a tenth of a second long: what our mover sent in it.
+fn told(app: &mut App) -> Vec<MoveKind> {
+    frame(app, 0.1);
+    std::mem::take(&mut app.world_mut().resource_mut::<Told>().0)
+}
+
+fn height(app: &App) -> f32 {
+    app.world().resource::<Player>().driven.block.position.z
+}
+
+fn falls(app: &App) -> bool {
+    let block = &app.world().resource::<Player>().driven.block;
+    block.flags & benilla_movement::flags::FALLING != 0
+}
+
+fn settle(app: &mut App) -> f32 {
+    for _ in 0..20 {
+        frame(app, 0.1);
+    }
+    assert!(!falls(app), "landed");
+    height(app)
+}
+
+/// Our mover, at rest on a building destroyed under it, falls from the frame the flags change to the
+/// floor that is left (`0x70e053`-`0x70e137`), a unit we possess as our own body.
+#[test]
+fn a_mover_at_rest_falls_when_its_floor_goes() {
+    for (from, unit) in [(0, None), (1, None), (0, Some(9))] {
+        let edit = |p: &mut Player| p.foreign_mover = unit;
+        let (mut app, building) = rested_on(Some(row([2, 3, 4], 4)), FLOORS, FLAGS[from], edit);
+        turn(&mut app, building, FLAGS[2]);
+        assert_eq!(told(&mut app), [MoveKind::Heartbeat], "from {from}");
+        assert!(falls(&app), "from {from}");
+        let z = settle(&mut app);
+        assert!((z - 2.0).abs() < 0.05, "from {from}: at rest at {z}");
+    }
+}
+
+/// With a floor still there the fall tried ends where it began.
+#[test]
+fn a_mover_whose_floor_stays_lands_where_it_stands() {
+    let (mut app, building) = rested_on(Some(row([2, 3, 4], 4)), FLOORS, FLAGS[0], |_| {});
+    turn(&mut app, building, FLAGS[1]);
+    assert_eq!(told(&mut app), [MoveKind::Heartbeat]);
+    let z = settle(&mut app);
+    assert!((z - 8.0).abs() < 0.05, "at rest at {z}");
+}
+
+/// No other change tries a fall, whatever it does to the floor: one back down or into the rebuilt
+/// state (`0x70e059`-`0x70e06c`), one of a building without a row, which has none, and a building
+/// that leaves (`0x70b6e0`). The mover stays where it was until it moves, as in 12340.
+#[test]
+fn a_mover_at_rest_stays_up_through_any_other_change() {
+    let stays = |app: &mut App, what: &str| {
+        for _ in 0..5 {
+            assert!(told(app).is_empty(), "{what}");
+        }
+        assert_eq!(height(app), 8.0, "{what}");
+    };
+    for (from, to) in [
+        (0, 3),
+        (1, 3),
+        (2, 3),
+        (1, 0),
+        (2, 0),
+        (2, 1),
+        (3, 0),
+        (3, 1),
+        (3, 2),
+    ] {
+        let mut floors = [8.0; 4];
+        floors[to] = 2.0;
+        let (mut app, building) = rested_on(Some(row([2, 3, 4], 0)), floors, FLAGS[from], |_| {});
+        turn(&mut app, building, FLAGS[to]);
+        stays(&mut app, &format!("{from} to {to}"));
+    }
+    let (mut app, building) = rested_on(None, FLOORS, FLAGS[0], |_| {});
+    turn(&mut app, building, FLAGS[2]);
+    stays(&mut app, "no row");
+    let (mut app, building) = rested_on(Some(row([2, 3, 4], 4)), FLOORS, FLAGS[0], |_| {});
+    app.world_mut().despawn(building);
+    stays(&mut app, "gone");
+}
+
+/// Nor does a change drop a mover it does not reach: one that flies, one held by a root, whose executor
+/// drops the try (`0x6ef967`), and one whose control is lost.
+#[test]
+fn a_mover_that_flies_or_is_held_stays_up() {
+    use benilla_movement::flags::{FLYING, ROOT};
+    let edits: [fn(&mut Player); 3] = [
+        |p| p.driven.block.flags = FLYING,
+        |p| p.driven.block.flags = ROOT,
+        |p| p.control_lost = true,
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        let (mut app, building) = rested_on(Some(row([2, 3, 4], 4)), FLOORS, FLAGS[0], edit);
+        turn(&mut app, building, FLAGS[2]);
+        for _ in 0..5 {
+            frame(&mut app, 0.1);
+            assert!(!falls(&app), "edit {i}");
+        }
+        assert_eq!(height(&app), 8.0, "edit {i}");
+    }
 }

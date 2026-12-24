@@ -295,10 +295,9 @@ impl FacetMap {
         self.object_wmos.held.contains_key(&(guid, 0))
     }
 
-    /// The height of the model the def `part` of the WMO game object `guid` stands by (`0x780130`),
-    /// its root's box; `None` until the model is read.
-    pub fn wmo_object_height(&self, guid: u64, part: u8) -> Option<f32> {
-        let b = self.object_wmos.held.get(&(guid, part))?.root.bounds;
-        Some(b.max.z - b.min.z)
+    /// The box of the model the def `part` of the WMO game object `guid` stands by (`0x780130`), its
+    /// root's, in the model's own space; `None` until the model is read.
+    pub fn wmo_object_box(&self, guid: u64, part: u8) -> Option<Bounds> {
+        Some(self.object_wmos.held.get(&(guid, part))?.root.bounds)
     }
 }
