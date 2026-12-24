@@ -113,7 +113,8 @@ pub struct LightRooms(pub(crate) crate::wmo_portal::WmoGroupVis);
 #[derive(Component, Clone)]
 #[require(LightDrawn)]
 pub struct LightOwner {
-    pub(crate) fade: crate::particles::EmitterFade,
+    /// `None` for a model on a GameObject, whose lights take no distance fade of their own.
+    pub(crate) fade: Option<crate::particles::EmitterFade>,
     /// The placement's anim or cull root; `None` for a placement spawned without one.
     pub(crate) root: Option<Entity>,
 }
@@ -121,7 +122,18 @@ pub struct LightOwner {
 impl LightOwner {
     /// The owner of a placed map or WMO doodad's lights.
     pub(crate) fn placed(fade: crate::particles::EmitterFade, root: Option<Entity>) -> Self {
-        Self { fade, root }
+        Self {
+            fade: Some(fade),
+            root,
+        }
+    }
+
+    /// The owner of the lights of a model a moving object carries, whose culls judge `root`.
+    pub fn carried(root: Entity) -> Self {
+        Self {
+            fade: None,
+            root: Some(root),
+        }
     }
 }
 

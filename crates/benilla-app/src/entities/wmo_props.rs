@@ -610,7 +610,8 @@ pub(super) fn spawn_wmo_gameobject_props(
                 }
                 // M2 point lights, children at the prop-local position, carried with the hull. A
                 // directional light feeds an ambient term, and a light no sequence shows is dark;
-                // an animated one samples slot 0 on its spawn clock, as a placed doodad's does.
+                // an animated one samples slot 0 on its spawn clock, as a placed doodad's does. Each
+                // is in the scene while its model is on the animate list (`0x821bfd`, `0x828b83`).
                 for light in &m.lights {
                     if !light.spawns() {
                         continue;
@@ -623,6 +624,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                                 prop.local.transform_point(wow_to_bevy(l.position)),
                             ),
                             Visibility::default(),
+                            benilla_world::lighting::LightOwner::carried(link_root),
                         ))
                         .id();
                     if let Some(anim) = &light.anim {
