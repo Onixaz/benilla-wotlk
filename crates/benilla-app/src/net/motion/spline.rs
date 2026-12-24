@@ -772,7 +772,8 @@ fn creature_swim_state(marked: bool, depth: f32, boundary: f32, unit_flags: u32)
     }
 }
 
-/// Maintains [`CreatureSwimming`] on every [`ground_derived`] body from the water over its feet.
+/// Maintains [`CreatureSwimming`] on every [`ground_derived`] body from the liquid over its feet, magma
+/// and slime included (`0x730d3d`).
 pub(in crate::net) fn mark_swimming_creatures(
     mut commands: Commands,
     mut units: Query<SwimMarkQuery>,
@@ -822,8 +823,8 @@ pub(in crate::net) fn mark_swimming_creatures(
                     set = !evaluated;
                     let wow = bevy_to_wow(t.translation);
                     let depth = world
-                        .water_surface_at(who, wow)
-                        .map_or(f32::MIN, |s| s - wow[2]);
+                        .liquid_at(who, wow)
+                        .map_or(f32::MIN, |hit| hit.surface_z - wow[2]);
                     let boundary = swim_enter_depth(collision.copied().unwrap_or_default().0);
                     // Flags read 0 until the descriptor block lands; a changed `ObjectStore`
                     // re-asks then.
@@ -1583,6 +1584,38 @@ mod server_moved_players {
             crate::player::may_swim(0x8),
             "PLAYER_CONTROLLED alone admits a player to the depth decision"
         );
+    }
+
+    /// A creature with the swim animation (`0x8000`) swims in every kind of liquid past the line
+    /// over its feet, and leaves each where it is shallow.
+    #[test]
+    fn a_creature_swims_in_magma_and_slime_as_in_water() {
+        use benilla_formats::LiquidKind::*;
+        for kind in [Still, Ocean, Slime, Magma] {
+            for (over_feet, swims) in [(3.0, true), (1.0, false)] {
+                let (mut app, body) = hollow(EntityKind::Unit);
+                app.world_mut().entity_mut(body).insert((
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        0x8000,
+                    )])),
+                    benilla_world::wmo_portal::UnitWmoRoom::default(),
+                ));
+                benilla_world::liquid::lay_square_for_tests(
+                    app.world_mut(),
+                    kind,
+                    RIM_Z + over_feet,
+                );
+                app.world_mut()
+                    .run_system_once(super::mark_swimming_creatures)
+                    .expect("run the swim mark");
+                assert_eq!(
+                    app.world().get::<CreatureSwimming>(body).is_some(),
+                    swims,
+                    "{kind:?} {over_feet} yd over the feet"
+                );
+            }
+        }
     }
 
     /// A GameObject is stamped on its first visit, so the mark's gate stops walking it each frame.

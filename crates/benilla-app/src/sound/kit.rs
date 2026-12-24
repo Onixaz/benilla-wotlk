@@ -1087,6 +1087,15 @@ impl SoundKits {
         st.remaining.len() - 1
     }
 
+    /// Whether a play has opened one of `kit`'s files.
+    #[cfg(test)]
+    pub(super) fn opened(&self, kit: u32) -> bool {
+        let files = &self.catalog.get(kit).expect("a SoundEntries row").files;
+        files
+            .iter()
+            .any(|(path, _)| self.cache.contains_key(&path.to_ascii_lowercase()))
+    }
+
     /// A decoded kit file, read and decoded whole on a cache miss.
     fn sfx(&mut self, assets: &WorldAssets, path: &str) -> Result<StaticSoundData> {
         let key = path.to_ascii_lowercase();
