@@ -10,8 +10,8 @@
 //!
 //! `$FSD` plays an armor foley and then the terrain step. The foley is the reference's first act
 //! after the state gates (`call [vt+0x8c]`), ahead of the class gate, so a class-0 creature still
-//! rustles; the foley is uncapped on bus 0, the step on bus 9 with its cap of 6. The foley's
-//! material:
+//! rustles; the foley is uncapped on bus 0, the step has a bus of its own ([`Bus::step`]). The
+//! foley's material:
 //! - a unit: `CreatureModelData.FoleyMaterialID` off its display (`[[unit+0xb3c]+0x28]`).
 //! - a player: the chest item's `Material`, through the equipment guid array at `[player+0x1d38]`
 //!   element 4, which is filled only for the local player; the private `PLAYER_FIELD_INV_SLOT_*`
@@ -38,7 +38,7 @@ use benilla_formats::FootstepCatalog;
 use crate::creature_anim::{is_footstep_sound, move_flags, AnimSoundEvent, MovementState};
 use crate::entities::{CollisionHeight, Creatures};
 use crate::items::Items;
-use crate::net::{NetCommands, NetEntity, ObjectStore};
+use crate::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::swim_enter_depth;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
@@ -79,7 +79,11 @@ fn footstep_sounds(
     // The state gates read the root unit: the reference's `this` is the unit the mount model's
     // events are registered against, the rider.
     parents: Query<&ChildOf>,
-    root_state: Query<(Option<&ObjectStore>, Option<&MovementState>)>,
+    root_state: Query<(
+        Option<&ObjectStore>,
+        Option<&MovementState>,
+        Has<SelfPlayer>,
+    )>,
     footsteps: Option<Res<Footsteps>>,
     // The foley's material table and creature catalog, one tuple for the 16-param ceiling.
     foley: (Option<Res<super::Materials>>, Option<Res<Creatures>>),
@@ -116,7 +120,7 @@ fn footstep_sounds(
         while let Ok(child_of) = parents.get(root) {
             root = child_of.parent();
         }
-        let Ok((store, movement)) = root_state.get(root) else {
+        let Ok((store, movement, own)) = root_state.get(root) else {
             continue;
         };
         if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
@@ -206,7 +210,7 @@ fn footstep_sounds(
             Some(ev.pos.unwrap_or_else(|| transform.translation())),
             SoundCategory::Sfx,
             PlayExtras {
-                bus: Bus::FOOTSTEP,
+                bus: Bus::step(own),
                 ..default()
             },
         ) {

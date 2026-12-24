@@ -245,9 +245,9 @@ pub(super) const INJURY_CHANCE_PLAYER: u32 = 30;
 /// allowed attempt before the column-is-zero bail, so a silent or culled `$FDX` burns it too.
 pub(super) const STAND_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// A voice bus, the reference's concurrency domain and index into its cap table. Not the volume
-/// category: the bus is `[chan+0x84]` (0..12), the category flag bits in `[chan+0x38]`. A play on a
-/// full bus is refused, with no steal or queue, and callers do not retry.
+/// A voice bus, the reference's sound type (the play options' first field) and index into its cap
+/// table. A play on a full bus is refused (`0x4c6ae2`), with no steal or queue, and callers do not
+/// retry.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) struct Bus(pub(super) u8);
 
@@ -256,39 +256,59 @@ impl Bus {
     /// armor foley, and every play not routed elsewhere.
     pub(super) const DEFAULT: Bus = Bus(0);
 
-    /// Bus 1, cap 1: your character's error speech, its only tenant. The reference tries the
-    /// annoyed line and then the ordinary one; this cap keeps the second from sounding over the
-    /// first.
-    pub(super) const ERROR_SPEECH: Bus = Bus(1);
+    /// Bus 7, cap 1 (`0x986d74`): your character's error speech, its only tenant. The reference
+    /// tries the annoyed line and then the ordinary one; this cap keeps the second from sounding
+    /// over the first.
+    pub(super) const ERROR_SPEECH: Bus = Bus(7);
 
-    /// Bus 5, cap 1: the attacker's exertion vocal (classes 0 and 1), one in the world at a time.
-    /// The reference routes some units to bus 11, also cap 1, so routing by column gives the same
-    /// answer.
-    pub(super) const EXERTION: Bus = Bus(5);
+    /// Bus 9, cap 1: the attacker's exertion vocal (classes 0 and 1), one in the world at a time.
+    /// The reference routes a creature with template flag `0x20` to bus 15, also cap 1
+    /// (`0x746b30`).
+    pub(super) const EXERTION: Bus = Bus(9);
 
-    /// Bus 6, cap 2: a connecting swing's whoosh (`WeaponSwingSounds2`); the reference plays it or
-    /// the miss whoosh on bus 0, never both.
-    pub(super) const WEAPON_SWING: Bus = Bus(6);
+    /// Bus 10, cap 2 (`0x4d0768`): a connecting swing's whoosh (`WeaponSwingSounds2`); the
+    /// reference plays it or the miss whoosh on bus 0, never both.
+    pub(super) const WEAPON_SWING: Bus = Bus(10);
 
-    /// Bus 7, cap 2: the victim's wound vocal (classes 2, 3 and 9; no shipped row populates 9).
-    /// Bus 12 is its classified twin, also cap 2.
-    pub(super) const INJURY: Bus = Bus(7);
+    /// Bus 11, cap 2: the victim's wound vocal (classes 2, 3 and 9; no shipped row populates 9).
+    /// Bus 16 is its twin for a creature with template flag `0x20`, also cap 2.
+    pub(super) const INJURY: Bus = Bus(11);
 
-    /// Bus 8, cap 1: the local player's own wound vocal, which the player twin substitutes for
-    /// classes 2, 3 and 9. Exertion stays on [`Self::EXERTION`].
-    pub(super) const SELF_INJURY: Bus = Bus(8);
+    /// Bus 12, cap 1 (`0x763234`): the local player's own wound vocal, which the player twin
+    /// substitutes for classes 2, 3 and 9. Exertion stays on [`Self::EXERTION`].
+    pub(super) const SELF_INJURY: Bus = Bus(12);
 
-    /// Bus 9, cap 6: the terrain footstep off `$FSD`. The same `$FSD` first plays the armor foley
-    /// on bus 0 (`[vt+0x8c]`).
-    pub(super) const FOOTSTEP: Bus = Bus(9);
+    /// Bus 13, cap 6 (`0x4cf2f2`): the terrain footstep off `$FSD`, every unit's but your own. The
+    /// same `$FSD` first plays the armor foley on bus 0 (`0x7472a7`).
+    pub(super) const FOOTSTEP: Bus = Bus(13);
 
-    /// Bus 10, cap 4: melee contact, the `WeaponImpactSounds` hit, the `CustomAttack[n]` column
-    /// that replaces it and the parry or block clang. The deflect clang is a fixed kit on bus 0.
-    pub(super) const MELEE_IMPACT: Bus = Bus(10);
+    /// Bus 17, cap 4 (`0x4cf2ae`): your own character's terrain footstep, which a crowd's steps
+    /// therefore never keep out.
+    pub(super) const OWN_FOOTSTEP: Bus = Bus(17);
+
+    /// Bus 14, cap 4 (`0x4d06db`): melee contact, the `WeaponImpactSounds` hit, the
+    /// `CustomAttack[n]` column that replaces it and the parry or block clang. The deflect clang is
+    /// a fixed kit on bus 0.
+    pub(super) const MELEE_IMPACT: Bus = Bus(14);
+
+    /// The bus of a terrain footstep: your own character's or another unit's (`0x4cee50`).
+    pub(super) const fn step(own: bool) -> Bus {
+        if own {
+            Self::OWN_FOOTSTEP
+        } else {
+            Self::FOOTSTEP
+        }
+    }
 }
 
-/// The reference's cap table, `.data`: 13 dwords with no writer, read only.
-const BUS_CAP: [u32; 13] = [0x7fff_ffff, 1, 2, 2, 1, 1, 2, 2, 1, 6, 4, 1, 2];
+/// "No cap", as the reference's table writes it.
+const UNCAPPED: u32 = 0x7fff_ffff;
+
+/// The reference's cap table, `0x9f2268`: 18 dwords with no writer, read only. The first six are
+/// effects, music, ambience, cinematic, script sound and script music.
+const BUS_CAP: [u32; 18] = [
+    UNCAPPED, UNCAPPED, UNCAPPED, UNCAPPED, UNCAPPED, UNCAPPED, 1, 1, 2, 1, 2, 2, 1, 6, 4, 1, 2, 4,
+];
 
 /// How many copies of one kit sound at once: the size of the sound group the reference makes for
 /// each kit (`0x4cbdd2`). Copies of one file that start together add up, so a mass buff would
@@ -495,7 +515,7 @@ fn pick_voice_slot(
 fn bus_at_cap(live: impl Iterator<Item = Bus>, bus: Bus) -> bool {
     let cap = BUS_CAP[usize::from(bus.0)];
     // Bus 0 is effectively unlimited: skip the walk on the common path.
-    cap != BUS_CAP[0] && live.filter(|b| *b == bus).count() as u32 >= cap
+    cap != UNCAPPED && live.filter(|b| *b == bus).count() as u32 >= cap
 }
 
 /// The optional half of [`play_kit_ext`]'s play surface.
@@ -1435,11 +1455,30 @@ pub(super) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
 
-    /// Pinned as the 13 dwords at `.data`.
+    /// Every bus in use has the cap of its dword at `0x9f2268`.
     #[test]
-    fn the_cap_table_is_the_bytes_at_0x87ce60() {
-        assert_eq!(BUS_CAP.len(), 13);
-        assert_eq!(BUS_CAP, [0x7fff_ffff, 1, 2, 2, 1, 1, 2, 2, 1, 6, 4, 1, 2]);
+    fn each_bus_has_the_cap_at_0x9f2268() {
+        let cap = |bus: Bus| BUS_CAP[usize::from(bus.0)];
+        assert_eq!(cap(Bus::DEFAULT), i32::MAX as u32);
+        assert_eq!(cap(Bus::ERROR_SPEECH), 1);
+        assert_eq!(cap(Bus::EXERTION), 1);
+        assert_eq!(cap(Bus::WEAPON_SWING), 2);
+        assert_eq!(cap(Bus::INJURY), 2);
+        assert_eq!(cap(Bus::SELF_INJURY), 1);
+        assert_eq!(cap(Bus::FOOTSTEP), 6);
+        assert_eq!(cap(Bus::MELEE_IMPACT), 4);
+        assert_eq!(cap(Bus::OWN_FOOTSTEP), 4);
+    }
+
+    /// Six steps of a crowd refuse a seventh, and never your own.
+    #[test]
+    fn a_crowds_steps_do_not_keep_yours_out() {
+        let crowd = || std::iter::repeat_n(Bus::step(false), 6);
+        assert!(bus_at_cap(crowd(), Bus::step(false)));
+        assert!(!bus_at_cap(crowd(), Bus::step(true)));
+        let own = |n| std::iter::repeat_n(Bus::step(true), n);
+        assert!(!bus_at_cap(own(3), Bus::step(true)));
+        assert!(bus_at_cap(own(4), Bus::step(true)));
     }
 
     /// Each bus refuses at its own cap and not before; bus 0 never refuses.
@@ -1450,22 +1489,22 @@ mod tests {
         // Bus 0 is uncapped: a thousand live channels still admit the next one.
         assert!(!bus_at_cap(live(0, 1000), Bus::DEFAULT));
 
-        // A cap-1 bus (5 = exertion) admits the first and refuses the second.
-        assert!(!bus_at_cap(std::iter::empty(), Bus(5)));
-        assert!(bus_at_cap(live(5, 1), Bus(5)));
+        // A cap-1 bus (9 = exertion) admits the first and refuses the second.
+        assert!(!bus_at_cap(std::iter::empty(), Bus(9)));
+        assert!(bus_at_cap(live(9, 1), Bus(9)));
 
-        // A cap-2 bus (7 = injury) admits two.
-        assert!(!bus_at_cap(live(7, 1), Bus(7)));
-        assert!(bus_at_cap(live(7, 2), Bus(7)));
+        // A cap-2 bus (11 = injury) admits two.
+        assert!(!bus_at_cap(live(11, 1), Bus(11)));
+        assert!(bus_at_cap(live(11, 2), Bus(11)));
 
         // The capped melee/footstep pair, at their own numbers.
-        assert!(!bus_at_cap(live(10, 3), Bus(10)));
-        assert!(bus_at_cap(live(10, 4), Bus(10)));
-        assert!(!bus_at_cap(live(9, 5), Bus(9)));
-        assert!(bus_at_cap(live(9, 6), Bus(9)));
+        assert!(!bus_at_cap(live(14, 3), Bus(14)));
+        assert!(bus_at_cap(live(14, 4), Bus(14)));
+        assert!(!bus_at_cap(live(13, 5), Bus(13)));
+        assert!(bus_at_cap(live(13, 6), Bus(13)));
 
-        // Buses are independent domains: a saturated bus 5 does not gate bus 7.
-        assert!(!bus_at_cap(live(5, 9), Bus(7)));
+        // Buses are independent domains: a saturated bus 9 does not gate bus 11.
+        assert!(!bus_at_cap(live(9, 9), Bus(11)));
     }
 
     /// With all-1 weights every variation plays once per cycle.
