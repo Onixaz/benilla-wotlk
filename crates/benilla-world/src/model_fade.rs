@@ -1330,7 +1330,6 @@ mod tests {
         // Bake-capable but not yet resolved indoors, as a part spawns: the exterior pair.
         let kind = InteriorKind::Bake {
             material: bake.clone(),
-            center: Vec3::ZERO,
         };
         let unresolved = InteriorLit::new(kind.clone(), cutout.clone());
         assert_eq!(*fm.material_for(Some(&unresolved), true), blend);

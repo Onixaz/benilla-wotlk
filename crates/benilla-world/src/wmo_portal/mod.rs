@@ -196,23 +196,6 @@ impl WmoGroupVis {
     }
 }
 
-/// Is a room-bound rider drawn this frame? [`WmoGroupVis::drawn_by`] for lanes that carry their
-/// rooms by value: a building's point lights ([`crate::lighting::LightRooms`]). The reference admits a WMO prop only in frames the portal
-/// walk visits its group, so a prop in a culled room is neither drawn, animated nor
-/// particle-ticked.
-///
-/// - No rooms: admitted (an ADT doodad, a creature, a held item).
-/// - Rooms, placement resident: `drawn_by`, the predicate the owner's submeshes are culled by.
-/// - Rooms, placement gone: refused, where `drawn_by` fails open. A rider outlives its building by
-///   a frame, and a stray bright strip or torch is an artefact where a missing one is nothing.
-pub fn room_admits(room: Option<&WmoGroupVis>, instance: Option<&WmoPortalInstance>) -> bool {
-    match (room, instance) {
-        (None, _) => true,
-        (Some(r), Some(inst)) => r.drawn_by(inst),
-        (Some(_), None) => false,
-    }
-}
-
 /// One placed WMO's portal-cull state, spawned with its geometry and despawned with the placement;
 /// a GameObject's is on its own entity ([`WmoObject`]).
 #[derive(Component)]
@@ -2591,14 +2574,12 @@ mod tests {
             collision_decal_blended: None,
             doodads: Vec::new(),
             doodad_sets: Vec::new(),
-            lights: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
             material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
-            group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
             group_doodad_refs: Vec::new(),
             movement: None,

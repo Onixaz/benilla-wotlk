@@ -10,7 +10,6 @@ use benilla_ui::script::{item_lock_args, BagRequest, UiScript, EQUIPMENT_BAG};
 
 use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
-#[cfg(test)]
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_script::live::UiEvents;
 
@@ -568,11 +567,11 @@ impl ScriptItemUse<'_, '_> {
             return;
         }
         // A Glyph-class template (16) fires `USE_GLYPH` (`0x5d8ad3`), then the direct use runs after its listeners at its own step (`0x5d8ae3` -> `0x708c20`).
-        if !direct && clicked.is_some_and(|c| c.class == ITEM_CLASS_GLYPH) {
+        if let Some(c) = clicked.filter(|c| !direct && c.class == ITEM_CLASS_GLYPH) {
             ui.fire("USE_GLYPH", Vec::new());
             let aim = **aim;
             ui.world(move |w| {
-                crate::script_calls::press_step(w, direct_use_step, (bag, slot, aim));
+                crate::script_calls::press_step(w, direct_use_step, (c.guid, aim));
             });
             return;
         }
@@ -715,10 +714,21 @@ impl ScriptItemUse<'_, '_> {
 
 /// The direct item use (`0x708c20`) on a bag item, at `aim` or the selection: the glyph arm's use after `USE_GLYPH`'s listeners.
 fn direct_use_step(
-    In((bag, slot, aim)): In<(i64, u32, Option<crate::spell::cast_target::Aim>)>,
+    In((guid, aim)): In<(u64, Option<crate::spell::cast_target::Aim>)>,
+    locks: Option<Res<PendingItemOps>>,
     mut items: ScriptItemUse,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
+    // An item a listener picked up or moved is locked, and a locked item is not used (`0x708c3e`).
+    if locks.is_some_and(|l| l.is_locked(guid)) {
+        return;
+    }
+    // Follow the original item across the listeners (`0x5d8ae1` passes it in ecx).
+    let Some((bag, slot, _)) = items.self_q.single().ok().and_then(|store| {
+        super::find_carried_at(&store.0, &items.ladder.objects, |item| item == guid)
+    }) else {
+        return;
+    };
     *items.aim = aim;
     items.use_item(&mut ui, bag, slot);
     *items.aim = None;

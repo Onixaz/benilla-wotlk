@@ -39,7 +39,7 @@ pub(super) struct EntityPart {
     /// The M2 variant the interior classifier ([`benilla_world::interior`]) swaps to inside a WMO
     /// room: the plain day/night matte, sun ×1.0. A WMO part's interior is baked into `material`.
     pub(super) material_interior: Option<Handle<WowModelMaterial>>,
-    /// The interior-prop variant, whose `MeshTag` the shader reads as an SH-probe slot. Units and
+    /// The interior-prop variant, whose `MeshTag` the shader reads as a probe slot. Units and
     /// GameObjects alike take it: the reference registers every entity M2 with one entity-node
     /// fill, so one law lights them all indoors.
     pub(super) material_interior_bake: Option<Handle<WowModelMaterial>>,
@@ -194,8 +194,8 @@ pub(crate) struct DisplayModel {
     /// The Stand sequence box's z-extent, the chat bubble's anchor height: a file constant, so the
     /// bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
-    /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
-    /// GameObject (the reference's `[def+0x5c]` anchor).
+    /// The vertex-box centre in Bevy model space, the point a GameObject's light attaches from (the
+    /// reference's `[node+0x5c]`) and a portrait looks at.
     pub(super) bake_center_local: Vec3,
     /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
     /// (`0x7438e0`); zero without bounds.
