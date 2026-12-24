@@ -168,9 +168,6 @@ pub fn chunk_doodads(
         return;
     }
     for d in doodads {
-        if visited.has(Arc::as_ptr(d)) {
-            continue;
-        }
         let kinds = if d.id != 0 { ID_DOODADS } else { DOODADS };
         if flags & kinds == 0 {
             continue;
@@ -179,7 +176,9 @@ pub fn chunk_doodads(
             Some(b) => matrix::turned_box(&d.matrix, b),
             None => d.bounds,
         };
-        if overlaps(query, &bounds) {
+        // `0x7a5126` reads the stamp first; the box first answers the same, as one out of reach
+        // adds nothing however many lists hold it, and only the few in reach are kept.
+        if overlaps(query, &bounds) && visited.meet(Arc::as_ptr(d)) {
             if d.pending.is_some() {
                 box_faces(&bounds, facets, ids);
             } else {
@@ -190,7 +189,6 @@ pub fn chunk_doodads(
                 ids.resize(facets.len(), d.id);
             }
         }
-        visited.stamp(Arc::as_ptr(d));
     }
 }
 
@@ -476,10 +474,9 @@ mod tests {
             &mut f,
             &mut ids,
         );
-        assert!(f.is_empty() && !seen.has(Arc::as_ptr(&d)));
+        assert!(f.is_empty());
         chunk_doodads(&[d.clone(), d.clone()], &q, 1, &mut seen, &mut f, &mut ids);
         assert_eq!((f.len(), ids.as_slice()), (1, &[0][..]));
-        assert!(seen.has(Arc::as_ptr(&d)));
         chunk_doodads(&[d], &q, 1, &mut seen, &mut f, &mut ids);
         assert_eq!(f.len(), 1);
     }

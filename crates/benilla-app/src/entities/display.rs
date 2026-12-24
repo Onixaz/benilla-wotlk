@@ -107,6 +107,17 @@ impl EntityPart {
             stage1: benilla_world::doodad_anim::UvLoops::stage1_of(&self.geometry),
         }
     }
+
+    /// The batch's material loops as a booth takes them: its authored alpha, its time-varying tint
+    /// and its texture transform, as the world's attach reads them off the same part.
+    pub(super) fn booth_loops(&self) -> crate::portrait::PreviewLoops {
+        let uv = self.uv_loops();
+        crate::portrait::PreviewLoops {
+            alpha: self.alpha_anim.clone(),
+            rgb: self.rgb_anim.clone().filter(|a| a.period > 0.0),
+            uv: uv.animates().then(|| std::sync::Arc::new(uv)),
+        }
+    }
 }
 
 /// Everything needed to render one display id, built once and shared by its entities; `parts` is
@@ -135,6 +146,9 @@ pub(crate) struct DisplayModel {
     /// The model-local collider from the collision hull, GameObjects only; a hull-less model does
     /// not collide, so a herb is walk-through while a chest, vein or door is solid.
     pub(super) collider: Option<Collider>,
+    /// The model-local faces that take the ground-targeting reticle, a GameObject's world model
+    /// only: every face but MOPY `0x88`, as on the map's.
+    pub(super) decal_surface: Option<Collider>,
     pub(super) skeleton: ModelSkeleton,
     /// Attachment points (id → bone and Bevy-space offset) for each instance's `BoneAttach`.
     pub(super) attachments: Vec<benilla_assets::ModelAttachment>,
@@ -143,6 +157,9 @@ pub(crate) struct DisplayModel {
     pub(super) markers: Vec<benilla_assets::ModelMarker>,
     pub(super) inverse_bindposes: Option<Handle<SkinnedMeshInverseBindposes>>,
     pub(super) animations: Option<ModelAnimations>,
+    /// Each attachment's visibility track baked per sequence slot (`0x82e550` -> `0x82e5b8`), the
+    /// byte an attached child model's effect gate reads (`0x828f50`).
+    pub(super) attachment_visibility: std::sync::Arc<benilla_formats::AttachmentVisibility>,
     /// The first sequence's authored duration, the spell-effect clock for a model whose sequences
     /// build no clip (the eat/drink tankard: 6.667 s, no bone keys).
     pub(crate) first_seq_span: Option<f32>,
@@ -161,7 +178,9 @@ pub(crate) struct DisplayModel {
     pub(super) ground_radius_local: f32,
     /// The authored portrait camera the portrait booth frames through.
     pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
-    /// Camera-table index 1, the rig a `<PlayerModel>` widget renders through; without it the
+    /// The portrait camera is listed but the loader rejected it.
+    pub(super) portrait_camera_rejected: bool,
+    /// `cameraLookup[1]`, the rig a `<PlayerModel>` widget renders through; without it the
     /// reference uses its fixed fallback camera.
     pub(super) pane_camera: Option<benilla_assets::PortraitCamera>,
     /// A bow's `$WTT`/`$WTB` string anchors, `[top, bottom]` as
@@ -284,6 +303,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         ribbons: Vec::new(),
         lights: Vec::new(),
         collider: None,
+        decal_surface: None,
         skeleton: ModelSkeleton::default(),
         attachments: Vec::new(),
         markers: Vec::new(),
@@ -291,12 +311,14 @@ pub(crate) fn empty_shell() -> DisplayModel {
         cch_marker: None,
         inverse_bindposes: None,
         animations: None,
+        attachment_visibility: Default::default(),
         first_seq_span: None,
         idle_seq_bounds: None,
         pivot_height_local: 0.0,
         swim_pivot_drop_local: 0.0,
         ground_radius_local: 0.0,
         portrait_camera: None,
+        portrait_camera_rejected: false,
         pane_camera: None,
         bbox_z_local: 0.0,
         stand_box_z_local: 0.0,
@@ -340,6 +362,7 @@ pub(super) fn build_parts(
     let mut ribbons = Vec::new();
     let mut lights = Vec::new();
     let mut collider = None;
+    let mut decal_surface = None;
     let mut terrain_tilt = 0u8;
     let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
@@ -349,12 +372,14 @@ pub(super) fn build_parts(
     let mut cch_marker = None;
     let mut inverse_bindposes = None;
     let mut animations = None;
+    let mut attachment_visibility = std::sync::Arc::default();
     let mut first_seq_span = None;
     let mut idle_seq_bounds = None;
     let mut pivot_height_local = 0.0;
     let mut swim_pivot_drop_local = 0.0;
     let mut ground_radius_local = 0.0;
     let mut portrait_camera = None;
+    let mut portrait_camera_rejected = false;
     let mut pane_camera = None;
     let mut bbox_z_local = 0.0;
     let mut stand_box_z_local = 0.0;
@@ -436,12 +461,14 @@ pub(super) fn build_parts(
             cch_marker = model.cch_marker;
             inverse_bindposes = Some(model.inverse_bindposes.clone());
             animations = model.animations.clone();
+            attachment_visibility = model.attachment_visibility.clone();
             first_seq_span = model.first_seq_span;
             idle_seq_bounds = model.idle_seq_bounds;
             portrait_camera = model.portrait_camera;
+            portrait_camera_rejected = model.portrait_camera_rejected;
             pane_camera = model.pane_camera;
             if gameobject {
-                collider = model.collision.as_ref().and_then(model_local_collider);
+                collider = model_local_collider(model.collision.as_ref());
             }
             let built = forms.slices(h);
             let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
@@ -516,7 +543,13 @@ pub(super) fn build_parts(
                 return;
             }
             if gameobject {
-                collider = model.collision.as_ref().and_then(model_local_collider);
+                collider = model_local_collider(model.collision.as_ref());
+                decal_surface = model_local_collider(
+                    model
+                        .collision_pick
+                        .iter()
+                        .chain(&model.collision_decal_blended),
+                );
             }
             let stat_forms = forms.slices(h).stat;
             model
@@ -566,6 +599,7 @@ pub(super) fn build_parts(
     dm.ribbons = ribbons;
     dm.lights = lights;
     dm.collider = collider;
+    dm.decal_surface = decal_surface;
     dm.skeleton = skeleton;
     dm.attachments = attachments;
     dm.markers = markers;
@@ -573,12 +607,14 @@ pub(super) fn build_parts(
     dm.cch_marker = cch_marker;
     dm.inverse_bindposes = inverse_bindposes;
     dm.animations = animations;
+    dm.attachment_visibility = attachment_visibility;
     dm.first_seq_span = first_seq_span;
     dm.idle_seq_bounds = idle_seq_bounds;
     dm.pivot_height_local = pivot_height_local;
     dm.swim_pivot_drop_local = swim_pivot_drop_local;
     dm.ground_radius_local = ground_radius_local;
     dm.portrait_camera = portrait_camera;
+    dm.portrait_camera_rejected = portrait_camera_rejected;
     dm.pane_camera = pane_camera;
     dm.bbox_z_local = bbox_z_local;
     dm.stand_box_z_local = stand_box_z_local;
@@ -590,21 +626,25 @@ pub(super) fn build_parts(
     dm.sequence_tilt = sequence_tilt;
 }
 
-/// A model-local trimesh collider from the raw collision hull, through `wow_to_bevy` like the
-/// rendered submeshes; `None` for a hull-less or degenerate hull, which does not collide.
-fn model_local_collider(hull: &CollisionMesh) -> Option<Collider> {
-    if hull.indices.len() < 3 {
-        return None;
+/// A model-local trimesh collider from raw collision hulls, through `wow_to_bevy` like the
+/// rendered submeshes; `None` for a hull-less or degenerate model, which does not collide.
+fn model_local_collider<'a>(
+    hulls: impl IntoIterator<Item = &'a CollisionMesh>,
+) -> Option<Collider> {
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for hull in hulls {
+        let base = verts.len() as u32;
+        verts.extend(hull.positions.iter().map(|p| wow_to_bevy(*p)));
+        tris.extend(
+            hull.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| c.map(|i| base + i)),
+        );
     }
-    let verts: Vec<Vec3> = hull.positions.iter().map(|p| wow_to_bevy(*p)).collect();
-    let tris: Vec<[u32; 3]> = hull
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    Some(Collider::trimesh(verts, tris))
+    (!tris.is_empty()).then(|| Collider::trimesh(verts, tris))
 }
 
 /// A submesh's texture: the display's creature variation (`<dir>\<name>.blp`) for a skin slot the
@@ -674,6 +714,21 @@ fn model_dir(model_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world model's decal faces come in two hulls, the pick's and the blended, and land in one
+    /// surface with each hull's own vertices.
+    #[test]
+    fn two_hulls_build_one_surface() {
+        let hull = |z: f32| CollisionMesh {
+            positions: vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]],
+            indices: vec![0, 1, 2],
+        };
+        let both = model_local_collider(&[hull(1.0), hull(5.0)]).expect("two faces");
+        let mesh = both.shape().as_trimesh().expect("a trimesh");
+        let heights: Vec<f32> = mesh.triangles().map(|t| t.a.y).collect();
+        assert_eq!(heights, [1.0, 5.0]);
+        assert!(model_local_collider(None).is_none());
+    }
 
     /// A combiner whose stage 1 is a creature skin slot (Svala's Val'kyr body, `Mod_Add` on the
     /// skin twice) draws that slot's variation, as stage 0 does (`0x81f450`); with no slot, or no

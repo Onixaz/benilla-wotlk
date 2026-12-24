@@ -69,7 +69,7 @@ fn nearer(dist: f32, best: Option<f32>) -> bool {
 
 /// A candidate's distance for the walk (`0x520050`): 3D from the active player, plus 10000 for a
 /// unit dead, a ghost, feigning or lying dead (`0x5200a8`-`0x5200e3`).
-fn match_distance(dist: f32, store: Option<&ObjectStore>) -> f32 {
+pub(crate) fn match_distance(dist: f32, store: Option<&ObjectStore>) -> f32 {
     if store.is_some_and(|s| s.0.is_dead_or_ghost() || s.0.unit_reads_dead()) {
         DEAD_EXTRA + dist
     } else {
@@ -346,7 +346,7 @@ impl ByNameScan<'_, '_> {
 
 /// The distance the reference gives a group member out of view and the active player, the float at
 /// `0xa02a3c` (`0x520331`, `0x52006a`).
-const GROUP_DIST: f32 = 2.5e9;
+pub(crate) const GROUP_DIST: f32 = 2.5e9;
 
 /// What a dead unit adds to its distance, the float at `0xac8a74` (`0x5200dd`).
 const DEAD_EXTRA: f32 = 10_000.0;
@@ -589,7 +589,7 @@ fn whole_name_in_group(
 /// The group scans (`0x5202e1`, `0x52035d`): the party slots, then the raid rows, each member the
 /// object manager does not hold with a cached name matching over the compare length; all share one
 /// distance (`0x520331`), so the first wins.
-fn unheld_group_match(
+pub(crate) fn unheld_group_match(
     names: &NameCache,
     roster: &crate::spell::group_relation::GroupRoster,
     held: impl Fn(u64) -> bool,

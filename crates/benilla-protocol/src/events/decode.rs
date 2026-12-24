@@ -1357,6 +1357,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 civilian,
                 racial_leader,
                 modifiers,
+                kill_credits,
+                quest_items,
                 movement_id,
             ) = match info {
                 Some(i) => (
@@ -1373,6 +1375,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     i.civilian,
                     i.racial_leader,
                     (i.health_modifier, i.power_modifier),
+                    i.kill_credits,
+                    i.quest_items,
                     i.movement_id,
                 ),
                 None => (
@@ -1387,6 +1391,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     false,
                     false,
                     (0.0, 0.0),
+                    [0; 2],
+                    [0; 6],
                     0,
                 ),
             };
@@ -1403,6 +1409,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 civilian,
                 racial_leader,
                 modifiers,
+                kill_credits,
+                quest_items,
                 movement_id,
             }]
         }
@@ -1426,6 +1434,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     open_text: i.cast_bar_caption,
                     close_text: i.close_text,
                     data: i.data,
+                    quest_items: i.quest_items,
                 },
                 None => SessionEvent::GameObjectInfo {
                     entry,
@@ -1435,6 +1444,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     open_text: String::new(),
                     close_text: String::new(),
                     data: [0; 24],
+                    quest_items: [0; 6],
                 },
             };
             vec![event]

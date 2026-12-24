@@ -24,7 +24,7 @@ use crate::net::{ObjectStore, SelfPlayer};
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
 use crate::target::PickOcclusion;
 use crate::ui_action::Spells;
-use benilla_world::decal::{DecalFrame, WorldDecal};
+use benilla_world::decal::{DecalFrame, ObjectDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
 
@@ -115,7 +115,7 @@ pub(super) fn update_reticle(
     spells: Option<Res<Spells>>,
     spell_mods: Res<crate::spell::SpellModifiers>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    decals: WorldDecal,
+    decals: ObjectDecal,
     mut state: ResMut<ReticleState>,
 ) {
     let state = &mut *state;
@@ -151,7 +151,9 @@ pub(super) fn update_reticle(
         radius,
         surfaces: decals.receiver_count(),
     };
-    if !(state.shown && key == state.key && state.acceptable == acceptable) {
+    // A deck can pass under a resting pointer: the reference projects at every draw (`0x4f8a40`).
+    let still = key == state.key && !decals.object_changed();
+    if !(state.shown && still && state.acceptable == acceptable) {
         state.verts.clear();
         state.key = key;
         state.acceptable = acceptable;
@@ -332,6 +334,75 @@ mod tests {
             "on the unit the cell keeps the pass's 3"
         );
         assert_eq!(layer_update(&mut world, None), (ReticleCell::InRange, true));
+    }
+
+    /// A hit on a GameObject's world model goes to the terrain track (`0x4fa29d` -> `0x4fa27d`),
+    /// under a location word whatever the object (`0x4fa2d2`), and the decal lands on that model
+    /// (`0x7a6997`). It follows a deck that passes under a resting pointer, and a unit word, which
+    /// traces no ground (`0x4f76ef`), draws none there.
+    #[test]
+    fn a_gameobjects_world_model_takes_the_reticle() {
+        let mut world = scene(0x0040);
+        // The deck, 40 square and 10 above the terrain; the pointer on it, 5 from its edge.
+        let q = 20.0;
+        let at = Vec3::new(15.0, 10.0, 0.0);
+        let deck = world
+            .spawn((
+                benilla_world::decal::PosedDecalSurface(Collider::trimesh(
+                    vec![
+                        Vec3::new(-q, 0.0, -q),
+                        Vec3::new(q, 0.0, -q),
+                        Vec3::new(q, 0.0, q),
+                        Vec3::new(-q, 0.0, q),
+                    ],
+                    vec![[0, 1, 2], [0, 2, 3]],
+                )),
+                Transform::from_xyz(0.0, 10.0, 0.0),
+            ))
+            .id();
+        world.resource_mut::<PickOcclusion>().object_ground = Some(crate::target::ObjectGround {
+            point: at,
+            deck: None,
+        });
+        let reticle = world.register_system(update_reticle);
+        let layer_update = |world: &mut World| {
+            store_cell(world, ReticleCell::NotDrawn);
+            world
+                .run_system_once(crate::spell::targeting::drive_targeting_cursor)
+                .unwrap();
+            world.run_system(reticle).unwrap();
+            let verts = &world.resource::<ReticleState>().verts;
+            assert!(verts.iter().all(|v| (v.pos[1] - 10.0).abs() < 1e-3));
+            let right = verts.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max);
+            let state = (*world.resource::<ReticleCell>(), drawn_in(world));
+            (state, right)
+        };
+        let (state, right) = layer_update(&mut world);
+        assert_eq!(state, (ReticleCell::InRange, true));
+        assert!((right - (at.x + RETICLE_DEFAULT_RADIUS)).abs() < 1e-3);
+        // Its edge now runs under the pointer.
+        world.get_mut::<Transform>(deck).unwrap().translation.x = -5.0;
+        let (state, right) = layer_update(&mut world);
+        assert_eq!(state, (ReticleCell::InRange, true));
+        assert!((right - at.x).abs() < 1e-3, "{right}");
+        // A pose written again with the same value draws the same reticle, once.
+        let verts = world.resource::<ReticleState>().verts.len();
+        world.get_mut::<Transform>(deck).unwrap().set_changed();
+        assert_eq!(layer_update(&mut world), (state, right));
+        assert_eq!(world.resource::<ReticleState>().verts.len(), verts);
+        // The deck gone from under the pointer, then back, then despawned.
+        world.get_mut::<Transform>(deck).unwrap().translation.x = 200.0;
+        assert!(!layer_update(&mut world).0 .1);
+        world.get_mut::<Transform>(deck).unwrap().translation.x = 0.0;
+        assert!(layer_update(&mut world).0 .1);
+        world.despawn(deck);
+        assert!(!layer_update(&mut world).0 .1);
+
+        world
+            .resource_mut::<SpellTargeting>()
+            .enter(2120, CastCommit::Spell, 0x0080);
+        let (state, _) = layer_update(&mut world);
+        assert_eq!(state, (ReticleCell::NotDrawn, false));
     }
 
     /// Whether one pass draws the reticle for the targeting `word`, the world frame holding the

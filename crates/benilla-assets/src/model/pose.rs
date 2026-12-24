@@ -111,6 +111,10 @@ impl PoseClip {
 pub struct PoseNode {
     pub clip: u32,
     pub mask: u64,
+    /// A masked node's targeted subtree root: the lowest bone index with `mask` clear, 0 for the
+    /// unmasked base. A bone reached by two masked nodes takes the larger root (the nearer key
+    /// bone, whose primary sequence `0x82b270` reads at `0x82b280`).
+    pub mask_root: u16,
 }
 
 /// A model's baked pose source, filled beside the `AnimationGraph` it mirrors.
@@ -136,7 +140,19 @@ impl PoseSource {
         if self.nodes.len() <= i {
             self.nodes.resize(i + 1, None);
         }
-        self.nodes[i] = Some(PoseNode { clip, mask });
+        let mask_root = if mask == 0 {
+            0
+        } else {
+            self.bone_masks
+                .iter()
+                .position(|&m| m & mask == 0)
+                .map_or(u16::MAX, |b| b as u16)
+        };
+        self.nodes[i] = Some(PoseNode {
+            clip,
+            mask,
+            mask_root,
+        });
     }
 
     /// Record `node` as the base clip for M2 `seq_index`.

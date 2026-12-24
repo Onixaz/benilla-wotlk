@@ -34,6 +34,7 @@ pub mod testing {
     pub fn particle_def(shape: ParticleShape) -> ParticleEmitterDef {
         ParticleEmitterDef {
             color_index: 0,
+            priority_plane: 0,
             // Head quads (file flag 0x20000).
             flags: 0x20000,
             position: [1.0, 2.0, 3.0],
@@ -84,6 +85,30 @@ pub mod testing {
         particle_def(ParticleShape::Plane)
     }
 
+    /// A steady white trail: 20 edges a second that live one second, 0.1 yd to each side.
+    pub fn plain_ribbon_def() -> benilla_formats::RibbonEmitterDef {
+        use benilla_formats::RibbonTrack;
+        benilla_formats::RibbonEmitterDef {
+            bone: 0,
+            priority_plane: 0,
+            position: [0.0; 3],
+            texture: None,
+            blend: benilla_formats::ParticleBlend::Add,
+            blend_mode: None,
+            color: RibbonTrack::constant([1.0; 3]),
+            alpha: RibbonTrack::constant(1.0),
+            height_above: RibbonTrack::constant(0.1),
+            height_below: RibbonTrack::constant(0.1),
+            edges_per_second: 20.0,
+            edge_lifetime: 1.0,
+            gravity: 0.0,
+            tile_rows: 1,
+            tile_cols: 1,
+            tex_slot: RibbonTrack::constant(0.0),
+            visible: None,
+        }
+    }
+
     /// A bind-pose [`crate::rig_anim::RigPose`] with one root-parented joint per entry, for tests
     /// that resolve anchors (they spawn on demand through `RigPose::anchor_for`).
     pub fn test_rig_pose(
@@ -128,6 +153,7 @@ pub mod fanout;
 pub mod far_wall;
 pub mod ffx_glow;
 pub mod final_pass;
+mod frame_marks;
 pub mod frame_pace;
 pub mod ground_fx;
 pub mod held_state;
@@ -148,12 +174,15 @@ pub mod model_fade;
 pub mod model_forms;
 pub mod model_render;
 pub mod modkeys;
+pub mod occlusion;
 pub mod particles;
 pub mod ribbons;
 pub mod ride_frame;
 pub mod rig_anim;
 pub mod rig_palette;
 pub mod rig_rider;
+pub mod scene_doodads;
+pub mod scene_draw;
 pub mod scene_list;
 pub mod schedule;
 mod shaders;

@@ -6,16 +6,13 @@
 //!
 //! Test-only: a regression guard over the whole suite, with no runtime need.
 
-use bevy::camera::primitives::{Aabb, Frustum};
-use bevy::camera::visibility::{
-    NoCpuCulling, NoFrustumCulling, RenderLayers, VisibilityClass, VisibleEntities,
-};
+use bevy::camera::primitives::Frustum;
 use bevy::camera::{Camera, Projection, RenderTarget};
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 
-use super::{frame_camera, frustum_of, inherited, propagated, sees, target_info, Seen, View};
+use super::{frame_camera, frustum_of, propagated, target_info};
 
 /// The change tick between the scene and the render.
 #[derive(Resource, Default)]
@@ -79,19 +76,9 @@ pub(crate) fn check_frame(world: &mut World) {
     let mut misses = Vec::new();
 
     let moved = changed::<Transform>(world, late);
-    let shown = changed::<Visibility>(world, late);
     for &e in &moved {
         check_transforms(world, e, &mut misses);
     }
-    for &e in &shown {
-        check_flags(world, e, &mut misses);
-    }
-    let mut subjects: Vec<Entity> = Vec::new();
-    for &e in moved.iter().chain(&shown) {
-        subtree(world, e, &mut subjects);
-    }
-    subjects.sort();
-    subjects.dedup();
     let mut views = changed::<Camera>(world, late);
     views.extend(changed::<Projection>(world, late));
     views.extend(changed::<RenderTarget>(world, late));
@@ -106,7 +93,6 @@ pub(crate) fn check_frame(world: &mut World) {
     for &v in &views {
         check_view(world, v, &mut misses);
     }
-    check_subjects(world, &subjects, &views, &mut misses);
     let posed = changed::<AnimationPlayer>(world, late);
     check_rigs(world, &posed, &mut misses);
 
@@ -138,17 +124,6 @@ fn changed<T: Component>(world: &mut World, late: impl Fn(Tick) -> bool) -> Vec<
         .filter(|(_, r)| late(r.last_changed()))
         .map(|(e, _)| e)
         .collect()
-}
-
-/// `root` and every entity under it.
-fn subtree(world: &World, root: Entity, out: &mut Vec<Entity>) {
-    let mut stack = vec![root];
-    while let Some(e) = stack.pop() {
-        out.push(e);
-        if let Some(children) = world.get::<Children>(e) {
-            stack.extend(children.iter());
-        }
-    }
 }
 
 /// Where a miss can be traced: the entity's name and what it is made of, and its root's.
@@ -228,32 +203,7 @@ fn check_transforms(world: &World, root: Entity, misses: &mut Vec<Miss>) {
     }
 }
 
-/// Bevy's visibility propagation over `root`'s subtree, from its parent's flag.
-fn check_flags(world: &World, root: Entity, misses: &mut Vec<Miss>) {
-    let parent = world
-        .get::<ChildOf>(root)
-        .and_then(|c| world.get::<InheritedVisibility>(c.parent()))
-        .copied();
-    let mut stack = vec![(root, parent)];
-    while let Some((e, parent)) = stack.pop() {
-        let want = world.get::<Visibility>(e).map(|v| inherited(v, parent));
-        if let (Some(want), Some(got)) = (want, world.get::<InheritedVisibility>(e)) {
-            if want != *got {
-                misses.push(Miss {
-                    entity: e,
-                    what: "InheritedVisibility",
-                    detail: format!("{}, the pass gives {}", got.get(), want.get()),
-                });
-            }
-        }
-        if let Some(children) = world.get::<Children>(e) {
-            let next = want.or(parent);
-            stack.extend(children.iter().map(|c| (c, next)));
-        }
-    }
-}
-
-/// Bevy's camera and frustum passes and its visibility check for one view a writer moved.
+/// Bevy's camera and frustum passes for one view a writer moved.
 fn check_view(world: &mut World, v: Entity, misses: &mut Vec<Miss>) {
     let Some((mut camera, mut lens)) = world
         .get::<Camera>(v)
@@ -306,122 +256,6 @@ fn check_view(world: &mut World, v: Entity, misses: &mut Vec<Miss>) {
                 what: "Frustum",
                 detail: "not the view's lens at its pose".into(),
             });
-        }
-    }
-    let Some(frustum) = world.get::<Frustum>(v).cloned() else {
-        return;
-    };
-    if !camera.is_active {
-        return;
-    }
-    let layers = world.get::<RenderLayers>(v).cloned();
-    let view = View {
-        frustum: &frustum,
-        layers: layers.as_ref(),
-        no_cpu_culling: world.get::<NoCpuCulling>(v).is_some(),
-    };
-    let mut want: Vec<Entity> = seen_by(world, &view);
-    want.sort();
-    let mut got: Vec<Entity> = world
-        .get::<VisibleEntities>(v)
-        .map(|s| s.entities.values().flatten().copied().collect())
-        .unwrap_or_default();
-    got.sort();
-    got.dedup();
-    if want != got {
-        let extra: Vec<_> = got.iter().filter(|e| !want.contains(e)).collect();
-        let missing: Vec<_> = want.iter().filter(|e| !got.contains(e)).collect();
-        misses.push(Miss {
-            entity: v,
-            what: "VisibleEntities",
-            detail: format!("holds {extra:?} it does not see, lacks {missing:?} it sees"),
-        });
-    }
-}
-
-/// The subjects `view` sees, as Bevy's visibility check finds them.
-fn seen_by(world: &mut World, view: &View) -> Vec<Entity> {
-    let mut q = world.query_filtered::<(
-        Entity,
-        &InheritedVisibility,
-        &VisibilityClass,
-        Option<&RenderLayers>,
-        Option<&Aabb>,
-        &GlobalTransform,
-        Has<NoFrustumCulling>,
-    ), Without<Camera>>();
-    q.iter(world)
-        .filter(|(_, flag, class, layers, aabb, global, no_cull)| {
-            !class.is_empty()
-                && sees(
-                    view,
-                    &Seen {
-                        inherited: flag.get(),
-                        layers: *layers,
-                        aabb: *aabb,
-                        global,
-                        no_frustum_culling: *no_cull,
-                    },
-                )
-        })
-        .map(|(e, ..)| e)
-        .collect()
-}
-
-/// Bevy's visibility check for each subject a writer moved or toggled, in every active view the
-/// check above did not already redo.
-fn check_subjects(
-    world: &mut World,
-    subjects: &[Entity],
-    redone: &[Entity],
-    misses: &mut Vec<Miss>,
-) {
-    let mut q = world.query::<(
-        Entity,
-        &Camera,
-        &Frustum,
-        Option<&RenderLayers>,
-        Has<NoCpuCulling>,
-        &VisibleEntities,
-    )>();
-    for (v, camera, frustum, layers, no_cull, visible) in q.iter(world) {
-        if !camera.is_active || redone.contains(&v) {
-            continue;
-        }
-        let view = View {
-            frustum,
-            layers,
-            no_cpu_culling: no_cull,
-        };
-        for &e in subjects {
-            let (Some(flag), Some(class), Some(global)) = (
-                world.get::<InheritedVisibility>(e),
-                world.get::<VisibilityClass>(e),
-                world.get::<GlobalTransform>(e),
-            ) else {
-                continue;
-            };
-            if class.is_empty() || faced(world, e) {
-                continue;
-            }
-            let want = sees(
-                &view,
-                &Seen {
-                    inherited: flag.get(),
-                    layers: world.get::<RenderLayers>(e),
-                    aabb: world.get::<Aabb>(e),
-                    global,
-                    no_frustum_culling: world.get::<NoFrustumCulling>(e).is_some(),
-                },
-            );
-            let got = visible.entities.values().flatten().any(|x| *x == e);
-            if want != got {
-                misses.push(Miss {
-                    entity: e,
-                    what: "VisibleEntities",
-                    detail: format!("view {v} holds it: {got}, the check says {want}"),
-                });
-            }
         }
     }
 }
@@ -546,28 +380,6 @@ mod tests {
     fn an_exclusive_render_write_that_leaves_the_derived_frame_fires() {
         let mut app = app(move_node_exclusive);
         spawn(&mut app, false);
-        app.update();
-    }
-
-    /// A flag hidden after the passes without its inherited flag.
-    #[test]
-    #[should_panic(expected = "InheritedVisibility")]
-    fn a_render_hide_that_leaves_the_inherited_flag_fires() {
-        let mut app = app(|moved: Res<Moved>, mut v: Query<&mut Visibility>| {
-            if let Ok(mut v) = v.get_mut(moved.node) {
-                *v = Visibility::Hidden;
-            }
-        });
-        app.add_plugins((
-            AssetPlugin::default(),
-            bevy::camera::visibility::VisibilityPlugin,
-        ));
-        app.init_asset::<Mesh>();
-        crate::game_loop::fixture_paint_tail(
-            &mut app,
-            &[bevy::camera::visibility::VisibilitySystems::VisibilityPropagate.intern()],
-        );
-        spawn(&mut app, true);
         app.update();
     }
 }

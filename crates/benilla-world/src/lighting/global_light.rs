@@ -5,7 +5,6 @@
 //! are never mutated after creation, since Bevy rebuilds the bind group of a mutated material.
 
 use benilla_formats::LiquidKind;
-use bevy::camera::primitives::Frustum;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
@@ -108,47 +107,21 @@ const POINT_PACK_RADIUS: f32 = 300.0;
 #[require(LightDrawn)]
 pub struct LightRooms(pub(crate) crate::wmo_portal::WmoGroupVis);
 
-/// A placed model's light's owner: the placement's draw-set gate, the one its emitters tick by
-/// ([`crate::particles::EmitterFade::in_draw_set`]). The light is in the scene in the frames the
-/// owner is drawn or kept ([`Self::lit`], [`LightDrawn`]).
+/// A placed model's light's owner: its distance fade, and the model root the scene culls judge
+/// ([`crate::scene_list::ModelLinks`]), the one its emitters tick by. The light is in the scene in
+/// the frames that model is on the scene animate list ([`LightDrawn`]).
 #[derive(Component, Clone)]
 #[require(LightDrawn)]
 pub struct LightOwner {
     pub(crate) fade: crate::particles::EmitterFade,
-    /// The reference's `[+0x7c] & 0x400`, which keeps a culled model in the scene at any distance
-    /// (`0x7988cb`, `0x799a4a`). Its creators set it on spell and missile models (`0x782023`,
-    /// `0x781cb3`, and `0x781a10` from its caller's flags); a map or WMO doodad never has it, as
-    /// the doodad base constructor clears it (`0x7a0bb9`) and the MDDF and MODD paths never set it.
-    pub(crate) pinned: bool,
+    /// The placement's anim or cull root; `None` for a placement spawned without one.
+    pub(crate) root: Option<Entity>,
 }
 
-/// A culled model stays in the scene while its centre is within this camera distance (yd): the
-/// reference compares the squared distance to 100.0 (`0x7988fc`, `0x799a79`).
-const KEEP_CULLED_WITHIN: f32 = 10.0;
-
 impl LightOwner {
-    /// The owner of a placed map or WMO doodad's lights, unpinned.
-    pub(crate) fn placed(fade: crate::particles::EmitterFade) -> Self {
-        Self {
-            fade,
-            pinned: false,
-        }
-    }
-
-    /// Is the owner in this frame's scene, so its lights are linked? The reference's doodad walks
-    /// (`0x7987a0`, `0x799980`, and `0x799b70` for a visited room's props) submit a model that
-    /// passes its tests, and also one that fails them when it is pinned ([`Self::pinned`]) or its
-    /// bounding-sphere centre is within [`KEEP_CULLED_WITHIN`] of the camera (`0x823f10(1)`); any
-    /// other culled model leaves the scene (`0x823f10(0)`). Only a model a walk reaches is tested:
-    /// the room walk (`0x79a260`) runs `0x799b70` for each group on the frame's visited list
-    /// (`0xcdb088`, at `0x79a2eb`), so a prop in a room it does not visit is never submitted and
-    /// leaves the scene at any distance (`reached`).
-    pub fn lit(&self, reached: bool, in_view: bool, cam_pos: Vec3) -> bool {
-        reached
-            && (in_view
-                || self.pinned
-                || self.fade.center.distance_squared(cam_pos)
-                    < KEEP_CULLED_WITHIN * KEEP_CULLED_WITHIN)
+    /// The owner of a placed map or WMO doodad's lights.
+    pub(crate) fn placed(fade: crate::particles::EmitterFade, root: Option<Entity>) -> Self {
+        Self { fade, root }
     }
 }
 
@@ -156,8 +129,8 @@ impl LightOwner {
 /// reference links an M2's lights into its scene light table in the model's update, run for each
 /// model on the scene's list (`0x821bfd`, `0x828b83`), which stamps each light with the frame (`0x828b9c`); its per-frame walk unlinks a
 /// light whose stamp is not this frame's (`0x81e548`, `0x8356f0`). So a light is in the table only
-/// in the frames its model is in the scene ([`LightOwner::lit`]), and goes out as its model leaves
-/// the view farther than 10 yd from the camera.
+/// in the frames its model is on the scene animate list, which the culls set for a model they keep
+/// and for one they leave out within 10 yd of the camera (`0x823f10`).
 #[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LightDrawn(pub bool);
 
@@ -168,52 +141,22 @@ pub fn in_scene_table(gated: bool, drawn: bool) -> bool {
 }
 
 /// Sets [`LightDrawn`] on each gated light by whether its owner is in the scene this frame: a
-/// model's owner by its draw-set gate or its culled-model keep ([`LightOwner::lit`]), a building's
-/// fixture by its rooms
-/// ([`crate::wmo_portal::room_admits`]).
+/// model's light by its root's place on the scene animate list ([`crate::scene_list::ModelLinks`]),
+/// a building's fixture by its rooms ([`crate::wmo_portal::room_admits`]).
 #[allow(clippy::type_complexity)]
 fn mark_drawn_lights(
-    cam: Query<(&GlobalTransform, &Projection, &Frustum), With<WorldCamera>>,
-    gates: crate::particles::sim::SceneGates,
+    links: crate::scene_list::ModelLinks,
     mut lights: Query<
         (Option<&LightOwner>, Option<&LightRooms>, &mut LightDrawn),
         With<WorldPointLight>,
     >,
     portals: Query<&crate::wmo_portal::WmoPortalInstance>,
 ) {
-    let Ok((cam_tf, projection, frustum)) = cam.single() else {
-        return;
-    };
-    let cam_pos = cam_tf.translation();
-    let cam_fwd = Vec3::from(cam_tf.forward());
-    let (farclip, exterior_gate, camera_instance) = gates.scene(Some((cam_tf, projection)));
     for (owner, rooms, mut marked) in &mut lights {
         let drawn = match (owner, rooms) {
-            (Some(o), _) => {
-                let f = &o.fade;
-                // A WMO prop is reached only through a room the portal walk visits.
-                let reached = gates.room_admits(f);
-                o.lit(
-                    reached,
-                    f.in_draw_set(
-                        cam_pos,
-                        cam_fwd,
-                        farclip,
-                        // Lateral planes only, as the emitters test: the depth bound is the
-                        // far-clip term.
-                        frustum.intersects_sphere(
-                            &bevy::camera::primitives::Sphere {
-                                center: f.center.into(),
-                                radius: f.radius,
-                            },
-                            false,
-                        ),
-                        f.exterior_admitted(&exterior_gate, camera_instance),
-                        reached,
-                    ),
-                    cam_pos,
-                )
-            }
+            // The model's update links its lights for each model on the list (`0x821bfd`,
+            // `0x828b83`).
+            (Some(o), _) => o.root.is_none_or(|r| links.linked(r)),
             (None, Some(r)) => {
                 crate::wmo_portal::room_admits(Some(&r.0), portals.get(r.0.instance).ok())
             }
@@ -649,7 +592,7 @@ mod tests {
             .spawn((
                 crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0),
                 GlobalTransform::from_translation(at),
-                LightOwner::placed(crate::particles::EmitterFade::sphere(1.0, at)),
+                LightOwner::placed(crate::particles::EmitterFade::sphere(1.0, at), None),
             ))
             .id();
         app.update();
@@ -674,43 +617,42 @@ mod tests {
         );
     }
 
-    /// A culled model keeps its lights while its centre is within 10 yd of the camera, and at any
-    /// distance when pinned; in view, it is lit wherever it stands. A prop in a room the portal walk
-    /// does not visit is never reached, so it has no light even within 10 yd or pinned.
+    /// A model's light follows its root's place on the scene animate list (`0x821bfd`): linked, it
+    /// is in the table; stopped, it leaves; a placement with no root keeps it.
     #[test]
-    fn a_culled_model_keeps_its_lights_within_ten_yards_or_pinned() {
-        let owner = |x: f32| {
-            LightOwner::placed(crate::particles::EmitterFade::sphere(
-                1.0,
-                Vec3::new(x, 0.0, 0.0),
-            ))
+    fn a_model_light_follows_its_roots_animate_link() {
+        let mut app = App::new();
+        app.add_systems(Update, mark_drawn_lights);
+        let root = app
+            .world_mut()
+            .spawn(crate::scene_list::SceneAnimLinked(true))
+            .id();
+        let light = |app: &mut App, root: Option<Entity>| {
+            app.world_mut()
+                .spawn((
+                    crate::terrain_stream::point_light([1.0, 1.0, 1.0], 1.0),
+                    LightOwner::placed(
+                        crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
+                        root,
+                    ),
+                ))
+                .id()
         };
-        let cam = Vec3::ZERO;
-        assert!(owner(9.9).lit(true, false, cam), "culled at 9.9 yd: kept");
-        assert!(
-            !owner(10.1).lit(true, false, cam),
-            "culled at 10.1 yd: dropped"
-        );
-        assert!(owner(10.1).lit(true, true, cam), "in view at 10.1 yd: lit");
-        assert!(owner(200.0).lit(true, true, cam), "in view far off: lit");
-        assert!(
-            !owner(2.0).lit(false, false, cam),
-            "an unvisited room's prop at 2 yd: not reached, unlit"
-        );
-        for x in [10.1, 50.0, 500.0] {
-            let pinned = LightOwner {
-                pinned: true,
-                ..owner(x)
-            };
-            assert!(
-                pinned.lit(true, false, cam),
-                "pinned, culled at {x} yd: kept"
-            );
-            assert!(
-                !pinned.lit(false, false, cam),
-                "pinned in an unvisited room at {x} yd: unlit"
-            );
-        }
+        let lamp = light(&mut app, Some(root));
+        let bare = light(&mut app, None);
+        let drawn = |app: &mut App| {
+            app.update();
+            [lamp, bare].map(|e| app.world().get::<LightDrawn>(e).unwrap().0)
+        };
+        assert_eq!(drawn(&mut app), [true, true], "linked");
+        app.world_mut()
+            .entity_mut(root)
+            .insert(crate::scene_list::SceneAnimLinked(false));
+        assert_eq!(drawn(&mut app), [false, true], "stopped");
+        app.world_mut()
+            .entity_mut(root)
+            .insert(crate::scene_list::SceneAnimLinked(true));
+        assert_eq!(drawn(&mut app), [true, true], "linked again");
     }
 
     /// The packed SH block gives `Model2.bls`'s `clamp01(A + D·I·(3 + 16μ + 15μ²)/34)` at each

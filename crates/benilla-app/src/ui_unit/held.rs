@@ -454,11 +454,13 @@ impl UnitLive<'_, '_> {
             .filter(|s| matches!(s.0.object_type(), Some(ObjectType::Player)));
         // The resolver's record unit (`0x5201c8`-`0x5201d3`): the possessed unit, else us; no
         // vehicle-seat swap, which only the selection colour makes.
-        let actor = self.viewer.actor().map(|(e, _)| e);
-        let viewer_store = actor.and_then(|e| self.stores.get(e).ok()).or(me_store);
+        let actor = self.viewer.actor();
+        let viewer_store = actor
+            .and_then(|(e, _)| self.stores.get(e).ok())
+            .or(me_store);
         let mode3 = |store: &ObjectStore| -> bool {
             // Mode 3 (`0x518e40`): assist check passes and `UNIT_FIELD_HEALTH > 0`.
-            store.0.unit_health().unwrap_or(0) > 0
+            (store.0.unit_health().unwrap_or(0) as i32) > 0
                 && crate::target::can_assist(
                     Some(store),
                     self.factions.as_deref(),
@@ -477,14 +479,28 @@ impl UnitLive<'_, '_> {
                     .filter(|s| matches!(s.0.object_type(), Some(ObjectType::Player)) && mode3(s)),
                 Ok(_) => None,
                 // Name scan (`0x52027e`, `0x520293`): exact UTF-8 case-insensitive match over held
-                // players passing mode 3, picking the closest 3D distance to the record unit
-                // (`0x52004c`-`0x520050`).
+                // players passing mode 3, ranked by squared 3D distance (`0x520050`, `0x4f61d0`).
                 Err(()) => {
-                    let origin = actor
-                        .or_else(|| active.and_then(|g| index.0.get(&g).copied()))
-                        .and_then(|e| self.transforms.get(e).ok())
+                    use crate::target::{
+                        match_distance, unheld_group_match, NameMatch, GROUP_DIST,
+                    };
+                    let record = actor.map(|(_, guid)| guid).or(active);
+                    let origin = record
+                        .and_then(|g| index.0.get(&g))
+                        .and_then(|&e| self.transforms.get(e).ok())
                         .map(|t| t.translation);
-                    let mut best: Option<(f32, &ObjectStore)> = None;
+                    // Unheld party and raid names precede the object walk (`0x5202e1`-`0x5203ee`).
+                    let roster = crate::spell::group_relation::GroupRoster::of(group, active);
+                    let mut best_dist = unheld_group_match(
+                        names,
+                        &roster,
+                        |g| index.0.contains_key(&g),
+                        arg,
+                        NameMatch::ExactOnly,
+                    )
+                    .map_or(f32::MAX, |_| GROUP_DIST);
+                    let mut best = None;
+                    let realm_form = arg.contains('-');
                     for (&guid, &entity) in &index.0 {
                         let Ok(store) = self.stores.get(entity) else {
                             continue;
@@ -495,24 +511,32 @@ impl UnitLive<'_, '_> {
                         if !mode3(store) {
                             continue;
                         }
-                        let Some(unit_name) = names.peek_unit(guid, Some(store)) else {
-                            continue;
+                        // The record guid skips the dead penalty (`0x520058`-`0x520070`).
+                        let dist = if Some(guid) == record {
+                            GROUP_DIST
+                        } else {
+                            let raw = match (origin, self.transforms.get(entity)) {
+                                (Some(a), Ok(t)) => a.distance_squared(t.translation),
+                                _ => 0.0,
+                            };
+                            match_distance(raw, Some(store))
                         };
-                        if !benilla_ui::script::cmp_utf8i(unit_name, arg).is_eq() {
-                            continue;
-                        }
-                        let dist = match (
-                            origin,
-                            self.transforms.get(entity).ok().map(|t| t.translation),
-                        ) {
-                            (Some(a), Some(b)) => a.distance(b),
-                            _ => 0.0,
-                        };
-                        if best.is_none_or(|(d, _)| dist < d) {
-                            best = Some((dist, store));
+                        if dist < best_dist {
+                            // A dash requests the cached realm (`0x5202a5`, `0x52012d`).
+                            let full;
+                            let name = if realm_form {
+                                full = names.peek_full_name(guid);
+                                full.as_deref()
+                            } else {
+                                names.peek_unit(guid, Some(store))
+                            };
+                            if name.is_some_and(|n| benilla_ui::script::cmp_utf8i(n, arg).is_eq()) {
+                                best_dist = dist;
+                                best = Some(store);
+                            }
                         }
                     }
-                    best.map(|(_, s)| s)
+                    best
                 }
             };
             candidate.map(|target| {
@@ -1407,24 +1431,10 @@ mod tests {
         assert_eq!(none, "0");
     }
 
-    /// `UnitIsInMyGuild` (`0x60c550`):
-    /// - living assistable guildmate in view by name (off roster) → 1;
-    /// - dead guildmate by token (fails mode 3) → falls back to roster by unit's name;
-    /// - out-of-range party member by token → falls back to roster by cached name;
-    /// - creature token → fails player typemask, falls back to roster → nil;
-    /// - living stranger (different guild) → guild-id compare returns nil with no roster fallback.
-    #[test]
-    fn unit_is_in_my_guild_matches_12340_player_scan_and_roster_fallback() {
-        const ME: u64 = 0x10;
-        const MATE_ALIVE: u64 = 0x11;
-        const MATE_DEAD: u64 = 0x12;
-        const MATE_FAR: u64 = 0x13;
-        const STRANGER: u64 = 0x14;
-        const WOLF: u64 = 0xF130_0000_0100_0001;
+    fn guild_app() -> App {
         const GUILD_ID: u16 = benilla_protocol::field::FIELD_PLAYER_GUILDID;
         const FACTION: u16 = benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
         let human = crate::target::HUMAN_WARRIOR;
-
         let mut app = bare_app();
         let human_tpl = benilla_formats::FactionTemplate {
             faction: 1,
@@ -1451,9 +1461,167 @@ mod tests {
                 (GUILD_ID, 42),
             ])),
         );
-        app.world_mut().entity_mut(me).insert(SelfPlayer);
+        app.world_mut()
+            .entity_mut(me)
+            .insert((SelfPlayer, Transform::IDENTITY));
         app.insert_resource(crate::net::SelfGuid(Some(ME)));
-        spawn(
+        app
+    }
+
+    fn guild_namesakes(state: (u16, u32)) -> App {
+        use benilla_protocol::field::{FIELD_PLAYER_GUILDID, FIELD_UNIT_FACTIONTEMPLATE};
+        let mut app = guild_app();
+        for (guid, guild, z) in [(A, 99, 1.0), (B, 42, 10.0)] {
+            let mut fields = vec![
+                (OBJECT_TYPE, 0x19),
+                (HEALTH, 100),
+                (MAXHEALTH, 100),
+                (FIELD_UNIT_FACTIONTEMPLATE, crate::target::HUMAN_WARRIOR),
+                (FIELD_PLAYER_GUILDID, guild),
+            ];
+            if guid == A {
+                fields.push(state);
+            }
+            let e = spawn(
+                &mut app,
+                guid,
+                ObjectStore(ObjectFields::from_pairs(&fields)),
+            );
+            app.world_mut()
+                .entity_mut(e)
+                .insert(Transform::from_xyz(0.0, 0.0, z));
+            app.world_mut()
+                .resource_mut::<NameCache>()
+                .insert_player(guid, "Twin".into(), None);
+        }
+        app.update();
+        app
+    }
+
+    /// The dead penalty, 10000, goes on the squared distance (`0x5200dd`, `0x4f61d0`), so a feigning
+    /// player loses to a living one within 100 yd and not past it.
+    #[test]
+    fn guild_scan_penalizes_feign_death_in_squared_distance() {
+        let mut app = guild_namesakes((benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS, 0x20));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("Twin") == 1"#));
+        let far = app.world().resource::<GuidIndex>().0[&B];
+        app.world_mut()
+            .entity_mut(far)
+            .insert(Transform::from_xyz(0.0, 0.0, 101.0));
+        app.update();
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("Twin") == nil"#));
+    }
+
+    /// No health, the dead stand state and the ghost flag each lose to a living namesake (`0x5200b2`-`0x5200db`).
+    #[test]
+    fn guild_scan_prefers_the_living_over_the_dead() {
+        use benilla_protocol::field::{FIELD_PLAYER_FLAGS, FIELD_UNIT_BYTES_1};
+        for state in [
+            (HEALTH, 0),
+            (FIELD_UNIT_BYTES_1, 7),
+            (FIELD_PLAYER_FLAGS, 0x10),
+            (HEALTH, u32::MAX),
+        ] {
+            let mut app = guild_namesakes(state);
+            assert!(
+                holds(&mut app, r#"UnitIsInMyGuild("Twin") == 1"#),
+                "{state:?}"
+            );
+        }
+    }
+
+    /// The scan alone: as an argument our own name resolves before it (`0x60a6f9`-`0x60a736`).
+    fn scan_twin(app: &mut App) -> benilla_ui::script::GuildCheckLive {
+        let mut state = bevy::ecs::system::SystemState::<UnitLive>::new(app.world_mut());
+        state
+            .get(app.world())
+            .unit_in_my_guild("Twin", Err(()))
+            .unwrap()
+    }
+
+    /// We stand at 2.5e9 (`0x52006a`), so anyone else of our name wins.
+    #[test]
+    fn guild_scan_prefers_another_player_to_our_own_name() {
+        let mut app = guild_namesakes((HEALTH, 100));
+        app.world_mut()
+            .resource_mut::<NameCache>()
+            .insert_player(ME, "Twin".into(), None);
+        app.update();
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("Twin") == 1"#));
+        assert_eq!(
+            scan_twin(&mut app),
+            benilla_ui::script::GuildCheckLive::Matched(false)
+        );
+    }
+
+    /// A party member out of view has our distance and comes first (`0x520331`), and only a smaller one
+    /// replaces it (`0x520151`): no player is held for it, so the roster answers.
+    #[test]
+    fn guild_scan_keeps_an_unheld_party_match_tied_with_self() {
+        let mut app = guild_app();
+        for guid in [ME, A] {
+            app.world_mut()
+                .resource_mut::<NameCache>()
+                .insert_player(guid, "Twin".into(), None);
+        }
+        assert_eq!(
+            scan_twin(&mut app),
+            benilla_ui::script::GuildCheckLive::Matched(true)
+        );
+        app.world_mut().resource_mut::<GroupState>().apply_list(
+            0,
+            0,
+            vec![group_entry(A)],
+            ME,
+            None,
+            Some(ME),
+        );
+        app.update();
+        assert_eq!(
+            scan_twin(&mut app),
+            benilla_ui::script::GuildCheckLive::RosterName(None)
+        );
+    }
+
+    /// A `-` in the argument compares `Name-Realm`, whole (`0x5202a5`, `0x52012d`).
+    #[test]
+    fn guild_scan_compares_the_realm_only_for_dashed_names() {
+        let mut app = guild_namesakes((HEALTH, 100));
+        app.world_mut()
+            .resource_mut::<NameCache>()
+            .set_player_realm(B, "Icecrown".into());
+        app.update();
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("tWIN") == nil"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("tWIN-ICECROWN") == 1"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("Twin-Ice") == nil"#));
+        app.world_mut()
+            .resource_mut::<NameCache>()
+            .insert_player(A, "Other".into(), None);
+        app.update();
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("tWIN") == 1"#));
+    }
+
+    /// `UnitIsInMyGuild` (`0x60c550`):
+    /// - living assistable guildmate in view by name (off roster) → 1;
+    /// - dead guildmate by token (fails mode 3) → falls back to roster by unit's name;
+    /// - out-of-range party member by token → falls back to roster by cached name;
+    /// - creature token → fails player typemask, falls back to roster → nil;
+    /// - living stranger (different guild) → guild-id compare returns nil with no roster fallback;
+    /// - empty argument → the target (`0x60b029`), and nil with none.
+    #[test]
+    fn unit_is_in_my_guild_matches_12340_player_scan_and_roster_fallback() {
+        const ME: u64 = 0x10;
+        const MATE_ALIVE: u64 = 0x11;
+        const MATE_DEAD: u64 = 0x12;
+        const MATE_FAR: u64 = 0x13;
+        const STRANGER: u64 = 0x14;
+        const WOLF: u64 = 0xF130_0000_0100_0001;
+        const GUILD_ID: u16 = benilla_protocol::field::FIELD_PLAYER_GUILDID;
+        const FACTION: u16 = benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
+        let human = crate::target::HUMAN_WARRIOR;
+
+        let mut app = guild_app();
+        let mate_e = spawn(
             &mut app,
             MATE_ALIVE,
             ObjectStore(ObjectFields::from_pairs(&[
@@ -1527,6 +1695,15 @@ mod tests {
 
         // 1. Living guildmate in view by name, off the roster → 1.
         assert!(holds(&mut app, r#"UnitIsInMyGuild("VisibleMate") == 1"#));
+        // No target: the empty argument names nobody and matches no roster row.
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == nil"#));
+        app.insert_resource(Selection {
+            target: Some(mate_e),
+            guid: Some(MATE_ALIVE),
+            ..Default::default()
+        });
+        app.update();
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == 1"#));
         // 2. Dead guildmate by token → mode 3 fails, falls back to roster by name → 1.
         app.insert_resource(Selection {
             target: Some(dead_e),
@@ -1535,6 +1712,7 @@ mod tests {
         });
         app.update();
         assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == 1"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == 1"#));
         // 3. Out-of-range party member by token → cached name on roster → 1.
         assert!(holds(&mut app, r#"UnitIsInMyGuild("party1") == 1"#));
         // 4. Creature token → nil.
@@ -1545,6 +1723,7 @@ mod tests {
         });
         app.update();
         assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == nil"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == nil"#));
         // 5. Living stranger (different guild) → nil even if name appears on roster.
         app.insert_resource(Selection {
             target: Some(stranger_e),
@@ -1553,6 +1732,7 @@ mod tests {
         });
         app.update();
         assert!(holds(&mut app, r#"UnitIsInMyGuild("target") == nil"#));
+        assert!(holds(&mut app, r#"UnitIsInMyGuild("") == nil"#));
         assert!(holds(&mut app, r#"UnitIsInMyGuild("Stranger") == nil"#));
     }
 

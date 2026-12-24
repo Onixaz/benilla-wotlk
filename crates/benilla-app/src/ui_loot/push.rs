@@ -77,7 +77,7 @@ pub(crate) fn item_push(world: &mut World, p: ItemPushResult) {
             (false, true) => "CREATED_ITEM",
             (false, false) => "LOOT_ITEM",
         };
-        let name = pusher_name(world, p.player_guid);
+        let name = live_unit_name(world, p.player_guid);
         let link = push_link(world, &p, &info);
         let count = i64::from(p.count);
         loot_line(world, key, &[Arg::S(&name), Arg::S(&link), Arg::D(count)]);
@@ -179,9 +179,9 @@ fn pusher(world: &World, guid: u64) -> Option<Pusher> {
     })
 }
 
-/// The pushing player's name as their object reads it (`0x72a000`, follow on): walks aura 279 to
+/// A unit's name as its live object reads it (`0x72a000`, follow on): walks aura 279 to
 /// the creator, else reads the name cache (asking on a miss) with `UNKNOWNOBJECT` meanwhile.
-fn pusher_name(world: &World, guid: u64) -> String {
+pub(crate) fn live_unit_name(world: &World, guid: u64) -> String {
     let index = world.get_resource::<GuidIndex>();
     let spells = world.get_resource::<crate::ui_action::Spells>();
     world

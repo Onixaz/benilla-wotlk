@@ -127,15 +127,8 @@ fn kit_columns_read_the_3_3_5a_layout() {
     let kits = parse_kits(&bytes).unwrap();
 
     assert_eq!(kits[&38].anim_id, Some(53));
-    assert_eq!(kits[&38].raw_anim_id, Some(53));
-    assert_eq!(kits[&38].anim_id_at_least_zero(), Some(53));
-    assert_eq!(kits[&285].raw_anim_id, Some(-1));
-    assert_eq!(kits[&285].anim_id_at_least_zero(), None);
-    assert_eq!(
-        (kits[&1].anim_id, kits[&1].anim_id_at_least_zero()),
-        (None, Some(0)),
-        "column 2 raw 0 is Stand under the client's >= 0 test"
-    );
+    assert_eq!(kits[&285].anim_id, None, "-1 plays nothing");
+    assert_eq!(kits[&1].anim_id, Some(0), "0 is Stand (`0x73b216`)");
     assert_eq!(kits[&38].sound, Some(1484));
     assert_eq!(
         kits[&38].effects().collect::<Vec<_>>(),
@@ -164,14 +157,13 @@ fn kit_columns_read_the_3_3_5a_layout() {
     assert_eq!(
         kits[&1],
         VisualKit {
-            raw_anim_id: Some(0),
+            anim_id: Some(0),
             ..bare(1)
         },
-        "plain 0 = none"
+        "plain 0 = none, but the anim's"
     );
     let rearming = VisualKit {
         rearms_base: true,
-        raw_anim_id: Some(-1),
         ..bare(2)
     };
     assert_eq!(kits[&2], rearming, "0xFFFFFFFF = none too, yet not 0");

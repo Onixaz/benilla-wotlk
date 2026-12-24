@@ -744,7 +744,7 @@ fn chat_arm(
                     reads_dead: fields.unit_reads_dead(),
                     stand_state: m.stand_state,
                     move_flags: m.flags,
-                    falls: m.air(false).falls,
+                    falls: m.air().falls,
                     off_the_ground: flying_spline || m.off_the_ground(),
                     loot_kneel: loot_kneel.as_deref().is_some_and(|k| k.0),
                     channeling: fields.unit_channel_spell() != 0,

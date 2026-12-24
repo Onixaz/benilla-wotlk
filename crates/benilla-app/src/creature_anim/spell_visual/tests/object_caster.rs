@@ -179,7 +179,11 @@ fn played_at(sounds: &[SpellKitSound]) -> Vec<(u32, Vec3)> {
     sounds
         .iter()
         .filter_map(|s| match *s {
-            SpellKitSound::PlayAt { pos, kit_sound } => Some((kit_sound - SOUND, pos)),
+            SpellKitSound::PlayAt {
+                pos,
+                kit_sound,
+                hold: None,
+            } => Some((kit_sound - SOUND, pos)),
             _ => None,
         })
         .collect()

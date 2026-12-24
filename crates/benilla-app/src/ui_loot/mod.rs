@@ -24,7 +24,7 @@ mod push;
 
 pub(crate) use looters::{apply_looters, LootLists};
 pub(crate) use net::{candidate_name_callback, leave_world};
-pub(crate) use push::push_callback;
+pub(crate) use push::{live_unit_name, push_callback};
 
 /// `ItemBondingType::BIND_WHEN_PICKED_UP`, the first conjunct of the `LOOT_BIND` confirm: the take
 /// dispatcher `0x589140` compares the item record's `+0x178` against 1.

@@ -405,7 +405,7 @@ fn plan_mouseover_tooltip(
     let (last, trace) = (&mut memo.last.0, &mut *memo.trace);
     let last = last.get(script);
     let self_store = self_q.iter().next();
-    // The hovered unit, the guid the track publishes (`0x51f82d`) and `"mouseover"` resolves.
+    // The hovered unit, the one kind of tracked object `"mouseover"` resolves (`0x60aefa`).
     let unit = hovered
         .mouseover(&hovered_go)
         .filter(|(entity, _)| stores.contains(*entity))
@@ -419,16 +419,30 @@ fn plan_mouseover_tooltip(
         return calls;
     }
     *memo.from_focus = focus_hit && unit.is_some();
-    // Published at this step, the plate and its event behind it (`0x51f7eb`, `0x51f82d`).
-    if memo.published.0 != unit {
-        memo.published.0 = unit;
-    }
     // The hovered GameObject, when nothing else was picked or it is nearer. Not gated on
     // highlightability: the publisher sends every object to the builder by kind, so a signpost or
     // an in-use object shows its plate with no interact cursor.
     let go = hovered_go.target.zip(hovered_go.guid).filter(|_| {
         (unit.is_none() && hovered.corpse.is_none()) || go_is_nearest(&hovered, &hovered_go)
     });
+    // The hovered corpse; a bone pile with nothing to take is no mouseover: no plate, no brighten.
+    let corpse = hovered
+        .corpse
+        .zip(hovered.corpse_guid)
+        .filter(|_| go.is_none())
+        .filter(|(entity, _)| {
+            stores
+                .get(*entity)
+                .map_or(true, crate::target::corpse_mouseover_eligible)
+        });
+    // Published at this step whatever its type, the plate and its event behind it (`0x51f7eb`,
+    // `0x51f82d`, ahead of the type switch at `0x51f882`).
+    let tracked = unit
+        .or(corpse.map(|(_, guid)| guid))
+        .or(go.map(|(_, guid)| guid));
+    if memo.published.0 != tracked {
+        memo.published.0 = tracked;
+    }
 
     if let Some(guid) = unit {
         // A new unit only (`0x4f599d`-`0x4f59ad`): its plate set (`0x51f8bb`), then
@@ -458,19 +472,8 @@ fn plan_mouseover_tooltip(
     // publish fires no event (the sole `UPDATE_MOUSEOVER_UNIT` is the unit arm's).
     // The corpse plate, "Corpse of <owner>": a name and nothing else, corner-seated. The publisher
     // fires no event for a corpse, so `UnitName("mouseover")` on one stays nil.
-    if let Some((entity, guid)) = hovered
-        .corpse
-        .zip(hovered.corpse_guid)
-        .filter(|_| go.is_none())
-    {
+    if let Some((entity, guid)) = corpse {
         let store = stores.get(entity).ok();
-        // A bone pile with nothing to take publishes no mouseover: no plate, no brighten.
-        if store.is_some_and(|s| !crate::target::corpse_mouseover_eligible(s)) {
-            if *last != LastHover::None {
-                track_moves(last, LastHover::None, &mut calls);
-            }
-            return calls;
-        }
         if *last == LastHover::Corpse(guid) {
             return calls; // already up; a corner plate never re-seats
         }
@@ -503,7 +506,9 @@ fn plan_mouseover_tooltip(
             .templates
             .get(guid)
             .is_some_and(|t| t.floating_tooltip);
-        if *last == LastHover::Go(guid) {
+        // A record its quest lines missed landed: the plate held is built again in place.
+        let rebuild = *last == LastHover::Go(guid) && script.object_tooltip_stale(guid);
+        if *last == LastHover::Go(guid) && !rebuild {
             if crate::target::hover_probe_armed() {
                 let line = format!(
                     "held Go({guid:#x}) — plate up {}",
@@ -617,7 +622,13 @@ fn plan_mouseover_tooltip(
             })
             .map(|s| s.0.gameobject_anim_progress());
         calls.push(Box::new(move |s| {
-            if s.world_tooltip_gameobject(&name, &lines, cursor_seated) {
+            let built = if rebuild {
+                s.rebuild_object_tooltip(&name, &lines)
+            } else {
+                s.world_tooltip_gameobject(&name, &lines, cursor_seated)
+            };
+            if built {
+                s.world_tooltip_object_quests(guid);
                 if let Some(byte) = health {
                     s.world_tooltip_object_health(guid, health_fraction(byte));
                 }

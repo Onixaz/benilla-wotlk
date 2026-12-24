@@ -151,6 +151,8 @@ mod tests {
                     blend: Handle::default(),
                     bake_blend: None,
                     zfill: Some(Handle::default()),
+                    always_transparent: false,
+                    instance_alpha: 1.0,
                 },
                 MeshTag(crate::mesh_tag::with_alpha(0, 0.5)),
                 Mesh3d(Handle::default()),

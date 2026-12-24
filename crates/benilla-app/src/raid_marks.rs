@@ -195,8 +195,8 @@ pub(crate) fn drive_raid_marks(
                 place.unwrap_or_default(),
                 RaidMarkBillboard,
             ))
-            // After Bevy's passes: it takes its frame, flag and views itself, drawn this paint.
-            .queue(crate::pass_now::settle)
+            // After Bevy's passes: it takes its frame itself, drawn this paint.
+            .queue(crate::pass_now::place)
             .id();
         marks.live[slot] = Some(LiveMark { marker, unit });
     }
@@ -274,7 +274,7 @@ impl Plugin for RaidMarksPlugin {
                     .before(benilla_world::schedule::WorldStage::Present)
                     .before(benilla_world::schedule::WorldWork::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
-                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                    .before(benilla_world::scene_draw::ViewFill),
             );
     }
 }

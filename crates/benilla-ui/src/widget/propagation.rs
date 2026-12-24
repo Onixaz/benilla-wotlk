@@ -234,9 +234,7 @@ impl WidgetArena {
 
     // ── Alpha ────────────────────────────────────────────────────────────────────────────────────
 
-    /// `SetAlpha`: write the raw value to `h` and every descendant frame (`+0xc8`), with no
-    /// draw-time product, so a child's own later `SetAlpha` holds until an ancestor's next. Every
-    /// draw target `set_alpha` on `h` reaches: `h`, its descendants, and their regions.
+    /// Every draw target `set_alpha` on `h` reaches: `h`, its descendants, and their regions.
     pub fn subtree_targets(&self, h: FrameHandle) -> Vec<crate::order::ZTarget> {
         let mut out = Vec::new();
         let mut stack = vec![h];
@@ -254,14 +252,34 @@ impl WidgetArena {
         out
     }
 
-    pub fn set_alpha(&mut self, h: FrameHandle, alpha: f32) {
-        let Some(f) = self.frame_mut(h) else { return };
-        f.alpha = alpha;
-        f.effective_alpha = alpha;
-        let children = self.frame(h).expect("just wrote it").children.clone();
-        for c in children {
-            self.set_alpha(c, alpha);
+    /// Set `h`'s own alpha byte (`0x48ea10`) and hand its effective alpha down; a descendant's own
+    /// byte is never written.
+    pub fn set_alpha(&mut self, h: FrameHandle, alpha: u8) {
+        match self.frame_mut(h) {
+            Some(f) if f.alpha != alpha => f.alpha = alpha,
+            _ => return,
         }
+        self.propagate_alpha(h);
+    }
+
+    /// Write `h`'s effective alpha as each child's inherited byte and go on below a child it
+    /// changed (`0x491680`).
+    fn propagate_alpha(&mut self, h: FrameHandle) {
+        let (effective, children) = {
+            let f = self.frame(h).expect("live node in propagation");
+            (f.effective_alpha_byte(), f.children.clone())
+        };
+        for c in children {
+            self.inherit_alpha(c, effective);
+        }
+    }
+
+    fn inherit_alpha(&mut self, h: FrameHandle, inherited: u8) {
+        match self.frame_mut(h) {
+            Some(f) if f.inherited_alpha != inherited => f.inherited_alpha = inherited,
+            _ => return,
+        }
+        self.propagate_alpha(h);
     }
 
     // ── Reparenting ──────────────────────────────────────────────────────────────────────────────
@@ -317,8 +335,8 @@ impl WidgetArena {
 
     /// `SetParent`'s move (`0x4911b0`): relink, strata := the parent's (MEDIUM for none), level :=
     /// the parent's + 1 (0 for none) with its same-strata subtree shifted along (`0x4910a0` with
-    /// propagate 1), scale re-inherited; alpha is untouched. False for a frame that died inside an
-    /// `OnHide`, which has nothing to move.
+    /// propagate 1), scale and alpha re-inherited, the frame's own kept. False for a frame that
+    /// died inside an `OnHide`, which has nothing to move.
     pub fn reparent_relink(&mut self, h: FrameHandle, new_parent: Option<FrameHandle>) -> bool {
         if self.frame(h).is_none() {
             return false;
@@ -349,6 +367,11 @@ impl WidgetArena {
         self.set_frame_level(h, plevel, true);
         let ps = self.parent_effective_scale(h);
         self.propagate_scale(h, ps);
+        // The new parent's effective alpha (`0x491253`), 255 for none (`0x4912ca`).
+        let inherited = new_parent
+            .and_then(|np| self.frame(np))
+            .map_or(255, |p| p.effective_alpha_byte());
+        self.inherit_alpha(h, inherited);
         true
     }
 

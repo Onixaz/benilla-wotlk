@@ -6,7 +6,7 @@ use benilla_ui::script::UiScript;
 use std::collections::HashMap;
 
 use benilla_protocol::messages::{
-    quest_flags, QuestDetails, QuestGiverList, QuestOfferReward, QuestRequestItems,
+    quest_flags, QuestDetails, QuestGiverList, QuestListEntry, QuestOfferReward, QuestRequestItems,
     QuestRewardItem, QuestShareMsg,
 };
 use bevy::prelude::*;
@@ -40,6 +40,8 @@ pub(crate) struct QuestGiver {
     pub(crate) npc: Option<u64>,
     /// The last published panel, kept past the close until the next publish or world entry (`0x58c692`, `0x58b956`).
     pub(crate) view: Option<QuestView>,
+    /// The last greeting's rows in wire order, moved out of its view: a later panel and the close keep them, and only a greeting's publish and world entry clear them (`0x58c5e2`, `0x58b979` -> `0x58b720`).
+    greeting_rows: Vec<QuestListEntry>,
     /// The reference's close-on-cancel latch, written by DETAILS and OFFER_REWARD and by
     /// REQUEST_ITEMS' `closeOnCancel`, and zeroed only on world enter. Non-zero turns a plain
     /// unit's decline into the silent teardown ([`decline_leg`]). vmangos sends 1 on every DETAILS
@@ -71,7 +73,10 @@ pub(crate) struct QuestStatuses {
 
 impl QuestGiver {
     /// Open (or replace) the window with a fresh wire view for `npc`.
-    pub(crate) fn open(&mut self, npc: u64, view: QuestView) {
+    pub(crate) fn open(&mut self, npc: u64, mut view: QuestView) {
+        if let QuestView::Greeting(list) = &mut view {
+            self.greeting_rows = std::mem::take(&mut list.quests);
+        }
         self.npc = Some(npc);
         self.view = Some(view);
         // The reference clears the already-acted latch and the chosen reward on every panel
@@ -125,6 +130,7 @@ impl QuestGiver {
     pub(crate) fn enter_world(&mut self) {
         self.clear();
         self.view = None;
+        self.greeting_rows.clear();
         self.close_on_cancel = 0;
         self.chosen_reward = 0;
     }
@@ -132,6 +138,7 @@ impl QuestGiver {
     pub(crate) fn clear_session(&mut self) {
         self.clear();
         self.view = None;
+        self.greeting_rows.clear();
         self.messages.clear();
         self.close_on_cancel = 0;
         self.acted = false;
@@ -385,23 +392,10 @@ fn snapshot(
 ) -> Option<QuestState> {
     // The wire sends quest text unexpanded; the client substitutes `$N`, `$B` and `$G`.
     let sub = |t: &str| crate::npc_text::substitute(t, macros);
-    Some(match giver.view.as_ref()? {
+    let mut state = match giver.view.as_ref()? {
         QuestView::Greeting(l) => QuestState {
             panel: QuestPanel::Greeting,
             greeting: sub(&l.greeting),
-            greeting_quests: l
-                .quests
-                .iter()
-                .map(|q| benilla_ui::script::GossipQuestRow {
-                    quest_id: q.quest_id,
-                    title: q.title.clone(),
-                    // The wire's level is a signed word: -1 scales to the player.
-                    level: q.level as i32,
-                    active: row_is_active(q.icon),
-                    daily: q.flags & quest_flags::DAILY != 0,
-                    repeatable: q.repeatable,
-                })
-                .collect(),
             ..Default::default()
         },
         QuestView::Detail(d) => QuestState {
@@ -438,7 +432,22 @@ fn snapshot(
             reward_spell: reward_spell_view(o.extra.spell, o.extra.spell_cast, spells),
             ..Default::default()
         },
-    })
+    };
+    // The row getters test the count alone, never the panel (`0x58bdd3`, `0x58be03`, `0x58be6f`, `0x58bf10`).
+    state.greeting_quests = giver
+        .greeting_rows
+        .iter()
+        .map(|q| benilla_ui::script::GossipQuestRow {
+            quest_id: q.quest_id,
+            title: q.title.clone(),
+            // The wire's level is a signed word: -1 scales to the player.
+            level: q.level as i32,
+            active: row_is_active(q.icon),
+            daily: q.flags & quest_flags::DAILY != 0,
+            repeatable: q.repeatable,
+        })
+        .collect();
+    Some(state)
 }
 
 fn panel_event(panel: QuestPanel) -> &'static str {
@@ -716,7 +725,7 @@ fn teardown(
     }
 }
 
-/// `SelectAvailableQuest` (`0x58cc20`) and `SelectActiveQuest` (`0x58ccb0`) inside their call: the greeting row's send, refused while the already-acted latch is set (`0x58cc2f`, `0x58ccbf`) and without our player (`0x58cc57`, `0x58cce8`).
+/// `SelectAvailableQuest` (`0x58cc20`) and `SelectActiveQuest` (`0x58ccb0`) inside their call: the last greeting's row sent to the giver whatever its panel (`0x58cc27`, `0x58ccb7`), refused while the already-acted latch is set (`0x58cc2f`, `0x58ccbf`) and without our player (`0x58cc57`, `0x58cce8`).
 pub(crate) fn select(
     giver: &mut QuestGiver,
     sel: QuestSelect,
@@ -724,13 +733,10 @@ pub(crate) fn select(
     own_player: bool,
 ) -> QuestActOutcome {
     let none = QuestActOutcome::default();
-    let Some(QuestView::Greeting(list)) = giver.view.as_ref() else {
-        return none;
-    };
     // The giver as it stands, zero once a close took it: no select tests it (`0x58cc71`, `0x58cc8f`).
     let npc = giver.npc.unwrap_or(0);
     let (mut active, mut available): (Pool, Pool) = (Vec::new(), Vec::new());
-    for q in &list.quests {
+    for q in &giver.greeting_rows {
         if row_is_active(q.icon) {
             active.push((q.quest_id, q.icon));
         } else {
@@ -1995,5 +2001,105 @@ mod tests {
             }]
         ));
         assert_eq!(seen(&app), ["QUEST_FINISHED  "]);
+    }
+
+    /// Only a greeting's publish and world entry clear the greeting's rows (`0x58c5de`, `0x58c5e2`, `0x58b979` -> `0x58b720`): the getters and the selects answer them on every later panel and past the close (`0x58bdd3`, `0x58be03`, `0x58be6f`, `0x58bf10`, `0x58cc27`, `0x58ccb7`), a select going to the giver as it stands (`0x58cc71`, `0x58cd01`), once per publish (`0x58c700`).
+    #[test]
+    fn the_greetings_rows_outlive_a_later_panel() {
+        const OTHER: u64 = 0xF130_0000_0000_0008;
+        let greeting = |rows: &[(u32, u32)]| {
+            QuestView::Greeting(QuestGiverList {
+                npc: NPC,
+                quests: rows
+                    .iter()
+                    .map(|&(quest_id, icon)| QuestListEntry {
+                        quest_id,
+                        icon,
+                        title: format!("Charz {quest_id}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        let detail = |npc| {
+            QuestView::Detail(QuestDetails {
+                npc,
+                quest_id: 6,
+                ..Default::default()
+            })
+        };
+        let three = || greeting(&[(5, 3), (6, 8), (7, 8)]);
+        let (mut app, rx) = rig_view(NPC, Some(0), 0, three(), true);
+        app.init_resource::<Items>()
+            .init_resource::<NameCache>()
+            .init_resource::<crate::world_state::WorldStates>()
+            .init_resource::<crate::go_templates::GameObjectTemplates>();
+        let publish = |app: &mut App, npc, view| {
+            app.world_mut()
+                .non_send_resource_mut::<QuestGiver>()
+                .open(npc, view);
+            publish_panel(app.world_mut());
+        };
+        let rows = |app: &App| {
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<String>(
+                    "local t = {} \
+                     for i = 1, GetNumActiveQuests() do t[#t + 1] = 'active ' .. GetActiveTitle(i) end \
+                     for i = 1, GetNumAvailableQuests() do t[#t + 1] = 'available ' .. GetAvailableTitle(i) end \
+                     return table.concat(t, ', ')",
+                )
+                .unwrap()
+        };
+        let sent = |app: &mut App, lua: &str| {
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
+            wire(&rx.try_iter().collect::<Vec<_>>())
+        };
+        let query = |npc, quest| wire(&[ClientCommand::QuestgiverQuery { npc, quest }]);
+        let complete = |npc, quest| wire(&[ClientCommand::QuestgiverComplete { npc, quest }]);
+        const ALL: &str = "active Charz 5, available Charz 6, available Charz 7";
+
+        publish(&mut app, NPC, three());
+        assert_eq!(rows(&app), ALL);
+        assert_eq!(sent(&mut app, "SelectAvailableQuest(1)"), query(NPC, 6));
+
+        for view in [detail(NPC), progress_view(), reward_view(&[])] {
+            publish(&mut app, NPC, view);
+            assert_eq!(rows(&app), ALL);
+            assert_eq!(
+                sent(&mut app, "SelectAvailableQuest(2) SelectActiveQuest(1)"),
+                query(NPC, 7),
+                "the publish cleared the latch and the first select set it"
+            );
+        }
+        publish(&mut app, NPC, detail(NPC));
+        assert_eq!(
+            sent(&mut app, "SelectActiveQuest(1) SelectAvailableQuest(2)"),
+            complete(NPC, 5)
+        );
+
+        publish(&mut app, OTHER, detail(OTHER));
+        assert_eq!(rows(&app), ALL, "another giver's panel keeps them too");
+        assert_eq!(sent(&mut app, "SelectAvailableQuest(2)"), query(OTHER, 7));
+
+        publish(&mut app, OTHER, detail(OTHER));
+        assert_eq!(
+            sent(&mut app, "CloseQuest() SelectAvailableQuest(2)"),
+            query(0, 7)
+        );
+        assert_eq!(rows(&app), ALL, "the close keeps them");
+
+        publish(&mut app, NPC, greeting(&[(9, 8)]));
+        publish(&mut app, NPC, detail(NPC));
+        assert_eq!(rows(&app), "available Charz 9", "a greeting replaces them");
+        assert_eq!(sent(&mut app, "SelectActiveQuest(1)"), wire(&[]));
+
+        enter_world(app.world_mut());
+        assert_eq!(rows(&app), "", "the world entry empties them");
+        // Past the entry a panel with no greeting before it.
+        publish(&mut app, NPC, detail(NPC));
+        assert_eq!(rows(&app), "");
+        assert_eq!(sent(&mut app, "SelectAvailableQuest(1)"), wire(&[]));
     }
 }

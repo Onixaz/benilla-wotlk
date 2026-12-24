@@ -528,23 +528,6 @@ fn drive_live_fps(
                 .ribbons
                 .map(|(n, d)| format!(" ribbons={n} ribbons_drawn={d}"))
                 .unwrap_or_default();
-            let culled = match seen.cull.as_ref() {
-                Some(v) => format!(
-                    " cull_windows={} cull_frusta={} cull_tested={} cull_hidden={} \
-                     cull_unbounded={} cull_bodies={} cull_bodies_hidden={} \
-                     cull_liquid={} cull_liquid_hidden={}",
-                    v.windows,
-                    v.frusta,
-                    v.tested,
-                    v.hidden,
-                    v.unbounded,
-                    v.bodies,
-                    v.bodies_hidden,
-                    v.liquid,
-                    v.liquid_hidden
-                ),
-                None => String::new(),
-            };
             let rigs = palettes
                 .map(|p| {
                     let (s, b, ps, pb) = p.occupancy();
@@ -613,7 +596,7 @@ fn drive_live_fps(
                 stacked = seen.stacked_parts,
             );
             println!(
-                "FPS_PROBE scenario=live frames={} mean_ms={mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} fps={:.1} emitters={} active={} particles={} submeshes={} drawn={} streamed={} parked={} entities={}{rigs}{residency_line} px={}x{}{cpu}{sys}{present}{display}{gpu_line} occluded_frames={}{at_pin}{cam_pose}{gate}{sky}{ribbons}{culled}",
+                "FPS_PROBE scenario=live frames={} mean_ms={mean:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} max_ms={:.2} fps={:.1} emitters={} active={} particles={} submeshes={} drawn={} streamed={} parked={} entities={}{rigs}{residency_line} px={}x{}{cpu}{sys}{present}{display}{gpu_line} occluded_frames={}{at_pin}{cam_pose}{gate}{sky}{ribbons}",
                 v.len(),
                 at(0.50),
                 at(0.95),

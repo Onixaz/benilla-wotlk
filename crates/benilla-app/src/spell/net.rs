@@ -301,6 +301,11 @@ fn on_spell_learned(
                 l.multicast.refill_due = true;
             }
         }
+        // The registrar names the spell ahead of its companion and unbooked exits (`0x542699`); before our object exists the init's book update does.
+        if let Some(spells) = l.spells.as_deref().filter(|_| me.is_some()) {
+            l.book
+                .name_unlisted(spell_id, spells, &l.summons.0, &mut l.ui);
+        }
         // The add's companion arm, its line and `COMPANION_LEARNED` (`0x5426a5`); before our object exists the spell waits in the buffer its init replays (`0x6e7de0`).
         match me.map(|me| race_class_of(&me.0)) {
             Some(me) => companion_add(&mut l, me, spell_id),

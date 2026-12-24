@@ -234,6 +234,11 @@ impl BaseArm {
         self.latch = Some(anim);
     }
 
+    /// The latch let go ahead of its anim's end.
+    pub(super) fn drop_latch(&mut self) {
+        self.latch = None;
+    }
+
     /// The latched kit anim.
     pub(crate) fn latch(&self) -> Option<u16> {
         self.latch

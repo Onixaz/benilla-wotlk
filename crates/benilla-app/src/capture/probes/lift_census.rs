@@ -5,7 +5,7 @@
 //!
 //! - `state`: `lift`/`taxi` (armed), `seed` (a type-11 waiting for its keyframe catalog), `bare`
 //!   (anchored, no drive), `parked` (no anchor).
-//! - `vis`/`inh`: the root's [`Visibility`] and the propagated [`InheritedVisibility`]; `hidden=`
+//! - `vis`/`inh`: the root's [`Visibility`] and what its hierarchy leaves of it; `hidden=`
 //!   counts transports the tick never showed or judged off the live [`CurrentMap`] (`map=`).
 //! - `meshes`: render descendants of the whole subtree.
 //!
@@ -14,7 +14,6 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::EntityKind;
-use bevy::camera::visibility::InheritedVisibility;
 use bevy::prelude::*;
 
 use super::ProbeClock;
@@ -61,7 +60,6 @@ type CensusQuery = (
     Option<&'static TransportAnchor>,
     Has<ElevatorSeed>,
     Option<&'static Visibility>,
-    Option<&'static InheritedVisibility>,
     Option<&'static Children>,
     Has<VisualAttached>,
 );
@@ -73,7 +71,8 @@ fn fire_lift_census(
     time: ProbeClock,
     current_map: Option<Res<CurrentMap>>,
     body: Query<&Transform, With<SelfPlayer>>,
-    entities: Query<CensusQuery>,
+    entities: Query<(Entity, CensusQuery)>,
+    shown: benilla_world::scene_draw::SceneShown,
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
 ) {
@@ -90,8 +89,8 @@ fn fire_lift_census(
 
     let mut rows: Vec<(bool, i64, String)> = Vec::new();
     let (mut hidden_n, mut unarmed_n, mut meshless_n) = (0u32, 0u32, 0u32);
-    for (guid, net, t, store, transport, anchor, seed, vis, inherited, kids, attached) in &entities
-    {
+    for (entity, (guid, net, t, store, transport, anchor, seed, vis, kids, attached)) in &entities {
+        let drawn = shown.shown(entity);
         let go_type = store.0.gameobject_type_id();
         // The GO types the reference's per-frame tick fires, plus anything carrying a transport
         // component, so a misread type field still lists.
@@ -108,7 +107,7 @@ fn fire_lift_census(
             (None, Some(_), false) => "bare",
             (None, None, _) => "parked",
         };
-        let hidden = vis == Some(&Visibility::Hidden) || inherited.is_some_and(|i| !i.get());
+        let hidden = !drawn;
         let mesh_n = render_descendants(entity_children(kids), &children, &meshes);
         if hidden {
             hidden_n += 1;
@@ -139,7 +138,7 @@ fn fire_lift_census(
                 cycle.map_or_else(|| "-".into(), |c| c.to_string()),
                 sample.map_or(0, |s| u8::from(s.moving)),
                 vis.map_or_else(|| "absent".into(), |v| format!("{v:?}")),
-                inherited.map_or(0, |i| u8::from(i.get())),
+                u8::from(drawn),
                 u8::from(attached),
                 wow[0],
                 wow[1],

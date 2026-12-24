@@ -285,9 +285,9 @@ fn draw_weapon_trails(
         Entity,
         &mut WeaponTrail,
         &GlobalTransform,
-        &InheritedVisibility,
         &benilla_world::model_fade::ParentModel,
     )>,
+    shown: benilla_world::scene_draw::SceneShown,
 ) {
     let Ok(cam) = world_cam.single() else {
         return;
@@ -296,7 +296,7 @@ fn draw_weapon_trails(
     // colour.
     let scene = lighting.as_deref().map_or([1.0; 3], |l| l.ambient);
     let now_ms = time.elapsed().as_millis() as u32;
-    for (entity, mut trail, prop, vis, wearer) in &mut trails {
+    for (entity, mut trail, prop, wearer) in &mut trails {
         // Checked through `&` first, so an idle weapon is not marked changed.
         if trail.swing.is_none() {
             continue;
@@ -319,7 +319,7 @@ fn draw_weapon_trails(
         };
         // The visibility gate is benilla's, not the reference's: a hidden prop has no blade on
         // screen. The swing keeps ageing so it does not resume mid-arc when shown.
-        if !vis.get() || strip.len() < 2 {
+        if !shown.drawn(entity) || strip.len() < 2 {
             continue;
         }
         let anchor = {

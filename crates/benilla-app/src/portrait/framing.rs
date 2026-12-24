@@ -1,15 +1,14 @@
 //! Booth camera placement. Both families use the model's own authored camera and fit nothing:
 //!
-//! - [`frame`]: a round portrait, `cameraLookup[0]` verbatim; a camera-less model gets a heuristic
-//!   head closeup at [`head_anchor`].
-//! - [`body_frame`]: a `<PlayerModel>` pane, raw `cameras[1]` verbatim, else the client's fixed
+//! - [`frame`]: a round portrait, `cameraLookup[0]` verbatim, else the client's whole-body view.
+//! - [`body_frame`]: a `<PlayerModel>` pane, `cameraLookup[1]` verbatim, else the client's fixed
 //!   rig.
 
-use bevy::camera::{CameraProjection, PerspectiveProjection, Projection, SubCameraView};
+use bevy::camera::{CameraProjection, Projection, SubCameraView};
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 
-/// Vertical FOV (radians, about 29°) of the heuristic camera for a camera-less model.
+/// Vertical FOV (radians, about 29°) a booth camera holds before its first bake aims it.
 pub(super) const PORTRAIT_FOV: f32 = 0.5;
 
 /// The aspect the client's portrait bake feeds its projection: exactly 1.0 on every screen, so
@@ -201,18 +200,17 @@ impl CameraProjection for WowPortraitProjection {
 /// A display id's framing inputs ([`Creatures::display_anchors`]), model-local at scale 1: the
 /// reference bakes with the root scale reset.
 pub(crate) struct PortraitAnchors {
-    /// The round portrait's authored camera, `cameraLookup[0]`; `None` uses the heuristic fields.
+    /// The round portrait's authored camera, `cameraLookup[0]`; `None` frames [`Self::stand_sphere`].
     pub(crate) camera: Option<benilla_assets::PortraitCamera>,
-    /// The body pane's authored camera, raw index 1; `None` uses [`body_frame`]'s fixed rig.
+    /// The portrait camera is listed but was rejected ([`frame`]).
+    pub(crate) camera_rejected: bool,
+    /// The body pane's authored camera, `cameraLookup[1]`; `None` uses [`body_frame`]'s fixed rig.
     pub(crate) pane_camera: Option<benilla_assets::PortraitCamera>,
     /// The MD20 header bbox centre, the fixed pane camera's look-at target.
     pub(crate) bbox_center: Vec3,
-    /// The bind-pose head anchor ([`head_anchor`]) the heuristic framing aims at.
-    pub(crate) head: Option<Vec3>,
-    /// Neck height (the follow-camera pivot), the heuristic's size and head-less fallback.
-    pub(crate) pivot_height: f32,
-    /// Footprint radius, a size hint for the heuristic standoff.
-    pub(crate) ground_radius: f32,
+    /// The Stand sequence's bounding sphere, `(centre, radius)`; zero for a model with no sequence,
+    /// as `0x82d11d` leaves it.
+    pub(crate) stand_sphere: (Vec3, f32),
 }
 
 /// A bone's bind-pose position in Bevy space: the rest skeleton is pure translations, so summing
@@ -242,69 +240,92 @@ pub(crate) fn attachment_point(
     Some(bind_bone_global(skeleton, a.bone)? + a.offset)
 }
 
-/// A model's bind-pose head anchor in Bevy space: the head key bone's pivot (KeyBoneID 6), else
-/// the helm attachment (id 11).
-pub(crate) fn head_anchor(
-    skeleton: &benilla_assets::ModelSkeleton,
-    attachments: &[benilla_assets::ModelAttachment],
-) -> Option<Vec3> {
-    if let Some(head) = skeleton.head_bone {
-        return bind_bone_global(skeleton, head);
+/// The camera-less portrait's diagonal fov, the literal at `0xa2419c`.
+const WHOLE_BODY_FOV: f32 = 1.57;
+/// Its standoff in Stand sphere radii, the literal at `0xa241a0`.
+const WHOLE_BODY_RADII: f32 = 1.7;
+
+/// The projection a portrait with a rejected camera is baked through. The reference sets neither
+/// view nor projection for one (`0x4bf0c0` returns on a null camera), so the interface's stay:
+/// orthographic, one yard square from the model's origin, WoW `+X` right and `+Y` up, seen from
+/// above. Its near is 500 and its far -500, so the *lowest* surface wins the depth test.
+#[derive(Clone, Copy, Debug)]
+struct LeftoverUiProjection;
+
+impl LeftoverUiProjection {
+    const DEPTH: f32 = 500.0;
+
+    fn transform() -> Transform {
+        let bevy = benilla_assets::coords::wow_to_bevy;
+        Transform::from_translation(bevy([0.0, 0.0, Self::DEPTH]))
+            .looking_to(bevy([0.0, 0.0, -1.0]), bevy([0.0, 1.0, 0.0]))
     }
-    attachments
-        .iter()
-        .find(|a| a.id == 11)
-        .and_then(|a| Some(bind_bone_global(skeleton, a.bone)? + a.offset))
 }
 
-/// Heuristic camera yaw off the model's front (radians, about +Y), a slight three-quarter view.
-const PORTRAIT_YAW: f32 = 0.42;
-/// Heuristic framed height as a fraction of the neck-pivot height.
-const WINDOW_OF_PIVOT: f32 = 0.34;
-/// Heuristic framed-height clamp (model-local yards), so a whelp fills the circle and a
-/// devilsaur's head fits.
-const WINDOW_MIN: f32 = 0.55;
-const WINDOW_MAX: f32 = 1.1;
+impl CameraProjection for LeftoverUiProjection {
+    fn get_clip_from_view(&self) -> Mat4 {
+        // Bevy keeps the greater depth, and this one grows away from the eye.
+        Mat4::orthographic_rh(0.0, 1.0, 0.0, 1.0, 0.0, 2.0 * Self::DEPTH)
+    }
 
-/// The round portrait's camera rig: the model's authored camera verbatim (`lookAt` with up rolled
-/// about the view axis) through [`WowPortraitProjection`] at [`PORTRAIT_ASPECT`]. A camera-less
-/// model gets a three-quarter head closeup sized by its height, with a footprint floor so a
-/// long-bodied quadruped does not crop to its nose.
+    fn get_clip_from_view_for_sub(&self, _sub_view: &SubCameraView) -> Mat4 {
+        self.get_clip_from_view()
+    }
+
+    fn update(&mut self, _width: f32, _height: f32) {}
+
+    fn far(&self) -> f32 {
+        2.0 * Self::DEPTH
+    }
+
+    fn get_frustum_corners(&self, z_near: f32, z_far: f32) -> [Vec3A; 8] {
+        let (n, f) = (-z_near.abs(), -z_far.abs());
+        [
+            Vec3A::new(1.0, 0.0, n),
+            Vec3A::new(1.0, 1.0, n),
+            Vec3A::new(0.0, 1.0, n),
+            Vec3A::new(0.0, 0.0, n),
+            Vec3A::new(1.0, 0.0, f),
+            Vec3A::new(1.0, 1.0, f),
+            Vec3A::new(0.0, 1.0, f),
+            Vec3A::new(0.0, 0.0, f),
+        ]
+    }
+}
+
+/// The round portrait's camera rig (`0x619580`): the model's authored camera verbatim (`lookAt`
+/// with up rolled about the view axis) through [`WowPortraitProjection`] at [`PORTRAIT_ASPECT`].
+/// A model that lists no camera is seen whole, from in front of its Stand sphere (`0x619715`),
+/// and one whose camera the loader rejected through [`LeftoverUiProjection`].
 pub(super) fn frame(a: &PortraitAnchors) -> (Transform, Projection) {
-    if let Some(cam) = a.camera {
-        let fwd = (cam.target - cam.eye).normalize_or_zero();
-        let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
+    if a.camera_rejected {
         return (
-            Transform::from_translation(cam.eye).looking_at(cam.target, up),
-            Projection::custom(WowPortraitProjection {
-                fov: cam.fov,
-                near: cam.near,
-                far: cam.far,
-                // The client's bake aspect, and our sampling region is square too.
-                aspect: PORTRAIT_ASPECT,
-            }),
+            LeftoverUiProjection::transform(),
+            Projection::custom(LeftoverUiProjection),
         );
     }
-    // No bounds: a generic humanoid neck height.
-    let neck = if a.pivot_height > 0.01 {
-        a.pivot_height
-    } else {
-        1.8
-    };
-    let target = a.head.unwrap_or(Vec3::new(0.0, 1.05 * neck, 0.0));
-    let window = (WINDOW_OF_PIVOT * neck)
-        .max(0.9 * a.ground_radius)
-        .clamp(WINDOW_MIN, WINDOW_MAX);
-    let dist = (window * 0.5) / (PORTRAIT_FOV * 0.5).tan();
-    // Orbit the front axis by the three-quarter yaw, eye level with the head.
-    let offset = Quat::from_rotation_y(PORTRAIT_YAW) * Vec3::new(0.0, 0.0, -dist);
+    let cam = a.camera.unwrap_or_else(|| {
+        let (center, radius) = a.stand_sphere;
+        benilla_assets::PortraitCamera {
+            eye: center
+                + benilla_assets::coords::wow_to_bevy([WHOLE_BODY_RADII * radius, 0.0, 0.0]),
+            target: center,
+            roll: 0.0,
+            fov: WHOLE_BODY_FOV,
+            near: PANE_FIXED_NEAR,
+            far: PANE_FIXED_FAR,
+        }
+    });
+    let fwd = (cam.target - cam.eye).normalize_or_zero();
+    let up = Quat::from_axis_angle(fwd, cam.roll) * Vec3::Y;
     (
-        Transform::from_translation(target + offset).looking_at(target, Vec3::Y),
-        Projection::from(PerspectiveProjection {
-            fov: PORTRAIT_FOV,
-            near: 0.02,
-            far: 100.0,
-            ..default()
+        Transform::from_translation(cam.eye).looking_at(cam.target, up),
+        Projection::custom(WowPortraitProjection {
+            fov: cam.fov,
+            near: cam.near,
+            far: cam.far,
+            // The client's bake aspect, and our sampling region is square too.
+            aspect: PORTRAIT_ASPECT,
         }),
     )
 }
@@ -321,9 +342,9 @@ pub(super) fn pane_model_scale(display_aspect: f32) -> f32 {
     ((REF * REF + 1.0) / (display_aspect * display_aspect + 1.0)).sqrt()
 }
 
-/// The eye (WoW model space) of the client's fixed pane camera for a model with fewer than two
-/// cameras: the literals 5.5555558 and 2.4166667, aimed at the bbox centre with no normalization,
-/// so a small model renders small.
+/// The eye (WoW model space) of the client's fixed pane camera for a model with no pane camera: the
+/// literals 5.5555558 and 2.4166667, aimed at the bbox centre with no normalization, so a small
+/// model renders small.
 const PANE_FIXED_EYE_WOW: [f32; 3] = [200.0 / 36.0, 0.0, 87.0 / 36.0];
 /// The fixed camera's diagonal fov (radians); also the fov the pipeline-warm pass compiles with.
 pub(super) const PANE_FIXED_FOV: f32 = 0.5;
@@ -331,7 +352,7 @@ pub(super) const PANE_FIXED_FOV: f32 = 0.5;
 const PANE_FIXED_NEAR: f32 = 1.0 / 36.0;
 const PANE_FIXED_FAR: f32 = 5000.0;
 
-/// A `<PlayerModel>` pane's camera rig, the widget's own: the model's raw camera index 1 (the
+/// A `<PlayerModel>` pane's camera rig, the widget's own: the model's `cameraLookup[1]` (the
 /// "characterinfo" camera), else the fixed rig; no fit, no bone, no normalization. Panes look
 /// normalized only because each model's standoff is authored (eye x: GnomeFemale 2.16, HumanMale
 /// 3.66, TaurenMale 4.43, Boar 4.86). Yaw is the caller's, on the model root, as
@@ -359,7 +380,7 @@ pub(super) fn pane_root_scale(a: &PortraitAnchors, display_aspect: f32) -> f32 {
     }
 }
 
-/// The camera a body pane renders through: authored `cameras[1]`, else the fixed rig.
+/// The camera a body pane renders through: authored `cameraLookup[1]`, else the fixed rig.
 pub(super) fn pane_camera(a: &PortraitAnchors) -> benilla_assets::PortraitCamera {
     a.pane_camera.unwrap_or(benilla_assets::PortraitCamera {
         eye: benilla_assets::coords::wow_to_bevy(PANE_FIXED_EYE_WOW),
@@ -390,6 +411,7 @@ pub(crate) fn pane_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::camera::primitives::Sphere;
 
     /// Perspective-divided clip-space XY of a model-local point through a rig.
     fn ndc(transform: &Transform, proj: &WowPortraitProjection, p: Vec3) -> Vec2 {
@@ -418,17 +440,16 @@ mod tests {
         bbox_center: Vec3,
     ) -> PortraitAnchors {
         PortraitAnchors {
-            // The heuristic fields are populated so a pane rig that reads them fails these tests.
+            // The portrait's fields are populated so a pane rig that reads them fails these tests.
             camera: Some(cam(
                 [0.6335, -0.3879, 1.8867],
                 [0.0627, 0.0343, 1.8636],
                 0.785,
             )),
+            camera_rejected: false,
             pane_camera,
             bbox_center,
-            head: Some(Vec3::new(0.0, 1.75, 0.0)),
-            pivot_height: 1.90,
-            ground_radius: 0.35,
+            stand_sphere: (Vec3::new(0.0, 0.95, 0.0), 1.2),
         }
     }
 
@@ -503,6 +524,66 @@ mod tests {
                 w[1].1
             );
         }
+    }
+
+    /// `0x619715`: the eye is 1.7 Stand radii in front of the sphere's centre, on its level.
+    #[test]
+    fn a_camera_less_portrait_shows_the_whole_stand_sphere() {
+        let mut a = anchors_with(None, Vec3::ZERO);
+        a.camera = None;
+        let (transform, projection) = frame(&a);
+        // Models face WoW +X, which is Bevy -Z.
+        assert!(
+            transform
+                .translation
+                .distance(Vec3::new(0.0, 0.95, -1.7 * 1.2))
+                < 1e-5
+        );
+        assert!(transform.forward().dot(Vec3::Z) > 0.9999);
+        let want = WowPortraitProjection {
+            fov: 1.57,
+            near: 1.0 / 36.0,
+            far: 5000.0,
+            aspect: 1.0,
+        };
+        assert_eq!(projection.get_clip_from_view(), want.get_clip_from_view());
+
+        // A sequence with zero bounds, as some effect models have, still gives a finite view.
+        a.stand_sphere = (Vec3::ZERO, 0.0);
+        assert!(frame(&a).0.is_finite());
+    }
+
+    /// The interface's view: a yard square at the origin, `+X` right, `+Y` up, the lowest in front.
+    #[test]
+    fn a_rejected_portrait_camera_leaves_the_interfaces_view() {
+        let mut a = anchors_with(None, Vec3::ZERO);
+        a.camera = None;
+        a.camera_rejected = true;
+        let (transform, projection) = frame(&a);
+        let clip = projection.get_clip_from_view() * transform.to_matrix().inverse();
+        let at = |p: [f32; 3]| clip.project_point3(benilla_assets::coords::wow_to_bevy(p));
+        let near = |a: Vec2, b: Vec2| a.distance(b) < 1e-4;
+        assert!(near(at([0.0, 0.0, 0.0]).xy(), Vec2::new(-1.0, -1.0)));
+        assert!(near(at([1.0, 0.0, 0.0]).xy(), Vec2::new(1.0, -1.0)));
+        assert!(near(at([0.0, 1.0, 0.0]).xy(), Vec2::new(-1.0, 1.0)));
+        let (low, high) = (at([0.5, 0.5, 0.2]).z, at([0.5, 0.5, 1.5]).z);
+        assert!((0.0..=1.0).contains(&low) && (0.0..=1.0).contains(&high));
+        assert!(low > high, "Bevy keeps the greater depth: {low} vs {high}");
+
+        // Bevy culls by the frustum it derives from the same matrix.
+        let frustum = projection.compute_frustum(&GlobalTransform::from(transform));
+        let seen = |p: [f32; 3]| {
+            let center = Vec3A::from(benilla_assets::coords::wow_to_bevy(p));
+            frustum.intersects_sphere(
+                &Sphere {
+                    center,
+                    radius: 0.1,
+                },
+                true,
+            )
+        };
+        assert!(seen([0.5, 0.5, 0.0]) && seen([0.5, 0.5, 5.0]) && seen([0.5, 0.5, -5.0]));
+        assert!(!seen([-0.5, 0.5, 0.0]) && !seen([0.5, 1.5, 0.0]));
     }
 
     /// Only the look-at target moves with the model; the eye stays put.

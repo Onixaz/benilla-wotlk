@@ -83,6 +83,10 @@ pub struct LiquidMesh {
     /// WMO only: the MLIQ header's `materialId`, an index into the root's MOMT, whose `diffColor`
     /// is the reference's interior water body colour. `None` on the ADT path.
     pub material_id: Option<u16>,
+    /// An ADT layer's stored height range (`+0x28`, `+0x2c`): the MCLQ header's (`0x7c5857`) or
+    /// the MH2O instance's (`0x7c5a0f`), the cull box z (`0x7cde80`) and sphere (`0x7ce520`);
+    /// `None` on a WMO pool.
+    pub height_range: Option<[f32; 2]>,
     pub kind: LiquidKind,
 }
 
@@ -124,8 +128,10 @@ struct Grid<'a> {
     depth: &'a dyn Fn(usize) -> u8,
     texcoord: &'a dyn Fn(usize) -> [u16; 2],
     format: VertexFormat,
-    /// The fill for a vertex whose height is the dry sentinel.
+    /// The fill for a vertex whose height is the dry sentinel; the layer's stored minimum (`+0x28`).
     min_height: f32,
+    /// The layer's stored maximum height (`+0x2c`).
+    max_height: f32,
 }
 
 /// Mesh one ADT liquid at the MCNK header's raw WoW `position`; `None` when no cell is wet or the
@@ -210,6 +216,7 @@ fn build_grid_mesh(
         indices,
         liquid_type,
         material_id: None, // ADT liquid has no MOMT to index
+        height_range: Some([grid.min_height, grid.max_height]),
         kind,
     })
 }
@@ -263,6 +270,7 @@ pub(crate) fn build_mclq_mesh(
             texcoord: &texcoord,
             format,
             min_height: mclq.min_height,
+            max_height: mclq.max_height,
         },
         position,
         liquid_type,
@@ -297,6 +305,7 @@ pub(crate) fn build_mh2o_mesh(
             texcoord: &texcoord,
             format: VertexFormat::from_raw(u32::from(inst.vertex_format)),
             min_height: inst.min_height,
+            max_height: inst.max_height,
         },
         position,
         u32::from(inst.liquid_type),

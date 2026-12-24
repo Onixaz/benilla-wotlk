@@ -309,7 +309,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
     s.run("ToggleSpellBook(BOOKTYPE_SPELL)").unwrap();
     s.resolve();
 
-    // Drag Fireball off its book button (press → past the 4px threshold → the payload is up).
+    // Drag Fireball off its book button (press → past the threshold → the payload is up).
     let (l, r, t, b) = (
         s.eval::<f32>("return SpellButton1:GetLeft()").unwrap(),
         s.eval::<f32>("return SpellButton1:GetRight()").unwrap(),
@@ -741,7 +741,7 @@ fn an_idle_dock_stops_rewriting_the_tab_alpha_every_frame() {
 
     let alpha: f64 = s.eval("return ChatFrame1Tab:GetAlpha()").unwrap();
     assert!(
-        (alpha - 0.42).abs() < 1e-6,
+        (alpha - 107.0 / 255.0).abs() < 1e-6,
         "a settled dock must not rewrite its tab alpha — got {alpha}"
     );
 }
@@ -779,6 +779,30 @@ fn hovering_the_dock_still_reveals_the_tabs() {
         s.eval::<bool>("return ChatFrame1Tab:IsVisible()").unwrap() && (alpha - 1.0).abs() < 1e-6,
         "a stationary hover past CHAT_TAB_SHOW_DELAY reveals the selected tab at full alpha — got {alpha}"
     );
+}
+
+/// The tab's HIGHLIGHT layer (`ChatTabTemplate`, `FloatingChatFrame.xml:348`) draws only while the
+/// mouse is on the tab (`0x490938`, `0x4909d5`).
+#[test]
+fn a_chat_tab_draws_its_highlight_only_under_the_mouse() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = chat_frame();
+    let (x, y): (f32, f32) = s.eval("return ChatFrame1Tab:GetCenter()").unwrap();
+    let mut highlights = |x: f32, y: f32| {
+        s.mouse_move(x, y);
+        s.resolve();
+        s.extract()
+            .iter()
+            .filter(|q| s.quad_owner_name(q.target).as_deref() == Some("ChatFrame1Tab"))
+            .filter(|q| {
+                matches!(&q.content, QuadContent::Texture { path: Some(p), .. }
+                    if p.contains("ChatFrameTab-Highlight"))
+            })
+            .count()
+    };
+    assert_eq!(highlights(1500.0, 850.0), 0, "far from the dock");
+    assert_eq!(highlights(x, y), 3, "on the tab: left, middle and right");
+    assert_eq!(highlights(1500.0, 850.0), 0, "and away again");
 }
 
 /// At the bottom, `ChatFrame_OnUpdate` only hides a lit flash and returns

@@ -260,6 +260,9 @@ pub(crate) fn clear_target_in_world(world: &mut World) {
 /// Drain the chat layer's `/target <name>` asks, each a setter step; an unheld pick's sound goes
 /// through the VM's sound queue, as the Lua path's does.
 pub(crate) fn target_by_name_requests(world: &mut World) {
+    if super::nothing_asked::<by_name::TargetByNameRequest>(world) {
+        return;
+    }
     while by_name_step(world, target_by_name_step) {}
 }
 
@@ -284,6 +287,9 @@ fn target_by_name_step(
 
 /// Drain the chat layer's `/assist [name]` asks, each a setter step.
 pub(crate) fn assist_requests(world: &mut World) {
+    if super::nothing_asked::<by_name::AssistRequest>(world) {
+        return;
+    }
     while by_name_step(world, assist_step) {}
 }
 
@@ -1862,6 +1868,103 @@ mod tests {
             Some(FAR_ENEMY),
             "possessed unit supplies the 41 yd range and cone origin"
         );
+    }
+
+    /// The directional walk passes over a body the last scene cull left out (`0x519019` asks
+    /// `0x77f0b0` for the byte `0x7930ee` sets and `0x79314a` clears on a kept one), and takes it
+    /// again once a cull keeps it.
+    #[test]
+    fn target_direction_skips_a_body_the_scene_cull_left_out() {
+        use crate::net::{Guid, NetEntity, ObjectStore, SelfGuid, SelfPlayer};
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
+        };
+        use benilla_world::scene_list::{SceneAnimLinked, SceneBounds, SceneKept};
+        use bevy::ecs::system::RunSystemOnce;
+
+        const ME: u64 = 0x10;
+        const MOB: u64 = 0xF130_0000_0100_0001;
+        let mut world = script_world();
+        world.insert_resource(SelfGuid(Some(ME)));
+        crate::scene_keys::init_cull(&mut world);
+        let camera = Transform::from_xyz(0.0, 2.0, 10.0).looking_to(Vec3::NEG_Z, Vec3::Y);
+        world.spawn((
+            Camera::default(),
+            Projection::default(),
+            camera,
+            GlobalTransform::from(camera),
+            benilla_world::view::WorldCamera,
+        ));
+        let side = |faction: u32, group: u32| FactionTemplate {
+            faction,
+            group_mask: 1 | group,
+            friend_group_mask: group,
+            enemy_group_mask: 14 ^ group,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        world.insert_resource(super::super::Factions::from_catalog(
+            FactionCatalog::from_rows(
+                std::collections::HashMap::from([(1, side(1, 2)), (2, side(2, 4))]),
+                std::collections::HashMap::new(),
+            ),
+        ));
+        let store = |kind: u32, faction: u32| {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, kind),
+                (FIELD_UNIT_FACTIONTEMPLATE, faction),
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_UNIT_MAXHEALTH, 100),
+            ]))
+        };
+        world.spawn((SelfPlayer, Guid(ME), Transform::default(), store(0x19, 1)));
+        let at = Transform::from_xyz(0.0, 0.0, -30.0);
+        let mob = world
+            .spawn((
+                NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(MOB),
+                at,
+                GlobalTransform::from(at),
+                Visibility::default(),
+                SceneAnimLinked::default(),
+                SceneBounds {
+                    bbox: [Vec3::splat(-1.0), Vec3::splat(1.0)],
+                    radius: 1.0,
+                },
+                store(0x09, 2),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(MOB, mob);
+        let pick = |world: &mut World, farclip: f32| {
+            world
+                .resource_mut::<benilla_world::view::ViewDistance>()
+                .farclip = farclip;
+            world
+                .run_system_once(crate::scene_keys::cull_scene_anim_list)
+                .expect("the scene cull runs");
+            world
+                .run_system_once(|mut select: ScriptSelect, mut ui: ResMut<UiEvents>| {
+                    select.target_direction_finished();
+                    select.clear_target(&mut ui);
+                    select.target_direction(0.0, 0.0, true, &mut ui);
+                })
+                .expect("the pick runs");
+            (
+                world.get::<SceneKept>(mob).expect("a scene body").0,
+                world.resource::<super::super::Selection>().guid,
+            )
+        };
+        assert_eq!(pick(&mut world, 500.0), (true, Some(MOB)), "in view");
+        assert_eq!(pick(&mut world, 20.0), (false, None), "past the far clip");
+        assert_eq!(pick(&mut world, 500.0), (true, Some(MOB)), "kept again");
     }
 
     /// `TargetTotem(slot)` (`0x5262e0`): targets the live totem guid in `slot`, held or out of

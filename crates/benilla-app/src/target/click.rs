@@ -58,6 +58,19 @@ pub(crate) fn act_on_right_click(world: &mut World) {
     }
 }
 
+/// The left click's virtual-item clear, ahead of its drop, its select and a pending cast's bind:
+/// an object's leg clears it (`0x527873` -> `0x527880`), terrain's under a location cast
+/// (`0x52783d` -> `0x52784a`, the bind at `0x52737a`) and the sky's (`0x527990`), which plain ground
+/// takes too, a held payload leaving terrain out of the pick (`0x4f76ae`, `0x4f9d83`). A focused
+/// plate's click runs the unit's straight (`0x4f78db` -> `0x5274f0`) and keeps it, but for a charmed
+/// player's, the sky's (`0x4f78b8`).
+pub(crate) fn clear_virtual_item_on_left_click(world: &mut World) {
+    if !self_charmed(world) && focused_plate_entity(world).is_some() {
+        return;
+    }
+    crate::ui_script::safe_world::lend(world, |script| script.clear_virtual_item_cursor());
+}
+
 /// The focused plate's unit entity (`[0xca1204]`, read at `0x4f78be`), `None` with no plate
 /// focused or no held unit for its guid.
 fn focused_plate_entity(world: &mut World) -> Option<Entity> {
@@ -1632,6 +1645,9 @@ pub struct Interact(pub Entity);
 
 /// Each [`Interact`], its object classified as a press over it would be, each its own setter step.
 pub(crate) fn act_on_interact(world: &mut World) {
+    if super::nothing_asked::<Interact>(world) {
+        return;
+    }
     while super::setter_system(world, interact_step) {}
 }
 
@@ -1716,6 +1732,13 @@ fn right_click_entity_step(
 /// select, no cursor and no walk but Use's. Each looks its object up by type, and the loot's asks
 /// for a unit, so a corpse object walked to is not looted.
 pub(super) fn act_on_arrival(world: &mut World) {
+    let owed = |a: &crate::player::Approach| a.arrived.is_some();
+    if !world
+        .get_resource::<crate::player::Approach>()
+        .is_some_and(owed)
+    {
+        return;
+    }
     crate::script_calls::raising_step(world, act_on_arrival_body);
 }
 
@@ -2246,8 +2269,12 @@ pub(crate) fn service_action(
 /// setter step. `ClearTarget()`, the last leg of the Esc chain (`UIParent.lua:1492`), is a script
 /// call and lands in call order ([`crate::script_calls`]).
 pub(crate) fn clear_target_requests(world: &mut World) {
-    while super::setter_system(world, arrival_step) {}
-    super::setter_system(world, deselect_asks_step);
+    if !super::nothing_asked::<ArrivalAttack>(world) {
+        while super::setter_system(world, arrival_step) {}
+    }
+    if !super::nothing_asked::<DeselectGuid>(world) {
+        super::setter_system(world, deselect_asks_step);
+    }
 }
 
 /// One [`ArrivalAttack`]'s select and swing; `false` when none is left.
@@ -4928,7 +4955,8 @@ mod tests {
     fn interact_unit_covers_token_name_go_mouseover_missing_and_taint() {
         use crate::net::NetEntity;
         use benilla_protocol::field::{
-            FIELD_GAMEOBJECT_BYTES_1, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_UNIT_NPC_FLAGS,
+            FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_GAMEOBJECT_BYTES_1, FIELD_OBJECT_ENTRY,
+            FIELD_OBJECT_TYPE, FIELD_UNIT_NPC_FLAGS,
         };
         use benilla_protocol::EntityKind;
         use benilla_ui::script::UiScript;
@@ -4936,6 +4964,7 @@ mod tests {
         const VENDOR_GUID: u64 = 0xF130_0000_0001_0001;
         const GOSSIP_GUID: u64 = 0xF130_0000_0002_0001;
         const CHEST_GUID: u64 = 0xF110_0000_0003_0001;
+        const CORPSE_GUID: u64 = 0xF101_0000_0000_0001;
 
         let (mut world, _me) = right_click_world();
         // Give `SelfPlayer` a transform and live store at origin so range & cursor checks pass.
@@ -5015,11 +5044,25 @@ mod tests {
                 ]),
             ))
             .id();
+        // Lootable corpse object at 2 yd.
+        let corpse = world
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Corpse,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Guid(CORPSE_GUID),
+                Transform::from_xyz(0.0, 0.0, 2.0),
+                store(&[(FIELD_OBJECT_TYPE, 0x81), (FIELD_CORPSE_DYNAMIC_FLAGS, 0x1)]),
+            ))
+            .id();
         {
             let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
             index.insert(VENDOR_GUID, vendor);
             index.insert(GOSSIP_GUID, gossip);
             index.insert(CHEST_GUID, chest);
+            index.insert(CORPSE_GUID, corpse);
         }
         {
             let mut names = world.resource_mut::<crate::names::NameCache>();
@@ -5106,6 +5149,17 @@ mod tests {
         assert!(rx
             .try_iter()
             .any(|c| matches!(c, ClientCommand::GameObjUse { guid } if guid == CHEST_GUID)));
+
+        // A tracked corpse is looted (`0x5277b0` takes any object type), and nothing is selected.
+        world.resource_mut::<MouseoverGuid>().0 = Some(CORPSE_GUID);
+        assert_eq!(
+            eval_opt(&mut world, r#"return InteractUnit("mouseover")"#),
+            Some(1)
+        );
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::Loot { guid } if guid == CORPSE_GUID)));
+        assert_eq!(world.resource::<Selection>().guid, Some(GOSSIP_GUID));
 
         // 5. Missing object and empty `"target"` return nil and send nothing.
         world.resource_mut::<Selection>().target = None;

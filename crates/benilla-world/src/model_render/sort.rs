@@ -9,8 +9,12 @@
 //! - Otherwise both are the section's sort centre, pushed along the view ray by its sort radius
 //!   (toward the eye for batch flag `0x1`, away for `0x2`), negated behind the eye.
 //!
+//! A model's ribbons and particles are elements of the same sort (`0x8226f9`, `0x821977`): the sort
+//! depth is the model's, the plane the emitter's own, and the element depth the emitter's origin's
+//! for particles, the model's for ribbons. A full tie draws batches, then ribbons, then particles.
+//!
 //! Bevy sorts `Transparent3d` by each draw's own bound centre, so after the queue this pass gives
-//! every M2 batch's item the distance its key ranks at: the model's or the batch's view depth,
+//! every M2 batch's and effect's item the distance its key ranks at: the model's or the batch's view depth,
 //! plus its rank inside the model in [`RANK_STEP`]s.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,10 +23,12 @@ use benilla_formats::{BatchSort, RenderSubmesh};
 use bevy::core_pipeline::core_3d::Transparent3d;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::render_phase::{sort_phase_system, ViewSortedRenderPhases};
+use bevy::render::render_phase::{sort_phase_system, DrawFunctions, ViewSortedRenderPhases};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::view::ExtractedView;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+
+use crate::particles::render::{DrawEffects, EffectMeta};
 
 /// Yards between two ranks inside one model: [`super::BATCH_ORDER_SORT_EPS`], over f32 noise at
 /// 500 yd and under the owner-last rung's 1-yd floor for the model's effects.
@@ -72,6 +78,26 @@ impl M2BatchSort {
     }
 }
 
+/// An effect draw's transparent key: [`M2BatchSort`] for a ribbon or a particle cloud.
+#[derive(Clone, Copy, Debug)]
+pub struct EffectSort {
+    /// The owning model instance, as [`M2BatchSort::group`].
+    pub group: u64,
+    /// The model origin, world space.
+    pub origin: Vec3,
+    /// Where the element depth is measured: the emitter's origin, or a ribbon's model's.
+    pub center: Vec3,
+    pub plane: i16,
+    pub kind: EffectKind,
+}
+
+/// The element type, the sort's tie-break after the depths; a batch draws before both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EffectKind {
+    Ribbon,
+    Particles,
+}
+
 /// [`M2BatchSort`] in the render world, its points in world space.
 #[derive(Clone, Copy, Debug)]
 struct ExtractedM2Sort {
@@ -81,6 +107,21 @@ struct ExtractedM2Sort {
     center: Vec3,
     /// The sort radius times the part's scale.
     radius: f32,
+    /// On a spherical billboard bone, the scaled WoW offset from the pivot, which [`Self::center`]
+    /// then holds, to the sort centre: X toward the eye, Y right, Z up ([`Self::center_in`]).
+    facing: Option<Vec3>,
+}
+
+impl ExtractedM2Sort {
+    /// The sort centre in the view `world_from_view`.
+    fn center_in(&self, world_from_view: &GlobalTransform) -> Vec3 {
+        self.facing.map_or(self.center, |o| {
+            self.center
+                + world_from_view.back() * o.x
+                + world_from_view.right() * o.y
+                + world_from_view.up() * o.z
+        })
+    }
 }
 
 /// The visible M2 batches' keys by main-world entity: a mesh has no render-world entity of its
@@ -108,7 +149,9 @@ fn extract_m2_sort(
         let (origin, center) = match sort.origin {
             SortOrigin::Part => (
                 transform.translation(),
-                transform.transform_point(benilla_assets::coords::wow_to_bevy(sort.key.center)),
+                transform.transform_point(benilla_assets::coords::wow_to_bevy(
+                    sort.key.billboard_pivot.unwrap_or(sort.key.center),
+                )),
             ),
             // A card's mesh is centred on its pivot: its centre is the part's position.
             SortOrigin::Fixed(origin) => (origin, transform.translation()),
@@ -128,6 +171,10 @@ fn extract_m2_sort(
                 origin,
                 center,
                 radius: sort.key.radius * scale,
+                facing: sort
+                    .key
+                    .billboard_pivot
+                    .map(|p| (Vec3::from(sort.key.center) - Vec3::from(p)) * scale),
             },
         );
     }
@@ -138,22 +185,24 @@ struct Ranked {
     item: usize,
     group: u64,
     sort_depth: f32,
-    plane: i8,
+    plane: i16,
     depth: f32,
+    /// `None` for a batch.
+    kind: Option<EffectKind>,
     layer: u16,
     index: u16,
 }
 
-/// Rewrite the M2 batches' distances in every view's transparent phase before it sorts.
+/// Rewrite the M2 batches' and their models' effects' distances in every view's transparent phase before it sorts.
 fn order_m2_transparent(
     views: Query<&ExtractedView>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
     sorts: Res<M2Sorts>,
+    effects: Res<EffectMeta>,
+    draw_functions: Res<DrawFunctions<Transparent3d>>,
     mut ranked: Local<Vec<Ranked>>,
 ) {
-    if sorts.0.is_empty() {
-        return;
-    }
+    let effect_fn = draw_functions.read().get_id::<DrawEffects>();
     for view in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
@@ -162,21 +211,37 @@ fn order_m2_transparent(
         let eye = view.world_from_view.translation();
         ranked.clear();
         for (i, item) in phase.items.iter().enumerate() {
+            if Some(item.draw_function) == effect_fn {
+                if let Some((s, bias)) = effects.sort_of(item.batch_range.start) {
+                    ranked.push(Ranked {
+                        item: i,
+                        group: s.group,
+                        sort_depth: rangefinder.distance(&s.origin) + bias,
+                        plane: s.plane,
+                        depth: s.center.distance_squared(eye),
+                        kind: Some(s.kind),
+                        layer: 0,
+                        index: 0,
+                    });
+                }
+                continue;
+            }
             let Some(s) = sorts.0.get(&item.entity.1) else {
                 continue;
             };
+            let center = s.center_in(&view.world_from_view);
             let (sort_depth, depth) = if s.key.model_depth {
                 (
                     rangefinder.distance(&s.origin),
-                    s.center.distance_squared(eye),
+                    center.distance_squared(eye),
                 )
             } else {
                 // The push runs along the eye ray through the centre.
-                let ray = (s.center - eye).normalize_or_zero();
+                let ray = (center - eye).normalize_or_zero();
                 let pushed = match s.key.push {
-                    1 => s.center - ray * s.radius,
-                    2 => s.center + ray * s.radius,
-                    _ => s.center,
+                    1 => center - ray * s.radius,
+                    2 => center + ray * s.radius,
+                    _ => center,
                 };
                 let d = rangefinder.distance(&pushed);
                 (d, -d)
@@ -185,8 +250,9 @@ fn order_m2_transparent(
                 item: i,
                 group: s.group,
                 sort_depth,
-                plane: s.key.priority_plane,
+                plane: s.key.priority_plane.into(),
                 depth,
+                kind: None,
                 layer: s.key.material_layer,
                 index: s.key.index,
             });
@@ -198,7 +264,7 @@ fn order_m2_transparent(
 }
 
 /// Order `ranked` and hand each item its distance: the reference's order inside one sort depth of
-/// one model is plane, element depth farther first, layer, index, and each run of one model at one
+/// one model is plane, element depth farther first, element type, layer, index, and each run of one model at one
 /// sort depth draws in it a [`RANK_STEP`] apart. Distances grow toward the eye, so ascending is
 /// back to front.
 fn assign(ranked: &mut [Ranked], mut set: impl FnMut(usize, f32)) {
@@ -208,6 +274,7 @@ fn assign(ranked: &mut [Ranked], mut set: impl FnMut(usize, f32)) {
             .then(a.sort_depth.total_cmp(&b.sort_depth))
             .then(a.plane.cmp(&b.plane))
             .then(b.depth.total_cmp(&a.depth))
+            .then(a.kind.cmp(&b.kind))
             .then(a.layer.cmp(&b.layer))
             .then(a.index.cmp(&b.index))
     });
@@ -249,6 +316,7 @@ mod tests {
             model_depth: true,
             priority_plane: 6,
             center: [0.0; 3],
+            billboard_pivot: None,
             radius: 1.0,
             push: 0,
             material_layer: 0,
@@ -295,13 +363,21 @@ mod tests {
         assert_eq!((s.group, s.origin), (7, Vec3::new(1.0, 2.0, 3.0)));
     }
 
-    fn item(item: usize, group: u64, sort_depth: f32, plane: i8, depth: f32, index: u16) -> Ranked {
+    fn item(
+        item: usize,
+        group: u64,
+        sort_depth: f32,
+        plane: i16,
+        depth: f32,
+        index: u16,
+    ) -> Ranked {
         Ranked {
             item,
             group,
             sort_depth,
             plane,
             depth,
+            kind: None,
             layer: 0,
             index,
         }
@@ -335,6 +411,69 @@ mod tests {
             item(2, 1, -50.0, 2, 9.0, 2),
         ]);
         assert!(d[1] < d[2] && d[2] < d[0], "{d:?}");
+    }
+
+    fn effect(item_: usize, plane: i16, depth: f32, kind: EffectKind) -> Ranked {
+        Ranked {
+            kind: Some(kind),
+            ..item(item_, 1, -50.0, plane, depth, 0)
+        }
+    }
+
+    /// `BE_ScryingOrb`: the fire (plane -1) draws before the Mod2x glass (plane 0) that darkens
+    /// it, and the glows on the glass's own plane go by depth.
+    #[test]
+    fn an_effect_draws_by_its_plane_among_the_batches() {
+        let d = order(vec![
+            effect(0, -1, 4.0, EffectKind::Particles),
+            item(1, 1, -50.0, 0, 4.0, 1),
+            effect(2, 0, 1.0, EffectKind::Particles),
+            effect(3, 0, 9.0, EffectKind::Particles),
+        ]);
+        assert!(d[0] < d[3] && d[3] < d[1] && d[1] < d[2], "{d:?}");
+    }
+
+    /// `BE_ScryingOrb`'s ball has its sort centre 0.11 yd ahead of its billboard pivot, so from any
+    /// side it is nearer than the emitters at the pivot.
+    #[test]
+    fn a_billboards_sort_centre_turns_with_the_view() {
+        let pivot = Vec3::new(3.0, 1.5, -2.0);
+        let s = ExtractedM2Sort {
+            key: BatchSort {
+                model_depth: true,
+                priority_plane: 0,
+                center: [0.112, 0.0, 1.481],
+                billboard_pivot: Some([0.0, 0.0, 1.481]),
+                radius: 0.343,
+                push: 0,
+                material_layer: 0,
+                index: 1,
+                projected: false,
+            },
+            group: 1,
+            origin: Vec3::ZERO,
+            center: pivot,
+            radius: 0.343,
+            facing: Some(Vec3::new(0.112, 0.0, 0.0)),
+        };
+        for eye in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::new(1.0, 0.8, -1.0)] {
+            let eye = pivot + eye * 4.0;
+            let view =
+                GlobalTransform::from(Transform::from_translation(eye).looking_at(pivot, Vec3::Y));
+            let nearer = pivot.distance(eye) - s.center_in(&view).distance(eye);
+            assert!((nearer - 0.112).abs() < 1e-4, "{eye}: {nearer}");
+        }
+    }
+
+    /// A full tie draws the batch, then the ribbon, then the particles.
+    #[test]
+    fn a_full_tie_draws_by_element_type() {
+        let d = order(vec![
+            effect(0, 0, 4.0, EffectKind::Particles),
+            effect(1, 0, 4.0, EffectKind::Ribbon),
+            item(2, 1, -50.0, 0, 4.0, 7),
+        ]);
+        assert!(d[2] < d[1] && d[1] < d[0], "{d:?}");
     }
 
     /// Two models never interleave their ranks, and a batch on its own depth keeps it.

@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use benilla_assets::ModelAnimations;
 
 /// Per-submesh animated material alpha: the batch's per-sequence colour-alpha and weight loops,
-/// sampled into [`Self::current`]. The visibility authority multiplies that into the render-alpha
-/// `MeshTag` and hides the batch at 0, the reference's `A ≤ 0` cull.
+/// sampled into [`Self::current`]. The visibility authority multiplies that with the instance
+/// alpha into the render-alpha `MeshTag` and skips the batch below the reference's 0.0001 floor
+/// (`0x821ea3`-`0x821efd`, `0x9e8cd0`).
 #[derive(Component)]
 // Sparse: only alpha-animated batches carry it, and a column would split every part layout in two.
 #[component(storage = "SparseSet")]
@@ -144,10 +145,17 @@ pub fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<
 }
 
 /// Sample every instance: a hosted one on its host's sequence and clip clock, a pinned one on its
-/// spawn clock; frozen ones keep their t = 0 sample. Hidden instances sample too, as the reference
-/// evaluates the tracks every frame regardless of the cull, or a batch born at weight 0 would stay
-/// hidden. Runs before the visibility authority.
-pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut MatAnim>) {
+/// spawn clock; frozen ones keep their t = 0 sample. The reference samples the tracks of the
+/// models on the scene's animate list alone (`0x821a20` -> `0x82f0f0`), so an instance whose host
+/// the culls left off it keeps its last sample; its first is taken whatever the cull, or a batch
+/// born at weight 0 would stay hidden. Runs in the scene's animate after the culls, the advance and
+/// the key handlers, before the visibility authority, so a host back on the list samples first.
+pub fn sample_mat_anim(
+    time: Res<Time>,
+    hosts: HostClocks,
+    links: Query<&crate::scene_list::SceneAnimLinked>,
+    mut q: Query<&mut MatAnim>,
+) {
     let now = time.elapsed_secs();
     // The scene clock in f64: a long-uptime f32 drifts whole milliseconds.
     let shared = time.elapsed_secs_f64();
@@ -157,9 +165,14 @@ pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut Mat
     q.par_iter_mut()
         .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(SAMPLE_CHUNK))
         .for_each(|mut m| {
-            if !m.frozen {
-                sample_one(&mut m, &hosts, now, shared);
+            if m.frozen {
+                return;
             }
+            let left_out = |h| links.get(h).is_ok_and(|l| !l.0);
+            if m.gseq_attach.is_some() && m.host.is_some_and(left_out) {
+                return;
+            }
+            sample_one(&mut m, &hosts, now, shared);
         });
 }
 

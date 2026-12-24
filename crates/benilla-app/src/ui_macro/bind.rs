@@ -9,8 +9,8 @@ use bevy::prelude::*;
 use benilla_protocol::messages::ACTION_KIND_MACRO;
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{
-    resolve_spell_by_name_with_pet, MacroChange, MacroState, PetBookState, SpellBookState,
-    UiScript, MAX_ACCOUNT_MACROS, MAX_MACRO_INDEX,
+    resolve_spell_by_name_with_pet, MacroChange, MacroState, MacroTooltip, PetBookState,
+    SpellBookState, UiScript, MAX_ACCOUNT_MACROS, MAX_MACRO_INDEX,
 };
 
 use crate::items::{Items, RandomProperties};
@@ -242,6 +242,27 @@ impl MacroBoundSpells {
     /// Whether macro `index` is dynamic (`[rec+0x574]`).
     pub(crate) fn is_dynamic(&self, index: u32) -> bool {
         self.1.programs.get(&index).is_some_and(|p| p.dynamic)
+    }
+
+    /// What macro `index`'s action tooltip shows (`0x630d20`). An option group is not evaluated, so
+    /// a line it opens shows the name, as 12340 does when no group passes.
+    pub(crate) fn tooltip(&self, index: u32) -> MacroTooltip {
+        let Some(program) = self.1.programs.get(&index) else {
+            return MacroTooltip::default();
+        };
+        let (item, spell) = match self.0.get(&index).copied().unwrap_or_default() {
+            BoundSpell::None => (0, 0),
+            BoundSpell::Unresolved if program.opens_with_group() => (0, 0),
+            BoundSpell::Unresolved => (0, -1),
+            BoundSpell::Spell(id) | BoundSpell::PetSpell(id) => (0, id as i32),
+            BoundSpell::Item(id) => (id, 0),
+        };
+        MacroTooltip {
+            show_tooltip: program.show_tooltip,
+            dynamic: program.dynamic,
+            item,
+            spell,
+        }
     }
 
     /// `SetMacroItem(macro, item[, target])` (`0x5670d0`): resolves `item` via `0x709de0`, sets

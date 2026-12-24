@@ -64,7 +64,7 @@ pub(super) fn drive(
             motion.base_speed = Some(player.driven.block.move_speed(false) as f32);
             motion.vertical_speed = player.vel_y;
             motion.air = Some(crate::creature_anim::AirState::of(&player.driven.block));
-            motion.landed = player.landed;
+            motion.fall = player.fall;
             motion.flags = anim_flags;
             motion.stand_state = stand_now;
         }

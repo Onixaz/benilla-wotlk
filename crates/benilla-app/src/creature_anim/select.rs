@@ -334,7 +334,7 @@ pub(crate) struct MovementState {
     /// The speed the flags move the unit at (`0x987570`), what the gait picks and rates by; `None`
     /// where `speed` is already that.
     pub(crate) base_speed: Option<f32>,
-    /// Vertical speed (yd/s, up); its sign on the first airborne frame tells a jump from a fall.
+    /// Vertical speed (yd/s, up).
     pub(crate) vertical_speed: f32,
     /// What the movement block says of the air; `None` where no block moves the unit.
     pub(crate) air: Option<AirState>,
@@ -347,9 +347,9 @@ pub(crate) struct MovementState {
     /// On a flying server spline (a taxi): the selector plays Fly 135 on its Flying bit 0x200;
     /// [`unify`] stamps it from the live [`Spline`].
     pub(crate) flying: bool,
-    /// A fall ended on the ground within this frame's moves, even if `flags` is airborne again:
-    /// 12340 runs its landing pick per move (`0x73d2b0`), not once a frame.
-    pub(crate) landed: bool,
+    /// What started the fall under way, `None` for a step-off or on the ground. The landing itself is
+    /// told ([`super::move_event::Landed`]).
+    pub(crate) fall: Option<FallStart>,
     /// A path walk's or a watched creature's own moves and swim, which no packet announces: a change
     /// is its start, its end (`0x6eb1f5`) or the swim's (`0x73ede4`, `0x73ef06`); `None` off one.
     pub(crate) path: Option<MoveFlags>,
@@ -360,8 +360,6 @@ pub(crate) struct MovementState {
 pub(crate) struct AirState {
     /// The fall stage reads the unit falling (`0x723350`).
     pub(crate) falls: bool,
-    /// The fall's end plays a landing (`0x73d320`).
-    pub(crate) lands_loud: bool,
     /// Gravity is off, by the flag, the second word or a flying path (`0x71c733`-`0x71c75f`).
     pub(crate) gravity_off: bool,
 }
@@ -370,7 +368,6 @@ impl AirState {
     pub(crate) fn of(b: &benilla_movement::block::MoveBlock) -> Self {
         Self {
             falls: b.airborne(),
-            lands_loud: b.lands_loud(),
             gravity_off: b.gravity_off(),
         }
     }
@@ -407,23 +404,19 @@ impl MovementState {
         2.0 * walk >= self.base_speed()
     }
 
-    /// The air state, `jumped` standing for a fall that started with a vertical speed where no
-    /// block says (`0x723363`).
-    pub(crate) fn air(&self, jumped: bool) -> AirState {
-        self.air.unwrap_or_else(|| {
-            let loud = self.flags.intersects(move_flags::FALLING)
-                && (jumped || self.flags.intersects(move_flags::FALLING_FAR));
-            AirState {
-                falls: loud,
-                lands_loud: loud,
-                gravity_off: self.flying || self.flags.intersects(move_flags::DISABLE_GRAVITY),
-            }
+    /// The air state; where no block says, a fall that started with a vertical speed (`0x723363`) or
+    /// is far falls.
+    pub(crate) fn air(&self) -> AirState {
+        self.air.unwrap_or_else(|| AirState {
+            falls: self.flags.intersects(move_flags::FALLING)
+                && (self.fall.is_some() || self.flags.intersects(move_flags::FALLING_FAR)),
+            gravity_off: self.flying || self.flags.intersects(move_flags::DISABLE_GRAVITY),
         })
     }
 
     /// Whether the unit is held off the ground (`0x71c6c0`): gravity off or hovering.
     pub(super) fn hovers(&self) -> bool {
-        self.air(false).gravity_off || self.flags.intersects(move_flags::HOVER)
+        self.air().gravity_off || self.flags.intersects(move_flags::HOVER)
     }
 
     /// Whether the unit is off the ground (`0x71c720`): held off it, swimming or flying.
@@ -432,6 +425,29 @@ impl MovementState {
             || self
                 .flags
                 .intersects(move_flags::SWIMMING | move_flags::FLYING)
+    }
+}
+
+/// What started a fall that began with a vertical speed, which its animations follow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FallStart {
+    /// The jump event, which plays JumpStart 37 (`0x73ed7b`), told apart by its time or its
+    /// path's id.
+    Jump(u32),
+    /// Our knockback's launch, which plays Fall 40 at once (`0x73eda7`).
+    Knockback,
+    /// A speed with no event, as on a unit first seen in mid-jump: the pose holds, and the landing
+    /// still plays its pick (`0x73d320`).
+    Speed,
+}
+
+impl FallStart {
+    /// The start of the fall `b` is in after its moves, `held` being what their events left.
+    pub(crate) fn of(held: Option<Self>, b: &benilla_movement::block::MoveBlock) -> Option<Self> {
+        if b.flags & benilla_movement::flags::FALLING == 0 {
+            return None;
+        }
+        held.or_else(|| b.falls_with_speed().then_some(Self::Speed))
     }
 }
 
@@ -1018,16 +1034,16 @@ pub(super) fn ready_anim(main: Option<(u8, u8)>) -> u16 {
     }
 }
 
-/// The unit's Special: airborne, Fall once FALLING_FAR latches, else Jump for an upward launch (a
-/// step-off fall keeps its gait); still and sitting, sleeping or kneeling, a Pose.
-pub(super) fn current_special(mv: &MovementState, jump_arc: bool) -> Option<Special> {
+/// The unit's Special: airborne, Fall once FALLING_FAR latches or from a knockback's launch, else
+/// Jump from a jump event (any other fall keeps its gait); still and sitting, sleeping or
+/// kneeling, a Pose.
+pub(super) fn current_special(mv: &MovementState) -> Option<Special> {
     if mv.flags.intersects(move_flags::FALLING) {
-        if mv.flags.intersects(move_flags::FALLING_FAR) {
-            Some(Special::Fall)
-        } else if jump_arc {
-            Some(Special::Jump)
-        } else {
-            None
+        match mv.fall {
+            _ if mv.flags.intersects(move_flags::FALLING_FAR) => Some(Special::Fall),
+            Some(FallStart::Knockback) => Some(Special::Fall),
+            Some(FallStart::Jump(_)) => Some(Special::Jump),
+            Some(FallStart::Speed) | None => None,
         }
     } else if !mv.flags.intersects(move_flags::ANY_MOVE) && matches!(mv.stand_state, 1 | 3 | 8) {
         Some(Special::Pose(mv.stand_state))
@@ -1328,6 +1344,7 @@ pub(crate) fn unify(
             base_speed: r.base_speed,
             flags: r.flags | granted,
             vertical_speed: r.vertical_velocity,
+            fall: r.fall,
             air: r
                 .air
                 .map(|a| a.lifted(flying || granted.intersects(move_flags::DISABLE_GRAVITY))),
@@ -1367,8 +1384,7 @@ fn unify_path(
         let falls = path.map_or(vz.is_some(), |p| p.falls);
         return MovementState {
             vertical_speed: vz.filter(|_| falls).unwrap_or(0.0),
-            // A falling path falls (`0x723385`), lands quiet (`0x6eb1a5`) and keeps gravity on
-            // (`0x71c735`).
+            // A falling path falls (`0x723385`) and keeps gravity on (`0x71c735`).
             air: Some(AirState { falls, ..default() }),
             flags: kept
                 | if falls {
@@ -1381,8 +1397,9 @@ fn unify_path(
         };
     }
     // A parabolic spline in flight falls (`0x6e96c0`): a knockback (fixed facing) enters Fall 40
-    // at once (`0x73eda7`), a jump JumpStart; its end stops the unit before the landing pick, so
-    // a knockback lands in JumpEnd 39 (`0x6eb0b0`, `0x73d383`).
+    // at once (`0x73eda7`), any other raises the jump event (`0x6e9769`, `0x6e9cfb`); its end stops
+    // the unit before the landing pick, so a knockback lands in JumpEnd 39 (`0x6eb0b0`,
+    // `0x73d383`).
     if let Some(s) = spline.filter(|s| s.arc.is_some()) {
         // A body's own path says when it is in the air (`0x72338d`-`0x7233a6`), past the arc's end
         // for one a root holds.
@@ -1396,13 +1413,13 @@ fn unify_path(
             };
             return MovementState {
                 vertical_speed: vz,
-                // In the air on its arc (`0x7233a1`), which lands loud (`0x6eb1a5`).
+                // In the air on its arc (`0x7233a1`).
                 air: Some(AirState {
                     falls: true,
-                    lands_loud: true,
                     gravity_off: flying || granted.intersects(move_flags::DISABLE_GRAVITY),
                 }),
                 flags: granted | swim | move_flags::FALLING | far,
+                fall: (!s.facing_fixed).then_some(FallStart::Jump(s.id)),
                 flying,
                 ..default()
             };

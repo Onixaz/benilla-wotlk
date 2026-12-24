@@ -276,6 +276,7 @@ mod tests {
             air: None,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
+            fall: None,
             pending: Default::default(),
             relay: Default::default(),
             last_apply_ms: 0.0,

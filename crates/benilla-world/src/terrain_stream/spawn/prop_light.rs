@@ -13,6 +13,8 @@ pub(crate) struct WmoDoodadInst {
     /// Empty for a MODD no group names: never instantiated by the reference, drawn here with no
     /// room gate.
     pub(crate) groups: Arc<[u16]>,
+    /// Each group's index of this prop in its MODR list (`0x7bf740`), parallel to `groups`.
+    pub(crate) modr: Arc<[u16]>,
     pub(crate) light: PropLight,
     pub(crate) spawned: bool,
     /// The prop's wake record when it can sleep ([`super::Sleeper`]).

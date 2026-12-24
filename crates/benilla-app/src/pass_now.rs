@@ -1,16 +1,14 @@
 //! What Bevy's `PostUpdate` passes derive from a write, set by a render writer for its own entities.
 //!
 //! 12340's paint (`0x4a8720`) draws what a layer decides in that paint, each layer's render callback
-//! called at `0x4a8a40`. Bevy runs its transform, visibility and camera passes once, ahead of the
-//! render, whose world half reads them. A render writer of a pass's input therefore also sets, for
+//! called at `0x4a8a40`. Bevy runs its transform and camera passes once, ahead of the render, whose
+//! world half reads them. What a view draws is no pass of Bevy's: the scene's own fill
+//! ([`benilla_world::scene_draw`]) reads the frame after its writers. A render writer of a pass's input therefore also sets, for
 //! the entities it touched, the value that pass derives: one helper per derived value, each equal
 //! to the pass's own result (the tests run the pass and compare).
 
-use bevy::camera::primitives::{Aabb, Frustum, MeshAabb, Sphere};
-use bevy::camera::visibility::{
-    NoCpuCulling, NoFrustumCulling, RenderLayers, SetViewVisibility, ViewVisibility,
-    VisibilityClass, VisibleEntities,
-};
+use bevy::camera::primitives::{Aabb, Frustum, MeshAabb};
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::camera::{Camera, Projection, RenderTarget, RenderTargetInfo};
 use bevy::ecs::query::QueryFilter;
 use bevy::ecs::system::SystemParam;
@@ -44,26 +42,6 @@ impl PlacedNow<'_, '_> {
         let (local, parent) = self.nodes.get(entity).ok()?;
         let parent = parent.and_then(|p| self.global(p.parent()));
         Some(propagated(parent.as_ref(), local))
-    }
-}
-
-// --- The visibility propagation. ---
-
-/// Bevy's visibility propagation for one entity: `Inherited` follows its parent's flag, and a
-/// root's, or one under a parent without the flag, is visible.
-pub(crate) fn inherited(
-    own: &Visibility,
-    parent: Option<InheritedVisibility>,
-) -> InheritedVisibility {
-    let visible = match own {
-        Visibility::Visible => true,
-        Visibility::Hidden => false,
-        Visibility::Inherited => parent.is_none_or(InheritedVisibility::get),
-    };
-    if visible {
-        InheritedVisibility::VISIBLE
-    } else {
-        InheritedVisibility::HIDDEN
     }
 }
 
@@ -123,154 +101,11 @@ pub(crate) fn frustum_of(projection: &Projection, global: &GlobalTransform) -> F
     projection.compute_frustum(global)
 }
 
-// --- The visibility check. ---
-
-/// One view as Bevy's visibility check reads it.
-pub(crate) struct View<'a> {
-    pub(crate) frustum: &'a Frustum,
-    pub(crate) layers: Option<&'a RenderLayers>,
-    pub(crate) no_cpu_culling: bool,
-}
-
-/// What the visibility check reads of one subject.
-pub(crate) struct Seen<'a> {
-    pub(crate) inherited: bool,
-    pub(crate) layers: Option<&'a RenderLayers>,
-    pub(crate) aabb: Option<&'a Aabb>,
-    pub(crate) global: &'a GlobalTransform,
-    pub(crate) no_frustum_culling: bool,
-}
-
-/// Bevy's visibility check for one subject in one view: shown in the hierarchy, on a shared layer,
-/// and, with a bound to cull, inside the frustum by sphere and then by box.
-pub(crate) fn sees(view: &View, subject: &Seen) -> bool {
-    if !subject.inherited {
-        return false;
-    }
-    let view_mask = view.layers.cloned().unwrap_or_default();
-    let mask = subject.layers.cloned().unwrap_or_default();
-    if !view_mask.intersects(&mask) {
-        return false;
-    }
-    let cull = !subject.no_frustum_culling && !view.no_cpu_culling;
-    if let Some(aabb) = subject.aabb.filter(|_| cull) {
-        let world_from_local = subject.global.affine();
-        let sphere = Sphere {
-            center: world_from_local.transform_point3a(aabb.center),
-            radius: subject.global.radius_vec3a(aabb.half_extents),
-        };
-        if !view.frustum.intersects_sphere(&sphere, false) {
-            return false;
-        }
-        if !view
-            .frustum
-            .intersects_obb(aabb, &world_from_local, true, false)
-        {
-            return false;
-        }
-    }
-    true
-}
-
-/// The visibility check's subject.
-pub(crate) type Subject = (
-    Entity,
-    &'static InheritedVisibility,
-    &'static mut ViewVisibility,
-    Option<&'static VisibilityClass>,
-    Option<&'static RenderLayers>,
-    Option<&'static Aabb>,
-    &'static GlobalTransform,
-    Has<NoFrustumCulling>,
-);
-
-/// The visibility check's view.
-pub(crate) type ViewNode = (
-    &'static Camera,
-    &'static Frustum,
-    Option<&'static RenderLayers>,
-    Has<NoCpuCulling>,
-    &'static mut VisibleEntities,
-);
-
-/// Bevy's visibility check for one view over every subject it can see: `subjects` holds them all
-/// (for a view off layer 0, every entity on one of its layers). An inactive view keeps its set, as
-/// the check skips it.
-pub(crate) fn check_view<F: QueryFilter>(
-    camera: &Camera,
-    view: &View,
-    visible: &mut VisibleEntities,
-    subjects: &mut Query<Subject, F>,
-) {
-    if !camera.is_active {
-        return;
-    }
-    visible.clear_all();
-    for (entity, flag, mut seen, class, layers, aabb, global, no_cull) in subjects.iter_mut() {
-        let subject = Seen {
-            inherited: flag.get(),
-            layers,
-            aabb,
-            global,
-            no_frustum_culling: no_cull,
-        };
-        if sees(view, &subject) {
-            seen.set_visible();
-            for class in class.into_iter().flat_map(|c| c.iter()) {
-                visible.push(entity, *class);
-            }
-        } else if !flag.get() && seen.get() {
-            *seen = ViewVisibility::HIDDEN;
-        }
-    }
-}
-
-/// Bevy's visibility check for one subject that moved, appeared or toggled, in every active view:
-/// its entry in each view's set redone and its flag set.
-pub(crate) fn check_subject<FV: QueryFilter>(
-    views: &mut Query<ViewNode, FV>,
-    entity: Entity,
-    subject: &Seen,
-    class: Option<&VisibilityClass>,
-    seen: &mut Mut<ViewVisibility>,
-) {
-    let mut any = false;
-    for (camera, frustum, layers, no_cpu_culling, mut visible) in views.iter_mut() {
-        if !camera.is_active {
-            continue;
-        }
-        let view = View {
-            frustum,
-            layers,
-            no_cpu_culling,
-        };
-        let shown = sees(&view, subject);
-        any |= shown;
-        for class in class.into_iter().flat_map(|c| c.iter()) {
-            let set = visible.bypass_change_detection().get_mut(*class);
-            let at = set.iter().position(|e| *e == entity);
-            match (at, shown) {
-                (None, true) => visible.get_mut(*class).push(entity),
-                (Some(i), false) => {
-                    visible.get_mut(*class).swap_remove(i);
-                }
-                _ => {}
-            }
-        }
-    }
-    if any {
-        seen.set_visible();
-    } else if seen.get() {
-        **seen = ViewVisibility::HIDDEN;
-    }
-}
-
-/// A root view whose pose, lens, target or switch a render writer moved after the passes, with
-/// every subject its check reads: `F` picks the views, `S` narrows the subjects (`With<RenderLayers>`
-/// for a view off layer 0, whose every visible subject carries its layers).
+/// A root view whose pose, lens or target a render writer moved after the passes; `F` picks the
+/// views.
 #[allow(clippy::type_complexity)] // a view's pose, lens and what its passes derive
 #[derive(SystemParam)]
-pub(crate) struct ViewNow<'w, 's, F: QueryFilter + 'static, S: QueryFilter + 'static = ()> {
+pub(crate) struct ViewNow<'w, 's, F: QueryFilter + 'static> {
     views: Query<
         'w,
         's,
@@ -279,33 +114,22 @@ pub(crate) struct ViewNow<'w, 's, F: QueryFilter + 'static, S: QueryFilter + 'st
             &'static mut Projection,
             &'static mut GlobalTransform,
             &'static mut Frustum,
-            Option<&'static RenderLayers>,
-            Has<NoCpuCulling>,
-            &'static mut VisibleEntities,
         ),
         (F, Without<ChildOf>),
     >,
-    subjects: Query<'w, 's, Subject, (Without<Camera>, S)>,
 }
 
-impl<F: QueryFilter + 'static, S: QueryFilter + 'static> ViewNow<'_, '_, F, S> {
-    /// The view's camera, to switch it.
-    pub(crate) fn camera_mut(&mut self, view: Entity) -> Option<Mut<'_, Camera>> {
-        self.views.get_mut(view).ok().map(|v| v.0)
-    }
-
+impl<F: QueryFilter + 'static> ViewNow<'_, '_, F> {
     /// What Bevy's passes derive for `view` after its move: its propagated pose off `local` (when
-    /// it moved), its target's size (when it changed), its fitted lens and clip matrix, its frustum
-    /// and, switched on, its visible set and its subjects' flags.
+    /// it moved), its target's size (when it changed), its fitted lens and clip matrix, and its
+    /// frustum.
     pub(crate) fn refresh(
         &mut self,
         view: Entity,
         local: Option<&Transform>,
         target: Option<RenderTargetInfo>,
     ) {
-        let Ok((mut camera, mut lens, mut global, mut frustum, layers, no_cull, mut visible)) =
-            self.views.get_mut(view)
-        else {
+        let Ok((mut camera, mut lens, mut global, mut frustum)) = self.views.get_mut(view) else {
             return;
         };
         if let Some(local) = local {
@@ -313,61 +137,48 @@ impl<F: QueryFilter + 'static, S: QueryFilter + 'static> ViewNow<'_, '_, F, S> {
         }
         frame_camera(&mut camera, &mut lens, target);
         *frustum = frustum_of(&lens, &global);
-        let seen = View {
-            frustum: &frustum,
-            layers,
-            no_cpu_culling: no_cull,
-        };
-        check_view(&camera, &seen, &mut visible, &mut self.subjects);
     }
 }
 
 // --- A subtree spawned by the render. ---
 
 /// Sets what Bevy's passes derive for a subtree the render spawned or rebuilt, at the sync point
-/// that lands its spawn: the propagated transforms, the inherited flags, each rig's pose, each
-/// mesh's bound and its place in every active view. Queue it on the subtree's root after the commands that build it.
-pub(crate) fn settle(mut root: EntityWorldMut) {
+/// that lands its spawn: the propagated transforms, each mesh's bound and each rig's pose, rows
+/// and anchor seats. Queue it on the subtree's root after the commands that build it.
+pub(crate) fn place(mut root: EntityWorldMut) {
     let entity = root.id();
-    root.world_scope(|world| settle_in(world, entity));
+    root.world_scope(|world| place_in(world, entity));
 }
 
-/// [`settle`] on a `World`, for an exclusive writer.
-pub(crate) fn settle_in(world: &mut World, root: Entity) {
-    let walked = settle_tree_in(world, root);
+/// [`place`] on a `World`, for an exclusive writer.
+pub(crate) fn place_in(world: &mut World, root: Entity) {
+    let walked = place_tree_in(world, root);
     // A rig in it takes its first pose, rows and anchor seats from the propagated root.
     benilla_world::rig_anim::repose_now(world, &walked);
     benilla_world::rig_palette::publish_now(world);
-    place_in_views(world, &walked);
 }
 
-/// Bevy's transform, visibility propagation and bounds passes over `root`'s subtree; returns the
-/// subtree's entities that a view can draw.
-pub(crate) fn settle_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
+/// Bevy's transform and bounds passes over `root`'s subtree; returns the subtree's entities.
+pub(crate) fn place_tree_in(world: &mut World, root: Entity) -> Vec<Entity> {
     let parent = world.get::<ChildOf>(root).map(ChildOf::parent);
-    let parent_global = parent.and_then(|p| world.get::<GlobalTransform>(p).copied());
-    let parent_flag = parent.and_then(|p| world.get::<InheritedVisibility>(p).copied());
-    // The subtree in walk order, each with its parent's derived values.
-    let mut stack = vec![(root, parent_global, parent_flag)];
+    let parent = parent.and_then(|p| world.get::<GlobalTransform>(p).copied());
+    // The subtree in walk order, each with its parent's frame.
+    let mut stack = vec![(root, parent)];
     let mut walked = Vec::new();
-    while let Some((e, parent_global, parent_flag)) = stack.pop() {
+    while let Some((e, parent)) = stack.pop() {
         let Ok(mut node) = world.get_entity_mut(e) else {
             continue;
         };
         let global = node
             .get::<Transform>()
-            .map(|t| propagated(parent_global.as_ref(), t));
+            .map(|t| propagated(parent.as_ref(), t));
         if let (Some(global), Some(mut g)) = (global, node.get_mut::<GlobalTransform>()) {
             g.set_if_neq(global);
         }
-        let flag = node.get::<Visibility>().map(|v| inherited(v, parent_flag));
-        if let (Some(flag), Some(mut f)) = (flag, node.get_mut::<InheritedVisibility>()) {
-            f.set_if_neq(flag);
-        }
         walked.push(e);
         if let Some(children) = node.get::<Children>() {
-            let (g, f) = (global.or(parent_global), flag.or(parent_flag));
-            stack.extend(children.iter().map(|c| (c, g, f)));
+            let g = global.or(parent);
+            stack.extend(children.iter().map(|c| (c, g)));
         }
     }
     for &e in &walked {
@@ -391,20 +202,9 @@ pub(crate) fn refresh_view_in(world: &mut World, view: Entity) {
             .get_resource::<Assets<Image>>()
             .and_then(|images| target_info(t, images))
     });
-    let off_world = node
-        .get::<RenderLayers>()
-        .is_some_and(|l| !l.intersects(&RenderLayers::layer(0)));
-    if off_world {
-        with_held::<ViewNow<(), With<RenderLayers>>, _>(world, |state, world| {
-            state.get_mut(world).refresh(view, local.as_ref(), target);
-            state.apply(world);
-        });
-    } else {
-        with_held::<ViewNow<()>, _>(world, |state, world| {
-            state.get_mut(world).refresh(view, local.as_ref(), target);
-            state.apply(world);
-        });
-    }
+    with_held::<ViewNow<()>, _>(world, |state, world| {
+        state.get_mut(world).refresh(view, local.as_ref(), target);
+    });
 }
 
 /// Bevy's bounds pass for one entity: a mesh with no bound takes its mesh's.
@@ -432,45 +232,6 @@ fn bound(world: &mut World, entity: Entity) {
     if let Some(aabb) = aabb {
         world.entity_mut(entity).insert(aabb);
     }
-}
-
-/// What [`place_in_views`] reads: every view, and the subjects it places.
-type PlaceNow = (
-    Query<'static, 'static, ViewNode>,
-    Query<
-        'static,
-        'static,
-        (
-            &'static InheritedVisibility,
-            &'static GlobalTransform,
-            &'static mut ViewVisibility,
-            Option<&'static VisibilityClass>,
-            Option<&'static RenderLayers>,
-            Option<&'static Aabb>,
-            Has<NoFrustumCulling>,
-        ),
-    >,
-);
-
-/// [`check_subject`] on a `World`, for each of `entities`.
-fn place_in_views(world: &mut World, entities: &[Entity]) {
-    with_held::<PlaceNow, _>(world, |state, world| {
-        let (mut views, mut subjects) = state.get_mut(world);
-        for &e in entities {
-            let Ok((flag, global, mut seen, class, layers, aabb, no_cull)) = subjects.get_mut(e)
-            else {
-                continue;
-            };
-            let subject = Seen {
-                inherited: flag.get(),
-                layers,
-                aabb,
-                global,
-                no_frustum_culling: no_cull,
-            };
-            check_subject(&mut views, e, &subject, class, &mut seen);
-        }
-    });
 }
 
 #[cfg(test)]

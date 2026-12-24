@@ -32,14 +32,14 @@ pub fn ribbonscan(chain: &mut Chain) -> Result<()> {
             let Some(vis) = &d.visible else { continue };
             any_gate = true;
             let mut per: Vec<String> = vis
-                .per_anim()
-                .map(|(anim, keys)| {
+                .per_slot()
+                .map(|(slot, keys)| {
                     any_mid |= keys.len() > 1;
                     let states: Vec<String> = keys
                         .iter()
-                        .map(|&(t, on)| format!("{t:.3}s{}", if on { "+" } else { "-" }))
+                        .map(|&(t, on)| format!("{t:.3}s{}", if on > 0.0 { "+" } else { "-" }))
                         .collect();
-                    format!("{anim}:{}", states.join(","))
+                    format!("slot{slot}:{}", states.join(","))
                 })
                 .collect();
             per.sort();

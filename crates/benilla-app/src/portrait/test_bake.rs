@@ -6,7 +6,7 @@ use benilla_assets::M2Model;
 use bevy::prelude::*;
 
 use super::booth::{spawn_booth_model, BoothInstance, BoothMotion, BoothPart, BoothTwins};
-use super::framing::{body_frame, frame, head_anchor, PortraitAnchors};
+use super::framing::{body_frame, frame, PortraitAnchors};
 use super::{aim, test_mode, BoothCams, BoothLight, Booths, PaperDollBooth, PAPERDOLL_SLOT, SLOTS};
 use benilla_assets::m2_url;
 
@@ -128,12 +128,9 @@ fn bake_test(
         };
     let parts = parts_against(&studio, mats);
     let pane_parts = parts_against(&pane, mats);
-    let (pivot_height, ground_radius) = model
-        .bounds
-        .map(|b| (b.pivot_z.map_or(0.0, |z| z + 0.0972), b.ring_footprint))
-        .unwrap_or((0.0, 0.0));
     let anchors = PortraitAnchors {
         camera: model.portrait_camera,
+        camera_rejected: model.portrait_camera_rejected,
         pane_camera: model.pane_camera,
         bbox_center: model.bounds.map_or(Vec3::ZERO, |b| {
             benilla_assets::coords::wow_to_bevy([
@@ -142,9 +139,7 @@ fn bake_test(
                 (b.bbox_min[2] + b.bbox_max[2]) * 0.5,
             ])
         }),
-        head: head_anchor(&model.skeleton, &model.attachments),
-        pivot_height,
-        ground_radius,
+        stand_sphere: model.idle_seq_bounds.unwrap_or_default(),
     };
     let rig = frame(&anchors);
     match anchors.camera {
@@ -153,8 +148,8 @@ fn bake_test(
             model.submeshes.len(), c.eye, c.target, c.fov, c.near, c.far
         ),
         None => info!(
-            "portrait test bake: {} submeshes, NO authored camera — heuristic head={:?} pivot={pivot_height:.2} foot={ground_radius:.2}",
-            model.submeshes.len(), anchors.head
+            "portrait test bake: {} submeshes, NO authored camera, rejected={} stand_sphere={:?}",
+            model.submeshes.len(), anchors.camera_rejected, anchors.stand_sphere
         ),
     }
     for token in SLOTS {

@@ -9,12 +9,9 @@
 //! bytes, as the UI composites.
 
 use bevy::camera::primitives::Frustum;
-use bevy::camera::visibility::{
-    NoCpuCulling, RenderLayers, SetViewVisibility, VisibilityClass, VisibleEntities,
-};
+use bevy::camera::visibility::{NoCpuCulling, RenderLayers};
 use bevy::camera::{CameraOutputMode, MsaaWriteback, RenderTargetInfo, Viewport};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::ecs::query::QueryFilter;
 use bevy::prelude::*;
 use bevy::render::camera::CameraRenderGraph;
 use bevy::render::view::Msaa;
@@ -118,125 +115,35 @@ pub(crate) fn aim_frame(camera: &mut Camera, viewport: Option<Viewport>) -> bool
 
 // --- The frame's scene, set in the paint. ---
 
-/// What a model scene's seen set reads of one subject.
-pub(crate) type SceneSubject = (
-    Entity,
-    &'static InheritedVisibility,
-    &'static mut ViewVisibility,
-    Option<&'static VisibilityClass>,
-    &'static RenderLayers,
-);
-
-/// A model scene view's seen set: every subject on its layers that is shown in its hierarchy,
-/// unculled, as a model frame draws its whole scene (`0x823cb0` at `0x95ff49`). An inactive view
-/// keeps its set, as Bevy's check skips it.
-pub(crate) fn scene_seen<F: QueryFilter>(
-    camera: &Camera,
-    layers: Option<&RenderLayers>,
-    visible: &mut VisibleEntities,
-    subjects: &mut Query<SceneSubject, F>,
-) {
-    if !camera.is_active {
-        return;
-    }
-    let view = layers.cloned().unwrap_or_default();
-    visible.clear_all();
-    for (entity, flag, mut seen, class, on) in subjects.iter_mut() {
-        if !view.intersects(on) {
-            continue;
-        }
-        if flag.get() {
-            seen.set_visible();
-            for class in class.into_iter().flat_map(|c| c.iter()) {
-                visible.push(entity, *class);
-            }
-        } else if seen.get() {
-            *seen = ViewVisibility::HIDDEN;
-        }
-    }
-}
-
-/// What Bevy's camera, frustum and visibility passes derive for a model scene's view the paint
-/// moved (`0x4a8720`, after the passes): its lens fitted to its viewport, its frustum and its seen
-/// set ([`scene_seen`]). `target` is its target's size now, `None` to keep the one it has.
-#[allow(clippy::too_many_arguments)] // a view's lens and what its passes derive
-pub(crate) fn settle_view<F: QueryFilter>(
+/// What Bevy's camera and frustum passes derive for a model scene's view the paint moved
+/// (`0x4a8720`, after the passes): its lens fitted to its viewport, and its frustum. `target` is
+/// its target's size now, `None` to keep the one it has.
+pub(crate) fn fit_view(
     camera: &mut Camera,
     lens: &mut Projection,
     global: &GlobalTransform,
     frustum: &mut Frustum,
-    layers: Option<&RenderLayers>,
-    visible: &mut VisibleEntities,
-    subjects: &mut Query<SceneSubject, F>,
     target: Option<RenderTargetInfo>,
 ) {
     crate::pass_now::frame_camera(camera, lens, target);
     *frustum = crate::pass_now::frustum_of(lens, global);
-    scene_seen(camera, layers, visible, subjects);
 }
 
-/// One booth camera as [`settle_subject`] reads it.
-pub(crate) type SceneViewNode = (
-    &'static Camera,
-    &'static RenderLayers,
-    &'static mut VisibleEntities,
-);
-
-/// One subject's place after its visibility flag or layers changed, as [`scene_seen`] gives it:
-/// every active view sharing its layers receives it when shown and drops it otherwise.
-pub(crate) fn settle_subject<FV: QueryFilter>(
-    views: &mut Query<SceneViewNode, FV>,
-    entity: Entity,
-    layers: Option<&RenderLayers>,
-    class: Option<&VisibilityClass>,
-    shown: bool,
-    seen: &mut Mut<ViewVisibility>,
-) {
-    let mask = layers.cloned().unwrap_or_default();
-    let mut any = false;
-    for (camera, view_layers, mut visible) in views.iter_mut() {
-        if !camera.is_active {
-            continue;
-        }
-        let want = shown && view_layers.intersects(&mask);
-        any |= want;
-        for class in class.into_iter().flat_map(|c| c.iter()) {
-            let set = visible.bypass_change_detection().get_mut(*class);
-            let at = set.iter().position(|e| *e == entity);
-            match (at, want) {
-                (None, true) => visible.get_mut(*class).push(entity),
-                (Some(i), false) => {
-                    visible.get_mut(*class).swap_remove(i);
-                }
-                _ => {}
-            }
-        }
-    }
-    if any {
-        seen.set_visible();
-    } else if seen.get() {
-        **seen = ViewVisibility::HIDDEN;
-    }
-}
-
-/// What [`settle_scene_in`] reads: the views off the world's layer, their subjects, and the
-/// frame's window raster for a window-target view's target size.
+/// What [`pose_scene_in`] reads: the views off the world's layer, and the frame's
+/// window raster for a window-target view's target size.
 type SceneNow = (
     Query<
         'static,
         'static,
         (
-            Entity,
             &'static mut Camera,
             &'static mut Projection,
             &'static Transform,
             &'static mut GlobalTransform,
             &'static mut Frustum,
-            &'static RenderLayers,
-            &'static mut VisibleEntities,
         ),
+        With<RenderLayers>,
     >,
-    Query<'static, 'static, SceneSubject, (With<RenderLayers>, Without<Camera>)>,
     Query<'static, 'static, &'static Window, With<PrimaryWindow>>,
     Option<Res<'static, crate::ui_script::UiPassState>>,
 );
@@ -254,40 +161,24 @@ pub(crate) fn window_target(
     })
 }
 
-/// The model scenes the paint built or moved after Bevy's passes: each tree's transforms, flags
-/// and bounds set and its rigs posed; each of `views` settled ([`settle_view`]); and every other
-/// active view on a tree's layers given its seen set again.
-pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Entity]) {
-    let mut on = RenderLayers::none();
+/// The model scenes the paint built or moved after Bevy's passes: each tree's transforms and
+/// bounds set and its rigs posed, and each of `views` fitted ([`fit_view`]). What each view draws
+/// is its whole layer (`0x823cb0` at `0x95ff49`), listed after the frame's last writer
+/// ([`benilla_world::scene_draw::LayerFill`]).
+pub(crate) fn pose_scene_in(world: &mut World, trees: &[Entity], views: &[Entity]) {
     for &tree in trees {
-        let walked = crate::pass_now::settle_tree_in(world, tree);
+        let walked = crate::pass_now::place_tree_in(world, tree);
         benilla_world::rig_anim::repose_now(world, &walked);
-        for &e in &walked {
-            if let Some(layers) = world.get::<RenderLayers>(e) {
-                on = on.union(layers);
-            }
-        }
     }
     benilla_world::held_state::with_held::<SceneNow, _>(world, |state, world| {
-        let (mut cams, mut subjects, windows, pass) = state.get_mut(world);
+        let (mut cams, windows, pass) = state.get_mut(world);
         let target = window_target(pass.as_deref(), windows.single().ok());
-        for (e, mut cam, mut lens, local, mut global, mut frustum, layers, mut visible) in &mut cams
-        {
-            if views.contains(&e) {
-                global.set_if_neq(crate::pass_now::propagated(None, local));
-                settle_view(
-                    &mut cam,
-                    &mut lens,
-                    &global,
-                    &mut frustum,
-                    Some(layers),
-                    &mut visible,
-                    &mut subjects,
-                    target.clone(),
-                );
-            } else if cam.is_active && layers.intersects(&on) {
-                scene_seen(&cam, Some(layers), &mut visible, &mut subjects);
-            }
+        for &view in views {
+            let Ok((mut cam, mut lens, local, mut global, mut frustum)) = cams.get_mut(view) else {
+                continue;
+            };
+            global.set_if_neq(crate::pass_now::propagated(None, local));
+            fit_view(&mut cam, &mut lens, &global, &mut frustum, target.clone());
         }
     });
     // The rigs posed above wrote palette rows after the world render's own publish (WorldWork::
@@ -297,15 +188,16 @@ pub(crate) fn settle_scene_in(world: &mut World, trees: &[Entity], views: &[Enti
     benilla_world::rig_palette::publish_now(world);
 }
 
-/// [`settle_scene_in`] for one tree, queued on its root after the commands that build it.
-pub(crate) fn settle_scene(mut root: EntityWorldMut) {
+/// [`pose_scene_in`] for one tree, queued on its root after the commands that build it.
+pub(crate) fn pose_scene(mut root: EntityWorldMut) {
     let tree = root.id();
-    root.world_scope(|world| settle_scene_in(world, &[tree], &[]));
+    root.world_scope(|world| pose_scene_in(world, &[tree], &[]));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::camera::visibility::{SetViewVisibility, VisibleEntities};
 
     const SCREEN: UVec2 = UVec2::new(1920, 1080);
 
@@ -358,7 +250,7 @@ mod tests {
                 VisibleEntities::default(),
             ))
             .id();
-        settle_scene_in(&mut world, &[], &[cam]);
+        pose_scene_in(&mut world, &[], &[cam]);
         let global = *world.get::<GlobalTransform>(cam).unwrap();
         assert_eq!(global, crate::pass_now::propagated(None, &local));
         let lens = world.get::<Projection>(cam).unwrap();
@@ -370,7 +262,7 @@ mod tests {
     /// Palette writes a render writer poses while settling a frame reach the render extract
     /// inside the same settle call (`publish_now`), so the skinned tile draws this frame's pose.
     #[test]
-    fn settle_scene_publishes_palette_writes_in_the_call() {
+    fn pose_scene_publishes_palette_writes_in_the_call() {
         let mut world = World::new();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
         benilla_world::rig_palette::init_rig_palette_extract(&mut world);
@@ -384,7 +276,7 @@ mod tests {
             .expect("a free rig slot");
         }
         let unpublished = benilla_world::rig_palette::extract_table_generation(&world);
-        settle_scene_in(&mut world, &[], &[]);
+        pose_scene_in(&mut world, &[], &[]);
         let published = benilla_world::rig_palette::extract_table_generation(&world);
         assert_ne!(
             unpublished, published,
@@ -429,7 +321,7 @@ mod tests {
                 scale_factor: 1.0,
             });
         }
-        settle_scene_in(&mut world, &[], &[cam]);
+        pose_scene_in(&mut world, &[], &[cam]);
         let info = world
             .get::<Camera>(cam)
             .unwrap()

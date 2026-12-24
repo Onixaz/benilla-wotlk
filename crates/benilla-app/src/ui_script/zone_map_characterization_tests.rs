@@ -1853,6 +1853,90 @@ fn the_zone_sounds_read_the_area_the_zone_update_resolved_at_its_step() {
     );
 }
 
+/// Under the loading screen the departure zone's music, ambience and Lua track play on (`0x40ab70`
+/// stops none) and nothing new is selected, not on an area change and not when the track ends; the
+/// drop (`0x409550`) stops them and the next update starts the destination's.
+#[test]
+fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
+    use crate::loading_screen::LoadingScreen;
+    use crate::sound::zone::{test_end_music, test_play_slots, test_slots, zone_sound_mix};
+    use bevy::prelude::{First, Res, ResMut, Resource};
+    use kira::sound::PlaybackState::{Playing, Stopped};
+    #[derive(Resource)]
+    struct Covered(bool);
+
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    let row = |area| sounds.area(area).expect("audio row").zone_music;
+    let (elwynn, stormwind) = (row(12), row(1519));
+    assert_ne!(elwynn, stormwind);
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app.insert_resource(Covered(false)).add_systems(
+        First,
+        |covered: Res<Covered>, mut screen: ResMut<LoadingScreen>| {
+            *screen = if covered.0 {
+                LoadingScreen::test_covering()
+            } else {
+                LoadingScreen::default()
+            };
+        },
+    );
+    rig.run(2);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    let departure = zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(departure.0, elwynn);
+    assert_ne!(departure.1, 0, "Elwynn has an ambience");
+    let mut device = test_play_slots(rig.app.world_mut());
+
+    rig.app.insert_resource(Covered(true));
+    rig.run(3);
+    let slots = test_slots(rig.app.world());
+    assert_eq!(
+        (slots.music, slots.ambience, slots.lua_music),
+        (Some(Playing), Some(Playing), Some(Playing)),
+        "all three play on under the screen"
+    );
+
+    // The destination's area resolves under the screen, and the track runs out.
+    ground_at(&mut rig, here, 1519);
+    due_next_zone_update(&mut rig);
+    test_end_music(rig.app.world_mut(), &mut device);
+    rig.run(3);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        1519,
+        "the zone update moved to the destination"
+    );
+    assert_eq!(
+        zone_sound_mix(rig.app.world()),
+        Some(departure),
+        "no area change is acted on"
+    );
+    let slots = test_slots(rig.app.world());
+    assert_eq!(slots.music, Some(Stopped), "nothing replaced the track");
+    assert_eq!(slots.next_track_at, None, "nor is a next one due");
+    assert_eq!(slots.ambience, Some(Playing));
+
+    rig.app.insert_resource(Covered(false));
+    rig.run(1);
+    let slots = test_slots(rig.app.world());
+    assert_eq!(
+        (slots.music, slots.ambience, slots.lua_music),
+        (None, None, None),
+        "the drop stops all three"
+    );
+    let arrival = zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(arrival.0, stormwind, "the destination's music is selected");
+    assert_ne!(arrival.1, departure.1, "and its ambience");
+    assert!(slots.next_track_at.is_some(), "its first start is due");
+}
+
 /// On a single-WMO map the resolved area and so the music and ambience use the `Map.dbc` row's
 /// area id (`0x77fa06`, `0x77fa35`), the same id `ZoneIds` keys on, not the group area.
 #[test]

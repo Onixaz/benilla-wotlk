@@ -395,12 +395,9 @@ pub struct VisualKit {
     pub id: u32,
     /// Column 1: played in place of column 2 at a precast play, `None` for the data's -1 (`0x73b1f4`).
     pub start_anim: Option<u16>,
-    /// Column 2: the `AnimationData.dbc` id played on the unit, `None` for the data's -1 and for
-    /// 0 (see [`Self::anim_id_at_least_zero`]).
+    /// Column 2: the `AnimationData.dbc` id played on the unit, 0 being Stand; `None` for the
+    /// data's -1 (`0x73b216`, `0x724ac5`, `0x71e9e5`).
     pub anim_id: Option<u16>,
-    /// Column 2 as the client's `>= 0` test reads it (`0x724ac5`, `0x71e9e5`), where 0 is Stand:
-    /// the parsed signed id; `None` on a hand-built kit falls back to [`Self::anim_id`].
-    pub raw_anim_id: Option<i32>,
     /// Columns 1 and 2 are not both 0, -1 included: as a precast kit, its cast's end re-picks the
     /// caster's base (`0x7fec68`).
     pub rearms_base: bool,
@@ -427,14 +424,6 @@ pub struct VisualKit {
 }
 
 impl VisualKit {
-    /// Column 2 when at least 0 (`0x724ac5`, `0x71e9e5`), so 0 is Stand and -1 is no anim.
-    pub fn anim_id_at_least_zero(&self) -> Option<u16> {
-        match self.raw_anim_id {
-            Some(raw) => u16::try_from(raw).ok(),
-            None => self.anim_id,
-        }
-    }
-
     /// The filled `CharProc` slots, in slot order.
     pub fn char_procs(&self) -> impl Iterator<Item = CharProc> + '_ {
         self.char_proc_slots.iter().flatten().copied()
@@ -876,8 +865,7 @@ fn parse_kits(bytes: &[u8]) -> Result<HashMap<u32, VisualKit>> {
     for r in set.records() {
         let Some(id) = u32_at(r, 0) else { continue };
         let start_anim = i32_at(r, 1).and_then(|a| u16::try_from(a).ok());
-        let anim_id = u32_at(r, 2).and_then(some_unless_none).map(|a| a as u16);
-        let raw_anim_id = i32_at(r, 2);
+        let anim_id = i32_at(r, 2).and_then(|a| u16::try_from(a).ok());
         let rearms_base = i32_at(r, 1).unwrap_or(0) != 0 || i32_at(r, 2).unwrap_or(0) != 0;
         let sound = u32_at(r, 15).and_then(some_unless_none);
         let mut effect_slots = [None; 9];
@@ -894,7 +882,6 @@ fn parse_kits(bytes: &[u8]) -> Result<HashMap<u32, VisualKit>> {
                 id,
                 start_anim,
                 anim_id,
-                raw_anim_id,
                 rearms_base,
                 sound,
                 effect_slots,

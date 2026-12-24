@@ -435,6 +435,7 @@ fn the_lock_tests_the_id_asked_for_not_the_one_the_override_plays() {
             rig.insert(MovementState {
                 flags: move_flags::FALLING,
                 vertical_speed: 7.96,
+                fall: Some(FallStart::Jump(1)),
                 ..Default::default()
             });
             rig.app.update();
@@ -469,6 +470,7 @@ fn a_jump_and_its_landing_under_a_knockdown_leave_no_landing_behind() {
         flags: move_flags::FORWARD | move_flags::FALLING,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     for _ in 0..8 {
@@ -485,6 +487,32 @@ fn a_jump_and_its_landing_under_a_knockdown_leave_no_landing_behind() {
         assert_ne!(rig.base(), Some(39), "no landing after the fact");
     }
     assert_eq!(rig.base(), Some(STAND));
+}
+
+/// A jump refused under a Knockdown (`0x7386a1`) outlasts it: the lock's end picks Fall (40,
+/// `0x724266`), never the jump's own start, and the landing then plays (`0x73d387`).
+#[test]
+fn a_jump_refused_by_a_knockdown_falls_from_its_end_and_lands() {
+    let mut rig = Rig::new();
+    rig.play(KNOCKDOWN);
+    rig.insert(MovementState {
+        flags: move_flags::FALLING,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    });
+    for _ in 0..18 {
+        advance(&mut rig.app, 100);
+        assert_eq!(rig.base(), Some(KNOCKDOWN));
+    }
+    for _ in 0..6 {
+        advance(&mut rig.app, 100);
+        assert!(!matches!(rig.base(), Some(37 | 38)), "no jump after it");
+    }
+    assert_eq!(rig.base(), Some(FALL));
+    rig.insert(MovementState::default());
+    advance(&mut rig.app, 100);
+    assert_eq!(rig.base(), Some(39));
 }
 
 /// A sit under a Knockdown is refused (`0x73f1a0`, `0x7386a1`); the end's re-pick finds the stand

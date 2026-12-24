@@ -148,6 +148,8 @@ pub(crate) struct ActiveChannel {
     /// The object effect this channel plays, which with `source` names it to its manager
     /// ([`super::object_effect`]); its manager places it, so it is never `tracked`.
     pub(super) effect: Option<u32>,
+    /// The spell effect whose loop this is, its sound handle (`effect+0x34`).
+    pub(super) spell_loop: Option<SpellLoop>,
     /// The playback rate the channel opened at, its kit's pitch variation; the pitch an object
     /// effect's modifier sets multiplies it, as the set scales the channel's first frequency
     /// (`0x878760`).
@@ -169,6 +171,13 @@ pub(crate) struct ActiveChannel {
     hrtf: Option<std::sync::Arc<super::hrtf::HrtfCutoff>>,
     /// The sub track a 2D voice runs its DSP chain on ([`super::dsp`]).
     _chain_track: Option<kira::track::TrackHandle>,
+}
+
+/// The spell effect on the channel's `source` that a looping kit sound belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SpellLoop {
+    pub(super) spell_id: u32,
+    pub(super) hold: crate::creature_anim::LoopHold,
 }
 
 /// Which per-unit latch a channel holds. The reference keeps separate handles on a unit,
@@ -295,6 +304,11 @@ fn same_kit_cap_blocks(dedupe_exempt: bool, live_same_kit: usize) -> bool {
     !dedupe_exempt && live_same_kit >= SAME_KIT_MAX
 }
 
+/// Whether a play loops: the caller's loop mode, else the kit's 0x200 flag (`0x4c6da7`).
+pub(super) fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
+    force_loop || (!once && flags & sound_kit_flags::LOOPING != 0)
+}
+
 /// Make room for one more voice or refuse; `true` if the caller may start a sound. At the ceiling
 /// the quietest live one-shot loses its slot to a louder newcomer, and a newcomer quieter than
 /// everything is dropped.
@@ -385,10 +399,14 @@ pub(super) struct PlayExtras {
     pub(super) variant: Option<usize>,
     /// The entity the channel belongs to ([`ActiveChannel`]'s `source`).
     pub(super) source: Option<Entity>,
+    /// A point play stays at its position even when the caster owns it (`0x745c4d`).
+    pub(super) fixed_position: bool,
     /// Loop regardless of the kit's 0x200 flag, for drivers whose column is the loop authority:
     /// every `CreatureSoundData` column-23 kit is named `*Loop*` yet half lack 0x200. The
     /// reference's loop start is untraced.
     pub(super) force_loop: bool,
+    /// Play once whatever the kit's 0x200 flag, the play options' loop mode 2 (`0x4c6da7`).
+    pub(super) once: bool,
     /// Skip `NO_DUPLICATES` and [`SAME_KIT_MAX`], the one-shot lane's gates. The ambient emitter
     /// pool ([`super::emitter_pool`]) keeps one entry per kit and opens, which never reaches that
     /// gate; gated, a 0x220 kit such as `NightElfStreetLampLoop` could not replace its own
@@ -408,6 +426,8 @@ pub(super) struct PlayExtras {
     pub(super) fade: Option<ChannelFade>,
     /// The object effect the channel loops ([`ActiveChannel`]'s `effect`).
     pub(super) effect: Option<u32>,
+    /// The spell effect the channel loops for ([`ActiveChannel`]'s `spell_loop`).
+    pub(super) spell_loop: Option<SpellLoop>,
 }
 
 /// A unit's voice chain for its vocals: a Death Knight's (the reference's player filter name),
@@ -480,7 +500,9 @@ pub(super) fn play_kit_ext(
     let PlayExtras {
         variant,
         source,
+        fixed_position,
         force_loop,
+        once,
         dedupe_exempt,
         latch,
         bus,
@@ -488,6 +510,7 @@ pub(super) fn play_kit_ext(
         voice_filter,
         fade,
         effect,
+        spell_loop,
     } = extras;
     // No sound starts under the loading screen ([`SoundConfig::world_hold`]): the reference's
     // world load blocks, so the events these would voice pass unheard.
@@ -585,7 +608,7 @@ pub(super) fn play_kit_ext(
         rate = freq as f64 / data.sample_rate as f64;
         data = data.playback_rate(rate);
     }
-    let looping = force_loop || flags & sound_kit_flags::LOOPING != 0;
+    let looping = loops(force_loop, once, flags);
     if looping {
         data = data.loop_region(..);
     }
@@ -639,7 +662,7 @@ pub(super) fn play_kit_ext(
     out.channels.push(ActiveChannel {
         kit: id,
         source,
-        tracked: looping && source.is_some() && effect.is_none(),
+        tracked: looping && source.is_some() && effect.is_none() && !fixed_position,
         handle,
         track,
         pos,
@@ -649,6 +672,7 @@ pub(super) fn play_kit_ext(
         gain: 1.0,
         fade,
         effect,
+        spell_loop,
         rate,
         pitch: 1.0,
         category,
@@ -831,8 +855,26 @@ pub(super) fn set_source_kit_gain(out: &mut SoundOutput, source: Entity, kit_id:
     }
 }
 
-/// Force-stop `source`'s channels on kit `kit_id`: a looping spell kit rides the tracked play and
-/// dies with its effect. Kit-scoped so the caster's greeting survives.
+/// The fade a spell effect's loop stops with, 0.15 s (`0x9f23d4`, `0x6f885d`).
+const SPELL_LOOP_FADE_MS: u64 = 150;
+
+/// Stop the loops of `source`'s spell effects that `ends` picks, each effect its own sound.
+pub(super) fn stop_spell_loops(
+    out: &mut SoundOutput,
+    source: Entity,
+    ends: impl Fn(SpellLoop) -> bool,
+) {
+    out.channels.retain_mut(|c| {
+        if c.source == Some(source) && c.spell_loop.is_some_and(&ends) {
+            c.handle.stop(mixer::fade(SPELL_LOOP_FADE_MS));
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// Force-stop `source`'s channels on kit `kit_id`. Kit-scoped so the source's greeting survives.
 pub(super) fn stop_source_kit(out: &mut SoundOutput, source: Entity, kit_id: u32) {
     out.channels.retain_mut(|c| {
         if c.source == Some(source) && c.kit == kit_id {
@@ -908,6 +950,7 @@ pub(crate) fn play_file(
         gain: 1.0,
         fade: None,
         effect: None,
+        spell_loop: None,
         rate: 1.0,
         pitch: 1.0,
         category,
@@ -950,6 +993,7 @@ pub(super) fn silent_loop(
         gain: 1.0,
         fade: Some(fade),
         effect: Some(effect),
+        spell_loop: None,
         rate: 1.0,
         pitch: 1.0,
         category: SoundCategory::Sfx,
@@ -1563,6 +1607,16 @@ mod tests {
             same_kit_cap_blocks(false, SAME_KIT_MAX),
             "the exemption is scoped to the caller that asks for it, not global"
         );
+    }
+
+    /// The kit's 0x200 flag loops a play unless its caller picks the loop mode (`0x4c6da7`).
+    #[test]
+    fn a_play_that_rings_once_ignores_the_loop_flag() {
+        const LOOPING: u32 = sound_kit_flags::LOOPING;
+        assert!(loops(false, false, LOOPING));
+        assert!(!loops(false, true, LOOPING));
+        assert!(loops(true, false, 0));
+        assert!(!loops(false, false, 0));
     }
 
     /// A kit with flag 0x20 is still capped at one; the looser cap does not loosen it.

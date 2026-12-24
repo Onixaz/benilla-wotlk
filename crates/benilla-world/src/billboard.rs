@@ -416,6 +416,10 @@ pub(crate) fn face_billboards(
     time: Res<Time>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
     owners: Query<&GlobalTransform, (Without<WorldCamera>, Without<BillboardCard>)>,
+    (scene, mut bodies): (
+        crate::scene_draw::SceneShown,
+        Local<crate::scene_draw::BodyVerdicts>,
+    ),
     mut cards: Query<
         (
             Entity,
@@ -435,6 +439,8 @@ pub(crate) fn face_billboards(
     };
     let (fwd, right, up) = (*cam_tf.forward(), *cam_tf.right(), *cam_tf.up());
     let elapsed_ms = time.elapsed().as_millis() as u32;
+    bodies.begin();
+    let bodies = &*bodies;
     // Each card writes only itself and reads its owner's frame, so the ~7,700 of a city run on the
     // compute pool; an orphan's despawn goes through the parallel command queue.
     cards
@@ -448,6 +454,14 @@ pub(crate) fn face_billboards(
                         // GameObject card's verdict never reads it.
                         let hidden = *vis == Visibility::Hidden && card.gseq_attach_ms.is_some();
                         if hidden && !vis.is_changed() {
+                            return;
+                        }
+                        // A card of a model no view and no shadow map takes waits with its bones
+                        // (`0x821a20` turns the linked models' alone), and is placed on the frame
+                        // the cull takes the model again.
+                        if card.gseq_attach_ms.is_some()
+                            && !bodies.of(owner, || scene.judge(owner)).taken
+                        {
                             return;
                         }
                         let pivot = card.local_pivot;
@@ -544,8 +558,7 @@ impl Plugin for BillboardPlugin {
                     // The view's frustum (`0x984240` at `0x79a8d4`) and the scene's cull
                     // (`0x79a790` at `0x79aa56`) come first in the scene render.
                     .after(VisibilitySystems::UpdateFrusta)
-                    .after(crate::exterior_cull::ExteriorCullSet)
-                    .before(VisibilitySystems::CheckVisibility),
+                    .before(crate::scene_draw::ViewFill),
                 (
                     SceneStep::Pose,
                     SceneStep::Effects,
@@ -936,7 +949,7 @@ mod tests {
             .world_mut()
             .spawn((
                 GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
             ))
             .id();
         let info = BillboardInfo {

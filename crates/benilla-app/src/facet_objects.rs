@@ -10,6 +10,7 @@ use benilla_movement::math::{Matrix, Vec3 as MVec3};
 use benilla_movement::object::object_matrix;
 use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -111,22 +112,18 @@ fn wmo_pose(
     guid: u64,
     go_type: u32,
     transform: &Transform,
-    wire: Option<&WirePosition>,
+    wire: &WirePosition,
 ) -> Option<(Matrix, u64)> {
     if go_type == DESTRUCTIBLE_BUILDING {
         return None;
     }
-    Some(match wire {
-        Some(w) if !moves_world_object(go_type) => {
-            let (s, c) = (w.facing * 0.5).sin_cos();
-            let [x, y, z] = w.at;
-            (object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0), 0)
-        }
-        _ => (
-            world_object_matrix(transform),
-            if moves_world_object(go_type) { guid } else { 0 },
-        ),
-    })
+    if moves_world_object(go_type) {
+        return Some((world_object_matrix(transform), guid));
+    }
+    let (s, c) = (wire.facing * 0.5).sin_cos();
+    let [x, y, z] = wire.at;
+    let matrix = object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0);
+    Some((matrix, 0))
 }
 
 /// One M2 game object as read this frame, its model borrowed until it lands in the list.
@@ -151,13 +148,72 @@ type StreamedObject = (
     &'static NetEntity,
     &'static ObjectStore,
     &'static Transform,
-    Option<&'static WirePosition>,
+    &'static WirePosition,
     Option<&'static DeckPassenger>,
     Option<&'static UnitWmoRoom>,
 );
 
-/// The game objects as they stand, in the order they came. Both lists are written in place, so a
-/// frame where only a lift moved writes its new position and allocates no object.
+/// What the published objects are read from, as it changed since the last run. Every streamed
+/// GameObject has a [`WirePosition`], and nothing else does.
+#[derive(SystemParam)]
+struct Published<'w, 's> {
+    #[allow(clippy::type_complexity)]
+    changed: Query<
+        'w,
+        's,
+        (),
+        (
+            With<WirePosition>,
+            Or<(
+                Added<WirePosition>,
+                Changed<NetEntity>,
+                Changed<ObjectStore>,
+                Changed<DeckPassenger>,
+            )>,
+        ),
+    >,
+    /// The ones that only moved, or whose link did.
+    #[allow(clippy::type_complexity)]
+    moved: Query<
+        'w,
+        's,
+        StreamedObject,
+        (
+            With<WirePosition>,
+            Or<(Changed<Transform>, Changed<UnitWmoRoom>)>,
+        ),
+    >,
+    gone: RemovedComponents<'w, 's, WirePosition>,
+    off_deck: RemovedComponents<'w, 's, DeckPassenger>,
+}
+
+impl Published<'_, '_> {
+    /// Whether an object came, went or is another than it was.
+    fn changed(&mut self) -> bool {
+        // Both queues are read out, whatever the first answer.
+        let gone = self.gone.read().count() + self.off_deck.read().count();
+        gone != 0 || !self.changed.is_empty()
+    }
+}
+
+/// The group an object's link cast hit (`0x7c28f0`), by its placement's unique id.
+fn room_of(room: Option<&UnitWmoRoom>, placements: &Query<&WmoPlacementId>) -> Option<(u32, u32)> {
+    let r = room.and_then(UnitWmoRoom::room)?;
+    Some((placements.get(r.instance).ok()?.0, u32::from(r.group)))
+}
+
+/// Where an M2 object stands: a lift moves along its path, so where the transport tick put it, and
+/// any other where the server created it.
+fn stands_at(go_type: u32, transform: &Transform, wire: &WirePosition) -> [f32; 3] {
+    match go_type {
+        TRANSPORT => bevy_to_wow(transform.translation),
+        _ => wire.at,
+    }
+}
+
+/// The game objects as they stand, in the order they came, when one of them came, went, moved or
+/// changed: the map links an object then (`0x780240` -> `0x7a1bc0`), and one that stands costs
+/// nothing. Both lists are written in place, and a frame where some only moved writes theirs alone.
 #[allow(clippy::too_many_arguments)]
 fn publish_facet_objects(
     mut out: ResMut<FacetObjects>,
@@ -168,8 +224,40 @@ fn publish_facet_objects(
     gos: Option<Res<GameObjects>>,
     objects: Query<StreamedObject>,
     placements: Query<&WmoPlacementId>,
+    mut published: Published,
+    // Where each M2 object stands in the list.
+    mut place: Local<HashMap<u64, usize>>,
 ) {
     let Some(gos) = gos else { return };
+    if !published.changed() && !gos.is_added() {
+        for (guid, _, store, transform, wire, deck, room) in &published.moved {
+            if deck.is_some() {
+                continue;
+            }
+            if let Some(&at) = place.get(&guid.0) {
+                let Some(o) = out.list.get_mut(at) else {
+                    continue;
+                };
+                let now = (
+                    stands_at(o.go_type, transform, wire),
+                    room_of(room, &placements),
+                );
+                if (o.position, o.room) != now {
+                    (o.position, o.room) = now;
+                    out.moved(at);
+                }
+            } else if moves_world_object(store.0.gameobject_type_id() as u32) {
+                let matrix = world_object_matrix(transform);
+                let list = &mut out_wmos.bypass_change_detection().0;
+                let held = list.iter_mut().find(|o| o.guid == guid.0);
+                if let Some(o) = held.filter(|o| o.matrix != matrix) {
+                    o.matrix = matrix;
+                    out_wmos.set_changed();
+                }
+            }
+        }
+        return;
+    }
     let mut now: Vec<Seen> = Vec::new();
     let mut wmos: Vec<SeenWmo> = Vec::new();
     for (guid, net, store, transform, wire, deck, room) in &objects {
@@ -181,7 +269,7 @@ fn publish_facet_objects(
         };
         let fields = &store.0;
         let go_type = fields.gameobject_type_id() as u32;
-        let came = wire.map_or(u64::MAX, |w| w.order);
+        let came = wire.order;
         if is_wmo(model) {
             if let Some((matrix, id)) = wmo_pose(guid.0, go_type, transform, wire) {
                 wmos.push(SeenWmo {
@@ -197,40 +285,27 @@ fn publish_facet_objects(
         if !is_m2(model) {
             continue;
         }
-        // A lift moves along its path: its place is where the transport tick put it.
-        let position = match (go_type, wire) {
-            (TRANSPORT, _) | (_, None) => bevy_to_wow(transform.translation),
-            (_, Some(w)) => w.at,
-        };
         now.push(Seen {
             order: came,
             model,
             o: FacetObject {
                 guid: guid.0,
                 model: String::new(),
-                position,
+                position: stands_at(go_type, transform, wire),
                 rotation: fields.gameobject_rotation().unwrap_or([0.0, 0.0, 0.0, 1.0]),
                 scale: net.scale,
                 go_type,
                 id: guid.0,
                 solid: solid(go_type, fields.gameobject_state()),
                 doodad: matches!(go_type, TRANSPORT | TRAPDOOR),
-                // The group its link cast hit (`0x7c28f0`), by its placement's unique id.
-                room: room.and_then(UnitWmoRoom::room).and_then(|r| {
-                    let id = placements.get(r.instance).ok()?;
-                    Some((id.0, u32::from(r.group)))
-                }),
+                room: room_of(room, &placements),
             },
         });
     }
-    if write_objects(
-        &mut out.bypass_change_detection().0,
-        &mut now,
-        &mut order,
-        &mut slot,
-        &mut held,
-    ) {
-        out.set_changed();
+    if write_objects(&mut out.list, &mut now, &mut order, &mut slot, &mut held) {
+        out.changed();
+        place.clear();
+        place.extend(out.list.iter().enumerate().map(|(i, o)| (o.guid, i)));
     }
     // The defs join the map's list in the order the objects came (`0x7bf120` links each to the
     // tail).
@@ -335,13 +410,13 @@ mod tests {
             Transform::from_translation(benilla_assets::coords::wow_to_bevy([10.0, 20.0, 30.0]))
                 .with_rotation(Quat::from_rotation_y(0.5));
         let wire = WirePosition::next([1.0, 2.0, 3.0], 0.5);
-        let (matrix, id) = wmo_pose(7, MO_TRANSPORT, &t, Some(&wire)).unwrap();
+        let (matrix, id) = wmo_pose(7, MO_TRANSPORT, &t, &wire).unwrap();
         assert_eq!(id, 7);
         assert_eq!(&matrix.rows[3][..3], &[10.0, 20.0, 30.0]);
-        let (matrix, id) = wmo_pose(8, 5, &t, Some(&wire)).unwrap();
+        let (matrix, id) = wmo_pose(8, 5, &t, &wire).unwrap();
         assert_eq!(id, 0);
         assert_eq!(&matrix.rows[3][..3], &[1.0, 2.0, 3.0]);
-        assert!(wmo_pose(9, DESTRUCTIBLE_BUILDING, &t, Some(&wire)).is_none());
+        assert!(wmo_pose(9, DESTRUCTIBLE_BUILDING, &t, &wire).is_none());
     }
 
     fn seen(order: u64, guid: u64, model: &str, x: f32) -> Seen<'_> {

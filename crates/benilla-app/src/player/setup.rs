@@ -132,22 +132,13 @@ pub(super) fn gate_world_camera(
     state: Res<State<crate::char_select::ClientState>>,
     loading: Res<crate::loading_screen::LoadingScreen>,
     cover: Res<crate::loading_screen::EntryCover>,
-    cams: Query<Entity, With<WorldCamera>>,
-    mut views: crate::pass_now::ViewNow<With<WorldCamera>>,
+    mut cams: Query<&mut Camera, With<WorldCamera>>,
 ) {
     let active = (*state.get() == crate::char_select::ClientState::InWorld || loading.covering())
         && !cover.owes_a_present();
-    for cam in &cams {
-        let Some(mut camera) = views.camera_mut(cam) else {
-            continue;
-        };
+    for mut camera in &mut cams {
         if camera.is_active != active {
             camera.is_active = active;
-            // The world draws in this paint (`0x4a8720`), after Bevy's visibility check: a view
-            // switched on takes its visible set here.
-            if active {
-                views.refresh(cam, None, None);
-            }
         }
     }
 }

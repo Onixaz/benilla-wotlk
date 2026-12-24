@@ -369,8 +369,8 @@ fn debug_panel_ui(
                                     format!("{}  ·  {}", kind_label(k), kind_counts[kind_index(k)]),
                                 );
                             }
-                            // Doodad animation cost: anim hosts, ticking ones (hidden ones pause),
-                            // material-alpha samplers and UV-scrolling materials.
+                            // Doodad animation cost: anim hosts, ticking ones (those the scene culls
+                            // link), material-alpha samplers and UV-scrolling materials.
                             let ticking = anim_hosts.iter().filter(|h| h.active).count();
                             // Samplers at 0 are batches the reference culls (`A <= 0`), such as a
                             // voidwalker's death-only geometry; `dim` counts batches drawn below

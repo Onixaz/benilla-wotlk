@@ -31,6 +31,7 @@ use crate::liquid::{spawn_wmo_liquids, LiquidAssets};
 use crate::model_forms::{FormSlices, ModelForms, ModelKey, WANT_SKINNED, WANT_STATIC};
 use crate::model_render::ModelKind;
 use crate::model_render::ShadeSel;
+use crate::scene_list::DoodadOrder;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance, WmoRoom};
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
@@ -174,6 +175,7 @@ pub(super) fn spawn_loaded_placements(
         pending_spawns,
         spawn_epoch,
         sleeper_epoch,
+        ..
     } = placements;
 
     // At most `SPAWN_BUDGET` per frame while live (`COVER_SPAWN_BUDGET` behind the loading cover
@@ -228,6 +230,7 @@ pub(super) fn spawn_loaded_placements(
                             }
                             let SpawnedModel {
                                 entities: mut ents,
+                                sort_group,
                                 host,
                                 ..
                             } = spawn_model_entities(
@@ -265,6 +268,7 @@ pub(super) fn spawn_loaded_placements(
                                 host.as_ref(),
                                 m,
                                 p.transform,
+                                sort_group,
                                 &s.fade,
                                 &SceneTag::Exterior,
                                 &s.object,
@@ -304,6 +308,7 @@ pub(super) fn spawn_loaded_placements(
                         }
                         let SpawnedModel {
                             entities: mut ents,
+                            sort_group,
                             host,
                             ..
                         } = spawn_model_entities(
@@ -335,12 +340,18 @@ pub(super) fn spawn_loaded_placements(
                             None,
                             SpawnMode::Entities(&s.mask),
                         );
+                        if let Some(h) = host.as_ref() {
+                            commands.entity(h.root()).insert(DoodadOrder {
+                                modr: d.modr.clone(),
+                            });
+                        }
                         entity_tail(
                             &mut commands,
                             &mut ents,
                             host.as_ref(),
                             m,
                             d.transform,
+                            sort_group,
                             &s.fade,
                             &prop_tag(portal_instance, &d.groups),
                             &s.object,
@@ -396,7 +407,11 @@ pub(super) fn spawn_loaded_placements(
                     let (radius, size, center) = m2_fade(&m.bounds, &p.transform);
                     let anim_bound = m2_anim_bound(&m.bounds);
                     // The placement's one draw-set gate; a map doodad has no instance or rooms.
-                    let fade = emitter_fade(p.transform, (radius, size, center), None, None);
+                    let mut fade = emitter_fade(p.transform, (radius, size, center), None, None);
+                    // MDDF flag `0x1` sets the def's flag `0x800` (`0x7beda0`/`0x7beda6`), which
+                    // skips the scene add's feather at alpha 1.0 up to the level's far edge
+                    // (`0x791d65`/`0x791d6a`, `0x791d5a`), where the cull (`0x7999bc`) cuts it.
+                    fade.no_fade = p.mddf_flags & 0x1 != 0;
                     // The pick identity, carried by whichever lane takes a batch.
                     let object = Arc::new(WorldObject {
                         kind: ModelKind::Doodad,
@@ -415,6 +430,7 @@ pub(super) fn spawn_loaded_placements(
                     };
                     let SpawnedModel {
                         entities: mut ents,
+                        sort_group,
                         by_batch,
                         host,
                         entity_batches,
@@ -460,6 +476,7 @@ pub(super) fn spawn_loaded_placements(
                             host.as_ref(),
                             m,
                             p.transform,
+                            sort_group,
                             &fade,
                             &SceneTag::Exterior,
                             &object,
@@ -503,7 +520,15 @@ pub(super) fn spawn_loaded_placements(
                             welds.add_tile(p.owner, verts, tris);
                         }
                     }
-                    spawn_lights_for(&mut commands, &m.lights, p.transform, &fade, &mut ents);
+                    let root = host.as_ref().map(|h| h.root());
+                    spawn_lights_for(
+                        &mut commands,
+                        &m.lights,
+                        p.transform,
+                        &fade,
+                        root,
+                        &mut ents,
+                    );
                     tag_world_object(&mut commands, &ents[first_kept..], &object);
                     if let Some((target, r)) = fade_near_target() {
                         let pos = p.transform.translation;
@@ -575,7 +600,10 @@ pub(super) fn spawn_loaded_placements(
                                     })
                                     .collect(),
                             })
-                            .insert(crate::wmo_portal::WmoPlacementId(unique_id))
+                            .insert((
+                                crate::wmo_portal::WmoPlacementId(unique_id),
+                                crate::wmo_portal::WmoPlacementOrder(p.placement_order),
+                            ))
                             .id()
                     });
                     let SpawnedModel {
@@ -909,6 +937,7 @@ pub(super) fn spawn_loaded_placements(
             };
             let SpawnedModel {
                 entities: mut ents,
+                sort_group,
                 host,
                 entity_batches,
                 ..
@@ -987,10 +1016,16 @@ pub(super) fn spawn_loaded_placements(
                     host.as_ref(),
                     m,
                     d.transform,
+                    sort_group,
                     &fade,
                     &tag,
                     &object,
                 );
+            }
+            if let Some(h) = host.as_ref() {
+                commands.entity(h.root()).insert(DoodadOrder {
+                    modr: d.modr.clone(),
+                });
             }
             *sleeper_epoch += 1;
             d.sleeper =
@@ -1033,7 +1068,9 @@ pub(super) fn spawn_loaded_placements(
                 &mut commands,
                 &m.lights,
                 d.transform,
-                &fade, // the prop's glow is in the scene while its mesh is drawn
+                &fade,
+                // The prop's glow is in the scene while its model is on the animate list.
+                host.as_ref().map(|h| h.root()),
                 &mut ents,
             );
             tag_world_object(&mut commands, &ents[first_kept..], &object);
@@ -1109,11 +1146,18 @@ fn resolve_wmo_doodads(
                 },
                 _ => PropLight::Exterior,
             };
+            let groups = wmo.doodad_groups.get(di).cloned().unwrap_or_default();
+            let modr: Arc<[u16]> = wmo
+                .doodad_modr
+                .get(di)
+                .cloned()
+                .unwrap_or_else(|| Arc::from(Vec::<u16>::new()));
             out.push(WmoDoodadInst {
                 handle: asset_server.load(m2_url(&d.model)),
                 transform: wmo_world.mul_transform(local),
                 // Every group whose MODR names the prop, inverted at asset load.
-                groups: wmo.doodad_groups.get(di).cloned().unwrap_or_default(),
+                groups,
+                modr,
                 light,
                 spawned: false,
                 sleeper: None,
@@ -1244,6 +1288,8 @@ mod retire_tests {
             spawned: false,
             doodad_set: 0,
             name_set: 0,
+            mddf_flags: 0,
+            placement_order: 0,
             doodads,
             portal_instance: None,
             refs: 1,
@@ -1258,6 +1304,7 @@ mod retire_tests {
             handle,
             transform: Transform::IDENTITY,
             groups: Arc::from([]),
+            modr: Arc::from([]),
             light: PropLight::Exterior,
             spawned: false,
             sleeper: None,

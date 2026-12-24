@@ -36,7 +36,7 @@
 //! reference waits for its chunk rect to move.
 
 use bevy::camera::primitives::{Aabb, CascadesFrusta, Frustum, HalfSpace};
-use bevy::camera::visibility::{CascadesVisibleEntities, RenderLayers, SetViewVisibility};
+use bevy::camera::visibility::{CascadesVisibleEntities, RenderLayers};
 use bevy::light::cascade::{build_directional_light_cascades, Cascade};
 use bevy::light::{
     CascadeShadowConfig, Cascades, DirectionalLightShadowMap, NotShadowCaster,
@@ -193,6 +193,68 @@ pub(crate) fn inside_map(clip_from_world: &Mat4, center: Vec3, half: Vec3) -> bo
     c.x.abs() + reach(0) <= 1.0 && c.y.abs() + reach(1) <= 1.0
 }
 
+/// Where this frame's maps take a map entity from (`0x7bb9d0`): no map at mode 0, the dynamic one
+/// alone while the bands leave map entities out (query flags 8), the bands too at mode 5. The scene
+/// cull reads it, ahead of the maps' placing ([`place_cascades`]), so it reaches as far as a map's
+/// centre may still snap.
+#[derive(Resource, Clone, Copy, Default, PartialEq, Debug)]
+pub struct EntityCasts {
+    mode: u8,
+    dir: Vec3,
+    /// The viewer the maps are about; without one, the camera.
+    at: Option<Vec3>,
+}
+
+impl EntityCasts {
+    /// The casts of `mode` under the shadow sun `dir`, about `at`.
+    pub fn new(mode: u8, dir: Vec3, at: Option<Vec3>) -> Self {
+        Self { mode, dir, at }
+    }
+
+    /// Whether any map draws.
+    pub(crate) fn any(&self) -> bool {
+        self.mode > 0
+    }
+
+    /// Whether the bands draw, which gather the doodads and the map objects.
+    pub(crate) fn bands(&self) -> bool {
+        has_bands(self.mode)
+    }
+
+    /// Whether a map entity's sphere reaches a map's box across the light, past its radius floor;
+    /// `eye` is the camera.
+    pub fn takes(&self, eye: Vec3, centre: Vec3, radius: f32) -> bool {
+        if !self.any() {
+            return false;
+        }
+        let off = centre - self.at.unwrap_or(eye);
+        let across = (off - self.dir * off.dot(self.dir)).length();
+        // The box is square, turned about the light: its corners bound it.
+        let reaches = |half: f32, snap: f32, floor: f32| {
+            radius >= floor && across <= std::f32::consts::SQRT_2 * half + radius + snap
+        };
+        reaches(DYN_RADIUS, 1.0, DYN_MIN_RADIUS)
+            || (self.mode >= SHADOW_MODE_MAX
+                && (0..3).any(|b| {
+                    let snap = BAND_CELL[b] * 3f32.sqrt();
+                    reaches(BAND_RADIUS[b], snap, BAND_MIN_RADIUS[b])
+                }))
+    }
+}
+
+/// Sets where the maps take map entities from, for the scene cull.
+fn place_entity_casts(
+    quality: Res<ExtShadowQuality>,
+    lighting: Res<crate::lighting::WowLighting>,
+    viewer: Res<Viewer>,
+    mut casts: ResMut<EntityCasts>,
+) {
+    casts.set_if_neq(match quality.0.min(SHADOW_MODE_MAX) {
+        0 => EntityCasts::default(),
+        mode => EntityCasts::new(mode, shadow_light_dir(lighting.sun_dir), viewer.at),
+    });
+}
+
 /// The light carrying the maps, while a mode past 0 is set.
 #[derive(Component)]
 struct ShadowLight;
@@ -239,6 +301,7 @@ impl ShadowPlan {
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<ExtShadowQuality>()
+        .init_resource::<EntityCasts>()
         .init_resource::<HeldBands>()
         .init_resource::<ShadowPlan>()
         .add_plugins(ExtractResourcePlugin::<ShadowPlan>::default())
@@ -249,14 +312,13 @@ pub(crate) fn plugin(app: &mut App) {
                 mute_blended_parts,
                 mute_world_casters.run_if(caster_set_due),
                 aim_shadow_light.run_if(light_exists),
+                place_entity_casts,
             )
                 .chain()
                 // The shadow's light aimed along day and night's sun (`0x7816f0` at `0x783394`), in
-                // the world update ahead of the transform pass the render's cascades read: after the
-                // scene's update the doodads' gate stands for (`0x795400` at `0x7832ed`), before the
+                // the world update ahead of the transform pass the render's cascades read and the
                 // scene render's animate (`0x821a20` at `0x79ac13`).
                 .in_set(crate::schedule::WorldWork::Update)
-                .after(crate::doodad_anim::DoodadGateSet)
                 .before(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
@@ -269,13 +331,6 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(light_exists)
                 .in_set(SimulationLightSystems::UpdateDirectionalLightCascades)
                 .after(build_directional_light_cascades),
-        )
-        .add_systems(
-            PostUpdate,
-            see_shadow_light
-                .in_set(crate::schedule::WorldWork::Render)
-                .run_if(light_exists)
-                .in_set(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         )
         .add_systems(
             PostUpdate,
@@ -549,32 +604,6 @@ fn drop_gone_view(
     }
 }
 
-/// The world camera sees the light switched off too, as Bevy's visibility check finds it once on:
-/// the check counts a view only while it is on, and the camera comes on after the light passes, so
-/// unseen there the light would reach the draw with no frusta or casters for it.
-fn see_shadow_light(
-    cams: Query<Option<&RenderLayers>, With<WorldCamera>>,
-    mut lights: Query<
-        (
-            &mut ViewVisibility,
-            &InheritedVisibility,
-            Option<&RenderLayers>,
-        ),
-        With<ShadowLight>,
-    >,
-) {
-    for (mut seen, flag, layers) in &mut lights {
-        let layers = layers.cloned().unwrap_or_default();
-        if flag.get()
-            && cams
-                .iter()
-                .any(|cam| cam.cloned().unwrap_or_default().intersects(&layers))
-        {
-            seen.set_visible();
-        }
-    }
-}
-
 /// Which held bands draw this frame at modes 3 and 4: every band not yet drawn, and at most one
 /// more, the innermost whose viewer moved past its update distance (`0x874890`) or whose sun
 /// turned, else the innermost due its refresh.
@@ -680,7 +709,7 @@ fn narrowed_cull(
 /// Drop from each band the casters the reference's gather leaves out of it (`0x7bb9d0`): every one
 /// in a held band; a map entity's part under the band's radius floor (the dynamic map's too) or,
 /// at modes 3 and 4, any; at mode 5 one wholly inside the next-inner map's box. A skinned part
-/// carries no `Aabb` (`NoFrustumCulling`), and Bevy admits it to every cascade, so the owner test
+/// carries no `Aabb` (`NoFrustumCulling`), and the caster fill admits it to every cascade, so the owner test
 /// must not need one: a held band would otherwise keep the body where it stood when drawn.
 #[allow(clippy::type_complexity)]
 fn trim_band_casters(
@@ -979,6 +1008,14 @@ mod tests {
         }
     }
 
+    /// The scene's view fills in the places of Bevy's passes, as the client runs them.
+    fn fill_views(app: &mut App) {
+        app.init_asset::<benilla_assets::WmoModel>()
+            .init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        crate::scene_draw::plugin(app);
+        crate::scene_draw::drop_bevy_passes(app);
+    }
+
     /// The draw's light prepare unwraps a shadow light's cascades and frusta for every active
     /// view: a world camera switched on after the light passes finds its maps there, and the
     /// caster under the viewer in its dynamic map.
@@ -1008,6 +1045,7 @@ mod tests {
             switch_on_late.after(SimulationLightSystems::CheckLightVisibility),
         );
         plugin(&mut app);
+        fill_views(&mut app);
         let cam = app
             .world_mut()
             .spawn((
@@ -1141,6 +1179,7 @@ mod tests {
             ..default()
         });
         plugin(&mut app);
+        fill_views(&mut app);
         let cam = app
             .world_mut()
             .spawn((
@@ -1159,6 +1198,7 @@ mod tests {
                     height: 2.0,
                     bound: Some(Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0))),
                     link: None,
+                    head_links: false,
                 },
                 Transform::default(),
                 Visibility::Visible,
@@ -1222,6 +1262,7 @@ mod tests {
             ..default()
         });
         plugin(&mut app);
+        fill_views(&mut app);
         let world_cam = app
             .world_mut()
             .spawn((

@@ -38,6 +38,7 @@ pub struct ValueTrack<V = f32> {
 
 impl<V: TrackValue> ValueTrack<V> {
     /// A single-key constant track (the parse fallback shape).
+    #[allow(dead_code)] // the ribbon tracks now bake per sequence into `RibbonTrack`
     pub(crate) fn constant(v: V) -> Self {
         Self {
             keys: vec![(0, v)],
@@ -119,6 +120,7 @@ impl ValueTrack<f32> {
 /// Rebase a track from the global timeline onto a sequence's `[start, end]` band: in-band keys
 /// shift by `-start`, the last key at or before `start` becomes `t = 0`, and the first at or
 /// after `end` closes the band at `end - start`.
+#[allow(dead_code)] // the ribbon tracks now bake per sequence into `RibbonTrack`
 pub(crate) fn rebase_keys_to_band<V: Copy>(keys: &mut Vec<(u32, V)>, start: u32, end: u32) {
     if keys.is_empty() || (start == 0 && keys.last().is_some_and(|&(t, _)| t <= end)) {
         return; // already 0-based and in band, the common ambient-prop shape

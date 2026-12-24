@@ -545,7 +545,7 @@ fn emit_minimap(
         stirred_me,
         rotate,
         release_poi,
-        mut indoor_at,
+        (mut indoor_at, indoor_flag),
         subject,
         real_clock,
     ): (
@@ -565,7 +565,7 @@ fn emit_minimap(
         >,
         Res<MinimapRotate>,
         Res<crate::death::ReleasePoi>,
-        ResMut<MinimapIndoorAt>,
+        (ResMut<MinimapIndoorAt>, Res<MinimapInside>),
         Option<Res<crate::player::ViewSubject>>,
         // The gossip point's clock (`0x7f5bca`).
         Res<Time<bevy::time::Real>>,
@@ -653,14 +653,20 @@ fn emit_minimap(
     // A held indoor verdict over a building since unloaded draws the terrain.
     // The gossip point's expiry heads the update (`0x7f5bb7`-`0x7f5bec`).
     let expired = poi_marker.expire(real_clock.elapsed_secs_f64());
-    let (player_indoors, ran) = indoor_verdict(
-        &mut indoor_at,
-        (wx, wy, map.0),
-        zoom,
-        inside_zoom,
-        expired,
-        || interior.is_some(),
-    );
+    // No update before the world around the body is in, the flag kept: 12340's load blocks
+    // (`0x7bfde8` -> `0x7b6b00`) ahead of the entry that starts the draw (`0x5831c5`).
+    let (player_indoors, ran) = if player.active && !player.settling {
+        indoor_verdict(
+            &mut indoor_at,
+            (wx, wy, map.0),
+            zoom,
+            inside_zoom,
+            expired,
+            || interior.is_some(),
+        )
+    } else {
+        (indoor_flag.0, false)
+    };
     // A run indoors sets the tile bit (`0x7f5f95`); the laid tiles below clear it.
     if ran && player_indoors {
         indoor_at.tiles_pending = false;

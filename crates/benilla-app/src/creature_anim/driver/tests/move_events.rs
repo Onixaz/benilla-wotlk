@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::creature_anim::move_event::{Found, Landed, Repicks};
-use crate::creature_anim::select::{Mode, Special};
+use crate::creature_anim::select::{FallStart, Mode, Special};
 use crate::creature_anim::AirState;
 use crate::net::{ActiveMover, MoveEventCue, RemoteMotion, SelfPlayer};
 
@@ -144,20 +144,8 @@ fn a_move_event_re_picks_every_body_in_its_frame() {
 #[test]
 fn a_landing_run_is_cut_by_an_event_alone() {
     let land = |app: &mut App, host: Entity| {
-        for (flags, vz, landed) in [
-            (move_flags::FALLING | move_flags::FORWARD, 7.96, false),
-            (move_flags::FORWARD, 0.0, true),
-        ] {
-            moves(app, host, flags, 7.0);
-            let mut e = app.world_mut().entity_mut(host);
-            if let Some(mut m) = e.get_mut::<MovementState>() {
-                (m.vertical_speed, m.landed) = (vz, landed);
-            }
-            if let Some(mut r) = e.get_mut::<RemoteMotion>() {
-                r.vertical_velocity = vz;
-            }
-            app.update();
-        }
+        jumps(app, host, move_flags::FORWARD);
+        lands(app, host, move_flags::FORWARD, None);
     };
     for kind in BODIES {
         for (flags, speed) in [
@@ -411,12 +399,10 @@ fn a_runner_slowed_to_a_walking_pace_lands_without_a_landing_run() {
             ] {
                 // The achieved speed says the other thing.
                 paces(&mut app, host, flags, if landing { 0.0 } else { 9.0 }, base);
-                let mut e = app.world_mut().entity_mut(host);
-                if let Some(mut m) = e.get_mut::<MovementState>() {
-                    (m.vertical_speed, m.landed) = (vz, landed);
-                }
-                if let Some(mut r) = e.get_mut::<RemoteMotion>() {
-                    r.vertical_velocity = vz;
+                airs(&mut app, host, vz, (!landed).then(jump), None);
+                if landed {
+                    let found = found_landing(flags, base, true, false);
+                    tells(&mut app, host, found);
                 }
                 app.update();
             }
@@ -463,39 +449,61 @@ fn a_unit_on_a_path_picks_by_the_paths_speed() {
     }
 }
 
-/// Writes the vertical speed, whether the frame landed and what the block says of the air.
-fn airs(app: &mut App, host: Entity, vz: f32, landed: bool, air: Option<AirState>) {
+/// Writes the vertical speed, what started the fall under way and what the block says of the air.
+fn airs(app: &mut App, host: Entity, vz: f32, fall: Option<FallStart>, air: Option<AirState>) {
     let mut e = app.world_mut().entity_mut(host);
     if let Some(mut m) = e.get_mut::<MovementState>() {
-        (m.vertical_speed, m.landed, m.air) = (vz, landed, air);
+        (m.vertical_speed, m.fall, m.air) = (vz, fall, air);
     }
     if let Some(mut r) = e.get_mut::<RemoteMotion>() {
-        (r.vertical_velocity, r.air) = (vz, air);
+        (r.vertical_velocity, r.fall, r.air) = (vz, fall, air);
     }
+}
+
+/// A new jump event.
+fn jump() -> FallStart {
+    FallStart::Jump(MoveEventCue::stamp() as u32)
+}
+
+/// Tells the body the landing alone, no event with it.
+fn tells(app: &mut App, host: Entity, landed: Landed) {
+    let found = Found {
+        landed: Some(landed),
+        ..Default::default()
+    };
+    app.world_mut()
+        .entity_mut(host)
+        .insert(MoveEventCue(0, found));
 }
 
 /// An arc in the air: started with a vertical speed, or far.
 const ARC: AirState = AirState {
     falls: true,
-    lands_loud: true,
     gravity_off: false,
 };
 
 /// Launches a jump over `flags`.
 fn jumps(app: &mut App, host: Entity, flags: MoveFlags) {
     moves(app, host, move_flags::FALLING | flags, 7.0);
-    airs(app, host, 7.96, false, Some(ARC));
+    airs(app, host, 7.96, Some(jump()), Some(ARC));
     app.update();
 }
 
-/// Lands over `flags`, with the event `found` found in the same frame.
+/// Lands loud over `flags`, with the event `found` found in the same frame.
 fn lands(app: &mut App, host: Entity, flags: MoveFlags, found: Option<Found>) {
     moves(app, host, flags, 7.0);
-    airs(app, host, 0.0, true, Some(AirState::default()));
-    if let Some(found) = found {
-        app.world_mut()
-            .entity_mut(host)
-            .insert(MoveEventCue::finding(found));
+    airs(app, host, 0.0, None, Some(AirState::default()));
+    let landed = found_landing(flags, 7.0, true, false);
+    match found {
+        Some(found) => {
+            app.world_mut()
+                .entity_mut(host)
+                .insert(MoveEventCue::finding(Found {
+                    landed: Some(landed),
+                    ..found
+                }));
+        }
+        None => tells(app, host, landed),
     }
     app.update();
 }
@@ -594,6 +602,102 @@ fn a_mid_air_re_pick_over_a_one_shot_picks_fall() {
     }
 }
 
+/// The base's node and how far it has played, then put 0.1 s in.
+fn base_at(app: &mut App, unit: Entity) -> (usize, f32) {
+    let mut e = app.world_mut().entity_mut(unit);
+    let node = e.get::<AnimationTransitions>().unwrap();
+    let node = node.get_main_animation().expect("a base plays");
+    let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+    let active = player.animation_mut(node).unwrap();
+    let was = active.seek_time();
+    active.seek_to(0.1);
+    (node.index(), was)
+}
+
+/// A landing and a new jump in one update: the landing's anim (`0x73d387`) goes under the jump
+/// event's JumpStart, played from its start whatever plays (`0x73ed7b`).
+#[test]
+fn a_landing_and_a_jump_in_one_frame_start_the_jump_again() {
+    let swing = Mode::Swing {
+        id: 57,
+        under: Some(Special::Jump),
+    };
+    for kind in BODIES {
+        for (over, node) in [
+            (Mode::Entering(Special::Jump), 3),
+            (Mode::Looping(Special::Jump), 4),
+            (swing, 9),
+        ] {
+            let (mut app, host, anim) = body(kind);
+            jumps(&mut app, host, move_flags::FORWARD);
+            assert_eq!(base_at(&mut app, anim), (3, 0.0), "{kind:?}");
+            if node != 3 {
+                app.world_mut()
+                    .entity_mut(anim)
+                    .get_mut::<AnimDriver>()
+                    .unwrap()
+                    .mode = over;
+                play_base(&mut app, anim, node);
+                base_at(&mut app, anim);
+            }
+            app.update();
+            assert_eq!(base_at(&mut app, anim), (node, 0.1), "{kind:?}: plays on");
+            tells(
+                &mut app,
+                host,
+                found_landing(move_flags::FORWARD, 7.0, true, false),
+            );
+            jumps(&mut app, host, move_flags::FORWARD);
+            assert_eq!(base_at(&mut app, anim), (3, 0.0), "{kind:?} over {over:?}");
+            assert_eq!(mode(&app, anim), Mode::Entering(Special::Jump), "{kind:?}");
+            lands(&mut app, host, move_flags::FORWARD, None);
+            let landed = matches!(mode(&app, anim), Mode::Land { id: 187, .. });
+            assert!(landed, "{kind:?}: {:?}", mode(&app, anim));
+        }
+    }
+}
+
+/// A parabola replaced by another in the air with no landing told (`0x6eb69a`) asks for the jump's
+/// start again, which plays on (`0x738000`); one its path's stop landed (`0x6eae9c`) starts anew.
+#[test]
+fn a_path_replaced_in_the_air_keeps_the_jump_start_unless_it_landed() {
+    use benilla_movement::spline::PARABOLIC;
+    let leap = |id| crate::net::Spline {
+        points: vec![[0.0; 3], [7.0, 0.0, 0.0]],
+        start: std::time::Instant::now(),
+        duration: std::time::Duration::from_secs(10),
+        id,
+        grounded: true,
+        deck: None,
+        arc: Some(benilla_protocol::SplineArc {
+            vertical_acceleration: 1.0,
+            effect_start_ms: 0,
+        }),
+        facing_fixed: false,
+        fall_from: None,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        cycle: None,
+    };
+    for (landed, at) in [(false, 0.1), (true, 0.0)] {
+        let (mut app, _, unit) = body(Body::Watched);
+        let mut e = app.world_mut().entity_mut(unit);
+        e.remove::<RemoteMotion>().insert(leap(1));
+        app.update();
+        assert_eq!(base_at(&mut app, unit), (3, 0.0), "the leap");
+        let mut e = app.world_mut().entity_mut(unit);
+        e.insert(leap(2));
+        if landed {
+            let mut told = Repicks::default();
+            told.path_stopped(PARABOLIC, &Default::default());
+            e.insert(told.take().unwrap());
+        }
+        app.update();
+        assert_eq!(base_at(&mut app, unit), (3, at), "landed {landed}");
+        assert_eq!(mode(&app, unit), Mode::Entering(Special::Jump));
+    }
+}
+
 fn play_base(app: &mut App, unit: Entity, node: usize) {
     let mut e = app.world_mut().entity_mut(unit);
     let (mut tr, mut player) = e
@@ -622,11 +726,8 @@ fn a_fall_with_no_event_keeps_the_gait_until_a_re_pick() {
         for (event, loud) in [(false, true), (true, true), (true, false)] {
             let (mut app, host, anim) = body(kind);
             moves(&mut app, host, move_flags::FALLING, 0.0);
-            let air = AirState {
-                lands_loud: loud,
-                ..ARC
-            };
-            airs(&mut app, host, -7.0, false, Some(air));
+            let fall = loud.then_some(FallStart::Speed);
+            airs(&mut app, host, -7.0, fall, Some(ARC));
             app.update();
             app.update();
             assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: no event");
@@ -636,7 +737,9 @@ fn a_fall_with_no_event_keeps_the_gait_until_a_re_pick() {
                 assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall), "{kind:?}");
             }
             moves(&mut app, host, MoveFlags::empty(), 0.0);
-            airs(&mut app, host, 0.0, false, Some(AirState::default()));
+            airs(&mut app, host, 0.0, None, Some(AirState::default()));
+            let landed = found_landing(MoveFlags::empty(), 0.0, loud, false);
+            tells(&mut app, host, landed);
             app.update();
             if loud {
                 assert!(
@@ -660,14 +763,14 @@ fn an_event_on_a_step_off_picks_the_gait_until_it_is_far() {
         let (mut app, host, anim) = body(kind);
         let falling = move_flags::FALLING | move_flags::FORWARD;
         moves(&mut app, host, falling, 7.0);
-        airs(&mut app, host, -3.0, false, Some(AirState::default()));
+        airs(&mut app, host, -3.0, None, Some(AirState::default()));
         app.update();
         assert_eq!(gait_of(&app, anim), Some(0), "{kind:?}: no event");
         raise(&mut app, host);
         app.update();
         assert_eq!(gait_of(&app, anim), Some(5), "{kind:?}: the event");
         moves(&mut app, host, falling | move_flags::FALLING_FAR, 7.0);
-        airs(&mut app, host, -20.0, false, Some(ARC));
+        airs(&mut app, host, -20.0, None, Some(ARC));
         app.update();
         assert_eq!(mode(&app, anim), Mode::Looping(Special::Fall), "{kind:?}");
     }
@@ -698,7 +801,7 @@ fn a_turn_off_the_ground_never_shuffles() {
             model.clips.push(clip(11, 12, true));
             model.clips.push(clip(193, 13, true));
             moves(&mut app, host, word | move_flags::LEFT, 0.0);
-            airs(&mut app, host, 0.0, false, air);
+            airs(&mut app, host, 0.0, None, air);
             app.update();
             let polled = gait_of(&app, anim) == Some(11);
             assert_eq!(polled, shuffles, "{kind:?} {word:?} {air:?}: the poll");
@@ -847,7 +950,7 @@ fn a_landing_picks_by_the_word_it_found() {
                 landed: Some(found_landing(at, 7.0, true, false)),
             };
             moves(&mut app, host, then, 7.0);
-            airs(&mut app, host, 0.0, false, Some(AirState::default()));
+            airs(&mut app, host, 0.0, None, Some(AirState::default()));
             let cue = if event {
                 MoveEventCue::finding(found)
             } else {
@@ -878,7 +981,7 @@ fn a_landing_paces_by_the_speed_it_found() {
             }));
         jumps(&mut app, host, move_flags::FORWARD);
         paces(&mut app, host, move_flags::FORWARD, 7.0, 7.0);
-        airs(&mut app, host, 0.0, false, Some(AirState::default()));
+        airs(&mut app, host, 0.0, None, Some(AirState::default()));
         let found = Found {
             landed: Some(found_landing(move_flags::FORWARD, 5.0, true, false)),
             ..Default::default()
@@ -1025,12 +1128,12 @@ fn a_seat_exit_in_the_air_falls_and_lands_loud() {
                     let looping = Mode::Looping(Special::Fall);
                     assert_eq!(mode(&app, anim), looping, "{kind:?} {end:?}");
                     assert!(plays_node(&app, anim, AnimationNodeIndex::new(6)));
-                    airs(&mut app, host, -2.0, false, Some(AirState::default()));
+                    airs(&mut app, host, -2.0, None, Some(AirState::default()));
                     app.update();
                 }
                 let touches = |app: &mut App| {
                     moves(app, host, MoveFlags::empty(), 0.0);
-                    airs(app, host, 0.0, false, Some(AirState::default()));
+                    airs(app, host, 0.0, None, Some(AirState::default()));
                     let found = Found {
                         landed: Some(found_landing(MoveFlags::empty(), 0.0, false, repicks)),
                         ..Default::default()
@@ -1070,13 +1173,15 @@ fn an_event_in_a_seat_exits_fall_re_picks() {
     let (mut app, host, anim) = fighter(Body::Own);
     let pose = exit_pose(Some(39), false);
     leaves_seat(&mut app, host, anim, pose, move_flags::FALLING);
-    airs(&mut app, host, -2.0, false, Some(AirState::default()));
+    airs(&mut app, host, -2.0, None, Some(AirState::default()));
     raise(&mut app, host);
     app.update();
     app.update();
     assert_eq!(gait_of(&app, anim), Some(0));
     moves(&mut app, host, MoveFlags::empty(), 0.0);
-    airs(&mut app, host, 0.0, true, Some(AirState::default()));
+    airs(&mut app, host, 0.0, None, Some(AirState::default()));
+    let landed = found_landing(MoveFlags::empty(), 0.0, false, false);
+    tells(&mut app, host, landed);
     app.update();
     assert_eq!(landing(&app, anim), Some(39));
 }
@@ -1130,7 +1235,7 @@ fn a_seats_exit_takes_no_landing() {
         .moves
         .count;
     moves(&mut app, host, move_flags::FORWARD, 7.0);
-    airs(&mut app, host, 0.0, true, Some(AirState::default()));
+    airs(&mut app, host, 0.0, None, Some(AirState::default()));
     let found = Found {
         landed: Some(found_landing(move_flags::FORWARD, 7.0, false, true)),
         ..Default::default()
@@ -1164,7 +1269,7 @@ fn a_seats_exit_lands_silent_under_a_one_shot() {
     };
     play_base(&mut app, anim, 9);
     lands(&mut app, host, MoveFlags::empty(), None);
-    airs(&mut app, host, 0.0, false, Some(AirState::default()));
+    airs(&mut app, host, 0.0, None, Some(AirState::default()));
     for _ in 0..2 {
         let swing = Mode::Swing {
             id: 57,
@@ -1230,7 +1335,7 @@ fn a_landing_says_itself_whether_it_is_loud() {
         ] {
             let (mut app, host, anim) = fighter(kind);
             moves(&mut app, host, flags, 7.0);
-            airs(&mut app, host, 0.0, false, Some(AirState::default()));
+            airs(&mut app, host, 0.0, None, Some(AirState::default()));
             app.update();
             app.update();
             let found = Found {
@@ -1265,7 +1370,7 @@ fn a_root_taken_in_a_jump_lands_in_jump_end() {
         let mut repick = Repicks::default();
         repick.stepped(old, &block, true);
         moves(&mut app, host, MoveFlags::from_bits(block.flags), 0.0);
-        airs(&mut app, host, 0.0, false, Some(AirState::default()));
+        airs(&mut app, host, 0.0, None, Some(AirState::default()));
         let cue = repick.take().expect("a landing");
         app.world_mut().entity_mut(host).insert(cue);
         for _ in 0..2 {
@@ -1513,7 +1618,10 @@ fn a_seat_exit_in_a_jump_falls_unless_the_jump_starts_behind_it() {
             .entity_mut(anim)
             .remove::<crate::vehicle::SeatPose>();
         moves(&mut app, host, move_flags::FALLING, 0.0);
-        airs(&mut app, host, 7.0, false, Some(ARC));
+        let under_way = app.world().get::<MovementState>(host).unwrap().fall;
+        assert_eq!(under_way.is_some(), before);
+        let fall = under_way.or_else(|| Some(jump()));
+        airs(&mut app, host, 7.0, fall, Some(ARC));
         if event {
             raise(&mut app, host);
         }
@@ -1544,7 +1652,7 @@ fn an_event_in_a_fall_leaves_the_seat_exits_fall() {
         .remove::<crate::vehicle::SeatPose>();
     let far = move_flags::FALLING | move_flags::FALLING_FAR;
     moves(&mut app, host, far, 0.0);
-    airs(&mut app, host, -20.0, false, Some(ARC));
+    airs(&mut app, host, -20.0, None, Some(ARC));
     raise(&mut app, host);
     for _ in 0..3 {
         app.update();

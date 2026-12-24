@@ -207,7 +207,8 @@ mod tests {
         b.extend_from_slice(&1.0f32.to_le_bytes());
         b.extend_from_slice(&1.0f32.to_le_bytes());
         b.push(0);
-        b.extend(std::iter::repeat_n(0u8, 7 * 4));
+        b.extend((1u32..=6).flat_map(u32::to_le_bytes));
+        b.extend([0; 4]);
         b
     }
 
@@ -228,6 +229,10 @@ mod tests {
             names.creature_record(69).map(|r| r.name.as_str()),
             Some("Wolf"),
             "the record answered with no query sent"
+        );
+        assert_eq!(
+            names.creature_record(69).map(|r| r.quest_items),
+            Some([1, 2, 3, 4, 5, 6])
         );
 
         let mut wire = 70u32.to_le_bytes().to_vec();

@@ -1771,6 +1771,74 @@ fn a_dropped_track_leaves_a_newer_pick_standing() {
     );
 }
 
+/// The track publishes an object of any type (`0x51f82d`, ahead of the type switch at `0x51f882`):
+/// `InteractUnit("mouseover")` takes a hovered GameObject and corpse as they are (`0x527f4d`), the
+/// token names units only (`0x60aefa`), and `UPDATE_MOUSEOVER_UNIT` is the unit arm's alone
+/// (`0x51f8c6`). A bone pile with nothing to take fails its highlight test (`0x706590`), so nothing
+/// is published (`0x4f836f`).
+#[test]
+fn the_track_publishes_a_gameobject_and_a_corpse() {
+    use benilla_protocol::field::FIELD_CORPSE_FLAGS;
+    use benilla_protocol::ObjectFields;
+
+    const CHEST: u64 = 0xF110_0000_0000_0004;
+    const CORPSE: u64 = 0xF101_0000_0000_0003;
+    const BONES: u64 = 0xF101_0000_0000_0005;
+    let (mut app, pal) = named_hover_app();
+    app.init_resource::<crate::ui_party::GroupState>();
+    let chest = spawn_unit(&mut app, CHEST, 0x21);
+    let corpse = spawn_unit(&mut app, CORPSE, 0x81);
+    let bones = spawn_unit(&mut app, BONES, 0x81);
+    app.world_mut()
+        .entity_mut(bones)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&[(FIELD_CORPSE_FLAGS, 0x1)]));
+    let on_corpse = |entity: Entity, guid: u64| Hovered {
+        corpse: Some(entity),
+        corpse_guid: Some(guid),
+        distance: 10.0,
+        ..Default::default()
+    };
+    let on_chest = HoveredObject {
+        target: Some(chest),
+        guid: Some(CHEST),
+        distance: 5.0,
+    };
+    let none = HoveredObject::default();
+    // The published guid, `InteractUnit`'s object, the token's unit and the events so far.
+    let seen = |app: &mut App| {
+        let published = app.world().resource::<crate::target::MouseoverGuid>().0;
+        let vm = app.world().non_send_resource::<UiScript>().share();
+        let used =
+            crate::target::resolve_interact_unit(app.world_mut(), vm, "mouseover".into(), false);
+        let crate::target::InteractResolve::Target(used) = used else {
+            panic!("our object is held");
+        };
+        (
+            published,
+            used,
+            eval(app, r#"return UnitExists("mouseover")"#),
+            plates(app).2,
+        )
+    };
+
+    hover(&mut app, Hovered::default(), on_chest);
+    assert_eq!(seen(&mut app), (Some(CHEST), Some(chest), None, Some(0)));
+    hover_unit(&mut app, pal, PAL);
+    assert_eq!(seen(&mut app), (Some(PAL), Some(pal), Some(1), Some(1)));
+    hover(&mut app, Hovered::default(), on_chest);
+    assert_eq!(seen(&mut app), (Some(CHEST), Some(chest), None, Some(1)));
+    hover(&mut app, on_corpse(corpse, CORPSE), none);
+    assert_eq!(seen(&mut app), (Some(CORPSE), Some(corpse), None, Some(1)));
+    hover(&mut app, on_corpse(bones, BONES), none);
+    assert_eq!(seen(&mut app), (None, None, None, Some(1)));
+    hover(&mut app, on_corpse(corpse, CORPSE), none);
+    hover(&mut app, Hovered::default(), none);
+    assert_eq!(seen(&mut app), (None, None, None, Some(1)));
+}
+
 /// A GameObject whose template is in flight still gets its plate at the pick (`0x51f97b` ->
 /// `0x626720`), named "" (`0x70cdf0`) and cleared of `PAL`, so `PAL`'s name callback no longer
 /// rebuilds anything (`0x512acc`); back on `PAL` the plate is set and `UPDATE_MOUSEOVER_UNIT` fires
@@ -1941,4 +2009,282 @@ fn get_unit_names_the_mouseover_and_else_the_object() {
         get_unit(&mut app),
         (Some("Unknown".to_string()), Some("mouseover".to_string()))
     );
+}
+
+const CHEST: u64 = 0xF110_0000_0800_0004;
+
+/// [`mouseover_app`] with the wolf of entry 69 (kill credit 70; quest items 500, 501 and, past an
+/// empty one, 502), a chest of entry 8 (quest item 600) and `quests` in the log in slot order, each
+/// with its slot's four counters.
+fn quest_app(
+    quests: Vec<(benilla_protocol::messages::QuestTemplate, [u16; 4])>,
+) -> (App, Entity, Entity) {
+    use benilla_protocol::messages::field::FIELD_PLAYER_QUEST_LOG_1_1;
+    use benilla_protocol::messages::{ObjectType, QUEST_LOG_SLOT_FIELDS};
+    use benilla_protocol::ObjectFields;
+
+    let (mut app, wolf, _) = mouseover_app();
+    merge_fields(&mut app, WOLF, &[(3, 69)]);
+    let chest = spawn_unit(&mut app, CHEST, 0x21);
+    app.world_mut().entity_mut(chest).insert(ObjectStore(
+        ObjectFields::from_pairs(&[(3, 8)]).into_created(ObjectType::GameObject),
+    ));
+    app.world_mut().resource_mut::<NameCache>().insert_creature(
+        69,
+        Some(crate::names::CreatureRecord {
+            name: "Wolf".into(),
+            kill_credits: [70, 0],
+            quest_items: [500, 501, 0, 502, 0, 0],
+            ..Default::default()
+        }),
+    );
+    app.world_mut()
+        .resource_mut::<crate::go_templates::GameObjectTemplates>()
+        .insert_with_texts(
+            8,
+            3,
+            0,
+            "Chest".into(),
+            String::new(),
+            String::new(),
+            &[0; 24],
+            [600, 0, 0, 0, 0, 0],
+        );
+    let mut log = crate::ui_quest_log::QuestLog::default();
+    let mut rows = Vec::new();
+    for (slot, (quest, counters)) in (0u8..).zip(quests) {
+        let at = FIELD_PLAYER_QUEST_LOG_1_1 + QUEST_LOG_SLOT_FIELDS * u16::from(slot);
+        let [a, b, c, d] = counters.map(u32::from);
+        merge_fields(
+            &mut app,
+            ME,
+            &[
+                (at, quest.quest_id),
+                (at + 2, a | b << 16),
+                (at + 3, c | d << 16),
+            ],
+        );
+        rows.push(benilla_ui::script::QuestLogRow {
+            quest_id: quest.quest_id,
+            slot,
+            ..Default::default()
+        });
+        log.insert_template(quest);
+    }
+    app.insert_resource(log)
+        .init_non_send_resource::<crate::items::RecordWaits>();
+    let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+    script.register_cvars([("showQuestTrackingTooltips", "1")]);
+    script.set_quest_log_rows(rows);
+    script
+        .run(
+            r#"
+            QUEST_MONSTERS_KILLED = "%s slain: %d/%d"
+            QUEST_OBJECTS_FOUND = "%s: %d/%d"
+            QUEST_ITEMS_NEEDED = "%s needed: %d/%d"
+            CreateFrame("Frame", "UIParent")
+            anchored = 0
+            CreateFrame("GameTooltip", "GameTooltip", UIParent)
+            GameTooltip:SetScript("OnTooltipSetDefaultAnchor", function(self)
+                anchored = anchored + 1
+                self:SetOwner(UIParent, "ANCHOR_NONE")
+            end)
+            "#,
+        )
+        .unwrap();
+    (app, wolf, chest)
+}
+
+/// Merge `pairs` into the held object `guid`'s fields.
+fn merge_fields(app: &mut App, guid: u64, pairs: &[(u16, u32)]) {
+    let entity = app.world().resource::<crate::net::GuidIndex>().0[&guid];
+    let mut store = app.world_mut().get_mut::<ObjectStore>(entity).unwrap();
+    store
+        .0
+        .merge(benilla_protocol::ObjectFields::from_pairs(pairs));
+}
+
+/// Quest `id`, titled "Quest <id>", its first objectives the `(creature or GameObject, count)` pairs.
+fn a_quest(id: u32, objectives: &[(u32, u32)]) -> benilla_protocol::messages::QuestTemplate {
+    let mut t = benilla_protocol::messages::QuestTemplate {
+        quest_id: id,
+        title: format!("Quest {id}"),
+        ..Default::default()
+    };
+    for (row, &(target, count)) in t.objectives.iter_mut().zip(objectives) {
+        (row.creature_or_go, row.required_count) = (target, count);
+    }
+    t
+}
+
+/// Item `id`'s record lands as `name`, and the callbacks waiting on it run.
+fn item_lands(app: &mut App, id: u32, name: &str) {
+    app.world_mut()
+        .resource_mut::<Items>()
+        .insert_template(id, Some(crate::items::test_template(name)));
+    let waits = app
+        .world_mut()
+        .non_send_resource_mut::<crate::items::RecordWaits>()
+        .take(id);
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        for wait in waits {
+            if let crate::items::RecordWait::Ui(wait) = wait {
+                s.item_record_callback(id, true, wait);
+            }
+        }
+    });
+}
+
+/// The plate's lines past its name.
+fn quest_lines(app: &App) -> Vec<String> {
+    let script = app.world().non_send_resource::<UiScript>();
+    let count = script.eval::<i64>("return GameTooltip:NumLines()").unwrap();
+    (2..=count)
+        .map(|i| {
+            let line = format!("return GameTooltipTextLeft{i}:GetText()");
+            script.eval(&line).unwrap()
+        })
+        .collect()
+}
+
+fn hover_chest(app: &mut App, chest: Entity) {
+    let object = HoveredObject {
+        target: Some(chest),
+        guid: Some(CHEST),
+        distance: 5.0,
+    };
+    hover(app, Hovered::default(), object);
+}
+
+/// A creature's quest lines (`0x621f30`-`0x622203`): its entry, its kill credit, then per quest item
+/// the required row and the drop rows; one title a quest however many hits, a finished objective
+/// still listed, a quest with no hit left out, an item past an empty one never looked up.
+#[test]
+fn a_hovered_creature_lists_every_quest_it_counts_for() {
+    let mut kills = a_quest(1, &[(0, 0), (69, 8), (70, 5)]);
+    kills.objectives[2].text = "Beasts culled".into();
+    let mut other = a_quest(2, &[(71, 1)]);
+    other.required_items[0] = (502, 1);
+    let mut items = a_quest(3, &[]);
+    items.required_items[4] = (500, 6);
+    items.objectives[3].item_drop = 501;
+    let (mut app, wolf, _) = quest_app(vec![
+        (kills, [0, 8, 2, 0]),
+        (other, [0; 4]),
+        (items, [0; 4]),
+    ]);
+    item_lands(&mut app, 500, "Pelt");
+    item_lands(&mut app, 501, "Fang");
+    hover_unit(&mut app, wolf, WOLF);
+    assert_eq!(
+        quest_lines(&app),
+        [
+            "Quest 1",
+            " - Wolf slain: 8/8",
+            " - Beasts culled: 2/5",
+            "Quest 3",
+            " - Pelt needed: 0/6",
+            " - Fang",
+        ]
+    );
+}
+
+/// The quest's own starting item is a hit only when more than one is asked for
+/// (`0x5e2716`-`0x5e271f`).
+#[test]
+fn a_lone_starting_item_is_no_required_item() {
+    let quest = |id, count| {
+        let mut t = a_quest(id, &[]);
+        t.src_item_id = 500;
+        t.required_items[0] = (500, count);
+        t
+    };
+    let (mut app, wolf, _) = quest_app(vec![(quest(1, 1), [0; 4]), (quest(2, 2), [0; 4])]);
+    item_lands(&mut app, 500, "Pelt");
+    hover_unit(&mut app, wolf, WOLF);
+    assert_eq!(quest_lines(&app), ["Quest 2", " - Pelt needed: 0/2"]);
+}
+
+/// The drop items leave with the quest's completion (`0x62211f`), its other hits stay.
+#[test]
+fn a_drop_item_hides_once_the_quest_is_complete() {
+    let quest = |id| {
+        let mut t = a_quest(id, &[(69, 1)]);
+        t.objectives[0].item_drop = 501;
+        t
+    };
+    let (mut app, wolf, _) = quest_app(vec![(quest(1), [0; 4]), (quest(2), [1, 0, 0, 0])]);
+    item_lands(&mut app, 501, "Fang");
+    hover_unit(&mut app, wolf, WOLF);
+    let kills = [" - Wolf slain: 0/1", " - Wolf slain: 1/1"];
+    assert_eq!(
+        quest_lines(&app),
+        ["Quest 1", kills[0], " - Fang", "Quest 2", kills[1]]
+    );
+}
+
+/// A player's summon lists no quest, a creature's does (`0x621e88`-`0x621eac`).
+#[test]
+fn a_players_summon_lists_no_quest() {
+    use benilla_protocol::messages::field::FIELD_UNIT_SUMMONEDBY;
+    let (mut app, wolf, chest) = quest_app(vec![(a_quest(1, &[(69, 1)]), [0; 4])]);
+    for (by, lines) in [(ME, 0), (BOAR, 2)] {
+        let summoner = [
+            (FIELD_UNIT_SUMMONEDBY, by as u32),
+            (FIELD_UNIT_SUMMONEDBY + 1, (by >> 32) as u32),
+        ];
+        merge_fields(&mut app, WOLF, &summoner);
+        hover_chest(&mut app, chest);
+        hover_unit(&mut app, wolf, WOLF);
+        assert_eq!(quest_lines(&app).len(), lines, "summoned by {by:#x}");
+    }
+}
+
+/// A GameObject's quest lines (`0x626aa5`-`0x626d4a`): its entry under the high bit, so a creature
+/// row of the same number is no hit, and its template's quest items; none with
+/// `showQuestTrackingTooltips` 0 at the next hover.
+#[test]
+fn a_hovered_gameobject_lists_every_quest_it_counts_for() {
+    let mut items = a_quest(3, &[]);
+    items.required_items[0] = (600, 1);
+    let (mut app, wolf, chest) = quest_app(vec![
+        (a_quest(1, &[(0x8000_0008, 2)]), [2, 0, 0, 0]),
+        (a_quest(2, &[(8, 1)]), [0; 4]),
+        (items, [0; 4]),
+    ]);
+    item_lands(&mut app, 600, "Egg");
+    hover_chest(&mut app, chest);
+    assert_eq!(
+        quest_lines(&app),
+        ["Quest 1", " - Chest: 2/2", "Quest 3", " - Egg needed: 0/1"]
+    );
+    eval(&mut app, r#"SetCVar("showQuestTrackingTooltips", 0)"#);
+    hover_unit(&mut app, wolf, WOLF);
+    hover_chest(&mut app, chest);
+    assert!(quest_lines(&app).is_empty());
+}
+
+/// A record the lines missed builds the held plate again when it lands, a unit's (`0x61ddd0`) and a
+/// GameObject's (`0x61dce0`), with no new anchor; a counter moving alone rebuilds nothing.
+#[test]
+fn a_late_item_record_rebuilds_the_held_plate_in_place() {
+    use benilla_protocol::messages::field::FIELD_PLAYER_QUEST_LOG_1_1;
+    let mut t = a_quest(1, &[(69, 3)]);
+    t.required_items[0] = (500, 6);
+    t.required_items[1] = (600, 1);
+    let (mut app, wolf, chest) = quest_app(vec![(t, [0; 4])]);
+    hover_unit(&mut app, wolf, WOLF);
+    merge_fields(&mut app, ME, &[(FIELD_PLAYER_QUEST_LOG_1_1 + 2, 2)]);
+    hover_unit(&mut app, wolf, WOLF);
+    let (none, two) = (" - Wolf slain: 0/3", " - Wolf slain: 2/3");
+    assert_eq!(quest_lines(&app), ["Quest 1", none, " - ... needed: 0/6"]);
+    item_lands(&mut app, 500, "Pelt");
+    assert_eq!(quest_lines(&app), ["Quest 1", two, " - Pelt needed: 0/6"]);
+    hover_chest(&mut app, chest);
+    assert_eq!(quest_lines(&app), ["Quest 1", " - ... needed: 0/1"]);
+    let anchored = eval(&mut app, "return anchored");
+    item_lands(&mut app, 600, "Egg");
+    hover_chest(&mut app, chest);
+    assert_eq!(quest_lines(&app), ["Quest 1", " - Egg needed: 0/1"]);
+    assert_eq!(eval(&mut app, "return anchored"), anchored);
 }

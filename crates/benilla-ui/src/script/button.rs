@@ -103,7 +103,7 @@ fn adopt_label(model: &mut Model, owner: FrameHandle, rh: RegionHandle) {
 }
 
 /// Link the button's label to the current state's font object (`0x96f4a0` → `0x485160` →
-/// `0x4872f0`): disabled, else highlight while hovered or highlight-locked, else normal.
+/// `0x4872f0`): disabled, else highlight while the HIGHLIGHT layer is on (`0x96f4d4`), else normal.
 /// Re-linking to the same object is a no-op (`0x485160`); an empty slot unlinks and keeps the
 /// last paint.
 pub(super) fn update_text_state(model: &mut Model, owner: FrameHandle) {
@@ -117,10 +117,9 @@ pub(super) fn update_text_state(model: &mut Model, owner: FrameHandle) {
         let Some(rh) = bs.text else {
             return;
         };
-        let highlighted = model.mouseover == Some(owner) || bs.locked_highlight;
         let name = if !bs.enabled() {
             bs.disabled_font.clone()
-        } else if highlighted {
+        } else if frame.draws_layer(DrawLayer::Highlight) {
             bs.highlight_font.clone()
         } else {
             bs.normal_font.clone()
@@ -199,15 +198,13 @@ fn with_button<T>(
     }
 }
 
-/// `Enable()`/`Disable()`. `Disable` reaches the button's enable setter, which also turns draw
-/// layer 4, HIGHLIGHT, off in the array `DisableDrawLayer` writes, so every region in that layer
-/// goes dark, not only the HighlightTexture. `Enable()` here turns it back on; the reference
-/// restores it only on a hovered button, by re-running its `<OnEnter>`, and never while
-/// `LockHighlight` holds (`[frame+0xf8]`).
+/// `Enable()`/`Disable()` (`0x970440`), a no-op in the state it asks for. `Disable` also turns draw
+/// layer 4, HIGHLIGHT, off (`0x9704be`), so every region in that layer goes dark, not only the
+/// HighlightTexture; `Enable` turns it on where the button is hovered (`0x970480`) or
+/// highlight-locked (`0x97048f`).
 fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
-    let bit = 1u8 << DrawLayer::Highlight.index();
-    // Already in the requested state with the highlight bit matching: no-op, epoch stays put.
+    // Already in the requested state: no-op, epoch stays put.
     {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
@@ -218,7 +215,7 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
             .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
         match &frame.kind_state {
             KindState::Button(bs) => {
-                if bs.enabled() == on && ((frame.disabled_layers & bit == 0) == on) {
+                if bs.enabled() == on {
                     return Ok(());
                 }
             }
@@ -227,19 +224,16 @@ fn set_enabled(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
     }
     let fire = {
         let mut model = crate::script::model_mut_of(lua);
+        let hovered = model.mouseover == Some(h);
         let frame = model
             .arena
             .frame_mut(h)
             .ok_or_else(|| mlua::Error::runtime("stale frame handle"))?;
-        let changed = match &mut frame.kind_state {
-            KindState::Button(bs) => bs.set_enabled(on),
+        let (changed, locked) = match &mut frame.kind_state {
+            KindState::Button(bs) => (bs.set_enabled(on), bs.locked_highlight),
             _ => return Err(mlua::Error::runtime("not a Button")),
         };
-        if on {
-            frame.disabled_layers &= !bit;
-        } else {
-            frame.disabled_layers |= bit;
-        }
+        frame.set_draw_layer(DrawLayer::Highlight, on && (hovered || locked));
         update_text_state(&mut model, h);
         // A change runs `OnEnable`/`OnDisable` (`0x9704eb`), unless the frame is still in its XML
         // load (`+0x130`, `0x9704fe`).
@@ -270,8 +264,41 @@ pub(super) fn edge(model: &mut Model, h: FrameHandle, f: impl FnOnce(&mut Button
     }
 }
 
-/// Whether a hover edge on `h` reaches the base notify, the HIGHLIGHT layer and the Lua
-/// `<OnEnter>`/`<OnLeave>`: `OnEnter`/`OnLeave` skip it on a DISABLED Button that does not run its
+/// The mouse focus entering or leaving `h`, any frame type, ahead of its `OnEnter`/`OnLeave`: the
+/// HIGHLIGHT layer goes on (`0x490938`) or off (`0x4909d5`), unless `LockHighlight` holds
+/// (`0x49092b`, `0x4909c9`) or `h` is a disabled Button (`0x96fca6`, `0x96fd06`), whatever its
+/// motion scripts do. A button's label then takes its state's font (`0x96fcc7`, `0x96fd2d`).
+pub(super) fn hover_step(model: &mut Model, h: FrameHandle, entered: bool) {
+    if let Some(frame) = model.arena.frame_mut(h) {
+        let runs = match &frame.kind_state {
+            KindState::Button(bs) => bs.enabled() && !bs.locked_highlight,
+            _ => true,
+        };
+        if runs {
+            frame.set_draw_layer(DrawLayer::Highlight, entered);
+        }
+    }
+    update_text_state(model, h);
+}
+
+/// `LockHighlight`/`UnlockHighlight` (`0x962120`): a change of the lock turns the HIGHLIGHT layer on
+/// (`0x490a4a`), or off unless the button is the mouse focus (`0x490a63`, `0x490a6a`).
+fn set_highlight_lock(lua: &Lua, this: &Table, on: bool) -> mlua::Result<()> {
+    let changed = with_button(lua, this, |bs| {
+        std::mem::replace(&mut bs.locked_highlight, on) != on
+    })?;
+    let h = frame_handle_of(lua, this)?;
+    let mut model = crate::script::model_mut_of(lua);
+    if changed && (on || model.mouseover != Some(h)) {
+        if let Some(frame) = model.arena.frame_mut(h) {
+            frame.set_draw_layer(DrawLayer::Highlight, on);
+        }
+    }
+    update_text_state(&mut model, h);
+    Ok(())
+}
+
+/// Whether a hover edge on `h` runs the Lua `<OnEnter>`/`<OnLeave>`: `OnEnter`/`OnLeave` skip it on a DISABLED Button that does not run its
 /// motion scripts while disabled, leaving only the hover sound. Every hover path goes through that pair (the mouse-focus set), and the Hyperlink
 /// and NamePlate overrides chain back. The hover target still moves, so `GetMouseFocus()` answers a
 /// disabled button.
@@ -812,27 +839,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // LockHighlight and UnlockHighlight: the highlight shows regardless of hover (`0x962120` →
-    // `0x96f4a0`).
     m.set(
         "LockHighlight",
-        lua.create_function(|lua, this: Table| {
-            let owner = frame_handle_of(lua, &this)?;
-            with_button(lua, &this, |bs| bs.locked_highlight = true)?;
-            let mut model = crate::script::model_mut_of(lua);
-            update_text_state(&mut model, owner);
-            Ok(())
-        })?,
+        lua.create_function(|lua, this: Table| set_highlight_lock(lua, &this, true))?,
     )?;
     m.set(
         "UnlockHighlight",
-        lua.create_function(|lua, this: Table| {
-            let owner = frame_handle_of(lua, &this)?;
-            with_button(lua, &this, |bs| bs.locked_highlight = false)?;
-            let mut model = crate::script::model_mut_of(lua);
-            update_text_state(&mut model, owner);
-            Ok(())
-        })?,
+        lua.create_function(|lua, this: Table| set_highlight_lock(lua, &this, false))?,
     )?;
 
     // Enable/Disable (`0x977090`/`0x977100`), behind the protected gate.

@@ -352,7 +352,7 @@ fn fadeout_counts_two_seconds_then_hides() {
     assert_eq!(alpha_of(&s, "TT5"), 1.0, "opaque with 1.5 s left");
     s.tick(1.0);
     assert!(shown(&s, "TT5"));
-    let half = f64::from((0.5f32 * 255.0).trunc() / 255.0);
+    let half = 127.0 / 255.0;
     assert_eq!(alpha_of(&s, "TT5"), half, "byte 127 with 0.5 s left");
     s.tick(0.5);
     assert!(!shown(&s, "TT5"), "hidden at 0");

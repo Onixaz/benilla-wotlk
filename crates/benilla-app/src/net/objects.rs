@@ -1594,6 +1594,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
         open_text,
         close_text,
         data,
+        quest_items,
     } = ev
     {
         gameobject_info(
@@ -1604,6 +1605,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             open_text,
             close_text,
             &data,
+            quest_items,
             &mut sc.go_templates,
         );
         sc.ui
@@ -2414,11 +2416,19 @@ fn gameobject_info(
     open_text: String,
     close_text: String,
     data: &[i32; 24],
+    quest_items: [u32; 6],
     go_templates: &mut GameObjectTemplates,
 ) {
     debug!("net: gameobject template {entry} type {type_id} display {display_id} {name:?}");
     go_templates.insert_with_texts(
-        entry, type_id, display_id, name, open_text, close_text, data,
+        entry,
+        type_id,
+        display_id,
+        name,
+        open_text,
+        close_text,
+        data,
+        quest_items,
     );
 }
 
@@ -2887,6 +2897,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, merged: Merged) {
     // One death run: the combat log's `UNIT_DIED`, then the interact target cleared with its guid,
     // ungated (`0x7293bf` -> `0x512e60`): the window on it closes.
     let death = |sc: &mut Scene| {
+        // The player half first (`0x72923a` -> `0x6dc0f0`): a party member's line.
+        if !own_unit {
+            sc.ui
+                .world(move |world| crate::death::party_member_died(world, guid));
+        }
         // Every unit's death zeroes its attack-sent guid (`0x729241`); our own clears in the
         // player's death ([`crate::death`]).
         if !own_unit {
@@ -4855,6 +4870,7 @@ mod tests {
                 air: None,
                 jump_xy_vel: [0.0; 2],
                 fall_start_z: None,
+                fall: None,
                 relay: Default::default(),
                 last_apply_ms: 0.0,
                 last_apply_pos: [0.0; 3],

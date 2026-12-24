@@ -144,12 +144,16 @@ fn slot(cat: &FactionCatalog, name: &str) -> u32 {
 }
 
 fn standing(world: &mut World, rows: Vec<(u32, i32)>) {
+    standing_with(world, false, rows);
+}
+
+fn standing_with(world: &mut World, show_effect: bool, rows: Vec<(u32, i32)>) {
     world
         .run_system_cached_with(
             on_standing,
             SessionEvent::ReputationDelta {
                 bonus: 0.0,
-                show_effect: false,
+                show_effect,
                 standings: rows,
             },
         )
@@ -463,4 +467,84 @@ fn the_reaction_refresh_reasks_the_questgivers_on_a_war_or_rank_move() {
         })
     });
     assert_eq!(reasks(&world), before + 3, "the at-war set");
+}
+
+/// A shown faction's rise in rank plays the reputation effect on our player when the packet's byte
+/// is set, once a packet (`0x5d222a`-`0x5d2252`, `0x5d22bc`-`0x5d2319`).
+#[test]
+fn a_shown_rank_rise_plays_the_reputation_effect_once_a_packet() {
+    use crate::creature_anim::spell_visual::{SpellKitFx, SpellVisuals};
+    use benilla_formats::faction_flags as flag;
+    let Some((mut world, cat)) = standing_world() else {
+        return;
+    };
+    const FX: u32 = 2922;
+    world.init_resource::<Messages<SpellKitFx>>();
+    world.insert_resource(SpellVisuals(
+        benilla_formats::SpellVisualCatalog::from_tables(Default::default(), Default::default())
+            .with_hardcoded("HARDCODED Reputation", FX, "Spells\\ReputationLevelUp.mdx"),
+    ));
+    let me = active_entity(&world).unwrap();
+    let (stormwind, ironforge) = (slot(&cat, "Stormwind"), slot(&cat, "Ironforge"));
+    // Base 4000 for both: 0 is Friendly, 5100 Honored.
+    let mut plays = |flags: u8, show_effect: bool, from: i32, rows: Vec<(u32, i32)>| {
+        for s in [stormwind, ironforge] {
+            world.resource_mut::<Reputations>().0[s as usize] = (flags, from);
+        }
+        standing_with(&mut world, show_effect, rows);
+        let begins: Vec<_> = world
+            .resource_mut::<Messages<SpellKitFx>>()
+            .drain()
+            .map(|m| match m {
+                SpellKitFx::Begin {
+                    entity, effects, ..
+                } => (entity, effects[0].effect, effects[0].tag),
+                _ => panic!("only a one-shot begins"),
+            })
+            .collect();
+        assert!(begins.iter().all(|b| *b == (me, FX, 0x13)), "{begins:?}");
+        begins.len()
+    };
+    let rise = || vec![(stormwind, 5100)];
+    let header = flag::VISIBLE | flag::HEADER;
+    assert_eq!(plays(flag::VISIBLE, true, 0, rise()), 1, "a shown rise");
+    assert_eq!(plays(flag::VISIBLE, false, 0, rise()), 0, "the byte clear");
+    assert_eq!(
+        plays(flag::VISIBLE, true, 0, vec![(stormwind, 4900)]),
+        0,
+        "a rise inside the rank"
+    );
+    assert_eq!(
+        plays(flag::VISIBLE, true, 5100, vec![(stormwind, 0)]),
+        0,
+        "a fall"
+    );
+    assert_eq!(plays(flag::HIDDEN, true, 0, rise()), 0, "a hidden faction");
+    assert_eq!(plays(header, true, 0, rise()), 0, "a plain header");
+    assert_eq!(
+        plays(header | FACTION_FLAG_RANK_SHOWN, true, 0, rise()),
+        1,
+        "a header with 0x80"
+    );
+    assert_eq!(plays(0, true, 0, rise()), 1, "a revealing rise");
+    assert_eq!(
+        plays(
+            flag::VISIBLE,
+            true,
+            0,
+            vec![(stormwind, 5100), (ironforge, 5100)]
+        ),
+        1,
+        "two rises, one effect"
+    );
+    assert_eq!(
+        plays(
+            flag::VISIBLE,
+            true,
+            0,
+            vec![(stormwind, 5100), (ironforge, 100)]
+        ),
+        1,
+        "the first row's rise is kept past a later row"
+    );
 }

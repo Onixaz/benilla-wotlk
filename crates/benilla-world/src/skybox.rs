@@ -1111,6 +1111,7 @@ mod tests {
     fn a_sky_draws_by_plane_then_farther_centre_then_layer_then_index() {
         let key = |plane: i8, z: f32, layer: u16, index: u16| RenderSubmesh {
             sort: Some(benilla_formats::BatchSort {
+                billboard_pivot: None,
                 model_depth: true,
                 priority_plane: plane,
                 center: [0.0, 0.0, z],
@@ -1137,6 +1138,7 @@ mod tests {
     fn without_model_depth_the_pushed_centre_farther_first_leads() {
         let key = |z: f32, push: u8, plane: i8, index: u16| RenderSubmesh {
             sort: Some(benilla_formats::BatchSort {
+                billboard_pivot: None,
                 model_depth: false,
                 priority_plane: plane,
                 center: [0.0, 0.0, z],

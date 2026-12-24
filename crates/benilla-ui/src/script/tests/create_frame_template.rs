@@ -183,14 +183,20 @@ fn a_comma_list_applies_each_name_and_a_single_name_still_chains() {
             .unwrap(),
         (50.0, 60.0)
     );
-    assert_eq!(s.eval::<f32>("return One:GetAlpha()").unwrap(), 0.25);
+    assert_eq!(
+        s.eval::<f64>("return One:GetAlpha()").unwrap(),
+        63.0 / 255.0
+    );
     assert!(s.take_errors().is_empty());
     assert!(s.take_warnings().is_empty());
 
     // A comma list applies each template in turn, each name trimmed.
     s.run(r#"Both = CreateFrame("Frame", "Both", nil, "TemplA, TemplB")"#)
         .unwrap();
-    assert_eq!(s.eval::<f32>("return Both:GetAlpha()").unwrap(), 0.25);
+    assert_eq!(
+        s.eval::<f64>("return Both:GetAlpha()").unwrap(),
+        63.0 / 255.0
+    );
     assert!(s
         .eval::<bool>(r#"return getglobal("BothBTex") ~= nil"#)
         .unwrap());

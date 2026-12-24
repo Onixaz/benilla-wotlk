@@ -173,7 +173,7 @@ pub struct Frame {
     pub kind: FrameKind,
     /// Layers switched off by `DisableDrawLayer` and back on by `EnableDrawLayer`, bit `n` for
     /// [`DrawLayer::index`] `n`: a frame-level mask, so each region keeps its own shown state
-    /// underneath.
+    /// underneath. The hover and `LockHighlight` write HIGHLIGHT's bit too.
     pub disabled_layers: u8,
     /// The global name, which a later duplicate carries without owning ([`WidgetArena::lookup`]).
     pub name: Option<String>,
@@ -189,11 +189,10 @@ pub struct Frame {
     pub strata: Strata,
     /// The level within the stratum (`frameLevel +0xc4`, default 0).
     pub level: u16,
-    /// This frame's own alpha, 0.0..=1.0 (`alpha +0xc8`, default 1.0).
-    pub alpha: f32,
-    /// Always equal to [`Frame::alpha`]: alpha cascades at set time, and at draw a region
-    /// multiplies only its owner frame's alpha.
-    pub effective_alpha: f32,
+    /// This frame's own alpha byte (`+0xbc`, default 255), which only its own set writes.
+    pub alpha: u8,
+    /// The parent's effective alpha byte (`+0xbd`), 255 for a top-level frame.
+    pub inherited_alpha: u8,
     /// The frame's own Show/Hide bit (`+0xd0`, default true).
     pub shown: bool,
     /// `shown` and every ancestor effectively visible (`+0xd4`).
@@ -270,6 +269,23 @@ pub struct Frame {
     next_decl: u32,
 }
 
+impl Frame {
+    /// Whether the regions in `layer` draw.
+    pub fn draws_layer(&self, layer: DrawLayer) -> bool {
+        self.disabled_layers & (1 << layer.index()) == 0
+    }
+
+    /// Turn `layer` on or off.
+    pub fn set_draw_layer(&mut self, layer: DrawLayer, on: bool) {
+        let bit = 1 << layer.index();
+        if on {
+            self.disabled_layers &= !bit;
+        } else {
+            self.disabled_layers |= bit;
+        }
+    }
+}
+
 /// A region leaf: a texture or font string owned by one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
@@ -331,6 +347,18 @@ pub struct WidgetArena {
     /// Bumped by every show or hide that changed what is visible, a frame's or a region's: a
     /// scroll child's span moves with it (`0x48fea0`).
     visibility_epoch: u64,
+}
+
+impl Frame {
+    /// The own byte times the inherited one over 255, truncated (`0x482e60`).
+    pub fn effective_alpha_byte(&self) -> u8 {
+        (u16::from(self.alpha) * u16::from(self.inherited_alpha) / 255) as u8
+    }
+
+    /// The alpha the frame and its regions draw at, 0.0..=1.0.
+    pub fn effective_alpha(&self) -> f32 {
+        f32::from(self.effective_alpha_byte()) / 255.0
+    }
 }
 
 impl Default for WidgetArena {
@@ -562,8 +590,8 @@ impl WidgetArena {
 
     // ── Create / destroy ────────────────────────────────────────────────────────────────────────
 
-    /// Create a frame as the client's ctor does, whatever the parent: shown, MEDIUM, level 0, scale
-    /// and alpha 1.0. A dead `parent` makes a top-level frame.
+    /// Create a frame as the client's ctor does, whatever the parent: shown, MEDIUM, level 0, own
+    /// scale and alpha 1.0. A dead `parent` makes a top-level frame.
     pub fn create(
         &mut self,
         kind: FrameKind,
@@ -583,12 +611,12 @@ impl WidgetArena {
 
         let shown = true;
         let scale = 1.0f32;
-        // 1.0 whatever the parent's: only `SetAlpha` pushes alpha down the tree.
-        let alpha = 1.0f32;
-        let effective_alpha = alpha;
+        // The ctor parents the frame through `SetParent`'s core (`0x492621`), which inherits.
+        let inherited_alpha = parent.map_or(255, |p| self.frame(p).unwrap().effective_alpha_byte());
 
         let frame = Frame {
-            disabled_layers: 0,
+            // The constructor turns every layer on but HIGHLIGHT (`0x492626`-`0x49263e`).
+            disabled_layers: 1 << DrawLayer::Highlight.index(),
             kind,
             name: name.clone(),
             parent,
@@ -602,8 +630,8 @@ impl WidgetArena {
                 Strata::default()
             },
             level: 0,
-            alpha,
-            effective_alpha,
+            alpha: 255,
+            inherited_alpha,
             shown,
             effective_visible: shown && parent_visible,
             mouse_enabled: mouse_enabled_by_ctor(kind),

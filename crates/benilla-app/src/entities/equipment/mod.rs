@@ -11,6 +11,7 @@ use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
 use super::{DisplayModel, ModelHandle};
+use crate::scene_keys::SeatHidden;
 use benilla_assets::m2_url;
 
 mod resolve;
@@ -349,6 +350,11 @@ fn seat_nocked_ammo(world: &mut DeferredWorld, unit: Entity, seat: Visibility) {
         if *vis != seat {
             *vis = seat;
         }
+    }
+    if seat == Visibility::Hidden {
+        world.commands().entity(root).insert(SeatHidden);
+    } else {
+        world.commands().entity(root).remove::<SeatHidden>();
     }
 }
 
@@ -860,3 +866,7 @@ mod nock_tests {
         assert!(world.get::<NockLatch>(unit).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "nock_gate_tests.rs"]
+mod nock_gate_tests;

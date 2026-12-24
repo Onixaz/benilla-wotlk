@@ -199,6 +199,21 @@ impl PlacedWmo {
         self.model = Some(model);
     }
 
+    /// The world sphere of group `group` (`group+0x3c`, from the MOGI box at `0x7ae670` through
+    /// the def matrix): the MOGI box's centre and half-diagonal before any doodad grows the box.
+    pub fn group_sphere(&self, group: usize) -> Option<(Vec3, f32)> {
+        let model = self.model.as_ref()?;
+        let b = model.group_bounds.get(group)?;
+        let local = Vec3::new(
+            (b.min.x + b.max.x) * 0.5,
+            (b.min.y + b.max.y) * 0.5,
+            (b.min.z + b.max.z) * 0.5,
+        );
+        let (ex, ey, ez) = (b.max.x - local.x, b.max.y - local.y, b.max.z - local.z);
+        let radius = (ex * ex + ey * ey + ez * ez).sqrt();
+        Some((matrix::transform(local, &self.matrix), radius))
+    }
+
     /// A MODD entry of this WMO placed as `0x7bef40` builds it: its position through the def's
     /// matrix (`0x4c2300`), its boxes as `0x7bdb10` sets them once the model is read.
     pub fn doodad(

@@ -195,15 +195,15 @@ pub fn admit_stored_cards(
     }
 }
 
-/// Registers the admission pass on this frame's camera pose and ahead of the model-visibility
-/// authority, so a card spawned this frame takes its fade alpha and verdict before it can draw.
+/// Registers the admission pass on this frame's camera pose in the world update, ahead of the
+/// scene animate's visibility authority (`PostUpdate`), so a card spawned this frame takes its
+/// fade alpha and verdict before it can draw.
 pub(crate) fn plugin(app: &mut App) {
     if enabled() {
         app.add_systems(
             Update,
             admit_stored_cards
                 .after(crate::view::publish_camera_pose)
-                .before(crate::model_render::ModelVisSet)
                 // The world at the camera (`0x7831a0` at `0x4faadf`).
                 .in_set(crate::schedule::WorldWork::Update),
         );
@@ -243,8 +243,10 @@ mod tests {
                 size: 0.5,
                 local_center: Vec3::ZERO,
                 sphere: None,
+                no_fade: false,
                 cutout: Handle::default(),
                 blend: Handle::default(),
+                always_transparent: false,
             },
             probe: false,
             anim_mat: false,
@@ -273,6 +275,22 @@ mod tests {
             .query_filtered::<(), With<BillboardCard>>()
             .iter(world)
             .count()
+    }
+
+    /// A card whose def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather still goes past its
+    /// fade level's far edge (`0x7999bc`): it is stored and admitted like any other card.
+    #[test]
+    fn a_no_fade_card_keeps_its_far_edge() {
+        let mut card = stored(Vec3::ZERO);
+        card.fade.no_fade = true;
+        assert_eq!(card.far(), Some(30.0), "level 0 far edge: 30 yd");
+        let (mut world, pass) = world_at(Vec3::new(100.0, 0.0, 0.0));
+        world.spawn(CardHolder::new(vec![card]));
+        world.run_system(pass).unwrap();
+        assert_eq!(live_cards(&mut world), 0, "100 yd out: not spawned");
+        move_camera(&mut world, Vec3::new(31.0, 0.0, 0.0));
+        world.run_system(pass).unwrap();
+        assert_eq!(live_cards(&mut world), 1, "inside 30 + the spawn margin");
     }
 
     /// A stored card exists only inside its fade range (with the spawn margin), carries its

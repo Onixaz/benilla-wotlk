@@ -728,8 +728,8 @@ fn pin_scene(
     pin_camera(&mut cam, &mut views, pinned);
 }
 
-/// Pins the world camera: the render draws after Bevy's passes, so a moved pin takes its pose,
-/// frustum and visible set here, drawn in this paint (`0x4a8720`).
+/// Pins the world camera: the render draws after Bevy's passes, so a moved pin takes its pose
+/// and frustum here, drawn in this paint (`0x4a8720`).
 fn pin_camera(
     cam: &mut Query<(Entity, &mut Transform), With<WorldCamera>>,
     views: &mut crate::pass_now::ViewNow<With<WorldCamera>>,

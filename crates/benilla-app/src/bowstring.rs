@@ -28,11 +28,12 @@ pub(crate) struct Bowstring {
 /// Draws every visible bow's string, tip to middle to tip, from this frame's joint frames.
 fn draw_bowstrings(
     bows: Query<(
+        Entity,
         &Bowstring,
         &GlobalTransform,
-        &InheritedVisibility,
         Option<&benilla_world::rig_anim::RigPose>,
     )>,
+    shown: benilla_world::scene_draw::SceneShown,
     owners: Query<(
         &BoneAttach,
         &benilla_world::rig_anim::RigPose,
@@ -43,8 +44,8 @@ fn draw_bowstrings(
 ) {
     // Inferred: the reference's packed vertex color is not decoded.
     const STRING_COLOR: Color = Color::srgb(0.12, 0.10, 0.08);
-    for (bs, prop, vis, flex) in &bows {
-        if !vis.get() {
+    for (bow, bs, prop, flex) in &bows {
+        if !shown.drawn(bow) {
             continue;
         }
         // The prop's own pose when it flexes (`joints_root` is this entity); its rigid frame

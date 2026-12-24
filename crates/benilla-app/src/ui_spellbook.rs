@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 
-use benilla_formats::{SkillLineCatalog, SpellCatalog, SummonPropertiesCatalog};
+use benilla_formats::{SkillLineCatalog, SpellCatalog, SpellDisplay, SummonPropertiesCatalog};
 use benilla_ui::script::{PlayerBook, ScriptValue, SpellBookState, SpellSlotView, SpellTabView};
 
 use crate::ui_action::Spells;
@@ -116,6 +116,39 @@ impl SpellBook {
             ui.world(crate::ui_macro::book_rebind);
         }
         ui.fire("SPELLS_CHANGED", Vec::new());
+    }
+
+    /// A live learn's name cache add (`0x542699` -> `0x541df0`) for a spell that exits before the book update, a companion, a mount or an `AttributesEx4 & 0x8000` spell: no event, and one already named adds nothing (`0x541f38`).
+    pub(crate) fn name_unlisted(
+        &mut self,
+        spell_id: u32,
+        spells: &Spells,
+        summons: &SummonPropertiesCatalog,
+        ui: &mut UiEvents,
+    ) {
+        let Some(d) = spells
+            .catalog
+            .get(spell_id)
+            .filter(|d| d.in_name_cache() && !d.in_spellbook(summons))
+        else {
+            return;
+        };
+        // By id, as the next book update lists them.
+        let Err(at) = self
+            .live
+            .book
+            .unlisted
+            .binary_search_by_key(&spell_id, |s| s.spell_id)
+        else {
+            return;
+        };
+        Arc::make_mut(&mut self.live)
+            .book
+            .unlisted
+            .insert(at, unlisted_slot(spell_id, d));
+        // A new name drops the item name it shares (`0x709e20`).
+        let names = [d.name.clone()];
+        ui.world(move |world| crate::ui_macro::drop_spell_names(world, &names));
     }
 
     /// `LEARNED_SPELL_IN_TAB` with the 1-based index of each learned spell's tab in the book the
@@ -266,6 +299,18 @@ fn tab_flash_index(
     Some(index as i64 + 1)
 }
 
+/// The name cache's slot for a known spell no tab lists.
+fn unlisted_slot(spell_id: u32, d: &SpellDisplay) -> SpellSlotView {
+    SpellSlotView {
+        spell_id,
+        name: d.name.clone(),
+        rank: d.rank.clone(),
+        texture: d.icon.clone(),
+        passive: d.passive,
+        ..SpellSlotView::default()
+    }
+}
+
 /// Build the book, and the skill-line id behind each published tab in order, for
 /// [`LearnedInTab`]'s index: one tab ordering, never recomputed.
 fn build_book(
@@ -284,14 +329,7 @@ fn build_book(
             continue;
         };
         if !d.in_spellbook(summons) {
-            unlisted.push(SpellSlotView {
-                spell_id,
-                name: d.name.clone(),
-                rank: d.rank.clone(),
-                texture: d.icon.clone(),
-                passive: d.passive,
-                ..SpellSlotView::default()
-            });
+            unlisted.push(unlisted_slot(spell_id, d));
             continue;
         }
         // The tab after the General collapse; with no skill-line catalog, General.
@@ -438,7 +476,6 @@ pub(crate) fn cast_spell(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::SpellDisplay;
     use std::collections::HashMap;
 
     #[test]

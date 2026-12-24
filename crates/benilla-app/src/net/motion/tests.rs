@@ -45,6 +45,7 @@ fn motion(flags: MoveFlags, orientation: f32) -> RemoteMotion {
         air: None,
         jump_xy_vel: [0.0, 0.0],
         fall_start_z: None,
+        fall: None,
         relay: Default::default(),
         last_apply_ms: 0.0,
         last_apply_pos: [0.0, 0.0, 0.0],

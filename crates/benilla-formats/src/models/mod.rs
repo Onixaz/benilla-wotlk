@@ -27,7 +27,7 @@ pub use anim_summary::*;
 pub use art_extent::*;
 pub use bounds::*;
 pub use collision::*;
-pub(crate) use key_anim::{bake_track, SeqSlot};
+pub(crate) use key_anim::{bake_track, Lerp, SeqSlot};
 pub use key_anim::{KeyAnim, SeqLoops};
 pub use light_anim::{parse_m2_light_anims, LightAnim, LightSample};
 pub use m2_batches::*;
@@ -137,6 +137,7 @@ fn remap_submesh(
             sort: None,
             hit_test: false,
             hit_skip: false,
+            always_transparent: false,
         },
         globals,
     )

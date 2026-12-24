@@ -22,21 +22,21 @@ pub(crate) fn apply_net_updates(world: &mut World) {
     super::handlers::dispatch_queued(world, &rx);
 }
 
-/// Tags our own streamed entity with [`SelfPlayer`] by matching [`Guid`] against [`SelfGuid`].
+/// Tags our own streamed entity with [`SelfPlayer`] by looking [`SelfGuid`] up in the
+/// [`super::GuidIndex`].
 /// A pass of its own, not at spawn, so either arrival order of our guid and our create block works;
 /// a cross-map worldport re-streams the avatar and it is tagged again.
 pub(crate) fn tag_self_player(
     mut commands: Commands,
     self_guid: Res<SelfGuid>,
-    untagged: Query<(Entity, &Guid), Without<SelfPlayer>>,
+    index: Res<super::GuidIndex>,
+    untagged: Query<(), (With<Guid>, Without<SelfPlayer>)>,
 ) {
-    let Some(me) = self_guid.0 else {
+    let Some(&entity) = self_guid.0.and_then(|me| index.0.get(&me)) else {
         return;
     };
-    for (entity, guid) in &untagged {
-        if guid.0 == me {
-            // Identity only: `MovementState` belongs to the body we steer (`player::embody`).
-            commands.entity(entity).insert(SelfPlayer);
-        }
+    if untagged.contains(entity) {
+        // Identity only: `MovementState` belongs to the body we steer (`player::embody`).
+        commands.entity(entity).insert(SelfPlayer);
     }
 }

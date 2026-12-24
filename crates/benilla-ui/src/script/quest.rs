@@ -78,8 +78,9 @@ pub struct QuestState {
     pub panel: QuestPanel,
     // Greeting panel.
     pub greeting: String,
-    /// The greeting's rows in wire order, split active and available by icon as gossip's are
-    /// (`0x6d039a`); each list keeps its own order and 1-based indexes.
+    /// The last greeting's rows in wire order, on a later panel too (`0x58c5de`), split active and
+    /// available by icon as gossip's are (`0x6d039a`); each list keeps its own order and 1-based
+    /// indexes.
     pub greeting_quests: Vec<GossipQuestRow>,
     // Detail, progress and reward panels.
     pub title: String,

@@ -351,6 +351,25 @@ fn a_texture_unit_one_past_its_table_is_the_files_next_word() {
     );
 }
 
+/// The texture lookup is read unchecked too (`0x81f4f5`), any distance past its end. Reforged's
+/// `KristallSpider.m2` has two entries and batches on 3 and 4, where its file holds 2 and 3.
+#[test]
+fn a_texture_index_past_its_table_is_the_files_word_there() {
+    let mut m = empty();
+    m.array(h::TEXTURE_LOOKUP, 2, &fixture::shorts(&[2, 3, 7, 2, 3]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.raw_data.texture_lookup_table, vec![2, 3]);
+    assert_eq!(model.texture_index(1), Some(3));
+    assert_eq!(model.texture_index(3), Some(2));
+    assert_eq!(model.texture_index(4), Some(3));
+    assert_eq!(model.texture_index(5), None, "past the file's end");
+
+    let mut m = empty();
+    m.array(h::TEXTURE_LOOKUP, 0, &fixture::shorts(&[0]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.texture_index(0), None, "an empty table");
+}
+
 fn attachment_record(id: u32, bone: u16, position: [f32; 3]) -> Vec<u8> {
     let mut a = id.to_le_bytes().to_vec();
     a.extend_from_slice(&bone.to_le_bytes());

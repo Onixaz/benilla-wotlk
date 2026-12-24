@@ -228,8 +228,8 @@ pub(crate) struct TargetScan<'w, 's> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// The setter's head, which the pick's commit reads.
     pub(super) setter: SetterInputs<'w, 's>,
-    /// The draw election's verdict, which the directional walk's culled skip reads.
-    visibility: Query<'w, 's, &'static Visibility>,
+    /// The last scene cull's verdict, which the directional walk's culled skip reads (`0x77f0b0`).
+    scene: benilla_world::scene_draw::SceneShown<'w, 's>,
     /// The current map's arena test, for the directional walk's commentator skip.
     arena: crate::ui_items::ArenaMap<'w>,
     /// The modal auto-ranged spell and its range inputs, for `0x6e49e3`'s mounted reach check.
@@ -425,7 +425,7 @@ impl TargetScan<'_, '_> {
                     }
                 }
             }
-            // Deviation: no scene-attach gate, because the draw election hides every body outside
+            // Deviation: no scene-attach gate, because the scene cull leaves out every body outside
             // the frustum, which would empty the off-screen tier.
             let dist = (tf.translation - self_tf.translation).length();
             if dist > TAB_RANGE {
@@ -1258,12 +1258,9 @@ pub(super) fn target_direction(
                 }
             }
         }
-        // A body the draw election culled (`0x519019`, `0x77f0b0`).
-        if scan
-            .visibility
-            .get(entity)
-            .is_ok_and(|v| *v == Visibility::Hidden)
-        {
+        // A body the last scene cull left out: `0x519019` asks `0x77f0b0` for the byte the cull
+        // sets at `0x7930ee` and clears on a kept one at `0x79314a`.
+        if !scan.scene.kept(entity) {
             return;
         }
         // An uber commentator, or a commentator in an arena (`0x519039`, `0x6de980`): player flags
@@ -2279,7 +2276,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_the_draw_election_culled_is_still_a_candidate() {
+    fn a_body_the_scene_cull_left_out_is_still_a_candidate() {
         use bevy::ecs::system::RunSystemOnce;
 
         const MOB: u64 = 0xBEEF;
@@ -2306,8 +2303,8 @@ mod tests {
             Guid(MOB),
             Transform::from_xyz(0.0, 0.0, 5.0),
             store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]),
-            // The election's out-of-view verdict.
-            Visibility::Hidden,
+            // The cull's out-of-view verdict.
+            benilla_world::scene_list::SceneKept(false),
         ));
         let pool = world
             .run_system_once(|scan: TargetScan| {

@@ -600,13 +600,11 @@ impl UiScript {
                 let world_exit = old_handle.is_some_and(|h| is_world_handle(&model, h))
                     && !new_handle.is_some_and(|h| is_world_handle(&model, h));
                 model.mouseover = new_handle;
-                // Re-link any button leaving or entering hover to its state's font object
-                // (`0x96fd00`/`0x96fca0` → `0x96f4a0`).
                 if let Some(h) = old_handle {
-                    button::update_text_state(&mut model, h);
+                    button::hover_step(&mut model, h, false);
                 }
                 if let Some(h) = new_handle {
-                    button::update_text_state(&mut model, h);
+                    button::hover_step(&mut model, h, true);
                 }
                 // Crossing a button's boundary changes no button state: the enter/leave notifies
                 // read `[+0x328]` only as a disabled guard, so a press walked off a button stays
@@ -730,10 +728,10 @@ impl UiScript {
                     .and_then(|_| model.arena.lookup("GameTooltip"));
                 model.mouseover = world_handle;
                 if let Some(h) = old {
-                    button::update_text_state(&mut model, h);
+                    button::hover_step(&mut model, h, false);
                 }
                 if let Some(h) = world_handle {
-                    button::update_text_state(&mut model, h);
+                    button::hover_step(&mut model, h, true);
                 }
                 let leave = old_id.filter(|_| button::hover_notify_runs(&model, old));
                 let enter = world
