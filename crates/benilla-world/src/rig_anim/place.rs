@@ -104,9 +104,10 @@ pub(crate) fn place_inserted(
 
 /// Places each root in `F` that moved, and leaves one that hangs under another, a mount scaled as
 /// its model comes in, to the animate of its tree: with [`SceneMover`], the pre-animate's place, a
-/// unit's set at `0x71fed0` and any other object's at `0x743377`, each for every drawn one; an
-/// unmoved root's place is the one it has, so it and its parts are skipped. A step that places what
-/// it moves, as a missile's flight does (`0x701cdb`), runs it over its own.
+/// unit's set at `0x71fed0` and any other object's at `0x743377`, by each map entity's callback,
+/// drawn (`0x7931e9`, `0x793417`) or left out (`0x79358a`); an unmoved root's place is the one it
+/// has, so it and its parts are skipped. A step that places what it moves, as a missile's flight
+/// does (`0x701cdb`), runs it over its own.
 #[allow(clippy::type_complexity)] // the mover tuple
 pub fn place_movers<F: QueryFilter + 'static>(
     mut movers: Query<

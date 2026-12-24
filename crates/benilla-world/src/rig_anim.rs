@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 mod animate;
 mod compose;
+mod cost;
 mod global_seq;
 mod place;
 mod pose;

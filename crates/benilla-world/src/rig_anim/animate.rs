@@ -18,6 +18,7 @@ use bevy::tasks::ComputeTaskPool;
 use bevy::utils::Parallel;
 
 use super::compose::{compose_worlds_from, shift, ComposedChunk};
+use super::cost::{Meter, RigCost, Work};
 use super::place::MovedModels;
 use super::pose::{pose_one, KeyBoneAnims};
 use super::{AnimParked, RigAnchor, RigFrame, RigPose};
@@ -31,7 +32,7 @@ type Facing = Option<(Vec3, Vec3, Vec3)>;
 /// Rigs or trees a task takes at a time.
 const CHUNK: usize = 16;
 
-type Rig = (
+pub(super) type Rig = (
     Entity,
     &'static mut RigPose,
     Option<&'static RigSkin>,
@@ -63,8 +64,7 @@ struct Lane {
     /// Rigs whose frame this lane placed, for the next step.
     found: Vec<Entity>,
     stack: Vec<(Entity, GlobalTransform)>,
-    /// Nodes this lane placed or passed, for the `WOW_RIG_COST` line.
-    walked: usize,
+    work: Work,
 }
 
 /// The animate's reach: every posed rig, every node under one, and the skin rows.
@@ -84,7 +84,7 @@ pub(super) struct Animate<'w, 's> {
 }
 
 /// What every task of one animate reads, and the nodes it writes.
-struct Pass<'a, 'w, 's> {
+pub(super) struct Pass<'a, 'w, 's> {
     cam: Facing,
     ibps: &'a Assets<SkinnedMeshInverseBindposes>,
     nodes: &'a Nodes<'w, 's>,
@@ -110,6 +110,28 @@ impl Pass<'_, '_, '_> {
         }
     }
 
+    /// The nodes [`Self::tree`] places under `e`.
+    pub(super) fn parts(&self, e: Entity) -> usize {
+        let children = match self.nodes.get(e) {
+            Ok((_, _, children, ..)) => children,
+            Err(_) => self.anchors.get(e).ok().and_then(|(.., children)| children),
+        };
+        children
+            .into_iter()
+            .flatten()
+            .filter(|&&c| self.nodes.contains(c))
+            .map(|&c| 1 + self.parts(c))
+            .sum()
+    }
+
+    /// Whether `holder`'s rig seats `anchor`: an anchor is seated by the one rig it names, under
+    /// that rig's frame.
+    pub(super) fn seats(&self, holder: Entity, rig: &RigPose, anchor: Entity) -> bool {
+        self.seats
+            .get(anchor)
+            .is_ok_and(|(of, up)| of.rig == holder && up.parent() == rig.joints_root)
+    }
+
     /// Places `root` and its tree.
     ///
     /// # Safety
@@ -122,7 +144,7 @@ impl Pass<'_, '_, '_> {
         let parent = self.parents.get(root).ok().map(ChildOf::parent);
         let world = super::world_of(parent.and_then(|p| self.frame(p)).as_ref(), local);
         global.set_if_neq(world);
-        lane.walked += 1;
+        lane.work.trees += 1;
         if rig {
             lane.found.push(root);
         }
@@ -146,7 +168,7 @@ impl Pass<'_, '_, '_> {
             };
             let world = super::world_of(Some(&parent), local);
             global.set_if_neq(world);
-            lane.walked += 1;
+            lane.work.parts += 1;
             if rig {
                 lane.found.push(e);
             }
@@ -160,9 +182,10 @@ impl Pass<'_, '_, '_> {
     }
 
     /// Poses `holder`'s bones on its frame: the chain, the rows, the anchors and what hangs on
-    /// them. 12340 animates only the models its culls listed (`0x821b6e`, unlinked at `0x823f5c`);
-    /// a parked one here keeps its pose and rows alike, but its anchors follow the frame, since
-    /// the sounds, picks and names on them read where they stand.
+    /// them. 12340 animates only the models its culls listed (`0x821b6e`, unlinked at `0x823f5c`)
+    /// and sets a left-out one's place alone (`0x79358a`); a parked one here keeps its pose and
+    /// rows alike, but its anchors follow the frame, since the sounds, picks and names on them read
+    /// where they stand.
     ///
     /// # Safety
     /// The rig's frame may not be written, and no other task may pose this rig, during the call.
@@ -188,6 +211,7 @@ impl Pass<'_, '_, '_> {
             rig.pose_dirty = false;
         }
         let Some(frame) = frame else { return };
+        let before = lane.work.parts;
         let mut worlds = None;
         if !parked {
             rig.last_root = place;
@@ -208,12 +232,7 @@ impl Pass<'_, '_, '_> {
             let Some(model) = rig.model.get(bone) else {
                 continue;
             };
-            // An anchor is seated by the one rig it names, under that rig's frame.
-            if !self
-                .seats
-                .get(anchor)
-                .is_ok_and(|(of, up)| of.rig == holder && up.parent() == rig.joints_root)
-            {
+            if !self.seats(holder, rig, anchor) {
                 continue;
             }
             // SAFETY: by the check above no other rig reaches this anchor.
@@ -239,11 +258,17 @@ impl Pass<'_, '_, '_> {
                     || super::world_of(Some(&frame), &seat),
                     |w| shift(lane.composed.worlds[w.bones.start + bone], w.origin),
                 );
-            lane.walked += 1;
+            lane.work.parts += 1;
             if global.set_if_neq(world) {
                 // SAFETY: the anchor is this rig's alone, and so is what hangs under it.
                 unsafe { self.tree(children, world, lane) };
             }
+        }
+        if parked {
+            lane.work.followed += 1;
+            lane.work.trailing += lane.work.parts - before;
+        } else {
+            lane.work.posed += 1;
         }
         if let Some(worlds) = worlds.filter(|w| w.rows.is_some()) {
             lane.composed.rigs.push((holder, worlds));
@@ -304,10 +329,10 @@ pub(super) fn animate_models(
     mut woken: RemovedComponents<AnimParked>,
     ticks: SystemChangeTick,
     mut animated: ResMut<Animated>,
+    mut meter: Meter,
 ) {
     animated.0 = ticks.this_run();
-    moved.was.clear();
-    let started = crate::rig_palette::rig_cost_enabled().then(std::time::Instant::now);
+    let started = meter.cost.on.then(std::time::Instant::now);
     let Animate {
         cam,
         rigs,
@@ -339,8 +364,6 @@ pub(super) fn animate_models(
     spread(&moved.roots, lanes, |root, lane| unsafe {
         pass.root(root, lane);
     });
-    let trees = moved.roots.len();
-    moved.roots.clear();
     rigs.par_iter_mut()
         .for_each(|(holder, mut rig, skin, parked, rider)| {
             if parked || !(rig.pose_dirty || rig.has_billboard && rig.faced != cam) {
@@ -386,24 +409,19 @@ pub(super) fn animate_models(
         });
         due.clear();
     }
-    let (mut posed, mut walked, mut threads) = (0, 0, 0);
     for lane in lanes.iter_mut() {
-        posed += lane.composed.rigs.len();
-        threads += usize::from(lane.walked > 0);
-        walked += std::mem::take(&mut lane.walked);
         write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
     }
     if let Some(started) = started {
         let ms = started.elapsed().as_secs_f32() * 1000.0;
-        // Against every resident node, and every skinned rig that is not parked.
-        let every = nodes.iter().len() + anchors.iter().len();
-        let skinned = || rigs.iter().filter(|r| r.2.is_some());
-        let parked = skinned().filter(|r| r.3).count();
-        let listed = skinned().count() - parked;
-        eprintln!(
-            "[rig-finalize] trees={trees} walked={walked}/{every} refreshed={posed}/{listed} parked={parked} threads={threads} ms={ms:.3}",
-        );
+        meter.count(&pass, rigs, &moved, lanes.iter_mut().map(|lane| lane.work));
+        eprintln!("[rig-finalize] {} ms={ms:.3}", meter.cost.last);
     }
+    for lane in lanes.iter_mut() {
+        lane.work = Work::default();
+    }
+    moved.roots.clear();
+    moved.was.clear();
 }
 
 /// What a rig's sampling reads.
@@ -492,12 +510,14 @@ impl PaneAnimate<'_, '_> {
             }
         }
         write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
+        lane.work = Work::default();
     }
 }
 
 /// What an animate reads and writes besides the models.
 pub(super) fn init(app: &mut App) {
     app.init_resource::<Animated>()
+        .init_resource::<RigCost>()
         .init_resource::<RigPalettes>()
         .init_resource::<Assets<SkinnedMeshInverseBindposes>>();
 }
@@ -519,8 +539,10 @@ mod tests {
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use benilla_formats::{BillboardKind, ParentArm, ParentBasis};
 
+    use super::super::cost::Tally;
     use super::*;
     use crate::rig_anim::SceneMover;
+    use crate::scene_list::SceneAnimLinked;
 
     fn joint(parent: i16, at: Vec3) -> ModelJoint {
         ModelJoint {
@@ -1156,5 +1178,117 @@ mod tests {
         }
         app.update();
         stands(&mut app, "the crowd");
+    }
+
+    /// Two updates of `app` with the count on, what `change` did ahead of the second counted.
+    fn counted(app: &mut App, change: impl FnOnce(&mut App)) -> Tally {
+        app.world_mut().resource_mut::<RigCost>().on = true;
+        app.update();
+        change(app);
+        app.update();
+        app.world().resource::<RigCost>().last
+    }
+
+    /// The count sets what the animate did against what 12340 does each frame: each mover's root
+    /// placed, listed or left out (`0x79358a`), the listed models' parts and rigs animated
+    /// (`0x821b4e`), and none of what stands where it was made (`0x7becd0`).
+    #[test]
+    fn the_count_is_against_what_is_placed_and_listed_each_frame() {
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let scene = || {
+            let mut app = app();
+            let m = mounted(&mut app, &sk);
+            let world = app.world_mut();
+            // Terrain and a building's pieces: placed as made, no mover.
+            let ground = world.spawn(at(0.0, 0.0, 0.0)).id();
+            for x in 0..20 {
+                world.spawn((at(x as f32, 0.0, 0.0), ChildOf(ground)));
+            }
+            // A unit behind the view, its rig parked and a part on its bone.
+            let behind = world
+                .spawn((SceneMover, at(-9.0, 0.0, 0.0), SceneAnimLinked(false)))
+                .id();
+            world.spawn((at(0.0, 1.0, 0.0), ChildOf(behind)));
+            let hand = rig(&mut app, behind, behind, &sk, &[0])[0];
+            app.world_mut().spawn((at(0.0, 0.0, 1.0), ChildOf(hand)));
+            app.world_mut().entity_mut(behind).insert(AnimParked);
+            (app, m, behind)
+        };
+        // The rider's tree: the mount and its part, the saddle and the seat, the hand and the
+        // weapon, the weapon's anchor and the effect.
+        let still = Tally {
+            roots: (0, 2),
+            parts: (0, 8),
+            rigs: (0, 3),
+            parked: (0, 1),
+            left_out: 0,
+            threads: 0,
+        };
+        let (mut app, ..) = scene();
+        assert_eq!(counted(&mut app, |_| {}), still, "still");
+
+        let (mut app, m, _) = scene();
+        let mut got = counted(&mut app, |app| step_x(app, m.rider, 1.0));
+        assert!(got.threads > 0, "some thread did it");
+        got.threads = 0;
+        let moved = Tally {
+            roots: (1, 2),
+            parts: (8, 8),
+            rigs: (3, 3),
+            ..still
+        };
+        assert_eq!(got, moved, "a listed one moved");
+
+        let (mut app, _, behind) = scene();
+        let mut got = counted(&mut app, |app| step_x(app, behind, 1.0));
+        got.threads = 0;
+        let trailed = Tally {
+            roots: (1, 2),
+            parked: (1, 1),
+            left_out: 3,
+            ..still
+        };
+        assert_eq!(got, trailed, "a left-out one moved");
+
+        // The hand's bone turns: its anchor, the weapon, the weapon's anchor and the effect.
+        let (mut app, m, _) = scene();
+        let mut got = counted(&mut app, |app| turn(app, m.rider, 0, 0.3));
+        got.threads = 0;
+        let turned = Tally {
+            parts: (4, 8),
+            rigs: (2, 3),
+            ..still
+        };
+        assert_eq!(got, turned, "a bone turned");
+    }
+
+    /// A rig with nothing hung on its bones and one drawn in its wearer's frame are posed like any
+    /// other, and so is the thread that posed them.
+    #[test]
+    fn a_rig_without_anchors_or_rows_of_its_own_is_counted() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y)]);
+        let ibp = Handle::<SkinnedMeshInverseBindposes>::default();
+        let skin =
+            RigSkin::allocate_bones(&mut app.world_mut().resource_mut::<RigPalettes>(), 1, ibp)
+                .unwrap();
+        let bow = app.world_mut().spawn((SceneMover, at(1.0, 0.0, 0.0))).id();
+        let rider = RigRider {
+            host: bow,
+            bone: 0,
+            local: Vec3::ZERO,
+            slot: skin.slot,
+            row: None,
+        };
+        app.world_mut().entity_mut(bow).insert((skin, rider));
+        rig(&mut app, bow, bow, &sk, &[]);
+        let got = counted(&mut app, |app| turn(app, bow, 0, 0.3));
+        let want = Tally {
+            roots: (0, 1),
+            rigs: (1, 1),
+            threads: 1,
+            ..default()
+        };
+        assert_eq!(got, want);
     }
 }
