@@ -2586,6 +2586,44 @@ fn a_use_glyph_listener_removes_the_glyph_from_our_bags() {
     assert_eq!(glyph_uses_after_listener(&mut rig, false), []);
 }
 
+/// A listener that picks the glyph up locks it (`0x5d822f`), and a locked item is not used
+/// (`0x708c3e`); picked up and put back, it is unlocked and used.
+#[test]
+fn a_glyph_its_use_glyph_listener_picked_up_is_not_used() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    rig.app
+        .init_resource::<crate::pending_item_ops::PendingItemOps>();
+    rig.water_in_the_backpack();
+    rig.retemplate(|t| t.class = 16);
+    rig.lent(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("USE_GLYPH")
+        f:SetScript("OnEvent", function()
+            PickupContainerItem(0, 1)
+            if PUT_BACK then ClearCursor() end
+            HELD = CursorHasItem()
+            LOCKED = select(3, GetContainerItemInfo(0, 1))
+        end)"#,
+    );
+    let mut used = |put_back: bool| {
+        rig.lent(&format!(
+            "PUT_BACK = {put_back} HELD = nil LOCKED = nil UseContainerItem(0, 1)"
+        ));
+        let state = rig
+            .vm()
+            .eval::<(bool, bool)>("return not not HELD, not not LOCKED")
+            .unwrap();
+        let uses = rig
+            .sent()
+            .into_iter()
+            .filter(|c| matches!(c, ClientCommand::UseItem { .. }))
+            .count();
+        (state, uses)
+    };
+    assert_eq!(used(false), ((true, true), 0), "held and locked: no use");
+    assert_eq!(used(true), ((false, false), 1), "put back: used");
+}
+
 /// The direct use runs after `USE_GLYPH`'s listeners (`0x5d8ad3` before `0x5d8ae3` -> `0x708c20`): the listener's cast goes out first and the use meets its GCD.
 #[test]
 fn a_use_glyph_listeners_cast_sends_before_the_glyphs_use() {
