@@ -120,7 +120,7 @@ fn key_window_app() -> App {
         .init_resource::<benilla_world::view::ViewDistance>()
         .init_resource::<benilla_assets::AnimRng>();
     app.add_message::<AnimSoundEvent>()
-        .add_message::<crate::creature_anim::WoundAnim>();
+        .add_message::<crate::creature_anim::KeyWound>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(100),
     ));

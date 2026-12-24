@@ -1473,7 +1473,7 @@ struct KeyTarget {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct FxKeys<'w> {
     sounds: MessageWriter<'w, AnimSoundEvent>,
-    wounds: MessageWriter<'w, crate::creature_anim::WoundAnim>,
+    wounds: MessageWriter<'w, crate::creature_anim::KeyWound>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     visuals: Option<Res<'w, crate::creature_anim::SpellVisuals>>,
 }
@@ -1495,7 +1495,7 @@ impl crate::creature_anim::events::KeyOut for EffectKeys<'_, '_> {
         if key.ident == *b"$HIT" {
             self.out
                 .wounds
-                .write(crate::creature_anim::WoundAnim { entity: unit });
+                .write(crate::creature_anim::KeyWound { entity: unit });
             return;
         }
         // The effect's flag 0x200000, off its spell's visual row (`0x7453a3`), keeps the sound put.
@@ -2100,7 +2100,7 @@ mod tests {
         };
         let (mut app, unit, _) = standing(&[]);
         app.add_message::<AnimSoundEvent>()
-            .add_message::<crate::creature_anim::WoundAnim>()
+            .add_message::<crate::creature_anim::KeyWound>()
             .init_resource::<benilla_assets::AnimRng>()
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(33),
@@ -2177,7 +2177,7 @@ mod tests {
     /// world effect alone is a map entity of its own, tail-linked (`0x6f9926`).
     #[test]
     fn an_attached_effects_keys_play_at_its_unit_and_a_targetless_ones_nowhere() {
-        use crate::creature_anim::WoundAnim;
+        use crate::creature_anim::KeyWound;
         use crate::entities::map_model_tests::keyed_model;
         use benilla_world::scene_list::MapLinkOrder;
         let held = PrecastKey {
@@ -2194,7 +2194,7 @@ mod tests {
             let case = format!("tag {tag:#x} spell {spell_id} {precast:?}");
             let (mut app, unit, _) = standing(&[]);
             app.add_message::<AnimSoundEvent>()
-                .add_message::<WoundAnim>()
+                .add_message::<KeyWound>()
                 .init_resource::<benilla_assets::AnimRng>()
                 .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                     std::time::Duration::from_millis(100),
@@ -2229,7 +2229,7 @@ mod tests {
                 let world = app.world_mut();
                 let mut sent = world.resource_mut::<Messages<AnimSoundEvent>>();
                 keys.extend(sent.drain().map(|e| (e.entity, e.ident)));
-                let mut sent = world.resource_mut::<Messages<WoundAnim>>();
+                let mut sent = world.resource_mut::<Messages<KeyWound>>();
                 wounds.extend(sent.drain().map(|w| w.entity));
             }
             let n = usize::from(plays);
@@ -2247,7 +2247,7 @@ mod tests {
     /// `0x6f7c13`).
     #[test]
     fn an_attached_effects_sound_follows_unless_its_visual_keeps_it_put() {
-        use crate::creature_anim::{EffectSound, SpellVisuals, WoundAnim};
+        use crate::creature_anim::{EffectSound, KeyWound, SpellVisuals};
         use crate::entities::map_model_tests::keyed_model;
         const PUT: u32 = 7;
         let visuals = [(1, 0x10), (2, 0xef)].map(|(id, flags)| {
@@ -2266,7 +2266,7 @@ mod tests {
         });
         let (mut app, unit, _) = standing(&[]);
         app.add_message::<AnimSoundEvent>()
-            .add_message::<WoundAnim>()
+            .add_message::<KeyWound>()
             .init_resource::<benilla_assets::AnimRng>()
             .insert_resource(crate::ui_action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),

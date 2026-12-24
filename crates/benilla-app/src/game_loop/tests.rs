@@ -1918,6 +1918,15 @@ fn the_scene_runs_in_its_render_order() {
             "::rig_anim::global_seq::apply_global_sequences",
             "::creature_anim::wheels::spin_wheels",
         ),
+        // A wound off an effect's key, behind the clocks' step and ahead of the pose (`0x81c9cd`).
+        (
+            "bevy_animation::advance_animations",
+            "::creature_anim::driver::wound::play_key_wounds",
+        ),
+        (
+            "::creature_anim::driver::wound::play_key_wounds",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
         // The movers' places, then the culls and keys that read them, then the animate, which
         // places every part ahead of the draw's walk (`0x79a790`, `0x821a20`, `0x821ea3`).
         (
