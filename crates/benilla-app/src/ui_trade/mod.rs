@@ -647,7 +647,7 @@ pub(super) fn answer_trade_request_ladder(
         info!(target: "trade", "BEGIN_TRADE from {initiator:#x} refused by BlockTrades; sending CMSG_BUSY_TRADE");
         let _ = commands.0.send(ClientCommand::BusyTrade);
         trade.answer_request();
-        // One error raise of `(0xbb, name)` (`0x5874a1`); catalog row `0xbb` makes it a chat line.
+        // One error raise of `(0xca, name)` (`0x5874a1`); catalog row `0xca` makes it a chat line.
         signals.line(unit_name_line(
             "ERR_TRADE_BLOCKED_S",
             initiator,
@@ -1681,7 +1681,7 @@ mod tests {
         assert_eq!(
             chat(&app),
             ["Grubbis is blocking trades."],
-            "the refusal raises the reference's own error `(0xbb, name)`, a chat line"
+            "the refusal raises the reference's own error `(0xca, name)`, a chat line"
         );
         assert_eq!(
             benilla_ui::messages::kind_of("ERR_TRADE_BLOCKED_S"),
@@ -1958,5 +1958,39 @@ mod tests {
             "clearing our filled UI slot 1 ships CMSG_CLEAR_TRADE_ITEM for wire slot 0"
         );
         assert!(!app.world().resource::<TradeSession>().offers(ITEM));
+    }
+
+    /// Leg 8 answers and shows its line inside the status handler (`0x58748b`, `0x5874a1`): the
+    /// line's listener runs after the busy answer is out, and its own send follows it.
+    #[test]
+    fn a_blocked_requests_line_shows_inside_the_status_handler() {
+        let mut rig =
+            crate::script_calls::raise_step_tests::RaiseRig::new(&["CHAT_MSG_SYSTEM"], "(...)");
+        rig.lua(
+            "ERR_TRADE_BLOCKED_S = '%s is blocking trades.' UNKNOWNOBJECT = 'Unknown' \
+             function REACT() CloseTrade() end",
+        );
+        stand(&mut rig.app, &[(0x7, 1)]);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        rig.world().insert_resource(NetCommands(tx));
+        rig.world().resource_mut::<BlockTrades>().0 = true;
+        // In the world the chat add shows its line at once.
+        crate::ui_chat::enter_world(rig.world());
+        crate::net::handlers::dispatch(
+            rig.world(),
+            vec![SessionEvent::TradeStatus {
+                status: TradeStatus::BeginTrade { partner: 0x7 },
+            }],
+        );
+        assert_eq!(
+            rig.heard(),
+            ["CHAT_MSG_SYSTEM Unknown is blocking trades. 1"]
+        );
+        let sent: Vec<_> = rx
+            .try_iter()
+            .map(|c| format!("{c:?}"))
+            .filter(|c| c.contains("Trade"))
+            .collect();
+        assert_eq!(sent, ["BusyTrade", "CancelTrade"]);
     }
 }

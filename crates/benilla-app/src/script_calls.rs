@@ -1434,6 +1434,9 @@ pub(crate) fn in_call_order(
 mod frame_tests;
 
 #[cfg(test)]
+pub(crate) mod raise_step_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::net::{
