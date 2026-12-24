@@ -298,6 +298,21 @@ means and records the difference here.
   table (`0x65c2ae`), so 12340 faults writing that log line.
 - **benilla:** writes an empty name. Every language a server sends in chat has its record.
 
+### Vehicle: the ride loop after another passenger's anim
+
+- **12340:** A seat's looping ride anim listens on the vehicle bone it plays on (`0x748fb5`). When
+  another passenger's enter or exit anim on that bone ends, the end handler finds the listener still
+  there and plays again, but the anim it hands on is the one that ended (`0x757396`-`0x7573c7`), so the
+  vehicle repeats the enter or exit for as long as the first passenger stays.
+- **benilla:** plays the seated passenger's ride loop again.
+
+### Vehicle: a passenger that sits down
+
+- **12340:** A seated passenger's stand state plays on its torso. At the end of SitGroundDown (96) the
+  chooser asks which anim the torso holds (`0x71e233`, `0x8267e0`), is told 96, which the ended anim
+  still names, and picks 96 again, so the passenger sits down over and over.
+- **benilla:** goes on to SitGround (97), as a unit out of a seat does.
+
 ### Duel countdown: a zero count
 
 - **12340:** The countdown packet's handler (`0x5cfa50`) stores the count in whole seconds
