@@ -230,7 +230,9 @@ fn down_ray_hit(
             best_z = z;
             best = Some(chosen);
             portal = true;
-            across = (nav.get(other).is_some() && other != chosen).then_some(other);
+            // An exterior far side is no second containing group (`0x7d5c36`-`0x7d5c3e`).
+            across = (other != chosen && nav.get(other).is_some_and(|g| g.flags & EXTERIOR == 0))
+                .then_some(other);
         }
     }
 
@@ -822,6 +824,26 @@ mod tests {
         let stair = nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 11.0], 0, 1);
         let taproom = nav(0, [-20.0, -20.0, 10.0], [20.0, 20.0, 20.0], 1, 1);
         ([stair, taproom], [quad(0.0, 5.0), Vec::new()])
+    }
+
+    /// An exterior group across the crossed portal is no second containing group
+    /// (`0x7d5c36`-`0x7d5c3e` store `0xffff` for it).
+    #[test]
+    fn an_exterior_group_across_the_portal_seeds_nothing() {
+        let ([mut porch, taproom], tris) = stairwell();
+        let (pverts, pinfo) = horizontal_portal(10.0, 5.0);
+        let refs = [(1, -1), (0, 1)].map(|(group, side)| WmoPortalRef {
+            portal: 0,
+            group,
+            side,
+        });
+        let mut across = |flags: u32| {
+            porch.flags = flags;
+            let groups = [porch, taproom];
+            no_terrain(&tris, &groups, &pverts, &[pinfo], &refs, [0.0, 0.0, 12.0])
+        };
+        assert_eq!((across(0).in_group, across(0).across), (Some(1), Some(0)));
+        assert_eq!((across(0x8).in_group, across(0x8).across), (Some(1), None));
     }
 
     #[test]

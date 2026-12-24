@@ -1044,7 +1044,55 @@ pub struct GroupCulls {
     frame: u32,
     /// Per placement, by group: the frame its verdict is of.
     verdicts: bevy::ecs::entity::EntityHashMap<Vec<(u32, GroupCull)>>,
+    /// Per placement: the groups its walks listed.
+    rooms: bevy::ecs::entity::EntityHashMap<ListedRooms>,
     computed: usize,
+}
+
+/// The groups a placement's walks listed in one frame: `0x799310` links a group on its first visit
+/// alone (`0x799351`) and every walker reads that one list.
+#[derive(Default)]
+struct ListedRooms {
+    /// The frame the list is of; zero for none.
+    frame: u32,
+    /// By group, `None` for one nothing lists.
+    groups: Vec<Option<ListedRoom>>,
+    /// By view: the next view into the same group, the chain at `[edi+0xf8]` (`0x7932fb`).
+    next: Vec<Option<u32>>,
+}
+
+/// A listed group: its first visit's place and rank, and the head of its chain of views.
+#[derive(Clone, Copy)]
+struct ListedRoom {
+    place: RoomPlace,
+    rank: u16,
+    view: u32,
+}
+
+impl ListedRooms {
+    /// Links view `at`, a visit to `group`.
+    fn visit(&mut self, at: usize, group: u16, place: RoomPlace) {
+        let group = usize::from(group);
+        if self.groups.len() <= group {
+            self.groups.resize(group + 1, None);
+        }
+        let rank = u16::try_from(at).unwrap_or(u16::MAX);
+        let view = at as u32;
+        let listed = self.groups[group];
+        self.next[at] = listed.map(|l| l.view);
+        self.groups[group] = Some(match listed {
+            Some(l) if (l.place, l.rank) <= (place, rank) => ListedRoom { view, ..l },
+            _ => ListedRoom { place, rank, view },
+        });
+    }
+
+    /// The views into a listed group.
+    fn views(&self, listed: ListedRoom) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(listed.view), |&at| {
+            self.next.get(at as usize).copied().flatten()
+        })
+        .map(|at| at as usize)
+    }
 }
 
 impl GroupCulls {
@@ -1054,6 +1102,7 @@ impl GroupCulls {
         self.frame = self.frame.wrapping_add(1).max(1);
         self.computed = 0;
         self.verdicts.retain(|&instance, _| placed(instance));
+        self.rooms.retain(|&instance, _| placed(instance));
     }
 
     /// How many groups the frame has judged.
@@ -1392,8 +1441,41 @@ impl SceneRooms<'_, '_> {
         if p.views.is_empty() {
             return Some(unwalked);
         }
-        let mut visit: Option<RoomVisit> = None;
-        for (rank, view) in p.views.iter().enumerate().filter(|(_, v)| v.group == group) {
+        self.list_rooms(instance, p, own, frame, culls);
+        let rooms = culls.rooms.get(&instance)?;
+        let listed = rooms.groups.get(usize::from(group)).copied().flatten()?;
+        let kept = sphere.is_none()
+            || rooms
+                .views(listed)
+                .any(|at| p.views.get(at).is_some_and(|v| sees(&v.frustum)));
+        Some(RoomVisit {
+            place: listed.place,
+            rank: listed.rank,
+            kept,
+        })
+    }
+
+    /// Lists the placement's groups for the frame, on its first ask.
+    fn list_rooms(
+        &self,
+        instance: Entity,
+        p: &WmoPortalInstance,
+        own: RoomPlace,
+        frame: CullFrame,
+        culls: &mut GroupCulls,
+    ) {
+        let now = culls.frame.max(1);
+        let rooms = culls.rooms.entry(instance).or_default();
+        if rooms.frame == now {
+            return;
+        }
+        // Out of the map while the roots' verdicts are asked for.
+        let mut rooms = std::mem::take(rooms);
+        rooms.frame = now;
+        rooms.groups.clear();
+        rooms.next.clear();
+        rooms.next.resize(p.views.len(), None);
+        for (at, view) in p.views.iter().enumerate() {
             let place = match view.root {
                 None => own,
                 Some(root) => {
@@ -1409,21 +1491,9 @@ impl SceneRooms<'_, '_> {
                     })
                 }
             };
-            let rank = u16::try_from(rank).unwrap_or(u16::MAX);
-            let kept = sees(&view.frustum);
-            visit = Some(match visit {
-                Some(at) if (at.place, at.rank) <= (place, rank) => RoomVisit {
-                    kept: at.kept || kept,
-                    ..at
-                },
-                at => RoomVisit {
-                    place,
-                    rank,
-                    kept: kept || at.is_some_and(|v| v.kept),
-                },
-            });
+            rooms.visit(at, view.group, place);
         }
-        visit
+        culls.rooms.insert(instance, rooms);
     }
 
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
@@ -1493,26 +1563,33 @@ pub fn object_step(
     let claim = room.map_or(&[][..], UnitWmoRoom::also_linked);
     let linked = std::iter::once(r.group).chain(claim.iter().copied());
     let tie = RoomTie::Object(room.map_or(GroupLinkOrder::default(), UnitWmoRoom::link_order));
+    // Set by the first of its groups that pass kept, whichever it is linked into first; the pass
+    // asks no interior flag (force 1 at `0x79a13c`, past the test at `0x7932be`).
+    let late = |groups_culled: &mut GroupCulls| {
+        if !rooms.waits(r.instance) || !cull.keeps(&cull.frustum, at.centre, at.radius) {
+            return None;
+        }
+        let group = linked
+            .clone()
+            .filter(|&g| rooms.verdict(r.instance, g, frame, groups_culled) == GroupCull::Late)
+            .min()?;
+        Some(ModelStep::Set(SetStep::Room(
+            RoomPlace::Late(rooms.place_order(r.instance)),
+            group,
+            group,
+            RoomLane::Object,
+            tie,
+        )))
+    };
     if rooms.sorted(r.instance, r.group) {
         let step = table_step(at, link, near, frame);
-        if step.kept() || !rooms.waits(r.instance) {
+        if step.kept() {
             return step;
         }
-        let late = cull.keeps(&cull.frustum, at.centre, at.radius)
-            && linked
-                .into_iter()
-                .any(|g| rooms.verdict(r.instance, g, frame, groups_culled) == GroupCull::Late);
-        return if late {
-            ModelStep::Set(SetStep::Room(
-                RoomPlace::Late(rooms.place_order(r.instance)),
-                r.group,
-                r.group,
-                RoomLane::Object,
-                tie,
-            ))
-        } else {
-            step
-        };
+        return late(groups_culled).unwrap_or(step);
+    }
+    if let Some(step) = late(groups_culled) {
+        return step;
     }
     let sphere = Some((at.centre, at.radius));
     let kept = linked
@@ -3403,7 +3480,7 @@ pub(crate) mod tests {
     }
 
     /// One placed group's nav row for a new room-walk test.
-    fn nav(flags: u32, lo: [f32; 3], hi: [f32; 3]) -> benilla_assets::WmoGroupNav {
+    pub(crate) fn nav(flags: u32, lo: [f32; 3], hi: [f32; 3]) -> benilla_assets::WmoGroupNav {
         benilla_assets::WmoGroupNav {
             flags,
             bbox_min: lo,
@@ -4605,6 +4682,143 @@ pub(crate) mod tests {
         let steps = doodad_steps(&mut world, view, sealed);
         assert_eq!(set_order(&steps), [near_deck, hearth]);
         assert!(steps.contains(&(far_deck, ModelStep::NotReached)));
+    }
+
+    /// An object on a moved placement's exterior groups that the table left out is set by that
+    /// pass (`0x793270` at `0x79a13c`), under the first of its groups the pass keeps, whichever
+    /// group it is linked into first; a kept bucket sets it before.
+    #[test]
+    fn an_object_on_a_moved_placement_is_set_past_the_table_by_its_kept_group() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let (_, behind, _) = camera_at([500.0, 0.0, 0.0]);
+        let view = SortView::of_camera(&camera);
+        let cull = SceneCull::new(&camera, &frustum, 1000.0);
+        let ship = walked_placement(
+            &mut world,
+            0,
+            vec![
+                nav(0x8, [-40.0, -5.0, 0.0], [-30.0, 5.0, 10.0]),
+                nav(0x8, [12.0, -5.0, 0.0], [17.0, 5.0, 10.0]),
+                nav(0, [12.0, -5.0, 0.0], [17.0, 5.0, 10.0]),
+            ],
+            Vec::new(),
+        );
+        world.entity_mut(ship).insert(WmoMovedPlacement);
+        let inn = walked_placement(
+            &mut world,
+            1,
+            vec![nav(0, [-5.0, -5.0, -5.0], [14.0, 5.0, 5.0])],
+            vec![view_of(0, None, frustum)],
+        );
+        claim_viewer(&mut world, inn, None);
+        let mut step = |cull: SceneCull, group: u16, also: &'static [u16]| {
+            world
+                .run_system_once(move |rooms: SceneRooms| {
+                    let room = crate::wmo_portal::WmoRoom {
+                        instance: ship,
+                        group,
+                    };
+                    object_step(
+                        &view,
+                        &cull,
+                        &chest([13.0, 0.0, 0.0], 0.5),
+                        MapLinkOrder(1),
+                        Some(&UnitWmoRoom::claimed_with(room, also)),
+                        false,
+                        &rooms,
+                        &crate::occlusion::OcclusionQueries::default(),
+                        &mut GroupCulls::default(),
+                    )
+                })
+                .expect("the step system runs")
+        };
+        let late = ModelStep::Set(SetStep::Room(
+            RoomPlace::Late(MOVED_PLACE),
+            1,
+            1,
+            RoomLane::Object,
+            RoomTie::Object(GroupLinkOrder::default()),
+        ));
+        // The table cuts it in a narrowed view, and a sealed room clears the table.
+        let narrowed = SceneCull {
+            sort_frustum: behind,
+            ..cull
+        };
+        let sealed = SceneCull {
+            sort_cull: false,
+            ..cull
+        };
+        for cull in [narrowed, sealed] {
+            assert_eq!(step(cull, 1, &[]), late);
+            assert_eq!(
+                step(cull, 0, &[1]),
+                late,
+                "its first group is behind the eye"
+            );
+            assert_eq!(step(cull, 2, &[1]), late, "the pass asks no interior flag");
+            assert_ne!(step(cull, 0, &[]), late);
+        }
+        assert!(matches!(
+            step(cull, 1, &[]),
+            ModelStep::Set(SetStep::SortTable(..))
+        ));
+    }
+
+    /// The walks list a placement's groups once a frame (`0x799351`), and every ask reads that
+    /// list: the first visit places the group, and a sphere is kept by any view into it.
+    #[test]
+    fn a_placements_rooms_are_listed_once_a_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<WmoModel>>();
+        world.init_resource::<GroupCulls>();
+        let (camera, frustum, _) = camera_at([0.0, 0.0, 0.0]);
+        let (_, away, _) = camera_at([500.0, 0.0, 0.0]);
+        let house = walked_placement(
+            &mut world,
+            3,
+            vec![
+                nav(0x8, [40.0, -5.0, 0.0], [45.0, 5.0, 10.0]),
+                nav(0x8, [12.0, -5.0, 0.0], [17.0, 5.0, 10.0]),
+                nav(0, [12.0, -5.0, 0.0], [45.0, 5.0, 10.0]),
+            ],
+            vec![view_of(2, Some(0), frustum), view_of(2, Some(1), away)],
+        );
+        let ask = |world: &mut World, at: [f32; 3]| {
+            world
+                .run_system_once(move |rooms: SceneRooms, mut culls: ResMut<GroupCulls>| {
+                    let occlusion = crate::occlusion::OcclusionQueries::default();
+                    let frame = CullFrame {
+                        view: &SortView::of_camera(&camera),
+                        cull: &SceneCull::new(&camera, &frustum, 1000.0),
+                        occlusion: &occlusion,
+                    };
+                    let sphere = Some((wow_to_bevy(at), 0.5));
+                    rooms.room_visit(house, 2, sphere, frame, &mut culls)
+                })
+                .expect("the ask runs")
+        };
+        let visit = ask(&mut world, [13.0, 0.0, 0.0]).expect("a kept group's walk reached it");
+        // The nearer group's walk came second, yet its bucket is first.
+        assert!(matches!(visit.place, RoomPlace::Other(root) if root.group == 1));
+        assert_eq!((visit.rank, visit.kept), (1, true));
+        assert!(!ask(&mut world, [-13.0, 0.0, 0.0]).expect("listed").kept);
+
+        let mut portal = world
+            .get_mut::<WmoPortalInstance>(house)
+            .expect("the house stands");
+        portal.views[0].root = Some(2);
+        portal.views[1].root = Some(2);
+        assert_eq!(
+            ask(&mut world, [13.0, 0.0, 0.0]),
+            Some(visit),
+            "one list a frame"
+        );
+        world.resource_mut::<GroupCulls>().begin(|_| true);
+        assert_eq!(ask(&mut world, [13.0, 0.0, 0.0]), None);
     }
 
     /// The object cull asks the occlusion volumes after the frustum (`0x793126`) and the buffer

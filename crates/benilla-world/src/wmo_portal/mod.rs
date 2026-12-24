@@ -412,6 +412,24 @@ impl ViewerPlacements {
     }
 }
 
+/// The viewer's locate's inputs and hits, kept across frames for their storage.
+#[derive(Default)]
+pub(crate) struct Locate {
+    placements: Vec<Located>,
+    hits: Vec<(Entity, bool, ViewerHit)>,
+}
+
+/// One placement as the locate reads it.
+struct Located {
+    entity: Entity,
+    order: u32,
+    moved: bool,
+    /// The eye in model space (WoW axes): the down-ray origin and the front-side test point.
+    eye: [f32; 3],
+    /// The terrain height under the eye, in model space.
+    terrain: Option<f32>,
+}
+
 /// What a placement's exterior groups' walks carry in.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ExteriorRoots {
@@ -443,6 +461,7 @@ pub(crate) fn compute_wmo_pvs(
     mut sort_portal: ResMut<SortPortalView>,
     mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
     mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize, usize)>>,
+    mut locate: Local<Locate>,
 ) {
     // No world camera yet: keep last frame's sets, all visible.
     let Some((cam_t, proj)) = cam.iter().next() else {
@@ -494,33 +513,34 @@ pub(crate) fn compute_wmo_pvs(
     });
 
     // The viewer's locate, over every placement in the defs' order (`0x7d59b0`).
-    let into_model = |inst: &WmoPortalInstance| {
+    let Locate { placements, hits } = &mut *locate;
+    placements.clear();
+    hits.clear();
+    placements.extend(instances.iter().map(|(entity, inst, order, moved)| {
         let local_from_world = inst.world_from_local.inverse();
-        (
-            // The eye in model space (WoW axes): the down-ray origin and the front-side test point.
-            bevy_to_wow(local_from_world.transform_point3(eye_world)),
-            terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z)),
-        )
-    };
-    let mut hits = Vec::new();
-    let mut placements: Vec<Entity> = Vec::new();
-    for (entity, inst, order, moved) in &instances {
-        placements.push(entity);
-        let Some(model) = wmos.get(&inst.handle) else {
-            continue;
-        };
-        let (eye_local, terrain_local) = into_model(inst);
-        if let Some(hit) = viewer_hit(model, eye_local, terrain_local) {
-            hits.push((order.map_or(0, |o| o.0), (entity, moved.is_some(), hit)));
+        Located {
+            entity,
+            order: order.map_or(0, |o| o.0),
+            moved: moved.is_some(),
+            eye: bevy_to_wow(local_from_world.transform_point3(eye_world)),
+            terrain: terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z)),
+        }
+    }));
+    placements.sort_by_key(|at| at.order);
+    for at in placements.iter() {
+        let model = instances
+            .get(at.entity)
+            .ok()
+            .and_then(|(_, inst, ..)| wmos.get(&inst.handle));
+        if let Some(hit) = model.and_then(|model| viewer_hit(model, at.eye, at.terrain)) {
+            hits.push((at.entity, at.moved, hit));
         }
     }
-    hits.sort_by_key(|(order, _)| *order);
-    let hits: Vec<_> = hits.into_iter().map(|(_, hit)| hit).collect();
-    let within = ViewerPlacements::of(&hits);
+    let within = ViewerPlacements::of(hits);
     let viewer = within.viewer.map(|(entity, _)| entity);
     // The viewer's walk runs first: its portal view is the rect the others' exterior groups are
     // culled in (`0x79aa56`).
-    placements.sort_by_key(|&entity| Some(entity) != viewer);
+    placements.sort_by_key(|at| Some(at.entity) != viewer);
 
     // The fog target and the claim are the viewer's placement's.
     let mut fog_target: Option<WmoFogTarget> = None;
@@ -530,8 +550,9 @@ pub(crate) fn compute_wmo_pvs(
     // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
     // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
-    for entity in placements {
-        let Ok((_, mut inst, _, moved)) = instances.get_mut(entity) else {
+    for at in placements.iter() {
+        let entity = at.entity;
+        let Ok((_, mut inst, ..)) = instances.get_mut(entity) else {
             continue;
         };
         let Some(model) = wmos.get(&inst.handle) else {
@@ -559,9 +580,9 @@ pub(crate) fn compute_wmo_pvs(
             continue;
         }
         let world_from_local = inst.world_from_local;
-        let (eye_local, terrain_local) = into_model(&inst);
+        let (eye_local, terrain_local) = (at.eye, at.terrain);
         let seeds = within.seeds(entity);
-        let roots = if moved.is_some() {
+        let roots = if at.moved {
             ExteriorRoots::Rect(FULL_SCREEN)
         } else if Some(entity) == viewer {
             ExteriorRoots::Windows
