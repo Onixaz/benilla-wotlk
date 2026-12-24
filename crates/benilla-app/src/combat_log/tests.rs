@@ -852,6 +852,24 @@ fn the_death_step_queues_its_entry() {
     assert_eq!(events(&mut app), [CombatLogEvent::UnitDied]);
 }
 
+/// A dead passenger's seat exit runs the same death step (`0x748cf2`, `0x7561ed`), a living one's
+/// none.
+#[test]
+fn a_dead_passengers_seat_exit_queues_its_death() {
+    let mut app = rig();
+    crate::death::seat_left_dead(app.world_mut(), ME);
+    assert_eq!(events(&mut app), []);
+    let me = app.world().resource::<GuidIndex>().0[&ME];
+    let mut dead = unit(ObjectType::Player, 0);
+    dead.0.merge(ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_MAXHEALTH,
+        100,
+    )]));
+    app.world_mut().entity_mut(me).insert(dead);
+    crate::death::seat_left_dead(app.world_mut(), ME);
+    assert_eq!(events(&mut app), [CombatLogEvent::UnitDied]);
+}
+
 /// An entry naming a creature whose record is not cached waits on it (`0x74f720` sets the mask)
 /// and holds the entry behind it; the record's answer runs the callback (`0x74fe90`), which names
 /// the entry and sends both (`0x74f910`), the pending cursor past them.

@@ -624,11 +624,16 @@ pub(crate) struct Posted {
     vehicle: u64,
     transition: Option<Transition>,
     passengers_changed: bool,
+    /// The change runs the death anim a dead passenger's seat held back (`0x748ce3`-`0x748cf2`).
+    ends_seat: bool,
 }
 
 impl Posted {
     /// Raise the change's signals in their order, each at its step with the `World` lent.
     pub(crate) fn raise(self, world: &mut World) {
+        if self.ends_seat {
+            crate::death::seat_left_dead(world, self.unit);
+        }
         let mover = world
             .get_resource::<super::control::MoverGlobal>()
             .map_or(0, |m| m.0);
@@ -748,6 +753,7 @@ fn signal<'v>(
         vehicle: seat_side.vehicle,
         transition,
         passengers_changed,
+        ends_seat: from != 5 && matches!(to, 0 | 5),
     }
 }
 
@@ -1068,6 +1074,36 @@ mod tests {
                 "VEHICLE_PASSENGERS_CHANGED",
             ]
         );
+    }
+
+    /// A dead passenger's death runs as its seat state goes to 5 or 0 (`0x748ce3`-`0x748cf2`), ahead
+    /// of the exit's signals: our own refresh is `PLAYER_DEAD` (`0x520fa2`), and nothing at any
+    /// other step or health.
+    #[test]
+    fn a_dead_passenger_dies_as_its_seat_ends() {
+        for (health, dies) in [(0, true), (5, false)] {
+            let (mut w, me, _) = world();
+            w.init_resource::<crate::ui_script::live::UiEvents>();
+            let died = |w: &mut World| {
+                let mut ui = w.resource_mut::<crate::ui_script::live::UiEvents>();
+                !ui.take_fired("PLAYER_DEAD").is_empty()
+            };
+            w.entity_mut(me).insert((
+                ObjectStore(
+                    ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
+                    ])
+                    .into_created(ObjectType::Player),
+                ),
+                rider(CART, 0),
+            ));
+            w.run_system_once(track_passengers).unwrap();
+            assert!(!died(&mut w), "seated at {health}");
+            w.entity_mut(me).remove::<TransportRider>();
+            w.run_system_once(track_passengers).unwrap();
+            assert_eq!(died(&mut w), dies, "at {health}");
+        }
     }
 
     /// The party stats' seat arm: a seat id with a row enters it with no vehicle record, any other

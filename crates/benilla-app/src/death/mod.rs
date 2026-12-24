@@ -546,6 +546,26 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
     refresh_active_player(fields.unit_health().unwrap_or(0), cx.ui);
 }
 
+/// A dead passenger's seat state goes to 5 or 0 (`0x748cf2`): the death anim runs for a unit at no
+/// health, its log first (`0x7561ed`), then our own refresh (`0x756238`).
+pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
+    let dead = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid))
+        .and_then(|&e| world.get::<ObjectStore>(e))
+        .is_some_and(|s| s.0.unit_is_dead());
+    if !dead {
+        return;
+    }
+    crate::combat_log::unit_dead(world, guid);
+    let own = world
+        .get_resource::<crate::net::SelfGuid>()
+        .is_some_and(|me| me.0 == Some(guid));
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>().filter(|_| own) {
+        refresh_active_player(0, &mut ui);
+    }
+}
+
 /// Another player's death, the player half (`0x6dc0f0`): one in our party slots (`0x6dc13a`, not
 /// the raid's) whose dead bit is clear, as the whole update left it (`0x6dc0f9`-`0x6dc10b`), shows
 /// `ERR_PLAYER_DIED_S` with its name (`0x6dc146`-`0x6dc154`).
