@@ -625,7 +625,9 @@ struct MoverDraw<'w, 's> {
     >,
     view: Res<'w, crate::view::ViewDistance>,
     windows: Res<'w, crate::wmo_portal::ExteriorWindows>,
-    movers: Query<'w, 's, (Entity, &'static MoverGate, &'static GlobalTransform)>,
+    movers: Query<'w, 's, (Entity, &'static MoverGate)>,
+    /// The hull moved ahead of the animate (`0x743377`), which places what rides it.
+    placed: crate::rig_anim::AskedPlace<'w, 's>,
     scene: crate::scene_draw::SceneShown<'w, 's>,
 }
 
@@ -636,11 +638,12 @@ impl MoverDraw<'_, '_> {
         let windows = cam.map(|(at, _, projection)| {
             crate::exterior_cull::ExteriorGate::build(&self.windows, Some((at, projection)))
         });
-        self.movers.iter().map(move |(entity, mover, root)| {
+        self.movers.iter().map(move |(entity, mover)| {
             let drawn = cam
                 .zip(windows.as_ref())
-                .is_some_and(|((at, frustum, _), gate)| {
-                    let fade = mover.sphere(root);
+                .zip(self.placed.of(entity))
+                .is_some_and(|(((at, frustum, _), gate), root)| {
+                    let fade = mover.sphere(&root);
                     let sphere = bevy::camera::primitives::Sphere {
                         center: fade.center.into(),
                         radius: fade.radius,
@@ -671,7 +674,6 @@ fn gate_doodad_anim(
     // The lazy-rig lane's wake half: a drawn host without a slot promotes here.
     mut palettes: ResMut<crate::rig_palette::RigPalettes>,
     ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
-    worlds: Query<&GlobalTransform>,
     mut twin_parts: lazy::TwinParts,
     mut commands: Commands,
     mut logged: Local<bool>,
@@ -699,7 +701,7 @@ fn gate_doodad_anim(
                     &mut commands,
                     &mut palettes,
                     &ibps,
-                    &worlds,
+                    &movers.placed,
                     entity,
                     lazy,
                     pose,
@@ -1848,6 +1850,7 @@ mod tests {
                         center: Vec3::ZERO,
                         radius: 2.0,
                     },
+                    Transform::from_translation(root),
                     GlobalTransform::from_translation(root),
                 ))
                 .id()
@@ -1921,6 +1924,7 @@ mod tests {
                         center: Vec3::ZERO,
                         radius: 2.0,
                     },
+                    Transform::from_translation(root),
                     GlobalTransform::from_translation(root),
                 ))
                 .id()
@@ -1947,6 +1951,81 @@ mod tests {
             "past its fade band the boat parks"
         );
         assert!(world.entity(far).contains::<AnimParked>());
+    }
+
+    /// A prop on a hull that moved this frame is judged where the hull now stands (`0x743377`),
+    /// though the animate places the prop itself only after the gate.
+    #[test]
+    fn a_prop_is_gated_where_its_hull_moved_this_frame() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::scene_doodads::SceneDoodads>();
+        crate::rig_anim::scene_plugin(&mut app);
+        app.init_asset::<SkinnedMeshInverseBindposes>();
+        app.add_systems(
+            PostUpdate,
+            gate_doodad_anim
+                .after(crate::rig_anim::MoversPlaced)
+                .before(bevy::transform::TransformSystems::Propagate),
+        );
+        let seat = Transform::default().looking_to(-Vec3::Z, Vec3::Y);
+        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
+            far: 5000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(seat).affine().inverse()),
+        );
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, seat, frustum, projection));
+        // The hull behind the camera, a wheel 5 yd up on it.
+        let hull = app
+            .world_mut()
+            .spawn((
+                crate::rig_anim::SceneMover,
+                Transform::from_xyz(0.0, 0.0, 50.0),
+            ))
+            .id();
+        let wheel = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost {
+                    meshes: Vec::new(),
+                    fade: crate::particles::EmitterFade::sphere(2.0, Vec3::ZERO),
+                    clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                    armed_at: 0.0,
+                    window_hi: f32::INFINITY,
+                    anim_id: Some(0),
+                    kept: true,
+                    linked: false,
+                    active: false,
+                    drawn: false,
+                    parked_at: 0.0,
+                    fade_out: None,
+                },
+                MoverGate {
+                    center: Vec3::ZERO,
+                    radius: 2.0,
+                },
+                Transform::from_xyz(0.0, 5.0, 0.0),
+                ChildOf(hull),
+            ))
+            .id();
+        app.update();
+        let drawn = |app: &App| app.world().get::<DoodadAnimHost>(wheel).unwrap().drawn;
+        assert!(!drawn(&app), "behind");
+        for (z, want) in [(-50.0, true), (50.0, false)] {
+            app.world_mut()
+                .get_mut::<Transform>(hull)
+                .unwrap()
+                .translation
+                .z = z;
+            app.update();
+            assert_eq!(drawn(&app), want, "the frame the hull comes to {z}");
+        }
     }
 
     /// The live sphere scales with the root: a prop on a doubled host doubles its radius.

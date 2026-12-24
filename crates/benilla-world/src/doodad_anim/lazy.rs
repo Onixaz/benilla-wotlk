@@ -58,7 +58,7 @@ pub(super) fn promote_lazy_rig(
     commands: &mut Commands,
     palettes: &mut RigPalettes,
     ibps: &Assets<SkinnedMeshInverseBindposes>,
-    worlds: &Query<&GlobalTransform>,
+    placed: &crate::rig_anim::AskedPlace,
     root: Entity,
     lazy: &LazyRig,
     pose: Option<&crate::rig_anim::RigPose>,
@@ -74,7 +74,7 @@ pub(super) fn promote_lazy_rig(
     let slot = rig.slot;
     if let (Some(ibp), Some(pose)) = (ibps.get(&lazy.ibp), pose) {
         // Rig-relative, from the root's place, as the animate composes.
-        let root_g = worlds.get(root).copied().unwrap_or_default();
+        let root_g = placed.of(root).unwrap_or_default();
         crate::rig_anim::seed_rig_rows(pose, root_g, &rig, ibp, palettes);
     }
     // Liveness-checked at apply: only `RigSkin`'s `on_replace` hook frees the slot, so an insert
