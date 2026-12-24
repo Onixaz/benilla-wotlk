@@ -204,7 +204,8 @@ fn the_next_login_is_accepted_after_the_realm_list_closes_or_stands() {
 fn a_failed_world_dial_keeps_the_logon_for_the_next_realm() {
     let (realmd, _) = fake::servers(|world| {
         vec![
-            FakeRealm::new("Down", &fake::dead_address()),
+            // No listener can hold port 0, so the connect always fails.
+            FakeRealm::new("Down", "127.0.0.1:0"),
             FakeRealm::new(REALM, world),
         ]
     });

@@ -582,12 +582,6 @@ pub(crate) fn servers(realms: impl FnOnce(&str) -> Vec<FakeRealm>) -> (Realmd, W
     (Realmd::start(realms(&addr), keys_tx), sent)
 }
 
-/// An address nothing answers on: a port bound and released.
-pub(crate) fn dead_address() -> String {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().to_string()
-}
-
 /// The app's ends of the IO thread's channels.
 pub(crate) struct Cycles {
     pub(crate) events: Receiver<SessionEvent>,
