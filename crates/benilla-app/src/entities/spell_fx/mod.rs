@@ -585,6 +585,18 @@ pub(super) enum PrecastDrop {
     Cast(u64, u8),
 }
 
+impl FxInstance {
+    /// The target its event callback plays at (`0x6f7b2e`): its `unit`, but none for a kit's world
+    /// effect (`0x6f7c40`) or a loot sparkle (`0x6fa5b0`, `0x705900`, `0x70d080`), and the held
+    /// missile model has no callback (`0x722950`).
+    fn key_target(&self, unit: Entity) -> Option<Entity> {
+        let none = self.tag == benilla_formats::WORLD_EFFECT_TAG
+            || self.spell_id == LOOT_SPARKLE_KEY
+            || self.precast.is_some();
+        (!none).then_some(unit)
+    }
+}
+
 impl FxAttached {
     /// Drop the held missile model `which` names, returning its spawned root for the caller to end.
     pub(super) fn release_precast(&mut self, which: PrecastDrop) -> Option<Entity> {
@@ -1444,6 +1456,25 @@ fn collect_keys(
     pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
 }
 
+/// What an effect's event callback writes (`0x6f7b00`): a wound key flinches the target unit
+/// (`0x736640` at `0x6f7b5e`), any other goes out as a key at it.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct FxKeys<'w> {
+    sounds: MessageWriter<'w, AnimSoundEvent>,
+    wounds: MessageWriter<'w, crate::creature_anim::WoundAnim>,
+}
+
+impl crate::creature_anim::events::KeyOut for FxKeys<'_> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        if key.ident == *b"$HIT" {
+            self.wounds
+                .write(crate::creature_anim::WoundAnim { entity: key.entity });
+        } else {
+            self.sounds.write(key);
+        }
+    }
+}
+
 /// Deliver `keys` of `clip` to the effect's event callback (`0x6f7b00`), in the frame's authored
 /// space: a sound (`0x6f7b37`) or a wound (`0x6f7b3e`) at the effect's target unit, no other key,
 /// and nothing without a target (`0x6f7b2e`).
@@ -1452,7 +1483,7 @@ fn deliver_keys(
     target: Option<Entity>,
     frame: &crate::creature_anim::EventFrame<'_>,
     keys: &[FiredKey],
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut FxKeys,
 ) {
     let Some(target) = target else {
         return;
@@ -1481,7 +1512,7 @@ fn walk_looping(
     target: Option<Entity>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut FxKeys,
 ) -> Option<i64> {
     if period <= 0 {
         // A sequence whose speed-scaled duration rounds to zero walks no keys (`0x832341`-`0x832343`).
@@ -1554,7 +1585,7 @@ fn walk_clamped(
     target: Option<Entity>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut FxKeys,
 ) -> Option<i64> {
     collect_keys(clip, 0, inv, prev, elapsed, occ);
     if end_rel <= elapsed {
@@ -1599,7 +1630,7 @@ pub(super) fn fire_fx_anim_events(
     mut last: Local<EntityHashMap<FxWalk>>,
     mut seen: Local<Vec<Entity>>,
     mut pending: Local<Vec<FiredKey>>,
-    mut out: MessageWriter<AnimSoundEvent>,
+    mut out: FxKeys,
 ) {
     let Some(fx) = fx else { return };
     let now_ms = scene_ms(&time);
@@ -1693,8 +1724,7 @@ pub(super) fn fire_fx_anim_events(
                 );
                 continue;
             }
-            // A kit's world effect is placed with no target unit (`0x6f7c40` leaves it zero).
-            let target = (inst.tag != benilla_formats::WORLD_EFFECT_TAG).then_some(unit);
+            let target = inst.key_target(unit);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
             let Some(root_world) = placed.global(root) else {
@@ -2031,6 +2061,7 @@ mod tests {
         };
         let (mut app, unit, _) = standing(&[]);
         app.add_message::<AnimSoundEvent>()
+            .add_message::<crate::creature_anim::WoundAnim>()
             .init_resource::<benilla_assets::AnimRng>()
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(33),
@@ -2101,19 +2132,30 @@ mod tests {
         assert!(fired(&mut app).is_empty(), "and only once");
     }
 
-    /// An effect's event callback (`0x6f7b00`) plays a sound at the effect's target unit and no
-    /// `$DSL`, and a kit's world effect has no target (`0x6f7b2e`), so its model's sound plays
-    /// nowhere; it is a map entity of its own, tail-linked (`0x6f9926`).
+    /// An effect's event callback (`0x6f7b00`) plays a sound and a wound at the effect's target
+    /// unit and no `$DSL`. A kit's world effect and the loot sparkle have no target (`0x6f7b2e`)
+    /// and the held missile model has no callback (`0x722950`), so their keys play nowhere. The
+    /// world effect alone is a map entity of its own, tail-linked (`0x6f9926`).
     #[test]
-    fn a_world_plants_keys_play_nowhere_and_an_attached_effects_sound_does() {
+    fn an_attached_effects_keys_play_at_its_unit_and_a_targetless_ones_nowhere() {
+        use crate::creature_anim::WoundAnim;
         use crate::entities::map_model_tests::keyed_model;
         use benilla_world::scene_list::MapLinkOrder;
-        for (tag, keys) in [
-            (benilla_formats::WORLD_EFFECT_TAG, vec![]),
-            (0x13, vec![*b"$SND"]),
+        let held = PrecastKey {
+            cast_count: 0,
+            seq: 0,
+            handed: false,
+        };
+        for (tag, spell_id, precast, plays) in [
+            (benilla_formats::WORLD_EFFECT_TAG, 13033, None, false),
+            (0x13, LOOT_SPARKLE_KEY, None, false),
+            (0x13, 13033, Some(held), false),
+            (0x13, 13033, None, true),
         ] {
+            let case = format!("tag {tag:#x} spell {spell_id} {precast:?}");
             let (mut app, unit, _) = standing(&[]);
             app.add_message::<AnimSoundEvent>()
+                .add_message::<WoundAnim>()
                 .init_resource::<benilla_assets::AnimRng>()
                 .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                     std::time::Duration::from_millis(100),
@@ -2122,12 +2164,14 @@ mod tests {
             let effect = FxInstance {
                 root: None,
                 tag,
+                spell_id,
+                precast,
                 ..instance(Entity::PLACEHOLDER, true)
             };
-            app.world_mut()
-                .resource_mut::<SpellFx>()
-                .models
-                .insert(effect.path.clone(), keyed_model(&[*b"$SND", *b"$DSL"]));
+            app.world_mut().resource_mut::<SpellFx>().models.insert(
+                effect.path.clone(),
+                keyed_model(&[*b"$SND", *b"$DSL", *b"$HIT"]),
+            );
             let body = keyed_model(&[]).skeleton;
             app.world_mut().entity_mut(unit).insert((
                 benilla_world::rig_anim::RigPose::new(unit, &body),
@@ -2140,17 +2184,22 @@ mod tests {
                     instances: vec![effect],
                 },
             ));
-            let mut fired = Vec::new();
+            let (mut keys, mut wounds) = (Vec::new(), Vec::new());
             for _ in 0..9 {
                 app.update();
-                let mut events = app.world_mut().resource_mut::<Messages<AnimSoundEvent>>();
-                fired.extend(events.drain().map(|e| e.ident));
+                let world = app.world_mut();
+                let mut sent = world.resource_mut::<Messages<AnimSoundEvent>>();
+                keys.extend(sent.drain().map(|e| (e.entity, e.ident)));
+                let mut sent = world.resource_mut::<Messages<WoundAnim>>();
+                wounds.extend(sent.drain().map(|w| w.entity));
             }
-            assert_eq!(fired, keys, "tag {tag:#x}");
+            let n = usize::from(plays);
+            assert_eq!(keys, [(unit, *b"$SND")][..n], "{case}");
+            assert_eq!(wounds, [unit][..n], "{case}");
             let root = instances_of(&app, unit)[0].1.expect("it spawned");
             let link = app.world().get::<MapLinkOrder>(root).map(|o| o.0);
             let planted = tag == benilla_formats::WORLD_EFFECT_TAG;
-            assert_eq!(link, planted.then_some(1), "tag {tag:#x}");
+            assert_eq!(link, planted.then_some(1), "{case}");
         }
     }
 
