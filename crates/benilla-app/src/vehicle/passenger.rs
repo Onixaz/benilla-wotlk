@@ -396,14 +396,22 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
     let place = |r: &TransportRider| (r.transport_guid, r.seat);
     let held = world.get::<TransportRider>(unit).map(place);
     let to = ride.as_ref().map(place);
-    let stood = super::ride::world_frame(world, unit);
+    let mut stood = super::ride::world_frame(world, unit);
     change(world, unit, to, cue);
+    // The held move the change ran first may have moved it since (`0x6ec514`).
+    let now = world.get::<TransportRider>(unit).map(place);
+    if now != held {
+        stood = super::ride::world_frame(world, unit);
+    }
     let mut e = world.entity_mut(unit);
     match ride {
         Some(r) => e.insert(r),
         None => e.remove::<TransportRider>(),
     };
-    if held != to {
+    if now == to && held != to {
+        // That move made the change: told again, but placed no more (`0x6ec524`, `0x6ec796`).
+        tell_seat(world, unit, stood, cue);
+    } else if held != to {
         // Off its vehicle it stands where that carried it, faced as it was (`0x6ec56c`).
         if let (Some((at, yaw)), None) = (stood, to) {
             if let Some(mut own) = world.get_mut::<Transform>(unit) {
@@ -415,17 +423,21 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
     }
 }
 
-/// The mover carries its seat on its packets from its change on, and tells of a server's change as
-/// it is made, from where it `stood` (`0x6f0c9c`-`0x6f0cd7`). Its camera, relative to its facing,
-/// turns with it as the seat's place faces it.
-fn carry_seat(world: &mut World, unit: Entity, stood: Option<(Vec3, f32)>, told: bool) {
+/// The mover tells of a server's change of its transport as it is made, from where it `stood`
+/// (`0x6f0c9c`-`0x6f0cd7`): the seat it then holds, and nothing for any other unit.
+fn tell_seat(
+    world: &mut World,
+    unit: Entity,
+    stood: Option<(Vec3, f32)>,
+    told: bool,
+) -> Option<(Option<crate::player::SeatHold>, f32)> {
     let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
     let moves = world
         .get_resource::<crate::player::Player>()
         .and_then(|p| p.mover(me));
     let guid = world.get::<Guid>(unit).map(|g| g.0);
     let (Some(stood), Some(guid)) = (stood, guid.filter(|_| guid == moves)) else {
-        return;
+        return None;
     };
     let hold = super::ride::seat_of(world, guid);
     let vehicle =
@@ -442,19 +454,29 @@ fn carry_seat(world: &mut World, unit: Entity, stood: Option<(Vec3, f32)>, told:
     let sender = world
         .get_resource::<crate::net::NetCommands>()
         .map(|n| n.0.clone());
-    let Some(mut player) = world.get_resource_mut::<crate::player::Player>() else {
-        return;
-    };
+    let mut player = world.get_resource_mut::<crate::player::Player>()?;
     // Refused under a path without `0x400` (`0x71ef4b`), as no `0x38d` is let through (`0x9904e0`).
     let tells = told && !player.control_lost && (player.reseat || !player.path_holds());
     if let Some(sender) = sender.filter(|_| tells) {
         crate::player::transport_changed(&sender, &mut player, stood, on);
     }
+    Some((hold, stood.1))
+}
+
+/// The mover carries its seat on its packets from its change on, which it tells of ([`tell_seat`]).
+/// Its camera, relative to its facing, turns with it as the seat's place faces it.
+fn carry_seat(world: &mut World, unit: Entity, stood: Option<(Vec3, f32)>, told: bool) {
+    let Some((hold, facing)) = tell_seat(world, unit, stood, told) else {
+        return;
+    };
+    let Some(mut player) = world.get_resource_mut::<crate::player::Player>() else {
+        return;
+    };
     if player.reseat {
         player.seat = hold;
         return;
     }
-    let turn = player.hold_seat(hold, hold.map_or(stood.1, |h| h.facing()));
+    let turn = player.hold_seat(hold, hold.map_or(facing, |h| h.facing()));
     if turn != 0.0 {
         let mut cams = world.query::<&mut crate::player::FlyCam>();
         for mut cam in cams.iter_mut(world) {

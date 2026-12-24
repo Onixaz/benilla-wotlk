@@ -625,6 +625,73 @@ fn a_vehicle_no_one_steers_keeps_the_facing_its_server_gave_it() {
     assert!(turning, "it shows the turn");
 }
 
+/// The mover handed back to us and our move to another seat in one poll, the vehicle turned since we
+/// boarded: our body is taken on its own block, facing as its seat on the vehicle does (`0x717ec0`),
+/// not as it did before it boarded, though it stands and faces just as the vehicle.
+#[test]
+fn our_body_taken_back_on_a_seat_faces_as_the_vehicle_we_turned() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    let facing = |rig: &Rig| rig.app.world().resource::<crate::player::Player>().facing();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .hold_seat(None, 1.0);
+    rig.run(2);
+    let turned = facing(&rig);
+    assert!(
+        (turned - 1.0).abs() < 1.0e-3,
+        "the vehicle turned: {turned}"
+    );
+    rig.packets(
+        vec![
+            control(ME),
+            charm(0),
+            farsight(0),
+            SessionEvent::MonsterMove {
+                guid: ME,
+                transport: Some(DEMOLISHER),
+                seat: 1,
+                exit_voluntary: false,
+                start: [0.0; 3],
+                spline_id: 9,
+                path: vec![[0.0; 3], [0.0; 3]],
+                facing: benilla_protocol::MonsterMoveFacing::Angle(0.0),
+                stop: false,
+                duration_ms: 1,
+                flying: false,
+                run_mode: true,
+                arc: None,
+                facing_fixed: false,
+                falling: false,
+                animation: None,
+                cycle: None,
+                spline_flags: 0x80_0000,
+                waypoints: vec![[0.0; 3]],
+            },
+        ],
+        5,
+    );
+    let rider = *rig
+        .app
+        .world()
+        .get::<crate::transport::TransportRider>(entity(&rig, ME))
+        .expect("aboard");
+    assert_eq!(rider.seat, 1);
+    let there = crate::creature_anim::wrap_pi(rider.local_orientation);
+    let now = facing(&rig);
+    assert!(
+        there.abs() < 1.0e-3 && (now - turned).abs() < 1.0e-3,
+        "{there} on the seat, {now} in the world, the vehicle {turned}"
+    );
+}
+
 /// A member out of view whose party stats move its seat: the dispatch's seat arm (`0x6cf740`)
 /// runs on the stored record's change, its seat id against the new one (`0x6cfd79` -> `0x6cba60`),
 /// not on the packet's flag. A first seat of 0 and a seat sent again are no change; a seat id

@@ -579,6 +579,9 @@ fn hand_over_driven(
     if old.is_some() && old == self_guid {
         player.own_sent = Some(sent);
     }
+    // The block is the new unit's from here (`[movement+0x44]`), put where that unit stands as it
+    // is taken, however alike the last one's pose.
+    player.driven.wrote = None;
     let queue = std::mem::take(&mut player.driven.queue);
     let own_block = player.driven.block;
     let path = player.driven.path.take().map(|p| (p, player.driven.block));

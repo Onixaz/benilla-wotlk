@@ -514,6 +514,14 @@ fn a_held_move_drops_the_moves_relayed_before_it() {
     assert_eq!(block.flags & benilla_movement::flags::MOVING, 0);
 }
 
+/// The bodies' step, twice: its first run only takes the clock.
+fn step(w: &mut World) {
+    for _ in 0..2 {
+        w.run_system_cached(crate::net::motion::move_spline_units)
+            .expect("runs");
+    }
+}
+
 /// A move off a vehicle takes the unit off its transport first, then faces it as the move says
 /// (`0x73c926`, `0x73d218`) and puts it at its end (`0x6f11e9`), wherever it moved before it boarded.
 #[test]
@@ -521,13 +529,6 @@ fn a_unit_put_off_a_seat_ends_where_and_as_its_move_says() {
     let mut app = world(exit_seat(0));
     let w = app.world_mut();
     let e = entity(w, MOB);
-    // The bodies' step, twice: its first run only takes the clock.
-    let step = |w: &mut World| {
-        for _ in 0..2 {
-            w.run_system_cached(crate::net::motion::move_spline_units)
-                .expect("runs");
-        }
-    };
     let place = |w: &World| {
         let t = w.get::<Transform>(e).expect("held");
         let [x, y, _] = benilla_assets::coords::bevy_to_wow(t.translation);
@@ -552,6 +553,57 @@ fn a_unit_put_off_a_seat_ends_where_and_as_its_move_says() {
     let (at, yaw) = place(w);
     assert_eq!(at, [50.0, 0.0]);
     assert!((yaw - 1.5).abs() < 1.0e-5, "{yaw}");
+}
+
+/// A vehicle gone while an exit waits for its anim runs that exit first, and then finds the unit off
+/// it: placed no more, though the mover tells of the change twice (`0x6ec514`-`0x6ec524`).
+#[test]
+fn a_held_exit_run_as_its_vehicle_goes_keeps_its_end() {
+    use crate::net::{ClientCommand, MoveKind, NetCommands};
+    let mut app = world(VehicleSeatRec {
+        flags: 0x8_0000,
+        vehicle_anims: [-1, 107, -1],
+        ..Default::default()
+    });
+    let w = app.world_mut();
+    model(w);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    w.insert_resource(NetCommands(tx));
+    w.init_resource::<crate::player::Player>();
+    let me = entity(w, ME);
+    w.entity_mut(me).insert(crate::net::Embodied);
+    let off = |guid| {
+        let mut ev = forced(path(guid, false, 40.0, false));
+        if let SessionEvent::MonsterMove { facing, .. } = &mut ev {
+            *facing = MonsterMoveFacing::Angle(1.5);
+        }
+        ev
+    };
+    for guid in [MOB, ME] {
+        send(w, vec![forced(path(guid, true, 0.0, false))]);
+        send(w, vec![off(guid)]);
+        assert!(w.get::<TransitWait>(entity(w, guid)).is_some());
+    }
+    rx.try_iter().count();
+    send(w, vec![SessionEvent::ObjectDestroyed(CART)]);
+    step(w);
+    let mob = w.get::<Transform>(entity(w, MOB)).expect("held");
+    let [x, y, _] = benilla_assets::coords::bevy_to_wow(mob.translation);
+    let yaw = mob.rotation.to_euler(EulerRot::YXZ).0;
+    assert_eq!([x, y], [50.0, 0.0], "the exit's end, not the seat");
+    assert!((yaw - 1.5).abs() < 1.0e-5, "{yaw}");
+    let told: Vec<_> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::Move {
+                kind: MoveKind::ChangeTransport,
+                transport,
+                ..
+            } => Some(transport.is_some()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [false, false]);
 }
 
 /// A move on the ride its unit already has is taken with that ride out of view: the setter changes
