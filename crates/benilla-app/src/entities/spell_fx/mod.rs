@@ -1435,17 +1435,24 @@ fn collect_keys(
     pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
 }
 
-/// Deliver `keys` of `clip` on `unit` in the frame's authored space.
+/// Deliver `keys` of `clip` to the effect's event callback (`0x6f7b00`), in the frame's authored
+/// space: a sound (`0x6f7b37`) or a wound (`0x6f7b3e`) at the effect's target unit, no other key,
+/// and nothing without a target (`0x6f7b2e`).
 fn deliver_keys(
     clip: &benilla_assets::AnimClip,
-    unit: Entity,
+    target: Option<Entity>,
     frame: &crate::creature_anim::EventFrame<'_>,
     keys: &[FiredKey],
     out: &mut MessageWriter<AnimSoundEvent>,
 ) {
+    let Some(target) = target else {
+        return;
+    };
     for k in keys {
         let e = &clip.events[k.event as usize];
-        crate::creature_anim::events::fire_clip_event(clip, unit, e, frame, out);
+        if matches!(&e.ident, b"$SND" | b"$HIT") {
+            crate::creature_anim::events::fire_clip_event(clip, target, e, frame, out);
+        }
     }
 }
 
@@ -1462,7 +1469,7 @@ fn walk_looping(
     prev: i64,
     elapsed: i64,
     stop_at_completion: bool,
-    unit: Entity,
+    target: Option<Entity>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
     out: &mut MessageWriter<AnimSoundEvent>,
@@ -1485,7 +1492,7 @@ fn walk_looping(
         let finished = end_rel > start && end_rel <= elapsed;
         if !finished && end_rel > elapsed {
             // No loop end left in this window: the rest of the frame delivers every remaining key.
-            deliver_keys(clip, unit, frame, &occ[idx..], out);
+            deliver_keys(clip, target, frame, &occ[idx..], out);
             break;
         }
         let has_key = idx < occ.len();
@@ -1503,7 +1510,7 @@ fn walk_looping(
             has_key
         };
         if deliver_batch {
-            deliver_keys(clip, unit, frame, &occ[idx..batch_end], out);
+            deliver_keys(clip, target, frame, &occ[idx..batch_end], out);
             idx = batch_end;
         }
         if finished {
@@ -1535,7 +1542,7 @@ fn walk_clamped(
     end_rel: i64,
     prev: i64,
     elapsed: i64,
-    unit: Entity,
+    target: Option<Entity>,
     frame: &crate::creature_anim::EventFrame<'_>,
     occ: &mut Vec<FiredKey>,
     out: &mut MessageWriter<AnimSoundEvent>,
@@ -1545,11 +1552,11 @@ fn walk_clamped(
         let walk_top = occ.first().map_or(elapsed, |k| k.time_ms);
         if end_rel == walk_top {
             let n = occ.iter().take_while(|k| k.time_ms == end_rel).count();
-            deliver_keys(clip, unit, frame, &occ[..n], out);
+            deliver_keys(clip, target, frame, &occ[..n], out);
         }
         return Some(end_rel);
     }
-    deliver_keys(clip, unit, frame, occ, out);
+    deliver_keys(clip, target, frame, occ, out);
     None
 }
 
@@ -1677,6 +1684,8 @@ pub(super) fn fire_fx_anim_events(
                 );
                 continue;
             }
+            // A kit's world effect is placed with no target unit (`0x6f7c40` leaves it zero).
+            let target = (inst.tag != benilla_formats::WORLD_EFFECT_TAG).then_some(unit);
             // Fired at the unit, but the point composes through the root's frame, the space it is
             // authored in (`ArcaneShot_Area.m2` puts a `$SND` 30.5 yd out).
             let Some(root_world) = placed.global(root) else {
@@ -1709,7 +1718,7 @@ pub(super) fn fire_fx_anim_events(
                     prev,
                     elapsed,
                     stop_at_completion,
-                    unit,
+                    target,
                     &frame,
                     &mut pending,
                     &mut out,
@@ -1722,7 +1731,7 @@ pub(super) fn fire_fx_anim_events(
                     end_rel,
                     prev,
                     elapsed,
-                    unit,
+                    target,
                     &frame,
                     &mut pending,
                     &mut out,
@@ -1756,7 +1765,7 @@ pub(super) fn fire_fx_anim_events(
                                 prev_new,
                                 0,
                                 false,
-                                unit,
+                                target,
                                 &frame,
                                 &mut pending,
                                 &mut out,
@@ -1769,7 +1778,7 @@ pub(super) fn fire_fx_anim_events(
                                 hold_end,
                                 prev_new,
                                 0,
-                                unit,
+                                target,
                                 &frame,
                                 &mut pending,
                                 &mut out,
@@ -1810,7 +1819,7 @@ pub(super) fn fire_fx_anim_events(
                             prev_new,
                             0,
                             false,
-                            unit,
+                            target,
                             &frame,
                             &mut pending,
                             &mut out,
@@ -1823,7 +1832,7 @@ pub(super) fn fire_fx_anim_events(
                             new_end,
                             prev_new,
                             0,
-                            unit,
+                            target,
                             &frame,
                             &mut pending,
                             &mut out,
@@ -2081,6 +2090,59 @@ mod tests {
             first[0]
         );
         assert!(fired(&mut app).is_empty(), "and only once");
+    }
+
+    /// An effect's event callback (`0x6f7b00`) plays a sound at the effect's target unit and no
+    /// `$DSL`, and a kit's world effect has no target (`0x6f7b2e`), so its model's sound plays
+    /// nowhere; it is a map entity of its own, tail-linked (`0x6f9926`).
+    #[test]
+    fn a_world_plants_keys_play_nowhere_and_an_attached_effects_sound_does() {
+        use crate::entities::map_model_tests::keyed_model;
+        use benilla_world::scene_list::MapLinkOrder;
+        for (tag, keys) in [
+            (benilla_formats::WORLD_EFFECT_TAG, vec![]),
+            (0x13, vec![*b"$SND"]),
+        ] {
+            let (mut app, unit, _) = standing(&[]);
+            app.add_message::<AnimSoundEvent>()
+                .init_resource::<benilla_assets::AnimRng>()
+                .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_millis(100),
+                ))
+                .add_systems(Update, fire_fx_anim_events.after(attach_spell_fx));
+            let effect = FxInstance {
+                root: None,
+                tag,
+                ..instance(Entity::PLACEHOLDER, true)
+            };
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert(effect.path.clone(), keyed_model(&[*b"$SND", *b"$DSL"]));
+            let body = keyed_model(&[]).skeleton;
+            app.world_mut().entity_mut(unit).insert((
+                benilla_world::rig_anim::RigPose::new(unit, &body),
+                BoneAttach {
+                    points: HashMap::from([(0x13, (0u16, Vec3::ZERO))]),
+                    markers: HashMap::new(),
+                },
+                crate::entities::VisualAttached,
+                FxAttached {
+                    instances: vec![effect],
+                },
+            ));
+            let mut fired = Vec::new();
+            for _ in 0..9 {
+                app.update();
+                let mut events = app.world_mut().resource_mut::<Messages<AnimSoundEvent>>();
+                fired.extend(events.drain().map(|e| e.ident));
+            }
+            assert_eq!(fired, keys, "tag {tag:#x}");
+            let root = instances_of(&app, unit)[0].1.expect("it spawned");
+            let link = app.world().get::<MapLinkOrder>(root).map(|o| o.0);
+            let planted = tag == benilla_formats::WORLD_EFFECT_TAG;
+            assert_eq!(link, planted.then_some(1), "tag {tag:#x}");
+        }
     }
 
     /// The reference's rebuild drains every effect node and re-creates what persists.

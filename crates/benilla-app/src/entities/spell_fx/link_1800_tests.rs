@@ -423,7 +423,7 @@ fn an_attached_effects_keys_fire_only_while_its_parent_is_linked_and_shown() {
             bounds_max: Vec3::ZERO,
             events: vec![benilla_assets::ClipEvent {
                 time: 0.5,
-                ident: *b"$TST",
+                ident: *b"$SND",
                 data: 0,
                 bone: 0,
                 offset: Vec3::ZERO,
@@ -513,7 +513,7 @@ fn an_attached_effects_keys_fire_only_while_its_parent_is_linked_and_shown() {
             let messages = app.world().resource::<Messages<AnimSoundEvent>>();
             n += cursor
                 .read(messages)
-                .filter(|ev| &ev.ident == b"$TST")
+                .filter(|ev| &ev.ident == b"$SND")
                 .count();
         }
         n
@@ -1338,7 +1338,7 @@ fn a_zero_length_birth_fires_no_event_keys() {
             bounds_max: Vec3::ZERO,
             events: vec![benilla_assets::ClipEvent {
                 time: 0.0,
-                ident: *b"$TST",
+                ident: *b"$SND",
                 data: 0,
                 bone: 0,
                 offset: Vec3::ZERO,
@@ -1417,7 +1417,7 @@ fn a_zero_length_birth_fires_no_event_keys() {
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();
         fired += cursor
             .read(messages)
-            .filter(|ev| &ev.ident == b"$TST")
+            .filter(|ev| &ev.ident == b"$SND")
             .count();
     }
     assert_eq!(fired, 0, "a zero-length birth fires no event keys");
@@ -1469,7 +1469,7 @@ fn a_sub_millisecond_speed_scaled_birth_still_fires_its_event_keys() {
             bounds_max: Vec3::ZERO,
             events: vec![benilla_assets::ClipEvent {
                 time: 0.0,
-                ident: *b"$QTR",
+                ident: *b"$SND",
                 data: 0,
                 bone: 0,
                 offset: Vec3::ZERO,
@@ -1548,7 +1548,7 @@ fn a_sub_millisecond_speed_scaled_birth_still_fires_its_event_keys() {
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();
         fired += cursor
             .read(messages)
-            .filter(|ev| &ev.ident == b"$QTR")
+            .filter(|ev| &ev.ident == b"$SND")
             .count();
     }
     assert!(
@@ -1704,7 +1704,7 @@ fn a_looping_effects_keys_follow_the_rounded_ms_period() {
             bounds_max: Vec3::ZERO,
             events: vec![benilla_assets::ClipEvent {
                 time: 0.0,
-                ident: *b"$PRD",
+                ident: *b"$SND",
                 data: 0,
                 bone: 0,
                 offset: Vec3::ZERO,
@@ -1782,7 +1782,7 @@ fn a_looping_effects_keys_follow_the_rounded_ms_period() {
         app.update();
         let n = cursor
             .read(app.world().resource::<Messages<AnimSoundEvent>>())
-            .filter(|ev| &ev.ident == b"$PRD")
+            .filter(|ev| &ev.ident == b"$SND")
             .count();
         if n > 0 {
             let t = app.world().resource::<Time>();
@@ -1856,14 +1856,7 @@ fn period_fx_app(
     };
     let events = keys
         .iter()
-        .map(|&(time, ident)| benilla_assets::ClipEvent {
-            time,
-            ident,
-            data: 0,
-            bone: 0,
-            offset: Vec3::ZERO,
-            point: Vec3::ZERO,
-        })
+        .map(|&(time, name)| key_at(time, name))
         .collect();
     let mut clips = vec![fx_clip(0, birth_node, secs, events)];
     if hold {
@@ -1939,26 +1932,26 @@ fn period_fx_app(
     (app, root)
 }
 
-/// The scene ms of each frame in `frames` that fired key `ident`, and of the first frame the
+/// The scene ms of each frame in `frames` that fired each of the keys `names`, and of the first frame the
 /// root's birth handed over (`None` if it never did).
 fn period_fires(
     app: &mut App,
     root: Entity,
     frames: usize,
-    idents: &[[u8; 4]],
+    names: &[[u8; 4]],
 ) -> (Vec<Vec<u128>>, Option<u128>) {
     let mut cursor = app
         .world()
         .resource::<Messages<AnimSoundEvent>>()
         .get_cursor_current();
-    let mut fires = vec![Vec::new(); idents.len()];
+    let mut fires = vec![Vec::new(); names.len()];
     let mut handover = None;
     for _ in 0..frames {
         app.update();
         let t = app.world().resource::<Time>();
         let ms = t.elapsed().saturating_sub(t.delta()).as_millis();
         for ev in cursor.read(app.world().resource::<Messages<AnimSoundEvent>>()) {
-            if let Some(i) = idents.iter().position(|id| *id == ev.ident) {
+            if let Some(i) = names.iter().position(|name| *name == ev.data.to_le_bytes()) {
                 fires[i].push(ms);
             }
         }
@@ -2048,9 +2041,9 @@ fn a_loop_end_drops_the_keys_queued_before_it() {
     for _ in 0..3 {
         app.update();
         for ev in cursor.read(app.world().resource::<Messages<AnimSoundEvent>>()) {
-            if ev.ident == *b"$EA5" {
+            if ev.data.to_le_bytes() == *b"$EA5" {
                 fired.push(b'A');
-            } else if ev.ident == *b"$EB5" {
+            } else if ev.data.to_le_bytes() == *b"$EB5" {
                 fired.push(b'B');
             }
         }
@@ -2203,11 +2196,12 @@ fn armed_walk_app(
     (app, root, unit)
 }
 
-fn key_at(time: f32, ident: [u8; 4]) -> benilla_assets::ClipEvent {
+/// A sound key, one of the two an effect's event callback handles (`0x6f7b37`), `name` its data.
+fn key_at(time: f32, name: [u8; 4]) -> benilla_assets::ClipEvent {
     benilla_assets::ClipEvent {
         time,
-        ident,
-        data: 0,
+        ident: *b"$SND",
+        data: u32::from_le_bytes(name),
         bone: 0,
         offset: Vec3::ZERO,
         point: Vec3::ZERO,
@@ -2355,7 +2349,7 @@ fn a_stageless_looping_effect_drops_keys_before_every_loop_end() {
         fired.extend(
             cursor
                 .read(app.world().resource::<Messages<AnimSoundEvent>>())
-                .filter(|ev| ev.ident == *b"$NST")
+                .filter(|ev| ev.data.to_le_bytes() == *b"$NST")
                 .map(|_| 1),
         );
     }
@@ -2391,9 +2385,9 @@ fn a_looping_effects_later_loop_ends_in_the_same_frame_drop_keys() {
     for _ in 0..3 {
         app.update();
         for ev in cursor.read(app.world().resource::<Messages<AnimSoundEvent>>()) {
-            if ev.ident == *b"$K20" {
+            if ev.data.to_le_bytes() == *b"$K20" {
                 fired.push(*b"$K20");
-            } else if ev.ident == *b"$K25" {
+            } else if ev.data.to_le_bytes() == *b"$K25" {
                 fired.push(*b"$K25");
             }
         }

@@ -39,7 +39,7 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
             bounds_max: Vec3::ZERO,
             events: vec![benilla_assets::ClipEvent {
                 time: 0.5,
-                ident: *b"$TST",
+                ident: *b"$SND",
                 data: 0,
                 bone: 0,
                 offset: Vec3::ZERO,
@@ -163,7 +163,7 @@ fn an_effect_back_in_the_list_fires_no_key_it_passed_while_out() {
         app.update();
         cursor
             .read(app.world().resource::<Messages<AnimSoundEvent>>())
-            .filter(|ev| &ev.ident == b"$TST")
+            .filter(|ev| &ev.ident == b"$SND")
             .count()
     };
     // Linked up to 0.2 s, short of the key.
