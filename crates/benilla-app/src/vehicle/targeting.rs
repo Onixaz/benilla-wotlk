@@ -21,7 +21,7 @@ use bevy::prelude::*;
 
 use benilla_assets::M2Model;
 use benilla_formats::MissileTargeting;
-use benilla_world::decal::{DecalFrame, WorldDecal};
+use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::{EffectBlend, EffectFog, EffectVertex, WorldEffectDraw};
 use benilla_world::view::WorldCamera;
 
@@ -124,7 +124,8 @@ struct Marker {
 struct DecalKey {
     center: Vec3,
     facing: f32,
-    surfaces: usize,
+    /// A deck can pass under a landing that holds still.
+    receivers: ReceiverStamp,
 }
 
 /// An archive texture path as its `mpq://` URL. The reference's texture create reads a `.blp`
@@ -682,30 +683,30 @@ pub(super) fn push_trajectory_targeting(
         return;
     }
     let center = bevy(impact);
+    let (sin, cos) = state.facing.sin_cos();
+    // The impact's cube, `± radius` every way, the reference's box around the landing.
+    let frame = DecalFrame {
+        center,
+        sin,
+        cos,
+        min_x: -radius,
+        max_x: radius,
+        min_z: -radius,
+        max_z: radius,
+        min_y: -radius,
+        max_y: radius,
+        // Mode 5 (`0x6fe788`).
+        down_faces: true,
+    };
     let key = DecalKey {
         center,
         facing: state.facing,
-        surfaces: decals.receivers().count(),
+        receivers: decals.receivers().stamp(&frame),
     };
     let state = &mut *state;
     if state.decal_key != Some(key) {
         state.decal.clear();
         state.decal_key = Some(key);
-        let (sin, cos) = state.facing.sin_cos();
-        // The impact's cube, `± radius` every way, the reference's box around the landing.
-        let frame = DecalFrame {
-            center,
-            sin,
-            cos,
-            min_x: -radius,
-            max_x: radius,
-            min_z: -radius,
-            max_z: radius,
-            min_y: -radius,
-            max_y: radius,
-            // Mode 5 (`0x6fe788`).
-            down_faces: true,
-        };
         decals.project(
             &mut state.decal,
             &frame,
@@ -1049,5 +1050,84 @@ mod tests {
         world.run_system_once(begin_effect_frame).unwrap();
         world.run_system_once(push_trajectory_targeting).unwrap();
         assert!(!world.resource::<TrajectoryTargeting>().decal.is_empty());
+    }
+
+    /// The impact decal lands on a GameObject's world model (`0x7a6997`), not on a hidden one
+    /// (`0x7a6a11`), and is gathered again at every draw (`0x7e35f0`): with the landing still it
+    /// follows a deck that arrives, moves, hides, shows and leaves, and a ship that sails elsewhere
+    /// leaves its projection as it is.
+    #[test]
+    fn the_impact_decal_follows_a_deck_under_a_still_landing() {
+        use benilla_world::decal::PosedDecalSurface;
+        use benilla_world::particles::buffer::{begin_effect_frame, EffectQuads};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<EffectQuads>();
+        world.spawn(WorldCamera);
+        let mover = world.spawn_empty().id();
+        world.insert_resource(TrajectoryTargeting {
+            target: Some((mover, 1)),
+            rec: MissileTargeting {
+                impact_tex_radius: 2.0,
+                ..rec()
+            },
+            impact_texture: Some(Handle::default()),
+            alpha: 1.0,
+            points: vec![Vec3::ZERO],
+            ..Default::default()
+        });
+        let draw = |world: &mut World| {
+            world.run_system_once(begin_effect_frame).unwrap();
+            world.run_system_once(push_trajectory_targeting).unwrap();
+        };
+        let heights = |world: &mut World| {
+            draw(world);
+            let decal = &world.resource::<TrajectoryTargeting>().decal;
+            let mut at: Vec<f32> = decal.iter().map(|v| v.pos[1]).collect();
+            at.dedup();
+            at
+        };
+        let deck = |x: f32, y: f32| {
+            (
+                PosedDecalSurface(avian3d::prelude::Collider::trimesh(
+                    vec![
+                        Vec3::new(-20.0, 0.0, -20.0),
+                        Vec3::new(20.0, 0.0, -20.0),
+                        Vec3::new(20.0, 0.0, 20.0),
+                        Vec3::new(-20.0, 0.0, 20.0),
+                    ],
+                    vec![[0, 2, 1], [0, 3, 2]],
+                )),
+                Transform::from_xyz(x, y, 0.0),
+                Visibility::Inherited,
+            )
+        };
+        assert!(heights(&mut world).is_empty(), "no ground");
+        let ship = world.spawn(deck(0.0, 0.5)).id();
+        assert_eq!(heights(&mut world), [0.5], "arrived");
+        world.get_mut::<Transform>(ship).unwrap().translation.y = 0.25;
+        assert_eq!(heights(&mut world), [0.25], "moved");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        assert!(heights(&mut world).is_empty(), "hidden");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        assert_eq!(heights(&mut world), [0.25], "shown again");
+
+        // A mark in the cached triangles, which a new projection takes away.
+        world.resource_mut::<TrajectoryTargeting>().decal[0].uv = [9.0; 2];
+        let marked = |world: &mut World| {
+            draw(world);
+            world.resource::<TrajectoryTargeting>().decal[0].uv == [9.0; 2]
+        };
+        let other = world.spawn(deck(300.0, 0.0)).id();
+        for x in [280.0, 100.0] {
+            world.get_mut::<Transform>(other).unwrap().translation.x = x;
+            assert!(marked(&mut world), "a ship {x} yards off");
+        }
+        world.get_mut::<Transform>(other).unwrap().translation.x = 15.0;
+        assert!(!marked(&mut world), "the ship under the landing");
+        world.despawn(other);
+        world.despawn(ship);
+        assert!(heights(&mut world).is_empty(), "left");
     }
 }

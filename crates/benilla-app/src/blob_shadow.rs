@@ -43,7 +43,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
-use benilla_world::decal::{DecalFrame, LiquidDecal, WorldDecal};
+use benilla_world::decal::{DecalFrame, LiquidDecal, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
 
@@ -63,8 +63,8 @@ struct BlobShadow {
     owner: Entity,
 }
 
-/// The rebuild inputs as the world update left them. `surfaces` counts the decal receivers, so a
-/// tile streaming in under a standing unit still re-arms the rebuild.
+/// The rebuild inputs as the world update left them. `receivers` and `liquids` tell the ground, so a
+/// tile streaming in or a deck passing under a standing unit still re-arms the rebuild.
 #[derive(Component, Default, Clone, Copy)]
 struct ShadowKey {
     feet: Vec3,
@@ -72,7 +72,8 @@ struct ShadowKey {
     box_min: Vec3,
     box_max: Vec3,
     alpha: f32,
-    surfaces: usize,
+    receivers: ReceiverStamp,
+    liquids: usize,
     /// Placed by the mount's box and scale, which a dismount takes back.
     mounted: bool,
     /// There is a box to draw.
@@ -311,6 +312,8 @@ fn update_shadows(
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
     mut census_at: Local<f32>,
+    // The last pass's stamp of every receiver.
+    mut last_receivers: Local<ReceiverStamp>,
 ) {
     let now = time.elapsed_secs();
     let census = now >= *census_at;
@@ -319,7 +322,12 @@ fn update_shadows(
     }
     let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_box) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
-    let surface_count = decals.receivers().count() + liquids.receiver_count();
+    let receivers = decals.receivers();
+    let liquid_count = liquids.receiver_count();
+    // Each pass leaves every placed shadow stamped as its receivers stand, so while none of them
+    // changed, a settled one's stamp holds unasked.
+    let all_receivers = receivers.stamp_all();
+    let same_receivers = std::mem::replace(&mut *last_receivers, all_receivers) == all_receivers;
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
         let Ok((unit, anims, net, mount_child, store, no_blob, fading)) = owners.get(shadow.owner)
@@ -393,7 +401,8 @@ fn update_shadows(
             && !anims.is_changed()
             && !net.is_changed()
             && (key.alpha - alpha).abs() <= 1.0 / 255.0
-            && key.surfaces == surface_count
+            && key.liquids == liquid_count
+            && (same_receivers || key.receivers == receivers.stamp(&key.frame()))
         {
             n_placed += 1;
             continue;
@@ -424,17 +433,19 @@ fn update_shadows(
             hide(&mut key);
             continue;
         }
-        let next = ShadowKey {
+        let mut next = ShadowKey {
             feet: unit.translation,
             rotation: unit.rotation,
             box_min,
             box_max,
             alpha,
-            surfaces: surface_count,
+            receivers: ReceiverStamp::default(),
+            liquids: liquid_count,
             mounted: mount.is_some(),
             placed: true,
             projected: false,
         };
+        next.receivers = receivers.stamp(&next.frame());
         n_placed += 1;
         if !key.placed || key_changed(&key, &next) {
             *key = next;
@@ -470,8 +481,8 @@ fn update_shadows(
         });
         debug!(
             "blob shadows: {n_total} ({n_placed} placed, {n_no_owner} ownerless, {n_flagged} \
-             flagged, {n_no_box} without a box; {surface_count} surfaces; \
-             texture {tex})"
+             flagged, {n_no_box} without a box; {} surfaces; texture {tex})",
+            receivers.count() + liquid_count
         );
     }
 }
@@ -663,7 +674,8 @@ fn key_changed(a: &ShadowKey, b: &ShadowKey) -> bool {
         || (a.box_min - b.box_min).abs().max_element() > POS_EPS
         || (a.box_max - b.box_max).abs().max_element() > POS_EPS
         || (a.alpha - b.alpha).abs() > 1.0 / 255.0
-        || a.surfaces != b.surfaces
+        || a.receivers != b.receivers
+        || a.liquids != b.liquids
         || a.mounted != b.mounted
 }
 
@@ -1238,6 +1250,86 @@ mod tests {
         let at = |y: f32| verts.iter().filter(|v| (v.pos[1] - y).abs() < 1e-4).count();
         assert!(at(0.0) > 0 && at(0.5) > 0, "the bed and the water");
         assert_eq!(at(0.0) + at(0.5), verts.len());
+    }
+
+    /// A GameObject's deck, `half` a side and facing up.
+    fn deck(half: f32, at: Vec3) -> impl Bundle {
+        (
+            benilla_world::decal::PosedDecalSurface(avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-half, 0.0, -half),
+                    Vec3::new(half, 0.0, -half),
+                    Vec3::new(half, 0.0, half),
+                    Vec3::new(-half, 0.0, half),
+                ],
+                vec![[0, 2, 1], [0, 3, 2]],
+            )),
+            Transform::from_translation(at),
+            Visibility::Inherited,
+        )
+    }
+
+    /// The blob lands on a GameObject's world model (`0x7a6997`), not on a hidden one (`0x7a6a11`),
+    /// and is gathered again at every draw (`0x7e35f0`): under a unit that stands still it follows a
+    /// deck that arrives, moves, hides, shows and leaves.
+    #[test]
+    fn the_blob_follows_a_deck_under_a_still_unit() {
+        let (mut app, _) = blob_scene();
+        // The heights beside the ground's that the blob lies at.
+        let heights = |app: &mut App| {
+            let mut at: Vec<i32> = blob_verts(app)
+                .iter()
+                .map(|v| (v.pos[1] * 100.0).round() as i32)
+                .filter(|&y| y != 0)
+                .collect();
+            at.dedup();
+            at
+        };
+        assert!(heights(&mut app).is_empty(), "the ground alone");
+        let ship = app
+            .world_mut()
+            .spawn(deck(20.0, Vec3::new(0.0, 0.5, 0.0)))
+            .id();
+        assert_eq!(heights(&mut app), [50], "arrived");
+        app.world_mut()
+            .get_mut::<Transform>(ship)
+            .unwrap()
+            .translation
+            .y = 0.25;
+        assert_eq!(heights(&mut app), [25], "moved");
+        app.world_mut().entity_mut(ship).insert(Visibility::Hidden);
+        assert!(heights(&mut app).is_empty(), "hidden");
+        app.world_mut()
+            .entity_mut(ship)
+            .insert(Visibility::Inherited);
+        assert_eq!(heights(&mut app), [25], "shown again");
+        app.world_mut().despawn(ship);
+        assert!(heights(&mut app).is_empty(), "left");
+    }
+
+    /// A ship that sails elsewhere leaves a settled unit's projection as it is; once it is under the
+    /// unit, the blob is projected again.
+    #[test]
+    fn a_ship_elsewhere_projects_no_blob_again() {
+        let (mut app, _) = blob_scene();
+        let ship = app
+            .world_mut()
+            .spawn(deck(20.0, Vec3::new(300.0, 0.5, 0.0)))
+            .id();
+        assert!(blob_drawn(&mut app, true));
+        // A mark in the cached triangles, which a new projection takes away.
+        let world = app.world_mut();
+        let mut cached = world.query::<&mut ShadowVerts>();
+        cached.single_mut(world).unwrap().0[0].uv = [9.0; 2];
+        let marked = |app: &mut App| blob_verts(app).iter().any(|v| v.uv == [9.0; 2]);
+        for x in [280.0, 200.0, 100.0] {
+            let mut pose = app.world_mut().get_mut::<Transform>(ship).unwrap();
+            pose.translation.x = x;
+            assert!(marked(&mut app), "the ship at {x}");
+        }
+        let mut pose = app.world_mut().get_mut::<Transform>(ship).unwrap();
+        pose.translation.x = 15.0;
+        assert!(!marked(&mut app), "under the unit");
     }
 
     /// A hidden unit casts none, and one shown again casts on that frame.

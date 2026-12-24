@@ -446,6 +446,11 @@ impl Receivers {
         self.stamp_where(|bounds| bounds.intersects(&gather))
     }
 
+    /// The stamp of every receiver: while it holds, every decal's does.
+    pub fn stamp_all(&self) -> ReceiverStamp {
+        self.stamp_where(|_| true)
+    }
+
     fn stamp_where(&self, reaches: impl Fn(&ParryAabb) -> bool) -> ReceiverStamp {
         let reached = self.objects.iter().filter(|(bounds, _)| reaches(bounds));
         ReceiverStamp {
