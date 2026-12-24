@@ -263,11 +263,11 @@ impl WorldCollision<'_, '_> {
     /// The camera's eye held off every liquid (`0x6061d0`), whatever `cameraWaterCollision` says: an
     /// `eye` seated on the arm from `from` and within [`EYE_OFF_WATER`] of a surface goes that far
     /// off it, on its own side. Where the solid world is in the way of the moved eye, the arm is cut
-    /// to what is open of it.
-    pub fn hold_off_water(&self, from: Vec3, eye: Vec3) -> Vec3 {
+    /// to what is open of it. The flag tells an eye moved off its arm from one left on it.
+    pub fn hold_off_water(&self, from: Vec3, eye: Vec3) -> (Vec3, bool) {
         let over = eye + Vec3::Y * EYE_OFF_WATER;
         let Some(down) = self.waterline_ray(over, Vec3::NEG_Y * (2.0 * EYE_OFF_WATER)) else {
-            return eye;
+            return (eye, false);
         };
         let surface = over.y - down;
         let held = if surface < eye.y {
@@ -277,8 +277,8 @@ impl WorldCollision<'_, '_> {
         };
         let held = Vec3::new(eye.x, held, eye.z);
         match self.cast_camera(from, held - from, false) {
-            Some(open) => from + (eye - from).normalize_or_zero() * open,
-            None => held,
+            Some(open) => (from + (eye - from).normalize_or_zero() * open, false),
+            None => (held, true),
         }
     }
 
@@ -1146,7 +1146,7 @@ mod liquid_trace_mask {
         app.update();
     }
 
-    fn held(app: &mut App, from: Vec3, eye: Vec3) -> Vec3 {
+    fn held(app: &mut App, from: Vec3, eye: Vec3) -> (Vec3, bool) {
         app.world_mut()
             .run_system_once(move |c: WorldCollision| c.hold_off_water(from, eye))
             .expect("system runs")
@@ -1166,7 +1166,8 @@ mod liquid_trace_mask {
             (-2.0, -0.3, -0.3),
         ] {
             let eye = Vec3::new(3.0, y, 1.0);
-            let got = held(&mut app, Vec3::new(0.0, from, 0.0), eye);
+            let (got, moved) = held(&mut app, Vec3::new(0.0, from, 0.0), eye);
+            assert_eq!(moved, want != y, "{y}");
             assert!(
                 (got - Vec3::new(3.0, want, 1.0)).length() < 1e-4,
                 "{y}: {got}"
@@ -1174,7 +1175,7 @@ mod liquid_trace_mask {
         }
         // Off the water's edge there is nothing to hold off.
         let shore = Vec3::new(7.0, 0.1, 0.0);
-        assert_eq!(held(&mut app, Vec3::Y, shore), shore);
+        assert_eq!(held(&mut app, Vec3::Y, shore), (shore, false));
     }
 
     /// Solid ground in the way of the moved eye cuts the arm it was seated on.
@@ -1183,7 +1184,8 @@ mod liquid_trace_mask {
         let mut app = world_with_waterline();
         add_ceiling(&mut app, Vec3::new(3.0, 0.45, 0.0));
         let (from, eye) = (Vec3::new(0.0, 0.1, 0.0), Vec3::new(3.0, 0.1, 0.0));
-        let got = held(&mut app, from, eye);
+        let (got, moved) = held(&mut app, from, eye);
+        assert!(!moved, "back on its arm");
         assert!((got.y - 0.1).abs() < 1e-4, "on its arm: {got}");
         assert!(got.x > 0.1 && got.x < 2.9, "and shorter: {got}");
     }

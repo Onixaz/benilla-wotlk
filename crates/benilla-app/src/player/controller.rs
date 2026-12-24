@@ -513,6 +513,8 @@ fn control_body(
                 .map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags)),
             command: follow_command,
             scoped: scoped.active(),
+            // [`seat`] asks it of the followed unit.
+            keeps_view: false,
         },
     };
 
@@ -1299,6 +1301,7 @@ pub(super) fn seat(
     distance: Res<benilla_world::view::ViewDistance>,
     mut rig: ResMut<CameraControl>,
     collide: benilla_world::collision::WorldCollision,
+    followed: view_subject::FollowedUnit,
     mut cameras: Query<(&mut Transform, &mut FlyCam), With<Camera>>,
 ) {
     let Some(s) = pending.0.take() else {
@@ -1328,7 +1331,10 @@ pub(super) fn seat(
             options: *options,
             smooth_style: follow_cfg.style,
             tracking_style: follow_cfg.tracking_style,
-            subject: s.subject,
+            subject: camera_dynamics::SubjectState {
+                keeps_view: !options.water_collision && followed.keeps_view(&view, &player),
+                ..s.subject
+            },
             nearclip: distance.nearclip,
             surface_y: s.surface_y,
         },

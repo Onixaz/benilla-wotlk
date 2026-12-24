@@ -1796,6 +1796,15 @@ pub(super) fn seat_on_subject(
     );
 }
 
+/// The arm's direction for an eye the water moved: turned to the pivot `to_pivot` away, which
+/// 12340 does only with `cameraWaterCollision` off (`0x6075ee`-`0x60765a`). `None` keeps the arm's
+/// own: for a unit on a transport or that may fly, under a vehicle's yaw offset, and close to the
+/// pivot. 12340 turns every frame; an eye on its arm looks at the pivot already.
+fn look_back(keeps_view: bool, vehicle_yaw_offset: f32, to_pivot: Vec3) -> Option<Quat> {
+    let keeps = keeps_view || vehicle_yaw_offset != 0.0 || to_pivot.length_squared() <= 0.1;
+    (!keeps).then(|| Transform::default().looking_to(to_pivot, Vec3::Y).rotation)
+}
+
 /// Seat the third-person camera: orient it, sweep the arm from `head` toward the ideal seat
 /// (in at once, out over two seconds), write the transform, and set the self-avatar fade. A keyboard turn
 /// (and the drunk veer on `turn_delta`) carries the camera rigidly; a transport deck's turn is
@@ -1881,11 +1890,18 @@ pub(super) fn seat_camera(
     let frac = (arm_length / boom_len).clamp(0.0, 1.0);
     let seated = head + boom * frac;
     // Clear of a waterline at the eye, unless the arm is in all the way (`0x6061d8`).
-    let seated = if rig.distance > 0.0 && arm_length > 0.0 {
+    let (seated, moved) = if rig.distance > 0.0 && arm_length > 0.0 {
         collide.hold_off_water(head, seated)
     } else {
-        seated
+        (seated, false)
     };
+    // The vehicle's pitch offset and the bias turn the view after this (`0x607696`, `0x6076bd`).
+    let rotation = (moved && !dynamics.options.water_collision)
+        .then_some(pivot - seated)
+        .and_then(|to| look_back(dynamics.subject.keeps_view, rig.vehicle_yaw_offset, to))
+        .map_or(rotation, |look| {
+            look * Quat::from_rotation_x(bias + rig.vehicle_pitch_offset)
+        });
     // The head bob is a world-space translation of the eye, added last into the slot
     // [`crate::camera_shake`] writes, as the reference folds the bob into the shake's accumulator
     // and applies the pair once. Zero when nothing bobs.
@@ -2337,7 +2353,9 @@ mod tests {
     }
 
     /// The seat holds the eye off the water, whatever `cameraWaterCollision` says, and leaves a
-    /// camera with its arm in where it is (`0x6061d8`).
+    /// camera with its arm in where it is (`0x6061d8`). A moved eye turns to the pivot with that CVar
+    /// off, but not for a unit that keeps the view, under a vehicle's yaw offset or near the pivot
+    /// (`0x6075ee`), and a vehicle's pitch offset comes on top (`0x607696`).
     #[test]
     fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
         use avian3d::prelude::PhysicsPlugins;
@@ -2357,11 +2375,16 @@ mod tests {
         app.finish();
         app.cleanup();
         app.update();
-        // The eye's distance and height, from a pivot 0.05 yd over the surface along a level arm.
-        for (water_collision, distance, want) in [
-            (true, 4.0, 2.0 / 9.0),
-            (false, 4.0, 2.0 / 9.0),
-            (true, 0.0, 0.05),
+        // The eye's distance and height, from a pivot 0.05 yd over the surface along a level arm, and
+        // whether the view turns back to the pivot. A hair of a yaw offset leaves the eye in place.
+        for (water_collision, keeps_view, (yaw_offset, pitch_offset), distance, want, turns) in [
+            (true, false, (0.0, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (0.0, 0.0), 4.0, 2.0 / 9.0, true),
+            (false, false, (0.0, 0.2), 4.0, 2.0 / 9.0, true),
+            (false, true, (0.0, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (1e-4, 0.0), 4.0, 2.0 / 9.0, false),
+            (false, false, (0.0, 0.0), 0.25, 2.0 / 9.0, false),
+            (true, false, (0.0, 0.0), 0.0, 0.05, false),
         ] {
             app.world_mut()
                 .spawn((FlyCam::test_default(), Transform::default()));
@@ -2369,13 +2392,16 @@ mod tests {
                 move |collide: WorldCollision, mut cams: Query<(&mut FlyCam, &mut Transform)>| {
                     let (mut cam, mut at) = cams.single_mut().expect("one camera");
                     let feet = Vec3::new(0.0, -1.45, 0.0);
+                    let mut rig = CameraControl::at_distance_for_test(distance);
+                    rig.vehicle_yaw_offset = yaw_offset;
+                    rig.vehicle_pitch_offset = pitch_offset;
                     seat_camera(
                         0.01,
                         0.0,
                         feet,
                         feet + Vec3::Y * 1.5,
                         1.5,
-                        &mut CameraControl::at_distance_for_test(distance),
+                        &mut rig,
                         &mut cam,
                         &mut at,
                         &collide,
@@ -2391,17 +2417,28 @@ mod tests {
                             },
                             smooth_style: FollowStyle::default(),
                             tracking_style: FollowStyle::default(),
-                            subject: Default::default(),
+                            subject: super::super::camera_dynamics::SubjectState {
+                                keeps_view,
+                                ..default()
+                            },
                             nearclip: 0.1,
                             surface_y: None,
                         },
                     );
-                    at.translation
+                    (at.translation, *at.forward())
                 };
-            let at = app.world_mut().run_system_once(seat).unwrap();
+            let (at, view) = app.world_mut().run_system_once(seat).unwrap();
             assert!(
                 (at - Vec3::new(0.0, want, distance)).length() < 2e-3,
                 "{water_collision}, {distance} yd out: {at}"
+            );
+            let level = Vec3::NEG_Z;
+            let back = (Vec3::new(0.0, 0.05, 0.0) - at).normalize_or(level);
+            let look = if turns { back } else { level };
+            let look = Quat::from_rotation_x(pitch_offset) * look;
+            assert!(
+                (view - look).length() < 2e-3,
+                "{water_collision}, {keeps_view}, {yaw_offset}, {pitch_offset}, {distance} yd out: looks {view}"
             );
             let cam = app
                 .world_mut()

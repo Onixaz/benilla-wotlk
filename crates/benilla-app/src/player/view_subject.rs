@@ -9,10 +9,14 @@
 //! `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` ends far sight while the field still names the subject
 //! ([`FarSightClear`]).
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::{head_height, CameraPivot};
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
+use crate::creature_anim::move_flags::{self, MoveFlags};
+use crate::net::{Embodied, GuidIndex, ObjectStore, RemoteMotion, SelfPlayer, UnitMoveModes};
+use crate::transport::TransportRider;
+use crate::vehicle::{is_vehicle_transport, Passenger};
 use benilla_protocol::EntityKind;
 
 /// The active camera's own world position (`[cam+0x8]`) and facing (`[cam+0x11c]`), used by
@@ -66,6 +70,76 @@ impl RemoteView {
     /// top our own body uses. Rooted at our body, the boom would sweep across the world to it.
     pub(crate) fn sweep_origin(&self) -> Vec3 {
         self.feet + Vec3::Y * self.pivot_height
+    }
+}
+
+/// What a unit is on, and how it moves.
+type UnitCarriage = (
+    Option<&'static TransportRider>,
+    Option<&'static Passenger>,
+    Option<&'static RemoteMotion>,
+    Option<&'static UnitMoveModes>,
+);
+
+/// Reads what the camera asks of the unit it follows (`[cam+0x88]`): our body, or another under far
+/// sight or in a vehicle.
+#[derive(SystemParam)]
+pub(super) struct FollowedUnit<'w, 's> {
+    driven: Query<'w, 's, Entity, With<Embodied>>,
+    units: Query<'w, 's, UnitCarriage>,
+    index: Option<Res<'w, GuidIndex>>,
+}
+
+impl FollowedUnit<'_, '_> {
+    /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
+    /// or is on a transport (`[cam+0xa0]`, `0x6075d7`).
+    pub(super) fn keeps_view(&self, view: &ViewSubject, player: &super::Player) -> bool {
+        let driven = self.driven.single().ok();
+        let followed = view.remote.map(|v| v.entity).or(driven);
+        let flags = if followed == driven {
+            player.move_flags
+        } else {
+            let unit = followed.and_then(|e| self.units.get(e).ok());
+            unit.map_or(MoveFlags::empty(), |(_, _, remote, modes)| {
+                remote.map_or(MoveFlags::empty(), |r| r.flags)
+                    | modes.map_or(MoveFlags::empty(), |m| m.0)
+            })
+        };
+        flags.intersects(move_flags::CAN_FLY)
+            || followed.is_some_and(|e| self.on_transport(e, driven, player))
+    }
+
+    /// Whether `unit`, or the vehicle at the root of its seats, is on a ship, a lift or the like: a
+    /// vehicle is none (`0x71c4d0`, `0x7599d0`). A vehicle not streamed has no transport.
+    fn on_transport(
+        &self,
+        mut unit: Entity,
+        driven: Option<Entity>,
+        player: &super::Player,
+    ) -> bool {
+        // Vehicles nest a few deep; the bound ends a cycle the wire could describe.
+        for _ in 0..8 {
+            let Ok((rider, passenger, ..)) = self.units.get(unit) else {
+                return false;
+            };
+            let deck = rider.map(|r| r.transport_guid);
+            let vehicle = passenger
+                .map(|p| p.vehicle)
+                .or(deck.filter(|&g| is_vehicle_transport(g)));
+            let Some(vehicle) = vehicle else {
+                return if Some(unit) == driven {
+                    player.seat_tail.is_none()
+                        && player.move_flags.intersects(move_flags::ON_TRANSPORT)
+                } else {
+                    deck.is_some()
+                };
+            };
+            let Some(&up) = self.index.as_ref().and_then(|i| i.0.get(&vehicle)) else {
+                return false;
+            };
+            unit = up;
+        }
+        false
     }
 }
 
@@ -191,6 +265,85 @@ pub(super) fn publish_view_subject(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The camera keeps its view for a flyer and on a ship or a lift, by the unit it follows, and a
+    /// vehicle counts for what it stands on (`0x7599d0`).
+    #[test]
+    fn a_followed_unit_keeps_the_view_when_it_flies_or_rides_a_transport() {
+        use bevy::ecs::system::RunSystemOnce;
+        const SHIP: u64 = 0x1fc0_0000_0000_0001;
+        const LIFT: u64 = 0xf120_0000_0000_0002;
+        const VEHICLE: u64 = 0xf150_0000_0000_0003;
+        let on = |transport_guid| TransportRider {
+            transport_guid,
+            local_pos: [0.0; 3],
+            local_orientation: 0.0,
+            seat: -1,
+        };
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        let body = world.spawn(Embodied).id();
+        let vehicle = world.spawn_empty().id();
+        let other = world.spawn_empty().id();
+        world.resource_mut::<GuidIndex>().0.insert(VEHICLE, vehicle);
+        let keeps = |world: &mut World, remote: Option<Entity>, flags: MoveFlags, seated: bool| {
+            let seat_tail = seated.then_some(benilla_protocol::messages::TransportPose {
+                guid: VEHICLE,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                orientation: 0.0,
+                seat: 0,
+            });
+            let player = super::super::Player {
+                move_flags: flags,
+                seat_tail,
+                ..default()
+            };
+            let view = ViewSubject {
+                remote: remote.map(|entity| RemoteView {
+                    entity,
+                    feet: Vec3::ZERO,
+                    pivot_height: 1.0,
+                    facing: 0.0,
+                }),
+                ..default()
+            };
+            world
+                .run_system_once(move |unit: FollowedUnit| unit.keeps_view(&view, &player))
+                .unwrap()
+        };
+        let none = MoveFlags::empty();
+        let aboard = move_flags::ON_TRANSPORT;
+        // Our own body: on the ground, flying, and on a deck.
+        assert!(!keeps(&mut world, None, none, false));
+        assert!(keeps(&mut world, None, move_flags::CAN_FLY, false));
+        assert!(keeps(&mut world, None, aboard, false));
+        // In a seat its vehicle decides, whichever of the two the camera follows.
+        world.entity_mut(body).insert(Passenger {
+            vehicle: VEHICLE,
+            seat: 0,
+            state: 3,
+        });
+        for followed in [None, Some(body), Some(vehicle)] {
+            assert!(!keeps(&mut world, followed, aboard, true), "{followed:?}");
+            world.entity_mut(vehicle).insert(on(SHIP));
+            assert!(keeps(&mut world, followed, aboard, true), "{followed:?}");
+            world.entity_mut(vehicle).remove::<TransportRider>();
+        }
+        // Under far sight the unit looked through, not our own body.
+        assert!(!keeps(&mut world, Some(other), aboard, false));
+        world.entity_mut(other).insert(on(LIFT));
+        assert!(keeps(&mut world, Some(other), none, false));
+        world.entity_mut(other).insert(on(VEHICLE));
+        assert!(!keeps(&mut world, Some(other), none, false));
+        world
+            .entity_mut(other)
+            .insert(UnitMoveModes(move_flags::CAN_FLY));
+        assert!(keeps(&mut world, Some(other), none, false));
+    }
 
     #[test]
     fn an_unset_or_unstreamed_far_sight_both_resolve_to_the_body() {
