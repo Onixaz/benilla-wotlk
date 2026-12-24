@@ -330,6 +330,11 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::vehicle::passenger::walk_passengers",
         "World/Passengers",
     ),
+    // Each passenger's own frame through its vehicle's, which the camera reads.
+    (
+        "benilla_app::vehicle::ride::follow_vehicles",
+        "World/Passengers",
+    ),
     // The camera (`0x607b00`) and its projection.
     (
         "benilla_app::camera_shake::apply_camera_shake",
@@ -1022,7 +1027,10 @@ fn the_world_update_runs_in_its_call_order() {
     // Each step's systems, in the step's order; inside a step the plugin orders its own.
     let steps: [&[&str]; 12] = [
         &["benilla_app::ui_script::extract::tick_script"],
-        &["benilla_app::vehicle::passenger::walk_passengers"],
+        &[
+            "benilla_app::vehicle::passenger::walk_passengers",
+            "benilla_app::vehicle::ride::follow_vehicles",
+        ],
         &[
             "benilla_app::vehicle::camera::feed_vehicle_camera",
             "benilla_app::player::controller::seat",

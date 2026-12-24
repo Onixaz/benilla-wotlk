@@ -43,7 +43,7 @@ pub(crate) use passenger::{
     begin_removals, end_removals, flush_transit_wait, hold_move, leave_seat, party_seat_events,
     set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait, SEATED,
 };
-pub(crate) use ride::{SeatPose, VehicleSeatLoop};
+pub(crate) use ride::{seat_of, seat_tail, SeatPose, VehicleSeatLoop};
 
 use bevy::prelude::*;
 
@@ -189,7 +189,9 @@ impl Plugin for VehiclePlugin {
                     // The passengers' walk (`0x74b130` at `0x4fa7ae`, each `0x74b0b0` -> `0x74af70`)
                     // heads the world update, ahead of the camera (`0x607b00` at `0x4fa7bc`).
                     // Behind the far sight's leg (`0x4fa76c`).
-                    passenger::walk_passengers
+                    // Then each stands where its vehicle carries it, which the camera reads.
+                    (passenger::walk_passengers, ride::follow_vehicles)
+                        .chain()
                         .in_set(crate::game_loop::WorldStep::Passengers)
                         .after(crate::far_sight::world_update_leg),
                     // The mover's vehicle rig facts after the packet stream: its legal facing range
@@ -216,7 +218,6 @@ impl Plugin for VehiclePlugin {
                     // With the entity visuals, after the rigs are built and any mount re-seat.
                     (
                         transit::ride_transits,
-                        ride::follow_vehicles,
                         ride::ride_seats,
                         ride::sweep_seat_anchors,
                         transit::sweep_transit_anchors,
@@ -379,7 +380,13 @@ fn on_player_vehicle_data(
     let signal = match (vehicle_id, held) {
         (0, None) => None,
         (0, Some(_)) => {
-            commands.entity(e).remove::<Vehicle>();
+            // Its passengers leave it first (`0x757bbc`).
+            commands.queue(move |world: &mut World| {
+                vehicle_disabled(world, guid);
+                if let Ok(mut unit) = world.get_entity_mut(e) {
+                    unit.remove::<Vehicle>();
+                }
+            });
             ours.then_some(None)
         }
         (id, Some(v)) => {

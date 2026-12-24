@@ -1217,9 +1217,14 @@ fn on_monster_move(In(ev): In<SessionEvent>, world: &mut World) {
     };
     crate::vehicle::set_exit_voluntary(world, e, exit_voluntary);
     if !crate::vehicle::hold_move(world, e, transport, seat, &ev) {
+        // One run at its wait's end flushes nothing (`0x7479bd`).
+        crate::player::flush_for_move(world, guid);
         run_monster_move(world, ev);
     }
 }
+
+/// The GameObject flag of a transport (`0x712f20`).
+const GO_FLAG_TRANSPORT: u32 = 0x8;
 
 /// Runs a monster move whole (`0x73c8e0`), at its receipt or at the end of its wait (`0x747990`),
 /// its events fired as a handler's are.
@@ -1257,6 +1262,20 @@ fn take_monster_move(
         waypoints,
     } = ev
     {
+        // A move onto a transport not held, or onto an object that is none, is dropped whole
+        // (`0x6ec43d`, `0x73c93b`-`0x73c949`).
+        let boards = |t: u64| {
+            sc.index.0.get(&t).is_some_and(|&te| {
+                sc.decks.contains(te)
+                    || sc.stores.get(te).is_ok_and(|s| {
+                        s.is_unit() || s.0.gameobject_flags() & GO_FLAG_TRANSPORT != 0
+                    })
+            })
+        };
+        if transport.is_some_and(|t| !boards(t)) {
+            debug!("net: a monster move of {guid:#x} names no transport held: {transport:#x?}");
+            return;
+        }
         let entity = sc.index.0.get(&guid).copied();
         // The unit we drive builds the path on its own block, on the ground or on a deck; a seat's
         // path on a vehicle stays the rider's.
@@ -1415,6 +1434,7 @@ fn take_monster_move(
             facing_fixed,
             falling,
             cycle,
+            spline_flags,
             rooted,
             took,
             drawn_at,
@@ -1423,9 +1443,10 @@ fn take_monster_move(
             &mut sc.transforms,
             &sc.riders,
         );
-        // A seat's path on the unit we drive is on it from its receipt (`0x73c8e0`).
+        // A seat's path on the unit we drive is on it, or over, from its receipt (`0x73c8e0`).
         if entity.is_some_and(|e| sc.embodied.contains(e)) {
-            sc.ui.world(crate::player::seat_ride_at_receipt);
+            sc.ui
+                .world(move |world| crate::player::seat_ride_at_receipt(world, guid));
         }
     }
 }
@@ -2089,6 +2110,7 @@ fn monster_move(
     facing_fixed: bool,
     falling: bool,
     cycle: Option<benilla_protocol::SplineCycle>,
+    spline_flags: u32,
     rooted: bool,
     body: Option<bool>,
     drawn_at: Option<[f32; 3]>,
@@ -2124,6 +2146,9 @@ fn monster_move(
                 .and_then(|&te| transforms.get(te).ok())
                 .map(|tf| tf.rotation.to_euler(EulerRot::YXZ).0)
         };
+        // A move that takes no path, a seat's enter or a root's, leaves the unit at the path's end:
+        // forced there (`0x6f11e9`), else only from 3 yd off (`0x6e9470`).
+        let forced = spline_flags & benilla_movement::spline::SNAPS != 0;
         if let Some(t) = transport {
             let local_facing = match facing {
                 MonsterMoveFacing::None => None,
@@ -2144,10 +2169,37 @@ fn monster_move(
                         .map(|(world, yaw)| world - yaw)
                 }
             };
-            let held = riders.get(e).map_or(0.0, |r| r.local_orientation);
+            // Boarding, its facing is taken into the transport's frame (`0x6ec400`).
+            let own_yaw = || {
+                transforms
+                    .get(e)
+                    .ok()
+                    .map(|tf| tf.rotation.to_euler(EulerRot::YXZ).0)
+            };
+            let held = match riders.get(e) {
+                Ok(r) if r.transport_guid == t => r.local_orientation,
+                _ => own_yaw()
+                    .zip(deck_yaw(t))
+                    .map_or(0.0, |(own, deck)| own - deck),
+            };
+            let stood = || match riders.get(e) {
+                Ok(r) if r.transport_guid == t => Some(r.local_pos),
+                _ => {
+                    let deck = transforms.get(*index.0.get(&t)?).ok()?;
+                    let at = transforms.get(e).ok()?.translation - deck.translation;
+                    Some(bevy_to_wow(deck.rotation.inverse() * at))
+                }
+            };
+            let end = path.last().copied().unwrap_or(start);
+            let near = |p: &[f32; 3]| Vec3::from(*p).distance_squared(Vec3::from(end)) < 9.0;
+            let local_pos = match (forced, rooted) {
+                (true, _) => end,
+                (false, true) => stood().filter(near).unwrap_or(end),
+                (false, false) => start,
+            };
             let ride = crate::transport::TransportRider {
                 transport_guid: t,
-                local_pos: start,
+                local_pos,
                 local_orientation: local_facing.unwrap_or(held),
                 seat,
             };
@@ -2220,9 +2272,14 @@ fn monster_move(
             return;
         }
         // A rooted unit takes no path but a fall or an arc: the only route into the spline
-        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`). The move then puts the
-        // unit at the path's end (`0x73d199`, `0x6f11b0` at `0x73d233`): our body's own move does
-        // that at its receipt; a known gap leaves another unit's deck path where it stands.
+        // installer returns on ROOT for any other (`0x6eb6a1`-`0x6eb6b0`), and on a forced end for
+        // all (`0x6eb688`). The move then ends where it is (`0x73d199`, `0x6f11b0` at `0x73d233`),
+        // which the mover tells the server (`0x6eaecb`).
+        if transport.is_some() && (rooted || forced) {
+            let mut ec = commands.entity(e);
+            ec.remove::<Spline>().insert(SplineStopped(spline_id));
+            return;
+        }
         if rooted {
             return;
         }
@@ -5171,6 +5228,7 @@ mod tests {
                             false,
                             false,
                             None,
+                            0,
                             rooted,
                             None,
                             None,
@@ -5248,6 +5306,7 @@ mod tests {
                         false,
                         false,
                         None,
+                        0,
                         false,
                         None,
                         None,
@@ -5301,6 +5360,7 @@ mod tests {
                         false,
                         false,
                         None,
+                        0,
                         false,
                         None,
                         None,

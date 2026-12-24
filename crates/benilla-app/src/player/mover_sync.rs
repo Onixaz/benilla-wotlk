@@ -636,6 +636,7 @@ fn gates_of(
     let gate = MoverInput {
         dead: store.0.unit_is_dead(),
         view_is_out: super::state::view_is_out(player.foreign_mover.is_none(), remote_view),
+        seat_fixed: player.seat_fixed(),
     };
     // Both gates call the precondition, which refuses a path without `0x400` (`0x5fa08e`): the
     // move's at `0x5fac98`, the turn's at `0x5fa0d8`.
@@ -721,6 +722,7 @@ fn face_body_to_camera(
             player.foreign_mover.is_none(),
             mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
+        seat_fixed: player.seat_fixed(),
     };
     let may_turn =
         gate.may_turn(store.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0) && !player.path_holds();
@@ -1056,6 +1058,7 @@ pub(crate) fn jump(world: &mut World) {
                 let gate = MoverInput {
                     dead: store.0.unit_is_dead(),
                     view_is_out: false,
+                    seat_fixed: false,
                 };
                 // A path without `0x400` refuses the jump (`0x5f9810` at `0x5fc013`).
                 let free = player.active

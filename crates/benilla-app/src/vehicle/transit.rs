@@ -9,12 +9,10 @@ use bevy::prelude::*;
 use benilla_formats::VehicleSeatRec;
 use benilla_world::rig_anim::{RigFrame, RigPose};
 
-use crate::entities::BoneAttach;
-use crate::net::{GuidIndex, NetEntity};
-use crate::transport::TransportRider;
+use crate::net::NetEntity;
 
-use super::passenger::{SeatRecord, Transit, TransitStart};
-use super::ride::{plays_exit_anims, seat_pose, seat_transform, SeatPose, SeatRide};
+use super::passenger::{SeatRecord, Transit};
+use super::ride::{held_seat, plays_exit_anims, seat_pose, RideFrames, SeatModels, SeatPose};
 use super::{Passenger, Vehicle, VehicleTables};
 
 /// On a passenger in an enter or exit: the free anchor its rig rides.
@@ -27,8 +25,13 @@ pub(super) struct TransitAnchorOf(Entity);
 
 /// `0x74a200`'s motion: its length in seconds, its gravity and the scale that keeps the arc's
 /// height within the seat's limits. `distance` is from the start to the end; `entering` picks the
-/// enter columns.
-pub(super) fn motion(seat: &VehicleSeatRec, entering: bool, distance: f32) -> (f32, f32, f32) {
+/// enter columns, whose speed is less what the vehicle moves along the way, `away` (`0x74a562`).
+pub(super) fn motion(
+    seat: &VehicleSeatRec,
+    entering: bool,
+    distance: f32,
+    away: f32,
+) -> (f32, f32, f32) {
     let (mut gravity, min_d, max_d, min_h, max_h, speed) = if entering {
         (
             seat.enter_gravity,
@@ -36,7 +39,7 @@ pub(super) fn motion(seat: &VehicleSeatRec, entering: bool, distance: f32) -> (f
             seat.enter_max_duration,
             seat.enter_min_arc_height,
             seat.enter_max_arc_height,
-            seat.enter_speed,
+            seat.enter_speed - away,
         )
     } else {
         (
@@ -49,7 +52,6 @@ pub(super) fn motion(seat: &VehicleSeatRec, entering: bool, distance: f32) -> (f
         )
     };
     let max_d = if max_d < 0.0001 { 1.5 } else { max_d.min(10.0) };
-    // The vehicle's own velocity along the way is not taken off the enter speed.
     let duration = if entering && distance <= 0.0001 {
         0.0
     } else if speed <= 0.0001 {
@@ -121,21 +123,6 @@ fn unwrap_yaw(from: f32, mut to: f32) -> f32 {
     to
 }
 
-/// The facing a motion turns the passenger to (`0x747a30` reads the unit's): on the enter its
-/// facing on the vehicle, its local facing plus the vehicle's, which the unit's own frame does not
-/// carry until it sits; on the exit the unit's own.
-fn motion_facing(entering: bool, vehicle_yaw: Option<f32>, local: f32, own: f32) -> f32 {
-    match vehicle_yaw.filter(|_| entering) {
-        Some(vehicle) => vehicle + local,
-        None => own,
-    }
-}
-
-/// A transform's yaw about +Y.
-pub(super) fn yaw_of(t: &GlobalTransform) -> f32 {
-    t.compute_transform().rotation.to_euler(EulerRot::YXZ).0
-}
-
 /// The passenger's anims in `state` on `seat`, its extra flags choosing the exit's flag.
 fn pose_of(
     seat: &VehicleSeatRec,
@@ -146,148 +133,199 @@ fn pose_of(
     seat_pose(seat, state, exit)
 }
 
-/// The world point a seated passenger's origin sits at: the seat's local transform under the
-/// vehicle's seat attachment, or under the vehicle's own frame.
-#[allow(clippy::too_many_arguments)] // the vehicle's pose and the seat's, one each
-fn seat_world(
-    seat: &VehicleSeatRec,
-    facing: f32,
-    vehicle: Entity,
-    vehicle_points: Option<&BoneAttach>,
-    poses: &Query<&mut RigPose>,
-    transforms: &Query<&GlobalTransform>,
-) -> Option<Vec3> {
-    let vehicle_tf = transforms.get(vehicle).ok()?;
-    let local = seat_transform(seat, facing, 1.0, None);
-    let point = super::ride::seat_point(seat, vehicle_points).and_then(|(bone, offset)| {
-        let rig = poses.get(vehicle).ok()?;
-        let root = transforms.get(rig.joints_root).ok()?;
-        let joint = root.affine() * *rig.model.get(usize::from(bone))?;
-        Some(joint.transform_point3(offset + local.translation))
-    });
-    Some(point.unwrap_or_else(|| vehicle_tf.transform_point(local.translation)))
+/// The longest an enter waits for its vehicle's model.
+const MODEL_WAIT_S: f64 = 1.0;
+
+/// How fast a unit moves (`0x6fed70`): its body's direction at its speed now, our own mover's
+/// block when we drive it.
+fn velocity(
+    body: Option<&crate::net::UnitBody>,
+    driven: bool,
+    player: Option<&crate::player::Player>,
+) -> Vec3 {
+    let block = match player.filter(|_| driven) {
+        Some(p) => &p.driven.block,
+        None => match body {
+            Some(b) => &b.block,
+            None => return Vec3::ZERO,
+        },
+    };
+    let d = block.move_dir;
+    benilla_assets::coords::wow_to_bevy([d.x, d.y, d.z]) * block.current_speed
+}
+
+/// What a moving vehicle is asked for its [`velocity`].
+type Movers<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Option<&'static crate::net::UnitBody>,
+        Has<crate::net::Embodied>,
+    ),
+>;
+
+/// Whether the change under way holds its passenger on a seat, which the seat's own ride draws.
+fn on_seat(
+    p: &Passenger,
+    record: Option<&SeatRecord>,
+    frames: &RideFrames,
+    vehicles: &Query<&Vehicle>,
+    tables: &VehicleTables,
+) -> bool {
+    held_seat(p, record)
+        .and_then(|(guid, slot)| {
+            let v = vehicles.get(frames.held(guid)?).ok()?;
+            tables.seat(v.id, usize::from(slot))
+        })
+        .is_some()
 }
 
 /// Carry each enter and exit's rig on its free anchor, and give it back when the motion ends.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system's full input set
 pub(super) fn ride_transits(
     mut commands: Commands,
-    mut units: Query<(
-        Entity,
-        &NetEntity,
-        &Passenger,
-        Option<&mut Transit>,
-        Option<&TransportRider>,
-        Option<&SeatRide>,
-        Option<&TransitAnchor>,
-        Option<&super::aim::MoveFlags2>,
-        Option<&SeatRecord>,
-    )>,
-    left: Query<(Entity, &NetEntity, &TransitAnchor), Without<Transit>>,
-    vehicles: Query<(&Vehicle, Option<&BoneAttach>)>,
+    mut units: Query<
+        (
+            Entity,
+            &NetEntity,
+            Option<&Passenger>,
+            Option<&mut Transit>,
+            Option<&TransitAnchor>,
+            Option<&super::aim::MoveFlags2>,
+            Option<&SeatRecord>,
+            &GlobalTransform,
+        ),
+        Or<(With<Transit>, With<TransitAnchor>)>,
+    >,
+    vehicles: Query<&Vehicle>,
+    movers: Movers,
+    player: Option<Res<crate::player::Player>>,
+    models: SeatModels,
+    frames: RideFrames,
     mut poses: Query<&mut RigPose>,
-    transforms: Query<&GlobalTransform>,
-    index: Res<GuidIndex>,
     tables: Res<VehicleTables>,
     time: Res<Time<Real>>,
     creatures: Option<Res<crate::entities::Creatures>>,
 ) {
     let now = time.elapsed_secs_f64();
-    // A finished motion's rig stands back on its own frame; a seated one moves on to its seat.
-    for (entity, net, &TransitAnchor(anchor)) in &left {
-        debug!("vehicle: passenger {entity} motion done at {now:.3} s, rig back on its own frame");
-        let ground =
-            crate::entities::mount::ground_frame(&mut commands, entity, net, creatures.as_deref());
-        if let Ok(mut rig) = poses.get_mut(entity) {
-            crate::entities::mount::reseat_rig(&mut commands, &mut rig, ground, false);
-        }
-        if let Ok(mut ec) = commands.get_entity(anchor) {
-            ec.despawn();
-        }
-        commands
-            .entity(entity)
-            .remove::<(TransitAnchor, SeatPose)>();
-    }
-    let frame = |guid: u64| {
-        let &e = index.0.get(&guid)?;
-        transforms.get(e).ok()
-    };
-    for (entity, _, p, transit, rider, ride, anchor, flags2, record) in &mut units {
-        let Some(mut t) = transit else { continue };
-        let vehicle = index.0.get(&p.vehicle).copied();
-        // The exit's pre-delay holds the seat, or its start once the vehicle is gone (`0x74a7f0`).
-        if !matches!(p.state, 1 | 2 | 5) && !(p.state == 4 && vehicle.is_none()) {
+    for (entity, net, passenger, transit, anchor, flags2, record, own_global) in &mut units {
+        let under_way = passenger
+            .zip(transit)
+            .filter(|(p, _)| !on_seat(p, record, &frames, &vehicles, &tables));
+        let Some((p, mut t)) = under_way else {
+            // A finished motion's rig stands back on its own frame; a seated one moves on to its
+            // seat.
+            if let Some(&TransitAnchor(a)) = anchor {
+                debug!(
+                    "vehicle: passenger {entity} motion done at {now:.3} s, rig back on its own \
+                     frame"
+                );
+                let ground = crate::entities::mount::ground_frame(
+                    &mut commands,
+                    entity,
+                    net,
+                    creatures.as_deref(),
+                );
+                if let Ok(mut rig) = poses.get_mut(entity) {
+                    crate::entities::mount::reseat_rig(&mut commands, &mut rig, ground, false);
+                }
+                if let Ok(mut ec) = commands.get_entity(a) {
+                    ec.despawn();
+                }
+                commands
+                    .entity(entity)
+                    .remove::<(TransitAnchor, SeatPose)>();
+            }
             continue;
-        }
+        };
+        let (Some(seat), Some((own_at, own_yaw)), Some(start)) = (
+            record.and_then(|r| r.seat(&tables)),
+            frames.of(entity),
+            t.from,
+        ) else {
+            continue;
+        };
+        let from = start.now(
+            |unit| Some(frames.of(frames.held(unit)?)?.0),
+            |object| frames.frame(object),
+        );
         let entering = matches!(p.state, 1 | 2);
-        let on = vehicle.and_then(|e| Some((e, vehicles.get(e).ok()?)));
-        // The row the record kept, which outlives the vehicle.
-        let Some(seat) = record.and_then(|r| r.seat(&tables)).or_else(|| {
-            let (_, (v, _)) = on?;
-            tables.seat(v.id, usize::from(p.seat))
-        }) else {
-            continue;
-        };
-        let Ok(own) = transforms.get(entity) else {
-            continue;
-        };
-        // A state set with no pose to start from starts at the first drawn.
-        if t.from.is_none() {
-            let start = ride
-                .and_then(|r| transforms.get(r.anchor).ok())
-                .unwrap_or(own);
-            t.from = Some(TransitStart::fixed(start.translation(), yaw_of(start)));
-        }
-        let start = t.from.expect("just taken");
-        let from = (start.now(frame), start.yaw);
-        let facing = rider.map_or(0.0, |r| r.local_orientation);
-        // The end: the seat entering (`0x7493b0`), the unit's own place leaving.
-        let to = if entering {
-            on.and_then(|(e, (_, points))| seat_world(seat, facing, e, points, &poses, &transforms))
-        } else {
-            Some(own.translation())
-        };
-        let Some(to) = to else { continue };
-        if t.end_s.is_none() && matches!(p.state, 2 | 5) {
-            let distance = from.0.distance(to);
-            let (duration, gravity, scale) = motion(seat, entering, distance);
-            debug!(
-                "vehicle: passenger {entity} {} motion {duration:.3} s over {distance:.2} yd \
-                 (gravity {gravity:.2}, arc scale {scale:.3}, pose {:?}) at {now:.3} s",
-                if entering { "enter" } else { "exit" },
-                pose_of(seat, p.state, flags2),
-            );
-            t.end_s = Some(t.start_s + f64::from(duration));
-            t.gravity = gravity;
-            t.arc_scale = scale;
-        }
-        let total = t.end_s.map_or(0.0, |e| (e - t.start_s) as f32);
-        let linear = if total < 0.0001 {
-            1.0
-        } else {
-            ((now - t.start_s) as f32 / total).clamp(0.0, 1.0)
-        };
-        // The pre-delay holds the start pose; the motion runs the arc.
         let (pos, yaw) = if matches!(p.state, 1 | 4) {
-            from
+            // A pre-delay holds the start pose.
+            (from, start.yaw)
         } else {
+            // The end (`0x749e40`): the seat entering, once its model is up, else the unit's place.
+            let vehicle = frames.held(p.vehicle).filter(|_| entering);
+            let to = vehicle
+                .and_then(|v| {
+                    let facing = own_yaw - frames.of(v)?.1;
+                    let place = models.place(seat, v, entity, facing, &poses)?;
+                    models.world(&place, &poses)
+                })
+                .unwrap_or(own_at);
+            // The reference reads the vehicle's model in the call that seats its passenger, and one
+            // not up ends the enter where it is (`0x749e40`). Ours builds over the next frames, so
+            // the enter waits for it.
+            if let Some(v) = vehicle.filter(|_| t.end_s.is_none()) {
+                let loading = !models.built(v) && now - t.start_s < MODEL_WAIT_S;
+                if loading {
+                    t.loading = true;
+                } else if std::mem::take(&mut t.loading) {
+                    t.start_s = now;
+                }
+            }
+            if t.end_s.is_none() && !t.loading {
+                let way = to - start.at;
+                let away =
+                    vehicle
+                        .and_then(|v| movers.get(v).ok())
+                        .map_or(0.0, |(body, driven)| {
+                            velocity(body, driven, player.as_deref()).dot(way.normalize_or_zero())
+                        });
+                let distance = way.length();
+                let (duration, gravity, scale) = motion(seat, entering, distance, away);
+                debug!(
+                    "vehicle: passenger {entity} {} motion {duration:.3} s over {distance:.2} yd \
+                     (vehicle {away:.2} yd/s away, gravity {gravity:.2}, arc scale {scale:.3}, \
+                     pose {:?}) at {now:.3} s",
+                    if entering { "enter" } else { "exit" },
+                    pose_of(seat, p.state, flags2),
+                );
+                t.end_s = Some(t.start_s + f64::from(duration));
+                t.gravity = gravity;
+                t.arc_scale = scale;
+            }
+            let total = t.end_s.map_or(0.0, |e| (e - t.start_s) as f32);
+            let linear = if t.loading {
+                0.0
+            } else if total < 0.0001 {
+                1.0
+            } else {
+                ((now - t.start_s) as f32 / total).clamp(0.0, 1.0)
+            };
             let b = blend(seat, entering, linear);
             let lift = arc(t.gravity, t.arc_scale, total, b);
-            let vehicle_yaw = frame(p.vehicle).map(yaw_of);
-            let target = unwrap_yaw(
-                from.1,
-                motion_facing(entering, vehicle_yaw, facing, yaw_of(own)),
-            );
-            (
-                from.0.lerp(to, b) + Vec3::Y * lift,
-                from.1 + (target - from.1) * b,
-            )
+            // Turned towards the unit's facing, on the vehicle entering, the short way from the
+            // facing it has now (`0x747a30`).
+            let target = unwrap_yaw(t.facing, own_yaw);
+            t.facing = start.yaw + (target - start.yaw) * b;
+            (from.lerp(to, b) + Vec3::Y * lift, t.facing)
         };
         let pose = Transform {
             translation: pos,
             rotation: Quat::from_rotation_y(yaw),
-            scale: own.scale(),
+            scale: own_global.scale(),
         };
+        if benilla_assets::trace::enabled_for("vride") {
+            let [x, y, z] = benilla_assets::coords::bevy_to_wow(pos);
+            benilla_assets::trace::line(
+                "vride",
+                &format!(
+                    "{entity} state={} pos={x:.3},{y:.3},{z:.3} yaw={yaw:.4}",
+                    p.state
+                ),
+            );
+        }
         match anchor {
             Some(&TransitAnchor(a)) => {
                 commands.entity(a).insert(pose);
@@ -361,15 +399,15 @@ mod tests {
 
     #[test]
     fn the_motion_runs_at_the_seat_speed() {
-        assert_eq!(motion(&seat(), true, 4.0).0, 2.0);
-        assert_eq!(motion(&seat(), true, 0.2).0, 0.5, "the minimum");
-        assert_eq!(motion(&seat(), true, 40.0).0, 3.0, "the maximum");
+        assert_eq!(motion(&seat(), true, 4.0, 0.0).0, 2.0);
+        assert_eq!(motion(&seat(), true, 0.2, 0.0).0, 0.5, "the minimum");
+        assert_eq!(motion(&seat(), true, 40.0, 0.0).0, 3.0, "the maximum");
         assert_eq!(
-            motion(&seat(), false, 40.0).0,
+            motion(&seat(), false, 40.0, 0.0).0,
             1.5,
             "no exit maximum: 1.5 s"
         );
-        assert_eq!(motion(&seat(), true, 0.0).0, 0.0, "already there");
+        assert_eq!(motion(&seat(), true, 0.0, 0.0).0, 0.0, "already there");
     }
 
     /// A zero gravity with a floor on the height takes 0.1, scaled up to the floor.
@@ -380,7 +418,7 @@ mod tests {
             enter_max_arc_height: 2.0,
             ..seat()
         };
-        let (duration, gravity, scale) = motion(&s, true, 4.0);
+        let (duration, gravity, scale) = motion(&s, true, 4.0, 0.0);
         assert_eq!(gravity, 0.1);
         let peak = arc(gravity, scale, duration, 0.5);
         assert!((peak - 1.0).abs() < 1.0e-5, "the peak at the floor: {peak}");
@@ -401,21 +439,14 @@ mod tests {
         assert_eq!(blend(&s, false, 0.5), 0.5, "the exit's bits are others");
     }
 
-    /// The enter turns the passenger to its facing on the vehicle through the whole motion; its
-    /// own frame still holds the facing it jumped from.
+    /// A vehicle driving off along the way takes its speed off the passenger's (`0x74a562`), and
+    /// one as fast as it leaves the longest motion; an exit's speed is its own.
     #[test]
-    fn the_enter_turns_to_the_facing_on_the_vehicle() {
-        assert_eq!(motion_facing(true, Some(1.0), 0.25, 0.0), 1.25);
-        assert_eq!(
-            motion_facing(false, Some(1.0), 0.25, -0.5),
-            -0.5,
-            "the exit's own"
-        );
-        assert_eq!(
-            motion_facing(true, None, 0.25, -0.5),
-            -0.5,
-            "no vehicle frame"
-        );
+    fn the_enter_runs_after_a_moving_vehicle() {
+        assert_eq!(motion(&seat(), true, 2.0, 1.0).0, 2.0);
+        assert_eq!(motion(&seat(), true, 4.0, -2.0).0, 1.0, "driving up");
+        assert_eq!(motion(&seat(), true, 2.0, 2.0).0, 3.0, "never caught up");
+        assert_eq!(motion(&seat(), false, 4.0, 3.0).0, 1.0);
     }
 
     #[test]

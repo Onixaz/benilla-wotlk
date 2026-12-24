@@ -44,6 +44,7 @@ use motion::{
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
 pub(crate) use motion::{
     apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
+    WalkEndFacing,
 };
 pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
@@ -1264,6 +1265,8 @@ pub(crate) enum ClientCommand {
         orientation: f32,
         pitch: f32,
         fall_time: u32,
+        jump: Option<benilla_protocol::JumpInfo>,
+        transport: Option<benilla_protocol::TransportPose>,
     },
     /// `CMSG_FAR_SIGHT`: `true` on attach, `false` on release; neither names an object.
     FarSight {

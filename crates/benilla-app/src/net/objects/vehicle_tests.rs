@@ -4,7 +4,7 @@
 
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::{VehicleRec, VehicleSeatRec};
-use benilla_protocol::field::FIELD_UNIT_HEALTH;
+use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH};
 use benilla_protocol::wire::Vector3d;
 use benilla_protocol::{
     EntityKind, MonsterMoveFacing, MoveSpeeds, MoverState, ObjectFields, RelayVerb, SessionEvent,
@@ -45,7 +45,18 @@ fn create(guid: u64, kind: EntityKind, position: [f32; 3], vehicle: Option<u32>)
         vehicle: vehicle.map(|id| (id, 0.0)),
         attack_target: None,
         spawned: false,
-        fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 100)]).into_created(match kind {
+        fields: ObjectFields::from_pairs(&[
+            (
+                FIELD_OBJECT_TYPE,
+                if kind == EntityKind::Player {
+                    0x19
+                } else {
+                    0x9
+                },
+            ),
+            (FIELD_UNIT_HEALTH, 100),
+        ])
+        .into_created(match kind {
             EntityKind::Player => benilla_protocol::messages::ObjectType::Player,
             _ => benilla_protocol::messages::ObjectType::Unit,
         }),
@@ -318,4 +329,117 @@ fn a_relayed_move_boards_without_waiting() {
     );
     assert!(w.get::<TransitWait>(entity(w, MOB)).is_none());
     assert_eq!(state(w, MOB), SEATED);
+}
+
+/// A monster move naming a transport not held is dropped whole, its path with its seat
+/// (`0x6ec43d`, `0x73c93b`).
+#[test]
+fn a_move_onto_a_transport_not_held_is_dropped() {
+    let mut app = world(exit_seat(0));
+    let w = app.world_mut();
+    send(w, vec![SessionEvent::ObjectsRemoved(vec![CART])]);
+    send(w, vec![path(MOB, true, 1.0, false)]);
+    assert!(!aboard(w, MOB));
+    assert!(w.get::<Spline>(entity(w, MOB)).is_none(), "nor its path");
+}
+
+/// A server move onto a seat or off one tells the server of the unit we drive's change at once,
+/// where it stands on the new transport in its tail (`0x6f0cd7`); another unit's tells nothing.
+#[test]
+fn a_seat_change_of_our_own_unit_is_told_as_it_is_made() {
+    use crate::net::{ClientCommand, MoveKind, NetCommands};
+    let mut app = world(exit_seat(0));
+    let w = app.world_mut();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    w.insert_resource(NetCommands(tx));
+    w.init_resource::<crate::player::Player>();
+    let me = entity(w, ME);
+    w.entity_mut(me).insert(crate::net::Embodied);
+    let told = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<Option<TransportPose>> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Move {
+                    kind: MoveKind::ChangeTransport,
+                    transport,
+                    ..
+                } => Some(transport),
+                _ => None,
+            })
+            .collect()
+    };
+    send(w, vec![path(MOB, true, 0.0, false)]);
+    assert!(told(&rx).is_empty(), "not ours");
+    send(w, vec![path(ME, true, 0.0, false)]);
+    let on = told(&rx);
+    let [Some(tail)] = on.as_slice() else {
+        panic!("one change onto the seat: {on:?}");
+    };
+    assert_eq!((tail.guid, tail.seat), (CART, 0));
+    // We stood at the origin, the cart at 5 yd.
+    assert!((tail.pos.x + 5.0).abs() < 1.0e-4, "{tail:?}");
+    send(w, vec![path(ME, false, 8.0, false)]);
+    let off = told(&rx);
+    assert!(matches!(off.as_slice(), [None]), "one change off: {off:?}");
+}
+
+/// A seat's enter takes no path, its end forced (`0x6eb688`, `0x6f11e9`): the unit we drive is on
+/// the seat as the move is read and owes it back there, with the seat's tail (`0x6eae70`).
+#[test]
+fn a_seat_s_enter_is_over_as_it_is_read() {
+    use crate::net::{ClientCommand, NetCommands};
+    let mut app = world(exit_seat(0));
+    let w = app.world_mut();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    w.insert_resource(NetCommands(tx));
+    w.init_resource::<crate::player::Player>();
+    let me = entity(w, ME);
+    w.entity_mut(me).insert(crate::net::Embodied);
+    let done = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<_> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveSplineDone {
+                    spline_id,
+                    transport,
+                    ..
+                } => Some((spline_id, transport.map(|t| (t.guid, t.seat)))),
+                _ => None,
+            })
+            .collect()
+    };
+    let enter = |guid| {
+        let mut ev = path(guid, true, 0.0, false);
+        if let SessionEvent::MonsterMove { spline_flags, .. } = &mut ev {
+            *spline_flags = 0x80_0000;
+        }
+        ev
+    };
+    send(w, vec![enter(MOB)]);
+    assert!(done(&rx).is_empty(), "not the mover's");
+    send(w, vec![enter(ME)]);
+    assert_eq!(done(&rx), [(9, Some((CART, 0)))]);
+    for guid in [MOB, ME] {
+        let e = entity(w, guid);
+        assert!(w.get::<Spline>(e).is_none());
+        let rider = w.get::<TransportRider>(e).expect("aboard");
+        assert_eq!(rider.local_pos, [10.0, 0.0, 0.0], "at the path's end");
+    }
+}
+
+/// A vehicle losing its vehicle data puts its passengers off first (`0x757bbc`).
+#[test]
+fn a_vehicle_losing_its_data_puts_its_passengers_off() {
+    let mut app = world(exit_seat(0x8000));
+    let w = app.world_mut();
+    send(w, vec![path(MOB, true, 0.0, false)]);
+    assert_eq!(state(w, MOB), SEATED);
+    send(
+        w,
+        vec![SessionEvent::PlayerVehicleData {
+            guid: CART,
+            vehicle_id: 0,
+        }],
+    );
+    assert!(!aboard(w, MOB));
+    assert_eq!(state(w, MOB), 5, "its exit from the row it kept");
+    assert!(w.get::<crate::vehicle::Vehicle>(entity(w, CART)).is_none());
 }

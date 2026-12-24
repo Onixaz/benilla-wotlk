@@ -1538,6 +1538,8 @@ pub(super) fn writer_loop(
                         orientation,
                         pitch,
                         fall_time,
+                        jump,
+                        transport,
                     } => w.move_not_active_mover(
                         guid,
                         flags,
@@ -1546,6 +1548,8 @@ pub(super) fn writer_loop(
                         orientation,
                         pitch,
                         fall_time,
+                        jump,
+                        transport,
                     ),
                     ClientCommand::FarSight { engage } => w.far_sight(engage),
                     ClientCommand::ZoneReport { zone_id } => w.zone_update(zone_id),

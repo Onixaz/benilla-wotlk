@@ -92,88 +92,107 @@ pub(crate) struct Transit {
     pub(crate) end_s: Option<f64>,
     /// Where the model stood when the state began.
     pub(crate) from: Option<TransitStart>,
+    /// The enter waits for the vehicle's model to be up.
+    pub(crate) loading: bool,
+    /// The facing drawn now (`[record+0xbc]`), which a motion turns each frame (`0x747a30`).
+    pub(crate) facing: f32,
+    /// The facing on its transport the unit was left with, which a pre-delay's seat keeps
+    /// (`[record+0xb8]`, `0x748b8f`).
+    pub(crate) seat_facing: f32,
     pub(crate) gravity: f32,
     pub(crate) arc_scale: f32,
 }
 
 impl Transit {
-    fn at(now: f64) -> Self {
+    pub(crate) fn at(now: f64) -> Self {
         Self {
             start_s: now,
             end_s: None,
             from: None,
+            loading: false,
+            facing: 0.0,
+            seat_facing: 0.0,
             gravity: 0.0,
             arc_scale: 1.0,
         }
     }
 }
 
-/// The place a motion starts from (`0x7489c0`): the model's position and yaw in the world, and
-/// what carries the position from there on.
+/// The place a motion starts from (`0x7489c0`): the model's position and the unit's yaw in the
+/// world, and what carries the position from its post on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TransitStart {
     pub(super) at: Vec3,
     pub(super) yaw: f32,
+    /// The object the start goes along with (`[record+0x40]`).
+    guid: Option<u64>,
     along: Option<Along>,
 }
 
-/// The object a start goes along with (`0x74a260`-`0x74a2a5`): its guid and the start's offset from
-/// it, from a unit's position alone, or in any other object's own frame.
+/// A start's offset from the object it goes along with (`0x74a260`-`0x74a2a5`): from a unit's
+/// position alone, or in any other object's own frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Along {
-    guid: u64,
     offset: Vec3,
     unit: bool,
 }
 
 impl TransitStart {
-    /// Where `unit`'s model stands: on the anchor its rig rides, else on its own frame; going along
-    /// with `along`.
-    fn take(world: &World, unit: Entity, along: Option<u64>) -> Option<Self> {
-        let place = |e: Entity| world.get::<GlobalTransform>(e);
+    /// Where `unit`'s model stands (`0x748b24`), on the anchor its rig rides, else on its own
+    /// frame; to go along with `guid`.
+    fn take(world: &World, unit: Entity, guid: Option<u64>) -> Option<Self> {
         let anchor = world
             .get::<super::transit::TransitAnchor>(unit)
             .map(|a| a.0)
             .or_else(|| world.get::<super::ride::SeatRide>(unit).map(|r| r.anchor));
-        let model = anchor.and_then(place).or_else(|| place(unit))?;
-        let at = model.translation();
-        let along = along.and_then(|guid| {
-            let e = held_unit(world, guid)?;
-            let frame = place(e)?;
-            let unit = world.get::<ObjectStore>(e).is_some_and(|s| s.is_unit());
-            let offset = if unit {
-                at - frame.translation()
-            } else {
-                frame.affine().inverse().transform_point3(at)
-            };
-            Some(Along { guid, offset, unit })
-        });
+        let at = anchor
+            .and_then(|a| world.get::<GlobalTransform>(a))
+            .map(GlobalTransform::translation)
+            .or_else(|| Some(world.get::<Transform>(unit)?.translation))?;
+        // From none or a seat the unit's facing, up its rides (`0x748b7b`); from a change under way
+        // the facing it had turned to (`0x748ba3`).
+        let yaw = match world.get::<Transit>(unit) {
+            Some(t) => t.facing,
+            None => super::ride::world_frame(world, unit)?.1,
+        };
         Some(Self {
             at,
-            yaw: super::transit::yaw_of(model),
-            along,
+            yaw,
+            guid,
+            along: None,
         })
     }
 
-    /// A start nothing carries.
-    pub(super) fn fixed(at: Vec3, yaw: f32) -> Self {
-        Self {
-            at,
-            yaw,
-            along: None,
-        }
+    /// The offset its object carries it by from here on, taken at the state's post
+    /// (`0x74a200`); none for an object not held.
+    fn fasten(&mut self, world: &World) {
+        self.along = self.guid.and_then(|guid| {
+            let e = held_unit(world, guid)?;
+            let unit = world.get::<ObjectStore>(e).is_some_and(|s| s.is_unit());
+            let offset = if unit {
+                self.at - super::ride::world_frame(world, e)?.0
+            } else {
+                let frame = world.get::<Transform>(e)?;
+                frame.compute_affine().inverse().transform_point3(self.at)
+            };
+            Some(Along { offset, unit })
+        });
     }
 
     /// The start's place now (`0x747e90`): along with its object, or where it was once that is
-    /// gone (`0x747f1d`). `frame` answers a held object's frame.
-    pub(super) fn now<'w>(&self, frame: impl Fn(u64) -> Option<&'w GlobalTransform>) -> Vec3 {
-        self.along
-            .and_then(|a| {
-                let f = frame(a.guid)?;
+    /// gone (`0x747f1d`). `unit` answers a held unit's place, `frame` any other object's frame.
+    pub(super) fn now(
+        &self,
+        unit: impl Fn(u64) -> Option<Vec3>,
+        frame: impl Fn(u64) -> Option<Transform>,
+    ) -> Vec3 {
+        self.guid
+            .zip(self.along)
+            .and_then(|(guid, a)| {
                 Some(if a.unit {
-                    f.translation() + a.offset
+                    unit(guid)? + a.offset
                 } else {
-                    f.transform_point(a.offset)
+                    frame(guid)?.transform_point(a.offset)
                 })
             })
             .unwrap_or(self.at)
@@ -181,17 +200,18 @@ impl TransitStart {
 }
 
 /// A monster move held whole for the vehicle's own seat anim (`0x74be10`, `0x748070`) until the
-/// vehicle's grab event (`0x747930`, enters), the vehicle's anim ends, or the seat's fixed wait
-/// elapses, and never past 3 s. The move then runs as it came ([`hold_move`]).
+/// vehicle's grab event (`0x747930`, an enter) or throw event (`0x7481e0`, an exit), the vehicle's
+/// anim ends, or the seat's fixed wait elapses, and never past 3 s. The move then runs as it came
+/// ([`hold_move`]).
 #[derive(Component, Clone, Debug)]
 pub(crate) struct TransitWait {
     start_s: f64,
     /// The fixed wait's end, or `None` to wait for the grab event / vehicle's anim.
     until_s: Option<f64>,
     vehicle: Entity,
-    /// Seat index for `$VG0`..`$VG8` grab-event matching (`0x747930`).
+    /// The seat its grab or throw event names (`0x747930`, `0x7481e0`).
     seat: u8,
-    /// Enters listen for grab events (the passenger's flag `0x100`, `0x747930`); exits wait for anim end.
+    /// An enter listens for the grab event, an exit for the throw (the passenger's flag `0x100`).
     entering: bool,
     /// Key-bone slot (`0..35`, excluding 26) for per-bone anims, or `None` for the whole model.
     key_bone: Option<u8>,
@@ -225,10 +245,11 @@ pub(crate) fn vehicle_anim_bone(bone: i32) -> Option<u8> {
     u8::try_from(bone).ok().filter(|&b| b < 35 && b != 26)
 }
 
-/// `0x747930` / `0x757060`: whether `ident` is a vehicle grab event (`$VG0`..`$VG8`) for `seat`
-/// (`'0'` matches any seat; `'1' + seat` matches that seat).
-pub(crate) fn is_grab_event(ident: [u8; 4], seat: u8) -> bool {
-    ident[..3] == *b"$VG"
+/// Whether `ident` ends the wait of `seat`'s passenger: a grab event (`$VG0`..`$VG8`, `0x747930`
+/// from `0x757060`) for one `entering`, a throw (`$VT0`..`$VT8`, `0x7481e0` from `0x7570f0`) for
+/// one leaving. `'0'` matches any seat, `'1' + seat` that seat.
+pub(crate) fn is_wait_event(ident: [u8; 4], entering: bool, seat: u8) -> bool {
+    ident[..3] == *(if entering { b"$VG" } else { b"$VT" })
         && (ident[3] == b'0' || (ident[3] >= b'1' && ident[3] <= b'8' && seat == ident[3] - b'1'))
 }
 
@@ -289,10 +310,14 @@ pub(crate) fn exit_state(seat: &VehicleSeatRec, voluntary: bool) -> Option<u8> {
 /// frame update has told of its state.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SeatRecord {
-    /// The vehicle last boarded, which an exit's post still tells of.
+    /// The vehicle the change tells of: the one boarded, else the one left (`0x74b0b7`-`0x74b0eb`),
+    /// 0 for none.
     vehicle: u64,
-    /// That vehicle's `Vehicle.dbc` id and slot: the seat row an exit keeps (`[record+0x54]`,
-    /// written at `0x74b200` for a boarding alone).
+    /// The vehicle and slot the change under way leaves (`[record+0x20]`, `[record+0x30]`), none
+    /// from the ground; seated, the seat's own (`0x748b06`).
+    old: Option<(u64, u8)>,
+    /// The `Vehicle.dbc` id and slot of the seat row (`[record+0x50]`, `[record+0x54]`): the one
+    /// boarded, kept off to the ground and dropped off to a boat (`0x74b213`-`0x74b269`).
     row: Option<(u32, u8)>,
     /// The state at the last post (`0x74ad70`).
     posted: u8,
@@ -306,6 +331,11 @@ impl SeatRecord {
     pub(super) fn seat<'t>(&self, tables: &'t VehicleTables) -> Option<&'t VehicleSeatRec> {
         let (vehicle, slot) = self.row?;
         tables.seat(vehicle, usize::from(slot))
+    }
+
+    /// The seat a pre-delay's passenger is still drawn on (`0x74ab82`).
+    pub(super) fn left(&self) -> Option<(u64, u8)> {
+        self.old
     }
 }
 
@@ -338,8 +368,9 @@ pub(crate) fn end_removals(world: &mut World) {
     }
 }
 
-/// A vehicle's disable (`0x7576e0` at `0x734fd0`): each rider's transport clears under the server
-/// move's cue, which begins its exit.
+/// A vehicle's disable (`0x7576e0` at `0x734fd0`) or the loss of its vehicle data (`0x757bbc`):
+/// each rider's transport clears under the server move's cue, which begins its exit. The unit we
+/// drive queues a fall first (`0x75778d`); any other's try fails on its transport (`0x757796`).
 pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64) {
     let mut riders = world.query_filtered::<(Entity, &TransportRider), With<Guid>>();
     let aboard: Vec<Entity> = riders
@@ -348,6 +379,9 @@ pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64) {
         .map(|(e, _)| e)
         .collect();
     for unit in aboard {
+        if world.get::<crate::net::Embodied>(unit).is_some() {
+            crate::player::queue_fall(world);
+        }
         set_ride(world, unit, None, true);
     }
 }
@@ -360,12 +394,71 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
         return;
     }
     let place = |r: &TransportRider| (r.transport_guid, r.seat);
-    change(world, unit, ride.as_ref().map(place), cue);
+    let held = world.get::<TransportRider>(unit).map(place);
+    let to = ride.as_ref().map(place);
+    let stood = super::ride::world_frame(world, unit);
+    change(world, unit, to, cue);
     let mut e = world.entity_mut(unit);
     match ride {
         Some(r) => e.insert(r),
         None => e.remove::<TransportRider>(),
     };
+    if held != to {
+        // Off its vehicle it stands where that carried it, faced as it was (`0x6ec56c`).
+        if let (Some((at, yaw)), None) = (stood, to) {
+            if let Some(mut own) = world.get_mut::<Transform>(unit) {
+                own.translation = at;
+                own.rotation = Quat::from_rotation_y(yaw);
+            }
+        }
+        carry_seat(world, unit, stood, cue);
+    }
+}
+
+/// The mover carries its seat on its packets from its change on, and tells of a server's change as
+/// it is made, from where it `stood` (`0x6f0c9c`-`0x6f0cd7`). Its camera, relative to its facing,
+/// turns with it as the seat's place faces it.
+fn carry_seat(world: &mut World, unit: Entity, stood: Option<(Vec3, f32)>, told: bool) {
+    let me = world.get_resource::<SelfGuid>().and_then(|g| g.0);
+    let moves = world
+        .get_resource::<crate::player::Player>()
+        .and_then(|p| p.mover(me));
+    let guid = world.get::<Guid>(unit).map(|g| g.0);
+    let (Some(stood), Some(guid)) = (stood, guid.filter(|_| guid == moves)) else {
+        return;
+    };
+    let hold = super::ride::seat_of(world, guid);
+    let vehicle =
+        hold.and_then(|h| super::ride::world_frame(world, held_unit(world, h.pose.guid)?));
+    let on = hold.zip(vehicle).map(|(hold, (at, yaw))| {
+        let [x, y, z] =
+            benilla_assets::coords::bevy_to_wow(Quat::from_rotation_y(-yaw) * (stood.0 - at));
+        benilla_protocol::messages::TransportPose {
+            pos: benilla_protocol::wire::Vector3d { x, y, z },
+            orientation: (stood.1 - yaw).rem_euclid(std::f32::consts::TAU),
+            ..hold.pose
+        }
+    });
+    let sender = world
+        .get_resource::<crate::net::NetCommands>()
+        .map(|n| n.0.clone());
+    let Some(mut player) = world.get_resource_mut::<crate::player::Player>() else {
+        return;
+    };
+    if let Some(sender) = sender.filter(|_| told && !player.control_lost) {
+        crate::player::transport_changed(&sender, &mut player, stood, on);
+    }
+    if player.reseat {
+        player.seat = hold;
+        return;
+    }
+    let turn = player.hold_seat(hold, hold.map_or(stood.1, |h| h.facing()));
+    if turn != 0.0 {
+        let mut cams = world.query::<&mut crate::player::FlyCam>();
+        for mut cam in cams.iter_mut(world) {
+            cam.turn(turn);
+        }
+    }
 }
 
 /// A server move takes the unit we drive off its seat, onto the ground or `deck`, whose frame the
@@ -375,12 +468,10 @@ pub(crate) fn leave_seat(world: &mut World, unit: Entity, deck: Option<u64>) {
         .get::<TransportRider>(unit)
         .is_some_and(|r| is_vehicle_transport(r.transport_guid));
     if seated {
+        let stood = super::ride::world_frame(world, unit);
         change(world, unit, deck.map(|d| (d, -1)), true);
         world.entity_mut(unit).remove::<TransportRider>();
-        // The path's own packets carry no seat.
-        if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
-            player.seat_tail = None;
-        }
+        carry_seat(world, unit, stood, deck.is_none());
     }
 }
 
@@ -426,7 +517,9 @@ fn update_transport(world: &mut World, unit: Entity, to: Option<(u64, i8)>, cue:
         Some(flags_b & 0x100_0000 != 0)
     });
     let allowed = cue || (target.is_none() && kept.unwrap_or(false));
-    if target.is_none() {
+    // Only one that sat on a vehicle waits (`0x74b2bc`).
+    let sat = record_of(world, unit).is_some_and(|r| r.old.is_some());
+    if target.is_none() && sat {
         if let Some(mut rescues) = world
             .get_resource_mut::<Rescues>()
             .filter(|rescues| rescues.removing)
@@ -474,6 +567,7 @@ fn record_of(world: &World, unit: Entity) -> Option<SeatRecord> {
         let p = world.get::<Passenger>(unit)?;
         Some(SeatRecord {
             vehicle: p.vehicle,
+            old: Some((p.vehicle, p.seat)),
             row: vehicle_id(world, p.vehicle).map(|id| (id, p.seat)),
             posted: p.state,
             due: false,
@@ -482,17 +576,29 @@ fn record_of(world: &World, unit: Entity) -> Option<SeatRecord> {
 }
 
 /// `0x749aa0`: the change begins, animated where `allowed` and the seat row's flag and speed say
-/// so. `to` is the transport changed to, a boat's included.
+/// so. `to` is the transport changed to, a boat's included, whose change has no seat row and so
+/// no motion and no event facts (`0x74b266`).
 fn begin(world: &mut World, unit: Entity, seat: Option<Boarded>, to: Option<u64>, allowed: bool) {
+    let held = world.get::<Passenger>(unit).copied();
     let mut record = record_of(world, unit).unwrap_or(SeatRecord {
         vehicle: 0,
+        old: None,
         row: None,
         posted: 0,
         due: false,
     });
-    if let Some(s) = seat {
-        record.vehicle = s.vehicle;
-        record.row = Some((s.id, s.seat));
+    // The seat left, by the state it is left in (`0x749ab5`): the one boarded from a motion or a
+    // seat, none from the ground or an exit's motion, the last one's from a pre-delay.
+    record.old = match held {
+        Some(h) if matches!(h.state, 2 | SEATED) => Some((h.vehicle, h.seat)),
+        Some(h) if matches!(h.state, 1 | 4) => record.old,
+        _ => None,
+    };
+    record.vehicle = seat.map_or(record.old.map_or(0, |(v, _)| v), |s| s.vehicle);
+    match (seat, to) {
+        (Some(s), _) => record.row = Some((s.id, s.seat)),
+        (None, Some(_)) => record.row = None,
+        (None, None) => {}
     }
     let voluntary = exit_voluntary(world, unit);
     let animated = world
@@ -509,13 +615,16 @@ fn begin(world: &mut World, unit: Entity, seat: Option<Boarded>, to: Option<u64>
             seat: s.seat,
             state: animated.unwrap_or(SEATED),
         }),
-        None => world
-            .get::<Passenger>(unit)
-            .zip(animated)
-            .map(|(p, state)| Passenger { state, ..*p }),
+        None => animated.map(|state| {
+            let (vehicle, seat) = record.old.unwrap_or((0, u8::MAX));
+            Passenger {
+                vehicle,
+                seat,
+                state,
+            }
+        }),
     };
-    let now = now_s(world);
-    set_state(world, unit, next, record, to, now);
+    set_state(world, unit, next, record, to);
 }
 
 fn now_s(world: &World) -> f64 {
@@ -524,7 +633,7 @@ fn now_s(world: &World) -> f64 {
         .map_or(0.0, Time::elapsed_secs_f64)
 }
 
-/// The state setter (`0x7489c0`): the state `next` as of `at`, with the place its motion starts
+/// The state setter (`0x7489c0`): the state `next` as of now, with the place its motion starts
 /// from. That goes along with the unit's own transport in a pre-delay (`0x748ad3`), with the
 /// transport changed to, `to`, in a motion (`0x748ac0`). The frame update owes its post.
 fn set_state(
@@ -533,21 +642,23 @@ fn set_state(
     next: Option<Passenger>,
     mut record: SeatRecord,
     to: Option<u64>,
-    at: f64,
 ) {
     let Some(&Guid(guid)) = world.get::<Guid>(unit) else {
         return;
     };
+    let now = now_s(world);
     let state = next.map_or(0, |p| p.state);
     debug!(
-        "vehicle: passenger {guid:#x} state {} -> {state} on {:#x} row {:?} at {at:.3} s",
+        "vehicle: passenger {guid:#x} state {} -> {state} on {:#x} row {:?} at {now:.3} s",
         world.get::<Passenger>(unit).map_or(0, |p| p.state),
         record.vehicle,
         record.row
     );
+    let ride = world.get::<TransportRider>(unit).copied();
+    let turned = world.get::<Transit>(unit).map(|t| t.facing);
     let transit = matches!(state, 1 | 2 | 4 | 5).then(|| {
         let along = match state {
-            1 | 4 => world.get::<TransportRider>(unit).map(|r| r.transport_guid),
+            1 | 4 => ride.map(|r| r.transport_guid),
             _ => to,
         };
         let delay = world
@@ -558,12 +669,19 @@ fn set_state(
                 4 => Some(row.exit_pre_delay),
                 _ => None,
             });
+        let from = TransitStart::take(world, unit, along);
         Transit {
-            end_s: delay.map(|d| pre_delay_end(at, d)),
-            from: TransitStart::take(world, unit, along),
-            ..Transit::at(at)
+            end_s: delay.map(|d| pre_delay_end(now, d)),
+            from,
+            facing: from.map_or(0.0, |f| f.yaw),
+            // `0x748b8f`, or from a change under way the facing it had turned to (`0x748ba3`).
+            seat_facing: turned.or(ride.map(|r| r.local_orientation)).unwrap_or(0.0),
+            ..Transit::at(now)
         }
     });
+    if let Some(p) = next.filter(|p| p.state == SEATED) {
+        record.old = Some((p.vehicle, p.seat));
+    }
     record.due = true;
     let mut e = world.entity_mut(unit);
     e.insert(record);
@@ -643,6 +761,10 @@ pub(crate) fn hold_move(
     else {
         return false;
     };
+    // The unit's queued moves run ahead of the wait (`0x74c08a`).
+    if let Some(guid) = world.get::<Guid>(unit).map(|g| g.0) {
+        crate::player::flush_for_move(world, guid);
+    }
     let now = now_s(world);
     debug!(
         "vehicle: a move of {unit} waits for its vehicle's anim {anim} (bone {key_bone:?}, fixed \
@@ -781,18 +903,18 @@ fn waits_over(
     time: Option<Res<Time<Real>>>,
 ) -> Vec<Entity> {
     let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
-    let grab_events: Vec<(Entity, [u8; 4])> = waits
+    let events: Vec<(Entity, [u8; 4])> = waits
         .anim_events
         .as_mut()
         .map(|ev| {
             ev.read()
-                .filter(|ev| ev.ident[..3] == *b"$VG")
+                .filter(|ev| ev.ident[..2] == *b"$V")
                 .map(|ev| (ev.entity, ev.ident))
                 .collect()
         })
         .unwrap_or_default();
     held.iter()
-        .filter(|(_, w)| waits.done(w, now, &grab_events))
+        .filter(|(_, w)| waits.done(w, now, &events))
         .map(|(e, _)| e)
         .collect()
 }
@@ -854,9 +976,9 @@ impl VehicleWaits<'_, '_> {
         }
     }
 
-    /// The wait is over: its fixed time has passed (`0x748070`), a matching `$VG0`..`$VG8` grab
-    /// event fired on an enter (`0x747930`), the vehicle's anim has ended, or 3 s have (`0x7490c0`).
-    fn done(&self, w: &TransitWait, now: f64, grab_events: &[(Entity, [u8; 4])]) -> bool {
+    /// The wait is over: its fixed time has passed (`0x748070`), the vehicle's anim fired its grab
+    /// or throw event ([`is_wait_event`]) or ended, or 3 s have passed (`0x7490c0`).
+    fn done(&self, w: &TransitWait, now: f64, events: &[(Entity, [u8; 4])]) -> bool {
         let waited = now - w.start_s;
         if waited >= VEHICLE_WAIT_MAX_S {
             return true;
@@ -872,24 +994,18 @@ impl VehicleWaits<'_, '_> {
                 // Inserted via commands on the first frame; if still absent after a frame, done.
                 return waited > 0.1;
             };
-            if w.entering {
-                if let Some(clip) = anims.clips.get(slot.clip) {
-                    let grabbed = clip.events.iter().any(|ev| {
-                        is_grab_event(ev.ident, w.seat)
-                            && ev.time > slot.prev_elapsed
-                            && ev.time <= slot.elapsed
-                    });
-                    if grabbed {
-                        return true;
-                    }
-                }
-            }
-            return slot.finished;
+            let fired = anims.clips.get(slot.clip).is_some_and(|clip| {
+                clip.events.iter().any(|ev| {
+                    is_wait_event(ev.ident, w.entering, w.seat)
+                        && ev.time > slot.prev_elapsed
+                        && ev.time <= slot.elapsed
+                })
+            });
+            return fired || slot.finished;
         }
-        if w.entering
-            && grab_events
-                .iter()
-                .any(|&(e, ident)| e == w.vehicle && is_grab_event(ident, w.seat))
+        if events
+            .iter()
+            .any(|&(e, ident)| e == w.vehicle && is_wait_event(ident, w.entering, w.seat))
         {
             return true;
         }
@@ -989,30 +1105,34 @@ pub(crate) fn party_seat_events(
     ui.write(move |s| fire_transition(s, &t));
 }
 
-/// The top of a passenger chain (`0x74c650`): a unit riding nothing is its own root.
-fn root(world: &World, mut guid: u64) -> u64 {
+/// The top of a unit's chain of rides (`0x4f6230`): for a passenger its vehicle's, none once it is
+/// leaving (`0x74b26c`, read at `0x748046`), else the unit itself, a vehicle or none
+/// (`0x74c6ae`).
+fn root(world: &World, mut guid: u64) -> Option<u64> {
     for _ in 0..8 {
-        match held_unit(world, guid).and_then(|e| world.get::<Passenger>(e)) {
+        let unit = held_unit(world, guid)?;
+        match world.get::<Passenger>(unit) {
+            Some(p) if matches!(p.state, 4 | 5) => return None,
             Some(p) => guid = p.vehicle,
-            None => break,
+            None => return world.get::<Vehicle>(unit).map(|_| guid),
         }
     }
-    guid
+    None
 }
 
 /// Whether the animated state `p` ends too far off to run (`0x74ad70`): its start against its end,
 /// which is the vehicle boarded or the unit's own place.
 fn too_far(world: &World, unit: Entity, p: &Passenger) -> bool {
-    let frame = |guid| world.get::<GlobalTransform>(held_unit(world, guid)?);
+    let place = |guid| Some(super::ride::world_frame(world, held_unit(world, guid)?)?.0);
     let end = if matches!(p.state, 1 | 2) {
-        frame(p.vehicle).map(GlobalTransform::translation)
+        place(p.vehicle)
     } else {
         world.get::<Transform>(unit).map(|t| t.translation)
     };
     world
         .get::<Transit>(unit)
         .and_then(|t| t.from)
-        .map(|from| from.now(frame))
+        .map(|from| from.at)
         .zip(end)
         .is_some_and(|(from, to)| skips_motion(from, to))
 }
@@ -1021,7 +1141,7 @@ fn too_far(world: &World, unit: Entity, p: &Passenger) -> bool {
 /// animated state whose end is too far goes to its last one first; the transition events of our
 /// player or a group member or its pet (`0x749fb0`, the party and raid tests `0x52c8c0` and
 /// `0x573200`); then `VEHICLE_PASSENGERS_CHANGED` for a step to or from 0 or 3 on a held vehicle
-/// of our chain.
+/// under our own chain's top (`0x74ae8f`-`0x74af25`), which a player leaving no longer has.
 fn post(world: &mut World, unit: Entity) {
     let Some(&Guid(guid)) = world.get::<Guid>(unit) else {
         return;
@@ -1029,11 +1149,18 @@ fn post(world: &mut World, unit: Entity) {
     let Some(mut record) = record_of(world, unit) else {
         return;
     };
+    // The start's offset from what carries it, at the post (`0x74a200`).
+    if let Some(mut transit) = world.get::<Transit>(unit).copied() {
+        if let Some(from) = transit.from.as_mut() {
+            from.fasten(world);
+        }
+        world.entity_mut(unit).insert(transit);
+    }
     if let Some(p) = world.get::<Passenger>(unit).copied() {
         if p.state != SEATED && too_far(world, unit, &p) {
             let last = matches!(p.state, 1 | 2).then_some(Passenger { state: SEATED, ..p });
-            let now = now_s(world);
-            set_state(world, unit, last, record, None, now);
+            set_state(world, unit, last, record, None);
+            record = record_of(world, unit).unwrap_or(record);
         }
     }
     let to = world.get::<Passenger>(unit).map_or(0, |p| p.state);
@@ -1063,9 +1190,8 @@ fn post(world: &mut World, unit: Entity) {
             transition(tables, guid, from, to, record.seat(tables), indicator)
         });
     let settles = |s: u8| s == 0 || s == SEATED;
-    let ours = held_unit(world, record.vehicle).is_some()
-        && (guid == me || root(world, record.vehicle) == root(world, me))
-        && (settles(from) || settles(to));
+    let ours = (settles(from) || settles(to))
+        && root(world, record.vehicle).is_some_and(|top| root(world, me) == Some(top));
     if let Some(t) = told {
         crate::ui_script::safe_world::lend(world, |s| fire_transition(s, &t));
     }
@@ -1078,8 +1204,9 @@ fn post(world: &mut World, unit: Entity) {
 type Walked = (With<Guid>, Or<(With<Passenger>, With<SeatRecord>)>);
 
 /// The passengers' walk (`0x74b130`, each `0x74b0b0` -> `0x74af70`): each posts the changes since
-/// its last, once at the state they left, then runs its transition to the next state at its end,
-/// the pre-delay to the motion, the motion to seated or to none.
+/// its last, once at the state they left, then runs what of its transition is over: a pre-delay to
+/// its motion, posted at once (`0x74afd1`, `0x74b045`), a motion to seated or to none, which the
+/// next frame's walk posts (`0x74b002`, `0x74b07a`).
 pub(super) fn walk_passengers(world: &mut World, units: &mut QueryState<Entity, Walked>) {
     let now = now_s(world);
     let walked: Vec<Entity> = units
@@ -1092,25 +1219,27 @@ pub(super) fn walk_passengers(world: &mut World, units: &mut QueryState<Entity, 
         if world.get::<SeatRecord>(unit).is_some_and(|r| r.due) {
             post(world, unit);
         }
-        while let Some((p, end)) = world
-            .get::<Passenger>(unit)
-            .copied()
-            .zip(world.get::<Transit>(unit).and_then(|t| t.end_s))
-            .filter(|&(_, end)| now >= end)
-        {
-            let next = match p.state {
-                1 | 4 => Some(p.state + 1),
-                2 => Some(SEATED),
-                5 => None,
-                _ => break,
+        for (from, to) in [(1, Some(2)), (2, Some(SEATED)), (4, Some(5)), (5, None)] {
+            let Some(p) = world
+                .get::<Passenger>(unit)
+                .copied()
+                .filter(|p| p.state == from)
+            else {
+                continue;
             };
-            let Some(record) = record_of(world, unit) else {
-                break;
+            let over = world
+                .get::<Transit>(unit)
+                .and_then(|t| t.end_s)
+                .is_some_and(|end| now >= end);
+            let Some(record) = record_of(world, unit).filter(|_| over) else {
+                continue;
             };
             let ride = world.get::<TransportRider>(unit).map(|r| r.transport_guid);
-            let next = next.map(|state| Passenger { state, ..p });
-            set_state(world, unit, next, record, ride, end);
-            post(world, unit);
+            let next = to.map(|state| Passenger { state, ..p });
+            set_state(world, unit, next, record, ride);
+            if matches!(from, 1 | 4) {
+                post(world, unit);
+            }
         }
     }
 }
@@ -1158,9 +1287,10 @@ mod tests {
     }
 
     /// `0x756f80` maps bones `0..35` (excluding 26) to that key bone and everything else to whole
-    /// model; `0x747930` matches `$VG0` for any seat and `$VG1`..`$VG8` for seats 0..7.
+    /// model; `0x747930` matches `$VG0` for any seat and `$VG1`..`$VG8` for seats 0..7, an exit's
+    /// `0x7481e0` the `$VT` events the same way.
     #[test]
-    fn vehicle_bone_mapping_and_grab_events_match_reference() {
+    fn vehicle_bone_mapping_and_wait_events_match_reference() {
         assert_eq!(vehicle_anim_bone(-1), None);
         assert_eq!(vehicle_anim_bone(0), Some(0));
         assert_eq!(vehicle_anim_bone(25), Some(25));
@@ -1168,13 +1298,18 @@ mod tests {
         assert_eq!(vehicle_anim_bone(34), Some(34));
         assert_eq!(vehicle_anim_bone(35), None);
 
-        assert!(is_grab_event(*b"$VG0", 0));
-        assert!(is_grab_event(*b"$VG0", 3));
-        assert!(is_grab_event(*b"$VG1", 0));
-        assert!(!is_grab_event(*b"$VG1", 1));
-        assert!(is_grab_event(*b"$VG2", 1));
-        assert!(is_grab_event(*b"$VG8", 7));
-        assert!(!is_grab_event(*b"$VT0", 0));
+        for (entering, any, first, second, last, other) in [
+            (true, b"$VG0", b"$VG1", b"$VG2", b"$VG8", b"$VT0"),
+            (false, b"$VT0", b"$VT1", b"$VT2", b"$VT8", b"$VG0"),
+        ] {
+            assert!(is_wait_event(*any, entering, 0));
+            assert!(is_wait_event(*any, entering, 3));
+            assert!(is_wait_event(*first, entering, 0));
+            assert!(!is_wait_event(*first, entering, 1));
+            assert!(is_wait_event(*second, entering, 1));
+            assert!(is_wait_event(*last, entering, 7));
+            assert!(!is_wait_event(*other, entering, 0));
+        }
     }
 
     use std::sync::Arc;
@@ -1212,6 +1347,7 @@ mod tests {
                         )])
                         .into_created(ObjectType::Unit),
                     ),
+                    Transform::default(),
                 ))
                 .id();
             index.0.insert(guid, e);
@@ -1297,9 +1433,10 @@ mod tests {
             .unwrap()
     }
 
-    /// Our player boards a control seat with the vehicle UI and leaves it again, each change's
-    /// events then `VEHICLE_PASSENGERS_CHANGED` at its step; a stranger seated on another vehicle
-    /// is a passenger with no events.
+    /// Our player boards a control seat with the vehicle UI, its events then
+    /// `VEHICLE_PASSENGERS_CHANGED`, and leaves it again with its own two events alone, no longer
+    /// under the vehicle (`0x74c6ae`); a stranger seated on another vehicle is a passenger with no
+    /// events.
     #[test]
     fn our_player_boards_and_leaves_with_the_seat_facts() {
         let (mut w, me, _) = world();
@@ -1327,11 +1464,7 @@ mod tests {
         assert!(w.entity(me).get::<Passenger>().is_none());
         assert_eq!(
             heard(&mut w),
-            [
-                "UNIT_EXITING_VEHICLE player",
-                "UNIT_EXITED_VEHICLE player ",
-                "VEHICLE_PASSENGERS_CHANGED",
-            ]
+            ["UNIT_EXITING_VEHICLE player", "UNIT_EXITED_VEHICLE player "]
         );
     }
 
@@ -1382,13 +1515,19 @@ mod tests {
         frame(&mut w);
         assert_eq!(w.entity(me).get::<Passenger>().unwrap().state, SEATED);
         assert!(w.entity(me).get::<Transit>().is_none());
-        // Entering at the first step, entered at the seat; each step to or from 0 or 3 touches
-        // our chain.
+        // Entering at the first step; the seat's own step, taken after the frame's post, is told by
+        // the next frame's (`0x74b002`). Each step to or from 0 or 3 touches our chain.
         assert_eq!(
             heard(&mut w),
             [
                 "UNIT_ENTERING_VEHICLE player true Mechanical  true 5",
                 "VEHICLE_PASSENGERS_CHANGED",
+            ]
+        );
+        frame(&mut w);
+        assert_eq!(
+            heard(&mut w),
+            [
                 "UNIT_ENTERED_VEHICLE player true Mechanical  true 5",
                 "VEHICLE_PASSENGERS_CHANGED",
             ]
@@ -1407,11 +1546,8 @@ mod tests {
         seat.enter_pre_delay = 0.5;
         seat.exit_speed = 2.0;
         w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
-        w.entity_mut(me)
-            .insert(GlobalTransform::from_translation(Vec3::new(
-                200.0, 0.0, 0.0,
-            )));
-        w.entity_mut(cart).insert(GlobalTransform::default());
+        put(&mut w, me, Vec3::new(200.0, 0.0, 0.0), 0.0);
+        put(&mut w, cart, Vec3::ZERO, 0.0);
         set_ride(&mut w, me, Some(rider(CART, 0)), true);
         frame(&mut w);
         assert_eq!(w.entity(me).get::<Passenger>().unwrap().state, SEATED);
@@ -1425,17 +1561,13 @@ mod tests {
             ]
         );
         // Its own place is 200 yd from where its model stands.
-        w.entity_mut(me).insert(Transform::default());
         set_ride(&mut w, me, None, true);
+        put(&mut w, me, Vec3::new(-200.0, 0.0, 0.0), 0.0);
         frame(&mut w);
         assert!(w.entity(me).get::<Passenger>().is_none());
         assert_eq!(
             heard(&mut w),
-            [
-                "UNIT_EXITING_VEHICLE player",
-                "UNIT_EXITED_VEHICLE player ",
-                "VEHICLE_PASSENGERS_CHANGED",
-            ]
+            ["UNIT_EXITING_VEHICLE player", "UNIT_EXITED_VEHICLE player "]
         );
     }
 
@@ -1562,20 +1694,20 @@ mod tests {
     /// Where the start of `me`'s motion stands now.
     fn start(w: &World, me: Entity) -> Vec3 {
         let t = w.get::<Transit>(me).expect("in motion");
-        t.from
-            .expect("a start")
-            .now(|g| w.get::<GlobalTransform>(held_unit(w, g)?))
+        t.from.expect("a start").now(
+            |g| Some(w.get::<Transform>(held_unit(w, g)?)?.translation),
+            |g| w.get::<Transform>(held_unit(w, g)?).copied(),
+        )
     }
 
     fn put(w: &mut World, e: Entity, at: Vec3, yaw: f32) {
-        w.entity_mut(e).insert(GlobalTransform::from(
-            Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)),
-        ));
+        w.entity_mut(e)
+            .insert(Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)));
     }
 
-    /// The start goes along with the transport changed to in a motion, by its position alone; an
-    /// exit's to the ground stays where it was; a pre-delay's goes along with the transport the
-    /// unit is still on (`0x748ac0`, `0x748ad3`).
+    /// From its post on, the start goes along with the transport changed to in a motion, by its
+    /// position alone; an exit's to the ground stays where it was; a pre-delay's goes along with the
+    /// transport the unit is still on (`0x748ac0`, `0x748ad3`).
     #[test]
     fn a_motions_start_goes_along_with_its_transport() {
         let (mut w, me, cart) = world();
@@ -1591,6 +1723,7 @@ mod tests {
         // The enter: 4 yd behind the vehicle, wherever it goes and however it turns.
         set_ride(&mut w, me, Some(rider(CART, 0)), true);
         assert_eq!(state(&w, me), 2);
+        frame(&mut w);
         put(&mut w, cart, Vec3::new(15.0, 1.0, 0.0), 1.0);
         assert_eq!(start(&w, me), Vec3::new(11.0, 1.0, 0.0));
         w.get_mut::<Transit>(me).unwrap().end_s = Some(0.0);
@@ -1600,12 +1733,14 @@ mod tests {
         put(&mut w, me, Vec3::new(15.0, 0.0, 0.0), 0.0);
         set_ride(&mut w, me, Some(rider(OTHER_CART, 0)), true);
         assert_eq!(state(&w, me), 2);
+        frame(&mut w);
         put(&mut w, other, Vec3::new(19.0, 0.0, 0.0), 0.0);
         put(&mut w, cart, Vec3::new(500.0, 0.0, 0.0), 0.0);
         assert_eq!(start(&w, me), Vec3::new(25.0, 0.0, 0.0));
         // The exit to the ground: a world point.
         set_ride(&mut w, me, None, true);
         assert_eq!(state(&w, me), 5);
+        frame(&mut w);
         put(&mut w, other, Vec3::new(40.0, 0.0, 0.0), 0.0);
         assert_eq!(start(&w, me), Vec3::new(15.0, 0.0, 0.0));
         // A change of vehicle with a pre-delay: along with the one still ridden, then from there
@@ -1616,6 +1751,7 @@ mod tests {
         put(&mut w, cart, Vec3::new(50.0, 0.0, 0.0), 0.0);
         set_ride(&mut w, me, Some(rider(CART, 0)), true);
         assert_eq!(state(&w, me), 1);
+        frame(&mut w);
         put(&mut w, other, Vec3::new(43.0, 0.0, 0.0), 0.0);
         assert_eq!(start(&w, me), Vec3::new(44.0, 0.0, 0.0));
         w.resource_mut::<Time<Real>>()
@@ -1643,6 +1779,7 @@ mod tests {
         });
         set_ride(&mut w, me, Some(rider(CART, 0)), true);
         assert_eq!(state(&w, me), 1);
+        frame(&mut w);
         put(
             &mut w,
             boat,
@@ -1651,6 +1788,74 @@ mod tests {
         );
         let at = start(&w, me);
         assert!(at.distance(Vec3::new(10.0, 0.0, -2.0)) < 1.0e-5, "{at}");
+    }
+
+    /// Off a seat onto a boat the seat row goes with it: no motion, though the row animates its
+    /// exit, and no sound (`0x74b266`).
+    #[test]
+    fn a_change_to_a_boat_drops_the_row_and_its_motion() {
+        const BOAT: u64 = 0x1FC0_0000_0000_0003;
+        let (mut w, me, _) = world();
+        let boat = w.spawn(Transform::default()).id();
+        w.resource_mut::<GuidIndex>().0.insert(BOAT, boat);
+        seat_row(&mut w, |s| {
+            s.flags |= 0x8000;
+            s.exit_speed = 2.0;
+        });
+        set_ride(&mut w, me, Some(rider(CART, 0)), true);
+        frame(&mut w);
+        heard(&mut w);
+        set_ride(&mut w, me, Some(rider(BOAT, -1)), true);
+        assert_eq!(state(&w, me), 0);
+        assert_eq!(w.get::<SeatRecord>(me).unwrap().row, None);
+        frame(&mut w);
+        assert_eq!(
+            heard(&mut w),
+            ["UNIT_EXITING_VEHICLE player", "UNIT_EXITED_VEHICLE player "]
+        );
+    }
+
+    /// While objects leave range only a passenger that sat on a vehicle waits with its exit
+    /// (`0x74b2bc`): one still in the pre-delay from the ground leaves at once.
+    #[test]
+    fn a_pre_delay_from_the_ground_does_not_wait_out_a_removal() {
+        let (mut w, me, _) = world();
+        seat_row(&mut w, |s| {
+            s.flags |= 0x1;
+            s.enter_speed = 2.0;
+            s.enter_pre_delay = 0.5;
+        });
+        set_ride(&mut w, me, Some(rider(CART, 0)), true);
+        assert_eq!(state(&w, me), 1);
+        begin_removals(&mut w);
+        vehicle_disabled(&mut w, CART);
+        assert_eq!(state(&w, me), 0);
+    }
+
+    /// Off its vehicle a unit stands where the vehicle carried it, faced as it was (`0x6ec56c`).
+    #[test]
+    fn off_its_vehicle_a_unit_stands_where_it_was_carried() {
+        let (mut w, me, cart) = world();
+        set_ride(
+            &mut w,
+            me,
+            Some(TransportRider {
+                local_pos: [2.0, 0.0, 1.0],
+                local_orientation: 0.25,
+                ..rider(CART, 0)
+            }),
+            true,
+        );
+        let quarter = std::f32::consts::FRAC_PI_2;
+        put(&mut w, cart, Vec3::new(10.0, 0.0, 0.0), quarter);
+        set_ride(&mut w, me, None, true);
+        let own = w.get::<Transform>(me).unwrap();
+        assert!(
+            own.translation.distance(Vec3::new(8.0, 1.0, 0.0)) < 1.0e-5,
+            "{own:?}"
+        );
+        let yaw = own.rotation.to_euler(EulerRot::YXZ).0;
+        assert!((yaw - quarter - 0.25).abs() < 1.0e-5, "{yaw}");
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).

@@ -55,8 +55,10 @@ impl WorldWriter {
         self.send(opcode::CMSG_FAR_SIGHT, &[u8::from(engage)])
     }
 
-    /// `CMSG_MOVE_NOT_ACTIVE_MOVER`: the released mover's packed guid, then its parting pose,
-    /// which the server re-broadcasts to observers as a stop (`HandleMoveNotActiveMover`).
+    /// `CMSG_MOVE_NOT_ACTIVE_MOVER`: the released mover's packed guid, then its parting status, its
+    /// seat or deck with it, which the server keeps as its own and re-broadcasts to observers as a
+    /// stop (`HandleMoveNotActiveMover`).
+    #[allow(clippy::too_many_arguments)] // the movement report's fields, one each
     pub fn move_not_active_mover(
         &mut self,
         guid: u64,
@@ -66,11 +68,15 @@ impl WorldWriter {
         orientation: f32,
         pitch: f32,
         fall_time: u32,
+        jump: Option<JumpInfo>,
+        transport: Option<TransportPose>,
     ) -> Result<()> {
         let mut info = movement_info(pos, orientation, flags);
         info.flags2 = flags2;
         info.pitch = pitch;
         info.fall_time = fall_time;
+        info.jump = jump;
+        info.transport = transport;
         self.send(
             opcode::CMSG_MOVE_NOT_ACTIVE_MOVER,
             &messages::movement(guid, &info),

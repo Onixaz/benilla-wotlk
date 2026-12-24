@@ -100,6 +100,25 @@ pub(crate) struct DisplayFacing {
 }
 
 impl DisplayFacing {
+    /// A standing unit's, its movement facing `wire`, for a test.
+    #[cfg(test)]
+    pub(crate) fn standing(wire: f32) -> Self {
+        Self {
+            wire,
+            hist: [0.0; 4],
+            velocity: 0.0,
+            moving: false,
+            shown: None,
+            deck: None,
+        }
+    }
+
+    /// The movement facing of a unit standing off a deck, whatever it shows; a moving one's is the
+    /// pose's.
+    pub(crate) fn raw(&self) -> Option<f32> {
+        (!self.moving && self.deck.is_none()).then_some(self.wire)
+    }
+
     /// The deck-local display facing of a rider the pump governs.
     pub(crate) fn deck(&self) -> Option<f32> {
         self.deck
@@ -389,7 +408,23 @@ pub(crate) fn drive_display_facing(
         ),
     >,
     mut holds: Query<(Entity, &ObjectStore, &mut FacingHold)>,
+    (player, movers): (
+        Option<Res<crate::player::Player>>,
+        Query<Entity, With<ActiveMover>>,
+    ),
 ) {
+    // The mover's is its own facing, no turn running (`0x735f75`-`0x735fa9`), so a unit let go
+    // stands as it was left.
+    if let Some(player) = player.filter(|p| !p.reseating()) {
+        for e in &movers {
+            if let Ok(mut state) = facings.get_mut(e) {
+                state.wire = player.facing().rem_euclid(std::f32::consts::TAU);
+                state.velocity = 0.0;
+                state.moving = false;
+                state.shown = None;
+            }
+        }
+    }
     for (e, store, mut hold) in &mut holds {
         match store.0.unit_health() {
             Some(0) => hold.died = true,
@@ -983,6 +1018,42 @@ mod tests {
             !app.world().entity(npc).contains::<FacingStep>(),
             "and drops once the body stops moving"
         );
+    }
+
+    /// A unit we turned and let go stands as we left it, not as it was before we took it
+    /// (`0x735f75`).
+    #[test]
+    fn a_unit_let_go_keeps_the_facing_we_gave_it() {
+        let mut app = App::new();
+        app.init_resource::<GuidIndex>()
+            .init_resource::<crate::player::Player>()
+            .add_systems(Update, drive_display_facing);
+        let unit = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                ObjectStore::default(),
+                Transform::from_rotation(Quat::from_rotation_y(1.0)),
+            ))
+            .id();
+        let yaw = |app: &App| yaw_of(app.world().get::<Transform>(unit).unwrap().rotation);
+        app.update();
+        app.update();
+        app.world_mut().entity_mut(unit).insert(ActiveMover);
+        app.world_mut()
+            .resource_mut::<crate::player::Player>()
+            .face_for_test(2.5);
+        app.world_mut().get_mut::<Transform>(unit).unwrap().rotation = Quat::from_rotation_y(2.5);
+        app.update();
+        app.world_mut().entity_mut(unit).remove::<ActiveMover>();
+        for _ in 0..16 {
+            app.update();
+        }
+        assert!((yaw(&app) - 2.5).abs() < 1.0e-5, "{}", yaw(&app));
     }
 
     /// Row 7 sits above row 9: a fighting vendor keeps facing its victim.

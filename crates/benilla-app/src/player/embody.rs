@@ -17,7 +17,9 @@ use bevy::prelude::*;
 
 use super::state::Player;
 use crate::creature_anim::MovementState;
-use crate::net::{ActiveMover, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfPlayer};
+use crate::net::{
+    ActiveMover, DisplayFacing, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfPlayer,
+};
 
 /// Keeps [`Embodied`] on the attached body (the possessed unit, else our own, else nobody) and
 /// [`ActiveMover`] on it while it is ours to move; runs before the controller.
@@ -28,6 +30,7 @@ pub(super) fn maintain_embodiment(
     self_body: Query<Entity, With<SelfPlayer>>,
     attached: Query<Entity, With<Embodied>>,
     steering: Query<Entity, With<ActiveMover>>,
+    mut facings: Query<(&mut Transform, &DisplayFacing)>,
     mut held: Local<Option<u64>>,
 ) {
     let (self_guid, index) = (&guids.0, &guids.1);
@@ -58,6 +61,12 @@ pub(super) fn maintain_embodiment(
     }
     if let Some(e) = steer {
         if !steering.contains(e) {
+            // The mover shows its movement facing (`0x735f75`), where another unit may still turn.
+            if let Ok((mut t, facing)) = facings.get_mut(e) {
+                if let Some(yaw) = facing.raw() {
+                    t.rotation = Quat::from_rotation_y(yaw);
+                }
+            }
             commands
                 .entity(e)
                 .insert((ActiveMover, MovementState::default()));
@@ -100,6 +109,27 @@ mod tests {
             .0
             .insert(0xAA, me);
         (app, me)
+    }
+
+    /// A unit still turning toward what it shows is taken at its movement facing (`0x735f75`).
+    #[test]
+    fn a_unit_is_taken_at_its_movement_facing() {
+        let (mut app, _) = harness();
+        let unit = app
+            .world_mut()
+            .spawn((
+                Transform::from_rotation(Quat::from_rotation_y(1.0)),
+                DisplayFacing::standing(2.5),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(0xBB, unit);
+        app.world_mut().resource_mut::<Player>().foreign_mover = Some(0xBB);
+        app.update();
+        let shown = app.world().get::<Transform>(unit).unwrap().rotation;
+        assert_eq!(shown, Quat::from_rotation_y(2.5));
     }
 
     fn mover(app: &mut App) -> Option<Entity> {
