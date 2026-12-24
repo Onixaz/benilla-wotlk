@@ -4,7 +4,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::occlusion::OcclusionQueries;
-use crate::scene_list::{GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
+use crate::scene_list::{CullFrame, GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
 use crate::view::{ViewDistance, WorldCamera};
 use crate::wmo_portal::{CameraInteriorClaim, SortPortalView, WmoGroupVis};
 
@@ -29,8 +29,8 @@ impl GroupJudge<'_, '_> {
     }
 
     /// Whether the scene draws a building batch: `None` leaves it to its box, for an interior
-    /// group, which the portal walk alone lists (`0x79a260`), and for the viewer's own building,
-    /// whose groups it walks from the inside.
+    /// group a walk lists (`0x79a260`), one from the viewer's groups or from an exterior group the
+    /// cull kept, and for the viewer's own building, whose groups it walks from the inside.
     pub fn verdict(
         &self,
         groups: &mut GroupCulls,
@@ -41,13 +41,24 @@ impl GroupJudge<'_, '_> {
             return None;
         }
         let mut any = Some(false);
+        let frame = CullFrame {
+            view: &frame.0,
+            cull: &frame.1,
+            occlusion: &self.occlusion,
+        };
         for &g in of.groups.iter() {
-            match groups.verdict(of.instance, g, || {
-                self.rooms
-                    .group_cull(of.instance, g, &frame.0, &frame.1, &self.occlusion)
-            }) {
-                GroupCull::Kept(_) => return Some(true),
-                GroupCull::Interior | GroupCull::Unread => any = None,
+            match self.rooms.verdict(of.instance, g, frame, groups) {
+                GroupCull::Kept(_) | GroupCull::Late => return Some(true),
+                GroupCull::Interior => {
+                    if self
+                        .rooms
+                        .room_visit(of.instance, g, None, frame, groups)
+                        .is_some()
+                    {
+                        any = None;
+                    }
+                }
+                GroupCull::Unread => any = None,
                 GroupCull::Cut => {}
             }
         }
