@@ -231,10 +231,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
     ("benilla_app::ui_chat::", "Input"),
-    (
-        "benilla_app::ui_chat::channels::end_session_channels_on_disconnect",
-        "Net",
-    ),
     ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).
@@ -1253,32 +1249,6 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
         f.slot.get(&NodeId::System(key)).copied(),
         Some("Net"),
         "{system} is the poll's"
-    );
-}
-
-/// A dead connection's channel session ends in the poll that sees the drop (`0x401fd0`, from
-/// `0x47dc20` at `0x47f149`): after the packet pass and before the same frame's idle
-/// (`0x47f15b`), so no idle or layer update reads the old roster.
-#[test]
-fn a_dead_connections_channels_end_in_the_poll_ahead_of_the_idle() {
-    let mut app = census_client();
-    let f = frame(&mut app, Update);
-    if !named(&f) {
-        eprintln!("skipped: this build carries no system names");
-        return;
-    }
-    let at = |path: &str| {
-        f.order
-            .iter()
-            .position(|k| f.names[&NodeId::System(*k)] == path)
-            .unwrap_or_else(|| panic!("{path} runs"))
-    };
-    let end = at("benilla_app::ui_chat::channels::end_session_channels_on_disconnect");
-    assert!(at("benilla_app::net::apply::apply_net_updates") < end);
-    assert!(end < at("benilla_app::game_loop::run_idle"));
-    assert_eq!(
-        f.slot.get(&NodeId::System(f.order[end])).copied(),
-        Some("Net")
     );
 }
 

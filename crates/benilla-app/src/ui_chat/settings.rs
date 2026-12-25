@@ -88,8 +88,7 @@ impl Default for Parsed {
 
 /// Render the file as the writer does (`0x4fd300`). `custom` fills the header's `CHANNELS`, custom
 /// channels only: a zone channel travels as its bit. `zone_mask` goes raw into the header and is
-/// ANDed with each window's bits. Both are the durable lists, never the live roster, which the
-/// session end clears before the flush reads it.
+/// ANDed with each window's bits.
 fn render(
     looks: &[ChatWindowLook],
     colors: &[ChatTypeColor],
@@ -476,8 +475,6 @@ pub(crate) fn restore_chat_looks(world: &mut World, script: &mut UiScript) {
         // `Some` is the reference's "chat system ready" flag: the zone walk and the
         // guild-recruitment cascade wait for it.
         channels.zone_mask = Some(mask);
-        // The custom re-join list, seated here, then moved only by a confirmed join or a leave.
-        channels.custom = parsed.joined.clone();
     }
     // The mode line's inline setter: a moved latch is stored and, with the chat ready, a move to
     // 1 runs the cascade (`0x5087b5`-`0x5087dd`).
@@ -554,7 +551,7 @@ pub(crate) fn save_to_account_data(world: &mut World) {
                     render(
                         &script.chat_window_looks(),
                         &script.chat_colors(),
-                        &channels.custom,
+                        &channels.saved_channels(),
                         zone_mask,
                         // AUTO is the latch at 1 alone (`0x4fd392`).
                         script.guild_recruitment_mode() == 1,
@@ -654,7 +651,6 @@ mod tests {
             named,
         ];
         let colors = colors(&[("SAY", [1, 2, 3]), ("CHANNEL7", [4, 5, 6])]);
-        // The mask and the custom list are passed in, not derived from the live roster.
         let custom = vec![super::super::edit::SavedChannel {
             name: "MyChan".into(),
             voice: true,
@@ -805,49 +801,6 @@ POSITION "
             Some(0b01),
             "an explicit leave clears one bit"
         );
-    }
-
-    #[test]
-    fn the_custom_list_moves_on_join_and_explicit_leave_only() {
-        let mut state = super::super::edit::ChannelState {
-            channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
-                benilla_formats::ChatChannelRow {
-                    id: 1,
-                    flags: 0x11,
-                    pattern: "General - %s".into(),
-                    shortcut: "General".into(),
-                },
-            ]),
-            ..Default::default()
-        };
-        state.note_custom_channel_joined("General - Elwynn Forest");
-        assert!(state.custom.is_empty(), "a zone channel travels as its bit");
-        // A temporary join is not saved: the save reads the permanent flag (`0x4fd432`).
-        let super::super::edit::JoinRecord::Claimed(temp) = state.claim_for_join("Temp", 0, 0)
-        else {
-            panic!("claimed");
-        };
-        state.set_join_flags(temp, true, false);
-        state.note_custom_channel_joined("Temp");
-        assert!(state.custom.is_empty(), "a temporary channel is not saved");
-        let super::super::edit::JoinRecord::Claimed(n) = state.claim_for_join("MyChan", 0, 0)
-        else {
-            panic!("claimed");
-        };
-        state.set_join_flags(n, false, true);
-        state.note_custom_channel_joined("MyChan");
-        state.note_custom_channel_joined("mychan");
-        assert_eq!(
-            state
-                .custom
-                .iter()
-                .map(|c| (c.name.as_str(), c.voice, c.number))
-                .collect::<Vec<_>>(),
-            [("MyChan", false, 2)],
-            "once, by name, with the record's voice flag and number (`0x4fd43e`)"
-        );
-        state.note_custom_channel_left("MYCHAN");
-        assert!(state.custom.is_empty(), "an explicit leave drops it");
     }
 
     /// benilla's older one-line rows (no `ADDEDVERSION`), with the back-fill into window 2.
@@ -1096,11 +1049,12 @@ POSITION "
         )
     }
 
-    /// The disconnect clears the live roster a frame before `end_ui_session` flushes, so the
-    /// header's re-join list must come from the durable custom list; the same functions run here.
+    /// The save writes each record in state 0 with no ChannelID and the permanent flag, under its
+    /// number (`0x4fd406`-`0x4fd49d`), so a channel the server refused or took back is not in the
+    /// file, and one that kicked us is, its record untouched (`0x50e658`).
     #[test]
-    fn a_custom_channel_survives_a_logout() {
-        use bevy::ecs::system::RunSystemOnce;
+    fn the_save_writes_the_channels_the_records_hold() {
+        use benilla_protocol::messages::channel_notice as n;
 
         let _l = crate::local_state::test_env::ENV_LOCK
             .lock()
@@ -1120,8 +1074,9 @@ POSITION "
         let mut world = World::new();
         let path = ready_chat_slot(&mut world, &tmp);
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("the character dir");
-        // A file listing one custom channel in the header.
-        let file = "VERSION 5\n\nCHANNELS\nMyChan 1 1\nEND\n\nZONECHANNELS 3\n\n\
+        // The channels the file re-joins at login, at their saved numbers.
+        let file = "VERSION 5\n\nCHANNELS\nMyChan 1 1\nBanned 0 3\nGone 0 4\nKicked 0 6\n\
+             Silent 0 7\nEND\n\nZONECHANNELS 3\n\n\
              COLORS\nEND\n\nWINDOW 1\nSIZE 0\nMESSAGES\nSAY\nEND\n\nCHANNELS\nEND\n\n\
              ZONECHANNELS 3\n\nEND\n";
         std::fs::write(&path, file).expect("seed the file");
@@ -1131,56 +1086,49 @@ POSITION "
         world.init_resource::<crate::ui_script::ReloadUiPending>();
         world.init_resource::<super::super::edit::ChannelState>();
         world.init_resource::<super::super::channels::ZoneChannelWalk>();
-        world.init_resource::<Messages<crate::net::DisconnectedMessage>>();
         world.init_resource::<ChatWindowFile>();
         crate::ui_script::setup_script(&mut world);
         world.insert_resource(roster);
         crate::ui_script::load_ingame_ui_on_world_entry(&mut world);
 
-        // The server confirms the re-join (`YOU_JOINED`) through the real feed arm.
+        // A temporary join, then the server's answers through the real feed arm.
         world.resource_scope(
             |world, mut channels: Mut<super::super::edit::ChannelState>| {
+                let super::super::edit::JoinRecord::Claimed(temp) =
+                    channels.claim_for_join("Temp", 0, 0)
+                else {
+                    panic!("claimed");
+                };
+                channels.set_join_flags(temp, false, false);
                 let mut script = world.non_send_resource_mut::<UiScript>();
                 let mut windows = super::super::frames::ChatWindows::default();
-                let mut e = super::super::event::ChatEvent::text_only(
-                    super::super::event::ChatEventKind::ChannelNotice,
-                    String::new(),
-                );
-                e.channel = "MyChan".into();
-                e.notice = "2".into(); // YOU_JOINED
-                super::super::feed::deliver(&mut script, &mut windows, &mut channels, &mut e);
+                for (notice, channel) in [
+                    (n::YOU_JOINED, "mychan"),
+                    (n::YOU_JOINED, "Temp"),
+                    (n::BANNED, "Banned"),
+                    (n::YOU_JOINED, "Gone"),
+                    (n::YOU_LEFT, "Gone"),
+                    (n::YOU_JOINED, "Kicked"),
+                    (n::PLAYER_KICKED, "Kicked"),
+                ] {
+                    let mut e = super::super::event::ChatEvent::text_only(
+                        super::super::event::ChatEventKind::ChannelNotice,
+                        String::new(),
+                    );
+                    e.channel = channel.into();
+                    e.notice = notice.to_string();
+                    super::super::feed::deliver(&mut script, &mut windows, &mut channels, &mut e);
+                }
             },
         );
-        assert_eq!(
-            world
-                .resource::<super::super::edit::ChannelState>()
-                .number_of("MyChan"),
-            Some(1),
-            "precondition: the channel is joined and numbered"
-        );
-
-        // `/logout`: the disconnect lands in `Update` first…
-        world.write_message(crate::net::DisconnectedMessage::new(
-            "logged out".into(),
-            benilla_protocol::SessionEnd::LoggedOut,
-        ));
-        world
-            .run_system_once(super::super::channels::end_session_channels_on_disconnect)
-            .expect("the disconnect twin runs");
-        assert_eq!(
-            world
-                .resource::<super::super::edit::ChannelState>()
-                .number_of("MyChan"),
-            Some(1),
-            "a logout's disconnect leaves the records to the clear after PLAYER_LEAVING_WORLD"
-        );
-        // …and `OnExit(InWorld)` flushes the dying VM's cache a frame later.
         crate::ui_script::end_ui_session(&mut world);
 
         let on_disk = std::fs::read_to_string(&path).expect("the shutdown wrote the file");
+        // `Silent`'s join is unanswered, its record still in state 1; a custom record keeps the
+        // name its join claimed it under.
         assert!(
-            on_disk.contains("\nCHANNELS\nMyChan 1 1\nEND\n\nZONECHANNELS"),
-            "the custom channel is still in the header's re-join list; file was:\n{on_disk}"
+            on_disk.contains("\nCHANNELS\nMyChan 1 1\nKicked 0 6\nEND\n\nZONECHANNELS"),
+            "the header's re-join list; file was:\n{on_disk}"
         );
 
         drop(world);
