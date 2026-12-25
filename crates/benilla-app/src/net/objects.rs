@@ -105,6 +105,9 @@ pub(crate) struct Scene<'w, 's> {
     driven_moves_created: MessageWriter<'w, super::DrivenCreate>,
     /// The unit we drive.
     embodied: Query<'w, 's, (), With<super::Embodied>>,
+    /// The units on a path, and those a move ended as it was read.
+    walks: Query<'w, 's, (), With<Spline>>,
+    stopped: Query<'w, 's, (), With<SplineStopped>>,
     /// The units whose move waits for their vehicle's anim, off a path (`0x6eb741`-`0x6eb75f`).
     waits: Query<'w, 's, (), (With<crate::vehicle::TransitWait>, Without<Spline>)>,
     /// The transports whose decks a body may ride in their frame.
@@ -999,6 +1002,16 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         if let Some(&e) = sc.index.0.get(&guid).filter(|_| !active) {
             relay_takes_word(e, &sc.remote, &mut sc.modes);
         }
+        // Whether its unit has a path (`+0xbc`), over or not, until a status drops it (`0x6edab2`).
+        let on_path = sc.index.0.get(&guid).is_some_and(|&e| {
+            sc.remote.get(e).map_or_else(
+                |_| {
+                    let path = sc.bodies.get(e).is_ok_and(|b| b.path.is_some());
+                    path || sc.walks.contains(e) || sc.stopped.contains(e)
+                },
+                |rm| rm.relay.on_path,
+            )
+        });
         unit_move(
             guid,
             crate::net::motion::RelayMove {
@@ -1015,6 +1028,7 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 spline_elevation,
             },
             now_ms,
+            on_path,
             &mut sc.commands,
             &sc.index,
             &sc.self_guid,
@@ -1223,12 +1237,16 @@ fn on_monster_move(In(ev): In<SessionEvent>, world: &mut World) {
     let Some(&e) = world.resource::<GuidIndex>().0.get(&guid) else {
         return;
     };
+    // A walk over has faced its unit as it ended (`0x6eb0b0`), before this move does.
+    if world.get::<super::motion::WalkEndFacing>(e).is_some() {
+        let _ = world.run_system_cached(super::motion::apply_walk_end_facing);
+    }
     crate::vehicle::set_exit_voluntary(world, e, exit_voluntary);
     if !crate::vehicle::hold_move(world, e, transport, seat, &ev) {
         // One run at its wait's end flushes nothing (`0x7479bd`).
         crate::player::flush_for_move(world, guid);
-        super::motion::flush_relay(world, e);
-        run_monster_move(world, ev);
+        let cue = super::motion::flush_relay(world, e, true);
+        run_monster_move(world, ev, cue);
     }
 }
 
@@ -1237,15 +1255,15 @@ const GO_FLAG_TRANSPORT: u32 = 0x8;
 
 /// Runs a monster move whole (`0x73c8e0`), at its receipt or at the end of its wait (`0x747990`),
 /// its events fired as a handler's are.
-pub(crate) fn run_monster_move(world: &mut World, ev: SessionEvent) {
-    if let Err(e) = world.run_system_cached_with(take_monster_move, ev) {
+pub(crate) fn run_monster_move(world: &mut World, ev: SessionEvent, cue: bool) {
+    if let Err(e) = world.run_system_cached_with(take_monster_move, (ev, cue)) {
         error!("net: a monster move did not run: {e}");
     }
     crate::ui_script::live::fire_handler_events(world);
 }
 
 fn take_monster_move(
-    In(ev): In<SessionEvent>,
+    In((ev, cue)): In<(SessionEvent, bool)>,
     mut sc: Scene,
     player: Option<Res<crate::player::Player>>,
 ) {
@@ -1386,19 +1404,27 @@ fn take_monster_move(
         let drawn_at = entity
             .and_then(|e| sc.transforms.get(e).ok())
             .map(|t| bevy_to_wow(t.translation));
-        // The move takes the unit off its transport first (`0x73c926` -> `0x98c730`): it stands in the
-        // world where that carried it, faced as its own facing there.
-        let off = bodied.and_then(|e| {
-            let ride = sc.riders.get(e).ok()?;
-            let own = sc.transforms.get(e).ok()?;
+        // Its movement facing in the world: on a transport through that (`0x98c730`), a relayed one's
+        // its body's.
+        let faces = entity.and_then(|e| {
+            let drawn = super::motion::yaw_of(sc.transforms.get(e).ok()?.rotation);
+            let Ok(ride) = sc.riders.get(e) else {
+                let rm = sc.remote.get(e).ok().filter(|_| !sc.walks.contains(e));
+                return Some(rm.map_or(drawn, |rm| rm.orientation));
+            };
             let carrier = sc.index.0.get(&ride.transport_guid);
-            let yaw = carrier
-                .and_then(|&t| sc.transforms.get(t).ok())
-                .map_or_else(
-                    || super::motion::yaw_of(own.rotation),
-                    |t| super::motion::yaw_of(t.rotation) + ride.local_orientation,
-                );
-            Some((own.translation, yaw))
+            let yaw = |t: &Transform| super::motion::yaw_of(t.rotation) + ride.local_orientation;
+            Some(
+                carrier
+                    .and_then(|&t| sc.transforms.get(t).ok())
+                    .map_or(drawn, yaw),
+            )
+        });
+        // The move takes the unit off its transport first (`0x73c926` -> `0x98c730`): it stands in the
+        // world where that carried it.
+        let off = bodied.filter(|&e| sc.riders.contains(e)).and_then(|e| {
+            let own = sc.transforms.get(e).ok()?;
+            Some(own.translation).zip(faces)
         });
         let took = bodied.map(|e| {
             let now = unit_body::now_ms(&sc.real);
@@ -1408,6 +1434,7 @@ fn take_monster_move(
                 Err(_) => seeded.insert(seed_body(
                     e,
                     drawn_at,
+                    sc.walks.contains(e),
                     &sc.remote,
                     &sc.speeds,
                     &sc.transforms,
@@ -1472,6 +1499,8 @@ fn take_monster_move(
             rooted,
             took.map(|(live, _)| live),
             drawn_at,
+            faces,
+            cue,
             &mut sc.commands,
             &sc.index,
             &mut sc.transforms,
@@ -1583,17 +1612,19 @@ fn facing_target(sc: &Scene, facing: MonsterMoveFacing) -> Option<[f32; 3]> {
 }
 
 /// A body for a unit a path reaches with none: where it is drawn, with its relayed flags and
-/// speeds.
+/// speeds. One that `walks` a path is where that has it, on from its last relayed pose.
 fn seed_body(
     e: Entity,
     at: Option<[f32; 3]>,
+    walks: bool,
     remote: &Query<&mut RemoteMotion>,
     speeds: &Query<&mut UnitSpeeds>,
     transforms: &Query<&mut Transform>,
 ) -> UnitBody {
     let rm = remote.get(e).ok();
-    let position = rm.map(|r| r.wow_pos).or(at).unwrap_or_default();
-    let facing = rm.map_or_else(
+    let posed = rm.filter(|_| !walks);
+    let position = posed.map(|r| r.wow_pos).or(at).unwrap_or_default();
+    let facing = posed.map_or_else(
         || {
             transforms
                 .get(e)
@@ -1942,11 +1973,14 @@ fn item_create(
 
 /// A relayed `MSG_MOVE_*`. The mover's replay chain gives the packet a fire-time and the move
 /// waits in the unit's queue for the movement update, which takes it at that time
-/// (`move_remote_units`); the unit's first move places it at once.
+/// (`move_remote_units`); the unit's first move places it at once, and with a path (`on_path`) so
+/// does each until one drops that (`0x6eb775`).
+#[allow(clippy::too_many_arguments)]
 fn unit_move(
     guid: u64,
     mv: crate::net::motion::RelayMove,
     now_ms: f64,
+    on_path: bool,
     commands: &mut Commands,
     index: &GuidIndex,
     self_guid: &SelfGuid,
@@ -1991,13 +2025,13 @@ fn unit_move(
         return;
     };
     // A relayed status drops the unit's spline only without spline-enabled (`0x6eda60`).
-    if !mv
+    let kept = mv
         .flags
-        .intersects(crate::creature_anim::move_flags::SPLINE_ENABLED)
-    {
+        .intersects(crate::creature_anim::move_flags::SPLINE_ENABLED);
+    if !kept {
         commands.entity(e).remove::<Spline>();
     }
-    if let Ok(mut rm) = remote_motion.get_mut(e) {
+    if let Some(mut rm) = remote_motion.get_mut(e).ok().filter(|_| !on_path) {
         // The chain reads the state before this move applies, as the reference times the
         // packet off the live `[esi+0x44]`/`[esi+0x140]`.
         let (flags, queue_empty) = (rm.flags, rm.pending.is_empty());
@@ -2020,14 +2054,19 @@ fn unit_move(
         // The first move seeds the chain and places the unit; the insert is deferred, so the
         // update sees it next frame.
         let mut rm = RemoteMotion::seeded(&mv, now_ms);
-        // The relay now moves the unit, not a path.
-        commands.entity(e).remove::<UnitBody>();
+        // The relay now moves the unit, not a path, and from here, not where an earlier one had it.
+        commands
+            .entity(e)
+            .remove::<(UnitBody, RemoteMotion, RemoteBody)>();
         let fire_ms = rm
             .relay
             .schedule(mv.wire_ms, now_ms, MoveFlags::empty(), true);
         debug_assert_eq!(fire_ms, now_ms, "a seeding packet fires at arrival");
         trace_relay(guid, &mv, &rm.relay, now_ms, 0, RelayOutcome::Seed);
-        apply_move(e, &mv, &mut rm, now_ms, commands, None);
+        rm.relay.on_path = on_path && kept;
+        // Its fire time is its receipt's, past the last update, so the queue runs it (`0x6eb8e0`);
+        // with a path it is taken as it arrives (`0x6eb775`).
+        apply_move(e, &mv, &mut rm, now_ms, commands, None, !on_path);
         write_pose(
             commands,
             transforms,
@@ -2108,7 +2147,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         ent.world_scope(|world| crate::vehicle::mover_disabled(world, guid));
         // A vehicle's disable takes its passengers off (`0x7576e0`).
         if ent.contains::<crate::vehicle::Vehicle>() {
-            ent.world_scope(|world| crate::vehicle::vehicle_disabled(world, guid));
+            let e = ent.id();
+            ent.world_scope(|world| crate::vehicle::vehicle_disabled(world, guid, e));
         }
     }
     ent.remove::<Guid>();
@@ -2137,7 +2177,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
 /// `SMSG_MONSTER_MOVE` or `SMSG_MONSTER_MOVE_TRANSPORT`: settles transport membership, snaps the
 /// facing, then attaches or clears the spline. With a `transport`, `start`, the path and an
 /// `Angle` facing are deck-local and the unit rides as a [`TransportRider`]; without one, a riding
-/// unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`).
+/// unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the unit's
+/// movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
 fn monster_move(
     guid: u64,
     transport: Option<u64>,
@@ -2157,6 +2198,8 @@ fn monster_move(
     rooted: bool,
     body: Option<bool>,
     drawn_at: Option<[f32; 3]>,
+    faces: Option<f32>,
+    cue: bool,
     commands: &mut Commands,
     index: &GuidIndex,
     transforms: &mut Query<&mut Transform>,
@@ -2226,17 +2269,9 @@ fn monster_move(
                 }
             };
             // Boarding, its facing is taken into the transport's frame (`0x6ec400`).
-            let own_yaw = || {
-                transforms
-                    .get(e)
-                    .ok()
-                    .map(|tf| tf.rotation.to_euler(EulerRot::YXZ).0)
-            };
             let held = match riders.get(e) {
                 Ok(r) if r.transport_guid == t => r.local_orientation,
-                _ => own_yaw()
-                    .zip(deck_yaw(t))
-                    .map_or(0.0, |(own, deck)| own - deck),
+                _ => faces.zip(deck_yaw(t)).map_or(0.0, |(own, deck)| own - deck),
             };
             let stood = || match riders.get(e) {
                 Ok(r) if r.transport_guid == t => Some(r.local_pos),
@@ -2259,13 +2294,14 @@ fn monster_move(
                 local_orientation: local_facing.unwrap_or(held),
                 seat,
             };
-            // A monster move's transport change animates a vehicle seat's enter (`0x73c8e0`).
+            // Its transport change animates a vehicle seat's enter (`0x73c8ee`), but behind a teleport
+            // its flush ran (`0x6ecfc5`).
             commands.queue(move |world: &mut World| {
-                crate::vehicle::set_ride(world, e, Some(ride), true);
+                crate::vehicle::set_ride(world, e, Some(ride), cue);
             });
         } else if riders.contains(e) {
             commands.queue(move |world: &mut World| {
-                crate::vehicle::set_ride(world, e, None, true);
+                crate::vehicle::set_ride(world, e, None, cue);
             });
         }
         // Its final facing, set off the transport (`0x73d218`, after `0x73c926`). A following path
@@ -5274,6 +5310,8 @@ mod tests {
                             rooted,
                             None,
                             None,
+                            None,
+                            true,
                             &mut commands,
                             &index,
                             &mut transforms,
@@ -5352,6 +5390,8 @@ mod tests {
                         false,
                         None,
                         None,
+                        None,
+                        true,
                         &mut commands,
                         &index,
                         &mut transforms,
@@ -5406,6 +5446,8 @@ mod tests {
                         false,
                         None,
                         None,
+                        None,
+                        true,
                         &mut commands,
                         &index,
                         &mut transforms,

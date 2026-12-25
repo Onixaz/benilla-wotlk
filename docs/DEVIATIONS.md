@@ -670,3 +670,12 @@ means and records the difference here.
   flush of the queue, by the unit's next monster move, which first stands the unit where the status
   has it.
 - **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.
+
+### A flushed status naming a transport not held: a place on the old one read as the world's
+
+- **12340:** A status, any but a teleport, that names a transport with no object takes its unit off
+  the one it has (`0x6ea378`), fails there (`0x6ea415`) and is not written (`0x6ea9d0`). Nothing
+  turns the unit's place back into the world, so until its next status it stands at its old
+  transport's local place as if that were a world one, near the map's origin.
+- **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
+  a monster move.

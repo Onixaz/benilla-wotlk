@@ -390,7 +390,7 @@ fn carried(
 }
 
 /// [`carried`] with the `World` lent.
-pub(super) fn world_frame(world: &World, unit: Entity) -> Option<(Vec3, f32)> {
+pub(crate) fn world_frame(world: &World, unit: Entity) -> Option<(Vec3, f32)> {
     let read = |e: Entity| {
         Some(Footing::of(
             world.get::<Transform>(e)?,

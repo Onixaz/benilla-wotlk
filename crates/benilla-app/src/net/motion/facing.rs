@@ -113,6 +113,12 @@ impl DisplayFacing {
         }
     }
 
+    /// A walk under way, shown at `yaw`, for a test.
+    #[cfg(test)]
+    pub(crate) fn walk(&mut self, yaw: f32) {
+        (self.moving, self.shown, self.deck) = (true, Some(yaw), None);
+    }
+
     /// The movement facing of a unit standing off any transport, whatever it shows; a moving one's
     /// is the pose's.
     pub(crate) fn raw(&self) -> Option<f32> {
@@ -130,10 +136,15 @@ impl DisplayFacing {
     }
 
     /// The unit's transport changes: the facing it shows, `drawn` in the world, turns into the frame
-    /// of the new one, whose yaw is `to`, or back into the world (`0x715270`).
-    fn change_frame(&mut self, drawn: f32, to: Option<f32>) {
+    /// of the new one, whose yaw is `to`, or back into the world (`0x715270`). Off one it keeps its
+    /// movement facing, which `faces` is in the world (`0x98c730`).
+    fn change_frame(&mut self, drawn: f32, faces: Option<f32>, to: Option<f32>) {
         use std::f32::consts::TAU;
         let shows = self.shown.filter(|_| self.moving).unwrap_or(drawn);
+        if to.is_none() {
+            let was = if self.moving { drawn } else { self.wire };
+            self.wire = faces.unwrap_or(was).rem_euclid(TAU);
+        }
         self.moving = false;
         self.deck = to.map(|frame| (shows - frame).rem_euclid(TAU));
         self.shown = to.is_none().then_some(shows);
@@ -151,12 +162,13 @@ fn governed(world: &World, e: Entity) -> bool {
 }
 
 /// `e`, drawn at `drawn`, changes to the transport or seat whose yaw is `to`, or to none
-/// (`0x6ec5b4`, `0x6ec6bf`). The yaw it shows from here, for one the pump turns; one that walks
-/// goes on showing its path's on a deck.
+/// (`0x6ec5b4`, `0x6ec6bf`), having faced `faces` on the one it leaves. The yaw it shows from here,
+/// for one the pump turns; one that walks goes on showing its path's on a deck.
 pub(crate) fn turn_into_frame(
     world: &mut World,
     e: Entity,
     drawn: f32,
+    faces: Option<f32>,
     to: Option<f32>,
     seat: bool,
 ) -> Option<f32> {
@@ -167,7 +179,7 @@ pub(crate) fn turn_into_frame(
     if state.moving && to.is_some() && !seat {
         return None;
     }
-    state.change_frame(drawn, to);
+    state.change_frame(drawn, faces, to);
     state.deck.zip(to).map(|(d, t)| d + t).or(state.shown)
 }
 

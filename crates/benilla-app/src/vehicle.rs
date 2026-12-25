@@ -44,7 +44,7 @@ pub(crate) use passenger::{
     begin_removals, end_removals, flush_transit_wait, hold_move, leave_seat, party_seat_events,
     set_exit_voluntary, set_ride, vehicle_disabled, Passenger, TransitWait, SEATED,
 };
-pub(crate) use ride::{seat_of, seat_tail, SeatPose, SeatTurns, VehicleSeatLoop};
+pub(crate) use ride::{seat_of, seat_tail, world_frame, SeatPose, SeatTurns, VehicleSeatLoop};
 
 use bevy::prelude::*;
 
@@ -383,7 +383,7 @@ fn on_player_vehicle_data(
         (0, Some(_)) => {
             // Its passengers leave it first (`0x757bbc`).
             commands.queue(move |world: &mut World| {
-                vehicle_disabled(world, guid);
+                vehicle_disabled(world, guid, e);
                 if let Ok(mut unit) = world.get_entity_mut(e) {
                     unit.remove::<Vehicle>();
                 }

@@ -155,8 +155,10 @@ impl TransitStart {
             Some(t) => t.facing,
             None => {
                 let (_, yaw) = super::ride::world_frame(world, unit)?;
+                // Only a vehicle's passenger is read through its ride (`0x717e6e`).
                 shown_there(world, unit)
                     .zip(world.get::<TransportRider>(unit))
+                    .filter(|(_, r)| is_vehicle_transport(r.transport_guid))
                     .map_or(yaw, |(shown, r)| yaw - r.local_orientation + shown)
             }
         };
@@ -376,7 +378,7 @@ pub(crate) fn end_removals(world: &mut World) {
 /// A vehicle's disable (`0x7576e0` at `0x734fd0`) or the loss of its vehicle data (`0x757bbc`):
 /// each rider's transport clears under the server move's cue, which begins its exit. The unit we
 /// drive queues a fall first (`0x75778d`); any other's try fails on its transport (`0x757796`).
-pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64) {
+pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64, held: Entity) {
     let mut riders = world.query_filtered::<(Entity, &TransportRider), With<Guid>>();
     let aboard: Vec<Entity> = riders
         .iter(world)
@@ -387,7 +389,7 @@ pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64) {
         if world.get::<crate::net::Embodied>(unit).is_some() {
             crate::player::queue_fall(world);
         }
-        set_ride(world, unit, None, true);
+        crate::net::leave_transport(world, unit, Some(held), true);
     }
 }
 
@@ -405,6 +407,12 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
         let t = world.get::<Transform>(unit)?;
         Some(super::camera::yaw_of(t))
     };
+    // Its movement facing in the world, off the transport it rides.
+    let faces = |world: &World| {
+        let r = world.get::<TransportRider>(unit)?;
+        let t = world.get::<Transform>(held_unit(world, r.transport_guid)?)?;
+        Some(super::camera::yaw_of(t) + r.local_orientation)
+    };
     let (mut stood, mut shown) = (super::ride::world_frame(world, unit), drawn(world));
     change(world, unit, to, cue);
     // The held move the change ran first may have moved it since (`0x6ec514`).
@@ -412,6 +420,7 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
     if now != held {
         (stood, shown) = (super::ride::world_frame(world, unit), drawn(world));
     }
+    let faced = faces(world);
     let mut e = world.entity_mut(unit);
     match ride {
         Some(r) => e.insert(r),
@@ -429,7 +438,7 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
         let seat = to.is_some_and(|(guid, _)| is_vehicle_transport(guid));
         let shows = shown
             .filter(|_| to.is_none() || frame.is_some())
-            .and_then(|drawn| crate::net::turn_into_frame(world, unit, drawn, frame, seat));
+            .and_then(|drawn| crate::net::turn_into_frame(world, unit, drawn, faced, frame, seat));
         // Off its vehicle it stands where that carried it, faced as it was (`0x6ec56c`).
         if let (Some((at, yaw)), None) = (stood, to) {
             if let Some(mut own) = world.get_mut::<Transform>(unit) {
@@ -798,9 +807,9 @@ pub(crate) fn set_exit_voluntary(world: &mut World, unit: Entity, voluntary: boo
     }
 }
 
-/// Whether the monster move `ev`, onto `transport`'s `seat` or none, is held whole for the
-/// vehicle's own seat anim (`0x74c040`), which then starts. A move held already is dropped with
-/// its wait (`0x74c052`, `0x74c05d`).
+/// Whether the monster move `ev`, onto `transport`'s `seat` or none, is taken here, to be held whole
+/// for the vehicle's own seat anim (`0x74c040`), which then starts. A move held already is dropped
+/// with its wait (`0x74c052`, `0x74c05d`).
 pub(crate) fn hold_move(
     world: &mut World,
     unit: Entity,
@@ -809,16 +818,27 @@ pub(crate) fn hold_move(
     ev: &SessionEvent,
 ) -> bool {
     world.entity_mut(unit).remove::<TransitWait>();
-    let Some((vehicle, slot, entering, (anim, key_bone, fixed))) =
-        seat_anim_ahead(world, unit, transport, seat)
-    else {
+    // None for the ride already held (`0x74bcc2`-`0x74bcd6`).
+    let held = world
+        .get::<TransportRider>(unit)
+        .map(|r| (r.transport_guid, r.seat));
+    if held == transport.map(|t| (t, seat))
+        || seat_anim_ahead(world, unit, transport, seat).is_none()
+    {
         return false;
-    };
-    // The unit's queued moves run ahead of the wait (`0x74c08a`).
+    }
+    // The unit's queued moves run ahead of the wait (`0x74c08a`), with no cue of their own.
     if let Some(guid) = world.get::<Guid>(unit).map(|g| g.0) {
         crate::player::flush_for_move(world, guid);
     }
-    crate::net::flush_relay(world, unit);
+    crate::net::flush_relay(world, unit, false);
+    // Asked again of the seat that leaves it on (`0x74c0be`): with no anim it runs now (`0x74c0cd`).
+    let Some((vehicle, slot, entering, (anim, key_bone, fixed))) =
+        seat_anim_ahead(world, unit, transport, seat)
+    else {
+        crate::net::run_monster_move(world, ev.clone(), true);
+        return true;
+    };
     let now = now_s(world);
     debug!(
         "vehicle: a move of {unit} waits for its vehicle's anim {anim} (bone {key_bone:?}, fixed \
@@ -839,8 +859,8 @@ pub(crate) fn hold_move(
 
 /// `0x74bcb0`: the seat anim a monster move waits on, on the vehicle boarded, by the seat taken, or
 /// on the one left, by the seat left: the vehicle, the slot, whether it enters, and [`vehicle_wait`]'s
-/// answer. None for the ride already held, or on a vehicle with no model to play it (`0x756ca0`);
-/// a vehicle that mirrors the one it rides plays on that one (`0x757000`), which is #1476.
+/// answer. None on a vehicle with no model to play it (`0x756ca0`); a vehicle that mirrors the one
+/// it rides plays on that one (`0x757000`), which is #1476.
 #[allow(clippy::type_complexity)] // one answer, named above
 fn seat_anim_ahead(
     world: &World,
@@ -852,9 +872,6 @@ fn seat_anim_ahead(
         .get::<TransportRider>(unit)
         .map(|r| (r.transport_guid, r.seat));
     let to = transport.map(|t| (t, seat));
-    if ride == to {
-        return None;
-    }
     let entering = transport.is_some_and(is_vehicle_transport);
     let side = boarded(world, if entering { to? } else { ride? })?;
     let row = world
@@ -890,7 +907,7 @@ fn end_wait(world: &mut World, unit: Entity) {
         now_s(world) - wait.start_s
     );
     if let Some(ev) = wait.held {
-        crate::net::run_monster_move(world, *ev);
+        crate::net::run_monster_move(world, *ev, true);
     }
 }
 
@@ -1710,7 +1727,7 @@ mod tests {
             heard(&mut w);
             begin_removals(&mut w);
             w.resource_mut::<GuidIndex>().0.remove(&CART);
-            vehicle_disabled(&mut w, CART);
+            vehicle_disabled(&mut w, CART, cart);
             w.despawn(cart);
             assert!(w.get::<TransportRider>(me).is_none(), "off its transport");
             assert_eq!(state(&w, me), SEATED, "the exit waits");
@@ -1873,7 +1890,7 @@ mod tests {
     /// (`0x74b2bc`): one still in the pre-delay from the ground leaves at once.
     #[test]
     fn a_pre_delay_from_the_ground_does_not_wait_out_a_removal() {
-        let (mut w, me, _) = world();
+        let (mut w, me, cart) = world();
         seat_row(&mut w, |s| {
             s.flags |= 0x1;
             s.enter_speed = 2.0;
@@ -1882,7 +1899,7 @@ mod tests {
         set_ride(&mut w, me, Some(rider(CART, 0)), true);
         assert_eq!(state(&w, me), 1);
         begin_removals(&mut w);
-        vehicle_disabled(&mut w, CART);
+        vehicle_disabled(&mut w, CART, cart);
         assert_eq!(state(&w, me), 0);
     }
 

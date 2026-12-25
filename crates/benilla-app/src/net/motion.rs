@@ -31,10 +31,10 @@ pub(in crate::net) use facing::{face, resolve_facing};
 pub(crate) use modes::ROOT_APPLY_WIPE;
 pub(crate) use modes::{standing_bits, SwimFlyTransition, UnitMoveModes};
 pub(crate) use relay::{PendingMove, RelayMove};
-pub(crate) use remote::flush_relay;
 pub(crate) use remote::jump_seed;
 pub(super) use remote::move_remote_units;
 pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
+pub(crate) use remote::{flush_relay, leave_transport};
 pub(crate) use remote::{RemoteBody, RemoteMotion};
 pub(super) use spline::{
     create_spline, mark_swimming_creatures, monster_move_spline, sample_splines,
