@@ -24,6 +24,7 @@ use crate::net::{
 use crate::transport::TransportRider;
 use crate::vehicle::{is_vehicle_transport, Passenger, Vehicle, VehicleTables, SEATED};
 use benilla_protocol::EntityKind;
+use benilla_world::world_point::{Subject, WorldPoint};
 
 /// The active camera's own world position (`[cam+0x8]`) and facing (`[cam+0x11c]`), used by
 /// `GetPlayerFacing` (`0x60a4ea`), the minimap layer update (`0x57c6fa`) and the minimap draw
@@ -101,6 +102,8 @@ pub(super) struct FollowedUnit<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
     bodies: Query<'w, 's, UnitBody>,
     pivots: Query<'w, 's, &'static CameraPivot>,
+    /// Absent before a world streams, which reads as dry.
+    world: Option<WorldPoint<'w, 's>>,
 }
 
 impl FollowedUnit<'_, '_> {
@@ -179,6 +182,20 @@ impl FollowedUnit<'_, '_> {
         // A morphed player keeps its own body's ceiling (`0x605287`); a rider's rides the mount.
         let ceiling = pivot_ceiling(height.map(|h| h.0), net.kind == EntityKind::Player);
         Some(clamp_pivot(lowered * net.scale, ceiling))
+    }
+
+    /// The surface (Bevy Y) the camera goes by, over the point it orbits: the followed unit's, or the
+    /// driven body's `feet` while it follows no other. It is of the liquid that unit is in: every
+    /// object in the world keeps its own in 12340 (`0x77f1e0`), renewed as it moves (`0x7a1bc0`).
+    pub(super) fn surface(&self, view: &ViewSubject, feet: Vec3) -> Option<f32> {
+        let feet = view.remote.map_or(feet, |v| v.feet);
+        let who = match view.remote {
+            Some(v) if self.driven.single().ok() != Some(v.entity) => Subject::Unit(v.entity),
+            _ => Subject::Player,
+        };
+        let [x, y, z] = benilla_assets::coords::bevy_to_wow(feet);
+        let hit = self.world.as_ref()?.liquid_at(who, [x, y, z])?;
+        Some(feet.y + (hit.surface_z - z))
     }
 
     /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
@@ -451,6 +468,65 @@ mod tests {
             .entity_mut(other)
             .insert(UnitMoveModes(move_flags::CAN_FLY));
         assert!(keeps(&mut world, Some(other), none));
+    }
+
+    /// A unit's body height and the water over it are its own, ours and one looked through alike. An
+    /// object that is no unit has none here, where `0x6049c0` takes `[obj+0xac]` at its scale
+    /// (`0x604a2c`).
+    #[test]
+    fn a_followed_unit_brings_its_own_height_and_water() {
+        use crate::entities::CollisionHeight;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        benilla_world::world_point::init_world_point_resources(&mut world);
+        let mut body = |kind, height| {
+            let net = NetEntity {
+                kind,
+                display_id: Some(1),
+                scale: 1.0,
+            };
+            world.spawn((net, CollisionHeight(height))).id()
+        };
+        let me = body(EntityKind::Player, 1.2144);
+        let other = body(EntityKind::Unit, 4.0);
+        let thing = body(EntityKind::GameObject, 3.0);
+        world.entity_mut(me).insert((Embodied, SelfPlayer));
+        let ask = |world: &mut World, entity: Option<Entity>, y: f32| {
+            let remote = entity.map(|entity| RemoteView {
+                entity,
+                feet: Vec3::Y * y,
+                facing: 0.0,
+            });
+            let view = ViewSubject {
+                remote,
+                ..default()
+            };
+            world
+                .run_system_once(move |unit: FollowedUnit| {
+                    // Our own body stands 20 yd off, where no lake is.
+                    let over = unit.surface(&view, Vec3::new(20.0, y, 0.0));
+                    (unit.collision_height(&view), over)
+                })
+                .unwrap()
+        };
+        assert_eq!(ask(&mut world, None, 0.0), (Some(1.2144), None), "dry");
+        assert_eq!(ask(&mut world, Some(other), 0.0), (Some(4.0), None), "dry");
+        let still = benilla_formats::LiquidKind::Still;
+        benilla_world::world_point::lay_liquid_for_tests(&mut world, still, 5.0);
+        let (height, over) = ask(&mut world, Some(other), 2.0);
+        assert_eq!(height, Some(4.0));
+        assert!((over.expect("in the lake") - 5.0).abs() < 1e-4);
+        // Our own body away from the lake and in it.
+        assert_eq!(ask(&mut world, None, 2.0), (Some(1.2144), None));
+        let over = world
+            .run_system_once(|unit: FollowedUnit| unit.surface(&default(), Vec3::Y * 2.0))
+            .unwrap();
+        assert!((over.expect("in the lake") - 5.0).abs() < 1e-4);
+        // Our own body at a seat's camera point: the water over that point.
+        let (height, over) = ask(&mut world, Some(me), 3.0);
+        assert_eq!(height, Some(1.2144));
+        assert!((over.expect("in the lake") - 5.0).abs() < 1e-4);
+        assert_eq!(ask(&mut world, Some(thing), 2.0).0, None, "no unit");
     }
 
     /// From a seat the vehicle camera says what counts (`0x75a930`), in every state of the

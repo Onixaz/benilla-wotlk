@@ -127,8 +127,7 @@ pub(super) struct DynamicsInput {
     pub(super) tracking_style: super::camera::FollowStyle,
     pub(super) subject: SubjectState,
     pub(super) nearclip: f32,
-    /// The liquid surface over our own feet (Bevy Y), cached by the last movement tick. Unused
-    /// under far sight: the reference reads the watched unit's liquid, absent here.
+    /// The liquid surface over the followed unit's feet (Bevy Y), asked at the seat.
     pub(super) surface_y: Option<f32>,
 }
 
