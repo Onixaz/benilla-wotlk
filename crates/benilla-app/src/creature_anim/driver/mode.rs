@@ -1102,10 +1102,7 @@ pub(super) fn run(
                 }
                 return;
             }
-            // The combat stage hands the parked swing back (`0x71e124`) over a live one:
-            // an event's play parks it again and returns, the base as it is (`0x7387d1`-`0x73880c`); the
-            // base's own end, its bit `0x20` clear (`0x7387af`), plays it on the base (`0x738c92`),
-            // or the anim-kit effect's anim in its place (`0x738db0`).
+            // A parked swing (`0x71e124`): an event parks it again (`0x7387d1`), the base's end plays it (`0x738c92`).
             let swinging = combat_anim(drv, player, tr, anims, catalog);
             let parked_swing = drv
                 .deferred

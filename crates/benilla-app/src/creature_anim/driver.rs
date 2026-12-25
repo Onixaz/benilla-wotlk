@@ -2215,8 +2215,7 @@ fn drive_unit(
                 )
             })
             .flatten();
-        // A play for the torso arms the base's slot too (`0x738dc4`, `0x739555`), where the effect's anim
-        // runs on (`0x738000`) but over what a pick left there, as a held Birth or a fall.
+        // A torso play arms the base's slot too (`0x738dc4`, `0x739555`), save over a pick's own anim (`0x738000`).
         if unseated_kit
             && masked
             && play::kit_on_base(&drv, &tr, &player, anims, id, override_raw, catalog)
@@ -2374,8 +2373,9 @@ fn drive_unit(
             );
             let active = player.play(node);
             active.replay();
-            active.set_repeat(repeat); // a reused node keeps no stale count
-                                       // Nor a stale whiff slow-down; an effect's anim over a seat takes its slot's rate and time.
+            // A reused node keeps no stale count, nor a stale whiff slow-down.
+            active.set_repeat(repeat);
+            // An effect's anim over a seat takes its slot's rate and time.
             let slot = seated_slot.filter(|_| seated == Some(mode::TorsoPlay::Kit));
             let (at, rate) = play::kit_start(slot, id, override_raw, catalog);
             active.set_speed(rate);
@@ -2855,8 +2855,7 @@ fn drive_unit(
             .as_mut()
             .is_some_and(|ov| std::mem::take(&mut ov.lifted));
         let plays = drv.deferred.is_none() && !drv.arm.holds() && !before.refuses(STAND, catalog);
-        // A torso play behind the pass's re-picks came after them (`0x7fec7a`, then `0x73b389`), but a
-        // state kit's own is behind every play.
+        // A torso play came after the pass's re-picks (`0x7fec7a`, `0x73b389`), a state kit's own after every play.
         let behind = kit_seq.is_none_or(|kit| told.max(held).is_some_and(|s| s > kit))
             || pending_recompute.contains_key(&entity);
         if let Some(id) = override_id.filter(|_| plays && !lifted && behind) {

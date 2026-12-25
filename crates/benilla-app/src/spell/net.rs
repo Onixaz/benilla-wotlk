@@ -2029,7 +2029,7 @@ fn spell_start(
             {
                 state = Some(fresh)
             }
-            // Another sent cast's is cleared, one of the same spell and another count (`0x8051a9`) and a trajectory cast's start too (`0x80537d`-`0x805392`).
+            // Another sent cast's is cleared (`0x8051a9`), a trajectory cast's start too (`0x80537d`-`0x805392`).
             Some(held) if held.hidden => {
                 replaced = true;
                 state = None;

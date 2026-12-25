@@ -742,7 +742,7 @@ fn control_body(
         // The input's started bits and the auto-move's, which the stand reads.
         let moving = player.synced.moving() || player.auto_forward;
         let turned = player.synced.turning() || player.auto_turning;
-        // The stand state and the sheath toggle, which interlock; returns the committed stand.
+        // The stand state and the sheath toggle, which interlock.
         posture::update(
             &mut player,
             &body,
