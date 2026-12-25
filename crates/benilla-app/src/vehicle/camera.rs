@@ -626,6 +626,7 @@ pub(super) fn feed_vehicle_camera(
             Option<&CameraPivot>,
             Option<&NetEntity>,
             Option<&super::passenger::Transit>,
+            Option<&crate::entities::CollisionHeight>,
             Has<crate::net::Embodied>,
         ),
         With<SelfPlayer>,
@@ -658,7 +659,8 @@ pub(super) fn feed_vehicle_camera(
     let (Some(limit), Some(mut zoom), Some(mut focus)) = (limit, zoom, focus) else {
         return;
     };
-    let Ok((own, own_tf, passenger, own_pivot, own_net, transit, own_embodied)) = me.single()
+    let Ok((own, own_tf, passenger, own_pivot, own_net, transit, own_height, own_embodied)) =
+        me.single()
     else {
         return;
     };
@@ -850,7 +852,8 @@ pub(super) fn feed_vehicle_camera(
         .filter(|&(_, at)| at != mover_at)
         .and_then(|(entity, feet)| {
             let (tf, pivot, net, ceiling, embodied) = if entity == own {
-                (own_tf, own_pivot, own_net, f32::INFINITY, own_embodied)
+                let ceiling = crate::player::pivot_ceiling(own_height.map(|h| h.0), true);
+                (own_tf, own_pivot, own_net, ceiling, own_embodied)
             } else {
                 let (tf, pivot, net, height, embodied) = units.get(entity).ok()?;
                 // A vehicle is a camera target under its unit ceiling (`0x718080`).
