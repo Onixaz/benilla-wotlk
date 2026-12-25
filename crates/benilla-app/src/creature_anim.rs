@@ -1667,7 +1667,12 @@ impl AnimDriver {
         tr: &bevy::animation::transition::AnimationTransitions,
         anims: &ModelAnimations,
     ) -> Option<u16> {
-        self.torso_clip(tr, anims).map(|c| c.anim_id)
+        // By the id asked for, not its fallback (`0x826862`).
+        let asked = match self.overlay {
+            Some(ov) => Some(ov.id),
+            None => self.arm.asked_base(),
+        };
+        asked.or_else(|| Some(self.torso_clip(tr, anims)?.anim_id))
     }
 
     /// The requested `(base, masked overlay)` ids, for the inspector.

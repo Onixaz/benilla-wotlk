@@ -15,11 +15,11 @@ use super::super::{
     MovementState, Repick, Wielded,
 };
 use super::play::{
-    apply_direction, base_keeps_time, base_play_id, enter_special, kit_override_id,
-    kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
-    play_clip, play_requested, roll_loop, HoldEnd,
+    apply_direction, base_play_id, enter_special, kit_on_base, kit_override_id, kit_override_raw,
+    leave_special, oneshot_finished, override_applies, override_loops, play, play_clip,
+    play_requested, roll_loop, seek_base, HoldEnd, KitBase,
 };
-use super::{set_sheath, transplant_down, transplant_up, unset_key_bone};
+use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
 
 /// The per-frame facts the mode machine reads, computed by [`super::drive_animations`] first.
 #[derive(Clone, Copy)]
@@ -667,7 +667,7 @@ pub(super) fn run(
     if let Some(id) = seat_left.flatten().filter(|_| !mounted) {
         if !drv.arm.refuses(id, catalog) {
             play_requested(
-                &mut drv.arm,
+                drv,
                 tr,
                 player,
                 anims,
@@ -677,7 +677,6 @@ pub(super) fn run(
                 1.0,
                 catalog,
                 rng,
-                &mut drv.loop_window,
                 override_id,
                 override_raw,
             );
@@ -722,7 +721,7 @@ pub(super) fn run(
                 // Hold: the kick keeps playing; the gait recompute waits at its end.
             } else if special != Some(sp) {
                 drv.mode = leave_special(
-                    &mut drv.arm,
+                    drv,
                     sp,
                     special,
                     moving,
@@ -734,8 +733,6 @@ pub(super) fn run(
                     anims,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
-                    &mut drv.frozen,
                     override_id,
                     override_raw,
                     past_landing,
@@ -780,7 +777,7 @@ pub(super) fn run(
         Mode::Looping(sp) => {
             if special != Some(sp) {
                 drv.mode = leave_special(
-                    &mut drv.arm,
+                    drv,
                     sp,
                     special,
                     moving,
@@ -792,8 +789,6 @@ pub(super) fn run(
                     anims,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
-                    &mut drv.frozen,
                     override_id,
                     override_raw,
                     past_landing,
@@ -804,7 +799,7 @@ pub(super) fn run(
             // The jump landing (39/187), a freely overwritten pick.
             if let Some(sp) = special {
                 drv.mode = enter_special(
-                    &mut drv.arm,
+                    drv,
                     sp,
                     relaxed,
                     tr,
@@ -812,7 +807,6 @@ pub(super) fn run(
                     anims,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
                     override_id,
                     override_raw,
                 );
@@ -859,11 +853,11 @@ pub(super) fn run(
                         Some(next) => next.enter(),
                         None => select::jump_land_pick(&landing, walk).unwrap_or(select::RUN),
                     };
-                    transplant_up(drv, player, tr, anims, entity, id, request, &split);
+                    transplant_up(drv, player, tr, anims, catalog, entity, id, request, &split);
                 }
                 drv.mode = if let Some(sp) = under {
                     leave_special(
-                        &mut drv.arm,
+                        drv,
                         sp,
                         special,
                         moving,
@@ -875,15 +869,13 @@ pub(super) fn run(
                         anims,
                         catalog,
                         rng,
-                        &mut drv.loop_window,
-                        &mut drv.frozen,
                         override_id,
                         override_raw,
                         past_landing,
                     )
                 } else if let Some(sp) = special {
                     enter_special(
-                        &mut drv.arm,
+                        drv,
                         sp,
                         relaxed,
                         tr,
@@ -891,7 +883,6 @@ pub(super) fn run(
                         anims,
                         catalog,
                         rng,
-                        &mut drv.loop_window,
                         override_id,
                         override_raw,
                     )
@@ -940,7 +931,17 @@ pub(super) fn run(
                     }
                     if !falls && select::gait_is_locomotion(&picked, walk) && !casting_over_movement
                     {
-                        transplant_up(drv, player, tr, anims, entity, id, select::RUN, &split);
+                        transplant_up(
+                            drv,
+                            player,
+                            tr,
+                            anims,
+                            catalog,
+                            entity,
+                            id,
+                            select::RUN,
+                            &split,
+                        );
                     }
                 }
                 drv.mode = Mode::Gait;
@@ -970,7 +971,7 @@ pub(super) fn run(
             // A landing plays its anim over any base (`0x73d387`, `0x73d3c1`).
             if touchdown && special.is_none() && !mounted && seat_pose.is_none() {
                 drv.mode = leave_special(
-                    &mut drv.arm,
+                    drv,
                     select::Special::Fall,
                     None,
                     moving,
@@ -982,8 +983,6 @@ pub(super) fn run(
                     anims,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
-                    &mut drv.frozen,
                     override_id,
                     override_raw,
                     past_landing,
@@ -1015,7 +1014,7 @@ pub(super) fn run(
                 arc_start && matches!(sp, select::Special::Jump | select::Special::Fall)
             }) {
                 drv.mode = enter_special(
-                    &mut drv.arm,
+                    drv,
                     sp,
                     relaxed,
                     tr,
@@ -1023,7 +1022,6 @@ pub(super) fn run(
                     anims,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
                     override_id,
                     override_raw,
                 );
@@ -1068,7 +1066,7 @@ pub(super) fn run(
                     drv.gait = Some(id);
                 } else if !drv.arm.refuses(select::FALL, catalog) {
                     drv.mode = enter_special(
-                        &mut drv.arm,
+                        drv,
                         select::Special::Fall,
                         relaxed,
                         tr,
@@ -1076,7 +1074,6 @@ pub(super) fn run(
                         anims,
                         catalog,
                         rng,
-                        &mut drv.loop_window,
                         override_id,
                         override_raw,
                     );
@@ -1086,20 +1083,19 @@ pub(super) fn run(
                 }
                 return;
             }
-            // The combat stage hands the parked swing back (`0x71e124`) over a live one on the torso:
+            // The combat stage hands the parked swing back (`0x71e124`) over a live one:
             // an event's play parks it again and returns, the base as it is (`0x7387d1`-`0x73880c`); the
-            // base's own end, its bit `0x20` clear (`0x7387af`), plays it on the base (`0x738c92`).
-            let torso_swing = drv
-                .overlay
-                .filter(|ov| select::is_combat_anim(ov.id))
-                .and_then(|ov| player.animation_mut(ov.node))
-                .filter(|a| !a.is_finished());
+            // base's own end, its bit `0x20` clear (`0x7387af`), plays it on the base (`0x738c92`),
+            // or the anim-kit effect's anim in its place (`0x738db0`).
+            let swinging = combat_anim(drv, player, tr, anims, catalog);
             let parked_swing = drv
                 .deferred
                 .filter(|_| parked && !claimed && !mounted && seat_pose.is_none());
-            if let Some((swing, active)) = parked_swing.zip(torso_swing) {
+            if let Some((swing, (_, node))) = parked_swing.zip(swinging) {
                 if drv.gait.is_some() && asked {
-                    active.set_speed(2.0);
+                    if let Some(active) = player.animation_mut(node) {
+                        active.set_speed(2.0);
+                    }
                 } else if !drv.arm.refuses(swing, catalog) {
                     drv.deferred = None;
                     play(
@@ -1117,7 +1113,7 @@ pub(super) fn run(
                         &mut drv.loop_window,
                     );
                     drv.mode = Mode::Swing {
-                        id: swing,
+                        id: base(swing),
                         under: None,
                     };
                     drv.gait = None;
@@ -1142,7 +1138,7 @@ pub(super) fn run(
             });
             if let Some(sp) = held_pose {
                 play_requested(
-                    &mut drv.arm,
+                    drv,
                     tr,
                     player,
                     anims,
@@ -1152,7 +1148,6 @@ pub(super) fn run(
                     1.0,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
                     override_id,
                     override_raw,
                 );
@@ -1160,7 +1155,7 @@ pub(super) fn run(
                 drv.gait = None;
             } else if let Some(sp) = special.filter(|_| !claimed && !settled) {
                 drv.mode = enter_special(
-                    &mut drv.arm,
+                    drv,
                     sp,
                     relaxed,
                     tr,
@@ -1168,7 +1163,6 @@ pub(super) fn run(
                     anims,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
                     override_id,
                     override_raw,
                 );
@@ -1378,11 +1372,11 @@ pub(super) fn run(
                     let dir = resolved(anims, id, catalog);
                     anims.find(dir.id).map(|c| (c, dir))
                 });
-                // An override anim already on the base sequence keeps its time (`0x71e4ce`-
-                // `0x71e4da`), compared on the kit's raw anim (`0x71e4d0`-`0x71e4d5`), so
-                // re-entering Gait over it does not re-arm it.
-                let kit_kept = kit_pick
-                    && override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw));
+                // An override anim already on the base runs on (`0x738000`), so re-entering Gait over
+                // it does not re-arm it.
+                let kit_base =
+                    kit_pick.then(|| kit_on_base(drv, tr, player, anims, target, override_raw));
+                let kit_kept = kit_base == Some(KitBase::Runs);
                 if drv.gait == Some(target) || kit_kept {
                     // Already armed; the per-frame rate write keeps its rate.
                     if kit_kept {
@@ -1439,6 +1433,9 @@ pub(super) fn run(
                             .zip(hold_down.map(|(_, at)| at))
                         {
                             active.seek_to(at);
+                        }
+                        if let Some(KitBase::From(at)) = kit_base {
+                            seek_base(tr, player, at);
                         }
                         drv.gait = Some(target);
                     }
@@ -1503,11 +1500,14 @@ pub(super) fn play_direct_base(
     if drv.arm.refuses(requested, catalog) {
         return;
     }
-    // A live override already on the base sequence keeps its time (`0x71e4ce`-`0x71e4da`),
-    // compared on the kit's raw anim (`0x71e4d0`-`0x71e4d5`); a fresh one plays with its
+    // A live override already on the base runs on (`0x738000`); a fresh one plays with its
     // sequence's own loop flag.
     let overridden = override_applies(requested, override_id, catalog);
-    if !(overridden && override_raw.is_some_and(|raw| base_keeps_time(tr, player, anims, raw))) {
+    let on_base = match overridden {
+        true => kit_on_base(drv, tr, player, anims, target, override_raw),
+        false => KitBase::From(0.0),
+    };
+    if let KitBase::From(at) = on_base {
         let looping = overridden && override_loops(anims, target, catalog, false);
         play(
             &mut drv.arm,
@@ -1523,6 +1523,7 @@ pub(super) fn play_direct_base(
             rng,
             &mut drv.loop_window,
         );
+        seek_base(tr, player, at);
     }
     drv.mode = Mode::Gait;
     drv.gait = Some(target);

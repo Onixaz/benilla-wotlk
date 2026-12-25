@@ -50,7 +50,7 @@ mod wound;
 pub(super) use grip::drive_hand_grip;
 use play::{
     apply_direction, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished, play_clip,
-    roll_loop, roll_oneshot, Bone,
+    roll_loop, roll_oneshot, Bone, KitBase,
 };
 use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge, WoundTurn};
 
@@ -95,8 +95,8 @@ enum Arm {
     KitDone,
 }
 
-/// The live one-shot the combat fast path tests: the key bone's clip, else bone 0's. An anim-kit
-/// effect's anim on the key bone is none, as it plays there while the effect lasts.
+/// The live one-shot a missile's release and a parked swing wait on: the key bone's clip, else bone 0's.
+/// An anim-kit effect's anim on the key bone is none, as it plays there while the effect lasts.
 fn live_oneshot(
     drv: &AnimDriver,
     player: &AnimationPlayer,
@@ -127,19 +127,52 @@ fn armed_id(
     tr: &AnimationTransitions,
     anims: &ModelAnimations,
 ) -> Option<u16> {
+    armed_anim(drv, player, tr, anims).map(|(id, _)| id)
+}
+
+/// [`armed_id`] with the node that plays it.
+fn armed_anim(
+    drv: &AnimDriver,
+    player: &AnimationPlayer,
+    tr: &AnimationTransitions,
+    anims: &ModelAnimations,
+) -> Option<(u16, AnimationNodeIndex)> {
     let running = |n| player.animation(n).is_some_and(|a| !a.is_finished());
     if let Some(ov) = drv.overlay.filter(|ov| running(ov.node)) {
-        return Some(ov.id);
+        return Some((ov.id, ov.node));
     }
     let node = tr.get_main_animation().filter(|&n| running(n))?;
-    // The clip's own id only when the mode holds no requested id.
-    drv.active_anim().or_else(|| {
-        anims
-            .clips
-            .iter()
-            .find(|c| c.node == node)
-            .map(|c| c.anim_id)
-    })
+    // The clip's own id only when nothing says what was asked for.
+    let id = drv.arm.asked_base().or_else(|| {
+        let clip = anims.clips.iter().find(|c| c.node == node);
+        drv.active_anim().or(clip.map(|c| c.anim_id))
+    })?;
+    Some((id, node))
+}
+
+/// The melee anim a swing parks behind (`0x7387be`-`0x7387d1`), an anim-kit effect's too: the
+/// torso's while anything plays there, else the base's (`0x738795`-`0x7387b6`).
+fn combat_anim(
+    drv: &AnimDriver,
+    player: &AnimationPlayer,
+    tr: &AnimationTransitions,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+) -> Option<(u16, AnimationNodeIndex)> {
+    armed_anim(drv, player, tr, anims)
+        .filter(|&(id, _)| select::is_combat_anim(select::behavior_of(id, catalog)))
+}
+
+/// Whether the base anim at `node` is one a re-pick of this pass `cut`, which an anim-kit effect's own
+/// anim outlasts (`0x738000`).
+fn cut_base(
+    drv: &AnimDriver,
+    cut: bool,
+    node: AnimationNodeIndex,
+    override_id: Option<u16>,
+) -> bool {
+    cut && drv.overlay.is_none_or(|ov| ov.node != node)
+        && (override_id.is_none() || drv.arm.asked_base() != override_id)
 }
 
 /// Whether a one-shot is live on the unit; the missile queue polls it to launch a missile whose
@@ -269,6 +302,7 @@ fn transplant_up(
     player: &mut AnimationPlayer,
     tr: &AnimationTransitions,
     anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
     entity: Entity,
     id: u16,
     request: u16,
@@ -277,10 +311,13 @@ fn transplant_up(
     let live = drv
         .overlay
         .filter(|ov| player.animation(ov.node).is_some_and(|a| !a.is_finished()));
-    if live.is_some_and(|ov| select::lift_splits(request, ov.id, split))
+    // By BehaviorID (`0x71d5b1`, `0x71d3a1`).
+    let behavior = select::behavior_of(id, catalog);
+    let playing = |ov: Overlay| select::behavior_of(ov.id, catalog);
+    if live.is_some_and(|ov| select::lift_splits(request, playing(ov), split))
         || split.seated_lower && drv.overlay.is_some()
         || drv.arm.whole_body()
-        || !(select::is_cast_anim(id) || select::is_combat_anim(id))
+        || !(select::is_cast_anim(behavior) || select::is_combat_anim(behavior))
     {
         return false;
     }
@@ -333,7 +370,7 @@ fn transplant_up(
         kit: false,
         lifted: live.is_none(),
     });
-    drv.arm.arm(Bone::Key, id, None);
+    drv.arm.arm(Bone::Key, id, catalog);
     if benilla_assets::trace::enabled() {
         benilla_assets::trace::line(
             "fct",
@@ -345,7 +382,8 @@ fn transplant_up(
 
 /// The anim-kit effect's anim `id` on a torso whose anim is live, at a base play (`0x71e528`-`0x71e58c`),
 /// or ended (`0x737ead`), for its rolled passes: one already there runs on (`0x738000`), and a live
-/// torso that plays the kit's `raw` anim hands on its time (`0x71e54a`).
+/// torso that plays the kit's `raw` anim hands on its time (`0x71e54a`). `None` on a free torso, else
+/// whether the anim was armed.
 #[allow(clippy::too_many_arguments)]
 fn lay_kit_on_torso(
     drv: &mut AnimDriver,
@@ -356,32 +394,21 @@ fn lay_kit_on_torso(
     id: u16,
     raw: Option<u16>,
     ended: bool,
-) -> bool {
-    let Some(ov) = drv.overlay else {
-        return false;
-    };
+) -> Option<bool> {
+    let ov = drv.overlay?;
     let live = player
         .animation(ov.node)
         .filter(|a| !ended && !a.is_finished());
     if live.is_none() && !ended {
-        return false;
+        return None;
     }
     if !ended && ov.id == id {
-        return true;
+        return Some(false);
     }
-    let at = live.map(|a| a.seek_time()).filter(|_| {
-        anims
-            .clips
-            .iter()
-            .any(|c| c.upper_node == Some(ov.node) && Some(c.anim_id) == raw)
-    });
+    let at = live.map(|a| a.seek_time()).filter(|_| Some(ov.id) == raw);
     let dir = resolved(anims, id, catalog);
-    let Some((c, repeat)) = anims.find(dir.id).map(|h| roll_oneshot(anims, h, rng)) else {
-        return false;
-    };
-    let Some(node) = c.upper_node else {
-        return false;
-    };
+    let (c, repeat) = anims.find(dir.id).map(|h| roll_oneshot(anims, h, rng))?;
+    let node = c.upper_node?;
     evict_torso_wound(drv, player);
     let again = ov.node == node;
     if !again {
@@ -414,7 +441,7 @@ fn lay_kit_on_torso(
     } else {
         drv.arm.arm(Bone::Key, id, catalog);
     }
-    true
+    Some(true)
 }
 
 /// `request` asked of bone 0 over a live one-shot on the key bone that goes down for it
@@ -1938,6 +1965,8 @@ fn drive_unit(
         && drv.deferred.is_some()
         && !falls
         && live_oneshot(&drv, &player, &tr, anims, catalog).is_none()
+        // Behind an anim-kit effect's melee anim it would only park again.
+        && combat_anim(&drv, &player, &tr, anims, catalog).is_none()
     {
         requests.extend(
             drv.deferred
@@ -2027,8 +2056,8 @@ fn drive_unit(
                 if drv.arm.locked() || (cast_outranks && drv.arm.latch().is_some()) {
                     continue;
                 }
-                let swing = live_oneshot(&drv, &player, &tr, anims, catalog)
-                    .filter(|&(cur, _)| fights && select::is_combat_anim(cur));
+                let swing = combat_anim(&drv, &player, &tr, anims, catalog)
+                    .filter(|&(_, node)| fights && !cut_base(&drv, cut, node, override_id));
                 // The enter picks the running swing again (`0x71e0ff`-`0x71e117`), any other pick a
                 // parked one (`0x71e124`): either is parked over it at twice its rate (`0x7387d1`).
                 if let Some((cur, node)) = swing.filter(|_| enters || drv.deferred.is_some()) {
@@ -2054,6 +2083,7 @@ fn drive_unit(
                             &mut player,
                             &tr,
                             anims,
+                            catalog,
                             entity,
                             id,
                             select::RUN,
@@ -2084,22 +2114,25 @@ fn drive_unit(
         }
         // The combat fast path: a combat clip over a live combat clip is not armed; the current
         // clip's rate doubles (op6 2.0) and the request parks in `+0xd60`.
-        if let Some((cur, node)) = live_oneshot(&drv, &player, &tr, anims, catalog) {
-            if select::is_combat_anim(cur) && select::is_combat_anim(id) {
-                if let Some(active) = player.animation_mut(node) {
-                    active.set_speed(2.0);
-                }
-                drv.deferred = Some(id);
-                if benilla_assets::trace::enabled() {
-                    benilla_assets::trace::line(
-                        "fct",
-                        &format!(
-                            "anim fastpath unit={entity} cur={cur} req={id} (cur 2x, req deferred)"
-                        ),
-                    );
-                }
-                continue;
+        if let Some((cur, node)) =
+            combat_anim(&drv, &player, &tr, anims, catalog).filter(|&(_, node)| {
+                select::is_combat_anim(select::behavior_of(id, catalog))
+                    && !cut_base(&drv, cut, node, override_id)
+            })
+        {
+            if let Some(active) = player.animation_mut(node) {
+                active.set_speed(2.0);
             }
+            drv.deferred = Some(id);
+            if benilla_assets::trace::enabled() {
+                benilla_assets::trace::line(
+                    "fct",
+                    &format!(
+                        "anim fastpath unit={entity} cur={cur} req={id} (cur 2x, req deferred)"
+                    ),
+                );
+            }
+            continue;
         }
         // A normal arm clears the cache.
         drv.deferred = None;
@@ -2159,19 +2192,52 @@ fn drive_unit(
         let masked = masked && route_id != STAND;
         // The override takes the base's slot and a live torso's (`0x71e4c7`-`0x71e58c`), so nothing goes
         // down; a free torso takes the request (`0x71e52c`).
+        let laid = unseated_kit
+            .then(|| {
+                lay_kit_on_torso(
+                    &mut drv,
+                    &mut player,
+                    anims,
+                    catalog,
+                    rng,
+                    id,
+                    override_raw,
+                    false,
+                )
+            })
+            .flatten();
+        // A play for the torso arms the base's slot too (`0x738dc4`, `0x739555`), where the effect's anim
+        // runs on (`0x738000`) but over what a pick left there, as a held Birth or a fall.
         if unseated_kit
-            && lay_kit_on_torso(
+            && masked
+            && play::kit_on_base(&drv, &tr, &player, anims, id, override_raw) != KitBase::Runs
+        {
+            mode::play_direct_base(
                 &mut drv,
+                &mut tr,
                 &mut player,
                 anims,
                 catalog,
                 rng,
-                id,
+                requested,
+                override_id,
                 override_raw,
-                false,
-            )
-            && masked
-        {
+                anim_tier,
+            );
+            if special.is_some() {
+                drv.mode = Mode::Swing { id, under: special };
+                drv.gait = None;
+            }
+            cut = false;
+            base_seq = Some(seq);
+            base_played = true;
+        }
+        if let Some(armed) = laid.filter(|_| masked) {
+            // The play ends in the hand items' update by the torso's anim (`0x739585`, `0x7381a4`).
+            masked_played |= armed;
+            kit_seq = Some(seq);
+            played_oneshot = Some(id);
+            oneshot_keeps = keeps;
             continue;
         }
         let overridden = overridden && !(unseated_kit && masked);
@@ -2208,13 +2274,10 @@ fn drive_unit(
         });
         let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
             && !oneshot_finished(&player, anims, id, catalog);
-        // `0x71e400` copies the current sequence info first (`0x71e4ce`) and compares its id with
-        // the kit's raw anim (`0x71e4d0`-`0x71e4d5`) before any resolve, zeroing its time on a
-        // mismatch (`0x71e4da`), so an override already on the base keeps its clock; a model
-        // lacking the kit's anim restarts its fallback on every base play (12340 bug, kept).
-        let kept_override = overridden
-            && !masked
-            && override_raw.is_some_and(|raw| play::base_keeps_time(&tr, &player, anims, raw));
+        // An override already on the base runs on (`0x738000`), on a model that lacks its anim too.
+        let kit_base = (overridden && !masked)
+            .then(|| play::kit_on_base(&drv, &tr, &player, anims, id, override_raw));
+        let kept_override = kit_base == Some(KitBase::Runs);
         // A precast hold is the base's gait, or its start (`0x738000`).
         let hold_live = precast_kind.is_some()
             && !masked
@@ -2350,6 +2413,9 @@ fn drive_unit(
                     catalog,
                 );
                 apply_direction(&mut player, c, dir, 1.0);
+                if let Some(KitBase::From(at)) = kit_base {
+                    play::seek_base(&tr, &mut player, at);
+                }
             }
             if gaits {
                 if !held {
@@ -2749,8 +2815,12 @@ fn drive_unit(
             .as_mut()
             .is_some_and(|ov| std::mem::take(&mut ov.lifted));
         let plays = drv.deferred.is_none() && !drv.arm.holds() && !before.refuses(STAND, catalog);
-        if let Some(id) = override_id.filter(|_| plays && !lifted) {
-            lay_kit_on_torso(
+        // A torso play behind the pass's re-picks came after them (`0x7fec7a`, then `0x73b389`), but a
+        // state kit's own is behind every play.
+        let behind = kit_seq.is_none_or(|kit| told.max(held).is_some_and(|s| s > kit))
+            || pending_recompute.contains_key(&entity);
+        if let Some(id) = override_id.filter(|_| plays && !lifted && behind) {
+            let laid = lay_kit_on_torso(
                 &mut drv,
                 &mut player,
                 anims,
@@ -2760,6 +2830,12 @@ fn drive_unit(
                 override_raw,
                 false,
             );
+            // The hand items follow the torso's new anim (`0x739585`, `0x7381a4`).
+            if laid == Some(true) {
+                masked_played = true;
+                played_oneshot = Some(id);
+                oneshot_keeps = false;
+            }
         }
     }
     // A state change picks (`0x748e58`), as the base's own end does (`0x73ba72`).
@@ -2826,12 +2902,8 @@ fn drive_unit(
                 // A cast-hold loop: the hold block below owns its release, but for a kit's anim, which
                 // its own pass end gives way to.
                 override_id.is_some() && state.is_none_or(|a| a.completions() >= ov.passes)
-            } else if !ov.kit && find_resolved(anims, ov.id, catalog).is_some_and(|c| c.looping) {
-                // A hold-less looping clip (a kit's eat/drink) releases on movement; the
-                // reference's release for this case is untraced. A Special does not release it:
-                // a jump is a bone-0 play and leaves the key bone alone.
-                moving && !drv.arm.closed()
             } else {
+                // A looping anim's end too, at its rolled passes (`0x832076`, `0x73be95`).
                 state.is_none_or(|a| a.is_finished())
             };
             let ends = done && !drv.arm.frozen;
@@ -2846,7 +2918,8 @@ fn drive_unit(
                     id,
                     override_raw,
                     true,
-                );
+                )
+                .is_some();
             }
             if done && !torso_kit {
                 // Freeze on the final frame: the snapshot clamps to `seq.end`.

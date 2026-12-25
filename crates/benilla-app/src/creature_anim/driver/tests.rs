@@ -5738,7 +5738,6 @@ mod routing {
     /// argument), not the clip a fallback plays: Stand runs on bone 0 while 68 is the requested id.
     #[test]
     fn the_armed_id_is_the_requested_one_not_the_fallback_clip() {
-        use super::super::super::select::Mode;
         let mut app = app();
         let unit = spawn(&mut app, model(vec![clip(0, 1, true)]), 0);
         app.update();
@@ -5756,10 +5755,8 @@ mod routing {
             .entity_mut(unit)
             .get_mut::<AnimDriver>()
             .unwrap()
-            .mode = Mode::Swing {
-            id: CHEER,
-            under: None,
-        };
+            .arm
+            .arm(super::super::play::Bone::Base, CHEER, None);
         assert_eq!(armed(&app), Some(CHEER), "the requested id, not clip 0");
     }
 
@@ -5810,10 +5807,8 @@ mod routing {
             .entity_mut(rider)
             .get_mut::<AnimDriver>()
             .unwrap()
-            .mode = Mode::Swing {
-            id: SHUFFLE,
-            under: None,
-        };
+            .arm
+            .arm(super::super::play::Bone::Base, SHUFFLE, None);
         send(&mut app, true);
         assert_eq!(child_mode(&app), Mode::Gait, "not forwarded to the mount");
     }
@@ -6523,7 +6518,7 @@ fn push_kit(app: &mut App, unit: Entity, stage: u8) {
 
 /// `0x73b38e`: a stage-0 kit holds its anim as the special idle while either bone plays it, and
 /// it goes once neither does (`0x73bc81`): a full-body EmoteTalk leaves the torso eating, the eat
-/// loop's release on movement ends it.
+/// loop's own end (`0x73be95`) ends it.
 #[test]
 fn a_stage_0_kit_latches_its_anim_until_the_body_plays_another() {
     let mut app = app();
@@ -6554,11 +6549,9 @@ fn a_stage_0_kit_latches_its_anim_until_the_body_plays_another() {
         Some(61),
         "the torso still eats"
     );
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        speed: 2.5,
-        flags: move_flags::FORWARD,
-        ..Default::default()
-    });
+    let eats = drv_of(&app, unit).overlay.unwrap().node;
+    let mut e = app.world_mut().entity_mut(unit);
+    e.get_mut::<AnimationPlayer>().unwrap().stop(eats);
     for _ in 0..3 {
         app.update();
     }
@@ -9750,13 +9743,12 @@ fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
     }
 }
 
-/// `0x71e400` compares the playing base sequence's id with the kit's raw anim
-/// (`0x71e4d0`-`0x71e4d5`) before `0x1000000` and the resolve, zeroing its time on a mismatch
-/// (`0x71e4da`), so a non-raw kit whose anim the model lacks restarts its fallback at time 0 on
-/// every base play.
+/// The bone keeps the id asked for (`0x832d6e`-`0x832d75`), which the override and the play compare
+/// (`0x82673c`, `0x71e4d5`, `0x738000`), so a kit whose anim the model lacks starts its fallback once
+/// and no base play starts it again, one for the torso (EmoteEat) neither.
 #[test]
-fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
-    for event in ["swing", "special", "stand_state"] {
+fn a_missing_kit_anim_runs_its_fallback_on_through_every_base_play() {
+    for event in ["swing", "torso", "special", "stand_state"] {
         let mut app = app();
         let (unit, nodes) = spawn_anim_probe(&mut app, 0);
         // Kit anim 126 is non-raw; the model lacks it, so it plays its Stand fallback.
@@ -9777,6 +9769,15 @@ fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
         assert!(before > 0.2, "{event}: the fallback played ({before})");
         match event {
             "swing" => probe_swing(&mut app, unit, 1),
+            "torso" => {
+                app.world_mut().write_message(EmoteAnim {
+                    entity: unit,
+                    anim_id: 61,
+                    seq: 1,
+                    via_player: false,
+                    play: Default::default(),
+                });
+            }
             "special" => {
                 app.world_mut().entity_mut(unit).insert(MovementState {
                     flags: move_flags::FALLING | move_flags::FALLING_FAR,
@@ -9788,9 +9789,12 @@ fn a_missing_kit_anim_restarts_its_fallback_on_every_base_play() {
         app.update();
         let after = seek(&app);
         assert!(
-            after < before,
-            "{event}: the base play restarts the fallback at 0 ({before} -> {after})"
+            after >= before,
+            "{event}: the fallback runs on ({before} -> {after})"
         );
+        if event == "torso" {
+            assert_eq!(driver(&app, unit).overlay.map(|ov| ov.id), Some(61));
+        }
     }
 }
 

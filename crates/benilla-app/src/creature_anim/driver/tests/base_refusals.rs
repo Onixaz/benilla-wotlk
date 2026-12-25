@@ -836,7 +836,8 @@ fn a_torso_kits_latch_outlasts_the_bases_ends_and_keeps_a_cast_hold_off() {
     panic!("the hold never took the base");
 }
 
-/// A looping kit on the torso ends its latch at its pass's end (`0x73bc81`) and plays on.
+/// A looping kit on the torso ends at its pass's end, its latch with it (`0x73bc81`), and leaves the key
+/// bone free (`0x73be95`, `0x737dbf`).
 #[test]
 fn a_looping_torso_kits_latch_goes_at_the_end_of_its_pass() {
     let mut rig = Rig::new();
@@ -847,7 +848,7 @@ fn a_looping_torso_kits_latch_goes_at_the_end_of_its_pass() {
         advance(&mut rig.app, 100);
     }
     rig.run(300);
-    assert_eq!(rig.torso(), Some(EAT));
+    assert_eq!(rig.torso(), None);
     assert_eq!(rig.drv().special_idle(), None);
 }
 
@@ -2804,6 +2805,30 @@ fn a_run_lifts_the_bases_clip_over_a_live_torso() {
     }
 }
 
+/// The swing goes up, and a second parks behind it, by its BehaviorID: a tier's own row counts
+/// (`0x71d5b1`).
+#[test]
+fn a_tiers_own_swing_is_a_swing() {
+    const FLY_MELEE: u16 = 247;
+    let mut rig = Rig::with_clips(&[(FLY_MELEE, 1.0, false)]);
+    let row = |id: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior: if id == FLY_MELEE { MELEE } else { id },
+        tier: 0,
+    };
+    let rows = [STAND, RUN, MELEE, FLY_MELEE].map(|id| (id, row(id)));
+    rig.app
+        .insert_resource(AnimData(AnimDataCatalog::from_rows(rows)));
+    rig.play(FLY_MELEE);
+    rig.play(MELEE);
+    assert_eq!(rig.drv().deferred, Some(MELEE));
+    rig.moves(move_flags::FORWARD);
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(FLY_MELEE)));
+}
+
 /// So does a channel's cast anim, which splits nothing (`0x739010`).
 #[test]
 fn a_channels_cast_anim_goes_up_over_a_live_torso() {
@@ -2933,6 +2958,231 @@ fn a_state_kit_over_a_lifted_cast_waits_for_the_next_pick() {
     rig.packet(ALWAYS, ());
     rig.app.update();
     assert_eq!((rig.base(), rig.torso()), (Some(14), Some(14)));
+}
+
+/// Under a state kit a re-pick (`0x7fec7a`) and a torso play of one pass keep their order: the play
+/// behind it finds the torso free and has it to its end (`0x71e52c`, `0x737ead`), the one ahead gives
+/// way to the kit's anim.
+#[test]
+fn a_re_pick_and_a_torso_play_under_a_state_kit_keep_their_order() {
+    for (re_pick_first, want) in [(true, CAST), (false, 14)] {
+        let mut rig = Rig::with_clips(&KITS);
+        rig.moves(move_flags::FORWARD);
+        rig.insert(state_kit(14, 0));
+        if re_pick_first {
+            rig.packet(ALWAYS, ());
+        }
+        rig.queue(CAST, false);
+        if !re_pick_first {
+            rig.packet(ALWAYS, ());
+        }
+        rig.app.update();
+        let told = format!("the re-pick first: {re_pick_first}");
+        assert_eq!((rig.base(), rig.torso()), (Some(14), Some(want)), "{told}");
+        rig.app.update();
+        assert_eq!(rig.torso(), Some(want), "{told}");
+        rig.end_torso();
+        assert_eq!(rig.torso(), Some(14), "{told}");
+    }
+    // A move of the pass is no re-pick behind the play.
+    let mut rig = Rig::with_clips(&KITS);
+    rig.insert(state_kit(14, 0));
+    rig.queue(CAST, false);
+    rig.moves(move_flags::FORWARD);
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(CAST)));
+}
+
+/// A torso anim whose clip loops ends at its rolled passes too, and the state kit's anim follows on a
+/// standing unit (`0x73be95`, `0x737ead`).
+#[test]
+fn a_looping_torso_anims_end_under_a_state_kit_plays_the_kits_anim() {
+    let mut rig = Rig::with_clips(&KITS);
+    rig.insert(state_kit(14, 0));
+    rig.play(EAT);
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(EAT)));
+    rig.run(1500);
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(14)));
+}
+
+/// A swing parks behind the torso's anim while one plays there, a state kit's own too, else behind the
+/// base's (`0x738795`-`0x7387d1`).
+#[test]
+fn a_swing_parks_behind_what_the_torso_plays_first() {
+    // The effect gone, its Stun runs out on the torso: a second swing on the base is armed at once.
+    let mut rig = Rig::with_clips(&KITS);
+    rig.moves(move_flags::FORWARD);
+    rig.insert(state_kit(14, 0));
+    rig.play(CAST);
+    rig.end_torso();
+    rig.moves(MoveFlags::empty());
+    rig.remove::<AnimKitEffects>();
+    rig.app.update();
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(STAND), Some(14)));
+    rig.play(MELEE);
+    rig.play(16);
+    assert_eq!((rig.base(), rig.torso()), (Some(16), Some(14)));
+    assert_eq!(rig.drv().deferred, None);
+    // A kit whose own anim is a melee one parks the swing, on the torso and on the base.
+    for moves in [true, false] {
+        let mut rig = Rig::with_clips(&[(57, 1.0, true), (READY, 1.0, true)]);
+        rig.engages();
+        rig.insert(state_kit(57, 0));
+        if moves {
+            rig.moves(move_flags::FORWARD);
+            rig.play(CAST);
+            rig.end_torso();
+            assert_eq!((rig.base(), rig.torso()), (Some(57), Some(57)));
+        }
+        rig.play(MELEE);
+        assert_eq!(rig.drv().deferred, Some(MELEE), "moves {moves}");
+        assert_eq!(rig.base(), Some(57));
+        let node = match rig.drv().overlay {
+            Some(ov) => ov.node,
+            None => rig.nodes[&57],
+        };
+        let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
+        assert_eq!(player.unwrap().animation(node).unwrap().speed(), 2.0);
+        rig.app.update();
+        assert_eq!(rig.drv().deferred, Some(MELEE), "moves {moves}: it waits");
+        if moves {
+            continue;
+        }
+        // The effect's end re-picks, which parks it over the kit's anim again (`0x71e124`); that
+        // anim's own end plays it (`0x7387af`).
+        rig.remove::<AnimKitEffects>();
+        rig.app.update();
+        assert_eq!(rig.base(), Some(57));
+        assert_eq!(rig.drv().deferred, Some(MELEE));
+        for _ in 0..40 {
+            if rig.base() != Some(57) {
+                break;
+            }
+            advance(&mut rig.app, 50);
+        }
+        assert_eq!(rig.base(), Some(MELEE));
+        assert_eq!(rig.drv().deferred, None);
+    }
+}
+
+/// While the effect lasts, the end of its melee anim on the base takes the parked swing's place
+/// (`0x738db0`), at its own rate again.
+#[test]
+fn a_melee_kits_end_drops_the_parked_swing() {
+    let mut rig = Rig::with_clips(&[(57, 1.0, true), (READY, 1.0, true)]);
+    rig.engages();
+    rig.insert(state_kit(57, 0));
+    rig.play(MELEE);
+    assert_eq!(rig.drv().deferred, Some(MELEE));
+    rig.run(1500);
+    assert_eq!((rig.base(), rig.torso()), (Some(57), None));
+    assert_eq!(rig.drv().deferred, None);
+    let player = rig.app.world().entity(rig.unit).get::<AnimationPlayer>();
+    let active = player.unwrap().animation(rig.nodes[&57]).unwrap();
+    assert_eq!(active.speed(), 1.0);
+}
+
+/// A play for the torso arms the base's slot under a state kit (`0x738dc4`, `0x739555`): the kit's anim
+/// cuts a held Birth and a fall that its own arrival's pick left.
+#[test]
+fn a_torso_play_under_a_state_kit_lays_the_kits_anim_on_the_base() {
+    let mut rig = Rig::with_clips(&KITS);
+    rig.play(BIRTH);
+    rig.insert(state_kit(14, 0));
+    assert_eq!((rig.base(), rig.torso()), (Some(BIRTH), None), "held");
+    rig.play(EAT);
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(EAT)));
+    assert!(!rig.drv().arm.holds());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(EAT)));
+
+    let mut rig = Rig::with_clips(&KITS);
+    rig.moves(move_flags::FALLING | move_flags::FALLING_FAR);
+    assert_eq!(rig.base(), Some(FALL));
+    rig.insert(state_kit(14, 0));
+    assert_eq!(rig.base(), Some(FALL), "the fall stage picks none");
+    rig.play(EAT);
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(EAT)));
+    rig.app.update();
+    assert_eq!(rig.base(), Some(14));
+}
+
+/// A state kit's tier row takes over the time of its raw anim that plays on the base
+/// (`0x71e4d0`-`0x71e4da`), and starts afresh over any other.
+#[test]
+fn a_state_kits_tier_row_takes_over_its_raw_anims_time() {
+    const TIER_ROW: u16 = 300;
+    for (playing, keeps) in [(14, true), (WAVE, false)] {
+        let mut rig = Rig::with_clips(&[(14, 1.0, true), (TIER_ROW, 1.0, true)]);
+        let rows = [
+            (STAND, STAND, 0),
+            (WAVE, WAVE, 0),
+            (14, 14, 0),
+            (TIER_ROW, 14, 1),
+        ];
+        rig.app
+            .insert_resource(AnimData(AnimDataCatalog::from_rows(rows.map(
+                |(id, behavior, tier)| {
+                    let row = AnimEntry {
+                        weapon_flags: 0,
+                        fallback: 0,
+                        flags: 0,
+                        behavior,
+                        tier,
+                    };
+                    (id, row)
+                },
+            ))));
+        rig.play(playing);
+        advance(&mut rig.app, 500);
+        rig.insert((
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1 << 24),
+            ])),
+            state_kit(14, 0),
+        ));
+        rig.play(CHEER);
+        assert_eq!(rig.base(), Some(TIER_ROW));
+        assert_eq!(base_time(&rig) > 0.4, keeps, "over {playing}");
+    }
+}
+
+/// Every base play ends in the hand items' update by the torso's anim (`0x739585`, `0x7381a4`): the
+/// state kit's, laid by a second torso play or by a re-pick, stows by its own row (`0x738202`).
+#[test]
+fn a_state_kits_anim_on_the_torso_stows_by_its_own_row() {
+    let row = |weapon_flags| AnimEntry {
+        weapon_flags,
+        fallback: 0,
+        flags: 0,
+        behavior: 0,
+        tier: 0,
+    };
+    for by_play in [true, false] {
+        let mut rig = Rig::with_clips(&KITS);
+        let rows = [STAND, RUN, 14, CAST, WAVE].map(|id| {
+            let r = row(if id == 14 { 4 } else { 0 });
+            (id, AnimEntry { behavior: id, ..r })
+        });
+        rig.app
+            .insert_resource(AnimData(AnimDataCatalog::from_rows(rows)));
+        rig.moves(move_flags::FORWARD);
+        rig.insert(state_kit(14, 0));
+        rig.play(CAST);
+        rig.drv_mut().commit_sheath(1);
+        rig.app.update();
+        assert_eq!(rig.drv().sheath_state(), Some(1), "no play");
+        assert_eq!(rig.torso(), Some(CAST));
+        if by_play {
+            rig.play(WAVE);
+        } else {
+            rig.packet(ALWAYS, ());
+            rig.app.update();
+        }
+        assert_eq!(rig.torso(), Some(14));
+        assert_eq!(rig.drv().sheath_state(), Some(0), "by a play: {by_play}");
+    }
 }
 
 /// A channel's kit only re-picks (`0x73b34b`): the movement and the fall are ahead of its hold
