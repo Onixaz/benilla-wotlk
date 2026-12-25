@@ -10069,11 +10069,10 @@ fn a_live_override_keeps_the_body_through_a_swing_and_a_special() {
     );
 }
 
-/// A cleared effect leaves the overridden sequence playing: 12340's clears (`0x743b40`,
-/// `0x744bd0`) only unlink the effect, and the base sequence stays until the next base play
-/// (`0x7385c0` runs `0x71e400` then).
+/// The spell's clear (`0x743b40`) of an effect the base plays through re-picks it at once
+/// (`0x73c1e7`, `0x73c20b`), a swing's play of the effect's anim too.
 #[test]
-fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_play() {
+fn a_swings_override_gives_way_as_the_effect_leaves() {
     let mut app = app();
     app.add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::super::SpellEffectClear>()
@@ -10092,7 +10091,7 @@ fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_pl
         app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
         super::super::select::Mode::Swing { id: 14, .. }
     ));
-    // The aura's spell-keyed clear (`0x743b40`) drops the effect; the sequence stays.
+    // The aura's spell-keyed clear (`0x743b40`) drops the effect.
     app.world_mut()
         .write_message(super::super::SpellEffectClear {
             entity: unit,
@@ -10108,35 +10107,8 @@ fn a_swing_override_keeps_playing_after_the_effect_leaves_until_the_next_base_pl
             .is_empty(),
         "the production clear drops the effect"
     );
-    assert!(matches!(
-        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
-        super::super::select::Mode::Swing { id: 14, .. }
-    ));
-    let playing = |app: &App, node: AnimationNodeIndex| {
-        app.world()
-            .entity(unit)
-            .get::<AnimationPlayer>()
-            .unwrap()
-            .is_playing_animation(node)
-    };
-    assert!(
-        playing(&app, nodes[&14]),
-        "the overridden sequence keeps playing"
-    );
-    app.update();
-    assert!(
-        playing(&app, nodes[&14]),
-        "still playing until the next base play"
-    );
-
-    // The next base play takes the request: a new swing replaces the cleared override.
-    probe_swing(&mut app, unit, 2);
-    app.update();
-    assert!(
-        playing(&app, nodes[&16]),
-        "the next base play takes the swing"
-    );
-    assert!(!playing(&app, nodes[&14]));
+    assert_eq!(gait_of(&app, unit), Some(0));
+    assert!(plays_node(&app, unit, nodes[&0]));
 }
 
 /// A base play that first arms a looping override anim loops it instead of playing one pass as a
@@ -11057,7 +11029,7 @@ fn a_chair_stand_change_re_picks_on_its_own() {
 }
 
 /// A state kit arriving on a standing unit re-picks the base (`0x73b34b`), which plays the kit's
-/// anim; between events it holds; its effect leaving re-picks again (`0x6f8839`).
+/// anim; between events it holds; its effect leaving re-picks again (`0x73c20b`).
 #[test]
 fn a_kit_arriving_and_leaving_each_re_pick_the_base() {
     let mut app = app();
@@ -11364,7 +11336,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             121,
         ),
         (
-            "state kit effect (0x73b34b, 0x6f8839)",
+            "state kit effect (0x73b34b, 0x73c20b)",
             None,
             Box::new(|app, unit| {
                 app.world_mut().entity_mut(unit).insert(state_kit(14, 0));

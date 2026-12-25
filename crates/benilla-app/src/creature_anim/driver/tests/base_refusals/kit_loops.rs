@@ -1,0 +1,286 @@
+//! A state kit's anim on a unit in a pose's loop, in the air or in a swing there, as its effect arrives
+//! and leaves.
+
+use super::*;
+use crate::creature_anim::Special;
+
+/// A looping state kit anim, one of one pass, and another looping one.
+const STUN: u16 = 14;
+const ONE_PASS: u16 = 15;
+const OTHER: u16 = 52;
+
+const FAR: MoveFlags =
+    MoveFlags::from_bits(move_flags::FALLING.bits() | move_flags::FALLING_FAR.bits());
+
+fn rig() -> Rig {
+    Rig::with_clips(
+        &[
+            &POSES[..],
+            &[
+                (STUN, 1.0, true),
+                (ONE_PASS, 1.0, false),
+                (OTHER, 1.0, true),
+            ],
+        ]
+        .concat(),
+    )
+}
+
+/// The unit sits, sleeps or kneels, on its way down.
+fn goes_down(rig: &mut Rig, stand: u8) {
+    rig.stands(stand);
+    assert!(matches!(rig.drv().mode, Mode::Entering(Special::Pose(_))));
+}
+
+/// A jump under way.
+fn jump() -> MovementState {
+    MovementState {
+        flags: move_flags::FALLING,
+        speed: 7.0,
+        vertical_speed: 7.0,
+        fall: Some(FallStart::Jump(1)),
+        ..Default::default()
+    }
+}
+
+/// The unit plays `id` and goes on playing it past every loop's end.
+fn stays(rig: &mut Rig, id: u16, what: &str) {
+    assert_eq!(rig.base(), Some(id), "{what}");
+    rig.run(2300);
+    assert_eq!(rig.base(), Some(id), "{what}, past its loops");
+    let node = main_node(&rig.app, rig.unit).unwrap();
+    let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
+    assert!(!player.animation(node).unwrap().is_finished(), "{what}");
+}
+
+/// A state kit's effect re-picks the pose's loop as it arrives (`0x73b34b`), its anim taking the loop's
+/// place (`0x738db0`), and as it leaves (`0x73c20b`), each at once (`0x738000`); the loop's own end asks
+/// for the loop again through what is live (`0x73b60c`, `0x73b62a`, `0x73b712`).
+#[test]
+fn a_state_kit_takes_a_pose_loop_and_gives_it_back() {
+    for (stand, held, _) in WAYS_UP {
+        let mut rig = rig();
+        goes_down(&mut rig, stand);
+        rig.run(1300);
+        assert_eq!(rig.base(), Some(held));
+        for kit in [STUN, ONE_PASS] {
+            rig.insert(state_kit(kit, 0));
+            stays(&mut rig, kit, "arrives");
+            rig.remove::<AnimKitEffects>();
+            rig.app.update();
+            stays(&mut rig, held, "leaves");
+        }
+        assert_eq!(rig.drv().mode, Mode::Looping(Special::Pose(stand)));
+        // One for another.
+        rig.insert(state_kit(STUN, 0));
+        rig.insert(state_kit(OTHER, 0));
+        stays(&mut rig, OTHER, "one for another");
+    }
+}
+
+/// A pose's re-pick for its own loop, or for the state kit's anim in its place, leaves it on its clock
+/// in its first pass and starts it again past that (`0x738000`).
+#[test]
+fn a_re_pick_of_a_running_pose_loop_keeps_its_time() {
+    for (stand, held, _) in WAYS_UP {
+        let mut rig = rig();
+        rig.replays(held, 5);
+        rig.replays(STUN, 5);
+        goes_down(&mut rig, stand);
+        rig.run(1300);
+        rig.insert(state_kit(STUN, 0));
+        for id in [STUN, held] {
+            assert_eq!(rig.base(), Some(id));
+            advance(&mut rig.app, 500);
+            rig.packet(ALWAYS, ());
+            rig.app.update();
+            assert!(base_time(&rig) > 0.4, "{id} runs on");
+            advance(&mut rig.app, 700);
+            rig.packet(ALWAYS, ());
+            rig.app.update();
+            assert!(base_time(&rig) < 0.1, "{id} starts again");
+            assert_eq!(rig.base(), Some(id));
+            rig.remove::<AnimKitEffects>();
+            rig.app.update();
+        }
+    }
+}
+
+/// A kit play whose anim is not the one running re-picks (`0x73b34b`) though no effect of it takes the
+/// base: the pose's loop past its first pass starts again (`0x738000`).
+#[test]
+fn a_kits_re_pick_reaches_a_pose_loop() {
+    let mut rig = rig();
+    rig.replays(SIT, 5);
+    goes_down(&mut rig, 1);
+    rig.run(1300);
+    rig.insert(state_kit(STUN, 0));
+    rig.remove::<AnimKitEffects>();
+    rig.app.update();
+    advance(&mut rig.app, 1200);
+    let entity = rig.unit;
+    rig.app
+        .world_mut()
+        .write_message(crate::creature_anim::BaseAnimRecompute {
+            entity,
+            anim_id: STUN,
+            play: Default::default(),
+        });
+    rig.app.update();
+    rig.app.update();
+    assert_eq!(rig.base(), Some(SIT));
+    assert!(base_time(&rig) < 0.1);
+}
+
+/// A state kit that arrives on the way down takes the base at once (`0x73b34b`), and once it is gone the
+/// loop is picked and no way down (`0x71e23f`, `0x71e258`, `0x71e29a`).
+#[test]
+fn a_state_kit_on_the_way_down_gives_way_to_the_loop() {
+    for (stand, held, _) in WAYS_UP {
+        for ms in [100, 2300] {
+            let mut rig = rig();
+            goes_down(&mut rig, stand);
+            rig.run(200);
+            rig.insert(state_kit(STUN, 0));
+            assert_eq!(rig.base(), Some(STUN));
+            rig.run(ms);
+            assert_eq!(rig.base(), Some(STUN));
+            rig.remove::<AnimKitEffects>();
+            rig.app.update();
+            stays(&mut rig, held, "after the kit");
+        }
+        // One that sits down under its kit.
+        let mut rig = rig();
+        rig.insert(state_kit(STUN, 0));
+        rig.stands(stand);
+        stays(&mut rig, STUN, "under the kit");
+        rig.remove::<AnimKitEffects>();
+        rig.app.update();
+        stays(&mut rig, held, "after the kit");
+    }
+}
+
+/// A unit created in its pose under a state kit plays the kit's anim (`0x738db0`) and its loop once the
+/// kit is gone (`0x73c20b`).
+#[test]
+fn a_fresh_sitter_under_a_state_kit_sits_as_it_leaves() {
+    for kit in [STUN, ONE_PASS] {
+        let mut app = app();
+        // Birth would have the first pass.
+        let own = CLIPS.iter().copied().filter(|c| c.0 != BIRTH);
+        let rows: Vec<_> = own
+            .chain([(STUN, 1.0, true), (ONE_PASS, 1.0, false)])
+            .collect();
+        let (unit, nodes) = spawn_timed(&mut app, &rows);
+        app.world_mut().entity_mut(unit).insert((
+            unit_in(1),
+            state_kit(kit, 0),
+            crate::net::FreshSpawn,
+        ));
+        app.update();
+        let mut rig = Rig {
+            app,
+            unit,
+            nodes,
+            seq: 0,
+        };
+        stays(&mut rig, kit, "created");
+        assert_eq!(rig.drv().mode, Mode::Looping(Special::Pose(1)));
+        rig.remove::<AnimKitEffects>();
+        rig.app.update();
+        stays(&mut rig, SIT, "after the kit");
+    }
+}
+
+/// The fall stage reads the base's anim (`0x724239`): over a running Fall 40 it picks none (`0x724250`),
+/// so a state kit waits for that loop's end, which plays 40 through it (`0x73b6eb`), and over the kit's
+/// it picks 40 (`0x724266`), at once as the effect leaves.
+#[test]
+fn a_state_kit_in_a_fall_waits_for_the_loops_end_and_leaves_at_once() {
+    for kit in [STUN, ONE_PASS] {
+        let mut rig = rig();
+        rig.moves(FAR);
+        assert_eq!(rig.base(), Some(FALL));
+        rig.run(300);
+        rig.insert(state_kit(kit, 0));
+        rig.run(300);
+        assert_eq!(rig.base(), Some(FALL), "airborne, so no pick");
+        rig.run(700);
+        stays(&mut rig, kit, "the loop's end");
+        rig.remove::<AnimKitEffects>();
+        rig.app.update();
+        stays(&mut rig, FALL, "after the kit");
+        rig.moves(MoveFlags::empty());
+        rig.run(1000);
+        assert_eq!(rig.base(), Some(STAND), "lands");
+    }
+}
+
+/// A jump taken under a state kit has the kit's anim, no airborne one, so its leaving picks Fall 40 and
+/// not the jump's loop (`0x724266`).
+#[test]
+fn a_state_kit_that_leaves_in_a_jump_leaves_a_fall() {
+    for ms in [100, 1500] {
+        let mut rig = rig();
+        rig.insert(state_kit(STUN, 0));
+        rig.insert(jump());
+        rig.run(ms);
+        assert_eq!(rig.base(), Some(STUN));
+        rig.remove::<AnimKitEffects>();
+        rig.app.update();
+        stays(&mut rig, FALL, "after the kit");
+        rig.moves(MoveFlags::empty());
+        assert_eq!(rig.base(), Some(39), "and it lands");
+    }
+}
+
+/// A one-shot in the air or in a pose plays a state kit's looping anim; the effect's leaving ends it at
+/// once (`0x73c20b`), for Fall 40 or the pose's loop.
+#[test]
+fn a_swing_under_a_state_kit_gives_way_to_what_is_under_it() {
+    type Arrange = fn(&mut Rig);
+    let cases: [(Arrange, u16); 4] = [
+        (|rig| rig.moves(FAR), FALL),
+        (|rig| rig.insert(jump()), FALL),
+        (|rig| rig.stands(1), SIT),
+        (|_| (), STAND),
+    ];
+    for (n, (arrange, under)) in cases.into_iter().enumerate() {
+        for ms in [100, 2300] {
+            let mut rig = rig();
+            rig.drv_mut().arm.set_display(Some(1), |_| true);
+            arrange(&mut rig);
+            rig.app
+                .world_mut()
+                .entity_mut(rig.unit)
+                .insert(state_kit(STUN, 0));
+            rig.play(WAVE);
+            assert_eq!(rig.base(), Some(STUN), "case {n}");
+            assert!(matches!(rig.drv().mode, Mode::Swing { .. }));
+            rig.run(ms);
+            assert_eq!(rig.base(), Some(STUN), "case {n}");
+            // The kit's anim ends its passes as any other, for the pick under it (`0x73ba72`).
+            let swings = matches!(rig.drv().mode, Mode::Swing { .. });
+            assert_eq!(swings, ms == 100, "case {n}");
+            rig.remove::<AnimKitEffects>();
+            rig.app.update();
+            stays(&mut rig, under, "after the kit");
+        }
+    }
+}
+
+/// A passenger's seat keeps its lower anim, and the kit its torso, through the kit's coming and going.
+#[test]
+fn a_seated_passenger_keeps_its_seat_under_a_state_kit() {
+    let mut rig = rig();
+    rig.insert(seated(None));
+    rig.stands(1);
+    rig.run(300);
+    assert_eq!(rig.base(), Some(SIT));
+    rig.insert(state_kit(STUN, 0));
+    rig.run(2300);
+    assert_eq!(rig.base(), Some(SIT));
+    rig.remove::<AnimKitEffects>();
+    rig.run(2300);
+    assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(SIT)));
+}

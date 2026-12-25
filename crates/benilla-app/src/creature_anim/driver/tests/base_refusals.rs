@@ -7,6 +7,7 @@ use super::*;
 use crate::vehicle::SeatPose;
 
 mod cast_and_stand;
+mod kit_loops;
 
 const STAND: u16 = 0;
 const DEATH: u16 = 1;

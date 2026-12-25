@@ -937,6 +937,53 @@ pub(super) fn override_loops(
         .map_or(default, |c| c.looping)
 }
 
+/// The base's id as the fall stage reads it (`0x724239`), its last asked for however long it ran.
+pub(super) fn base_id(
+    drv: &AnimDriver,
+    tr: &AnimationTransitions,
+    anims: &ModelAnimations,
+) -> Option<u16> {
+    drv.arm.asked_base().or_else(|| {
+        let node = tr.get_main_animation()?;
+        let clip = anims.clips.iter().find(|c| c.node == node);
+        clip.map(|c| c.anim_id)
+    })
+}
+
+/// A re-pick that picks the loop `requested`, which runs on if it is the base's already (`0x738000`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn repick_loop(
+    drv: &mut AnimDriver,
+    tr: &mut AnimationTransitions,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    requested: u16,
+    relaxed: bool,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+    override_id: Option<u16>,
+    override_raw: Option<u16>,
+) {
+    let id = base_play_id(requested, override_id, catalog);
+    if base_asked(drv, tr, player, anims).is_some_and(|p| p.id == id) {
+        return;
+    }
+    play_requested(
+        drv,
+        tr,
+        player,
+        anims,
+        requested,
+        true,
+        relaxed,
+        1.0,
+        catalog,
+        rng,
+        override_id,
+        override_raw,
+    );
+}
+
 /// Arms a base request through the override (`0x7385c0` -> `0x71e400`): a live override anim
 /// already on the base sequence keeps its time, and a fresh override plays with the sequence's
 /// own loop flag.

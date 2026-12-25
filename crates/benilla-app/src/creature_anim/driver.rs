@@ -1161,6 +1161,9 @@ fn drive_unit(
     let dead = store_dead && !keeps_seat || !dying_kits.is_empty() || dying_recompute.is_some();
     // The first qualifying anim-kit effect overrides the base pick (`0x71e400`): newest first.
     let kit_override = anim_effects.and_then(|e| e.override_anim());
+    // The clear of the last pass's re-picks (`0x73c20b`), ahead of this pass's plays, which read it gone.
+    let kit_left = std::mem::replace(&mut drv.kit_over, kit_override)
+        .is_some_and(|k| anim_effects.is_none_or(|e| !e.0.contains(&k)));
     // A death starts the body's stopped clock (`0x729220`).
     let frozen = frozen
         && !(dies && {
@@ -1666,7 +1669,7 @@ fn drive_unit(
         // The stand-state handler runs for a dead unit too (`0x73f060`, `0x73f1be`).
         drv.anim_stand_state = mv.stand_state;
         // Leaving death is a re-pick event: the life change (`0x73d56a`) or the dying kit's
-        // effect leaving (`0x6f8839`).
+        // effect leaving (`0x73c20b`).
         drv.pick_key = None;
         return;
     }
@@ -1978,6 +1981,9 @@ fn drive_unit(
             let turn = requests.partition_point(|&(_, seq)| seq < at);
             requests.insert(turn, (Arm::Repick(enters), at));
         }
+    }
+    if kit_left {
+        requests.insert(0, (Arm::Repick(false), 0));
     }
     // A play ahead of the pass's stand change routes by the state it leaves (`0x73f1be`).
     let split_before = select::SplitState {
@@ -2576,20 +2582,35 @@ fn drive_unit(
     // its `R` passes, a fresh weighted pick with a fresh window follows (a gryphon's flap/glide, a
     // multi-part /dance). In the gait slot the callback is a base recompute with no id, a
     // re-selection: clearing the target lets `mode::run` re-pick, which is what ends a
-    // turn-shuffle. A Special loop re-arms its id.
-    if let Some((node, budget)) = drv.loop_window {
-        let done = player.animation(node).map_or(0, |a| a.completions());
-        if tr.get_main_animation() == Some(node) && done >= budget {
-            // The held kit anim, armed as its own id, picks itself again only under kit flag
-            // `0x40` (`0x7243cc`); without it no id is picked and the model's own end re-rolls.
-            let held = kit_hold.filter(|h| {
-                // The movement and fall stages are ahead of the hold's (`0x7245a5`, `0x7245b9`).
-                cast_start.is_none()
-                    && (cast_outranks || !moving && !falls)
-                    && drv.gait == Some(hold_armed(h.anim_id))
-                    && !h.play.hold_repick()
-            });
-            if drv.mode == Mode::Gait && held.is_some() {
+    // turn-shuffle.
+    let main = tr.get_main_animation();
+    let window = drv.loop_window.filter(|&(n, _)| main == Some(n));
+    let done = |n| player.animation(n).map_or(0, |a| a.completions());
+    let ends = match window {
+        Some((node, budget)) => done(node) >= budget,
+        // A state kit's anim of one pass in a Special loop's place.
+        None => {
+            matches!(drv.mode, Mode::Looping(_))
+                && main
+                    .and_then(|n| player.animation(n))
+                    .is_some_and(|a| a.is_finished())
+        }
+    };
+    if ends {
+        // The held kit anim, armed as its own id, picks itself again only under kit flag
+        // `0x40` (`0x7243cc`); without it no id is picked and the model's own end re-rolls.
+        let held = kit_hold.filter(|h| {
+            // The movement and fall stages are ahead of the hold's (`0x7245a5`, `0x7245b9`).
+            cast_start.is_none()
+                && (cast_outranks || !moving && !falls)
+                && drv.gait == Some(hold_armed(h.anim_id))
+                && !h.play.hold_repick()
+        });
+        let airborne = play::base_id(&drv, &tr, anims)
+            .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
+        match (drv.mode, window) {
+            (Mode::Gait, Some((node, _))) if held.is_some() => {
+                let done = done(node);
                 let armed = anims.clips.iter().find(|c| c.node == node);
                 if let Some(armed) = armed {
                     let rate = player.animation(node).map_or(1.0, |a| a.speed());
@@ -2611,57 +2632,50 @@ fn drive_unit(
                         drv.arm.rearm_loop(0);
                     }
                 }
-            } else if drv.mode == Mode::Gait
-                || override_id.is_none()
-                    && matches!(drv.mode, Mode::Swing { under, .. }
-                        if under.is_none_or(|sp| !sp.is_arc()))
-            {
-                // An effect's anim whose effect is gone gives way at its end too (`0x73ba72`).
+            }
+            // The loop again, through the effect live by now (`0x73b60c`, `0x73b62a`, `0x73b712`, `0x73b6eb`).
+            (Mode::Entering(sp) | Mode::Looping(sp), _) if airborne || !sp.is_arc() => {
+                if !drv.arm.refuses(sp.loop_id(), catalog) {
+                    play::play_requested(
+                        &mut drv,
+                        &mut tr,
+                        &mut player,
+                        anims,
+                        sp.loop_id(),
+                        true,
+                        relaxed,
+                        1.0,
+                        catalog,
+                        rng,
+                        override_id,
+                        override_raw,
+                    );
+                    drv.mode = Mode::Looping(sp);
+                }
+            }
+            // Any other anim's end re-picks (`0x73ba72`).
+            _ => {
                 drv.mode = Mode::Gait;
                 drv.gait = None;
                 drv.base_ended = true;
                 drv.interact_hold = false; // the window's end is a re-pick
-            } else {
-                // By the id asked for, at the authored rate, as the ended one reads as none (`0x7174ae`).
-                let armed = anims.clips.iter().find(|c| c.node == node);
-                let id = drv.arm.asked_base().or(armed.map(|c| c.anim_id));
-                let dir = id.map(|id| (id, resolved(anims, id, catalog)));
-                let head = dir.and_then(|(id, dir)| Some((id, dir, anims.find(dir.id)?)));
-                if let Some((id, dir, head)) =
-                    head.filter(|&(id, ..)| !drv.arm.refuses(id, catalog))
-                {
-                    let (c, fresh) = roll_loop(anims, head, relaxed, catalog, rng);
-                    play_clip(
-                        &mut drv.arm,
-                        &mut tr,
-                        &mut player,
-                        c,
-                        id,
-                        bevy::animation::RepeatAnimation::Forever,
-                        1.0,
-                        catalog,
-                    );
-                    apply_direction(&mut player, c, dir, 1.0);
-                    drv.loop_window = Some((c.node, fresh));
-                }
             }
         }
     }
     // ── Stage-2 base recompute: a state kit's id that differs from the one playing (the key
     // bone's, else bone 0's) runs a base recompute with no id; it never plays the id. It must run
     // after this frame's one-shot arms, so the state kit cuts the impact kit (Charge 22911:
-    // Knockdown 121, then Stun 14). A unit inside a Special is left alone: the recompute would land
-    // in the same state, and forcing Gait replays its entry.
+    // Knockdown 121, then Stun 14). A unit inside a Special keeps it.
     if let Some(&(want, _)) = pending_recompute.get(&entity).filter(|_| !latched) {
         let armed = drv.overlay.map(|ov| ov.id).or_else(|| {
             tr.get_main_animation()
                 .and_then(|n| anims.clips.iter().find(|c| c.node == n))
                 .map(|c| c.anim_id)
         });
-        if armed != Some(want)
-            && !drv.arm.closed()
-            && matches!(drv.mode, Mode::Swing { .. } | Mode::Gait)
-        {
+        let re_picks = armed != Some(want) && !drv.arm.closed();
+        if re_picks && matches!(drv.mode, Mode::Entering(_) | Mode::Looping(_)) {
+            drv.pick_key = None;
+        } else if re_picks && !matches!(drv.mode, Mode::Land { .. }) {
             drv.deferred = None; // a normal arm clears the cache
 
             // A gait the chooser (`0x73b34b`) picks again plays on (`0x738000`).
@@ -2719,19 +2733,19 @@ fn drive_unit(
             drv.gait = Some(id);
             trace_spawn_seed(entity, "birth");
         } else if let Some(sp @ select::Special::Pose(_)) = special {
-            play::play(
-                &mut drv.arm,
+            play::play_requested(
+                drv,
                 &mut tr,
                 &mut player,
                 anims,
                 sp.loop_id(),
-                play::base_play_id(sp.loop_id(), override_id, catalog),
                 true,
                 relaxed,
                 1.0,
                 catalog,
                 rng,
-                &mut drv.loop_window,
+                override_id,
+                override_raw,
             );
             drv.mode = Mode::Looping(sp);
             drv.gait = None;

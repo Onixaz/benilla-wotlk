@@ -1576,6 +1576,8 @@ pub(crate) struct AnimDriver {
     base_ended: bool,
     /// The [`RepickCue`] last seen.
     repick_cue: RepickCue,
+    /// The anim-kit effect the last pass played the base through, whose clear re-picks (`0x73c20b`).
+    kit_over: Option<AnimKitEffect>,
     /// An exit's end, owed once the seat anims are gone (`0x74b9c0`).
     seat_end: Option<u16>,
     /// Read dead or dying on the last pass (`0x71f560`), for a display swap's replay.
@@ -1809,6 +1811,7 @@ impl Default for AnimDriver {
             repicked: None,
             base_ended: false,
             repick_cue: RepickCue::default(),
+            kit_over: None,
             seat_end: None,
             dead: false,
             passed: false,

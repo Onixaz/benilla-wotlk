@@ -15,9 +15,10 @@ use super::super::{
     MovementState, Repick, Wielded,
 };
 use super::play::{
-    apply_direction, base_asked, base_play_id, enter_special, kit_on_base, kit_override_id,
-    kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
-    play_clip, play_requested, roll_loop, seek_base, torso_asked, HoldEnd, KitBase,
+    apply_direction, base_asked, base_id, base_play_id, enter_special, kit_on_base,
+    kit_override_id, kit_override_raw, leave_special, oneshot_finished, override_applies,
+    override_loops, play, play_clip, play_requested, repick_loop, roll_loop, seek_base,
+    torso_asked, HoldEnd, KitBase,
 };
 use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
 
@@ -142,10 +143,10 @@ pub(crate) struct PickKey {
     /// The mount create and destroy (`0x73d8f3`, `0x73d9fd`).
     mounted: bool,
     /// Written silently (`0x724acf`), but only by an aura whose state kit re-picks as it plays and as
-    /// it ends (`0x73b34b`, `0x6f8839`).
+    /// it ends (`0x73b34b`, `0x73c20b`).
     mount_anim: u16,
-    /// The first qualifying anim-kit effect: the kit play re-picks (`0x73b34b`), as does an
-    /// anim effect's move to the destroy list (`0x6f8839`).
+    /// The first qualifying anim-kit effect: the kit play re-picks (`0x73b34b`), as does the
+    /// spell's clear of one (`0x73c20b`).
     kit: Option<(u32, u16, u32)>,
     /// The passenger's seat state: its set re-picks a live passenger (`0x748e58`).
     seat_pose: Option<u16>,
@@ -699,6 +700,20 @@ pub(super) fn run(
     // The combat stage hands a parked combat clip back (`0x71e124`), which parks again over the live
     // one (`0x7387d1`): a re-pick of a standing fighter leaves the base.
     let parked = engaged && !moving && !falls && !looting && cast_hold.is_none();
+    // A re-pick in the air over no airborne anim, a state kit's, picks Fall 40 (`0x724266`).
+    if event
+        && falls
+        && !touchdown
+        && !mounted
+        && seat_pose.is_none()
+        && matches!(drv.mode, Mode::Entering(sp) | Mode::Looping(sp) if sp.is_arc())
+        && !drv.arm.refuses(select::FALL, catalog)
+        && base_id(drv, tr, anims)
+            .is_some_and(|id| !select::is_airborne(select::behavior_of(id, catalog)))
+    {
+        drv.mode = Mode::Gait;
+        drv.gait = None;
+    }
     match drv.mode {
         Mode::Entering(select::Special::Jump) | Mode::Looping(select::Special::Jump)
             if no_landing && special.is_none() =>
@@ -738,19 +753,19 @@ pub(super) fn run(
                     past_landing,
                 );
             } else if oneshot_finished(player, anims, base(sp.enter()), catalog) {
-                play(
-                    &mut drv.arm,
+                play_requested(
+                    drv,
                     tr,
                     player,
                     anims,
                     sp.loop_id(),
-                    base(sp.loop_id()),
                     true,
                     relaxed,
                     1.0,
                     catalog,
                     rng,
-                    &mut drv.loop_window,
+                    override_id,
+                    override_raw,
                 );
                 drv.mode = Mode::Looping(sp);
             }
@@ -793,20 +808,15 @@ pub(super) fn run(
                     override_raw,
                     past_landing,
                 );
-            } else if event
-                && matches!(sp, select::Special::Pose(_))
-                && base_asked(drv, tr, player, anims).is_none()
-            {
-                // A re-pick past the loop's first pass finds no anim there, so it starts again (`0x738000`).
-                play_requested(
+            } else if event && matches!(sp, select::Special::Pose(_)) {
+                // The pose's loop again (`0x71e23f`, `0x71e24d`, `0x71e28f`), or the kit's anim (`0x738db0`).
+                repick_loop(
                     drv,
                     tr,
                     player,
                     anims,
                     sp.loop_id(),
-                    true,
                     relaxed,
-                    1.0,
                     catalog,
                     rng,
                     override_id,
@@ -843,8 +853,6 @@ pub(super) fn run(
                 drv.gait = None;
             }
         }
-        // A cleared anim-kit effect leaves an overridden looping one-shot playing (`0x743b40`,
-        // `0x744bd0` only unlink the effect) until the next base play (`0x7385c0`, `0x71e400`).
         Mode::Swing { id, under } => {
             let silent = no_landing && special.is_none();
             let under = under.filter(|sp| !(silent && sp.is_arc()));
@@ -911,19 +919,19 @@ pub(super) fn run(
             } else if let Some(sp @ select::Special::Pose(_)) = under {
                 // A pose under the one-shot: on finish, straight back to its loop, never the enter.
                 if oneshot_finished(player, anims, id, catalog) {
-                    play(
-                        &mut drv.arm,
+                    play_requested(
+                        drv,
                         tr,
                         player,
                         anims,
                         sp.loop_id(),
-                        base(sp.loop_id()),
                         true,
                         relaxed,
                         1.0,
                         catalog,
                         rng,
-                        &mut drv.loop_window,
+                        override_id,
+                        override_raw,
                     );
                     drv.mode = Mode::Looping(sp);
                 }
