@@ -1274,7 +1274,7 @@ fn cursor_to_normal(
         return;
     }
     let shown =
-        !cinematic.is_some_and(|c| c.is_playing()) && !movie.is_some_and(|m| m.is_playing());
+        !cinematic.is_some_and(|c| c.hides_cursor()) && !movie.is_some_and(|m| m.is_playing());
     cursor_opts.grab_mode = CursorGrabMode::None;
     cursor_opts.visible = shown;
     if let Some(pos) = stash {

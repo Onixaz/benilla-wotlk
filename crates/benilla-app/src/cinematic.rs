@@ -87,6 +87,12 @@ impl Cinematic {
         self.playing.is_some()
     }
 
+    /// The start's input-control bit `0x40` stands (`0x528be5`), which hides the hardware cursor
+    /// (`0x5fa89d`) from the start, ahead of the fade and the first shot; a look goes on.
+    pub(crate) fn hides_cursor(&self) -> bool {
+        (self.started && self.pending.is_some()) || self.playing.is_some()
+    }
+
     /// The cinematic-in-progress flag `0xbd07fc`: set in the trigger's start (`0x528bd6`), which
     /// the trigger's handler calls in the packet's turn in the game (`0x6e2f5a`) and our player's
     /// init calls for a trigger that waited (`0x6e81aa`), ahead of the fade whose end raises
@@ -126,6 +132,15 @@ impl Cinematic {
 
 #[cfg(test)]
 impl Cinematic {
+    /// A cinematic started, its fade still running.
+    pub(crate) fn started_for_test() -> Self {
+        Self {
+            pending: Some(41),
+            started: true,
+            ..Self::default()
+        }
+    }
+
     /// A shot-less cinematic for tests that only ask [`Cinematic::is_playing`]; a [`CinematicPath`]
     /// needs a real `Cameras\*.m2`, so anything that reads a shot panics here.
     pub(crate) fn playing_for_test() -> Self {
@@ -204,7 +219,7 @@ impl Plugin for CinematicPlugin {
     }
 }
 
-/// Hide the hardware cursor while a shot or a movie is on screen and put it back after: both
+/// Hide the hardware cursor from a cinematic's start or a movie's and put it back after: both
 /// clear the input control's cursor bit at their start (`0x528be5`, `0x523604`) and give it back at
 /// their end (`0x51d91f`, `0x5188d2`). The letterbox is `CinematicFrame.xml`'s own `UpperBlackBar`
 /// and `LowerBlackBar`, in the UI's layer (z 1.0, `0x495f97`), sized by `CinematicFrame.lua`
@@ -215,16 +230,16 @@ fn hide_cursor(
     mut cursor: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     mut ours: Local<Takeover>,
 ) {
-    let playing = cine.is_playing() || movie.is_some_and(|m| m.is_playing());
+    let hide = cine.hides_cursor() || movie.is_some_and(|m| m.is_playing());
     // The hardware cursor hides at the cinematic start and returns at its end and the leave-world
     // teardown; nothing else hides it while the view is detached. Written only on a real change:
     // `bevy_winit` re-applies `CursorOptions` to AppKit on every change, which can stall the main
     // thread.
     if let Ok(mut opts) = cursor.single_mut() {
-        if playing && opts.visible {
+        if hide && opts.visible {
             opts.visible = false;
             ours.cursor = true;
-        } else if !playing && ours.cursor {
+        } else if !hide && ours.cursor {
             ours.cursor = false;
             if !opts.visible {
                 opts.visible = true;
@@ -282,7 +297,6 @@ fn on_trigger(
     }
     // The connection's in-game flag picks the start or the wait (`0x6e2f4e`).
     cine.started = session.is_some_and(|s| s.is_in_game());
-    // The start's input-control bit and its mouse-mode update are not built (`0x528be5`, #1755).
     if cine.started {
         // The start's arm tears down a stop's fade and its completion, a shot up or not, so that
         // end never runs (`0x5ed489`-`0x5ed4b6`, `0x5ed577`).
@@ -1025,6 +1039,33 @@ mod trigger_turn {
         start_waiting(&mut world);
         assert!(world.resource::<Cinematic>().in_progress());
         assert!(world.resource::<Cinematic>().is_waiting());
+    }
+
+    /// The start clears the cursor bit (`0x528be5`, `0x5fa890` at `0x528bed`): the cursor hides
+    /// with the fade still to run and no shot up, and a trigger waiting on the init hides nothing.
+    #[test]
+    fn a_cinematics_start_hides_the_cursor_ahead_of_its_first_shot() {
+        for in_game in [true, false] {
+            let mut world = world(in_game);
+            world.spawn((
+                bevy::window::CursorOptions::default(),
+                bevy::window::PrimaryWindow,
+            ));
+            let visible = |world: &mut World| {
+                world
+                    .query::<&bevy::window::CursorOptions>()
+                    .single(world)
+                    .unwrap()
+                    .visible
+            };
+            trigger(&mut world, 41);
+            world.run_system_cached(hide_cursor).unwrap();
+            assert_eq!(visible(&mut world), !in_game);
+            start_waiting(&mut world);
+            world.run_system_cached(hide_cursor).unwrap();
+            assert!(!visible(&mut world));
+            assert!(!world.resource::<Cinematic>().is_playing());
+        }
     }
 
     /// The start arms its fade before it returns (`0x528bf2`, `0x528c22`): in the game the ramp is

@@ -467,6 +467,20 @@ fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
     assert!(!c.visible, "the cinematic keeps the cursor hidden");
 }
 
+/// The bit stands from the cinematic's start, ahead of its first shot (`0x528be5`): a look that
+/// ends in the start's fade leaves the cursor hidden.
+#[test]
+fn a_look_ending_in_a_cinematics_fade_leaves_the_cursor_hidden() {
+    let mut w = world(false);
+    lua(&mut w, "MouselookStart()");
+    frame(&mut w, 0.0);
+    w.insert_resource(crate::cinematic::Cinematic::started_for_test());
+    lua(&mut w, "MouselookStop()");
+    let c = cursor(&mut w);
+    assert_eq!(c.grab_mode, CursorGrabMode::None);
+    assert!(!c.visible, "the start keeps the cursor hidden");
+}
+
 /// A look engages only in the bit set (`0x6047e0` at `0x5fa264`): a right press whose bit a
 /// `MouselookStop` cleared in the same pass leaves the movement idle no look to engage, so the
 /// cursor stays free and the world frame out of relative mode.
