@@ -11,7 +11,6 @@ use bevy::camera::PerspectiveProjection;
 use bevy::prelude::*;
 
 use crate::entities::Creatures;
-use benilla_assets::materials::WowModelMaterial;
 
 use super::light::BoothLight;
 use super::{
@@ -121,7 +120,7 @@ pub(super) fn sync_dressup_booth(
     mut booths: ResMut<Booths>,
     panes: Res<super::BoothPanes>,
     mut booth_light: ResMut<BoothLight>,
-    mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut mats: super::PaneMats,
     creatures: Option<Res<Creatures>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut cams: BoothCams,
@@ -180,41 +179,57 @@ pub(super) fn sync_dressup_booth(
         let booth_parts: Vec<BoothPart> = bake
             .parts
             .iter()
-            .map(|p| BoothPart {
-                sort: None,
-                skinned: p.skinned_mesh.clone(),
-                static_mesh: p.static_mesh.clone(),
-                material: booth_light.pane.variant(&p.material, &mut materials),
-                // Not built, as in the glue preview.
-                alpha_anim: None,
-                twins: booth_light.pane.relight(&p.twins, &mut materials),
-                mat_anim: false,
+            .map(|p| {
+                let (material, twins, mat_anim) =
+                    mats.pane_batch(&mut booth_light.pane, &p.material, &p.twins, &p.loops);
+                BoothPart {
+                    sort: p.sort,
+                    skinned: p.skinned_mesh.clone(),
+                    static_mesh: p.static_mesh.clone(),
+                    material,
+                    alpha_anim: p.loops.alpha.clone(),
+                    twins,
+                    mat_anim,
+                }
             })
             .collect();
         let booth_riders: Vec<BoothRider> = bake
             .riders
             .iter()
-            .map(|r| BoothRider {
-                mesh: r.mesh.clone(),
-                material: booth_light.pane.variant(&r.material, &mut materials),
-                bone: r.bone,
-                offset: r.offset,
-                twins: booth_light.pane.relight(&r.twins, &mut materials),
+            .map(|r| {
+                let (material, twins, mat_anim) =
+                    mats.pane_batch(&mut booth_light.pane, &r.material, &r.twins, &r.loops);
+                BoothRider {
+                    mesh: r.mesh.clone(),
+                    material,
+                    bone: r.bone,
+                    offset: r.offset,
+                    twins,
+                    alpha_anim: r.loops.alpha.clone(),
+                    sort: r.sort,
+                    mat_anim,
+                }
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = bake
             .billboards
             .iter()
-            .map(|b| BoothBillboardSpec {
-                sort: None,
-                mesh: b.mesh.clone(),
-                material: booth_light.pane.variant(&b.material, &mut materials),
-                bone: b.bone,
-                offset: b.offset,
-                kind: b.kind,
-                twins: booth_light.pane.relight(&b.twins, &mut materials),
-                alpha_anim: None,
-                mat_anim: false,
+            .map(|b| {
+                let (material, twins, mat_anim) =
+                    mats.pane_batch(&mut booth_light.pane, &b.material, &b.twins, &b.loops);
+                BoothBillboardSpec {
+                    sort: b.sort,
+                    origin: b.origin,
+                    attached: b.attached,
+                    mesh: b.mesh.clone(),
+                    material,
+                    bone: b.bone,
+                    offset: b.offset,
+                    kind: b.kind,
+                    twins,
+                    alpha_anim: b.loops.alpha.clone(),
+                    mat_anim,
+                }
             })
             .collect();
         // Never latch a world-lane material into a pane ([`super::light`]): retry instead.
@@ -280,7 +295,7 @@ pub(super) fn sync_dressup_booth(
         }
         wake_booth(
             booth,
-            &materials,
+            &mats.materials,
             booth_parts
                 .iter()
                 .map(|p| &p.material)
@@ -302,7 +317,7 @@ pub(super) fn sync_dressup_booth(
     commands
         .entity(booth.root)
         .insert(Transform::from_rotation(Quat::from_rotation_y(preview.yaw)))
-        .queue(crate::model_frame::settle_scene);
+        .queue(crate::model_frame::pose_scene);
     booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
     *last = Some((bake.revision, preview.yaw));
 }

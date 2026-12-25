@@ -56,7 +56,7 @@ pub(super) fn drive(
                 player.horiz_vel.length()
             };
             motion.vertical_speed = player.vel_y;
-            motion.landed = player.landed;
+            motion.fall = player.fall;
             motion.flags = anim_flags;
             motion.stand_state = stand_now;
         }

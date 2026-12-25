@@ -314,7 +314,7 @@ pub(crate) fn ease_swim_roll(
 pub(crate) struct MovementState {
     /// Live directional speed (yd/s); for a swimmer the flag-scalar swim speed whatever its pitch.
     pub(crate) speed: f32,
-    /// Vertical speed (yd/s, up); its sign on the first airborne frame tells a jump from a fall.
+    /// Vertical speed (yd/s, up).
     pub(crate) vertical_speed: f32,
     /// `MOVEMENTFLAGS` ([`move_flags`]).
     pub(crate) flags: MoveFlags,
@@ -325,9 +325,33 @@ pub(crate) struct MovementState {
     /// On a flying server spline (a taxi): the selector plays Fly 135 on its Flying bit 0x200;
     /// [`unify`] stamps it from the live [`Spline`].
     pub(crate) flying: bool,
-    /// A fall ended on the ground within this frame's moves, even if `flags` is airborne again:
-    /// 12340 runs its landing pick per move (`0x73d2b0`), not once a frame.
-    pub(crate) landed: bool,
+    /// What started the fall under way, `None` for a step-off or on the ground. A landing inside
+    /// the frame changes it even if `flags` stays airborne: 12340 runs its landing pick per move
+    /// (`0x73d2b0`), not once a frame.
+    pub(crate) fall: Option<FallStart>,
+}
+
+/// What started a fall that began with a vertical speed, which its animations follow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FallStart {
+    /// The jump event, which plays JumpStart 37 (`0x73ed7b`), told apart by its time or its
+    /// path's id.
+    Jump(u32),
+    /// Our knockback's launch, which plays Fall 40 at once (`0x73eda7`).
+    Knockback,
+    /// A speed with no event, as on a unit first seen in mid-jump: the pose holds, and the landing
+    /// still plays its pick (`0x73d320`).
+    Speed,
+}
+
+impl FallStart {
+    /// The start of the fall `b` is in after its moves, `held` being what their events left.
+    pub(crate) fn of(held: Option<Self>, b: &benilla_movement::block::MoveBlock) -> Option<Self> {
+        if b.flags & benilla_movement::flags::FALLING == 0 {
+            return None;
+        }
+        held.or_else(|| b.falls_with_speed().then_some(Self::Speed))
+    }
 }
 
 /// A bracketed animation state: an enter one-shot, a loop, an exit one-shot.
@@ -867,16 +891,16 @@ pub(super) fn ready_anim(main: Option<(u8, u8)>) -> u16 {
     }
 }
 
-/// The unit's Special: airborne, Fall once FALLING_FAR latches, else Jump for an upward launch (a
-/// step-off fall keeps its gait); still and sitting, sleeping or kneeling, a Pose.
-pub(super) fn current_special(mv: &MovementState, jump_arc: bool) -> Option<Special> {
+/// The unit's Special: airborne, Fall once FALLING_FAR latches or from a knockback's launch, else
+/// Jump from a jump event (any other fall keeps its gait); still and sitting, sleeping or
+/// kneeling, a Pose.
+pub(super) fn current_special(mv: &MovementState) -> Option<Special> {
     if mv.flags.intersects(move_flags::FALLING) {
-        if mv.flags.intersects(move_flags::FALLING_FAR) {
-            Some(Special::Fall)
-        } else if jump_arc {
-            Some(Special::Jump)
-        } else {
-            None
+        match mv.fall {
+            _ if mv.flags.intersects(move_flags::FALLING_FAR) => Some(Special::Fall),
+            Some(FallStart::Knockback) => Some(Special::Fall),
+            Some(FallStart::Jump(_)) => Some(Special::Jump),
+            Some(FallStart::Speed) | None => None,
         }
     } else if !mv.flags.intersects(move_flags::ANY_MOVE) && matches!(mv.stand_state, 1 | 3 | 8) {
         Some(Special::Pose(mv.stand_state))
@@ -1152,6 +1176,7 @@ pub(crate) fn unify(
             speed: r.speed,
             flags: r.flags | granted,
             vertical_speed: r.vertical_velocity,
+            fall: r.fall,
             flying,
             ..default()
         };
@@ -1184,8 +1209,9 @@ pub(crate) fn unify(
         };
     }
     // A parabolic spline in flight falls (`0x6e96c0`): a knockback (fixed facing) enters Fall 40
-    // at once (`0x73eda7`), a jump JumpStart; its end stops the unit before the landing pick, so
-    // a knockback lands in JumpEnd 39 (`0x6eb0b0`, `0x73d383`).
+    // at once (`0x73eda7`), any other raises the jump event (`0x6e9769`, `0x6e9cfb`); its end stops
+    // the unit before the landing pick, so a knockback lands in JumpEnd 39 (`0x6eb0b0`,
+    // `0x73d383`).
     if let Some(s) = spline.filter(|s| s.arc.is_some()) {
         if let Some(vz) = s.airborne(std::time::Instant::now()) {
             let far = if s.facing_fixed {
@@ -1196,6 +1222,7 @@ pub(crate) fn unify(
             return MovementState {
                 vertical_speed: vz,
                 flags: granted | swim | move_flags::FALLING | far,
+                fall: (!s.facing_fixed).then_some(FallStart::Jump(s.id)),
                 flying,
                 ..default()
             };

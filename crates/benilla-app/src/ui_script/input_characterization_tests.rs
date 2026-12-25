@@ -39,6 +39,11 @@ fn lua(rig: &mut Rig, chunk: &str) -> Vec<Seen> {
 /// for the press to take (`0x4fa570` at `0x5fc63f`), then the button's down and up, the up's
 /// `TurnOrActionStop` running the default action (`0x4f7880` at `0x5fa68d`).
 pub(super) fn right_click(rig: &mut Rig, pick: crate::target::PressPick) {
+    click(rig, bevy::input::mouse::MouseButton::Right, pick);
+}
+
+/// [`right_click`] with either button.
+fn click(rig: &mut Rig, button: bevy::input::mouse::MouseButton, pick: crate::target::PressPick) {
     let world = rig.app.world_mut();
     // The rig's loading cover down, as a live login's is by now ([`uncovered`]).
     let mut screen = world.resource_mut::<crate::loading_screen::LoadingScreen>();
@@ -61,7 +66,7 @@ pub(super) fn right_click(rig: &mut Rig, pick: crate::target::PressPick) {
         bevy::input::ButtonState::Released,
     ] {
         world.write_message(bevy::input::mouse::MouseButtonInput {
-            button: bevy::input::mouse::MouseButton::Right,
+            button,
             state,
             window: bevy::prelude::Entity::PLACEHOLDER,
         });
@@ -505,6 +510,231 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
             (true, false, vec!["CURSOR_UPDATE".into(), "ONUPDATE".into()]),
         ]
     );
+}
+
+/// [`HELD`] made the target, its event behind us.
+fn target_held(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let target = world.resource::<crate::net::GuidIndex>().0[&HELD];
+    *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(target),
+        guid: Some(HELD),
+        ..Default::default()
+    };
+    rig.run(1);
+    rig.take();
+}
+
+/// A left click with `payload` held, and what it did: the cursor's and the target's events in their
+/// order, whether the payload stayed, and the target after.
+fn left_click_holding(
+    rig: &mut Rig,
+    payload: benilla_ui::script::CursorPayload,
+    pick: crate::target::PressPick,
+) -> (Vec<String>, bool, Option<u64>) {
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .set_cursor_for_test(payload);
+    click(rig, bevy::input::mouse::MouseButton::Left, pick);
+    rig.run(1);
+    let events = pin(
+        &rig.take(),
+        &["CURSOR_UPDATE", "PLAYER_TARGET_CHANGED"],
+        &[],
+    );
+    let world = rig.app.world();
+    let kept = world
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .cursor_payload()
+        .is_some();
+    let after = world.resource::<crate::target::Selection>().guid;
+    (events, kept, after)
+}
+
+/// The target ahead of a [`left_click_holding`], made by [`target_held`].
+const HELD: u64 = 0x51;
+/// The unit it clicks.
+const CLICKED: u64 = 0x52;
+
+/// Logged in with [`HELD`] and [`CLICKED`] in view.
+fn two_units() -> Option<Rig> {
+    let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER])?;
+    let npc = super::characterization_tests::npc_create;
+    rig.packets(vec![npc(HELD, 0), npc(CLICKED, 0)], 2);
+    Some(rig)
+}
+
+fn on_unit(rig: &Rig) -> crate::target::PressPick {
+    crate::target::PressPick {
+        hovered: crate::target::Hovered {
+            target: Some(rig.app.world().resource::<crate::net::GuidIndex>().0[&CLICKED]),
+            guid: Some(CLICKED),
+            distance: 6.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn on_terrain() -> crate::target::PressPick {
+    crate::target::PressPick {
+        occlusion: crate::target::PickOcclusion {
+            distance: 10.0,
+            point: Some(bevy::math::Vec3::new(0.0, 0.0, -10.0)),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn merchant_row() -> benilla_ui::script::CursorPayload {
+    benilla_ui::script::CursorPayload::Merchant(benilla_ui::script::CursorMerchantItem {
+        item_id: 159,
+        row: 0,
+        texture: None,
+    })
+}
+
+fn bar_slot(kind: u8, action: u32) -> benilla_ui::script::CursorPayload {
+    benilla_ui::script::CursorPayload::Action(benilla_ui::script::CursorAction {
+        src_slot: 1,
+        kind,
+        action,
+        texture: None,
+    })
+}
+
+/// A left click on a unit clears a held virtual item (`0x527873` -> `0x527880`), then selects
+/// (`0x527898` -> `0x5274f0`). On plain ground and on the sky the click is the sky's, terrain being
+/// out of a payload's pick (`0x4f76ae`, `0x4f9d83`): it clears (`0x527990`) and, the cursor held on
+/// entry (`0x5278d5`), keeps the target (`0x5279c9`). A bar slot's spell is no virtual item and
+/// stays over a unit.
+#[test]
+fn a_left_click_clears_a_virtual_item_ahead_of_its_select() {
+    let Some(mut rig) = two_units() else {
+        return;
+    };
+    let unit = on_unit(&rig);
+    let bank_item =
+        benilla_ui::script::CursorPayload::GuildBankItem(benilla_ui::script::CursorGuildBankItem {
+            tab: 0,
+            slot: 0,
+            item_id: 159,
+            texture: None,
+            link: None,
+            split: None,
+        });
+    for (name, payload) in [
+        ("vendor row", merchant_row()),
+        ("bar item", bar_slot(0x80, 159)),
+        ("guild bank item", bank_item),
+    ] {
+        target_held(&mut rig);
+        assert_eq!(
+            left_click_holding(&mut rig, payload.clone(), unit),
+            (
+                vec!["CURSOR_UPDATE".into(), "PLAYER_TARGET_CHANGED".into()],
+                false,
+                Some(CLICKED)
+            ),
+            "{name}, unit"
+        );
+        for (place, pick) in [("ground", on_terrain()), ("sky", sky())] {
+            target_held(&mut rig);
+            assert_eq!(
+                left_click_holding(&mut rig, payload.clone(), pick),
+                (vec!["CURSOR_UPDATE".into()], false, Some(HELD)),
+                "{name}, {place}"
+            );
+        }
+    }
+    target_held(&mut rig);
+    assert_eq!(
+        left_click_holding(&mut rig, bar_slot(0, 133), unit),
+        (vec!["PLAYER_TARGET_CHANGED".into()], true, Some(CLICKED)),
+        "bar spell, unit"
+    );
+}
+
+/// Under a pending location cast the ground click is terrain's: it clears a virtual item
+/// (`0x52783d` -> `0x52784a`), then the cast binds (`0x52737a` -> `0x80c340`).
+#[test]
+fn a_location_casts_left_click_clears_a_virtual_item_too() {
+    let Some(mut rig) = two_units() else {
+        return;
+    };
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::spell::SpellTargeting>()
+        .enter(10, crate::spell::CastCommit::Spell, 0x40);
+    target_held(&mut rig);
+    assert_eq!(
+        left_click_holding(&mut rig, merchant_row(), on_terrain()),
+        (vec!["CURSOR_UPDATE".into()], false, Some(HELD))
+    );
+    assert!(
+        !rig.app
+            .world()
+            .resource::<crate::spell::SpellTargeting>()
+            .active(),
+        "the click bound the cast"
+    );
+}
+
+/// A focused plate's left click runs the unit's straight (`0x4f78db` -> `0x5274f0`), past the
+/// object leg's clear, so it selects and keeps a virtual item.
+#[test]
+fn a_plates_left_click_keeps_a_virtual_item() {
+    let Some(mut rig) = two_units() else {
+        return;
+    };
+    target_held(&mut rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        crate::vplates::test_plate::walk(s, &[CLICKED]);
+        s.resolve();
+        s.pick_nameplate_focus((500.0, 384.0), None, false);
+        assert_eq!(s.nameplate_focus(), Some(CLICKED), "fixture: the plate");
+    })
+    .expect("a VM");
+    let unit = on_unit(&rig);
+    assert_eq!(
+        left_click_holding(&mut rig, merchant_row(), unit),
+        (vec!["PLAYER_TARGET_CHANGED".into()], true, Some(CLICKED))
+    );
+}
+
+/// A charmed player's left click is the sky's (`0x4f78b8` -> `0x4f7a0e`): it clears a held payload
+/// (`0x527990`) and, the cursor held on entry (`0x5278d5`), keeps the target (`0x5279c9`).
+#[test]
+fn a_charmed_players_left_click_clears_the_cursor_and_keeps_the_target() {
+    let Some(mut rig) = two_units() else {
+        return;
+    };
+    let me = rig
+        .app
+        .world_mut()
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .single(rig.app.world())
+        .unwrap();
+    rig.app
+        .world_mut()
+        .get_mut::<crate::net::ObjectStore>(me)
+        .unwrap()
+        .0
+        .merge(benilla_protocol::messages::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_CHARMEDBY,
+            0x77,
+        )]));
+    let unit = on_unit(&rig);
+    for payload in [merchant_row(), bar_slot(0, 133)] {
+        target_held(&mut rig);
+        assert_eq!(
+            left_click_holding(&mut rig, payload.clone(), unit),
+            (vec!["CURSOR_UPDATE".into()], false, Some(HELD)),
+            "{payload:?}"
+        );
+    }
 }
 
 /// Feign death's refused sync holds the stop (`0x73c620`) and its clear syncs nothing (`0x73c5f7`),
@@ -1591,6 +1821,7 @@ fn a_server_path_stops_a_held_key_and_its_done_starts_it_again() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 7,
             path: vec![start, end],
@@ -1650,6 +1881,7 @@ fn a_server_path_runs_at_the_idles_clock_read() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 7,
             path: vec![start, end],
@@ -1718,6 +1950,7 @@ fn a_path_in_the_setters_poll_skips_the_hand_over() {
                     guid: ME,
                     transport,
                     seat: if transport.is_some() { 0 } else { -1 },
+                    exit_voluntary: false,
                     start,
                     spline_id: 9,
                     path: vec![start, end],
@@ -2043,15 +2276,21 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
         cam_yaw(world),
         world.resource::<crate::player::Player>().facing(),
     );
-    let now = crate::async_clock::now(world);
+    // The wobble reads the running clock itself, so its read lies between these two.
+    let before = crate::async_clock::now(world);
     crate::script_calls::in_call_step(world, crate::player::wobble_mover);
+    let after = crate::async_clock::now(world);
     let p = world.resource::<crate::player::Player>();
     let pitch = p.mover_pitch();
     let [(t0, MoveEvent::Facing(facing)), (t1, MoveEvent::Pitch(set))] = p.driven.queue.timed()[..]
     else {
         panic!("a facing then a pitch: {:?}", p.driven.queue.timed());
     };
-    assert_eq!((t0, t1, set), (now, now, pitch));
+    assert_eq!((t0, set), (t1, pitch), "both sets carry the one read");
+    assert!(
+        (before..=after).contains(&t0),
+        "the read is the wobble's own: {t0} in {before}..={after}"
+    );
     assert_ne!(facing, facing_before, "the wobble veers");
     assert_eq!(
         p.facing(),
@@ -2071,7 +2310,7 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
     let p = rig.app.world().resource::<crate::player::Player>();
     let left: Vec<_> = p.driven.queue.timed();
     assert!(
-        left.iter().all(|(t, _)| *t != now),
+        left.iter().all(|(t, _)| *t != t0),
         "the movement idle ran both: {left:?}"
     );
     assert!(veer.abs() > 1e-6, "the set turned the body");
@@ -2278,6 +2517,7 @@ fn a_look_turn_under_a_server_path_leaves_the_body_alone() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 7,
             path: vec![start, end],
@@ -2381,8 +2621,9 @@ fn a_button_press_ahead_of_a_relative_move_starts_its_move_first() {
         if !std::mem::take(&mut burst.0) {
             return;
         }
+        // `BUTTON4`, the rear thumb button: winit's `Back`.
         let press = MouseButtonInput {
-            button: MouseButton::Forward,
+            button: MouseButton::Back,
             state: bevy::input::ButtonState::Pressed,
             window: Entity::PLACEHOLDER,
         };

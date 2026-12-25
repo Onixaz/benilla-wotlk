@@ -253,10 +253,11 @@ pub(crate) enum PostPaint {
     /// `0x77effe`): the sorted models' update (`0x793450` at `0x79ab2f`), which models animate,
     /// their fade, tilt and the units' pre-animate (`0x71fa90` at `0x73dadc`), then the time
     /// advance (`0x81c9c0` at `0x79ac08`), its key walk and the units' key handlers, then the
-    /// animate (`0x821a20` at `0x79ac13`) posing the bones, Bevy's transform propagation, the cull,
-    /// the joints, the cards and effects on them and the camera-anchored sky, then the models' draw
-    /// callbacks and the spell visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at
-    /// `0x4f91d9`); [`benilla_world::schedule::WorldWork::Scene`].
+    /// animate (`0x821a20` at `0x79ac13`) sampling, composing and culling the batch alpha and
+    /// posing the bones, Bevy's transform propagation, the cull, the joints, the cards and
+    /// effects on them and the camera-anchored sky, then the models' draw callbacks and the spell
+    /// visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`);
+    /// [`benilla_world::schedule::WorldWork::Scene`].
     Scene,
     /// The render, in its steps ([`RenderStep`]).
     Render,
@@ -353,6 +354,42 @@ pub(crate) enum UiIdleStep {
 /// Whether this call of the UI idle reloaded: written by its [`UiIdleStep::Reload`] leg each call.
 #[derive(Resource, Default, Debug)]
 pub(crate) struct UiIdleReloaded(pub(crate) bool);
+
+/// A UI init in flight across frames. The reference's UI init (`0x52a980`) blocks its main loop
+/// until it returns, repainting only the loading screen from inside it (`0x40a920`): no timer,
+/// packet or idle handler runs meanwhile, so whatever arrives is handled after it, in wire order,
+/// by the UI it built. Ours runs a slice a frame so the screen can repaint, and between slices the
+/// event timers and the network poll stand ([`GameLoop::Timers`], [`GameLoop::Net`]); inside a
+/// `/reload`, a call inside the UI idle (`0x52b03e`, `0x52b043`), the idle walk stands too, and
+/// only the reload's own continuation runs in its slot ([`IdleStep::Held`]). The input is the
+/// loading screen's to cut ([`crate::loading_screen::CoverInput`]).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UiInitInFlight {
+    /// The init is a `/reload`'s, which holds the idle walk too.
+    pub(crate) reload: bool,
+}
+
+/// Run condition: no UI init holds the loop ([`UiInitInFlight`]).
+pub(crate) fn loop_not_held(held: Option<Res<UiInitInFlight>>) -> bool {
+    held.is_none()
+}
+
+/// Run condition: no `/reload` holds the idle walk ([`UiInitInFlight`]).
+pub(crate) fn idle_not_held(held: Option<Res<UiInitInFlight>>) -> bool {
+    !held.is_some_and(|h| h.reload)
+}
+
+/// Run condition: a `/reload` holds the idle walk, and its continuation runs instead.
+pub(crate) fn idle_held(held: Option<Res<UiInitInFlight>>) -> bool {
+    !idle_not_held(held)
+}
+
+/// The idle slot's order around [`run_idle`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum IdleStep {
+    /// A held `/reload`'s next slice, ahead of the walk, which runs on the frame it ends.
+    Held,
+}
 
 impl IdleHandler {
     /// Every handler benilla has a schedule for.
@@ -590,11 +627,9 @@ impl Plugin for GameLoopPlugin {
         }
         for handler in IdleHandler::ALL {
             let mut schedule = Schedule::new(IdleWork(handler));
-            // The movement's work keeps the parallel width it had in `Update`; every other
-            // handler's is a few systems in a row.
-            if handler != IdleHandler::Movement {
-                schedule.set_executor_kind(ExecutorKind::SingleThreaded);
-            }
+            // One handler's work after another, as 12340 runs it; the systems hold too little each
+            // to pay for handing them to the pool.
+            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
             app.add_schedule(schedule);
         }
         // The in-world gate runs in the handlers that move our player as it does in `Update`.
@@ -629,6 +664,15 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain(),
         );
+        // A UI init in flight holds the timers and the poll, and a `/reload` the walk too.
+        app.configure_sets(
+            Update,
+            (
+                GameLoop::Timers.run_if(loop_not_held),
+                GameLoop::Net.run_if(loop_not_held),
+                IdleStep::Held.in_set(GameLoop::Idle).before(run_idle),
+            ),
+        );
         app.configure_sets(
             Update,
             (PaintStep::LayerUpdate, PaintStep::WorldUpdate)
@@ -647,11 +691,10 @@ impl Plugin for GameLoopPlugin {
             )
                 .chain(),
         );
-        // The scene's shows and hides land ahead of Bevy's visibility pass, which the render reads.
+        // The scene's culls, shows and hides land ahead of the views' fill, which the render reads.
         app.configure_sets(
             PostUpdate,
-            PostPaint::Scene
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            PostPaint::Scene.before(benilla_world::scene_draw::ViewFill),
         );
         app.configure_sets(
             PostUpdate,
@@ -665,11 +708,19 @@ impl Plugin for GameLoopPlugin {
                 .chain()
                 .in_set(PostPaint::Render),
         );
+        // The model frames', booths' and minimap's views list what the steps above built.
+        app.configure_sets(
+            PostUpdate,
+            benilla_world::scene_draw::LayerFill
+                .in_set(PostPaint::Render)
+                .after(RenderStep::Layers)
+                .before(RenderStep::Read),
+        );
         app.add_systems(
             Update,
             (
                 run_timers.in_set(GameLoop::Timers),
-                run_idle.in_set(GameLoop::Idle),
+                run_idle.in_set(GameLoop::Idle).run_if(idle_not_held),
             ),
         );
         map_sets(app);
@@ -1068,7 +1119,7 @@ pub(crate) fn fixture_paint_tail(app: &mut App, scene: &[bevy::ecs::schedule::In
 /// the frame's drawn set; the plates seated ahead of the UI's batches; the append lane and the
 /// glue pane's scene where the batches render; the loading cover and the fade; the instruments
 /// last.
-fn map_post_sets(app: &mut App) {
+pub(crate) fn map_post_sets(app: &mut App) {
     use benilla_world::water_fx;
     app.configure_sets(
         PostUpdate,
@@ -1078,8 +1129,8 @@ fn map_post_sets(app: &mut App) {
             // The scene render (`0x79a870`): the units' pre-animate in the sorted models
             // (`0x71fa90` at `0x73dadc`, from `0x793450` at `0x79ab2f`), the time advance
             // (`0x81c9c0` at `0x79ac08`) that steps the clocks and walks the keys, the units' key
-            // handlers inside that walk, then the animate (`0x821a20` at `0x79ac13`) that poses off
-            // them.
+            // handlers inside that walk, then the animate (`0x821a20` at `0x79ac13`) that poses
+            // and samples the batch alpha off them and composes it.
             (
                 crate::creature_anim::UnitPreAnimate
                     .after(benilla_world::schedule::SceneModels)

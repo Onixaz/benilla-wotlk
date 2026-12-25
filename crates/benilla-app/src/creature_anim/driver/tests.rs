@@ -9,8 +9,8 @@ use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AnimDataCatalog, AnimEntry};
 
 use super::super::{
-    move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, MovementState, SheathRequest,
-    SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
+    move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, FallStart, MovementState,
+    SheathRequest, SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
 };
 use super::drive_animations;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, MORE_AUDIBLE, NO_FACTION_TOOLTIP};
@@ -620,6 +620,100 @@ fn spell_flinch_picks_the_wound_by_engagement() {
     assert_eq!(node(idle), Some(2), "unengaged: StandWound(8)");
 }
 
+/// A wound flinch is a secondary blend on its bone (`0x82b280` reads the bone state's primary
+/// sequence word at `+0x44`), so the driver's `SecondaryAnimNodes` write leaves the attachment
+/// record byte sampling the base sequence, not the wound's masked node.
+#[test]
+fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
+    use benilla_world::rig_anim::{AnimParked, SecondaryAnimNodes};
+    use benilla_world::scene_list::{AttachedSlot, AttachmentVisibility, SceneAnimLinked};
+    use bevy::animation::graph::AnimationNodeIndex;
+
+    let mut app = app();
+    app.init_asset::<benilla_assets::WmoModel>();
+    app.init_resource::<benilla_world::view::ViewDistance>();
+    app.add_message::<crate::creature_anim::AnimSoundEvent>();
+    crate::scene_keys::plugin(&mut app);
+
+    let base_node = AnimationNodeIndex::new(1);
+    let wound_node = AnimationNodeIndex::new(2);
+    let mut pose = benilla_assets::PoseSource {
+        bone_masks: vec![0, 0],
+        ..Default::default()
+    };
+    pose.set_node(base_node, 0, 0);
+    pose.set_node(wound_node, 1, 1 << 2);
+    pose.set_node_seq(base_node, 0);
+    let mut stand = clip(0, 1, true);
+    stand.seq_index = 0;
+    let mut wound = clip(8, 2, false);
+    wound.seq_index = 1;
+    let model = ModelAnimations {
+        graph: Handle::default(),
+        clips: vec![stand, wound],
+        hand_close: [None, None],
+        playable_animation_lookup: Vec::new(),
+        animation_lookup: Vec::new(),
+        global_bones: Vec::new(),
+        first_seq: None,
+        pose: std::sync::Arc::new(pose),
+    };
+    let constant = |v: f32| benilla_formats::KeyAnim {
+        period: 0.0,
+        step: true,
+        wrap: true,
+        gseq: false,
+        keys: vec![(0.0, v)],
+    };
+    let loops = benilla_formats::SeqLoops::new(vec![Some(constant(1.0)), Some(constant(0.0))])
+        .expect("a loop");
+    let track = AttachmentVisibility(std::sync::Arc::new(
+        benilla_formats::AttachmentVisibility::with_bones(vec![Some((1, loops))]),
+    ));
+    let unit = app
+        .world_mut()
+        .spawn((
+            model,
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimDriver::default(),
+            SecondaryAnimNodes::default(),
+            SceneAnimLinked(true),
+            track,
+        ))
+        .id();
+    let child = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+            benilla_world::model_fade::ParentModel(unit),
+            AttachedSlot(0),
+            AnimationPlayer::default(),
+        ))
+        .id();
+    let parked = |app: &App| app.world().entity(child).contains::<AnimParked>();
+    let hidden =
+        |app: &App| app.world().entity(child).get::<Visibility>() == Some(&Visibility::Hidden);
+    app.update();
+    assert!(!parked(&app) && !hidden(&app), "the base sequence shows");
+    app.world_mut().write_message(WoundAnim { entity: unit });
+    app.update();
+    assert_eq!(
+        app.world()
+            .get::<SecondaryAnimNodes>(unit)
+            .expect("the driver writes the secondaries")
+            .nodes[0],
+        Some(wound_node),
+        "the real driver write armed the wound node as the bone's secondary"
+    );
+    assert!(
+        !parked(&app) && !hidden(&app),
+        "the record byte samples the base sequence, not the wound's masked secondary"
+    );
+}
+
 /// A CharProc-11 rate-override node refuses every flinch, by its presence: kit 3071 at rate 1.0
 /// closes the gate like a freeze at 0.0.
 #[test]
@@ -1116,6 +1210,7 @@ fn the_swim_relatch_holds_the_kick_but_a_ground_cut_freezes_it() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING | move_flags::FORWARD,
         vertical_speed: 9.0,
+        fall: Some(FallStart::Jump(1)),
         speed: 4.7,
         ..Default::default()
     });
@@ -1490,6 +1585,7 @@ fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1500,14 +1596,15 @@ fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {
     );
 }
 
-/// Only a rise past the threshold launches, so a step-off keeps its freeze.
+/// Only the jump event plays JumpStart (`0x73ed7b`), so a fall without one keeps its freeze whatever
+/// its vertical speed.
 #[test]
-fn a_deepening_step_off_fall_never_becomes_a_jump() {
+fn a_fall_with_no_jump_event_never_becomes_a_jump() {
     let mut app = app();
     let unit = jumper(&mut app);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
-    for vz in [-0.65_f32, -3.0, -7.4, -12.0] {
+    for vz in [7.96_f32, 0.6, -0.65, -3.0, -7.4, -12.0] {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags: move_flags::FALLING | move_flags::FORWARD,
             speed: 7.0,
@@ -1523,6 +1620,76 @@ fn a_deepening_step_off_fall_never_becomes_a_jump() {
     }
 }
 
+/// A jump that lands and leaves the ground again between two frames plays JumpStart from its start:
+/// the jump event plays it whatever plays (`0x73ed7b`).
+#[test]
+fn a_new_jump_between_two_frames_plays_a_new_jump_start() {
+    use super::super::select::{Mode, Special};
+    let mut app = app();
+    let unit = jumper(&mut app);
+    app.update(); // settle: Stand
+    let jump = |event| MovementState {
+        flags: move_flags::FALLING | move_flags::FORWARD,
+        speed: 7.0,
+        vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(event)),
+        ..Default::default()
+    };
+    let clip = |app: &mut App| {
+        let transitions = app.world().entity(unit).get::<AnimationTransitions>();
+        let node = transitions.unwrap().get_main_animation().unwrap();
+        let mut e = app.world_mut().entity_mut(unit);
+        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+        let active = player.animation_mut(node).unwrap();
+        let was = active.seek_time();
+        active.seek_to(0.1);
+        was
+    };
+    app.world_mut().entity_mut(unit).insert(jump(1));
+    app.update();
+    clip(&mut app);
+    app.world_mut().entity_mut(unit).insert(jump(1));
+    app.update();
+    assert_eq!(clip(&mut app), 0.1, "the same jump plays on");
+    app.world_mut().entity_mut(unit).insert(jump(2));
+    app.update();
+    assert_eq!(clip(&mut app), 0.0, "the new jump starts it again");
+    assert_eq!(
+        app.world().entity(unit).get::<AnimDriver>().unwrap().mode,
+        Mode::Entering(Special::Jump)
+    );
+}
+
+/// A fall with a speed but no jump event, as on a unit first seen in mid-jump, plays no JumpStart and
+/// still lands in the pick (`0x73d320`); our own knockback plays Fall 40 at once (`0x73eda7`).
+#[test]
+fn a_rise_with_no_jump_event_plays_no_jump_start_and_lands() {
+    use super::super::select::{Mode, Special};
+    for (fall, flown) in [
+        (FallStart::Speed, Mode::Gait),
+        (FallStart::Knockback, Mode::Looping(Special::Fall)),
+    ] {
+        let mut app = app();
+        let unit = jumper(&mut app);
+        app.update(); // settle: Stand
+        let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            fall: Some(fall),
+            ..Default::default()
+        });
+        app.update();
+        app.update();
+        assert_eq!(mode(&app), flown, "{fall:?}");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(MovementState::default());
+        app.update();
+        assert!(matches!(mode(&app), Mode::Land { id: 39, .. }), "{fall:?}");
+    }
+}
+
 /// A jump that lands on a slope and slides off again within one frame still lands: 12340 runs its
 /// landing pick per move (`0x73d2b0`), so JumpLandRun plays though the frame ends airborne.
 #[test]
@@ -1535,6 +1702,7 @@ fn a_landing_inside_the_frame_ends_the_jump() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1547,7 +1715,6 @@ fn a_landing_inside_the_frame_ends_the_jump() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: -0.0,
-        landed: true,
         ..Default::default()
     });
     app.update();
@@ -1570,13 +1737,13 @@ fn a_fall_flicker_does_not_cut_the_landing() {
         flags: move_flags::FALLING | move_flags::FORWARD,
         speed: 7.0,
         vertical_speed: 7.96,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD,
         speed: 7.0,
-        landed: true,
         ..Default::default()
     });
     app.update();
@@ -1584,16 +1751,15 @@ fn a_fall_flicker_does_not_cut_the_landing() {
         mode(&app),
         super::super::select::Mode::Land { id: 187, .. }
     ));
-    for (flags, landed) in [
-        (move_flags::FALLING | move_flags::FORWARD, false),
-        (move_flags::FORWARD, true),
-        (move_flags::FORWARD | move_flags::SPLINE_ELEVATION, false),
+    for flags in [
+        move_flags::FALLING | move_flags::FORWARD,
+        move_flags::FORWARD,
+        move_flags::FORWARD | move_flags::SPLINE_ELEVATION,
     ] {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
             speed: 7.0,
             vertical_speed: -0.5,
-            landed,
             ..Default::default()
         });
         app.update();
@@ -1623,6 +1789,7 @@ fn a_jump_in_place_cast_plays_on_the_key_bone_over_the_jump() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9, // an upward launch: a jump arc, in place
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1664,6 +1831,7 @@ fn landing_mid_cast_plays_the_land_pick() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1700,6 +1868,7 @@ fn a_cast_over_the_fall_loop_takes_the_key_bone() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1769,6 +1938,7 @@ fn a_moving_jump_cast_masks_onto_the_overlay() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD | move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         speed: 7.0,
         ..Default::default()
     });
@@ -1820,6 +1990,7 @@ fn a_jump_over_a_live_cast_transplants_it_to_the_torso() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -1881,6 +2052,7 @@ fn a_jump_does_not_cut_the_moving_cast_hold() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD | move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         speed: 7.0,
         ..Default::default()
     });
@@ -2232,6 +2404,7 @@ fn a_midair_deferred_park_survives_the_level_and_dies_at_the_landing_play() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update(); // Entering(Jump)
@@ -2291,6 +2464,7 @@ fn a_midair_park_is_not_consumed_before_landing() {
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FALLING,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update(); // Entering(Jump), body otherwise free
@@ -2852,6 +3026,7 @@ fn a_mounted_landing_runs_at_the_gaits_rate_not_at_one_times() {
         flags: move_flags::FORWARD | move_flags::FALLING,
         speed: 14.0,
         vertical_speed: 7.9,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     });
     app.update();
@@ -4345,6 +4520,7 @@ mod base_anim_lock {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags: move_flags::FALLING,
             vertical_speed: 7.96,
+            fall: Some(FallStart::Jump(1)),
             ..Default::default()
         });
         advance(&mut app, 16);
@@ -5078,8 +5254,8 @@ mod emote_state {
 }
 
 /// The emote player's armed-id test: an id already running on bone 0 is not played again, whether
-/// it is the gait clip or an earlier one-shot; a different id is, and a kit anim takes no such
-/// test.
+/// it is the gait clip or an earlier one-shot; a different id is. A kit's Stand over the idle Stand
+/// arms nothing either (`0x738000`).
 #[test]
 fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
     use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
@@ -5150,9 +5326,8 @@ fn the_emote_player_skips_an_id_already_armed_but_plays_a_different_one() {
     // The gait's own id over itself: nothing arms.
     play(&mut app, 0, true);
     assert_eq!(swing(&app), None, "Stand over Stand is skipped");
-    // A kit anim has no such test: it arms the same id.
     play(&mut app, 0, false);
-    assert_eq!(swing(&app), Some(0), "a kit anim is not skipped");
+    assert_eq!(swing(&app), None, "nor does a kit's Stand arm");
     // A different id arms and runs.
     play(&mut app, 69, true);
     assert_eq!(swing(&app), Some(69), "a different id plays");
@@ -7747,8 +7922,7 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
                 id,
                 VisualKit {
                     id,
-                    anim_id: (anim != 0).then_some(anim),
-                    raw_anim_id: Some(i32::from(anim)),
+                    anim_id: Some(anim),
                     ..Default::default()
                 },
             );
@@ -7766,8 +7940,7 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
             s.kit,
             VisualKit {
                 id: s.kit,
-                anim_id: s.anim.filter(|&a| a != 0),
-                raw_anim_id: Some(s.anim.map_or(-1, i32::from)),
+                anim_id: s.anim,
                 flags: s.kit_flags,
                 ..Default::default()
             },
@@ -9584,4 +9757,169 @@ mod mount_anim_pins {
             }
         }
     }
+}
+
+/// Stand, Run, a cast with its torso twin and a looping dance, each 1 s, on a real graph.
+fn stand_kit_unit(app: &mut App) -> Entity {
+    use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle};
+    use bevy::animation::AnimationClip;
+
+    let clips = [(0, true), (5, true), (54, false), (69, true), (54, false)];
+    let handles: Vec<_> = clips
+        .iter()
+        .map(|_| {
+            let mut c = AnimationClip::default();
+            c.set_duration(1.0);
+            app.world_mut()
+                .resource_mut::<Assets<AnimationClip>>()
+                .add(c)
+        })
+        .collect();
+    let (graph, nodes) = AnimationGraph::from_clips(handles);
+    let graph = app
+        .world_mut()
+        .resource_mut::<Assets<AnimationGraph>>()
+        .add(graph);
+    let mut own: Vec<_> = clips[..4]
+        .iter()
+        .zip(&nodes)
+        .map(|(&(id, looping), &node)| AnimClip {
+            node,
+            ..clip(id, 0, looping)
+        })
+        .collect();
+    own[2].upper_node = Some(nodes[4]);
+    let unit = app
+        .world_mut()
+        .spawn((
+            ModelAnimations {
+                graph: graph.clone(),
+                clips: own,
+                ..caster_model()
+            },
+            AnimationPlayer::default(),
+            AnimationTransitions::new(),
+            AnimationGraphHandle(graph),
+            AnimDriver::default(),
+            MovementState::default(),
+        ))
+        .id();
+    app.update();
+    unit
+}
+
+fn kit_anim(app: &mut App, unit: Entity, anim_id: u16, play: u8) {
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id,
+        seq: 1,
+        via_player: false,
+        play: super::super::AnimPlayFlags(play),
+    });
+    app.update();
+}
+
+/// The clip on bone 0 and its elapsed time.
+fn base_clip(app: &App, unit: Entity) -> (u16, f32) {
+    let e = app.world().entity(unit);
+    let node = e
+        .get::<AnimationTransitions>()
+        .unwrap()
+        .get_main_animation()
+        .unwrap();
+    let anims = e.get::<ModelAnimations>().unwrap();
+    let id = anims.clips.iter().find(|c| c.node == node).unwrap().anim_id;
+    let player = e.get::<AnimationPlayer>().unwrap();
+    (id, player.animation(node).unwrap().elapsed())
+}
+
+/// A play of the id already on bone 0 arms nothing (`0x738000`), so an idle unit's Stand runs on,
+/// and the state stage's re-pick leaves the gait it picks again alone.
+#[test]
+fn a_kits_stand_leaves_a_standing_or_running_unit_on_its_clock() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    advance(&mut app, 300);
+    kit_anim(&mut app, unit, 0, super::super::AnimPlayFlags::LATCHES);
+    let (id, at) = base_clip(&app, unit);
+    assert!(id == 0 && at > 0.3, "Stand at {at}");
+    assert_eq!(driver(&app, unit).special_idle, None, "no latch stays");
+
+    drive(&mut app, unit);
+    app.update();
+    advance(&mut app, 300);
+    app.world_mut()
+        .write_message(super::super::BaseAnimRecompute {
+            entity: unit,
+            anim_id: 0,
+            play: Default::default(),
+        });
+    app.update();
+    app.update();
+    let (id, at) = base_clip(&app, unit);
+    assert!(id == 5 && at > 0.3, "Run at {at}");
+}
+
+/// The latch a cast kit's Stand takes (`0x73b397`) goes with that play (`0x73bcfa`), not with the
+/// idle Stand after it, or no later cast would show its hold (`0x7224dc`).
+#[test]
+fn a_latched_stand_goes_with_its_own_play() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    kit_anim(&mut app, unit, 54, 0);
+    kit_anim(&mut app, unit, 0, super::super::AnimPlayFlags::LATCHES);
+    assert_eq!(driver(&app, unit).special_idle, Some(0));
+    for _ in 0..5 {
+        advance(&mut app, 300);
+    }
+    assert_eq!(base_clip(&app, unit).0, 0);
+    assert_eq!(driver(&app, unit).special_idle, None);
+}
+
+/// Stand over a cast on the torso does not play: the cast moves down to bone 0 where it was
+/// (`0x739067`).
+#[test]
+fn a_kits_stand_moves_a_torso_cast_down_to_the_base() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    drive(&mut app, unit);
+    app.update();
+    kit_anim(&mut app, unit, 54, 0);
+    assert!(driver(&app, unit).overlay.is_some_and(|ov| ov.id == 54));
+    advance(&mut app, 400);
+    kit_anim(&mut app, unit, 0, 0);
+    let (id, _) = base_clip(&app, unit);
+    let e = app.world().entity(unit);
+    let node = e
+        .get::<AnimationTransitions>()
+        .unwrap()
+        .get_main_animation();
+    let player = e.get::<AnimationPlayer>().unwrap();
+    let at = player.animation(node.unwrap()).unwrap().seek_time();
+    assert!(id == 54 && at > 0.4, "the cast at {at}");
+    assert!(driver(&app, unit).overlay.is_none());
+}
+
+/// A passenger whose seat has a lower anim keeps it under a kit's Stand (`0x738ee2`).
+#[test]
+fn a_kits_stand_leaves_a_seated_passenger_seated() {
+    let mut app = app();
+    let unit = stand_kit_unit(&mut app);
+    // Stand with a torso twin too, as the characters have.
+    let mut body = app.world_mut().entity_mut(unit);
+    let mut anims = body.get_mut::<ModelAnimations>().unwrap();
+    anims.clips[0].upper_node = anims.clips[2].upper_node;
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::vehicle::SeatPose {
+            lower: [None, Some(69)],
+            seated_lower: true,
+            ..Default::default()
+        });
+    app.update();
+    app.update();
+    assert_eq!(base_clip(&app, unit).0, 69);
+    kit_anim(&mut app, unit, 0, 0);
+    assert_eq!(base_clip(&app, unit).0, 69);
+    assert!(driver(&app, unit).overlay.is_none());
 }

@@ -106,6 +106,12 @@ impl Default for NameConfig {
     }
 }
 
+/// Whether a plate or a chat bubble keeps the unit's name away (`0x729cea`): neither does while the
+/// UI is hidden (`[0xac80a8]`), as neither is drawn then.
+fn name_covered(world_ui: bool, plate: bool, bubble: bool) -> bool {
+    world_ui && (plate || bubble)
+}
+
 /// What the name gate (`0x729c70`) reads off a unit the viewer does not control.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct NameSubject {
@@ -816,8 +822,6 @@ pub(crate) fn drive_nameplates(
             Option<&ObjectStore>,
             // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
             (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
-            // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
-            Option<&InheritedVisibility>,
         ),
         crate::portrait::NotBooth,
     >,
@@ -872,8 +876,11 @@ pub(crate) fn drive_nameplates(
         Query<(), With<crate::entities::mount::MountChild>>,
         // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
         crate::far_sight::Viewer,
+        // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
+        benilla_world::scene_draw::SceneShown,
         // Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
         Option<Res<crate::go_templates::GameObjectTemplates>>,
+        Res<crate::ui_script::WorldUiShown>,
     ),
 ) {
     let (
@@ -943,9 +950,9 @@ pub(crate) fn drive_nameplates(
     // The billboard facing: screen-aligned (the camera's own rotation), this frame's camera.
     let facing = cam_tf.rotation;
     let mut seen = bevy::ecs::entity::EntityHashSet::default();
-    for (entity, net, guid, tf, store, (is_self, moved), drawn) in &units {
+    for (entity, net, guid, tf, store, (is_self, moved)) in &units {
         // A name needs a drawn body; this precedes the name-show ladder.
-        if !drawn.is_none_or(|v| v.get()) {
+        if !anchor_q.6.drawn(entity) {
             continue;
         }
         if !matches!(net.kind, EntityKind::Player | EntityKind::Unit) {
@@ -958,8 +965,12 @@ pub(crate) fn drive_nameplates(
                 && !(s.0.unit_created_by() == self_guid
                     && own_store.and_then(|o| o.0.unit_pet_guid()) == Some(guid.0))
         });
-        // A V-key plate or chat bubble suppresses the name (`0x729cea`).
-        let show = if untargetable || vplates.0.contains(&entity) || bubbles.0.contains(&entity) {
+        let covered = name_covered(
+            anchor_q.8 .0,
+            vplates.0.contains(&entity),
+            bubbles.0.contains(&entity),
+        );
+        let show = if untargetable || covered {
             false
         } else if is_self || moved {
             // The own bit, before the target rescue; no name over a fully faded first-person
@@ -1116,7 +1127,7 @@ pub(crate) fn drive_nameplates(
                 spells.as_deref(),
                 summons.as_deref(),
                 &names,
-                anchor_q.6.as_deref(),
+                anchor_q.7.as_deref(),
                 Some(&net_commands),
             ),
             _ => None,
@@ -1197,10 +1208,10 @@ pub(crate) fn drive_nameplates(
                     scale: Vec3::splat(scale),
                 };
                 // The plate draws in this paint's world render (`0x4f8ea0` at `0x4fb03d`), after
-                // Bevy's passes: it takes its pose, bound and place in the view as it lands.
+                // Bevy's passes: it takes its pose and bound as it lands.
                 let plate = commands
                     .spawn((Mesh3d(mesh), MeshMaterial3d(material), place, NamePlate))
-                    .queue(crate::pass_now::settle)
+                    .queue(crate::pass_now::place)
                     .id();
                 plates.live.insert(
                     entity,
@@ -1388,7 +1399,7 @@ impl Plugin for NameplatesPlugin {
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(benilla_world::schedule::WorldStage::Present)
                 .before(benilla_world::schedule::WorldWork::Render)
-                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                .before(benilla_world::scene_draw::ViewFill),
         );
     }
 }
@@ -2289,5 +2300,15 @@ mod tests {
             &net,
         );
         assert_eq!(go_who.name, Some("Ritual Brazier"));
+    }
+
+    /// The name gate skips its plate and bubble tests while the UI is hidden (`0x729cea`).
+    #[test]
+    fn a_bubble_keeps_the_name_away_only_while_the_ui_shows() {
+        assert!(name_covered(true, false, true));
+        assert!(name_covered(true, true, false));
+        assert!(!name_covered(true, false, false));
+        assert!(!name_covered(false, false, true));
+        assert!(!name_covered(false, true, false));
     }
 }

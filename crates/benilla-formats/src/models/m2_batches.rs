@@ -16,7 +16,8 @@ use super::tex_anim;
 use super::{read_model, remap_submesh};
 use super::{
     AlphaAnim, BatchSort, Billboard, BillboardKind, BoneScaleAnim, CharSkinSlot, Combiner,
-    CombinerOp, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, StageUv,
+    CombinerOp, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, ShadowCast, ShadowRule,
+    StageUv,
 };
 
 fn parent_dir(path: &str) -> &str {
@@ -72,13 +73,30 @@ fn track_constant(track: &benilla_m2::M2ScalarTrack) -> Option<f32> {
 }
 
 /// Whether a batch's constant alpha factors (`None` where the track animates) hold
-/// `colorAlpha · weight ≤ 0` for good. One constant factor ≤ 0 culls even beside an animated one,
-/// which the bake cannot hold (`FlameShock_Impact_Chest.m2`'s glows: weight 0, colour animated).
+/// `colorAlpha · weight` under [`mat_anim::MIN_BATCH_ALPHA`] for good. One such factor culls even
+/// beside an animated one, which the bake cannot hold (`FlameShock_Impact_Chest.m2`'s glows: weight 0, colour animated).
 fn constant_invisible(color_alpha: Option<f32>, weight: Option<f32>) -> bool {
     match (color_alpha, weight) {
-        (Some(c), Some(w)) => c * w <= 0.0,
-        (Some(f), None) | (None, Some(f)) => f <= 0.0,
+        (Some(c), Some(w)) => !mat_anim::batch_draws(c * w),
+        (Some(f), None) | (None, Some(f)) => !mat_anim::batch_draws(f),
         (None, None) => false,
+    }
+}
+
+/// A batch's part in the shadow maps, from its material's render flags, its layer and whether it is
+/// projected. The caster gather (`0x834660`) drops a projected batch, a layer above 0 and flag
+/// `0x40` (`0x834755`), and only then lets flag `0x80` past the blend test (`0x83475a`).
+fn shadow_rule(flags: u16, layer: u16, projected: bool) -> ShadowRule {
+    ShadowRule {
+        cast: if projected || layer != 0 || flags & 0x40 != 0 {
+            ShadowCast::Never
+        } else if flags & 0x80 != 0 {
+            ShadowCast::Always
+        } else {
+            ShadowCast::ByBlend
+        },
+        unshaded: flags & 0x100 != 0,
+        ..ShadowRule::default()
     }
 }
 
@@ -295,6 +313,7 @@ pub fn parse_m2_render_submeshes(
     // Slot 0: the one band the shared-material UV and tint registries key on.
     let seq0_slot = seq_slots.first().copied();
 
+    let moves = model.bones.iter().any(|b| b.flags.bits() & 0x2f8 != 0);
     let sections = skin.submeshes();
     let effects = m2_combiner::batch_effects(model, skin.batches());
     let mut out = Vec::new();
@@ -312,16 +331,28 @@ pub fn parse_m2_render_submeshes(
             continue;
         }
         let tex_record = model
-            .raw_data
-            .texture_lookup_table
-            .get(batch.texture_combo_index as usize)
-            .and_then(|&ti| model.textures.get(ti as usize));
+            .texture_index(batch.texture_combo_index as usize)
+            .and_then(|ti| model.textures.get(ti as usize));
         // The record's address mode (`flags & 0x1/0x2`); repeat without a record.
         let (wrap_x, wrap_y) = tex_record.map_or((true, true), |t| (t.wrap_x, t.wrap_y));
         let (texture, skin_slot, char_slot, icon_slot) = tex_record
             .map(|t| resolve_texture(t, dir, skins))
             .unwrap_or((None, None, None, false));
         let material = model.materials.get(batch.material_index as usize);
+        // A layered batch's transparent pick reads the material its layer count below its own
+        // (`0x821f32`-`0x821f47`); a base blending above AlphaKey is transparent at every alpha
+        // (`0x821f4c`-`0x821f68`).
+        let base_material = if batch.material_layer == 0 {
+            material
+        } else {
+            // 12340 subtracts unchecked (`0x821f3e`); a layer count above the index reads its own.
+            batch
+                .material_index
+                .checked_sub(batch.material_layer)
+                .and_then(|i| model.materials.get(i as usize))
+                .or(material)
+        };
+        let always_transparent = base_material.is_some_and(|m| m.blend_mode.bits() > 1);
         // The one-stage modulate on the first UV set, and an opaque batch's `Combiners_Opaque`,
         // are the plain textured draw; any other effect rides a [`Combiner`].
         let plain = !effect.stage0_t2
@@ -397,6 +428,11 @@ pub fn parse_m2_render_submeshes(
         // state on these bits, not on the blend mode.
         let no_depth_write = material.is_some_and(|m| m.flags.bits() & 0x10 != 0);
         let no_depth_test = material.is_some_and(|m| m.flags.bits() & 0x08 != 0);
+        let shadow = shadow_rule(
+            material.map_or(0, |m| m.flags.bits()),
+            batch.material_layer,
+            batch.flags & 4 != 0,
+        );
         // Fog colour: off under render flag 0x02, else by blend mode from The mode table
         // `{1,1,1,2,2,3,4}`: modes 0/1/2 the scene colour, 3/4 black, 5 white, 6 grey.
         let fog_policy = match material {
@@ -452,7 +488,13 @@ pub fn parse_m2_render_submeshes(
                     }),
                 })
                 .collect();
-            AlphaAnim::new(per_seq)
+            // An appearance's composite sheet has one material for all its batches, so its batches
+            // keep a constant in the tag.
+            let composite = matches!(
+                char_slot,
+                Some(CharSkinSlot::Body | CharSkinSlot::Hair | CharSkinSlot::SkinExtra)
+            );
+            AlphaAnim::new(per_seq).map(|a| if composite { a } else { a.in_material() })
         };
         // The UV loop: batch combo → `texAnimLookup` → translation track, on the same clocks.
         let uv_anim = tex_anim::bake_uv_anim(model, batch.texture_transform_combo_index, seq0_slot);
@@ -584,12 +626,19 @@ pub fn parse_m2_render_submeshes(
             sub.rgb_anim = rgb_anim.clone();
             sub.rgb_seq = rgb_seq.clone();
             sub.combiner = combiner.clone();
+            sub.shadow = ShadowRule {
+                moves,
+                radius: model.header.bounding_sphere_radius,
+                ..shadow
+            };
             sub.hit_test = hit_test;
             sub.hit_skip = hit_skip;
+            sub.always_transparent = always_transparent;
             sub.sort = Some(BatchSort {
                 model_depth: model.global_flags & 0x10 != 0,
                 priority_plane: batch.priority_plane(),
                 center: section.sort_center,
+                billboard_pivot: spherical_pivot(model, section.center_bone),
                 radius: section.sort_radius,
                 push: match batch.flags & 3 {
                     0 => 0,
@@ -598,13 +647,19 @@ pub fn parse_m2_render_submeshes(
                 },
                 material_layer: batch.material_layer,
                 index: batch_index,
+                over_solid: !always_transparent,
                 projected: batch.flags & 4 != 0,
             });
             if reads_t2 {
                 sub.uvs2 = globals
                     .iter()
                     .map(|&g| {
-                        let t = &model.vertices[g as usize].tex_coords2;
+                        let v = &model.vertices[g as usize];
+                        let t = if effect.stage1_t1 {
+                            &v.tex_coords
+                        } else {
+                            &v.tex_coords2
+                        };
                         [t.x, t.y]
                     })
                     .collect();
@@ -639,6 +694,13 @@ fn is_white1_placeholder(bbox_min: [f32; 3], bbox_max: [f32; 3], subs: &[RenderS
                     .as_deref()
                     .is_some_and(|t| t.to_ascii_lowercase().ends_with("white1.blp"))
         })
+}
+
+/// A bone's pivot where the bone is a spherical billboard (`0x08`), else `None`.
+fn spherical_pivot(model: &M2Model, bone: u16) -> Option<[f32; 3]> {
+    let b = model.bones.get(usize::from(bone))?;
+    (BillboardKind::from_bone_flags(b.flags.bits()) == Some(BillboardKind::Spherical))
+        .then_some([b.pivot.x, b.pivot.y, b.pivot.z])
 }
 
 /// How far a model's transparent batches sort from its origin, yards: the reference draws a
@@ -738,10 +800,8 @@ pub fn m2_sequence_visible_textures(model: &M2Model, anim_id: u16) -> Option<Vec
             continue;
         }
         let Some(tex) = model
-            .raw_data
-            .texture_lookup_table
-            .get(b.texture_combo_index as usize)
-            .and_then(|&t| model.textures.get(t as usize))
+            .texture_index(b.texture_combo_index as usize)
+            .and_then(|t| model.textures.get(t as usize))
         else {
             continue;
         };
@@ -789,6 +849,23 @@ mod tests {
         assert!(!constant_invisible(None, None));
         assert!(!constant_invisible(Some(0.5), None));
         assert!(!constant_invisible(None, Some(1.0)));
+    }
+
+    /// The cull is at 0.0001 (`0x9e8cd0`), itself drawn: a constant of 3/32767 is under it.
+    #[test]
+    fn a_batch_culls_under_a_ten_thousandth() {
+        for (alpha, drawn) in [
+            (0.0, false),
+            (3.0 / 32767.0, false),
+            (0.0001, true),
+            (4.0 / 32767.0, true),
+            (1.0, true),
+        ] {
+            assert_eq!(mat_anim::batch_draws(alpha), drawn, "{alpha}");
+            assert_eq!(constant_invisible(Some(alpha), Some(1.0)), !drawn);
+            assert_eq!(constant_invisible(Some(alpha), None), !drawn);
+        }
+        assert!(constant_invisible(Some(0.005), Some(0.005)), "the product");
     }
 
     /// `FlameShock_Impact_Chest.m2` keeps its six `YELLOW_GLOW3` glow cards (up to 4.15 yd) on
@@ -981,5 +1058,25 @@ mod tests {
             "anim 190 is the authored raised bob: {:?}",
             raised.keys
         );
+    }
+
+    /// The caster gather's order: a projected batch, a layer above 0 and flag `0x40` cast nothing,
+    /// even beside flag `0x80`; flag `0x100` is the receive's alone.
+    #[test]
+    fn a_batchs_flags_say_whether_it_casts() {
+        for (flags, layer, projected, cast) in [
+            (0x000, 0, false, ShadowCast::ByBlend),
+            (0x040, 0, false, ShadowCast::Never),
+            (0x080, 0, false, ShadowCast::Always),
+            (0x0c0, 0, false, ShadowCast::Never),
+            (0x080, 1, false, ShadowCast::Never),
+            (0x000, 1, false, ShadowCast::Never),
+            (0x080, 0, true, ShadowCast::Never),
+            (0x100, 0, false, ShadowCast::ByBlend),
+        ] {
+            let rule = shadow_rule(flags, layer, projected);
+            assert_eq!(rule.cast, cast, "{flags:#x} {layer} {projected}");
+            assert_eq!(rule.unshaded, flags & 0x100 != 0);
+        }
     }
 }

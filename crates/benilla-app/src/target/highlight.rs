@@ -16,6 +16,16 @@ use benilla_world::mesh_tag::HIGHLIGHT_BIT;
 
 use super::{go_is_nearest, Hovered, HoveredObject, Selection};
 
+/// `unitHighlights` (`[0xbd09dc]`, default "1"): on, the brighten stays while the UI is hidden.
+#[derive(Resource)]
+pub(crate) struct UnitHighlights(pub(crate) bool);
+
+impl Default for UnitHighlights {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
 /// The bit's only writer: ORs [`HIGHLIGHT_BIT`] onto every part of the hovered and targeted roots
 /// and clears it on roots that left the set, the reason mask collapsed to set membership. Runs in
 /// PostUpdate, after the Update writers that overwrite the whole tag. The mouseover reason covers
@@ -31,7 +41,11 @@ pub(super) fn apply_highlight(
     children: Query<&Children>,
     mut tags: Query<&mut MeshTag>,
     mut was_lit: Local<Vec<Entity>>,
+    (world_ui, unit_highlights): (Res<crate::ui_script::WorldUiShown>, Res<UnitHighlights>),
 ) {
+    // Both reasons are set while the UI shows or `unitHighlights` is on (`0x51f84a`, `0x524d1b`),
+    // and re-tested when either moves (`0x513cf0`).
+    let lit = world_ui.0 || unit_highlights.0;
     // A GameObject's own suppression check runs for the mouseover and the target reason alike, and
     // a suppressed one sets no glow (`0x743c70`, `0x70ca90`); a unit or a corpse is never gated.
     let allowed = |e: Entity, guid: Option<u64>| {
@@ -61,7 +75,11 @@ pub(super) fn apply_highlight(
     let go = go_pick.filter(|&e| allowed(e, hovered_go.guid));
     let target = selection.target.filter(|&e| allowed(e, selection.guid));
     let mut want: Vec<Entity> = Vec::new();
-    for root in [unit_hover, corpse_hover, go, target].into_iter().flatten() {
+    for root in [unit_hover, corpse_hover, go, target]
+        .into_iter()
+        .flatten()
+        .filter(|_| lit)
+    {
         if !want.contains(&root) {
             want.push(root);
         }
@@ -128,6 +146,8 @@ mod tests {
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
             .init_resource::<Destructibles>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
 
         let go_root = app
@@ -216,5 +236,38 @@ mod tests {
             0,
             "a targeted state-1 building highlights"
         );
+    }
+
+    /// A hidden UI ends the brighten only with `unitHighlights` off (`0x513cf0`).
+    #[test]
+    fn a_hidden_ui_keeps_the_brighten_under_unit_highlights() {
+        let mut app = App::new();
+        app.init_resource::<Hovered>()
+            .init_resource::<HoveredObject>()
+            .init_resource::<Selection>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<UnitHighlights>()
+            .add_systems(Update, apply_highlight);
+        let hovered = app.world_mut().spawn(MeshTag(0)).id();
+        let target = app.world_mut().spawn(MeshTag(0)).id();
+        app.world_mut().resource_mut::<Hovered>().target = Some(hovered);
+        app.world_mut().resource_mut::<Selection>().target = Some(target);
+        for (shown, highlights, lit) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            app.world_mut()
+                .resource_mut::<crate::ui_script::WorldUiShown>()
+                .0 = shown;
+            app.world_mut().resource_mut::<UnitHighlights>().0 = highlights;
+            app.update();
+            for unit in [hovered, target] {
+                let bit = app.world().get::<MeshTag>(unit).unwrap().0 & HIGHLIGHT_BIT;
+                assert_eq!(bit != 0, lit, "UI {shown}, unitHighlights {highlights}");
+            }
+        }
     }
 }

@@ -144,23 +144,37 @@ fn snap_flushed_teleport(
     }
 }
 
-/// Our player's hand-over status, `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`).
+/// Our player's hand-over status, `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2d1` at `0x7290fd`): its own
+/// block's as the flush halted it, with its seat or deck (`0x71f0c0`).
 fn send_not_active_mover(net_cmds: &NetCommands, player: &mut Player, me: u64) {
     super::move_trace::mover_claim("NOT_ACTIVE_MOVER", me);
-    // Our body's second word, and its pitch where that word writes one (`0x4f4ed0`).
+    let transport = movement_net::wire_transport(player);
+    let b = player.driven.block;
+    let flags =
+        movement_net::outbound_flags(b.flags, transport.is_some()) | player.modes.wire_flags();
+    // Our body's second word, and its pitch where either word writes one (`0x4f4ed0`).
     let flags2 = player.move_flags2();
-    let pitches = flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING != 0;
+    let pitches = movement_net::pitches(flags, flags2);
     let pos = bevy_to_wow(player.pos);
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let pitch = if pitches { player.mover_pitch } else { 0.0 };
     let _ = net_cmds.0.send(ClientCommand::NotActiveMover {
         guid: me,
-        flags: MoveFlags::empty(),
+        flags,
         flags2,
         pos,
         orientation: facing,
         pitch,
-        fall_time: 0,
+        fall_time: b.fall_time_ms,
+        jump: flags
+            .intersects(crate::creature_anim::move_flags::FALLING)
+            .then_some(benilla_protocol::JumpInfo {
+                zspeed: b.fall_velocity,
+                cos_angle: b.move_dir_2d.x,
+                sin_angle: b.move_dir_2d.y,
+                xy_speed: b.current_speed,
+            }),
+        transport,
     });
     // A movement send: a position report, its angles the last sent (`0x71f0c0`).
     player.last_pos = pos;
@@ -346,6 +360,10 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
     let modes = (guid != 0).then(|| unit_modes(world, guid));
+    let seat = crate::vehicle::seat_of(world, guid);
+    if guid != 0 {
+        keep_ended_path(world, guid);
+    }
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         if guid == 0 {
             player.control_lost = true;
@@ -354,6 +372,8 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
             player.control_lost = false;
             player.foreign_mover = (self_guid != Some(guid)).then_some(guid);
             player.reseat = true;
+            // The seat is the mover's own, the vehicle taken riding none of ours.
+            player.seat = seat;
         }
     }
     if guid == 0 {
@@ -362,6 +382,69 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
     super::move_trace::mover_claim("SET_ACTIVE_MOVER", guid);
     if let Some(net) = world.get_resource::<NetCommands>() {
         let _ = net.0.send(ClientCommand::SetActiveMover { guid });
+    }
+}
+
+/// A path that ended with no mover on a unit other than our player stays on that unit past the
+/// store of `new` (`0x6eaecb`), for its next activation to stop (`0x6ee8e8`).
+fn keep_ended_path(world: &mut World, new: u64) {
+    let Some(unit) = world
+        .get_resource::<Player>()
+        .and_then(|p| p.foreign_mover)
+        .filter(|&g| g != new)
+        .and_then(|g| {
+            world
+                .get_resource::<crate::net::GuidIndex>()?
+                .0
+                .get(&g)
+                .copied()
+        })
+    else {
+        return;
+    };
+    let mut player = world.resource_mut::<Player>();
+    let Some(path) = player.driven.path.take_if(|p| !p.live()) else {
+        return;
+    };
+    let block = player.driven.block;
+    match world.get_mut::<crate::net::UnitBody>(unit) {
+        Some(mut body) => {
+            body.block = block;
+            body.path = Some(path);
+        }
+        None => {
+            world.entity_mut(unit).insert(crate::net::UnitBody {
+                block,
+                path: Some(path),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+/// A fall queued on the unit we drive at the last update's time (`0x6eccf0`).
+pub(crate) fn queue_fall(world: &mut World) {
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
+        let time = player.driven.last_ms.unwrap_or_default();
+        player.driven.queue.enqueue(super::move_queue::Queued {
+            time,
+            event: super::move_queue::MoveEvent::FallTry,
+        });
+    }
+}
+
+/// The mover's queue flushed, its server events run and acked, ahead of a monster move on it: at
+/// the move's head (`0x73c90b`), or as it begins to wait on its vehicle's seat anim (`0x74c08a`);
+/// both push 0.
+pub(crate) fn flush_for_move(world: &mut World, guid: u64) {
+    let self_guid = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    if world
+        .get_resource::<Player>()
+        .is_some_and(|p| p.active && p.mover(self_guid) == Some(guid))
+    {
+        flush_queue(world, false, None);
     }
 }
 
@@ -455,14 +538,7 @@ pub(crate) fn mover_activated(world: &mut World, guid: u64) {
             .is_some_and(benilla_movement::spline::Path::live)
     };
     if !path_runs {
-        world
-            .resource_mut::<Player>()
-            .driven
-            .queue
-            .enqueue(super::move_queue::Queued {
-                time: at,
-                event: super::move_queue::MoveEvent::FallTry,
-            });
+        queue_fall(world);
     }
 }
 
@@ -493,6 +569,19 @@ fn hand_over_driven(
         }
         player.modes = modes;
     }
+    // Each unit keeps what its own sends left on it; one not ours is taken as a fresh unit.
+    let incoming = if Some(new) == self_guid {
+        player.own_sent.take()
+    } else {
+        None
+    };
+    let sent = player.swap_sent(incoming.unwrap_or_default());
+    if old.is_some() && old == self_guid {
+        player.own_sent = Some(sent);
+    }
+    // The block is the new unit's from here (`[movement+0x44]`), put where that unit stands as it
+    // is taken, however alike the last one's pose.
+    player.driven.wrote = None;
     let queue = std::mem::take(&mut player.driven.queue);
     let own_block = player.driven.block;
     let path = player.driven.path.take().map(|p| (p, player.driven.block));
@@ -639,6 +728,100 @@ pub(super) fn body_update(
     run_body_queue(&mut player, now_ms, waiting, &liquid);
 }
 
+/// The update of the units neither ours nor the mover (`0x6f13e0`): each off a path (`0x6f1421`)
+/// runs the server's events queued on it and acks them from its own status, whoever moves it
+/// (`0x6ef860` -> `0x7413f0`); one gone took its queue along.
+pub(super) fn other_units_update(world: &mut World) {
+    use movement_net::OwedAck;
+    let self_guid = world
+        .get_resource::<crate::net::SelfGuid>()
+        .and_then(|g| g.0);
+    let Some(player) = world.get_resource::<Player>() else {
+        return;
+    };
+    let mover = player.mover(self_guid);
+    let mut units: Vec<u64> = player
+        .held_modes
+        .iter()
+        .map(|m| m.guid)
+        .chain(player.held_speeds.iter().map(|s| s.guid))
+        .chain(player.held_heights.iter().map(|h| h.guid))
+        .filter(|&g| mover.is_some() && Some(g) != mover && Some(g) != self_guid)
+        .collect();
+    units.sort_unstable();
+    units.dedup();
+    for guid in units {
+        let unit = world
+            .get_resource::<crate::net::GuidIndex>()
+            .and_then(|i| i.0.get(&guid).copied());
+        // One whose move waits on its vehicle keeps its queue whole (`0x6ef8b5`).
+        if unit.is_some_and(|e| {
+            world.get::<crate::net::Spline>(e).is_some()
+                || world.get::<crate::vehicle::TransitWait>(e).is_some()
+        }) {
+            continue;
+        }
+        let mut player = world.resource_mut::<Player>();
+        let modes: Vec<_> = player
+            .held_modes
+            .extract_if(.., |m| m.guid == guid)
+            .collect();
+        let speeds: Vec<_> = player
+            .held_speeds
+            .extract_if(.., |s| s.guid == guid)
+            .collect();
+        let heights: Vec<_> = player
+            .held_heights
+            .extract_if(.., |h| h.guid == guid)
+            .collect();
+        let Some(body) = unit.and_then(|e| {
+            Some(OwnBody::of(
+                world.get::<Transform>(e)?,
+                world.get(e),
+                world.get(e),
+            ))
+        }) else {
+            continue;
+        };
+        // Its word took each change at its handler; run again from the state before the first.
+        let now = unit_modes(world, guid);
+        let mut own = now;
+        for m in modes.iter().rev() {
+            own.set(m.mode, !m.apply);
+        }
+        let mut owed: Vec<OwedAck> = Vec::with_capacity(modes.len() + speeds.len());
+        for m in modes {
+            let (before, before2) = (own.wire_flags(), own.flags2);
+            own.set(m.mode, m.apply);
+            owed.push(OwedAck::Mode {
+                msg: m,
+                flipped: before ^ own.wire_flags(),
+                before,
+                before2,
+            });
+        }
+        owed.extend(speeds.into_iter().map(OwedAck::Speed));
+        for h in heights {
+            set_collision_height(world, guid, h.height);
+            owed.push(OwedAck::Height(h));
+        }
+        owed.sort_by_key(OwedAck::arrival);
+        info!("{} move events run on {guid:#x} (acked)", owed.len());
+        let Some(net) = world.get_resource::<NetCommands>() else {
+            continue;
+        };
+        movement_net::ack_body(
+            &net.0,
+            &owed,
+            now.wire_flags(),
+            now.flags2,
+            body.pos,
+            body.yaw,
+            body.tail,
+        );
+    }
+}
+
 /// A monster move on our own body while another unit is the mover, its own unit's (`0x73c8e0`):
 /// its queue flushes at the head (`0x73c90b` -> `0x6ed7e0`), each server event run on its own
 /// state and owed from its own status, its block halted unless a path without `0x400` runs
@@ -723,7 +906,7 @@ pub(super) fn our_body_moved(
 }
 
 /// Our own body as it stands while another unit is the mover: its world pose and facing, and its
-/// passenger tail while seated.
+/// passenger tail while aboard a vehicle.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OwnBody {
     pub(super) pos: Vec3,
@@ -741,18 +924,7 @@ impl OwnBody {
         Self {
             pos: t.translation,
             yaw: super::server_ride::yaw_of(t.rotation),
-            tail: rider
-                .filter(|_| seat.is_some_and(|p| p.state == crate::vehicle::SEATED))
-                .map(|r| benilla_protocol::TransportPose {
-                    guid: r.transport_guid,
-                    pos: benilla_protocol::wire::Vector3d {
-                        x: r.local_pos[0],
-                        y: r.local_pos[1],
-                        z: r.local_pos[2],
-                    },
-                    orientation: r.local_orientation,
-                    seat: r.seat,
-                }),
+            tail: crate::vehicle::seat_tail(rider, seat),
         }
     }
 }
@@ -929,6 +1101,8 @@ pub(super) fn apply_server_moves(
         if let Some((pos, yaw)) = self_pose {
             let first = !player.active;
             player.reseat = false;
+            // On a seat it faces as its vehicle does now.
+            let yaw = player.seat.map_or(yaw, |s| s.facing());
             // A mover change tears down the outgoing mover's state, as the reference's mover
             // setter halts the mover it takes (`0x6ed7e0` -> `0x6e9980`). A login needs none:
             // `release_on_session_end` already reset the whole resource.
@@ -937,7 +1111,10 @@ pub(super) fn apply_server_moves(
                 player.horiz_vel = Vec3::ZERO;
                 player.move_flags = MoveFlags::empty();
                 player.autorun = false;
-                player.airborne_since = None;
+                // A fall the activation started goes on (`0x6eccf0` at `0x6ee910`).
+                player.airborne_since =
+                    (player.driven.block.flags & benilla_movement::flags::FALLING != 0)
+                        .then(|| time.elapsed_secs());
                 player.ride = None;
                 // The modes are the unit's own: a possessed unit keeps the root it took while we
                 // only watched it (the Eye of Acherus is rooted before it is handed over).
@@ -1004,11 +1181,6 @@ pub(super) fn apply_server_moves(
             }
             player.face_yaw = yaw;
             player.model_yaw = yaw;
-            // The new mover reports from its own unit's last-sent angles, a fresh unit's -10 and
-            // the float maximum (`0x73f8bc`), and with no deferred turn or pitch.
-            player.reported_angles = Default::default();
-            player.deferred_pitch = Default::default();
-            player.deferred_turn = Default::default();
             // `MovementState` comes with the `SelfPlayer` tag, not here: a worldport re-streams
             // the entity while `player.active` stays true.
             info!(
@@ -1066,7 +1238,8 @@ pub(super) fn apply_server_moves(
 /// order for the driven mover's queue; our own body's while another unit is the mover, kept for
 /// its acks at the movement idle ([`Player::body_owed`]); every teleport; and the knockbacks
 /// past the settle hold. With no mover driven they are kept for the movement idle's parked acks
-/// ([`Player::undriven_owed`]).
+/// ([`Player::undriven_owed`]). One naming any other unit waits on that unit (`0x6eeff0`) for its
+/// own update ([`other_units_update`]), or for the hand-over that makes it the mover.
 fn release_held(
     player: &mut Player,
     commands: &mut Commands,
@@ -1075,8 +1248,7 @@ fn release_held(
     own_body: bool,
 ) -> Vec<movement_net::OwedAck> {
     // The held grants are released once the driven body is the mover (our own before login, when
-    // nothing is driven yet). Those naming another unit are not ours to apply or ack; that unit's
-    // own word has them ([`crate::net::UnitMoveModes`]).
+    // nothing is driven yet).
     let mover = player.foreign_mover.or(self_guid);
     let seated = !player.reseat && (!player.active || driven == mover);
     let (modes, speeds, heights) = if seated {
@@ -1089,6 +1261,7 @@ fn release_held(
         Default::default()
     };
     let ours = |guid: u64| mover.is_none() || Some(guid) == mover;
+    let others = |guid: u64| !ours(guid) && Some(guid) != self_guid;
     // Our own body while another unit is the mover: its changes land in its own state and are
     // acked under its guid with its own status (`0x732450` takes any known unit, `0x6eeff0` queues
     // on that unit's block, `0x71eff7` writes its own status); unstreamed, they drop (`0x732482`).
@@ -1126,6 +1299,9 @@ fn release_held(
                 before2,
             });
             continue;
+        }
+        if others(m.guid) {
+            player.held_modes.push(m);
         }
         if !ours(m.guid) {
             continue;
@@ -1182,14 +1358,17 @@ fn release_held(
             body_owed.push(movement_net::OwedAck::Speed(s));
         } else if ours(s.guid) {
             owed.push(movement_net::OwedAck::Speed(s));
+        } else if others(s.guid) {
+            player.held_speeds.push(s);
         }
     }
     // A collision height is set on its unit as the executor runs its event (`0x6f075f` ->
-    // `0x6e9600`, the body's `0x6ed6e0`), then acked in wire order with the others. One naming a
-    // unit nothing drives never runs (`0x6ee760` only queues).
+    // `0x6e9600`, the body's `0x6ed6e0`), then acked in wire order with the others.
     for h in heights {
-        let drained = Some(h.guid) == body || ours(h.guid);
-        if !drained {
+        if others(h.guid) {
+            player.held_heights.push(h);
+        }
+        if !(Some(h.guid) == body || ours(h.guid)) {
             continue;
         }
         info!("collision height {:.3} on {:#x} (acked)", h.height, h.guid);
@@ -1640,6 +1819,8 @@ pub(crate) fn movement_destroyed(world: &mut World) {
     p.foreign_mover = None;
     p.own_modes = None;
     p.own_flying = None;
+    p.own_sent = None;
+    p.swap_sent(Default::default());
     p.body_queue = Default::default();
     p.body_path = None;
     p.body_ended = None;
@@ -2657,6 +2838,61 @@ mod control_tests {
         assert!(world.get::<crate::net::UnitBody>(e).unwrap().path.is_none());
     }
 
+    /// What a unit's sends left on it is its own (`0x73f8bc`, `0x73fb3a`): a loss of control leaves
+    /// ours, a vehicle starts fresh, and ours comes back with the reins.
+    #[test]
+    fn a_told_fall_is_its_own_units() {
+        let (mut world, _rx) = fixture();
+        hold(&mut world, VEHICLE, 0x9);
+        world.resource_mut::<Player>().told_falling = true;
+        let mut told = Vec::new();
+        for mover in [0, ME, VEHICLE, ME] {
+            crate::vehicle::set_active_mover(&mut world, mover);
+            told.push(world.resource::<Player>().told_falling);
+        }
+        assert_eq!(told, [true, true, false, true]);
+    }
+
+    /// A path that ended with no mover stays on its unit marked `0x400` (`0x6eaecb`) and is stopped
+    /// and acked as that unit is the mover again (`0x6ee8e8`): ours as its control returns, a
+    /// vehicle's as it is next taken, not under ours in between.
+    #[test]
+    fn a_path_ended_out_of_control_is_acked_as_its_unit_moves_again() {
+        let dones = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::MoveSplineDone { spline_id, .. } => Some(spline_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let end = |world: &mut World, id: u32| {
+            let mut p = world.resource_mut::<Player>();
+            let p = &mut *p;
+            let mut path = benilla_movement::spline::Path {
+                id,
+                ..Default::default()
+            };
+            path.stop(&mut p.driven.block);
+            p.driven.path = Some(path);
+        };
+        let (mut world, rx) = fixture();
+        control_update(&mut world, ME, false);
+        end(&mut world, 7);
+        assert!(dones(&rx).is_empty());
+        control_update(&mut world, ME, true);
+        assert_eq!(dones(&rx), [7]);
+
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        crate::vehicle::set_active_mover(&mut world, 0);
+        end(&mut world, 9);
+        crate::vehicle::set_active_mover(&mut world, ME);
+        assert!(dones(&rx).is_empty());
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        assert_eq!(dones(&rx), [9]);
+    }
+
     /// The activation queues a fall at the last update's time when no path runs on the incoming
     /// mover (`0x6ee8fa`-`0x6ee910` -> `0x6eccf0`), and none under a live one (`0x6ee905`).
     #[test]
@@ -3449,6 +3685,64 @@ mod handover_tests {
             [EYE],
             "the eye's forced speed goes to the stream's ack"
         );
+    }
+
+    /// The update runs every unit's own queue (`0x6f13e0`): a change on a unit nobody here moves is
+    /// acked under its guid from its own status, each from the state it left, and one on a path
+    /// keeps it (`0x6f1421`).
+    #[test]
+    fn a_unit_not_the_mover_acks_its_own_changes_off_a_path() {
+        let (mut app, _, eye, rx) = harness();
+        let w = app.world_mut();
+        w.insert_resource(crate::net::SelfGuid(Some(ME)));
+        w.resource_mut::<GuidIndex>().0.insert(EYE, eye);
+        w.entity_mut(eye).insert(crate::net::Spline {
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(1),
+            id: 1,
+            grounded: true,
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: None,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            cycle: None,
+        });
+        // The handler's own write to the word, then the two events it queued.
+        w.entity_mut(eye).insert(UnitMoveModes(MoveFlags::empty()));
+        w.write_message(MoveModeMessage {
+            counter: 7,
+            arrival: 1,
+            ..root(true)
+        });
+        w.write_message(MoveModeMessage {
+            counter: 8,
+            arrival: 2,
+            ..root(false)
+        });
+        app.update();
+        other_units_update(app.world_mut());
+        assert!(mode_acks(&rx).is_empty(), "its path keeps its queue whole");
+
+        app.world_mut()
+            .entity_mut(eye)
+            .remove::<crate::net::Spline>();
+        app.update();
+        other_units_update(app.world_mut());
+        let at = bevy_to_wow(Vec3::new(10.0, 503.8, 20.0));
+        let acks = mode_acks(&rx);
+        assert_eq!(
+            acks,
+            [
+                (EYE, MoveMode::Root, true, move_flags::ROOT, at),
+                (EYE, MoveMode::Root, false, MoveFlags::empty(), at),
+            ]
+        );
+        app.update();
+        other_units_update(app.world_mut());
+        assert!(mode_acks(&rx).is_empty(), "each once");
     }
 
     /// A worldport while we drive another unit gives our next create back the mover: the unit we

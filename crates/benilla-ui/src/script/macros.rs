@@ -54,6 +54,19 @@ pub struct MacroBinding {
     pub pet_book: bool,
 }
 
+/// What a macro's action tooltip reads off its record (`0x630d20`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MacroTooltip {
+    /// The body has a `#showtooltip` line (`[rec+0x570]`); without one only the name shows.
+    pub show_tooltip: bool,
+    /// Resolved again every frame (`[rec+0x574]`), which the setter answers 1 for.
+    pub dynamic: bool,
+    /// The bound item (`[rec+0x568]`), 0 for none; it comes before the spell.
+    pub item: u32,
+    /// The bound spell (`[rec+0x564]`): 0 for none, -1 for a command that names nothing.
+    pub spell: i32,
+}
+
 /// A macro verb's table change: a body set parses that macro alone (`0x5663a0` -> `0x565c40`), a delete shifts its set's later bindings (`0x566d50`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MacroChange {

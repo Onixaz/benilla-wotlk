@@ -482,6 +482,69 @@ fn an_unmodelled_proc_only_kit_arms_nothing() {
 
 // ── The render authoring ─────────────────────────────────────────────────────────────────────────
 
+/// A unit whose aura alpha is 0 and whose batch's colour alpha is 1 is skipped by the visibility
+/// authority on the same update (`0x821ea3`-`0x821efd`), not left drawn at alpha 0.
+#[test]
+fn a_zero_aura_alpha_hides_the_batch_on_the_same_update() {
+    use benilla_formats::ModelBlend;
+    use benilla_world::model_render::{ModelKind, ModelPart};
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    app.init_asset::<benilla_assets::materials::WowModelMaterial>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+        .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+        .init_resource::<benilla_world::rig_palette::RigPalettes>()
+        .init_resource::<benilla_world::dev_state::DebugState>()
+        .init_resource::<benilla_world::view::ProjectedTextures>()
+        .init_resource::<benilla_world::view::Viewer>()
+        .init_resource::<benilla_world::art_scope::ArtScopeState>()
+        .init_resource::<benilla_world::art_scope::ArtCensus>()
+        .init_resource::<benilla_world::straddle::WaterClips>()
+        .add_message::<benilla_world::world_map::MapChange>()
+        .init_resource::<benilla_world::interior::InteriorReauthor>();
+    benilla_world::particles::add_particle_sim(&mut app);
+    app.add_plugins(benilla_world::doodad_anim::DoodadAnimPlugin);
+    benilla_world::model_fade::plugin(&mut app);
+    benilla_world::model_render::plugin(&mut app);
+    app.add_systems(
+        PostUpdate,
+        apply_aura_alpha
+            .in_set(benilla_world::schedule::ModelAlphaComposeSet)
+            .after(benilla_world::model_fade::apply_render_fade),
+    );
+    let cutout: Handle<benilla_assets::materials::WowModelMaterial> =
+        bevy::asset::uuid_handle!("c0000000-0000-4000-8000-00000000a900");
+    let root = app.world_mut().spawn(AuraNodes::steady(0.0)).id();
+    let part = app
+        .world_mut()
+        .spawn((
+            ModelPart {
+                kind: ModelKind::Creature,
+                blend: ModelBlend::Opaque,
+            },
+            GlobalTransform::IDENTITY,
+            Visibility::Inherited,
+            MeshTag(0),
+            MeshMaterial3d(cutout.clone()),
+            FadeMaterials {
+                cutout,
+                blend: Handle::default(),
+                bake_blend: None,
+                zfill: None,
+                always_transparent: false,
+                instance_alpha: 1.0,
+            },
+            ChildOf(root),
+        ))
+        .id();
+    app.update();
+    assert_eq!(
+        *app.world().entity(part).get::<Visibility>().unwrap(),
+        Visibility::Hidden,
+        "aura alpha 0 skips the batch on the same update"
+    );
+}
+
 /// The author writes the alpha down the whole tree (the reference's alpha is per unit object) and
 /// moves each part to its blend twin, as a cutout batch ignores alpha; at opaque it releases.
 #[test]
@@ -498,13 +561,15 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
     app.add_plugins(MinimalPlugins);
     app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
-    app.add_systems(Update, apply_aura_alpha);
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
 
     let fm = FadeMaterials {
         cutout: cutout.clone(),
         blend: blend.clone(),
         bake_blend: None,
         zfill: None,
+        always_transparent: false,
+        instance_alpha: 1.0,
     };
     // root → body part, and root → joint → held weapon (the depth the walk must reach).
     let mut nodes = AuraNodes::new(1.0);
@@ -526,6 +591,28 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
             fm.clone(),
             MeshTag(0),
             MeshMaterial3d(cutout.clone()),
+            ChildOf(joint),
+        ))
+        .id();
+
+    // A helm whose solid shell the file holds at 0.6: it blends with the unit whole too.
+    let shell = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+        color: Some(benilla_formats::ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 0.6)],
+        }),
+        weight: None,
+    }]);
+    let helm = app
+        .world_mut()
+        .spawn((
+            fm.clone(),
+            MeshTag(0),
+            MeshMaterial3d(cutout.clone()),
+            benilla_world::doodad_anim::MatAnim::resting(std::sync::Arc::new(shell.unwrap())),
             ChildOf(joint),
         ))
         .id();
@@ -578,6 +665,15 @@ fn the_author_owns_the_tree_then_releases_at_opaque() {
             "released back to the part's steady law"
         );
     }
+    assert_eq!(
+        app.world()
+            .entity(helm)
+            .get::<MeshMaterial3d<benilla_assets::materials::WowModelMaterial>>()
+            .unwrap()
+            .0,
+        blend,
+        "the helm's own alpha keeps its twin past the release"
+    );
     assert!(
         !app.world()
             .entity(root)
@@ -1386,6 +1482,67 @@ fn the_procedural_fade_truncates_its_target() {
     assert_eq!(n.to, 1.0);
 }
 
+/// A proc-15 return with a zero return ramp lands at base on its due frame: the pre-animate fires
+/// the due return and arms it (`0x73dc1f`-`0x73dc4e`) before it applies the alpha (`0x743ec0` at
+/// `0x73dc63`).
+#[test]
+fn a_zero_ramp_fade_return_lands_on_its_due_frame() {
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .add_message::<BodyProcPlay>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ))
+        .add_systems(Update, (play_body_procs, tick_body_procs).chain());
+    let unit = app
+        .world_mut()
+        .spawn(crate::net::NetEntity {
+            kind: EntityKind::Unit,
+            display_id: None,
+            scale: 1.0,
+        })
+        .id();
+    // Fade out over 500 ms to 0, hold nothing, and return over 0 ms to base.
+    app.world_mut().write_message(BodyProcPlay {
+        entity: unit,
+        spell_id: 0,
+        proc: CharProc {
+            ty: 15,
+            params: [0.5, 0.0, 0.0, 0.0],
+        },
+    });
+    let mut landed = false;
+    for _ in 0..12 {
+        app.update();
+        let n = app
+            .world()
+            .entity(unit)
+            .get::<AuraNodes>()
+            .expect("a node set");
+        if n.fade_back.is_some() {
+            continue;
+        }
+        let fade = app
+            .world()
+            .entity(unit)
+            .get::<benilla_world::model_fade::ModelFade>()
+            .map(|f| f.0);
+        assert!(
+            (n.current - 1.0).abs() < 1e-5,
+            "the return landed at base on its due frame: {}",
+            n.current
+        );
+        assert_eq!(
+            fade,
+            Some(1.0),
+            "the declared alpha is the returned one on its due frame"
+        );
+        landed = true;
+        break;
+    }
+    assert!(landed, "the return fired within 12 frames");
+}
+
 /// A kit clear drops the anim-rate effects of its kit alone, as they sit in the unit's effect list;
 /// another kit's rate and the tint stay (`0x744bd0`, `0x7265c0`).
 #[test]
@@ -1499,12 +1656,14 @@ fn mounted_unit_with(body_only: bool, mount_alpha: f32) -> (App, [Entity; 4]) {
     app.add_plugins(MinimalPlugins);
     app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
-    app.add_systems(Update, apply_aura_alpha);
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
     let fm = FadeMaterials {
         cutout: cutout.clone(),
         blend,
         bake_blend: None,
         zfill: None,
+        always_transparent: false,
+        instance_alpha: 1.0,
     };
     let mut nodes = AuraNodes::new(1.0);
     install_kit(
@@ -1665,7 +1824,7 @@ fn the_mounts_particles_take_the_units_alpha_unless_body_only() {
         app.add_plugins(MinimalPlugins);
         app.init_resource::<benilla_world::interior::InteriorReauthor>();
         app.init_resource::<benilla_world::model_render::FarSideTwins>();
-        app.add_systems(Update, apply_aura_alpha);
+        app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
         let mut nodes = AuraNodes::new(1.0);
         install_kit(
             &mut nodes,
@@ -1744,7 +1903,7 @@ fn pending_appear_fade_holds_unit_at_zero_until_live() {
     app.add_plugins(MinimalPlugins);
     app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
-    app.add_systems(Update, apply_aura_alpha);
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
 
     let root = app
         .world_mut()
@@ -1791,7 +1950,7 @@ fn a_pending_appear_dropped_by_a_rebuild_does_not_stay_hidden() {
     app.add_plugins(MinimalPlugins);
     app.init_resource::<benilla_world::interior::InteriorReauthor>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
-    app.add_systems(Update, apply_aura_alpha);
+    app.add_systems(Update, (tick_body_procs, apply_aura_alpha).chain());
 
     let root = app
         .world_mut()

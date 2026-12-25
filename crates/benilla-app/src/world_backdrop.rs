@@ -228,7 +228,7 @@ fn retarget_world_camera(
         });
         commands.entity(entity).insert(bias.clone());
         // The world draws in this paint (`0x4a8720`), after Bevy's camera pass: the view takes
-        // its new target's size, lens and visible set here.
+        // its new target's size and lens here.
         let info = bevy::camera::RenderTargetInfo {
             physical_size: backdrop.size,
             scale_factor,

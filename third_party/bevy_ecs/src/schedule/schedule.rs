@@ -940,6 +940,37 @@ impl ScheduleGraph {
             .ok_or(ScheduleError::SetNotFound)
     }
 
+    /// Takes the systems of `system_set` out of a schedule not built yet, by the declared hierarchy
+    /// alone, keeping the set and the orders that ran through them. Returns how many it took.
+    ///
+    /// benilla's addition: [`remove_systems_in_set`](Self::remove_systems_in_set) needs a built
+    /// schedule, and building moves every system out of [`Self::systems`], which a later rebuild's
+    /// [`ScheduleBuildPass`] then finds empty.
+    pub fn remove_unbuilt_systems_in_set<M>(&mut self, system_set: impl IntoSystemSet<M>) -> usize {
+        let set = system_set.into_system_set().intern();
+        let Some(set) = self.system_sets.get_key(set) else {
+            return 0;
+        };
+        let mut keys = IndexSet::with_hasher(FixedHasher);
+        let mut stack: Vec<NodeId> = [NodeId::Set(set)].into();
+        while let Some(node) = stack.pop() {
+            for below in self.hierarchy.neighbors_directed(node, Outgoing) {
+                match below {
+                    NodeId::System(key) => {
+                        keys.insert(key);
+                    }
+                    NodeId::Set(_) => stack.push(below),
+                }
+            }
+        }
+        for &key in &keys {
+            self.add_edges_for_transitive_dependencies(key.into());
+        }
+        self.remove_systems_by_keys(&keys);
+        self.changed = true;
+        keys.len()
+    }
+
     fn add_edges_for_transitive_dependencies(&mut self, node: NodeId) {
         let in_nodes: Vec<_> = self.hierarchy.neighbors_directed(node, Incoming).collect();
         let out_nodes: Vec<_> = self.hierarchy.neighbors_directed(node, Outgoing).collect();

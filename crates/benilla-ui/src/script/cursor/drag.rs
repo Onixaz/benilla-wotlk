@@ -3,9 +3,9 @@
 use crate::script::Model;
 use crate::widget::FrameHandle;
 
-/// The drag-start distance in pixels, exceeded strictly; the reference starts at 0.01 frame units
-/// or more from the press.
-pub(crate) const DRAG_START_THRESHOLD: f32 = 4.0;
+/// The squared drag-start distance (`0xac1264`), in the units the reference's cursor is in, where
+/// the screen's diagonal is 1 (`0x47bf90`): 1% of the diagonal, whatever the UI scale.
+const DRAG_START_DISTANCE_SQ: f32 = 0.0001;
 
 /// One frame's drag record, kept on the frame as 12340 keeps it: armed (`[frame+0x11c]`) by a press
 /// of a `RegisterForDrag` button, with that button (`[frame+0x124]`) and the press point
@@ -49,6 +49,10 @@ pub(crate) fn start_next_drag(
     frames: &[FrameHandle],
     pos: (f32, f32),
 ) -> Option<(u32, String)> {
+    // The pointer's units are the screen rect's own, so its diagonal scales the one to the other.
+    let length_sq = |x: f32, y: f32| f64::from(x).powi(2) + f64::from(y).powi(2);
+    let threshold_sq =
+        f64::from(DRAG_START_DISTANCE_SQ) * length_sq(model.screen.right, model.screen.top);
     for &h in frames {
         let Some(record) = model.drag.get_mut(&h) else {
             continue;
@@ -57,8 +61,8 @@ pub(crate) fn start_next_drag(
             continue;
         }
         let (sx, sy) = record.start;
-        let dist = ((pos.0 - sx).powi(2) + (pos.1 - sy).powi(2)).sqrt();
-        if dist <= DRAG_START_THRESHOLD {
+        // Only a distance below it waits (`0x48f992`-`0x48f99d`).
+        if length_sq(pos.0 - sx, pos.1 - sy) < threshold_sq {
             continue;
         }
         record.started = true;
@@ -168,6 +172,64 @@ mod tests {
             "no OnClick on the target"
         );
         assert!(s.errors().is_empty(), "{:?}", s.errors());
+    }
+
+    /// Whether a press at `from` moved to `to` starts the drag of a frame under a `UIParent` of
+    /// `scale`, on a screen of `size`.
+    fn starts(size: (f32, f32), scale: f32, from: (f32, f32), to: (f32, f32)) -> bool {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(size.0, size.1);
+        s.run(
+            r#"
+            drag_starts = 0
+            CreateFrame("Frame", "UIParent"):SetAllPoints()
+            local a = CreateFrame("Button", "A", UIParent)
+            a:SetAllPoints(); a:EnableMouse(true)
+            a:RegisterForDrag("LeftButton")
+            a:SetScript("OnDragStart", function() drag_starts = drag_starts + 1 end)
+            "#,
+        )
+        .unwrap();
+        s.set_ui_scale(scale);
+        s.resolve();
+        s.mouse_button(from.0, from.1, "LeftButton", true);
+        s.mouse_move(to.0, to.1);
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
+        s.eval::<i64>("return drag_starts").unwrap() == 1
+    }
+
+    /// The threshold is 1% of the screen's diagonal (`0x48f992`, `0x47bf90`) on any aspect and in
+    /// any direction, and no UI scale enters it.
+    #[test]
+    fn a_drag_starts_at_one_hundredth_of_the_screen_diagonal() {
+        for (w, h) in [
+            (1024.0, 768.0),
+            (1920.0, 1080.0),
+            (768.0 * 16.0 / 9.0, 768.0),
+        ] {
+            let one_percent = f32::hypot(w, h) * 0.01;
+            for scale in [0.64, 1.0, 1.5] {
+                for (dx, dy) in [(1.0, 0.0), (0.0, -1.0), (-0.6, 0.8)] {
+                    let to = |part: f32| {
+                        let d = one_percent * part;
+                        (300.0 + dx * d, 300.0 + dy * d)
+                    };
+                    let at = format!("{w}x{h}, scale {scale}, towards ({dx}, {dy})");
+                    assert!(!starts((w, h), scale, (300.0, 300.0), to(0.99)), "{at}");
+                    assert!(starts((w, h), scale, (300.0, 300.0), to(1.01)), "{at}");
+                }
+            }
+        }
+    }
+
+    /// The compare waits only below the threshold (`0x48f99a`-`0x48f99d`): at 800x600, whose
+    /// diagonal is 1000, 10 starts and the next lower `f32` does not.
+    #[test]
+    fn a_drag_starts_at_the_threshold_itself() {
+        let ten = 10.0_f32;
+        let below = f32::from_bits(ten.to_bits() - 1);
+        assert!(!starts((800.0, 600.0), 1.0, (0.0, 300.0), (below, 300.0)));
+        assert!(starts((800.0, 600.0), 1.0, (0.0, 300.0), (ten, 300.0)));
     }
 
     #[test]

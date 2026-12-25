@@ -26,7 +26,8 @@ use crate::sound::EmoteSounds;
 
 use super::select::{
     self, current_special, defense_anim, is_swing_id, route_mounted, route_oneshot,
-    swing_anim_main, swing_anim_off, unify, Mode, OneShotRoute, DEATH, DEFAULT_WALK_SPEED, STAND,
+    swing_anim_main, swing_anim_off, unify, FallStart, Mode, OneShotRoute, Special, DEATH,
+    DEFAULT_WALK_SPEED, STAND,
 };
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
@@ -58,10 +59,6 @@ const ONESHOT_OVERLAY_WEIGHT: f32 = 8.0;
 /// The key-bone fade-to-rest: a finished one-shot's held final frame fades back to bone 0 over a
 /// fixed 150 ms (op4 `param_3 = -1`), not the clip's own blendTime.
 const ONESHOT_RELEASE_FADE: f32 = 0.150;
-
-/// Launch vertical speed (yd/s, up) above which an airborne arc is a jump (the 37/38 bracket), not
-/// a step-off fall; a jump launches near 7.96 up, a step-off at zero or below.
-const JUMP_ARC_MIN_UP: f32 = 0.5;
 
 /// A one-shot play request from this frame's messages, resolved to an anim id per unit.
 #[derive(Clone, Copy)]
@@ -267,6 +264,47 @@ fn transplant_up(
     true
 }
 
+/// Stand asked for over a live cast or combat clip on the key bone: that clip moves down to bone 0,
+/// at its id, rate and elapsed position, and the key bone is let go (`0x739067`-`0x739096`), so
+/// Stand itself is not played. `false` when the key bone holds no such clip.
+#[allow(clippy::too_many_arguments)]
+fn transplant_down(
+    drv: &mut AnimDriver,
+    player: &mut AnimationPlayer,
+    tr: &mut AnimationTransitions,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+    under: Option<select::Special>,
+) -> bool {
+    let Some(ov) = drv
+        .overlay
+        .filter(|ov| !ov.looping && (select::is_cast_anim(ov.id) || select::is_combat_anim(ov.id)))
+    else {
+        return false;
+    };
+    let Some((seek, speed)) = player
+        .animation(ov.node)
+        .filter(|a| !a.is_finished())
+        .map(|a| (a.seek_time(), a.speed()))
+    else {
+        return false;
+    };
+    let Some(c) = anims.clips.iter().find(|c| c.upper_node == Some(ov.node)) else {
+        return false;
+    };
+    let once = bevy::animation::RepeatAnimation::Never;
+    if !play_clip(&mut drv.base_lock, tr, player, c, once, speed, catalog) {
+        return false;
+    }
+    if let Some(active) = player.animation_mut(c.node) {
+        active.seek_to(seek);
+    }
+    unset_key_bone(drv, player);
+    drv.mode = Mode::Swing { id: ov.id, under };
+    drv.gait = None;
+    true
+}
+
 /// The driver's per-unit row.
 type UnitData = (
     Entity,
@@ -274,6 +312,7 @@ type UnitData = (
     &'static mut AnimationPlayer,
     &'static mut AnimationTransitions,
     &'static mut AnimDriver,
+    Option<&'static mut benilla_world::rig_anim::SecondaryAnimNodes>,
     Option<&'static Spline>,
     Option<&'static RemoteMotion>,
     Option<&'static MovementState>,
@@ -666,6 +705,7 @@ fn drive_unit(
         mut player,
         mut tr,
         mut drv,
+        secondaries,
         spline,
         remote,
         movement,
@@ -921,14 +961,8 @@ fn drive_unit(
     // predicted: the crouch lands with the server's aura.
     mv.stealthed = store.is_some_and(|s| s.0.unit_is_stealthed());
     let moving = mv.flags.intersects(move_flags::ANY_MOVE);
-    // An arc's launch vertical speed splits a jump (the JumpStart/Jump bracket) from a step-off
-    // fall, which has no bracket and keeps the gait frozen while `airborne_frozen` holds.
     let falling = mv.flags.intersects(move_flags::FALLING);
-    let was_falling = std::mem::replace(&mut drv.was_falling, falling);
-    // The arc starts at the launch, not only at FALLING's rising edge: on broken ground a jump
-    // can land and relaunch within one frame with FALLING set throughout.
-    let prev_vertical = std::mem::replace(&mut drv.last_vertical_speed, mv.vertical_speed);
-    let launched = mv.vertical_speed > JUMP_ARC_MIN_UP && prev_vertical <= JUMP_ARC_MIN_UP;
+    let last_fall = std::mem::replace(&mut drv.fall, mv.fall);
     // Resting: Gait mode, nothing in flight or pending, grounded and still.
     if anim_cost {
         cost_rows.fetch_add(1, Ordering::Relaxed);
@@ -942,8 +976,7 @@ fn drive_unit(
             && cast_hold.is_none()
             && !moving
             && !falling
-            && !was_falling
-            && !launched
+            && last_fall.is_none()
             && !pending.contains_key(&entity)
             && !pending_wound.contains_key(&entity)
             && !pending_defense.contains_key(&entity)
@@ -952,14 +985,6 @@ fn drive_unit(
         {
             cost_resting.fetch_add(1, Ordering::Relaxed);
         }
-    }
-    // A landing inside the frame ends the arc even when a later move fell again (`0x73d2b0` runs
-    // per move); the new fall is classified afresh.
-    if mv.landed {
-        drv.jump_arc = false;
-    }
-    if falling && (!was_falling || launched || mv.landed) {
-        drv.jump_arc = mv.vertical_speed > JUMP_ARC_MIN_UP;
     }
     // The airborne freeze: keep the current clip iff `FALLING && (FALLING_FAR || vz ≠ 0)`; a
     // walk-off's first vz == 0 substep may re-pick. It also gates the deferred-cache consumer: a
@@ -1179,11 +1204,28 @@ fn drive_unit(
         };
 
     // No Special claims a mounted rider: the jump arc plays on the mount child.
-    let special = if mounted {
-        None
-    } else {
-        current_special(&mv, drv.jump_arc)
-    };
+    let special = if mounted { None } else { current_special(&mv) };
+    match last_fall {
+        // A jump that landed and left the ground again between frames plays JumpStart anew: the
+        // jump event plays it whatever plays (`0x73ed7b`).
+        Some(FallStart::Jump(_)) if special == Some(Special::Jump) && mv.fall != last_fall => {
+            match &mut drv.mode {
+                Mode::Entering(Special::Jump) | Mode::Looping(Special::Jump) => {
+                    drv.mode = Mode::Gait;
+                }
+                Mode::Swing { under, .. } if *under == Some(Special::Jump) => *under = None,
+                _ => {}
+            }
+            drv.last_special = None;
+        }
+        // A fall that started with a speed lands in the pick with no jump before it (`0x73d320`).
+        Some(FallStart::Speed)
+            if mv.fall.is_none() && special.is_none() && !mounted && drv.mode == Mode::Gait =>
+        {
+            drv.mode = Mode::Looping(Special::Fall);
+        }
+        _ => {}
+    }
     // The chain calls loot before standState, after the airborne freeze: a looting unit kneels
     // rather than sits, but still jumps.
     let special = special.filter(|s| !(looting && matches!(s, select::Special::Pose(_))));
@@ -1439,6 +1481,28 @@ fn drive_unit(
                 && !unsplit
                 && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked
         };
+        // Stand never takes the key bone: split, it goes to bone 0 under it (`0x738c1f`), where a
+        // seat's own anim replaces it (`0x738ee2`); else a live key-bone clip replaces it.
+        if id == STAND && split.seated_lower {
+            continue;
+        }
+        if id == STAND
+            && !masked
+            && transplant_down(&mut drv, &mut player, &mut tr, anims, catalog, special)
+        {
+            base_played = true;
+            continue;
+        }
+        let masked = masked && id != STAND;
+        // Stand already on bone 0 plays on (`0x738000`), whoever armed it.
+        if behavior == STAND && drv.mode == Mode::Gait && !masked && !overridden {
+            let armed = tr
+                .get_main_animation()
+                .and_then(|n| anims.clips.iter().find(|c| c.node == n));
+            if armed.is_some_and(|c| c.anim_id == dir.id) {
+                continue;
+            }
+        }
         // Same-id dedup: an id still playing in its slot is not re-armed (`0x738000`), so an
         // eat/drink loop free-runs across the server's ~5 s kit resends; a re-pick between re-arms.
         let overlay_live = drv.overlay.is_some_and(|ov| {
@@ -1487,6 +1551,12 @@ fn drive_unit(
                     bevy::animation::RepeatAnimation::Forever,
                     Some((c.node, budget)),
                 )
+            } else if dir.id == STAND {
+                // Under combat or a cast Stand takes its head variation (`0x737f83`). Its passes are
+                // its own, not the idle Stand's window left on the same node.
+                drv.loop_window = None;
+                let (c, passes) = roll_loop(anims, h, relaxed, catalog, rng);
+                (c, bevy::animation::RepeatAnimation::Count(passes), None)
             } else {
                 let (c, repeat) = roll_oneshot(anims, h, rng);
                 (c, repeat, None)
@@ -1720,8 +1790,16 @@ fn drive_unit(
         });
         if armed != Some(want) && matches!(drv.mode, Mode::Swing { .. } | Mode::Gait) {
             drv.deferred = None; // a normal arm clears the cache
-            drv.mode = Mode::Gait;
-            drv.gait = None; // recompute a fresh gait next frame
+
+            // A gait the re-pick picks again plays on (`0x738000`); one that ends by itself gives way.
+            let ends = |g| {
+                matches!(g, select::SHUFFLE_LEFT | select::SHUFFLE_RIGHT)
+                    || select::is_submerge_oneshot(g)
+            };
+            if drv.mode != Mode::Gait || drv.gait.is_some_and(ends) {
+                drv.mode = Mode::Gait;
+                drv.gait = None; // recompute a fresh gait next frame
+            }
         }
     }
 
@@ -1871,7 +1949,9 @@ fn drive_unit(
             let live = player.animation(node).is_some_and(|a| !a.is_finished());
             Some((clip.anim_id, live))
         });
-        if !special_idle::holds(id, key_bone, base) {
+        // A latched Stand ends with its own play: the idle Stand after it is not the kit's.
+        let idles = latched == STAND && !matches!(drv.mode, Mode::Swing { id: STAND, .. });
+        if idles || !special_idle::holds(id, key_bone, base) {
             drv.special_idle = None;
         }
     }
@@ -2144,6 +2224,19 @@ fn drive_unit(
         && nock_latched
     {
         commands.entity(entity).remove::<super::NockLatch>();
+    }
+    // A wound flinch and a retiring key-bone clip play the bone's secondary blend; the attachment
+    // sample reads the bone state's primary sequence only (`0x82b280`).
+    if let Some(mut secondaries) = secondaries {
+        let want = benilla_world::rig_anim::SecondaryAnimNodes {
+            nodes: [
+                drv.wound.map(|wd| wd.node),
+                drv.overlay_fade.and_then(|f| f.out),
+            ],
+        };
+        if *secondaries != want {
+            *secondaries = want;
+        }
     }
 }
 

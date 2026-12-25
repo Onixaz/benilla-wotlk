@@ -697,7 +697,11 @@ pub(crate) fn enrich_unit(
     // `None` until the query answers, a real state the plate draws under the name `UNKNOWNOBJECT`.
     let rec = names.creature_record(entry);
     if let Some(rec) = rec {
-        state.subtitle = rec.subname.clone();
+        // No subtitle while the pet number is set (`0x719968`).
+        state.subtitle = rec
+            .subname
+            .clone()
+            .filter(|_| store.0.unit_pet_number() == 0);
         // The client's one rank getter (`0x718a00`), never `rec.rank`: an enslaved elite reads 0.
         state.rank = crate::names::gated_rank(Some(rec), Some(store));
         // The boss type flag (`0x715d70`): creature record `+0xc` bit `0x4`, with no pet-number gate.
@@ -2548,6 +2552,36 @@ mod tests {
         let mut s = UnitState::default();
         enrich_unit(&mut s, GUID ^ (1 << 24), &names, &store, None, None);
         assert_eq!(s.rank, 0, "an un-queried creature has no classification");
+    }
+
+    /// The tooltip's subtitle getter (`0x719950`) answers nothing for a unit with a pet number.
+    #[test]
+    fn the_subtitle_is_empty_while_the_pet_number_is_set() {
+        use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_UNIT_PETNUMBER};
+        use benilla_protocol::messages::ObjectFields;
+
+        const ENTRY: u32 = 0x4500;
+        const GUID: u64 = (0xF130u64 << 48) | ((ENTRY as u64) << 24) | 0x1;
+        let mut names = NameCache::default();
+        names.insert_creature(
+            ENTRY,
+            Some(crate::names::CreatureRecord {
+                name: "Mob".into(),
+                subname: Some("Alpha".into()),
+                ..Default::default()
+            }),
+        );
+        let subtitle_of = |pet_number: u32| {
+            let store = ObjectStore(ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_ENTRY, ENTRY),
+                (FIELD_UNIT_PETNUMBER, pet_number),
+            ]));
+            let mut s = UnitState::default();
+            enrich_unit(&mut s, GUID, &names, &store, None, None);
+            s.subtitle
+        };
+        assert_eq!(subtitle_of(0).as_deref(), Some("Alpha"));
+        assert_eq!(subtitle_of(7), None);
     }
 
     /// The record is fetched by `OBJECT_FIELD_ENTRY`, not the guid's entry slot (`0x72ceb0`):

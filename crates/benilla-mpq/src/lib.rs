@@ -1,6 +1,11 @@
 //! A read-only MPQ reader for the 3.3.5a `Data/` chain: format V1/V2, every file stored whole,
 //! `COMPRESS`-flagged and sectored, or single-unit (one sector the size of the file, no offset
-//! table); no encrypted files, no PTCH patches. Anything else is a hard error.
+//! table), plain or encrypted; no PTCH patches. Anything else is a hard error.
+//!
+//! An encrypted file (any flag of `0xf0000`) is decrypted as 12340 does: its key is the hash of its
+//! base name (`0x460b80`), offset by its position and size under `FIX_KEY` (`0x20000`); the sector
+//! offset table decrypts with the key less one (`0x459a75`) and sector `i` with the key plus `i`,
+//! whole words only (`0x459bfe`).
 //!
 //! The patch archives carry delete markers (flag `0x02000000`, size 0): the path is deleted from
 //! the composite chain. [`Archive::contains`] reports one present and [`Archive::read_file`]
@@ -31,7 +36,12 @@ const USERDATA_SIGNATURE: u32 = 0x1B51_504D;
 
 const FLAG_IMPLODE: u32 = 0x0000_0100;
 const FLAG_COMPRESS: u32 = 0x0000_0200;
+#[cfg(test)]
 const FLAG_ENCRYPTED: u32 = 0x0001_0000;
+/// The flags 12340 keys a file under: any of them makes it encrypted (`0x460b80`).
+const ENCRYPTED_MASK: u32 = 0x000F_0000;
+/// The file key is offset by the file's position and size.
+const FLAG_FIX_KEY: u32 = 0x0002_0000;
 const FLAG_SINGLE_UNIT: u32 = 0x0100_0000;
 /// A patch archive's delete marker (size 0): the path is deleted from the composite chain.
 const FLAG_DELETE_MARKER: u32 = 0x0200_0000;
@@ -220,6 +230,28 @@ impl From<io::Error> for Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// An encrypted file's key: the hash of its base name, then, under `FIX_KEY`, offset by its
+/// position in the archive and its size.
+fn file_key(name: &str, block: &BlockEntry) -> u32 {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let key = hash_string(base, hash_type::FILE_KEY);
+    if block.flags & FLAG_FIX_KEY != 0 {
+        key.wrapping_add(block.file_pos) ^ block.file_size
+    } else {
+        key
+    }
+}
+
+/// Decrypt `bytes` in place as little-endian words with `key`; a trailing partial word is not
+/// encrypted and stays as it is.
+fn decrypt_bytes(bytes: &mut [u8], key: u32) {
+    let mut words = to_u32s(bytes);
+    decrypt_block(&mut words, key);
+    for (chunk, w) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *chunk = w.to_le_bytes();
+    }
+}
+
 fn to_u32s(bytes: &[u8]) -> Vec<u32> {
     bytes
         .as_chunks::<4>()
@@ -332,10 +364,7 @@ impl Archive {
         if block.flags & FLAG_DELETE_MARKER != 0 {
             return Err(Error::NotFound(name.into()));
         }
-        // Outside the envelope: refuse rather than guess.
-        if block.flags & FLAG_ENCRYPTED != 0 {
-            return Err(Error::Unsupported(format!("encrypted file {name}")));
-        }
+        let key = (block.flags & ENCRYPTED_MASK != 0).then(|| file_key(name, &block));
 
         let file_pos = idx.archive_offset + block.file_pos as u64;
         let file_size = block.file_size as usize;
@@ -355,11 +384,29 @@ impl Archive {
             avail,
             pos: 0,
             sector: None,
+            key,
         };
         if compressed && block.flags & FLAG_SINGLE_UNIT != 0 && file_size > 0 {
             // Single unit: the whole file is one sector of `compressed_size` bytes at `file_pos`.
             open.sector_size = file_size;
             open.offsets = Some(vec![0, block.compressed_size]);
+            return Ok(open);
+        }
+        if key.is_some() && !compressed && file_size > 0 {
+            // Encrypted and stored: each sector-sized run is encrypted with its own key, so it is
+            // read sector by sector, each stored verbatim; a single-unit file is one sector.
+            if capped(file_size, 1, avail) < file_size {
+                return Err(Error::Corrupt(format!(
+                    "{name}: stored size ({file_size}) larger than the archive"
+                )));
+            }
+            if block.flags & FLAG_SINGLE_UNIT != 0 {
+                open.sector_size = file_size;
+            }
+            let step = open.sector_size;
+            let mut offsets: Vec<u32> = (0..file_size).step_by(step).map(|o| o as u32).collect();
+            offsets.push(file_size as u32);
+            open.offsets = Some(offsets);
             return Ok(open);
         }
         if !compressed || file_size == 0 {
@@ -386,6 +433,9 @@ impl Archive {
         }
         let mut otab = vec![0u8; otab_cap * 4]; // == otab_len * 4, proven <= avail above
         open.index.readers.read_exact_at(file_pos, &mut otab)?;
+        if let Some(key) = key {
+            decrypt_bytes(&mut otab, key.wrapping_sub(1));
+        }
         let offsets = otab
             .as_chunks::<4>()
             .0
@@ -419,6 +469,8 @@ pub struct ArchiveFile {
     pos: u64,
     /// The decompressed sector under `pos`, by index.
     sector: Option<(usize, Vec<u8>)>,
+    /// The file key of an encrypted file; sector `i` decrypts with it plus `i`.
+    key: Option<u32>,
 }
 
 impl ArchiveFile {
@@ -445,7 +497,10 @@ impl ArchiveFile {
         let mut out = Vec::with_capacity(capped(self.size, 1, self.avail));
         for i in 0..sector_count {
             let (start, end) = self.compressed_range(i, i + 1)?;
-            let raw = &run[(start - first) as usize..(end - first) as usize];
+            let raw = &mut run[(start - first) as usize..(end - first) as usize];
+            if let Some(key) = self.key {
+                decrypt_bytes(raw, key.wrapping_add(i as u32));
+            }
             let at = out.len();
             out.resize(at + self.sector_want(i), 0);
             inflate_sector(raw, &mut out[at..], self.implode_only, i, &self.name)?;
@@ -493,6 +548,9 @@ impl ArchiveFile {
         self.index
             .readers
             .read_exact_at(self.base + start, &mut raw)?;
+        if let Some(key) = self.key {
+            decrypt_bytes(&mut raw, key.wrapping_add(i as u32));
+        }
         let mut out = vec![0u8; self.sector_want(i)];
         inflate_sector(&raw, &mut out, self.implode_only, i, &self.name)?;
         Ok(out)
@@ -871,6 +929,136 @@ mod tests {
         }
         bytes.extend_from_slice(data);
         bytes
+    }
+
+    /// `bytes` encrypted as [`decrypt_bytes`] decrypts them.
+    fn encrypt_bytes(bytes: &mut [u8], key: u32) {
+        let mut words = to_u32s(bytes);
+        crypto::encrypt_block(&mut words, key);
+        for (chunk, w) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *chunk = w.to_le_bytes();
+        }
+    }
+
+    /// Where [`archive_with_one_block`] puts the file's data, its block-table `file_pos`.
+    const ONE_ENTRY_DATA_POS: u32 = 32 + 4 * 16 + 16;
+
+    /// The key [`file_key`] derives for `name` under `flags`, at [`ONE_ENTRY_DATA_POS`].
+    fn key_for(name: &str, flags: u32, file_size: u32) -> u32 {
+        file_key(
+            name,
+            &BlockEntry {
+                file_pos: ONE_ENTRY_DATA_POS,
+                compressed_size: 0,
+                file_size,
+                flags,
+            },
+        )
+    }
+
+    /// A stored encrypted file decrypts sector by sector, its key from its base name alone.
+    #[test]
+    fn a_stored_encrypted_file_decrypts_by_sector() {
+        let plain: Vec<u8> = (0..1301u32).map(|i| (i * 7 % 253) as u8).collect();
+        let name = "DBFilesClient\\ZoneMusic.dbc";
+        let flags = FLAG_EXISTS | FLAG_ENCRYPTED;
+        let key = key_for(name, flags, plain.len() as u32);
+        assert_eq!(key, hash_string("ZoneMusic.dbc", hash_type::FILE_KEY));
+        let mut data = plain.clone();
+        for (i, chunk) in data.chunks_mut(512).enumerate() {
+            encrypt_bytes(chunk, key.wrapping_add(i as u32));
+        }
+        let (arc, path) = open_temp_kept("enc_stored", &archive_with_one_entry(name, flags, &data));
+        assert_eq!(arc.read_file(name).unwrap(), plain);
+        let mut f = arc.open_file(name).unwrap();
+        f.seek(SeekFrom::Start(700)).unwrap();
+        let mut tail = Vec::new();
+        f.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, plain[700..]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Any flag of `0xf0000` keys a file (`0x460b80`), not only `0x10000`.
+    #[test]
+    fn any_flag_of_the_encryption_nibble_decrypts() {
+        let plain: Vec<u8> = (0..600u32).map(|i| (i * 11 % 251) as u8).collect();
+        let name = "DBFilesClient\\SoundEntries.dbc";
+        let flags = FLAG_EXISTS | 0x0004_0000;
+        let key = key_for(name, flags, plain.len() as u32);
+        let mut data = plain.clone();
+        for (i, chunk) in data.chunks_mut(512).enumerate() {
+            encrypt_bytes(chunk, key.wrapping_add(i as u32));
+        }
+        let (arc, path) = open_temp_kept("enc_nibble", &archive_with_one_entry(name, flags, &data));
+        assert_eq!(arc.read_file(name).unwrap(), plain);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A sectored COMPRESS file under FIX_KEY: the offset table decrypts with the key less one and
+    /// each sector with the key plus its index, before it inflates.
+    #[test]
+    fn a_sectored_encrypted_file_with_fix_key_inflates() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let plain: Vec<u8> = (0..1500u32).map(|i| (i % 13) as u8).collect();
+        let name = "DBFilesClient\\SoundEntries.dbc";
+        let flags = FLAG_EXISTS | FLAG_COMPRESS | FLAG_ENCRYPTED | FLAG_FIX_KEY;
+        let key = key_for(name, flags, plain.len() as u32);
+        assert_eq!(
+            key,
+            hash_string("SoundEntries.dbc", hash_type::FILE_KEY).wrapping_add(ONE_ENTRY_DATA_POS)
+                ^ plain.len() as u32
+        );
+        let sectors: Vec<Vec<u8>> = plain
+            .chunks(512)
+            .map(|c| {
+                let mut e = ZlibEncoder::new(vec![0x02u8], Compression::default());
+                e.write_all(c).unwrap();
+                e.finish().unwrap()
+            })
+            .collect();
+        let mut offsets = vec![(sectors.len() as u32 + 1) * 4];
+        for s in &sectors {
+            offsets.push(offsets.last().unwrap() + s.len() as u32);
+        }
+        let mut otab: Vec<u8> = offsets.iter().flat_map(|o| o.to_le_bytes()).collect();
+        encrypt_bytes(&mut otab, key.wrapping_sub(1));
+        let mut data = otab;
+        for (i, mut s) in sectors.into_iter().enumerate() {
+            encrypt_bytes(&mut s, key.wrapping_add(i as u32));
+            data.extend_from_slice(&s);
+        }
+        let (arc, path) = open_temp_kept(
+            "enc_sectored",
+            &archive_with_one_block(name, flags, &data, plain.len() as u32),
+        );
+        assert_eq!(arc.read_file(name).unwrap(), plain);
+        let mut f = arc.open_file(name).unwrap();
+        f.seek(SeekFrom::Start(1100)).unwrap();
+        let mut tail = Vec::new();
+        f.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, plain[1100..]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A single-unit COMPRESS file that is encrypted: its one sector decrypts with the key itself.
+    #[test]
+    fn a_single_unit_encrypted_file_inflates() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let plain: Vec<u8> = (0..900u32).map(|i| (i % 17) as u8).collect();
+        let name = "Sound\\a.wav";
+        let flags = FLAG_EXISTS | FLAG_COMPRESS | FLAG_SINGLE_UNIT | FLAG_ENCRYPTED;
+        let mut e = ZlibEncoder::new(vec![0x02u8], Compression::default());
+        e.write_all(&plain).unwrap();
+        let mut unit = e.finish().unwrap();
+        encrypt_bytes(&mut unit, key_for(name, flags, plain.len() as u32));
+        let (arc, path) = open_temp_kept(
+            "enc_single",
+            &archive_with_one_block(name, flags, &unit, plain.len() as u32),
+        );
+        assert_eq!(arc.read_file(name).unwrap(), plain);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A single-unit COMPRESS file: one codec byte and one zlib stream for the whole file, no offset

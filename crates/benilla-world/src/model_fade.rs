@@ -24,10 +24,16 @@ pub struct DoodadFade {
     /// once for all its parts (the sphere cull, `0x791120`); `None` on a part that moves, which
     /// takes its own box.
     pub(crate) sphere: Option<(Vec3, f32)>,
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather, alpha 1.0 (`0x791d5a`) up to its
+    /// fade level's far edge; a cull (`0x7999bc`) cuts it beyond.
+    pub(crate) no_fade: bool,
     /// The steady material, in the submesh's authored blend mode.
     pub(crate) cutout: Handle<WowModelMaterial>,
     /// Its `AlphaMode::Blend` twin, drawn only while feathering.
     pub(crate) blend: Handle<WowModelMaterial>,
+    /// The base material blends above AlphaKey (`0x821f32`-`0x821f4c`), so the batch is
+    /// transparent on `0x821a20` at every alpha.
+    pub(crate) always_transparent: bool,
 }
 
 /// The default fade sizes' four bounds (`0xadf350`); a larger doodad is level 4.
@@ -106,16 +112,17 @@ pub fn doodad_fade_alpha_at(size: f32, dist: f32, scale: f32) -> f32 {
         return 1.0;
     };
     if dist > far {
-        return 0.0;
+        return 0.0; // `0x791daf` -> `0x791e8b`, past the fade level's far edge
     }
     if dist <= near {
-        return 1.0;
+        return 1.0; // `0x791dc0` -> `0x791e09`, inside the fade level's near edge
     }
+    // `0x791de9`-`0x791df7`; the SSE flag `0xcf08f8` picks sqrtss (`0x791dc9` -> `0x791dcb`) or fsqrt (`0x791de7`).
     let alpha = 1.0 - (dist - near) / (far - near);
     if alpha > 0.99 {
-        1.0
+        1.0 // `0x791e07` not taken -> `0x791e09`, the opaque clamp
     } else if alpha <= 0.01 {
-        0.0
+        0.0 // `0x791e1f` -> `0x791e98` and `0x791e28` -> `0x791e9c`, the culled floor
     } else {
         alpha
     }
@@ -124,6 +131,25 @@ pub fn doodad_fade_alpha_at(size: f32, dist: f32, scale: f32) -> f32 {
 /// [`doodad_fade_alpha_at`] at the live scale.
 pub fn doodad_fade_alpha(size: f32, dist: f32) -> f32 {
     doodad_fade_alpha_at(size, dist, fade_scale())
+}
+
+/// The alpha of a doodad whose def flag `0x800` skips the feather (`0x791d65`/`0x791d6a`, alpha
+/// 1.0 from `0x791d5a`): `1.0` up to its fade level's far edge, `0.0` beyond, where the cull's
+/// fade-level skip (`0x7999bc`) cuts it.
+pub fn doodad_fade_alpha_no_feather_at(size: f32, dist: f32, scale: f32) -> f32 {
+    let Some((_, far)) = fade_band_at(size, scale) else {
+        return 1.0;
+    };
+    if dist > far {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+/// [`doodad_fade_alpha_no_feather_at`] at the live scale.
+pub fn doodad_fade_alpha_no_feather(size: f32, dist: f32) -> f32 {
+    doodad_fade_alpha_no_feather_at(size, dist, fade_scale())
 }
 
 /// The largest side of a model box `(min, max)` placed by `transform`: the rotated box's world
@@ -168,6 +194,16 @@ pub enum FadeCurve {
 }
 
 impl RenderFade {
+    /// This fade's alpha at `now`, the ramp the writers compose into the part's render alpha.
+    pub fn alpha_now(&self, now: f32) -> f32 {
+        let t = if self.duration > 0.0 {
+            (now - self.started) / self.duration
+        } else {
+            1.0
+        };
+        self.alpha_at(t)
+    }
+
     /// This fade's alpha at fractional age `t`, by its own curve.
     pub fn alpha_at(&self, t: f32) -> f32 {
         match self.curve {
@@ -221,6 +257,14 @@ pub const TEARDOWN_MIN_ALPHA: f32 = 0.01;
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[component(storage = "SparseSet")]
 pub struct ModelAlpha(pub f32);
+
+/// Set on a model once it has completed an animate pass at full opacity: `0x828f6d` compares its
+/// alpha `+0x198` with 1.0, and `0x828f7b` then stores 1 at `model+0x90`. The emitter animate's
+/// `0x82d3ec` reads that byte to hold every track sample while the enable byte is zero
+/// (`0x82d3e3`-`0x82d3f3`).
+#[derive(Component, Clone, Copy, Debug, Default)]
+#[component(storage = "SparseSet")]
+pub struct ModelAnimatedFullAlpha;
 
 /// A fade the game declares on an instance root (an aura's ramp, stealth, a ghost form); the engine
 /// folds it into the composed alpha and owns the write. Absent reads `1.0`.
@@ -453,9 +497,9 @@ mod unit_render_alpha_tests {
     }
 }
 
-/// Publish [`ModelAlpha`] on every streamed object. `PostUpdate`: after every fade writer and the
-/// self feather, before the effect sims that read it ([`crate::particles`], [`crate::ribbons`]).
-/// An object that never faded gets none.
+/// Publish [`ModelAlpha`] on every streamed object in the sorted models' update: after the world
+/// update's fade writers and the self feather, before the effect sims that read it
+/// ([`crate::particles`], [`crate::ribbons`]). An object that never faded gets none.
 #[allow(clippy::type_complexity)] // one query, five optional facets of the same entity
 pub(crate) fn publish_model_alpha(
     time: Res<Time>,
@@ -497,8 +541,8 @@ pub(crate) fn publish_model_alpha(
             appear.copied(),
             despawn.and_then(DespawnFade::armed),
             if is_self { viewer.self_fade } else { 1.0 },
-            // Ticked in `Update` (`apply_aura_alpha`), so fresh here. `self_fade` is the bare zoom
-            // feather, so the self body does not take the aura twice.
+            // Ticked in the world update (`tick_body_procs`), so fresh here. `self_fade` is the
+            // bare zoom feather, so the self body does not take the aura twice.
             declared.map_or(1.0, |d| d.0),
         );
         // One `mal` line per change of a unit's published alpha: the frame clock beside the value.
@@ -587,16 +631,17 @@ pub fn apply_render_fade(
         };
         // The batch's animated factor multiplies in (`A = instanceAlpha × colourAlpha × weight`),
         // or death-only geometry shows through the ramp.
-        let alpha = fade.alpha_at(t) * anim.map_or(1.0, |a| a.current);
+        let ramp = fade.alpha_at(t);
+        let alpha = ramp * anim.map_or(1.0, |a| a.current);
         // `with_alpha` keeps the ground shade and never writes the untagged, opaque `0`.
-        let bits = crate::mesh_tag::with_alpha(tag.0, alpha);
+        let bits = crate::mesh_tag::with_alpha(tag.0, ramp * anim.map_or(1.0, |a| a.factor));
         if tag.0 != bits {
             tag.0 = bits;
         }
         // The cutout ignores `α`; a part without `FadeMaterials` still ramps, never hanging hidden.
         if let Some(fm) = fm {
             let want = crate::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(lit, crate::model_render::is_partial_alpha(alpha)),
                 far_side,
                 &far_twins,
             );
@@ -661,7 +706,7 @@ pub fn join_unit_appear_fade(unit: Option<UnitAppearFade>) -> JoinedFade {
 
 /// Arm each [`PendingAppearFade`] once the loading screen stops covering the world, or after
 /// [`PENDING_TIMEOUT_SECS`], and advance each root's [`UnitAppearFade`] on the same instant.
-pub(crate) fn arm_appear_fade(
+pub fn arm_appear_fade(
     time: Res<Time>,
     viewer: Res<crate::view::Viewer>,
     mut commands: Commands,
@@ -749,6 +794,30 @@ pub struct FadeMaterials {
     /// z-writing, colour-masked child draws first, so the model blends as one layer. `None` where
     /// the material disables z-write or z-test, the reference's own gate.
     pub zfill: Option<Handle<WowModelMaterial>>,
+    /// The batch's base material blends above AlphaKey (`0x821f32`-`0x821f4c`), so it draws the
+    /// blend twin at every alpha.
+    pub always_transparent: bool,
+    /// The part's composed instance alpha this frame (the unit's aura ramp, the self feather or
+    /// the vehicle fade the writers last set), which the visibility authority multiplies with the
+    /// distance fade and the batch's colour alpha for the reference's product
+    /// `A = model alpha × colourAlpha × weight` (`0x821ea3`-`0x821efd`). `1.0` when nothing faded.
+    pub instance_alpha: f32,
+}
+
+/// The materials of a batch no fade writes, whose own alpha can be partial: a spell effect's or a
+/// lit interior prop's, drawn through its blend twin while that alpha is under 0.99999
+/// (`0x821f52`-`0x821f68`). The visibility authority picks; a part with [`FadeMaterials`] or
+/// [`DoodadFade`] picks from those instead.
+#[derive(Component, Clone)]
+// Sparse: a handful of batches carry it, and a column would split their tables.
+#[component(storage = "SparseSet")]
+pub struct AlphaTwin {
+    pub steady: Handle<WowModelMaterial>,
+    pub blend: Handle<WowModelMaterial>,
+    /// The depth-prime twin, as [`FadeMaterials::zfill`].
+    pub zfill: Option<Handle<WowModelMaterial>>,
+    /// As [`FadeMaterials::always_transparent`].
+    pub always_transparent: bool,
 }
 
 impl FadeMaterials {
@@ -759,6 +828,7 @@ impl FadeMaterials {
         lit: Option<&'a crate::interior::InteriorLit>,
         feathering: bool,
     ) -> &'a Handle<WowModelMaterial> {
+        let feathering = feathering || self.always_transparent;
         match (feathering, lit) {
             (true, Some(l)) if l.is_bake() => self.bake_blend.as_ref().unwrap_or(&self.blend),
             (true, _) => &self.blend,
@@ -781,13 +851,14 @@ impl FadeMaterials {
 
 /// The materials a spawning batch fades through. `blend: None` means it cannot feather (a
 /// WMO-display batch), the one reason to spawn opaque during the unit's ramp. A multiply batch
-/// (Mod, Mod2x) passes its steady self: its blend reads no alpha, so `wow_model.wgsl` lerps its
-/// colour toward the blend identity by the tag alpha, as the reference's preset 5 does.
+/// (Mod, Mod2x) passes its steady self: neither its blend nor its program reads the alpha.
 pub struct FadeSet<'a> {
     pub steady: &'a Handle<WowModelMaterial>,
     pub blend: Option<&'a Handle<WowModelMaterial>>,
     pub bake_blend: Option<&'a Handle<WowModelMaterial>>,
     pub zfill: Option<&'a Handle<WowModelMaterial>>,
+    /// The batch's base material blends above AlphaKey (`0x821f32`-`0x821f4c`).
+    pub always_transparent: bool,
 }
 
 /// One batch's appear-fade membership, which every batch spawn (billboard cards included) resolves
@@ -817,7 +888,13 @@ impl PartFade {
     /// [`apply_render_fade`].
     pub fn seed(self, set: &FadeSet<'_>, now: f32) -> (Handle<WowModelMaterial>, f32) {
         match self {
-            Self::Steady => (set.steady.clone(), 1.0),
+            Self::Steady => (
+                match set.blend {
+                    Some(blend) if set.always_transparent => blend.clone(),
+                    _ => set.steady.clone(),
+                },
+                1.0,
+            ),
             Self::Pending { .. } => (set.blend.cloned().unwrap_or_default(), 0.0),
             Self::Live(started) => (
                 set.blend.cloned().unwrap_or_default(),
@@ -835,6 +912,8 @@ impl PartFade {
                 blend: blend.clone(),
                 bake_blend: set.bake_blend.cloned(),
                 zfill: set.zfill.cloned(),
+                always_transparent: set.always_transparent,
+                instance_alpha: 1.0,
             });
         }
         match self {
@@ -991,20 +1070,21 @@ pub fn plugin(app: &mut App) {
     // No ordering against the interior classifier or the doodad fade: a live fade owns the channel.
     app.add_systems(
         Update,
-        (
-            arm_appear_fade,
-            apply_despawn_fade,
-            apply_render_fade,
-            retire_unit_appear_fade,
-        )
+        (arm_appear_fade, apply_despawn_fade, retire_unit_appear_fade)
             .chain()
             // The objects' display (`0x4d4b30` at `0x4faa74`).
             .in_set(crate::schedule::WorldWork::Update),
     )
-    // After every `Update` fade writer and the self feather, ahead of the scene's effect sims.
+    // The scene render's animate (`0x821a20` at `0x79ac13`): the ramp's alpha times the batch's
+    // sampled colour alpha, after the advance and the key handlers.
     .add_systems(
         PostUpdate,
-        // Each object's pre-animate in the sorted models' update (`0x744030` at `0x73dc4e`).
+        apply_render_fade.in_set(crate::schedule::ModelAlphaComposeSet),
+    )
+    // Each object's pre-animate in the sorted models' update (`0x744030` at `0x73dc4e`): the
+    // model alpha the emitters read this frame, ahead of the advance's key walk.
+    .add_systems(
+        PostUpdate,
         publish_model_alpha.in_set(crate::schedule::SceneModels),
     );
 }
@@ -1238,6 +1318,8 @@ mod tests {
             blend: blend.clone(),
             bake_blend: Some(bake_blend.clone()),
             zfill: None,
+            always_transparent: false,
+            instance_alpha: 1.0,
         };
 
         // Unclassified (a WMO-display part): the exterior pair.
@@ -1247,7 +1329,6 @@ mod tests {
         // Bake-capable but not yet resolved indoors, as a part spawns: the exterior pair.
         let kind = InteriorKind::Bake {
             material: bake.clone(),
-            center: Vec3::ZERO,
         };
         let unresolved = InteriorLit::new(kind.clone(), cutout.clone());
         assert_eq!(*fm.material_for(Some(&unresolved), true), blend);
@@ -1265,6 +1346,43 @@ mod tests {
             ..fm.clone()
         };
         assert_eq!(*no_twin.material_for(Some(&lit), true), blend);
+    }
+
+    /// A batch whose base material blends above AlphaKey draws the blend twin at every alpha
+    /// (`0x821f32`-`0x821f4c`-`0x821f68`), spawn included.
+    #[test]
+    fn a_base_transparent_part_keeps_its_blend_twin_at_full_alpha() {
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-000000000011");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b1000000-0000-4000-8000-000000000012");
+        let fm = FadeMaterials {
+            cutout: cutout.clone(),
+            blend: blend.clone(),
+            bake_blend: None,
+            zfill: None,
+            always_transparent: true,
+            instance_alpha: 1.0,
+        };
+        assert_eq!(*fm.material_for(None, false), blend);
+        let set = FadeSet {
+            steady: &cutout,
+            blend: Some(&blend),
+            bake_blend: None,
+            zfill: None,
+            always_transparent: true,
+        };
+        assert_eq!(PartFade::Steady.seed(&set, 0.0).0, blend);
+        let steady = FadeMaterials {
+            always_transparent: false,
+            ..fm
+        };
+        assert_eq!(*steady.material_for(None, false), cutout);
+        let set = FadeSet {
+            always_transparent: false,
+            ..set
+        };
+        assert_eq!(PartFade::Steady.seed(&set, 0.0).0, cutout);
     }
 
     /// The default fade sizes' bounds pick the level, inclusive above.
@@ -1307,6 +1425,29 @@ mod tests {
             None,
             "WMO group geometry never fades"
         );
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`, alpha `0x791d5a`) skips the feather but the cull
+    /// (`0x7999bc`) still cuts the doodad past its level's far edge.
+    #[test]
+    fn the_no_feather_alpha_is_flat_inside_the_band_and_culled_past_its_far_edge() {
+        // Size 0.6 is level 0: the 25..30 yd band.
+        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 10.0, 1.0), 1.0);
+        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 27.0, 1.0), 1.0);
+        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 30.0, 1.0), 1.0);
+        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 31.0, 1.0), 0.0);
+        assert_eq!(doodad_fade_alpha_no_feather_at(0.6, 1000.0, 1.0), 0.0);
+        assert_eq!(
+            doodad_fade_alpha_no_feather_at(f32::INFINITY, 1000.0, 1.0),
+            1.0,
+            "WMO group geometry has no band"
+        );
+        assert_eq!(
+            doodad_fade_alpha_no_feather_at(2.0, 120.0, 1.5),
+            1.0,
+            "level 1's far edge scales with environmentDetail (to 150 yd)"
+        );
+        assert_eq!(doodad_fade_alpha_no_feather_at(2.0, 151.0, 1.5), 0.0);
     }
 
     /// Opaque over 0.99, culled at 0.01, linear between.
@@ -1537,6 +1678,8 @@ mod tests {
             blend: Handle::default(),
             bake_blend: None,
             zfill: None,
+            always_transparent: false,
+            instance_alpha: 1.0,
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
@@ -1649,6 +1792,7 @@ mod inversion_tests {
             height: 2.0,
             bound: None,
             link: None,
+            head_links: false,
         }
     }
 }

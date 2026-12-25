@@ -14,15 +14,19 @@ use benilla_world::terrain_stream::point_light;
 /// `joint` resolves rides that joint at `position − bone_pivot`; one without (a held item has no
 /// skeleton, a `-1` bone) hangs off `frame` in model space. As children, the lights leave with a
 /// gear change, a despawn or a mount transition.
+///
+/// An animated light follows `host`'s playing sequence (a GameObject's lamp is dark in Stand and
+/// lit in its night state), or slot 0 on its spawn clock without one (a held item's model).
 pub(super) fn spawn_carried_lights(
     commands: &mut Commands,
     lights: &[ModelLight],
     frame: Entity,
+    host: Option<Entity>,
     joint: impl Fn(i16) -> Option<Entity>,
 ) {
     for l in lights {
-        if !l.def.casts() {
-            continue; // directionals feed an ambient term; a static `0` visibility key is dark
+        if !l.spawns() {
+            continue; // directionals feed an ambient term; a light no sequence shows is dark
         }
         let (parent, local) = match joint(l.def.bone) {
             Some(j) => (
@@ -42,6 +46,14 @@ pub(super) fn spawn_carried_lights(
                 Visibility::default(),
             ))
             .id();
+        if let Some(anim) = &l.anim {
+            commands
+                .entity(glow)
+                .insert(benilla_world::doodad_anim::LightAnimClock::new(
+                    anim.clone(),
+                    host,
+                ));
+        }
         commands.entity(parent).add_child(glow);
     }
 }
@@ -67,6 +79,7 @@ mod tests {
                 visibility_off,
             },
             bone_pivot: [1.0, 0.0, 0.5],
+            anim: None,
         }
     }
 
@@ -85,7 +98,7 @@ mod tests {
         ];
         app.world_mut().commands().queue(move |world: &mut World| {
             let mut q = world.commands();
-            spawn_carried_lights(&mut q, &lights, frame, move |bone| {
+            spawn_carried_lights(&mut q, &lights, frame, None, move |bone| {
                 (bone == 3).then_some(joint)
             });
         });

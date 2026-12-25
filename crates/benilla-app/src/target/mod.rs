@@ -97,6 +97,7 @@ pub(crate) use by_name::{
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
+pub(crate) use by_name::{match_distance, unheld_group_match, GROUP_DIST};
 // The reaction decode and its faction catalog, which also tint the target frame
 // (`TargetFrame_CheckFaction`); `duel_rung` is the same walk, for `/reaction`.
 #[cfg(test)]
@@ -104,6 +105,9 @@ pub(crate) use ring::NoGroup;
 pub(crate) use ring::{
     duel_rung, party_of, reaction_from_player, ring_reaction, Factions, GroupMembers, RingVariant,
 };
+
+#[cfg(test)]
+pub(crate) use highlight::UnitHighlights;
 
 pub use click::Interact;
 pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
@@ -146,9 +150,9 @@ impl Hovered {
         self.target.or(self.corpse)
     }
 
-    /// The unit the track publishes as `"mouseover"` ([`MouseoverGuid`]): the hovered unit, unless a
-    /// nearer GameObject won the pick. The publisher writes whatever won, and the token resolver
-    /// re-resolves it as a unit, so a GameObject, a corpse or nothing names nobody.
+    /// The hovered unit, unless a nearer GameObject won the pick: what `"mouseover"` names. The
+    /// track publishes whatever won ([`MouseoverGuid`]), and the token resolver re-resolves it as a
+    /// unit, so a GameObject, a corpse or nothing names nobody.
     pub(crate) fn mouseover(&self, go: &HoveredObject) -> Option<(Entity, u64)> {
         self.target
             .zip(self.guid)
@@ -188,8 +192,9 @@ impl Default for WorldFrameFocus {
     }
 }
 
-/// The object the world frame's track last published (`[0xbd07a0]`, written at `0x51f82d`), which
-/// `"mouseover"` resolves: the track writes it in the step that sets the plate and fires
+/// The object of any type the world frame's track last published (`[0xbd07a0]`, written at
+/// `0x51f82d`), which `InteractUnit("mouseover")` takes as it is (`0x527f4d`) and the `"mouseover"`
+/// token only as a unit (`0x60aefa`): the track writes it in the step that sets the plate and fires
 /// `UPDATE_MOUSEOVER_UNIT` (`0x51f8bb`, `0x51f8c6`), so a packet's event before that step reads
 /// the old unit; the target break drops it (`0x5243d8`).
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,13 +368,6 @@ pub(crate) fn go_is_nearest(character: &Hovered, go: &HoveredObject) -> bool {
     }
 }
 
-/// A unit's model-local ring radius, `sqrt(0.5 · sqrt(dx² + dy²))` over the Stand sequence box's
-/// horizontal extents; the ring scales it by `OBJECT_FIELD_SCALE_X`. Stamped at attach; a
-/// model-less unit has none and takes the ring's fallback radius.
-#[derive(Component, Clone, Copy)]
-#[component(storage = "SparseSet")]
-pub(crate) struct SelectionRadius(pub(crate) f32);
-
 /// The set the targeting chain runs in: readers of [`Selection`], [`Hovered`] or [`CombatFlash`]
 /// order after it, or they can read last frame's verdict.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -406,23 +404,56 @@ pub(crate) struct AssistAttack(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct StopAttackOnTargetChange(pub(crate) bool);
 
-/// The targeting rows' change callback: three flags.
+/// `ObjectSelectionCircle` (`[0xca12c8]`, default "1"): whether the target's ring is drawn.
+#[derive(Resource)]
+pub(crate) struct SelectionCircle(pub(crate) bool);
+
+impl Default for SelectionCircle {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The targeting rows' change callback: five flags.
 pub(crate) fn on_cvar(
     ev: On<crate::cvars::CvarChanged>,
     mut click: ResMut<ClickConfig>,
     mut assist: ResMut<AssistAttack>,
     mut stop: ResMut<StopAttackOnTargetChange>,
+    mut highlights: ResMut<highlight::UnitHighlights>,
+    mut circle: ResMut<SelectionCircle>,
 ) {
     match ev.key().as_str() {
         "deselectonclick" => click.deselect_on_click = ev.flag(),
         "assistattack" => assist.0 = ev.flag(),
         "stopautoattackontargetchange" => stop.0 = ev.flag(),
+        "unithighlights" => highlights.0 = ev.flag(),
+        "objectselectioncircle" => circle.0 = ev.flag(),
         _ => {}
     }
 }
 
+/// The melee probe's press, the player's Attack, which its plugin registers.
+pub(crate) fn attack_probe_systems(app: &mut App) {
+    app.add_message::<AttackNearestRequest>().add_systems(
+        Update,
+        crate::ui_action::attack_nearest_probe
+            .after(script::assist_requests)
+            .before(flash::drive_flash)
+            .in_set(TargetUpdate),
+    );
+}
+
 /// Targeting: click-to-select + the ground selection ring.
 pub(crate) struct TargetPlugin;
+
+/// Whether no `M` waits, so its drain, a setter step a message, has nothing to run: 12340 calls the
+/// setter from the asker itself.
+fn nothing_asked<M: Message>(world: &World) -> bool {
+    world
+        .get_resource::<Messages<M>>()
+        .is_none_or(|asks| asks.is_empty())
+}
 
 impl Plugin for TargetPlugin {
     fn build(&self, app: &mut App) {
@@ -432,6 +463,8 @@ impl Plugin for TargetPlugin {
             .init_resource::<ClickConfig>()
             .init_resource::<AssistAttack>()
             .init_resource::<StopAttackOnTargetChange>()
+            .init_resource::<highlight::UnitHighlights>()
+            .init_resource::<SelectionCircle>()
             .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
             .init_resource::<FocusFrameUnit>()
@@ -454,7 +487,6 @@ impl Plugin for TargetPlugin {
             .init_resource::<scan::LastFriend>()
             .init_resource::<scan::DirectionalTarget>()
             .add_message::<WorldDropClick>()
-            .add_message::<AttackNearestRequest>()
             .add_message::<TargetByNameRequest>()
             .add_message::<AssistRequest>()
             .add_message::<click::DeselectGuid>()
@@ -510,9 +542,8 @@ impl Plugin for TargetPlugin {
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
                     // `scan::commit`.
                     (script::target_by_name_requests, script::assist_requests).chain(),
-                    // The melee probe's press, the player's Attack; the TAB keys and ATTACKTARGET
-                    // run their bodies' `TargetNearestEnemy` and `AttackTarget` as script calls.
-                    crate::ui_action::attack_nearest_probe,
+                    // The TAB keys and ATTACKTARGET run their bodies' `TargetNearestEnemy` and
+                    // `AttackTarget` as script calls.
                     flash::drive_flash,
                     // The last-enemy stamp before the ring's death-clear, so a hostile that dies
                     // selected is still remembered (the reference's `TargetLastEnemy` has no

@@ -256,6 +256,9 @@ pub struct ParticleEmitterDef {
     /// `particleColorIndex` (+0x2a): 11, 12 or 13 takes that set of a display's
     /// [`ParticleColors`] ([`Self::recolored`]).
     pub color_index: u16,
+    /// The priority plane (+0x2e, `0x8340c2`): the cloud's place among its model's transparent
+    /// batches, lower first (`0x821984`).
+    pub priority_plane: i16,
     pub flags: u32,
     pub position: [f32; 3],
     pub bone: u16,
@@ -304,8 +307,9 @@ pub struct ParticleEmitterDef {
     pub follow_scale1: f32,
     pub follow_speed2: f32,
     pub follow_scale2: f32,
-    /// Twinkle (+0x160..+0x16c): the half-size is the over-life size times [`Self::twinkle`], a
-    /// multiplier skipped when `min == max`, so `{0,0}` burns steady at ramp size.
+    /// Twinkle (+0x160..+0x16c): the half-size is the over-life size times [`Self::twinkle`]. The
+    /// loader copies all four fields unconditionally (`0x833f99`, the range by `0x97ac00`), so a
+    /// steady `{0,0}` draws a zero-size quad.
     pub twinkle_speed: f32,
     /// Below 1, a frame whose twinkle noise exceeds it draws no quad (`0x97bed8`).
     pub twinkle_percent: f32,
@@ -416,6 +420,11 @@ impl ParticleEmitterDef {
     pub fn draws_head(&self) -> bool {
         self.flags & 0x20000 != 0
     }
+    /// File flag 0x2 (runtime 0x20, `0x833e92`): the particles draw from the farthest to the nearest
+    /// (`0x97e58d`).
+    pub fn depth_sorted(&self) -> bool {
+        self.flags & 0x2 != 0
+    }
     /// File flag 0x40000 (runtime 0x8): the tail streak is drawn.
     pub fn draws_tail(&self) -> bool {
         self.flags & 0x40000 != 0
@@ -434,14 +443,11 @@ impl ParticleEmitterDef {
     pub fn rotates(&self) -> bool {
         self.spin != 0.0 || self.spin_vary != 0.0
     }
-    /// The gated twinkle size multiplier for a noise sample in [0, 1) from the caller's LUT at
-    /// `twinkle_speed · age`: 1 when `min == max`.
+    /// The twinkle size multiplier `min + noise · (max − min)` for a noise sample in [0, 1) from the
+    /// caller's LUT at `twinkle_speed · age` (`0x97bf88`). A degenerate range is the steady `min`,
+    /// not 1: the reference skips only the noise lookup, never the multiply.
     pub fn twinkle(&self, noise: f32) -> f32 {
-        if (self.twinkle_max - self.twinkle_min).abs() < 1e-6 {
-            1.0
-        } else {
-            noise * (self.twinkle_max - self.twinkle_min) + self.twinkle_min
-        }
+        self.twinkle_min + noise * (self.twinkle_max - self.twinkle_min)
     }
 }
 
@@ -723,6 +729,7 @@ pub fn parse_m2_particle_emitters(model: &M2Model) -> Result<Vec<ParticleEmitter
             .unwrap_or_default();
         out.push(ParticleEmitterDef {
             color_index: le_u16(bytes, e + 0x2a),
+            priority_plane: le_u16(bytes, e + 0x2e) as i16,
             flags,
             position: le_vec3(bytes, e + 0x08),
             bone: le_u16(bytes, e + 0x14),

@@ -518,6 +518,38 @@ fn a_minimap_is_born_with_nine_model_children_and_the_ninth_is_the_player_arrow(
         .is_none_or(|p| p.is_empty()));
 }
 
+/// `SetBlipTexture(file)` hands the minimap its object-blip atlas, which the blips draw from
+/// (`0x583eee`); one that does not load is handed too, as it replaces the drawn atlas before the
+/// setter raises. An empty name is a usage error and hands nothing.
+#[test]
+fn set_blip_texture_hands_the_minimap_its_atlas() {
+    let mut s = script();
+    s.run(r#"m = CreateFrame("Minimap", "TestMinimap")"#)
+        .unwrap();
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        s.run(r#"m:SetBlipTexture("Interface\\AddOns\\BlipRepro\\objecticons")"#)
+            .unwrap();
+        assert!(s.run(r#"m:SetBlipTexture("")"#).is_err());
+        assert_eq!(
+            test_view(|v| v.minimap.blips.clone()),
+            vec!["Interface\\AddOns\\BlipRepro\\objecticons".to_string()]
+        );
+    });
+    s.set_texture_size_probe(Box::new(|_| None));
+    let mut view = TestView::default();
+    lending(&mut view, || {
+        let err = s
+            .run(r#"m:SetBlipTexture("Interface\\Missing")"#)
+            .unwrap_err();
+        assert!(err.to_string().contains("Couldn't load the file"), "{err}");
+        assert_eq!(
+            test_view(|v| v.minimap.blips.clone()),
+            vec!["Interface\\Missing".to_string()]
+        );
+    });
+}
+
 /// `SetMaskTexture(file)` loads the mask in the call (`0x583860`): a non-string is the usage
 /// error, a file that does not load raises its error, and there is no getter.
 #[test]
@@ -814,7 +846,7 @@ fn frame_effective_alpha_reads_the_shown_frames_alpha() {
     assert_eq!(s.frame_effective_alpha("NoSuchFrame"), None);
     s.run("f:Show()").unwrap();
     let a = s.frame_effective_alpha("PingModel").expect("shown");
-    assert!((a - 0.5).abs() < 1e-6, "the frame's alpha: {a}");
+    assert_eq!(a, 127.0 / 255.0, "the frame's alpha byte");
     s.run("p:Hide()").unwrap();
     assert_eq!(
         s.frame_effective_alpha("PingModel"),

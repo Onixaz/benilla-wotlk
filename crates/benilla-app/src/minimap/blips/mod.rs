@@ -1744,14 +1744,20 @@ mod tests {
                 .expect("the one rim-arrow model");
 
         for kind in RimArrow::ALL {
-            let shown = benilla_formats::m2_sequence_visible_textures(&bytes, kind.anim_id())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{kind:?}: the model authors no sequence {:#x} — the id \
+            // The loader writes its own `.blp` over the model's extension, so only the stem keeps
+            // the model's case.
+            let shown: Vec<String> =
+                benilla_formats::m2_sequence_visible_textures(&bytes, kind.anim_id())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{kind:?}: the model authors no sequence {:#x} — the id \
                     is wrong, or this is not the model the reference animates",
-                        kind.anim_id()
-                    )
-                });
+                            kind.anim_id()
+                        )
+                    })
+                    .into_iter()
+                    .map(|name| name.to_ascii_uppercase())
+                    .collect();
             let want = format!("{}.BLP", kind.texture().to_uppercase());
             assert_eq!(
                 shown,

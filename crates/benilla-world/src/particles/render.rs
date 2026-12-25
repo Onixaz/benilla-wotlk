@@ -55,6 +55,8 @@ struct MergedDraw {
     vert_range: Range<u32>,
     /// A GPU-expanded particle run: no vertex/index buffer, the particle storage group bound.
     particles: bool,
+    /// The ground map this draw lays down, its bind groups in place of the texture's.
+    map: Option<u32>,
     texture: AssetId<Image>,
     light: Option<Buffer>,
     /// This draw's fog and clip row in [`EffectMeta::params`].
@@ -70,6 +72,7 @@ pub struct EffectMeta {
     particles: RawBufferVec<GpuParticle>,
     particle_order: RawBufferVec<u32>,
     twinkle: RawBufferVec<[f32; 4]>,
+    pub(super) maps: super::ground_map::GroundMaps,
     particle_bind_group: Option<BindGroup>,
     particle_bind_group_ids: Option<(BufferId, BufferId, BufferId, BufferId)>,
     indices: RawBufferVec<u32>,
@@ -83,6 +86,15 @@ pub struct EffectMeta {
     params_buffer: Option<BufferId>,
     /// Whether the currently uploaded `params` buffer carries any per-draw clip rows.
     params_has_clips: bool,
+}
+
+impl EffectMeta {
+    /// Draw `i`'s key in its model's transparent order and its water-side bias; `None` for one
+    /// that sorts on its own anchor.
+    pub(crate) fn sort_of(&self, i: u32) -> Option<(&crate::model_render::EffectSort, f32)> {
+        let draw = self.draws.get(i as usize)?;
+        Some((draw.sort.as_ref()?, draw.bias))
+    }
 }
 
 /// One per-draw uniform row: the fog policy and the target-pixel clip (`clip.z <= clip.x`: none).
@@ -100,6 +112,7 @@ impl Default for EffectMeta {
             particles: RawBufferVec::new(BufferUsages::STORAGE),
             particle_order: RawBufferVec::new(BufferUsages::STORAGE),
             twinkle: RawBufferVec::new(BufferUsages::STORAGE),
+            maps: Default::default(),
             particle_bind_group: None,
             particle_bind_group_ids: None,
             indices: RawBufferVec::new(BufferUsages::INDEX),
@@ -190,9 +203,11 @@ pub struct EffectBindGroups {
 #[derive(Resource)]
 pub struct EffectPipeline {
     view_layout: BindGroupLayoutDescriptor,
-    image_layout: BindGroupLayoutDescriptor,
+    pub(super) image_layout: BindGroupLayoutDescriptor,
     /// Group 2 of the GPU-expanded particle pipeline: pools, particles, twinkle table.
     particle_layout: BindGroupLayoutDescriptor,
+    /// Group 2 of the ground-map pipeline: the map's height target.
+    pub(super) map_layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
 }
 
@@ -230,10 +245,18 @@ pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServe
             ),
         ),
     );
+    let map_layout = BindGroupLayoutDescriptor::new(
+        "effect_ground_map_layout",
+        &BindGroupLayoutEntries::single(
+            ShaderStages::FRAGMENT,
+            texture_2d(TextureSampleType::Float { filterable: true }),
+        ),
+    );
     commands.insert_resource(EffectPipeline {
         view_layout,
         image_layout,
         particle_layout,
+        map_layout,
         shader: asset_server.load("embedded://benilla_world/shaders/wow_effect.wgsl"),
     });
 }
@@ -254,6 +277,8 @@ pub struct EffectPipelineKey {
     no_depth_test: bool,
     /// GPU-expanded particles (`EFFECT_PARTICLES`): corners from the storage group, no vertices.
     particles: bool,
+    /// A ground map laid over the terrain (`EFFECT_GROUND_MAP`).
+    ground_map: bool,
 }
 
 impl SpecializedRenderPipeline for EffectPipeline {
@@ -299,7 +324,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
             EffectBlend::Opaque => (None, true, "BLEND_OPAQUE"),
             // EGxBlend 1: Opaque's state, its alpha test in the shader (wgpu has no `glAlphaFunc`).
             EffectBlend::AlphaKey => (None, true, "BLEND_ALPHAKEY"),
-            EffectBlend::Multiply => (
+            EffectBlend::Multiply | EffectBlend::Shadow => (
                 Some(BlendState {
                     color: BlendComponent {
                         src_factor: BlendFactor::Dst,
@@ -309,7 +334,11 @@ impl SpecializedRenderPipeline for EffectPipeline {
                     alpha: BlendComponent::OVER,
                 }),
                 false,
-                "BLEND_MULTIPLY",
+                if key.blend == EffectBlend::Shadow {
+                    "BLEND_SHADOW"
+                } else {
+                    "BLEND_MULTIPLY"
+                },
             ),
             EffectBlend::Mod2x => (
                 Some(BlendState {
@@ -331,6 +360,9 @@ impl SpecializedRenderPipeline for EffectPipeline {
         let mut shader_defs = vec![blend_def.into()];
         if key.particles {
             shader_defs.push("EFFECT_PARTICLES".into());
+        }
+        if key.ground_map {
+            shader_defs.push("EFFECT_GROUND_MAP".into());
         }
         // Coplanar draws: absolute verts through the world meshes' own `clip_from_world`, so the
         // bias settles against the same rounding; `prepare_effects` skips their rebase to match.
@@ -358,6 +390,12 @@ impl SpecializedRenderPipeline for EffectPipeline {
                     self.view_layout.clone(),
                     self.image_layout.clone(),
                     self.particle_layout.clone(),
+                ]
+            } else if key.ground_map {
+                vec![
+                    self.view_layout.clone(),
+                    self.image_layout.clone(),
+                    self.map_layout.clone(),
                 ]
             } else {
                 vec![self.view_layout.clone(), self.image_layout.clone()]
@@ -447,6 +485,7 @@ fn swap_effect_streams(
     std::mem::swap(meta.pools.values_mut(), &mut quads.pools);
     meta.particles.clear();
     std::mem::swap(meta.particles.values_mut(), &mut quads.particles);
+    meta.maps.fill(&mut quads.maps, &mut quads.map_verts);
 }
 
 /// `$WOW_EFFECT_TRACE`'s name for a surface-decal draw, keyed on its sort rung, the one field
@@ -501,6 +540,7 @@ fn queue_effects(
                 lit: draw.lit,
                 no_depth_test: draw.no_depth_test,
                 particles: draw.topology == EffectTopology::Particles,
+                ground_map: draw.topology == EffectTopology::GroundMap,
             };
             let pipeline = match last_pipe {
                 Some((k, id)) if k == key => id,
@@ -533,6 +573,7 @@ type RunKey = (
     Option<BufferId>,
     u32,
     (u32, u32),
+    Option<u32>,
 );
 
 /// The last frame's `[effect items, merged draws]`, which `FPS_PROBE` prints as `fx=`.
@@ -668,7 +709,7 @@ fn prepare_effects(
                     }
                     (start, idx_vec.len() as u32)
                 }
-                EffectTopology::Tris => {
+                EffectTopology::Tris | EffectTopology::GroundMap => {
                     let start = meta.indices.len() as u32;
                     let idx_vec = meta.indices.values_mut();
                     idx_vec.extend(draw.range.clone());
@@ -699,12 +740,14 @@ fn prepare_effects(
                     .get(&(draw.fog.slot(), clip.to_array().map(f32::to_bits)))
                     .unwrap_or(&meta.params_offsets[draw.fog.slot() as usize]),
             };
+            let map = (draw.topology == EffectTopology::GroundMap).then_some(draw.map);
             let key: RunKey = (
                 pipeline,
                 draw.texture,
                 draw.light.as_ref().map(|b| b.id()),
                 params_offset,
                 (draw.particle_verts.start, draw.particle_verts.end),
+                map,
             );
             match &mut open {
                 Some((_, run_len, open_key)) if *open_key == key => {
@@ -721,6 +764,7 @@ fn prepare_effects(
                         index_range: run_start..run_end,
                         vert_range: draw.particle_verts.clone(),
                         particles: draw.topology == EffectTopology::Particles,
+                        map,
                         texture: draw.texture,
                         light: draw.light.clone(),
                         params_offset,
@@ -770,6 +814,7 @@ fn prepare_effect_bind_groups(
     mut bind_groups: ResMut<EffectBindGroups>,
     mut last_view_buf: Local<Option<BufferId>>,
 ) {
+    let meta = &mut *meta;
     let (Some(view_buf), Some(view_binding)) = (
         view_uniforms.uniforms.buffer(),
         view_uniforms.uniforms.binding(),
@@ -815,6 +860,14 @@ fn prepare_effect_bind_groups(
         bind_groups.images.clear();
         bind_groups.params_buffer = meta.params_buffer;
     }
+    meta.maps.prepare_groups(
+        &device,
+        &pipeline_cache,
+        &pipeline,
+        &light.0,
+        &params_binding,
+        meta.params_buffer,
+    );
     for draw in &meta.draws {
         let key = (draw.texture, draw.light.as_ref().map(|b| b.id()));
         if bind_groups.images.contains_key(&key) {
@@ -889,6 +942,21 @@ impl<P: PhaseItem> RenderCommand<P> for DrawEffectBatch {
         let Some(draw) = meta.merged.get(item.batch_range().start as usize) else {
             return RenderCommandResult::Skip;
         };
+        if let Some(map) = draw.map {
+            let Some([color, height]) = meta.maps.groups(map) else {
+                return RenderCommandResult::Skip;
+            };
+            let (Some(indices), Some(vertices)) = (meta.indices.buffer(), meta.vertices.buffer())
+            else {
+                return RenderCommandResult::Skip;
+            };
+            pass.set_bind_group(1, color, &[draw.params_offset]);
+            pass.set_bind_group(2, height, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(draw.index_range.clone(), 0, 0..1);
+            return RenderCommandResult::Success;
+        }
         // Image not on the GPU yet: withheld.
         let key = (draw.texture, draw.light.as_ref().map(|b| b.id()));
         let Some(image_bind_group) = bind_groups.into_inner().images.get(&key) else {
@@ -949,7 +1017,10 @@ impl Plugin for EffectLanePlugin {
             .init_resource::<EffectBindGroups>()
             .init_resource::<SpecializedRenderPipelines<EffectPipeline>>()
             .add_render_command::<Transparent3d, DrawEffects>()
-            .add_systems(RenderStartup, init_effect_pipeline)
+            .add_systems(
+                RenderStartup,
+                (init_effect_pipeline, super::ground_map::init_pipeline),
+            )
             .add_systems(
                 ExtractSchedule,
                 (extract_effects, swap_effect_streams).chain(),
@@ -960,6 +1031,9 @@ impl Plugin for EffectLanePlugin {
                     queue_effects.in_set(RenderSystems::Queue),
                     // After `PhaseSort`: the merge walk needs the final item order.
                     prepare_effects.in_set(RenderSystems::PrepareResources),
+                    super::ground_map::draw_ground_maps
+                        .in_set(RenderSystems::PrepareBindGroups)
+                        .before(prepare_effect_bind_groups),
                     prepare_effect_bind_groups.in_set(RenderSystems::PrepareBindGroups),
                 ),
             );
@@ -1033,6 +1107,20 @@ mod tests {
              (worst {worst_route_over_bias:.2}× across the sweep) — a decal would not need its \
              receiver's matrix"
         );
+    }
+
+    /// The blob shadow's shader has its own arm, which lerps from white to the disc by the vertex
+    /// alpha alone and adds the inverted ramp, saturated (`0x7e3f43`-`0x7e3f88`).
+    #[test]
+    fn the_blob_shadow_adds_its_inverted_ramp() {
+        let shader = include_str!("../shaders/wow_effect.wgsl");
+        for line in [
+            "return vec4<f32>(shadow_shade(disc, in.color.r, in.color.a), 1.0);",
+            "let ramp = clamp(0.5 * min(x, 12.0 - x), 0.0, 1.0);",
+            "return min(mix(vec3<f32>(1.0), disc, alpha) + (1.0 - ramp), vec3<f32>(1.0));",
+        ] {
+            assert!(shader.contains(line), "wow_effect.wgsl must hold `{line}`");
+        }
     }
 
     /// CPU-baked decal verts and GPU-transformed receiver verts differ by a few ulps of the world

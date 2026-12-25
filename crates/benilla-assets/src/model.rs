@@ -138,6 +138,9 @@ fn build_submesh_mesh_as(
     if !sub.uvs2.is_empty() && sub.uvs2.len() == sub.positions.len() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, sub.uvs2.clone());
     }
+    if !sub.layer_blend.is_empty() && sub.layer_blend.len() == sub.positions.len() {
+        mesh.insert_attribute(ATTRIBUTE_WOW_LAYER_BLEND, sub.layer_blend.clone());
+    }
     mesh.insert_indices(Indices::U32(sub.indices.clone()));
     if sub.vertex_colors.len() == sub.positions.len() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, sub.vertex_colors.clone());
@@ -188,7 +191,16 @@ pub const ATTRIBUTE_WOW_FADE_SPHERE: bevy::mesh::MeshVertexAttribute =
         bevy::render::render_resource::VertexFormat::Float32x4,
     );
 
-/// A merged interior-prop blob's per-vertex SH-probe slot, in place of the `MeshTag` payload.
+/// A WMO Composite batch's per-vertex blend between its two textures, the second MOCV's alpha
+/// (`RenderSubmesh::layer_blend`). Shader location 14.
+pub const ATTRIBUTE_WOW_LAYER_BLEND: bevy::mesh::MeshVertexAttribute =
+    bevy::mesh::MeshVertexAttribute::new(
+        "Wow_LayerBlend",
+        988_540_921,
+        bevy::render::render_resource::VertexFormat::Float32,
+    );
+
+/// A merged interior-prop blob's per-vertex probe slot, in place of the `MeshTag` payload.
 /// Shader location 13.
 pub const ATTRIBUTE_WOW_MERGED_SLOT: bevy::mesh::MeshVertexAttribute =
     bevy::mesh::MeshVertexAttribute::new(
@@ -707,7 +719,7 @@ pub(crate) fn build_global_bones(
 
 /// One mesh from many placed static parts, transforms baked in (normals take only the rotation,
 /// as placements scale uniformly), each vertex carrying its part's fade sphere and, with `slots`,
-/// its SH-probe slot; missing normals and colours pad (up, white). Returns the mesh, its local
+/// its probe slot; missing normals and colours pad (up, white). Returns the mesh, its local
 /// bounds and its world centre, where the caller must place the entity: Bevy sorts transparent
 /// draws by entity origin, and a mesh left at the world origin draws first and depth-hides the
 /// transparent draws behind it. The fade spheres stay world-space.

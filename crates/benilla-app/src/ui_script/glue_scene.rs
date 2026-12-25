@@ -25,8 +25,8 @@ use crate::portrait::{
 
 /// What the booth stands while the stock glue screens are up: `pane` is the shown `ModelFFX`'s
 /// scene, `standing` the character on its attachment 0, `facing` the select facing cell in
-/// radians, `building` the create screen's character. A file that names none of the shipped
-/// scenes stands nothing.
+/// radians, `building` the create screen's character. Any file stands, as `SetModel` loads
+/// whatever file it is given (`0x960530`).
 fn stock_preview(
     pane: Option<&GlueScenePane>,
     standing: Option<&benilla_protocol::Character>,
@@ -37,12 +37,6 @@ fn stock_preview(
         return StockPreview::default();
     };
     let scene = GlueScene::from_model_path(&pane.path);
-    if scene.is_none() {
-        warn_once!(
-            "glue scene: {} is none of the shipped glue scenes; the glue booth stands nothing",
-            pane.path
-        );
-    }
     // The character and the facing are the select frame's scene's and the create frame's
     // (its customize frame, the character attached at `0x4e0040`) alone.
     let (look, yaw) = if pane.select {
@@ -247,17 +241,12 @@ mod tests {
     }
 
     #[test]
-    fn no_shown_pane_and_an_unknown_file_stand_nothing() {
+    fn no_shown_pane_stands_nothing_and_any_file_stands_its_scene() {
         assert_eq!(stock_preview(None, None, 0.0, None).scene, None);
+        let odd = "Interface\\Glues\\Models\\UI_Alliance\\UI_Alliance.m2";
         assert_eq!(
-            stock_preview(
-                Some(&pane("Interface\\Glues\\Models\\Odd.mdx", true, None)),
-                None,
-                0.0,
-                None
-            )
-            .scene,
-            None
+            stock_preview(Some(&pane(odd, false, None)), None, 0.0, None).scene,
+            Some(GlueScene::Other(odd))
         );
     }
 }

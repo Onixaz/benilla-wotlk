@@ -266,24 +266,34 @@ fn active(model: &Model, owner: Owner, alpha_only: bool) -> bool {
     })
 }
 
-/// The owner's alpha byte: a frame's own alpha, or a region's vertex alpha (`0x488000` saves it,
-/// `0x483460`/`0x4842a0` reset it each pre-update tick, `0x488060` restores it on stop/finish).
+/// The alpha byte an animation saves and steps from: a frame's effective alpha, its inherited one
+/// included (`0x491aaa` saves it, `0x48f8e4` steps from it), or a region's vertex alpha
+/// (`0x488000` saves it, `0x483460`/`0x4842a0` reset it each pre-update tick, `0x488060` restores
+/// it on stop/finish).
 fn alpha_byte(model: &Model, owner: Owner) -> u8 {
-    let a = match owner {
-        Owner::Frame(h) => model.arena.frame(h).map_or(1.0, |f| f.alpha),
-        Owner::Region(r) => crate::script::region::paint::region_alpha(model, r),
-    };
-    (a.clamp(0.0, 1.0) * 255.0) as u8
+    match owner {
+        Owner::Frame(h) => model
+            .arena
+            .frame(h)
+            .map_or(255, |f| f.effective_alpha_byte()),
+        Owner::Region(r) => {
+            let a = crate::script::region::paint::region_alpha(model, r);
+            (a.clamp(0.0, 1.0) * 255.0) as u8
+        }
+    }
 }
 
+/// Write the byte as the owner's own alpha, a frame's too (`0x48f935`, `0x48ebb7`, `0x491bb9`), so
+/// an animated frame under a faded parent ends at its effective alpha.
 fn set_alpha_byte(model: &mut Model, owner: Owner, byte: u8) {
-    if alpha_byte(model, owner) == byte {
-        return;
-    }
-    let a = f32::from(byte) / 255.0;
     match owner {
-        Owner::Frame(h) => model.arena.set_alpha(h, a),
-        Owner::Region(r) => crate::script::region::paint::write_region_alpha(model, r, a),
+        Owner::Frame(h) => model.arena.set_alpha(h, byte),
+        Owner::Region(r) => {
+            if alpha_byte(model, owner) != byte {
+                let a = f32::from(byte) / 255.0;
+                crate::script::region::paint::write_region_alpha(model, r, a);
+            }
+        }
     }
 }
 

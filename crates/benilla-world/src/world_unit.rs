@@ -34,7 +34,7 @@ pub struct WorldUnit {
     /// dry land.
     pub height: f32,
     /// The whole-object model-space box the world may cull this body by: from inside a sealed WMO
-    /// room the reference never submits an outdoor object (`crate::exterior_cull`). The game
+    /// room the reference never submits an outdoor object (`crate::scene_list::object_step`). The game
     /// supplies the idle animation's authored CAaBox, unscaled; a body whose model has not resolved
     /// is culled as a degenerate box at its origin, not admitted. `None` is not the world's to
     /// decide: the transport, whose root `Visibility` its own tick writes.
@@ -43,6 +43,10 @@ pub struct WorldUnit {
     /// (`0x7c2e70`) instead of from its feet. `None` for a unit, a player or a body whose model has
     /// not resolved.
     pub link: Option<ObjectLink>,
+    /// Whether the reference head-links this body into its room groups (`0x7c1ff0` at `0x7c201c`):
+    /// a GameObject's object-create flag bit `0x1` sets static flag `0x2` (`0x781ab2`-`0x781ab7`);
+    /// units and dynamic objects tail-link.
+    pub head_links: bool,
 }
 
 /// What a GameObject's room link reads of its model, in model space, unscaled (`0x7438e0`).
@@ -55,6 +59,13 @@ pub struct ObjectLink {
     /// point at the origin, as the reference's object update does.
     pub bbox: [Vec3; 2],
 }
+
+/// On an object whose model 12340 places again after its create: a transport's or trapdoor's as it is
+/// made (`0x70b5c0`, `0x711b50`, `0x70d980`), a destructible building's state model once a rebuild
+/// raises it (`0x70e50e`). It sets a building's flag `0x400` for good (`0x7b64f0`), and the shadow
+/// maps then take the building and its props as moving scenery (`0x7bc8ec`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MovedObject;
 
 /// The viewer's own body; a marker because every use is a query filter.
 #[derive(Component)]

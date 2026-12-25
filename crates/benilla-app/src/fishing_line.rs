@@ -1,6 +1,6 @@
 //! The engine-drawn fishing line, rod tip to bobber, while a unit channels Fishing.
 //!
-//! The reference keeps one line per unit (`[unit+0xb4c]`) while its `UNIT_FIELD_CHANNEL_OBJECT` is
+//! The reference keeps one line per unit (`[unit+0x980]`, `0x722276`) while its `UNIT_FIELD_CHANNEL_OBJECT` is
 //! a live FISHINGNODE GameObject, `UNIT_CHANNEL_SPELL` is nonzero and the mainhand is a loaded
 //! fishing pole, for every visible fisher, not only the player. Here it is drawn each frame those
 //! conditions hold.
@@ -36,9 +36,18 @@ const SEGMENTS: usize = 64;
 /// The half-sine sag amplitude (const-0.5, applied to `sin(pi * t)`).
 const SAG: f32 = 0.5;
 
+/// Resolve afresh each frame so the previous line is released even without a kit clear (`0x73a597`).
+fn line_target(store: &ObjectStore, index: &GuidIndex) -> Option<Entity> {
+    if store.0.unit_channel_spell() == 0 {
+        return None;
+    }
+    index.0.get(&store.0.unit_channel_object()?).copied()
+}
+
 /// Draws every visible fisher's line from this frame's prop frame.
 fn draw_fishing_lines(
-    poles: Query<(&FishingPoleTip, &GlobalTransform, &InheritedVisibility)>,
+    poles: Query<(Entity, &FishingPoleTip, &GlobalTransform)>,
+    shown: benilla_world::scene_draw::SceneShown,
     owners: Query<&ObjectStore>,
     index: Res<GuidIndex>,
     bobbers: Query<(
@@ -50,22 +59,15 @@ fn draw_fishing_lines(
     lighting: Option<Res<benilla_world::lighting::WowLighting>>,
     mut gizmos: Gizmos,
 ) {
-    for (pole, prop, vis) in &poles {
-        if !vis.get() {
+    for (prop_entity, pole, prop) in &poles {
+        if !shown.drawn(prop_entity) {
             continue;
         }
         // The create conditions: a channel spell aimed at a streamed FISHINGNODE.
         let Ok(store) = owners.get(pole.owner) else {
             continue;
         };
-        if store.0.unit_channel_spell() == 0 {
-            continue;
-        }
-        let Some(bobber) = store
-            .0
-            .unit_channel_object()
-            .and_then(|g| index.0.get(&g).copied())
-        else {
+        let Some(bobber) = line_target(store, &index) else {
             continue;
         };
         let Ok((go_store, net, go_tf, height)) = bobbers.get(bobber) else {
@@ -112,6 +114,31 @@ impl Plugin for FishingLinePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A changed channel object moves the line off the old bobber, an ended channel drops it (`0x73a597`).
+    #[test]
+    fn channel_object_change_leaves_no_line_to_the_previous_bobber() {
+        use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
+        let mut world = World::new();
+        let old = world.spawn_empty().id();
+        let new = world.spawn_empty().id();
+        let mut index = GuidIndex::default();
+        index.0.extend([(11, old), (12, new)]);
+        let target = |object, spell| {
+            let store = ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_UNIT_CHANNEL_OBJECT, object),
+                    (FIELD_UNIT_CHANNEL_SPELL, spell),
+                ])
+                .into_created(benilla_protocol::messages::ObjectType::Unit),
+            );
+            line_target(&store, &index)
+        };
+        assert_eq!(target(11, 1), Some(old));
+        assert_eq!(target(12, 1), Some(new));
+        assert_eq!(target(99, 1), None);
+        assert_eq!(target(11, 0), None);
+    }
 
     /// The reference's polyline: zero sag at both ends, -0.5 in world Z (Bevy Y) at the midpoint.
     #[test]

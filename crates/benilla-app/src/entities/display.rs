@@ -39,7 +39,7 @@ pub(super) struct EntityPart {
     /// The M2 variant the interior classifier ([`benilla_world::interior`]) swaps to inside a WMO
     /// room: the plain day/night matte, sun ×1.0. A WMO part's interior is baked into `material`.
     pub(super) material_interior: Option<Handle<WowModelMaterial>>,
-    /// The interior-prop variant, whose `MeshTag` the shader reads as an SH-probe slot. Units and
+    /// The interior-prop variant, whose `MeshTag` the shader reads as a probe slot. Units and
     /// GameObjects alike take it: the reference registers every entity M2 with one entity-node
     /// fill, so one law lights them all indoors.
     pub(super) material_interior_bake: Option<Handle<WowModelMaterial>>,
@@ -107,6 +107,17 @@ impl EntityPart {
             stage1: benilla_world::doodad_anim::UvLoops::stage1_of(&self.geometry),
         }
     }
+
+    /// The batch's material loops as a booth takes them: its authored alpha, its time-varying tint
+    /// and its texture transform, as the world's attach reads them off the same part.
+    pub(super) fn booth_loops(&self) -> crate::portrait::PreviewLoops {
+        let uv = self.uv_loops();
+        crate::portrait::PreviewLoops {
+            alpha: self.alpha_anim.clone(),
+            rgb: self.rgb_anim.clone().filter(|a| a.period > 0.0),
+            uv: uv.animates().then(|| std::sync::Arc::new(uv)),
+        }
+    }
 }
 
 /// Everything needed to render one display id, built once and shared by its entities; `parts` is
@@ -135,6 +146,9 @@ pub(crate) struct DisplayModel {
     /// The model-local collider from the collision hull, GameObjects only; a hull-less model does
     /// not collide, so a herb is walk-through while a chest, vein or door is solid.
     pub(super) collider: Option<Collider>,
+    /// The model-local faces that take the ground-targeting reticle, a GameObject's world model
+    /// only: every face but MOPY `0x88`, as on the map's.
+    pub(super) decal_surface: Option<Collider>,
     pub(super) skeleton: ModelSkeleton,
     /// Attachment points (id → bone and Bevy-space offset) for each instance's `BoneAttach`.
     pub(super) attachments: Vec<benilla_assets::ModelAttachment>,
@@ -143,6 +157,9 @@ pub(crate) struct DisplayModel {
     pub(super) markers: Vec<benilla_assets::ModelMarker>,
     pub(super) inverse_bindposes: Option<Handle<SkinnedMeshInverseBindposes>>,
     pub(super) animations: Option<ModelAnimations>,
+    /// Each attachment's visibility track baked per sequence slot (`0x82e550` -> `0x82e5b8`), the
+    /// byte an attached child model's effect gate reads (`0x828f50`).
+    pub(super) attachment_visibility: std::sync::Arc<benilla_formats::AttachmentVisibility>,
     /// The first sequence's authored duration, the spell-effect clock for a model whose sequences
     /// build no clip (the eat/drink tankard: 6.667 s, no bone keys).
     pub(crate) first_seq_span: Option<f32>,
@@ -156,12 +173,11 @@ pub(crate) struct DisplayModel {
     /// standing height less `StandSeq.max.z − SwimSeq.max.z`, picked on `MOVEFLAG_SWIMMING`; `0.0`
     /// without a Swim sequence, the reference's own guard.
     pub(super) swim_pivot_drop_local: f32,
-    /// The selection ring's radius in model-local yards before scale, the Stand footprint
-    /// `sqrt(0.5 · sqrt(dx² + dy²))`, scaled by `OBJECT_FIELD_SCALE_X`.
-    pub(super) ground_radius_local: f32,
     /// The authored portrait camera the portrait booth frames through.
     pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
-    /// Camera-table index 1, the rig a `<PlayerModel>` widget renders through; without it the
+    /// The portrait camera is listed but the loader rejected it.
+    pub(super) portrait_camera_rejected: bool,
+    /// `cameraLookup[1]`, the rig a `<PlayerModel>` widget renders through; without it the
     /// reference uses its fixed fallback camera.
     pub(super) pane_camera: Option<benilla_assets::PortraitCamera>,
     /// A bow's `$WTT`/`$WTB` string anchors, `[top, bottom]` as
@@ -175,8 +191,8 @@ pub(crate) struct DisplayModel {
     /// The Stand sequence box's z-extent, the chat bubble's anchor height: a file constant, so the
     /// bubble never moves with the pose as the overhead name does.
     pub(super) stand_box_z_local: f32,
-    /// The vertex-box centre in Bevy model space, the interior fold's MOLR reference point for a
-    /// GameObject (the reference's `[def+0x5c]` anchor).
+    /// The vertex-box centre in Bevy model space, the point a GameObject's light attaches from (the
+    /// reference's `[node+0x5c]`) and a portrait looks at.
     pub(super) bake_center_local: Vec3,
     /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
     /// (`0x7438e0`); zero without bounds.
@@ -284,6 +300,7 @@ pub(crate) fn empty_shell() -> DisplayModel {
         ribbons: Vec::new(),
         lights: Vec::new(),
         collider: None,
+        decal_surface: None,
         skeleton: ModelSkeleton::default(),
         attachments: Vec::new(),
         markers: Vec::new(),
@@ -291,12 +308,13 @@ pub(crate) fn empty_shell() -> DisplayModel {
         cch_marker: None,
         inverse_bindposes: None,
         animations: None,
+        attachment_visibility: Default::default(),
         first_seq_span: None,
         idle_seq_bounds: None,
         pivot_height_local: 0.0,
         swim_pivot_drop_local: 0.0,
-        ground_radius_local: 0.0,
         portrait_camera: None,
+        portrait_camera_rejected: false,
         pane_camera: None,
         bbox_z_local: 0.0,
         stand_box_z_local: 0.0,
@@ -340,6 +358,7 @@ pub(super) fn build_parts(
     let mut ribbons = Vec::new();
     let mut lights = Vec::new();
     let mut collider = None;
+    let mut decal_surface = None;
     let mut terrain_tilt = 0u8;
     let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
@@ -349,12 +368,13 @@ pub(super) fn build_parts(
     let mut cch_marker = None;
     let mut inverse_bindposes = None;
     let mut animations = None;
+    let mut attachment_visibility = std::sync::Arc::default();
     let mut first_seq_span = None;
     let mut idle_seq_bounds = None;
     let mut pivot_height_local = 0.0;
     let mut swim_pivot_drop_local = 0.0;
-    let mut ground_radius_local = 0.0;
     let mut portrait_camera = None;
+    let mut portrait_camera_rejected = false;
     let mut pane_camera = None;
     let mut bbox_z_local = 0.0;
     let mut stand_box_z_local = 0.0;
@@ -392,8 +412,6 @@ pub(super) fn build_parts(
                 .filter(|s| matches!(s.ground_tilt, 2 | 4 | 8))
                 .map(|s| (s.seq_index, s.ground_tilt))
                 .collect();
-            // Not the render sphere (`0xCC`), which sizes the corpse decal.
-            ground_radius_local = model.bounds.map_or(0.0, |b| b.ring_footprint);
             // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
             // the collision box's Z extent (`0x60505d`-`0x60509b` read the header's +0xbc box).
             pivot_height_local = model.bounds.map_or(0.0, |b| {
@@ -405,7 +423,6 @@ pub(super) fn build_parts(
             bbox_z_local = model
                 .bounds
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
-            // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
             bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
                 let (a, c) = (
@@ -436,12 +453,14 @@ pub(super) fn build_parts(
             cch_marker = model.cch_marker;
             inverse_bindposes = Some(model.inverse_bindposes.clone());
             animations = model.animations.clone();
+            attachment_visibility = model.attachment_visibility.clone();
             first_seq_span = model.first_seq_span;
             idle_seq_bounds = model.idle_seq_bounds;
             portrait_camera = model.portrait_camera;
+            portrait_camera_rejected = model.portrait_camera_rejected;
             pane_camera = model.pane_camera;
             if gameobject {
-                collider = model.collision.as_ref().and_then(model_local_collider);
+                collider = model_local_collider(model.collision.as_ref());
             }
             let built = forms.slices(h);
             let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
@@ -516,7 +535,13 @@ pub(super) fn build_parts(
                 return;
             }
             if gameobject {
-                collider = model.collision.as_ref().and_then(model_local_collider);
+                collider = model_local_collider(model.collision.as_ref());
+                decal_surface = model_local_collider(
+                    model
+                        .collision_pick
+                        .iter()
+                        .chain(&model.collision_decal_blended),
+                );
             }
             let stat_forms = forms.slices(h).stat;
             model
@@ -544,7 +569,7 @@ pub(super) fn build_parts(
                     fade_blend: None, // WMO-display GameObjects do not appear-fade
                     zfill: None,      // so no depth-prime form either
                     blend: sub.blend,
-                    additive: false, // WMO MOMT has no additive mode
+                    additive: sub.additive, // MOMT blendMode 3
                     two_sided: sub.two_sided,
                     billboard: None,         // WMO groups have no billboard bones
                     welded_billboard: false, // so nothing is welded to one
@@ -566,6 +591,7 @@ pub(super) fn build_parts(
     dm.ribbons = ribbons;
     dm.lights = lights;
     dm.collider = collider;
+    dm.decal_surface = decal_surface;
     dm.skeleton = skeleton;
     dm.attachments = attachments;
     dm.markers = markers;
@@ -573,12 +599,13 @@ pub(super) fn build_parts(
     dm.cch_marker = cch_marker;
     dm.inverse_bindposes = inverse_bindposes;
     dm.animations = animations;
+    dm.attachment_visibility = attachment_visibility;
     dm.first_seq_span = first_seq_span;
     dm.idle_seq_bounds = idle_seq_bounds;
     dm.pivot_height_local = pivot_height_local;
     dm.swim_pivot_drop_local = swim_pivot_drop_local;
-    dm.ground_radius_local = ground_radius_local;
     dm.portrait_camera = portrait_camera;
+    dm.portrait_camera_rejected = portrait_camera_rejected;
     dm.pane_camera = pane_camera;
     dm.bbox_z_local = bbox_z_local;
     dm.stand_box_z_local = stand_box_z_local;
@@ -590,25 +617,29 @@ pub(super) fn build_parts(
     dm.sequence_tilt = sequence_tilt;
 }
 
-/// A model-local trimesh collider from the raw collision hull, through `wow_to_bevy` like the
-/// rendered submeshes; `None` for a hull-less or degenerate hull, which does not collide.
-fn model_local_collider(hull: &CollisionMesh) -> Option<Collider> {
-    if hull.indices.len() < 3 {
-        return None;
+/// A model-local trimesh collider from raw collision hulls, through `wow_to_bevy` like the
+/// rendered submeshes; `None` for a hull-less or degenerate model, which does not collide.
+fn model_local_collider<'a>(
+    hulls: impl IntoIterator<Item = &'a CollisionMesh>,
+) -> Option<Collider> {
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for hull in hulls {
+        let base = verts.len() as u32;
+        verts.extend(hull.positions.iter().map(|p| wow_to_bevy(*p)));
+        tris.extend(
+            hull.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|c| c.map(|i| base + i)),
+        );
     }
-    let verts: Vec<Vec3> = hull.positions.iter().map(|p| wow_to_bevy(*p)).collect();
-    let tris: Vec<[u32; 3]> = hull
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    Some(Collider::trimesh(verts, tris))
+    (!tris.is_empty()).then(|| Collider::trimesh(verts, tris))
 }
 
-/// A submesh's texture: its embedded one, else the display's creature variation
-/// (`<dir>\<name>.blp`) for a skin slot, or its `ItemDisplayInfo` texture for an object slot (M2
+/// A submesh's texture: the display's creature variation (`<dir>\<name>.blp`) for a skin slot the
+/// display fills, else its embedded one, or its `ItemDisplayInfo` texture for an object slot (M2
 /// type 2); `None` draws the material's muted fallback.
 fn resolve_skin(
     sub: &ModelSubmesh,
@@ -621,29 +652,34 @@ fn resolve_skin(
     if sub.char_slot == Some(CharSkinSlot::Object) {
         return object_texture.map(|t| asset_server.load(skin_url(dir, t, wrap)));
     }
-    match (&sub.texture, sub.skin_slot) {
-        (Some(t), _) => Some(t.clone()),
-        (None, Some(slot)) => skins
-            .get(slot as usize)
-            .and_then(|o| o.as_ref())
-            .map(|name| asset_server.load(skin_url(dir, name, wrap))),
-        (None, None) => None,
+    match slot_variation(sub.skin_slot, skins) {
+        Some(name) => Some(asset_server.load(skin_url(dir, name, wrap))),
+        None => sub.texture.clone(),
     }
 }
 
-/// A two-stage combiner's stage-1 texture where it is a creature skin slot the load left unfilled:
-/// the display's variation for that slot, as stage 0's. 12340 fetches every stage from the
-/// instance's filled texture array (`0x81f450`), so Svala's Val'kyr body (`Mod_Add`, the skin in
-/// both stages) samples it twice; left empty, the stage binds white and the body draws opaque.
+/// The display's variation for a creature skin slot, which replaces whatever file the model names
+/// there. 12340 loads every texture record's file, whatever its type (`0x83cdf0`-`0x83ceb5`); for
+/// each non-empty variation (`0x4f2148`-`0x4f21b3`) the texture replace (`0x825260`) swaps the
+/// instance's handle in every record of the slot's type without reading its filename, and an
+/// empty variation leaves the model's file. `ViciousWarRam.m2`'s Monster2 slot names
+/// `viciouswarram2.blp`, which no archive holds, under the Swift Brewfest Ram's
+/// `PvPRidingRamSkinBrewfest`.
+fn slot_variation(slot: Option<u8>, skins: &[Option<String>; 3]) -> Option<&str> {
+    skins.get(usize::from(slot?))?.as_deref()
+}
+
+/// A two-stage combiner's stage-1 texture where it is a creature skin slot the display fills: the
+/// display's variation for that slot, as stage 0's, over any file the model names there. 12340
+/// fetches every stage from the instance's texture array (`0x81f450`), which
+/// [`slot_variation`]'s replace fills, so Svala's Val'kyr body (`Mod_Add`, the skin in both stages)
+/// samples it twice; left empty, the stage binds white and the body draws opaque.
 fn resolve_skin2(
     sub: &ModelSubmesh,
     dir: &str,
     skins: &[Option<String>; 3],
     asset_server: &AssetServer,
 ) -> Option<Handle<Image>> {
-    if sub.texture2.is_some() {
-        return None;
-    }
     let (name, wrap) = stage1_skin_and_wrap(sub.geometry.combiner.as_ref(), skins)?;
     Some(asset_server.load(skin_url(dir, name, wrap)))
 }
@@ -655,9 +691,7 @@ fn stage1_skin_and_wrap<'a>(
     skins: &'a [Option<String>; 3],
 ) -> Option<(&'a str, (bool, bool))> {
     let c = combiner?;
-    let slot = c.skin_slot2?;
-    let name = skins.get(slot as usize)?.as_deref()?;
-    Some((name, c.wrap2))
+    Some((slot_variation(c.skin_slot2, skins)?, c.wrap2))
 }
 
 /// `Creature\Kobold\Kobold.mdx` → `Creature\Kobold`, where the skin variations live.
@@ -671,6 +705,21 @@ fn model_dir(model_path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world model's decal faces come in two hulls, the pick's and the blended, and land in one
+    /// surface with each hull's own vertices.
+    #[test]
+    fn two_hulls_build_one_surface() {
+        let hull = |z: f32| CollisionMesh {
+            positions: vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]],
+            indices: vec![0, 1, 2],
+        };
+        let both = model_local_collider(&[hull(1.0), hull(5.0)]).expect("two faces");
+        let mesh = both.shape().as_trimesh().expect("a trimesh");
+        let heights: Vec<f32> = mesh.triangles().map(|t| t.a.y).collect();
+        assert_eq!(heights, [1.0, 5.0]);
+        assert!(model_local_collider(None).is_none());
+    }
 
     /// A combiner whose stage 1 is a creature skin slot (Svala's Val'kyr body, `Mod_Add` on the
     /// skin twice) draws that slot's variation, as stage 0 does (`0x81f450`); with no slot, or no
@@ -716,6 +765,30 @@ mod tests {
             skin_url("Creature\\Valkier", "ValkierFemaleSkinBlack", (true, true)),
             "mpq://creature/valkier/valkierfemaleskinblack.blp"
         );
+    }
+
+    /// A skin slot the display fills draws the display's variation even where the model names a
+    /// file there (`0x825260` replaces by type alone): the Swift Brewfest Ram's `ViciousWarRam.m2`
+    /// names `viciouswarram2.blp`, which no archive holds, in its Monster2 slot. A slot the
+    /// display leaves empty keeps the model's file, and a batch with no skin slot draws its own.
+    #[test]
+    fn a_displays_variation_replaces_the_file_a_skin_slot_names() {
+        let skins = [
+            Some("PvPRidingRamSkinBrewfest".to_owned()),
+            Some("PvPRidingRamSkinBrewfestAlpha".to_owned()),
+            None,
+        ];
+        assert_eq!(
+            slot_variation(Some(1), &skins),
+            Some("PvPRidingRamSkinBrewfestAlpha")
+        );
+        assert_eq!(
+            slot_variation(Some(0), &skins),
+            Some("PvPRidingRamSkinBrewfest")
+        );
+        assert_eq!(slot_variation(Some(2), &skins), None);
+        assert_eq!(slot_variation(None, &skins), None);
+        assert_eq!(slot_variation(Some(3), &skins), None);
     }
 
     /// Both kinds carry the same empty `parts` once built, so only the handle tells a display that

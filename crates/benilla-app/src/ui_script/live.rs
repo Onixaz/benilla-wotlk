@@ -296,6 +296,7 @@ pub(crate) struct MainState<'w> {
     pub(crate) chat: Option<ResMut<'w, crate::ui_chat::ChatWindows>>,
     /// The combat log file `LoggingCombat` opens inside its call (`0x4fbcb1`).
     pub(crate) combat_log_file: Option<ResMut<'w, crate::ui_chat::logging::CombatLogFile>>,
+    pub(crate) world_ui: Option<ResMut<'w, super::WorldUiShown>>,
     /// Our body's helm and cloak as `ShowHelm` and `ShowCloak` dress it in their call.
     pub(crate) worn: Option<ResMut<'w, crate::entities::LocalWornDisplay>>,
 }
@@ -813,6 +814,10 @@ impl LiveState for LiveView<'_, '_> {
         self.minimap.set_mask(path)
     }
 
+    fn set_minimap_blips(&mut self, path: &str) {
+        self.minimap.set_blips(path);
+    }
+
     fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
         self.gm.categories()
     }
@@ -981,6 +986,12 @@ impl LiveState for LiveView<'_, '_> {
             });
         }
         true
+    }
+
+    fn set_world_ui(&mut self, shown: bool) {
+        if let Some(flag) = self.lent.world_ui.as_mut() {
+            flag.0 = shown;
+        }
     }
 
     /// Kept against our `PLAYER_FLAGS` bit at the call, which the server's answer moves.
@@ -1197,6 +1208,22 @@ impl LiveState for LiveView<'_, '_> {
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<benilla_ui::script::QuestTooltipRead> {
         self.quest_tooltip.read(quest_id, get)
+    }
+
+    fn tracked_quests(
+        &mut self,
+        guid: u64,
+        rows: &[(u32, u8)],
+        get: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<benilla_ui::script::TrackedQuests> {
+        let subject = crate::ui_quest_log::tracked::Subject::of(
+            guid,
+            crate::ui_items::ObjectLookup::object(self, guid)?,
+            self.names.as_deref()?,
+            self.go_templates.as_deref(),
+        )?;
+        let expiries = self.lent.expiries.as_deref();
+        self.quest_rows.tracked(&subject, rows, get, expiries)
     }
 
     fn quest_poi_lines(
@@ -2556,6 +2583,10 @@ impl LiveState for LiveView<'_, '_> {
         self.bound_icon(index)
     }
 
+    fn macro_tooltip(&self, index: u32) -> Option<benilla_ui::script::MacroTooltip> {
+        Some(self.bound.as_deref()?.tooltip(index))
+    }
+
     fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
         self.bound_spell_info(index)
     }
@@ -3816,10 +3847,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn area_spirit_healer_secs(&self) -> u32 {
-        self.lent
-            .spirit
-            .as_deref()
-            .map_or(0, |s| s.secs(std::time::Instant::now()))
+        self.lent.spirit.as_deref().map_or(0, |s| s.secs(s.now()))
     }
 
     fn area_spirit_poll_drop(&mut self) -> Option<bool> {
@@ -4555,9 +4583,10 @@ fn name_of(event: &UiEvent) -> &'static str {
 }
 
 /// What [`with_world_view`] lends: the view as a system lends it, owning what it may write.
-/// The cached parameter state [`with_world_view`] builds the view from.
+/// The cached parameter state [`with_world_view`] builds the view from. Boxed: it is about 39 KB,
+/// and every view takes it out of the `World` and puts it back, so each move is a pointer's.
 #[derive(Resource)]
-pub(super) struct LiveViewState(SystemState<LiveView<'static, 'static>>);
+pub(super) struct LiveViewState(Box<SystemState<LiveView<'static, 'static>>>);
 
 /// The view's state taken out of the world for a read, put back on return and on unwind.
 struct HeldState<'w> {
@@ -4597,7 +4626,7 @@ pub(crate) fn with_world_view<R>(world: &mut World, f: impl FnOnce(&mut LiveView
     VIEW_BUILDS.with(|n| n.set(n.get() + 1));
     let state = match world.remove_resource::<LiveViewState>() {
         Some(state) => state,
-        None => LiveViewState(SystemState::new(world)),
+        None => LiveViewState(Box::new(SystemState::new(world))),
     };
     let mut held = HeldState {
         world,

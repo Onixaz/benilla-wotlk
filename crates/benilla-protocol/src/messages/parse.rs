@@ -2092,7 +2092,7 @@ fn parse_server_body(
                 let creature_type = read_u32_le(&mut r)?;
                 let pet_family = read_u32_le(&mut r)?;
                 let rank = read_u32_le(&mut r)?;
-                let _kill_credits = [read_u32_le(&mut r)?, read_u32_le(&mut r)?];
+                let kill_credits = [read_u32_le(&mut r)?, read_u32_le(&mut r)?];
                 let display_id = read_u32_le(&mut r)?;
                 let _other_display_ids = [
                     read_u32_le(&mut r)?,
@@ -2102,8 +2102,9 @@ fn parse_server_body(
                 let health_modifier = read_f32_le(&mut r)?;
                 let power_modifier = read_f32_le(&mut r)?;
                 let racial_leader = read_u8(&mut r)? != 0;
-                for _ in 0..6 {
-                    let _quest_item = read_u32_le(&mut r)?;
+                let mut quest_items = [0u32; 6];
+                for item in &mut quest_items {
+                    *item = read_u32_le(&mut r)?;
                 }
                 let movement_id = read_u32_le(&mut r)?;
                 ServerPacket::CreatureQueryResponse {
@@ -2122,6 +2123,8 @@ fn parse_server_body(
                         // The 3.3.5a record has no civilian byte.
                         civilian: false,
                         racial_leader,
+                        kill_credits,
+                        quest_items,
                         movement_id,
                     }),
                 }
@@ -2221,6 +2224,7 @@ fn parse_server_body(
             ServerPacket::GroupList {
                 group_type: list.group_type,
                 own_flags: list.own_flags,
+                own_assignments: list.own_assignments,
                 own_roles: list.own_roles,
                 members: list.members,
                 leader: list.leader,

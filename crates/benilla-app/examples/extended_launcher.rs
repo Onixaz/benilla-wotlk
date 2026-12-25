@@ -30,7 +30,8 @@
 //!
 //! # Cargo reads `[patch]` and `[profile]` from the root manifest only, so benilla's are repeated:
 //! # without the patches the addon Lua, the mixer, the swapchain latency, Metal's staging
-//! # buffers, the query walk and the asset flush after the render are not benilla's.
+//! # buffers, the query walk, the asset flush after the render and the cost of an API error are
+//! # not benilla's.
 //! [patch.crates-io]
 //! lua-src = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! kira = { git = "https://github.com/Onixaz/benilla-wotlk" }
@@ -40,6 +41,7 @@
 //! bevy_animation = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_light = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //! bevy_asset = { git = "https://github.com/Onixaz/benilla-wotlk" }
+//! mlua-sys = { git = "https://github.com/Onixaz/benilla-wotlk" }
 //!
 //! # The dev build; `assert_no_alloc` keeps its debug assertions, or `benilla-app` does
 //! # not build.

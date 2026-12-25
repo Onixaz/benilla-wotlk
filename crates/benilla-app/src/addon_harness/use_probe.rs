@@ -24,9 +24,10 @@ use super::render::{Painted, RenderBaseline};
 /// it, in painter order, are dropped, so a broken ninth widget reads clean.
 pub const MAX_USE_TARGETS: usize = 8;
 
-/// How far the drag travels: past `cursor::DRAG_START_THRESHOLD` (4 px, strict `>`) so
-/// `OnDragStart` fires, and inside a 16 px item slot so the release lands on the same frame.
-const DRAG_PX: f32 = 5.0;
+/// How far the drag travels: past the threshold, 1% of the harness's 1024x768 diagonal (12.8), so
+/// `OnDragStart` fires. It then comes back, so the release lands on the same frame, even a 16 px
+/// item slot.
+const DRAG_PX: f32 = 13.0;
 
 /// Where the cursor is parked at the end, off-screen so the last `OnLeave` always fires.
 const PARKED: (f32, f32) = (-10_000.0, -10_000.0);
@@ -161,6 +162,7 @@ fn drive_one(script: &mut UiScript, x: f32, y: f32) {
     // Drag.
     script.mouse_button(x, y, "LeftButton", true);
     script.mouse_move(x + DRAG_PX, y);
-    script.mouse_button(x + DRAG_PX, y, "LeftButton", false);
+    script.mouse_move(x, y);
+    script.mouse_button(x, y, "LeftButton", false);
     script.resolve();
 }

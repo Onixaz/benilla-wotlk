@@ -1,9 +1,41 @@
 //! The frame's unit, GameObject and placed-doodad animation keys, fired in one walk of the scene's
 //! animate list ([`benilla_world::scene_list`]): the scene's time advance (`0x81c9c0` at
-//! `0x79ac08`) walks it from the head, the last model set animating first, after the world update
-//! whose room walk set this frame's views. The three write one [`AnimSoundEvent`] stream, whose
-//! order is the order the router plays the one-shots, claims the ambient emitter pool's 32 entries
-//! and draws a kit's file from the one random stream.
+//! `0x79ac08`) walks it from the head (`0x81c9f1`-`0x81c9fd`) after the world update whose room
+//! walk set this frame's views, and the animate (`0x821a20` at `0x79ac13`) drains it at the
+//! frame's end (`0x821c09`-`0x821c28`), so each frame's culls rebuild it. A cull sets a model
+//! animating by head-linking it only while unlinked (`0x823f10`, `0x823f35`-`0x823f4b`), so the
+//! walk runs the reverse of this frame's set order; a cull stops a model by unlinking it
+//! (`0x823f5c`-`0x823f7c`), and a despawned model unlinks. A model no cull reaches is not set,
+//! so it is unlinked and fires nothing this frame. A doodad in a chunk
+//! or exterior group whose box fails the frustum (`0x799df5`, `0x79a205`) gets no cull call, and
+//! one the culls keep is set only while its distance fade is above zero (`0x791daf`, `0x791e1f`,
+//! `0x791e28`): the def flag `0x800` (`0x791d65`/`0x791d6a`, from MDDF flag `0x1` at
+//! `0x7beda0`/`0x7beda6`) skips the feather at alpha 1.0 (`0x791d5a`) up to its fade level's far
+//! edge, where the cull's fade-level skip (`0x7999bc`) cuts it, and the objectFade bit clear
+//! (`0x791d50`/`0x791d5f`, #585) skips the fade. The room walk's 10 yd test runs for every interior
+//! doodad before its view test, so one past 10 yd that a view keeps is stopped and set again
+//! (`0x799c2f` with 0, `0x799ca8` -> `0x791e33`) while its fade is above zero and relinks at the
+//! head each frame. The three write one [`AnimSoundEvent`] stream, whose order is the order the router
+//! plays the one-shots, claims the ambient emitter pool's 32 entries and draws a kit's file from
+//! the one random stream.
+//!
+//! Within a lane the walk runs 12340's set order backwards: a bucket's objects in map entity list
+//! order (`0x7b5590`, reversed by the bucket's head link at `0x792f46`); an exterior group's
+//! doodads by cull bucket, the map object defs' prepare order (`0x7b6110` at `0x7b6412`), group
+//! (`0x7bde50`) and MODR order (`0x7bf740`); each portal walk's visited groups tail-link into the
+//! room walk's list in visit order (`0x799310`, tail-linked at `0x799366`), the second containing
+//! placement (`0xcd87a0`, a moved one) walked at `0x79a99e` ahead of the viewer's (`0xcd87a4`) at
+//! `0x79aa2c`, both before the sort-table cull (`0x79aa56`), which walks on from each exterior
+//! group it keeps (`0x79a160` -> `0x7b3a10`): those rooms take that group's bucket and place. Each
+//! group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects and tail-links
+//! units, refilled on a move past `0x780240` at `0x7c2f80`) order the room lanes. The sorted-models
+//! pass walks in its culled list order (`0x793450`), interior-linked objects in map entity list
+//! order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order (`0x793205`).
+//! The chunk lane sets a map doodad from the first chunk in the walk that lists it in its MCRF
+//! (`0x799d40` -> `0x799980`), whose 4×4 block rect overlaps the frustum corners' chunk rect
+//! (`0x7d6ccc` -> `0x7d6690`), ordered by the areas' distance order (`0x7b5950`), the chunk's place
+//! in its area's walk (`0x7d6bf0`), which `0x792d80` tail-links into the bucket list (`0x6ded60`),
+//! then its MCRF index (`0x7c6150` tail-links).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
@@ -11,49 +43,99 @@
 //!
 //! A doodad's key is a `$DSL`/`$DSO`/`$SND` on its own idle sequence: a lamp's hum, a campfire's
 //! crackle. The reference arms every placed doodad but scans an event track only for a model in
-//! the frame's animate list, which the scene's culls refill each frame: frustum, horizon occlusion,
-//! and a distance fade above zero. A doodad outside that set fires nothing and holds none of the
-//! pool's entries; scanning every resident doodad would let far, inaudible ones take the pool's
-//! channels by claim order. A bind-posed model with a sound marker gets a clock-only host
+//! the animate list: a cull that visits the doodad sets it when its sphere is in view or within
+//! 10 yd (`0x799a79`, `0x7988fc`, `0x799c18`) and stops it beyond (`0x823f10` with 0), while the
+//! scene add skips a kept one past its distance fade (`0x791daf`, `0x791e1f`, `0x791e28`). That
+//! list membership is the doodad gate's animate edge too: a linked host's player runs and its
+//! park marker is absent, so one rejected inside 10 yd keeps animating and firing its keys. A
+//! doodad outside the list fires nothing and holds none of the pool's
+//! entries; scanning every resident doodad would let far, inaudible ones take the pool's channels
+//! by claim order. A bind-posed model with a sound marker gets a clock-only host
 //! (`doodad_anim::spawn_anim_host`). A registration is released only by `$DSE`, a `$DSL` naming
 //! another id, or the doodad's teardown, so a campfire behind the camera keeps sounding.
 //!
 //! A doodad's clock is [`DoodadAnimHost::arm_clock`]'s, which the gate's resume seeks the player
 //! to. Its scan window is one frame wide off the absolute scene clock, which the reference advances
-//! whether or not the model is linked, with no persisted cursor: markers crossed while culled are
-//! lost, and on re-link the watchdog re-arms at offset 0. So a parked host's track memory is
-//! dropped and its resume is an arm frame.
+//! whether or not the model is linked, with no persisted cursor: markers crossed while unlinked are
+//! lost, and on re-link the watchdog re-arms at offset 0. So an unlinked or despawned model's track
+//! memory is dropped and its resume is an arm frame.
 
+use bevy::animation::transition::AnimationTransitions;
+use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
-use benilla_world::doodad_anim::DoodadAnimHost;
-use benilla_world::rig_anim::RigPose;
+use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate};
+use benilla_world::ext_shadow::EntityCasts;
+use benilla_world::interact::WorldObject;
+use benilla_world::model_fade::ParentModel;
+use benilla_world::rig_anim::{AnimParked, KeyBoneAnims, RigPose, SecondaryAnimNodes};
+use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
-    self, Placed, SceneBounds, SceneCull, SceneRooms, SetStep, SortView,
+    self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
+    MapLinkOrder, Placed, SceneAnimLinked, SceneBounds, SceneCast, SceneCull, SceneKept,
+    SceneRooms, SetStep, SortView,
 };
+use benilla_world::schedule::{SceneModels, WorldWork};
 use benilla_world::view::{ViewDistance, WorldCamera};
 use benilla_world::wmo_portal::UnitWmoRoom;
+use benilla_world::world_unit::{MovedObject, ObjectHidden};
 
-use crate::creature_anim::events::{fire_unit_keys, ScannedUnit, UnitTracks};
-use crate::creature_anim::{advance_track, scan_events, AnimSoundEvent, EventFrame, TrackMemory};
+use crate::creature_anim::events::{fire_unit_keys, KeyOut, ScannedUnit, UnitTracks};
+use crate::creature_anim::{
+    advance_track, scan_events, AnimDriver, AnimSoundEvent, EventFrame, TrackMemory,
+};
 use crate::go_anim::{GoAnim, ScannedGo};
 use crate::transport::Transport;
 use benilla_assets::ModelAnimations;
 
-/// Per doodad host: its clock and the frame its fired keys resolve in.
+/// Per doodad host: its clock, the frame its fired keys resolve in and its placement id.
 type ScannedDoodad = (
     Entity,
     &'static DoodadAnimHost,
     &'static ModelAnimations,
     &'static GlobalTransform,
     Option<&'static RigPose>,
+    Option<&'static WorldObject>,
+);
+
+/// Per doodad host the culls judge: its sphere and the map placement id its chunks' MCRF lists
+/// name.
+type CullDoodad = (
+    Entity,
+    &'static mut DoodadAnimHost,
+    Option<&'static DoodadOrder>,
+    Option<&'static WorldObject>,
 );
 
 /// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
+
+/// What the cull reads of a GameObject: its marks say whether it is hidden, and moved from its spot.
+type CullGo = (ScannedGo, PlacedGo, (Has<ObjectHidden>, Has<MovedObject>));
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
-type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
+pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
+/// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
+/// room and frame for the membership test its emitters and ribbons read.
+type UnkeyedModel = (
+    Entity,
+    Option<&'static SceneBounds>,
+    Option<&'static UnitWmoRoom>,
+    Has<ObjectHidden>,
+    &'static GlobalTransform,
+    Option<&'static MapLinkOrder>,
+    Has<MovedObject>,
+);
+/// The unkeyed visuals are those the two keyed walks skip: no animations or player, or a
+/// GameObject neither keyed nor driven and a unit without a driver.
+pub(crate) type UnkeyedFilter = (
+    With<SceneAnimLinked>,
+    Or<(
+        Without<ModelAnimations>,
+        Without<AnimationPlayer>,
+        (Without<GoAnim>, Without<Transport>, Without<AnimDriver>),
+    )>,
+);
 
 /// Which model one animate-list link is.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -63,132 +145,427 @@ enum Model {
     Unit,
 }
 
-/// One frame's animate list, reused: each model's set step and entity.
-#[derive(Default)]
-pub(crate) struct AnimateList(Vec<(SetStep, Entity, Model)>);
-
-/// The walk order of an animate list: the reverse of set order (`0x823f10` links at the head), a
-/// lane's models tied on the entity, the reference's map link order having no counterpart here
-/// (#1798).
-fn walk_order(list: &mut [(SetStep, Entity, Model)]) {
-    list.sort_unstable_by_key(|&(step, entity, _)| std::cmp::Reverse((step, entity)));
+/// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`):
+/// rebuilt by each frame's culls, which head-link every model they set (`0x823f10` at
+/// `0x823f3b`-`0x823f4b`) and unlink a stopped one (`0x823f5c`-`0x823f7c`), and drained by the
+/// animate at the frame's end (`0x821c09`-`0x821c28`), each drained model's lighting set up there
+/// (`0x831af0` at `0x821c20`; not ported: Bevy lights the parts and propagates their transforms).
+/// The vector holds this frame's linked
+/// models as the culls set them; the walk orders the ones whose keys fire ([`walk_key`]). The next
+/// frame's culls clear and rebuild it.
+#[derive(Resource, Default)]
+pub(crate) struct AnimateList {
+    /// This frame's linked models, each with its set step.
+    linked: Vec<(SetStep, Entity, Model)>,
+    /// The doodad and GameObject key scanners' track memory, dropped when a model stops or
+    /// despawns so a waking track re-arms rather than scanning the whole gap.
+    last: TrackMemory,
+    /// The units' two track memories.
+    units: UnitTracks,
+    /// The keys the walk fired this frame, and each firing model's run of them.
+    fired: Vec<AnimSoundEvent>,
+    runs: Vec<(SetStep, Entity, std::ops::Range<usize>)>,
 }
 
-/// Fires the keys each animating unit, GameObject and placed doodad crossed this frame, in the
-/// animate list's order.
+impl AnimateList {
+    /// The entities in walk order from the head, for tests.
+    #[cfg(test)]
+    fn walked(&self) -> Vec<Entity> {
+        let mut linked = self.linked.clone();
+        linked.sort_unstable_by_key(|&(step, entity, _)| walk_key(step, entity));
+        linked.into_iter().map(|(_, entity, _)| entity).collect()
+    }
+}
+
+/// A linked model's place in the walk from the head: the reverse of set order (`0x823f10` links at
+/// the head), ties carried by [`SetStep`] and entity.
+fn walk_key(step: SetStep, entity: Entity) -> std::cmp::Reverse<(SetStep, Entity)> {
+    std::cmp::Reverse((step, entity))
+}
+
+/// The verdicts a cull leaves on a model: kept for the draw, and reaching a shadow map.
+type CullVerdict = (&'static mut SceneKept, Option<&'static mut SceneCast>);
+
+/// The culls' half of the scene render's animate list: sets, stops and links the models this
+/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. In 12340
+/// the sort-table cull (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`)
+/// run before the sorted models (`0x793450` at `0x79ab2f`); this half runs after benilla's
+/// `SceneModels` and stamps every set with its [`SetStep`], ahead of the animation advance, and the
+/// key walk runs over the list it leaves. What it keeps for the draw it leaves as [`SceneKept`].
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+pub(crate) fn cull_scene_anim_list(
+    camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
+    distance: Res<ViewDistance>,
+    occlusion: Res<benilla_world::occlusion::OcclusionQueries>,
+    sort_portal: Res<benilla_world::wmo_portal::SortPortalView>,
+    rooms: SceneRooms,
+    mut doodads: Query<CullDoodad>,
+    gos: Query<CullGo, KeyedGo>,
+    units: Query<ScannedUnit>,
+    unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
+    (mut links, mut kept_marks, movers): (
+        Query<&mut SceneAnimLinked>,
+        Query<CullVerdict>,
+        Query<(), With<MoverGate>>,
+    ),
+    map_orders: Query<&'static MapLinkOrder>,
+    placed: crate::pass_now::PlacedNow,
+    mut commands: Commands,
+    (mut list, mut groups, mut scene_doodads, casts): (
+        ResMut<AnimateList>,
+        ResMut<scene_list::GroupCulls>,
+        ResMut<SceneDoodads>,
+        Res<EntityCasts>,
+    ),
+    mut gone: KeyedGone,
+) {
+    // A model that despawned or lost its clips leaves the list with its track memory.
+    gone.forget(&mut list);
+    // No world camera, no world scene render and no animate list: a rig harness's units fire in
+    // the key walk while their park lets them animate.
+    let Ok((camera_entity, camera, projection)) = camera.single() else {
+        return;
+    };
+    // The culls read this frame's world matrices, which the sorted models set ahead of the time
+    // advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
+    let camera = &placed.global(camera_entity).unwrap_or(*camera);
+    let view = SortView::of_camera(camera);
+    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with; the
+    // sort table's cull uses the portal-view rect or is cleared when indoors with no view.
+    let cull = SceneCull::of_camera_with_sort(camera, projection, distance.farclip, &sort_portal);
+    // The resident areas' distance order (`0x7b5950`), once for the frame's chunk-lane ties.
+    let areas = rooms.area_order(&view);
+    let list = &mut *list;
+    let (mut stopped, mut reached) = (0usize, 0usize);
+
+    // `0x821a20` drains the list after the frame's advance (`0x821c09`-`0x821c28`), so this
+    // frame's culls start from an empty list and link every model they set anew. A model keeps its
+    // track memory until the cull below judges whether it stays linked.
+    list.linked.clear();
+    groups.begin(|placement| rooms.stands(placement));
+    let mut keep = |entity: Entity, kept: bool, cast: bool| {
+        if let Ok((mut k, c)) = kept_marks.get_mut(entity) {
+            k.set_if_neq(SceneKept(kept));
+            if let Some(mut c) = c {
+                c.set_if_neq(SceneCast(cast));
+            }
+        }
+    };
+    let eye = camera.translation();
+    let mut write_link = |entity: Entity, linked: bool| {
+        if let Ok(mut l) = links.get_mut(entity) {
+            if l.0 != linked {
+                l.0 = linked;
+            }
+        } else {
+            commands.entity(entity).try_insert(SceneAnimLinked(linked));
+        }
+    };
+
+    // The culls' 10 yd rule (`0x799a79`, `0x7988fc`, `0x799c18`) is the doodad gate's verdict: a
+    // linked host animates and fires, an unlinked one stops, and one no cull reaches is unlinked.
+    // Only the doodads of the chunks and groups the culls kept are visited (`0x799e3f`, `0x79a242`,
+    // `0x799b70`).
+    scene_doodads.reach(
+        |entity| {
+            let (_, host, _, object) = doodads.get(entity).ok()?;
+            Some(DoodadPlace {
+                host,
+                // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its
+                // chunks' MCRF lists name.
+                map_id: object.map(|o| o.id),
+                rides: movers.contains(entity),
+            })
+        },
+        &rooms,
+        &view,
+        &cull,
+        &occlusion,
+        &mut groups,
+    );
+    for i in 0..scene_doodads.reached().len() {
+        let entity = scene_doodads.reached()[i];
+        let Ok((_, mut host, order, object)) = doodads.get_mut(entity) else {
+            continue;
+        };
+        let map_id = object.map(|o| o.id);
+        let in_reach = scene_list::doodad_in_reach(&host, &cull);
+        let step = if in_reach {
+            reached += 1;
+            scene_list::doodad_step(
+                &host,
+                order,
+                map_id,
+                &view,
+                &cull,
+                &areas,
+                &rooms,
+                &occlusion,
+                &mut groups,
+            )
+        } else {
+            scene_list::ModelStep::Stop
+        };
+        // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only the set
+        // at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
+        let linked = if let Some(step) = step.set() {
+            list.linked.push((step, entity, Model::Doodad));
+            true
+        } else {
+            _ = list.last.remove(&entity);
+            stopped += 1;
+            false
+        };
+        let kept = step.kept() || (in_reach && !scene_list::doodad_has_lane(&host, map_id, &rooms));
+        leave_doodad(&mut host, linked, kept, &mut keep);
+        if linked || kept {
+            scene_doodads.hold(entity);
+        }
+    }
+    // What the last cull left linked or kept and this one does not reach: the animate drained its
+    // link at the last frame's end (`0x821c09`-`0x821c28`).
+    for &entity in scene_doodads.end() {
+        _ = list.last.remove(&entity);
+        stopped += 1;
+        if let Ok((_, mut host, ..)) = doodads.get_mut(entity) {
+            leave_doodad(&mut host, false, false, &mut keep);
+        }
+    }
+    for ((entity, _, _, _, world, _), (bounds, room), (hidden, moved)) in &gos {
+        let world = placed.global(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
+        let link = map_orders.get(entity).copied().unwrap_or_default();
+        let step = scene_list::object_step(
+            &view,
+            &cull,
+            &at,
+            link,
+            room,
+            hidden,
+            &rooms,
+            &occlusion,
+            &mut groups,
+        );
+        let linked_now = if let Some(step) = step.set() {
+            list.linked.push((step, entity, Model::Object));
+            true
+        } else {
+            _ = list.last.remove(&entity);
+            stopped += 1;
+            false
+        };
+        write_link(entity, linked_now);
+        keep(
+            entity,
+            bounds.is_none() || step.kept(),
+            !hidden && casts.takes_object(eye, at.centre, at.radius, moved),
+        );
+    }
+    // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
+    // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
+    for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
+        let world = placed.global(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
+        let link = map_orders.get(entity).copied().unwrap_or_default();
+        // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
+        let step = scene_list::object_step(
+            &view,
+            &cull,
+            &at,
+            link,
+            room,
+            false,
+            &rooms,
+            &occlusion,
+            &mut groups,
+        );
+        let linked_now = if let Some(step) = step.set() {
+            list.linked.push((step, entity, Model::Unit));
+            true
+        } else {
+            list.units.forget(entity);
+            stopped += 1;
+            false
+        };
+        write_link(entity, linked_now);
+        keep(
+            entity,
+            bounds.is_none() || step.kept(),
+            casts.takes(eye, at.centre, at.radius),
+        );
+    }
+    // The remaining attached visuals: their effects follow the same membership, though no key
+    // walk listens for them.
+    for (entity, bounds, room, hidden, world, link, moved) in &unkeyed {
+        let world = placed.global(entity).unwrap_or(*world);
+        let at = Placed::of(bounds, &world);
+        let link = link.copied().unwrap_or_default();
+        let step = scene_list::object_step(
+            &view,
+            &cull,
+            &at,
+            link,
+            room,
+            hidden,
+            &rooms,
+            &occlusion,
+            &mut groups,
+        );
+        write_link(entity, step.set().is_some());
+        keep(
+            entity,
+            bounds.is_none() || step.kept(),
+            !hidden && casts.takes_object(eye, at.centre, at.radius, moved),
+        );
+    }
+    let (queries, volume_hits, buffer_hits) = occlusion.query_counts();
+    trace!(
+        "scene keys: {} models judged, of {} resident doodads {} visited and {} walked for their lane, {} linked, {} stopped, occlusion queries {} calls, {} volume, {} buffer, {} building groups judged",
+        scene_doodads.reached().len()
+            + gos.iter().len()
+            + units.iter().len()
+            + unkeyed.iter().len(),
+        scene_doodads.resident(),
+        scene_doodads.reached().len(),
+        reached,
+        list.linked.len(),
+        stopped,
+        queries,
+        volume_hits,
+        buffer_hits,
+        groups.computed(),
+    );
+}
+
+/// Leaves the frame's verdict on a placed doodad's host and its batches.
+fn leave_doodad(
+    host: &mut Mut<DoodadAnimHost>,
+    linked: bool,
+    kept: bool,
+    keep: &mut impl FnMut(Entity, bool, bool),
+) {
+    if host.kept != kept {
+        host.kept = kept;
+        for &batch in host.batches() {
+            keep(batch, kept, false);
+        }
+    }
+    if host.linked != linked {
+        host.linked = linked;
+    }
+}
+
+/// The models that left the keyed walks since the last cull: despawned, or stripped of what a walk
+/// reads.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct KeyedGone<'w, 's> {
+    hosts: RemovedComponents<'w, 's, DoodadAnimHost>,
+    clips: RemovedComponents<'w, 's, ModelAnimations>,
+    players: RemovedComponents<'w, 's, AnimationPlayer>,
+    drivers: RemovedComponents<'w, 's, AnimDriver>,
+    objects: RemovedComponents<'w, 's, GoAnim>,
+    transports: RemovedComponents<'w, 's, Transport>,
+}
+
+impl KeyedGone<'_, '_> {
+    fn forget(&mut self, list: &mut AnimateList) {
+        for entity in self
+            .hosts
+            .read()
+            .chain(self.clips.read())
+            .chain(self.players.read())
+            .chain(self.drivers.read())
+            .chain(self.objects.read())
+            .chain(self.transports.read())
+        {
+            list.last.remove(&entity);
+            list.units.forget(entity);
+        }
+    }
+}
+
+/// Fires the keys each linked unit, GameObject and placed doodad crossed this frame, in the
+/// animate list's order, over the list the frame's culls left: each model's keys are gathered as
+/// it is scanned, and only the models that fired any are put in walk order.
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(crate) fn fire_scene_anim_keys(
     time: Res<Time>,
     camera: Query<(Entity, &GlobalTransform, &Projection), With<WorldCamera>>,
-    distance: Res<ViewDistance>,
-    rooms: SceneRooms,
     doodads: Query<ScannedDoodad>,
-    gos: Query<(ScannedGo, PlacedGo), KeyedGo>,
+    gos: Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), KeyedGo>,
     units: Query<ScannedUnit>,
     placed: crate::pass_now::PlacedNow,
-    (mut list, mut last, mut tracks): (Local<AnimateList>, Local<TrackMemory>, Local<UnitTracks>),
+    mut list: ResMut<AnimateList>,
     mut out: MessageWriter<AnimSoundEvent>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
+    let list = &mut *list;
     // No world camera, no world scene render and no animate list: a rig harness's units fire
     // while their park lets them animate.
-    let Ok((camera_entity, camera, projection)) = camera.single() else {
-        last.clear();
+    if camera.single().is_err() {
+        list.last.clear();
         for (entity, anims, player, drv, parked, world, pose, _) in &units {
             if parked {
-                tracks.forget(entity);
+                list.units.forget(entity);
                 continue;
             }
             let unit = (entity, anims, player, drv, world, pose);
-            fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
+            fire_unit_keys(unit, &placed, catalog, &mut list.units, &mut out);
         }
         return;
-    };
-    // The culls and the keys read this frame's world matrices, which the sorted models set ahead
-    // of the time advance (`0x7197d0` at `0x71fed0`); Bevy's propagation runs after the animate.
-    let camera = &placed.global(camera_entity).unwrap_or(*camera);
-    let view = SortView::of_camera(camera);
-    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with.
-    let cull = SceneCull::of_camera(camera, projection, distance.farclip);
-    let AnimateList(list) = &mut *list;
-    list.clear();
-    for (entity, host, ..) in &doodads {
-        // The worklist gate: `active` is `gate_doodad_anim`'s animate-set verdict, this frame's,
-        // from the world update ahead of the render.
-        if !host.active {
-            continue;
-        }
-        match scene_list::doodad_step(host, &view, &rooms) {
-            Some(step) => list.push((step, entity, Model::Doodad)),
-            None => _ = last.remove(&entity),
-        }
     }
-    for ((entity, _, _, _, world, _), (bounds, room)) in &gos {
-        let world = placed.global(entity).unwrap_or(*world);
-        let at = Placed::of(bounds, &world);
-        match scene_list::object_step(&view, &cull, &at, room, &rooms) {
-            Some(step) => list.push((step, entity, Model::Object)),
-            None => _ = last.remove(&entity),
-        }
-    }
-    // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
-    // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
-    // Nothing else sets it animating (`0x823f10`'s callers), so one left out fires no key.
-    for (entity, _, _, _, _, world, _, (bounds, room)) in &units {
-        let world = placed.global(entity).unwrap_or(*world);
-        let at = Placed::of(bounds, &world);
-        match scene_list::object_step(&view, &cull, &at, room, &rooms) {
-            Some(step) => list.push((step, entity, Model::Unit)),
-            None => tracks.forget(entity),
-        }
-    }
-    walk_order(list);
-    trace!(
-        "scene keys: {} models walked, {} objects, first {:?}, last {:?}",
-        list.len(),
-        list.iter().filter(|m| m.2 == Model::Object).count(),
-        list.first().map(|m| m.0),
-        list.last().map(|m| m.0),
-    );
-    for &(_, entity, model) in list.iter() {
+    let AnimateList {
+        linked,
+        last,
+        units: unit_tracks,
+        fired,
+        runs,
+    } = list;
+    fired.clear();
+    runs.clear();
+    for &(step, entity, model) in linked.iter() {
+        let from = fired.len();
         match model {
             Model::Doodad => {
-                if let Ok((_, host, anims, world, pose)) = doodads.get(entity) {
+                if let Ok((_, host, anims, world, pose, _)) = doodads.get(entity) {
                     let world = placed.global(entity).unwrap_or(*world);
                     let root = pose.and_then(|p| placed.global(p.joints_root));
                     let frame = EventFrame {
                         world: &world,
                         rig: pose.zip(root.as_ref()),
                     };
-                    fire_doodad(host, anims, entity, &time, &frame, &mut last, &mut out);
+                    fire_doodad(host, anims, entity, &time, &frame, last, fired);
                 }
             }
             Model::Object => {
-                if let Ok(((_, anims, player, _, world, pose), _)) = gos.get(entity) {
+                if let Ok(((_, anims, player, _, world, pose), _, _)) = gos.get(entity) {
                     let world = placed.global(entity).unwrap_or(*world);
                     let root = pose.and_then(|p| placed.global(p.joints_root));
                     let frame = EventFrame {
                         world: &world,
                         rig: pose.zip(root.as_ref()),
                     };
-                    crate::go_anim::fire_go_keys(
-                        entity, anims, player, &frame, &mut last, &mut out,
-                    );
+                    crate::go_anim::fire_go_keys(entity, anims, player, &frame, last, fired);
                 }
             }
             Model::Unit => {
                 if let Ok((entity, anims, player, drv, _, world, pose, _)) = units.get(entity) {
                     let unit = (entity, anims, player, drv, world, pose);
-                    fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
+                    fire_unit_keys(unit, &placed, catalog, unit_tracks, fired);
                 }
             }
         }
+        if fired.len() > from {
+            runs.push((step, entity, from..fired.len()));
+        }
     }
-    // Keep only the live, set-animating models' tracks: a resume re-arms rather than replaying
-    // what the park skipped, and placements stream in and out by the tens of thousands. The memory
-    // holds the active few, so this costs far less than a removal per parked model.
-    last.retain(|e, _| doodads.get(*e).is_ok_and(|(_, host, ..)| host.active) || gos.contains(*e));
+    runs.sort_unstable_by_key(|(step, entity, _)| walk_key(*step, *entity));
+    for (_, _, run) in runs.iter() {
+        for key in &fired[run.clone()] {
+            out.write(*key);
+        }
+    }
 }
 
 /// Fires the event keys a doodad host's armed clip crossed this frame. A variation re-roll changes
@@ -200,7 +577,7 @@ fn fire_doodad(
     time: &Time,
     frame: &EventFrame<'_>,
     last: &mut TrackMemory,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl KeyOut,
 ) {
     let Some((node, cur)) = host.arm_clock(time.elapsed_secs()) else {
         return; // a gseq-only host with no sound arm
@@ -214,18 +591,203 @@ fn fire_doodad(
     }
 }
 
+/// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
+/// attachment record byte by [`gate_attached_children`].
+#[derive(Component)]
+#[component(storage = "SparseSet")]
+pub(crate) struct SeatHidden;
+
+/// Holds an attached child model's pose, keys and draw while its parent reads outside the scene
+/// animate list or the parent's attachment record byte is zero: the top walk skips a child whose
+/// `+0x48` parent is set (`0x821b75`/`0x821b79`), only the parent's attachment pass advances it
+/// (`0x82e550` -> `0x82e5f4` -> `0x82e608` -> `0x82e680`), and its sequence time is the scene clock
+/// minus the start (`0x82f467`, `0x82f47c`-`0x82f4ab`), so the clip clock keeps running while
+/// `AnimParked` holds the pose and keys. On re-link the pose samples the current phase; a hidden
+/// record byte also keeps the child out of the draw pass (`0x828f50` -> `0x828f5e` -> `0x828a00`).
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+fn gate_attached_children(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut children: Query<
+        (
+            Entity,
+            Option<&mut Visibility>,
+            Option<&AnimationPlayer>,
+            Has<AnimParked>,
+            Option<&SeatHidden>,
+        ),
+        (
+            With<ParentModel>,
+            Without<DetachedModel>,
+            Or<(With<Visibility>, With<AnimationPlayer>)>,
+        ),
+    >,
+    links: Query<&SceneAnimLinked>,
+    hosts: Query<&DoodadAnimHost>,
+    parents: Query<&ParentModel>,
+    slots: Query<&AttachedSlot>,
+    detached: Query<&DetachedModel>,
+    tracks: Query<(
+        &AttachmentVisibility,
+        Option<&AnimationPlayer>,
+        Option<&ModelAnimations>,
+        Option<&DoodadAnimHost>,
+        Option<&AnimationTransitions>,
+        Option<&SecondaryAnimNodes>,
+        Option<&KeyBoneAnims>,
+        Option<&RigPose>,
+    )>,
+) {
+    let now = time.elapsed_secs_f64();
+    for (entity, vis, player, parked, seat) in &mut children {
+        // Membership is the first verdict up the parent chain; every edge's slot byte must read
+        // nonzero (0x82e608) for the parent's attachment pass to reach the child.
+        let mut at = entity;
+        let mut linked = true;
+        let mut shown = true;
+        for _ in 0..benilla_world::model_fade::MAX_MODEL_CHAIN {
+            if let Ok(host) = hosts.get(at) {
+                linked = host.linked;
+                break;
+            }
+            if let Ok(link) = links.get(at) {
+                linked = link.0;
+                break;
+            }
+            if detached.get(at).is_ok() {
+                linked = true;
+                break;
+            }
+            let Ok(parent) = parents.get(at) else {
+                break;
+            };
+            let edge = if shown {
+                slots.get(at).ok().zip(tracks.get(parent.0).ok())
+            } else {
+                None
+            };
+            if let Some((slot, (track, p_player, p_anims, p_host, p_trans, p_sec, p_key, p_rig))) =
+                edge
+            {
+                shown = slot_shown(
+                    track,
+                    AttachmentPose {
+                        player: p_player,
+                        animations: p_anims,
+                        host: p_host,
+                        transitions: p_trans,
+                        secondary: p_sec,
+                        key_bones: p_key,
+                        rig: p_rig,
+                    },
+                    slot.0,
+                    now,
+                );
+            }
+            at = parent.0;
+        }
+        let live = linked && shown;
+        if let Some(mut vis) = vis {
+            let want = if live && seat.is_none() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            if *vis != want {
+                *vis = want;
+            }
+        }
+        if player.is_some() {
+            match (live, parked) {
+                (true, true) => {
+                    commands.entity(entity).remove::<AnimParked>();
+                }
+                (false, false) => {
+                    commands.entity(entity).insert(AnimParked);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether a parent's attachment record byte for `slot` reads nonzero at the record bone's sequence
+/// and clip time (`0x82e5a1`-`0x82e5ab` indexes the bone state by the record's bone; `0x82e550`
+/// samples the track at `0x82e5b8`; the child walk reads the byte at `0x82e608`).
+fn slot_shown(
+    tracks: &AttachmentVisibility,
+    pose: AttachmentPose<'_>,
+    slot: u16,
+    shared_now: f64,
+) -> bool {
+    if tracks.0.is_empty() {
+        return true;
+    }
+    let clock = pose.bone_play(tracks.0.bone(slot), shared_now);
+    tracks.0.shown(slot, clock.seq, clock.time, shared_now)
+}
+
 pub(crate) fn plugin(app: &mut App) {
+    app.init_resource::<AnimateList>();
+    app.init_resource::<scene_list::GroupCulls>();
+    app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+    app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
+    app.init_resource::<SceneDoodads>();
+    app.init_resource::<EntityCasts>();
+    // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at `0x79ab2a`)
+    // set or stop the animate list ahead of the time advance (`0x81c9c0` at `0x79ac08`).
+    app.add_systems(
+        PostUpdate,
+        cull_scene_anim_list
+            .in_set(WorldWork::Scene)
+            .after(SceneModels)
+            // The world render sets the projection (`0x872c10` at `0x4f9086`) before the scene (`0x4f909f`).
+            .after(bevy::camera::CameraUpdateSystems)
+            .before(crate::creature_anim::UnitPreAnimate)
+            .before(AnimationSystems)
+            .before(crate::go_anim::AnimKeyFire)
+            .before(DoodadGateSet),
+    );
+    // The attached children's pose, keys and draw follow that list and the parent's attachment
+    // record byte ahead of the time advance, so a child of a stopped model holds on the same frame.
+    app.add_systems(
+        PostUpdate,
+        gate_attached_children
+            .in_set(WorldWork::Scene)
+            .after(crate::creature_anim::UnitPreAnimate)
+            .after(DoodadGateSet)
+            .before(AnimationSystems),
+    );
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     app.add_systems(
         PostUpdate,
-        fire_scene_anim_keys.in_set(crate::go_anim::AnimKeyFire),
+        fire_scene_anim_keys
+            .after(DoodadGateSet)
+            .in_set(crate::go_anim::AnimKeyFire),
     );
+}
+
+/// What the scene cull reads besides the camera and the models, for a harness that runs it.
+#[cfg(test)]
+pub(crate) fn init_cull(world: &mut World) {
+    world.init_resource::<Assets<benilla_assets::WmoModel>>();
+    world.init_resource::<ViewDistance>();
+    world.init_resource::<AnimateList>();
+    world.init_resource::<scene_list::GroupCulls>();
+    world.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+    world.init_resource::<benilla_world::wmo_portal::SortPortalView>();
+    world.init_resource::<SceneDoodads>();
+    world.init_resource::<EntityCasts>();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_world::scene_list::{LeftOut, RoomLane, SortLane};
+    use benilla_world::rig_anim::AnimParked;
+    use benilla_world::scene_list::{
+        ExteriorRoot, GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace,
+        RoomTie, SortLane, SortTie,
+    };
 
     fn e(n: u32) -> Entity {
         Entity::from_raw_u32(n).expect("valid entity id")
@@ -233,15 +795,36 @@ mod tests {
 
     /// The walk order of `list`, as the entities it fires.
     fn walked(mut list: Vec<(SetStep, Entity, Model)>) -> Vec<Entity> {
-        walk_order(&mut list);
+        list.sort_unstable_by_key(|&(step, entity, _)| walk_key(step, entity));
         list.into_iter().map(|(_, entity, _)| entity).collect()
     }
 
     /// Two buckets: the sort table sets the nearer first, so the farther fires first.
     #[test]
     fn the_farther_bucket_fires_first() {
-        let near = (SetStep::SortTable(0, SortLane::Object), e(1), Model::Object);
-        let far = (SetStep::SortTable(3, SortLane::Chunk), e(2), Model::Doodad);
+        let link = MapLinkOrder::default();
+        let near = (
+            SetStep::SortTable(
+                0,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(1),
+            Model::Object,
+        );
+        let far = (
+            SetStep::SortTable(
+                3,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
+            e(2),
+            Model::Doodad,
+        );
         assert_eq!(walked(vec![near, far]), [e(2), e(1)]);
     }
 
@@ -249,9 +832,43 @@ mod tests {
     /// group doodad fires before the object and a map doodad after it.
     #[test]
     fn within_a_bucket_group_doodads_then_objects_then_map_doodads_fire() {
-        let map = (SetStep::SortTable(2, SortLane::Chunk), e(1), Model::Doodad);
-        let object = (SetStep::SortTable(2, SortLane::Object), e(2), Model::Object);
-        let group = (SetStep::SortTable(2, SortLane::Group), e(3), Model::Doodad);
+        let link = MapLinkOrder::default();
+        let map = (
+            SetStep::SortTable(
+                2,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
+            e(1),
+            Model::Doodad,
+        );
+        let object = (
+            SetStep::SortTable(
+                2,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(2),
+            Model::Object,
+        );
+        let group = (
+            SetStep::SortTable(
+                2,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 2,
+                    place: 0,
+                    group: 0,
+                    modr: 0,
+                },
+            ),
+            e(3),
+            Model::Doodad,
+        );
         assert_eq!(walked(vec![map, object, group]), [e(3), e(2), e(1)]);
     }
 
@@ -259,15 +876,40 @@ mod tests {
     /// doodads before its objects, so its object fires first and the table's models after.
     #[test]
     fn an_interior_group_fires_ahead_of_the_sort_table() {
-        let building = e(9);
-        let outside = (SetStep::SortTable(63, SortLane::Group), e(1), Model::Doodad);
+        let order = GroupLinkOrder(0);
+        let outside = (
+            SetStep::SortTable(
+                63,
+                SortLane::Group,
+                SortTie::Group {
+                    cull_bucket: 63,
+                    place: 0,
+                    group: 0,
+                    modr: 0,
+                },
+            ),
+            e(1),
+            Model::Doodad,
+        );
         let prop = (
-            SetStep::Room(building, 4, RoomLane::Doodad),
+            SetStep::Room(
+                RoomPlace::Other(ExteriorRoot::default()),
+                4,
+                4,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
             e(2),
             Model::Doodad,
         );
         let chest = (
-            SetStep::Room(building, 4, RoomLane::Object),
+            SetStep::Room(
+                RoomPlace::Other(ExteriorRoot::default()),
+                4,
+                4,
+                RoomLane::Object,
+                RoomTie::Object(order),
+            ),
             e(3),
             Model::Object,
         );
@@ -280,11 +922,58 @@ mod tests {
     /// GameObject.
     #[test]
     fn a_units_keys_fire_in_the_lists_order_among_objects_and_doodads() {
-        let far = (SetStep::SortTable(3, SortLane::Chunk), e(1), Model::Doodad);
-        let roomed = (SetStep::Room(e(9), 2, RoomLane::Object), e(2), Model::Unit);
-        let chest = (SetStep::SortTable(1, SortLane::Object), e(3), Model::Object);
-        let ogre = (SetStep::SortTable(2, SortLane::Object), e(4), Model::Unit);
-        let behind = (SetStep::LeftOut(LeftOut::Rejected, 0), e(5), Model::Unit);
+        let link = MapLinkOrder::default();
+        let far = (
+            SetStep::SortTable(
+                3,
+                SortLane::Chunk,
+                SortTie::Chunk {
+                    area: 0,
+                    chunk: 0,
+                    mcrf: 0,
+                },
+            ),
+            e(1),
+            Model::Doodad,
+        );
+        let roomed = (
+            SetStep::Room(
+                RoomPlace::Other(ExteriorRoot::default()),
+                2,
+                2,
+                RoomLane::Object,
+                RoomTie::Object(GroupLinkOrder(0)),
+            ),
+            e(2),
+            Model::Unit,
+        );
+        let chest = (
+            SetStep::SortTable(
+                1,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(3),
+            Model::Object,
+        );
+        let ogre = (
+            SetStep::SortTable(
+                2,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(4),
+            Model::Unit,
+        );
+        let behind = (
+            SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(std::cmp::Reverse(link)),
+            ),
+            e(5),
+            Model::Unit,
+        );
         assert_eq!(
             walked(vec![far, roomed, chest, ogre, behind]),
             [e(5), e(2), e(1), e(4), e(3)]
@@ -295,17 +984,2299 @@ mod tests {
     /// after every cull, so a chest behind the camera fires before the room walk and the buckets.
     #[test]
     fn a_left_out_object_fires_ahead_of_every_cull() {
-        let near = (SetStep::SortTable(0, SortLane::Object), e(1), Model::Object);
-        let chest = (SetStep::LeftOut(LeftOut::Rejected, 0), e(2), Model::Object);
+        let link = MapLinkOrder::default();
+        let near = (
+            SetStep::SortTable(
+                0,
+                SortLane::Object,
+                SortTie::Object(std::cmp::Reverse(link)),
+            ),
+            e(1),
+            Model::Object,
+        );
+        let chest = (
+            SetStep::LeftOut(
+                LeftOut::Rejected,
+                0,
+                LeftOutTie::Rejected(std::cmp::Reverse(link)),
+            ),
+            e(2),
+            Model::Object,
+        );
         let prop = (
-            SetStep::Room(e(9), 4, RoomLane::Doodad),
+            SetStep::Room(
+                RoomPlace::Other(ExteriorRoot::default()),
+                4,
+                4,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
             e(3),
             Model::Doodad,
         );
-        let linked = (SetStep::LeftOut(LeftOut::Interior, 0), e(4), Model::Object);
+        let linked = (
+            SetStep::LeftOut(LeftOut::Interior, 0, LeftOutTie::Interior(link)),
+            e(4),
+            Model::Object,
+        );
         assert_eq!(
             walked(vec![near, chest, prop, linked]),
             [e(2), e(4), e(3), e(1)]
         );
     }
+
+    /// Two objects in one bucket fire in map entity list order (`0x7b5590` head-links into the bucket at `0x792f46`, set from `0x793060`, walked at `0xaeedd0`).
+    #[test]
+    fn two_objects_in_one_bucket_fire_in_map_entity_list_order() {
+        // a is spawned first, so its entity index compares larger and an entity tie would fire a first; the map entity list's head is b.
+        let (a, b, fired) = bucket_objects_fired(-1, -2);
+        assert_eq!(fired, [b, a], "the entity list's head fires first");
+    }
+
+    /// Two doodads of one exterior group fire later MODR first (`0x7bf740` tail-links into the bucket at `0x79995f`, walked from its head at `0x7987a0`).
+    #[test]
+    fn two_group_doodads_fire_in_reverse_modr_order() {
+        // a is spawned first, so its entity index compares larger and an entity tie would fire a first; a sits earlier in the group's MODR list.
+        let (a, b, fired) = group_doodads_fired(3, 7);
+        assert_eq!(fired, [b, a], "the later MODR entry fires first");
+    }
+
+    /// Two rooms fire in reverse portal-walk visit order (`0x799310` tail-links, `0x799366`).
+    #[test]
+    fn rooms_fire_in_reverse_visit_order() {
+        // The first visit is group 1, the later one group 0: the reverse of group index order.
+        let first_visit = (
+            SetStep::Room(
+                RoomPlace::Other(ExteriorRoot::default()),
+                0,
+                1,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
+            e(1),
+            Model::Doodad,
+        );
+        let later_visit = (
+            SetStep::Room(
+                RoomPlace::Other(ExteriorRoot::default()),
+                4,
+                0,
+                RoomLane::Doodad,
+                RoomTie::Doodad(0),
+            ),
+            e(2),
+            Model::Doodad,
+        );
+        assert_eq!(
+            walked(vec![first_visit, later_visit]),
+            [e(2), e(1)],
+            "the later visit fires first"
+        );
+    }
+
+    /// The minimal app's camera projection, a square 90° view.
+    fn test_projection() -> Projection {
+        Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        })
+    }
+
+    /// A minimal app running the scene key walk and the doodad gate over a camera facing WoW +X.
+    fn key_app() -> App {
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<benilla_assets::WmoModel>();
+        app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+        app.init_resource::<ViewDistance>();
+        app.init_resource::<AnimateList>();
+        app.init_resource::<scene_list::GroupCulls>();
+        app.init_resource::<benilla_world::scene_doodads::SceneDoodads>();
+        app.init_resource::<benilla_world::ext_shadow::EntityCasts>();
+        app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
+        app.init_resource::<benilla_world::occlusion::WorldCulling>();
+        app.init_resource::<benilla_world::schedule::WorldLive>();
+        app.insert_resource(benilla_world::world_map::CurrentMap(0));
+        app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
+        app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
+        app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        app.add_message::<AnimSoundEvent>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(200),
+        ));
+        app.world_mut()
+            .resource_mut::<benilla_world::schedule::WorldLive>()
+            .0 = true;
+        // The frame's occlusion queries are built ahead of the scene cull, as in the client.
+        app.add_systems(
+            PostUpdate,
+            crate::occlusion::build_occlusion_queries.before(cull_scene_anim_list),
+        );
+        app.add_systems(
+            PostUpdate,
+            cull_scene_anim_list.before(benilla_world::doodad_anim::DoodadGateSet),
+        );
+        benilla_world::doodad_anim::add_doodad_gate(&mut app);
+        app.add_systems(
+            PostUpdate,
+            fire_scene_anim_keys.after(benilla_world::doodad_anim::DoodadGateSet),
+        );
+        let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+            benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+            Vec3::Y,
+        );
+        let projection = test_projection();
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            WorldCamera,
+            GlobalTransform::from(looking),
+            frustum,
+            projection,
+        ));
+        app
+    }
+
+    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node `node`.
+    fn clip_anims(node: usize, event_time: f32) -> benilla_assets::ModelAnimations {
+        use bevy::animation::graph::AnimationNodeIndex;
+        benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 7,
+                seq_index: 0,
+                node: AnimationNodeIndex::new(node),
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: vec![benilla_assets::ClipEvent {
+                    time: event_time,
+                    ident: *b"$TST",
+                    data: 0,
+                    bone: 0,
+                    offset: Vec3::ZERO,
+                    point: Vec3::ZERO,
+                }]
+                .into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: false,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// Two GameObjects in one bucket spawned `a` then `b`, carrying `link_a` and `link_b`; the `$TST` keys the scene walk fires, in order.
+    fn bucket_objects_fired(link_a: i64, link_b: i64) -> (Entity, Entity, Vec<Entity>) {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let go = |app: &mut App, link| {
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            app.world_mut()
+                .spawn((
+                    crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                    clip_anims(0, 0.5),
+                    player,
+                    GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
+                        40.0, 0.0, 0.0,
+                    ])),
+                    MapLinkOrder(link),
+                ))
+                .id()
+        };
+        let a = go(&mut app, link_a);
+        let b = go(&mut app, link_b);
+        let seek = |app: &mut App, e: Entity, t: f32| {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+            player.animation_mut(node).unwrap().pause().seek_to(t);
+        };
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            seek(&mut app, a, t);
+            seek(&mut app, b, t);
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        (a, b, fired)
+    }
+
+    /// Two GameObjects in one bucket fire in the map entity list's order from their [`MapLinkOrder`] components, so dropping the lookup falls back to entity order.
+    #[test]
+    fn the_scene_walk_fires_two_bucket_objects_in_map_link_order() {
+        let (a, b, fired) = bucket_objects_fired(-1, -2);
+        assert_eq!(fired, [b, a], "the map entity list's head fires first");
+    }
+
+    /// A hidden object (static flag `0x4`, `0x77f2f0`) is skipped by the map's prepare walk (`0x7b5590` at `0x7b55b9`) and the room cull (`0x793270` at `0x7932ce`): its keys do not fire.
+    #[test]
+    fn a_hidden_objects_keys_do_not_fire() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let go = |app: &mut App, hidden: bool| {
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            let mut entity = app.world_mut().spawn((
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
+                    40.0, 0.0, 0.0,
+                ])),
+                MapLinkOrder(-1),
+            ));
+            let id = entity.id();
+            if hidden {
+                entity.insert(ObjectHidden);
+            }
+            id
+        };
+        let visible = go(&mut app, false);
+        let hidden = go(&mut app, true);
+        let seek = |app: &mut App, e: Entity, t: f32| {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+            player.animation_mut(node).unwrap().pause().seek_to(t);
+        };
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            seek(&mut app, visible, t);
+            seek(&mut app, hidden, t);
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(fired, [visible], "the hidden object fires nothing");
+    }
+
+    /// Two exterior-group doodads of one group fire in reverse MODR order from their [`DoodadOrder`] components, so dropping the lookup falls back to entity order.
+    #[test]
+    fn the_scene_walk_fires_two_group_doodads_in_reverse_modr_order() {
+        let (a, b, fired) = group_doodads_fired(3, 7);
+        assert_eq!(fired, [b, a], "the later MODR entry fires first");
+    }
+
+    /// Two doodads of one exterior group 65 yd ahead, whose MODR positions in the group are `modr_of_a` and `modr_of_b`, as the placement spawn stamps them from the model's per-group MODR index; the `$TST` keys the scene walk fires, in order.
+    fn group_doodads_fired(modr_of_a: u16, modr_of_b: u16) -> (Entity, Entity, Vec<Entity>) {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        use benilla_world::doodad_anim::DoodadAnimHost;
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        // One exterior (`0x8`) group the sort table takes from outdoors, in bucket 2.
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [60.0, -10.0, 0.0],
+                bbox_max: [80.0, 10.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        let building = app
+            .world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        let mut doodad = |at: [f32; 3], modr: u16| {
+            let center = benilla_assets::coords::wow_to_bevy(at);
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged(
+                        0.5,
+                        center,
+                        building,
+                        &[0],
+                        Some((node, 1.0)),
+                        0.0,
+                        true,
+                    )
+                    .with_box_size(2.0),
+                    clip_anims(0, 0.5),
+                    GlobalTransform::from_translation(center),
+                    DoodadOrder {
+                        modr: std::sync::Arc::from(vec![modr]),
+                    },
+                ))
+                .id()
+        };
+        let a = doodad([62.0, -3.0, 1.0], modr_of_a);
+        let b = doodad([62.0, 3.0, 1.0], modr_of_b);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for _ in 0..5 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        (a, b, fired)
+    }
+
+    /// An exterior group's doodads are tail-linked into its bucket in the group's MODR list order (`0x79995f`) and set from the bucket's head (`0x7987a0`), so the key walk fires the later MODR entry first, whichever entity is which.
+    #[test]
+    fn an_exterior_groups_later_modr_doodad_fires_its_keys_first() {
+        let (a, b, fired) = group_doodads_fired(3, 7);
+        assert_eq!(fired, [b, a], "b sits later in the group's MODR list");
+        let (a, b, fired) = group_doodads_fired(7, 3);
+        assert_eq!(fired, [a, b], "a sits later in the group's MODR list");
+    }
+
+    /// Seeks each entity's paused 1 s clip across its `$TST` key (armed at 0.1 s, crossed at
+    /// 0.7 s) over two updates and returns the entities whose keys fired, in order.
+    fn fire_frame(app: &mut App, entities: &[Entity]) -> Vec<Entity> {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        for t in [0.1_f32, 0.7] {
+            for &e in entities {
+                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
+                player.animation_mut(node).unwrap().pause().seek_to(t);
+            }
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect()
+    }
+
+    /// An animated GameObject at a WoW point, linked at `link` in the map entity list.
+    fn spawn_keyed_go(app: &mut App, at: [f32; 3], link: i64) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat();
+        app.world_mut()
+            .spawn((
+                crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at)),
+                MapLinkOrder(link),
+            ))
+            .id()
+    }
+
+    /// Moves an entity's world frame to a WoW point.
+    fn place_at(app: &mut App, entity: Entity, at: [f32; 3]) {
+        *app.world_mut().get_mut::<GlobalTransform>(entity).unwrap() =
+            GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at));
+    }
+
+    /// Moves the world camera to a Bevy point looking along a WoW direction, keeping its frustum
+    /// on the same frame as the engine's camera update does.
+    fn aim_camera(app: &mut App, at: Vec3, dir: [f32; 3]) {
+        let mut state = app
+            .world_mut()
+            .query_filtered::<Entity, With<WorldCamera>>();
+        let camera = state.single(app.world()).expect("one world camera");
+        let transform = Transform::from_translation(at)
+            .looking_to(benilla_assets::coords::wow_to_bevy(dir), Vec3::Y);
+        let projection = test_projection();
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view()
+                * GlobalTransform::from(transform).affine().inverse()),
+        );
+        *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() =
+            GlobalTransform::from(transform);
+        *app.world_mut()
+            .get_mut::<bevy::camera::primitives::Frustum>(camera)
+            .unwrap() = frustum;
+    }
+
+    /// Turns the world camera to look along a WoW direction from the origin.
+    fn look_along(app: &mut App, dir: [f32; 3]) {
+        aim_camera(app, Vec3::ZERO, dir);
+    }
+
+    /// A minimal app and a building with one exterior (`0x8`) group at 0-120 x 0-20 yd, whose box
+    /// stays in view looking along WoW +X or +Y.
+    fn exterior_group_app() -> (App, Entity) {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        let mut app = key_app();
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [0.0, 0.0, 0.0],
+                bbox_max: [120.0, 20.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let building = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        let building = app
+            .world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle: building,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id();
+        (app, building)
+    }
+
+    /// A keyed doodad host of `building`'s exterior group 0 at a WoW point, with a `box_size` yd
+    /// placed box that picks its fade level.
+    fn spawn_keyed_doodad(
+        app: &mut App,
+        building: Entity,
+        at: [f32; 3],
+        radius: f32,
+        box_size: f32,
+    ) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                benilla_world::doodad_anim::DoodadAnimHost::staged(
+                    radius,
+                    center,
+                    building,
+                    &[0],
+                    Some((node, 1.0)),
+                    0.0,
+                    true,
+                )
+                .with_box_size(box_size),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+                DoodadOrder {
+                    modr: std::sync::Arc::from(vec![0]),
+                },
+            ))
+            .id()
+    }
+
+    /// `0x79a160` judges a building group once a frame (`0x79a205`, `0x79a212`, `0x79a221`) and
+    /// each of its doodads reads that answer, so its two queries do not repeat per doodad.
+    #[test]
+    fn a_groups_verdict_is_asked_once_however_many_doodads_it_holds() {
+        let asked = |doodads: usize| {
+            let (mut app, building) = exterior_group_app();
+            for _ in 0..doodads {
+                spawn_keyed_doodad(&mut app, building, [40.0, 5.0, 0.0], 1.0, 15.0);
+            }
+            let mut count = || {
+                app.update();
+                let list = app.world().resource::<AnimateList>().walked().len();
+                assert_eq!(list, doodads, "every doodad is kept");
+                app.world()
+                    .resource::<benilla_world::occlusion::OcclusionQueries>()
+                    .query_counts()
+                    .0
+            };
+            // The build resets the count each frame, so a second frame asks the same again.
+            let first = count();
+            assert_eq!(first, count(), "each frame asks anew");
+            first
+        };
+        let (one, two, many) = (asked(1), asked(2), asked(40));
+        let own = two - one;
+        assert_eq!(many - one, 39 * own, "a doodad adds its own queries alone");
+        assert_eq!(one - own, 2, "the group's volumes and box queries, once");
+    }
+
+    /// The list is drained each frame (`0x821a20` at `0x79ac13`; `0x821c09`-`0x821c28`), so the
+    /// culls rebuild it: a model set each frame links at the head in this frame's set order, so
+    /// the farther bucket, set later, fires first (`0x823f10` at `0x823f3b`-`0x823f4b`).
+    #[test]
+    fn a_model_set_each_frame_follows_this_frames_bucket_order() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a]), [a], "a links and fires alone");
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [a, b],
+            "the nearer b is set first, so the farther a links at the head ahead of it"
+        );
+        place_at(&mut app, a, [40.0, 0.0, 0.0]);
+        place_at(&mut app, b, [100.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [b, a],
+            "the swapped buckets put b's farther bucket at the head"
+        );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [b, a]);
+    }
+
+    /// A model a cull stops unlinks (`0x823f10` with 0), losing its place: set again, it links
+    /// anew at its bucket's place in the fresh frame list (`0x821c09`-`0x821c28`).
+    #[test]
+    fn a_stop_unlinks_a_linked_model() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a, b]), [a, b]);
+        // b is behind the camera at 40 yd: rejected and beyond 33.3 yd, so it stops.
+        place_at(&mut app, b, [-40.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [a],
+            "the stopped b fires nothing"
+        );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [a]);
+        place_at(&mut app, b, [40.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a, b]),
+            [a, b],
+            "b links anew in bucket order: a's farther bucket links at the head"
+        );
+    }
+
+    /// A model past the last bucket gets no cull call and no sorted-models set, so with the
+    /// animate draining the list (`0x821c09`-`0x821c28`) it stays unlinked and fires nothing.
+    #[test]
+    fn a_model_no_cull_reaches_unlinks_and_fires_nothing() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a]), [a]);
+        // Past the last bucket: no bucket list holds it, so no cull reaches it.
+        place_at(&mut app, a, [2500.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[a]),
+            Vec::<Entity>::new(),
+            "the unreached model fires nothing"
+        );
+        assert!(app.world().resource::<AnimateList>().walked().is_empty());
+    }
+
+    /// A doodad rejected by the frustum is set within 10 yd (`0x799a79`, `0x7988fc`,
+    /// `0x799c18`) and stopped beyond (`0x823f10` with 0). Both sit inside the building's
+    /// exterior group box, which stays in view after the turn (`0x79a205`).
+    #[test]
+    fn a_doodad_rejected_at_five_yards_stays_linked_and_at_fifteen_unlinks() {
+        let (mut app, building) = exterior_group_app();
+        let near = spawn_keyed_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
+        let far = spawn_keyed_doodad(&mut app, building, [15.0, 0.5, 0.0], 0.5, 2.0);
+        // In view facing +X: both link on the first update.
+        app.update();
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to face +Y: the group box stays in view, both spheres are rejected by the side
+        // plane, at 5 yd and at 15 yd from the camera.
+        look_along(&mut app, [0.0, 1.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert_eq!(
+            fired,
+            [near],
+            "only the doodad within 10 yd stays linked (far {far:?})"
+        );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [near]);
+    }
+
+    /// An object left out by the sort table is set within 33.3 yd (`0x793510`) by the
+    /// sorted-models pass (`0x793450` at `0x79ab2f`, after the bucket cull) and stopped beyond
+    /// (`0x823f10` with 0).
+    #[test]
+    fn a_left_out_object_at_twenty_yards_stays_and_at_forty_unlinks() {
+        let mut app = key_app();
+        let p = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        let a = spawn_keyed_go(&mut app, [20.0, 0.0, 0.0], -1);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[p, a, b]), [p, b, a]);
+        // Move a and b behind the camera, at 20 yd and 40 yd: a stays set left out, b stops.
+        place_at(&mut app, a, [-20.0, 0.0, 0.0]);
+        place_at(&mut app, b, [-40.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[p, a, b]),
+            [a, p],
+            "the sorted-models pass sets a after the bucket cull, so a links at the head"
+        );
+        assert_eq!(app.world().resource::<AnimateList>().walked(), [a, p]);
+    }
+
+    /// A despawned model leaves the list and fires nothing; a model no cull reaches is unlinked
+    /// too, since the animate drains the list every frame (`0x821c09`-`0x821c28`).
+    #[test]
+    fn a_despawned_model_leaves_the_list() {
+        let mut app = key_app();
+        let a = spawn_keyed_go(&mut app, [100.0, 0.0, 0.0], -1);
+        let b = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        assert_eq!(fire_frame(&mut app, &[a, b]), [a, b]);
+        app.world_mut().despawn(a);
+        let c = spawn_keyed_go(&mut app, [20.0, 0.0, 0.0], -1);
+        place_at(&mut app, b, [2500.0, 0.0, 0.0]);
+        assert_eq!(
+            fire_frame(&mut app, &[b, c]),
+            [c],
+            "c links; the unreached b and the despawned a fire nothing"
+        );
+        assert_eq!(
+            app.world().resource::<AnimateList>().walked(),
+            [c],
+            "the despawned a and the unreached b left the list"
+        );
+    }
+
+    /// The per-frame list rebuild drops a gone model's track memory: a despawned model's track
+    /// is pruned in place and an unreached model's link and memory are dropped, so neither
+    /// fires this frame (`0x821a20` drains the list at `0x821c09`-`0x821c28`).
+    #[test]
+    fn a_despawned_or_unreached_models_track_memory_is_pruned() {
+        let mut app = key_app();
+        let kept = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        let gone = spawn_keyed_go(&mut app, [60.0, 0.0, 0.0], -2);
+        let unreached = spawn_keyed_go(&mut app, [80.0, 0.0, 0.0], -3);
+        let fired = fire_frame(&mut app, &[kept, gone, unreached]);
+        assert_eq!(fired.len(), 3, "all three link and fire in view");
+        {
+            let list = app.world().resource::<AnimateList>();
+            assert!(list.last.contains_key(&kept));
+            assert!(list.last.contains_key(&gone));
+            assert!(list.last.contains_key(&unreached));
+        }
+        app.world_mut().despawn(gone);
+        place_at(&mut app, unreached, [2500.0, 0.0, 0.0]);
+        assert_eq!(fire_frame(&mut app, &[kept]), [kept]);
+        let list = app.world().resource::<AnimateList>();
+        assert!(
+            !list.last.contains_key(&gone),
+            "a despawned model's track memory is pruned"
+        );
+        assert!(
+            !list.last.contains_key(&unreached),
+            "an unreached model's track memory is dropped"
+        );
+        assert!(list.last.contains_key(&kept));
+        assert_eq!(list.walked(), [kept]);
+    }
+
+    /// A building of one group with `flags` over a WoW box; no flood has narrowed its views.
+    fn one_group_building(app: &mut App, flags: u32, lo: [f32; 3], hi: [f32; 3]) -> Entity {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags,
+                bbox_min: lo,
+                bbox_max: hi,
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model);
+        app.world_mut()
+            .spawn(benilla_world::wmo_portal::WmoPortalInstance {
+                handle,
+                world_from_local: bevy::math::Affine3A::IDENTITY,
+                name_set: 0,
+                visible: vec![true],
+                interior_fog: vec![false],
+                liquid_visited: vec![false],
+                views: Vec::new(),
+                flooded: vec![None],
+            })
+            .id()
+    }
+
+    /// A clock-driven doodad of `building`'s group 0 with a `$TST` key, 1 yd across, at a WoW point.
+    /// Its 15 yd placed box picks fade level 2, whose fade ends at 200 yd, past the tests' distances.
+    fn prop_at(app: &mut App, building: Entity, at: [f32; 3]) -> Entity {
+        let centre = benilla_assets::coords::wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                DoodadAnimHost::staged(
+                    0.5,
+                    centre,
+                    building,
+                    &[0],
+                    Some((bevy::animation::graph::AnimationNodeIndex::new(0), 1.0)),
+                    0.0,
+                    true,
+                )
+                .with_box_size(15.0),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(centre),
+                DoodadOrder {
+                    modr: std::sync::Arc::from(vec![0]),
+                },
+            ))
+            .id()
+    }
+
+    /// Runs `frames` updates and returns the entities whose `$TST` keys fired, in order.
+    fn keys_over(app: &mut App, frames: usize) -> Vec<Entity> {
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        let mut fired = Vec::new();
+        for _ in 0..frames {
+            app.update();
+            let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+            fired.extend(
+                cursor
+                    .read(messages)
+                    .filter(|ev| &ev.ident == b"$TST")
+                    .map(|ev| ev.entity),
+            );
+        }
+        fired
+    }
+
+    /// The animate list from its head.
+    fn list_of(app: &App) -> Vec<Entity> {
+        app.world().resource::<AnimateList>().walked()
+    }
+
+    /// The list is drained each frame (`0x821a20` at `0x79ac13`; `0x821c09`-`0x821c28`), so a
+    /// prop set again links anew: the sort-table cull sets the nearer bucket first, so the
+    /// farther prop links at the head ahead of it (`0x823f10` at `0x823f3b`-`0x823f4b`).
+    #[test]
+    fn a_prop_set_again_each_frame_follows_its_buckets_order() {
+        let mut app = key_app();
+        let building = one_group_building(&mut app, 0x8, [30.0, -10.0, 0.0], [120.0, 10.0, 10.0]);
+        let far = prop_at(&mut app, building, [100.0, 0.0, 1.0]);
+        keys_over(&mut app, 5);
+        assert_eq!(list_of(&app), [far]);
+        let near = prop_at(&mut app, building, [40.0, 0.0, 1.0]);
+        assert_eq!(keys_over(&mut app, 5), [far, near]);
+        assert_eq!(list_of(&app), [far, near]);
+    }
+
+    /// The room walk's cull (`0x799b70`) sets an interior prop the view rejects within 10 yd and
+    /// stops one beyond (`0x799c18` -> `0x799c2f`): the far one unlinks and fires nothing; turned
+    /// back into view both link anew, the far one stopped then set again in the same frame
+    /// (`0x799c2f` with 0, `0x791e33` with 1).
+    #[test]
+    fn an_interior_prop_behind_the_camera_stays_within_ten_yards_and_unlinks_beyond() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [-20.0, -20.0, -5.0], [20.0, 20.0, 5.0]);
+        let near = prop_at(&mut app, room, [-6.0, 0.0, 0.0]);
+        let far = prop_at(&mut app, room, [-12.0, 0.0, 0.0]);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        keys_over(&mut app, 2);
+        assert_eq!(list_of(&app).len(), 2, "both in view link");
+        look_along(&mut app, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [near],
+            "only the prop within 10 yd fires"
+        );
+        assert_eq!(list_of(&app), [near]);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        keys_over(&mut app, 1);
+        assert_eq!(
+            list_of(&app),
+            [near, far],
+            "both link anew; the far prop stops and sets again at its room-walk place"
+        );
+    }
+
+    /// A prop in a group the room walk does not visit gets no call from the room cull
+    /// (`0x799b70` walks only the visited groups, `0x799310`), so it is not set and, the animate
+    /// draining the list (`0x821c09`-`0x821c28`), unlinks and fires nothing.
+    #[test]
+    fn a_prop_in_a_room_the_walk_skips_unlinks_and_fires_nothing() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -40.0, -5.0], [40.0, 40.0, 5.0]);
+        let prop = prop_at(&mut app, room, [30.0, 0.0, 0.0]);
+        keys_over(&mut app, 2);
+        assert_eq!(list_of(&app), [prop]);
+        app.world_mut()
+            .get_mut::<benilla_world::wmo_portal::WmoPortalInstance>(room)
+            .unwrap()
+            .visible[0] = false;
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            Vec::<Entity>::new(),
+            "the unvisited prop fires nothing"
+        );
+        assert!(list_of(&app).is_empty(), "and is unlinked");
+    }
+
+    /// The room walk stops an interior prop beyond 10 yd (`0x799c2f`) before its view keeps it and
+    /// sets it (`0x799ca8` -> `0x791e33`), so each frame it relinks at the head after the sort
+    /// table's sets, ahead of a prop the table newly linked.
+    #[test]
+    fn an_interior_prop_in_view_past_ten_yards_relinks_after_the_sort_table_each_frame() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [40.0, 10.0, 5.0]);
+        let inside = prop_at(&mut app, room, [20.0, 0.0, 0.0]);
+        keys_over(&mut app, 2);
+        assert_eq!(list_of(&app), [inside]);
+        let outdoors = one_group_building(&mut app, 0x8, [30.0, 20.0, 0.0], [120.0, 40.0, 10.0]);
+        let table = prop_at(&mut app, outdoors, [60.0, 30.0, 1.0]);
+        keys_over(&mut app, 1);
+        assert_eq!(list_of(&app), [inside, table]);
+    }
+
+    /// The sorted-models pass sets a left-out object within 33.3 yd and stops it beyond
+    /// (`0x793510` against 1111.11, `0x793551`): behind the camera at 33 yd it stays, at 34 yd it
+    /// unlinks.
+    #[test]
+    fn a_left_out_object_unlinks_past_a_third_of_a_hundred_yards() {
+        let mut app = key_app();
+        let inside = spawn_keyed_go(&mut app, [33.0, 0.0, 0.0], -1);
+        let outside = spawn_keyed_go(&mut app, [34.0, 0.0, 0.0], -2);
+        fire_frame(&mut app, &[inside, outside]);
+        assert_eq!(list_of(&app).len(), 2);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        assert_eq!(fire_frame(&mut app, &[inside, outside]), [inside]);
+        assert_eq!(list_of(&app), [inside]);
+    }
+
+    /// A model whose host is torn down leaves the list; given its model again, it links anew in
+    /// the frame's set order, keeping no place from before (`0x821c09`-`0x821c28`).
+    #[test]
+    fn a_torn_down_model_leaves_and_relinks_anew() {
+        let mut app = key_app();
+        let first = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -1);
+        fire_frame(&mut app, &[first]);
+        let second = spawn_keyed_go(&mut app, [40.0, 0.0, 0.0], -2);
+        fire_frame(&mut app, &[first, second]);
+        assert_eq!(list_of(&app), [second, first]);
+        app.world_mut()
+            .entity_mut(first)
+            .remove::<benilla_assets::ModelAnimations>();
+        app.update();
+        assert_eq!(list_of(&app), [second], "the torn-down model unlinks");
+        app.world_mut().entity_mut(first).insert(clip_anims(0, 0.5));
+        assert_eq!(fire_frame(&mut app, &[first, second]), [second, first]);
+    }
+
+    /// A chunk's doodads are culled only after its box passes the frustum (`0x799df5` ->
+    /// `0x799980` at `0x799e3f`): a map doodad whose chunk cell leaves the view is not set and,
+    /// the animate draining the list (`0x821c09`-`0x821c28`), unlinks and fires nothing.
+    #[test]
+    fn a_doodad_whose_chunk_box_leaves_the_view_unlinks_and_fires_nothing() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy([65.0, 0.0, 0.0]);
+        let doodad = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
+                    .with_box_size(2.0),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+            ))
+            .id();
+        app.update();
+        assert_eq!(list_of(&app), [doodad], "the in-view chunk links it");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to face −X: the chunk cell x 33..66 is behind the camera, so the chunk cull does
+        // not run and the doodad is not set.
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert!(
+            fired.is_empty(),
+            "the unreached chunk doodad fires nothing: {fired:?}"
+        );
+        assert!(list_of(&app).is_empty(), "and unlinks");
+    }
+
+    /// An exterior group's doodads enter the buckets only after its box passes the frustum
+    /// (`0x79a205` -> `0x7998a0` at `0x79a242`): turning the camera so the whole group box is
+    /// behind it leaves the doodad unset and, the animate draining the list (`0x821c09`-
+    /// `0x821c28`), unlinked and firing nothing.
+    #[test]
+    fn a_doodad_whose_group_box_leaves_the_view_unlinks_and_fires_nothing() {
+        let mut app = key_app();
+        let building = one_group_building(&mut app, 0x8, [60.0, -10.0, 0.0], [80.0, 10.0, 10.0]);
+        let doodad = spawn_keyed_doodad(&mut app, building, [65.0, 0.0, 1.0], 0.5, 2.0);
+        app.update();
+        assert_eq!(list_of(&app), [doodad], "the in-view group links it");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert!(
+            fired.is_empty(),
+            "the unreached group doodad fires nothing: {fired:?}"
+        );
+        assert!(list_of(&app).is_empty(), "and unlinks");
+    }
+
+    /// A chunk mesh carrying only its tile index, terrain heights and the MDDF/MODF references
+    /// `FacetMap` links.
+    fn ref_chunk(
+        index_x: u32,
+        index_y: u32,
+        mcvt: Vec<f32>,
+        doodad_refs: Vec<u32>,
+        wmo_refs: Vec<u32>,
+    ) -> benilla_formats::ChunkMesh {
+        benilla_formats::ChunkMesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            vertex_colors: Vec::new(),
+            indices: Vec::new(),
+            holes: 0,
+            base_texture: None,
+            layer_textures: Vec::new(),
+            layer_effect_ids: Vec::new(),
+            env_base: false,
+            alpha_map: None,
+            shadow: None,
+            mcsh: None,
+            shadow_shift: 0,
+            pred_tex: [0; 64],
+            no_effect_doodad: [false; 64],
+            index_x,
+            index_y,
+            area_id: 0,
+            impassable: false,
+            liquids: Vec::new(),
+            liquid_grids: Vec::new(),
+            mcvt,
+            base_z: 0.0,
+            flags: 0,
+            doodad_refs,
+            wmo_refs,
+        }
+    }
+
+    /// Moves the world camera to a WoW point looking along a WoW direction.
+    fn place_camera(app: &mut App, at: [f32; 3], dir: [f32; 3]) {
+        aim_camera(app, benilla_assets::coords::wow_to_bevy(at), dir);
+    }
+
+    /// A keyed doodad host of `building`'s group 0 at a WoW point, with a `box_size` yd placed
+    /// box, a running player on node 0 and an `armed_at` of 0, born parked as at spawn.
+    fn spawn_anim_doodad(
+        app: &mut App,
+        building: Entity,
+        at: [f32; 3],
+        radius: f32,
+        box_size: f32,
+    ) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat();
+        app.world_mut()
+            .spawn((
+                benilla_world::doodad_anim::DoodadAnimHost::staged(
+                    radius,
+                    center,
+                    building,
+                    &[0],
+                    Some((node, 1.0)),
+                    0.0,
+                    false,
+                )
+                .with_box_size(box_size),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(center),
+                DoodadOrder {
+                    modr: std::sync::Arc::from(vec![0]),
+                },
+            ))
+            .id()
+    }
+
+    /// A host's animation state: its ticking flag, whether it is parked, and whether its player
+    /// has a running animation.
+    fn anim_state(app: &App, host: Entity) -> (bool, bool, usize) {
+        let world = app.world();
+        let ticking = world.entity(host).get::<DoodadAnimHost>().unwrap().active;
+        let parked = world.entity(host).contains::<AnimParked>();
+        let playing = world
+            .entity(host)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .playing_animations()
+            .count();
+        (ticking, parked, playing)
+    }
+
+    /// A doodad the frustum rejects stays animating within 10 yd and fires its keys, while one
+    /// rejected beyond 10 yd stops and fires nothing (`0x799a79` -> `0x799aab`/`0x799a8c`,
+    /// `0x7988fc` -> `0x798926`/`0x79890f`).
+    #[test]
+    fn a_doodad_rejected_behind_the_camera_animates_within_ten_yards_and_stops_beyond() {
+        let (mut app, building) = exterior_group_app();
+        let near = spawn_anim_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
+        let far = spawn_anim_doodad(&mut app, building, [15.0, 0.5, 0.0], 0.5, 2.0);
+        // In view facing +X: both link and animate.
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
+        assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to face +Y: the group box stays in view, both spheres are rejected by the side
+        // plane, at 5 yd and at 15 yd from the camera.
+        look_along(&mut app, [0.0, 1.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "5 yd behind stays animating"
+            );
+        }
+        assert_eq!(
+            anim_state(&app, far),
+            (false, true, 0),
+            "15 yd behind stops, parks and stops its player"
+        );
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        let fired: Vec<Entity> = cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect();
+        assert!(
+            fired.contains(&near),
+            "the doodad within 10 yd behind keeps firing its keys: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&far),
+            "the doodad beyond 10 yd fires nothing: {fired:?}"
+        );
+    }
+
+    /// A doodad turned behind the camera within 10 yd is never stopped on the way out or back
+    /// (`0x799a79` sets it animating; the culls never stop a model within 10 yd).
+    #[test]
+    fn a_doodad_within_ten_yards_leaving_view_and_returning_is_never_stopped() {
+        let (mut app, building) = exterior_group_app();
+        let near = spawn_anim_doodad(&mut app, building, [5.0, 0.5, 0.0], 0.5, 2.0);
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "in view");
+        look_along(&mut app, [0.0, 1.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "behind the camera within 10 yd: never stopped"
+            );
+        }
+        look_along(&mut app, [1.0, 0.0, 0.0]);
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (true, false, 1),
+                "back in view: still the same run"
+            );
+        }
+    }
+
+    /// An interior prop the room walk stops and sets again in one frame (past 10 yd, kept in
+    /// view; `0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) relinks at the head each frame
+    /// without stopping or reseeking its player: the animate list only links and unlinks
+    /// (`0x823f10`).
+    #[test]
+    fn a_prop_set_again_in_the_same_frame_is_never_stopped_or_reseeked() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [40.0, 10.0, 5.0]);
+        // A sealed room's own prop: the room walk sets it, no exterior window open.
+        app.insert_resource(benilla_world::wmo_portal::ExteriorWindows::Windows(
+            Vec::new(),
+        ));
+        let prop = spawn_anim_doodad(&mut app, room, [20.0, 0.0, 0.0], 0.5, 15.0);
+        app.update();
+        assert_eq!(
+            anim_state(&app, prop),
+            (true, false, 1),
+            "the in-view prop past 10 yd is set again and animates"
+        );
+        // Hold the player's seek where the test set it: a stop and resume would reseek the arm.
+        {
+            let mut player = app.world_mut().get_mut::<AnimationPlayer>(prop).unwrap();
+            player
+                .animation_mut(bevy::animation::graph::AnimationNodeIndex::new(0))
+                .unwrap()
+                .seek_to(0.75);
+        }
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, prop),
+                (true, false, 1),
+                "set again each frame without a stop"
+            );
+            let player = app.world().entity(prop).get::<AnimationPlayer>().unwrap();
+            let seek = player
+                .animation(bevy::animation::graph::AnimationNodeIndex::new(0))
+                .unwrap()
+                .seek_time();
+            assert!((seek - 0.75).abs() < 1e-4, "never reseeked: {seek}");
+        }
+    }
+
+    /// A model no cull reaches is not set this frame and, the animate draining the list
+    /// (`0x821c09`-`0x821c28`), unlinks: a chunk doodad whose chunk box leaves the view stops
+    /// animating and fires nothing, and one the last cull stopped stays stopped and fires nothing.
+    #[test]
+    fn a_doodad_no_cull_reaches_stops_and_fires_nothing() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let spawn = |app: &mut App, at: [f32; 3]| {
+            let center = benilla_assets::coords::wow_to_bevy(at);
+            let mut player = AnimationPlayer::default();
+            player.play(node).repeat();
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                        .with_box_size(2.0),
+                    clip_anims(0, 0.5),
+                    player,
+                    GlobalTransform::from_translation(center),
+                ))
+                .id()
+        };
+        let doodad = spawn(&mut app, [65.0, 0.0, 0.0]);
+        let stopped = spawn(&mut app, [20.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(anim_state(&app, doodad), (true, false, 1), "in view");
+        assert_eq!(anim_state(&app, stopped), (true, false, 1), "in view");
+        // The camera at x = 32 facing +X: the second doodad's chunk cell [0, 33] still passes the
+        // frustum, but its sphere sits 12 yd behind the camera, so the cull stops it (`0x799a8c`).
+        place_camera(&mut app, [32.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(
+            anim_state(&app, stopped),
+            (false, true, 0),
+            "rejected 12 yd behind a kept chunk cell stops"
+        );
+        assert_eq!(
+            anim_state(&app, doodad),
+            (true, false, 1),
+            "the doodad ahead is still set"
+        );
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // The camera at x = 70 facing +X: both chunk cells (x ≤ 66.7) are behind it, so the chunk
+        // cull runs for neither and neither is set this frame.
+        place_camera(&mut app, [70.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let mut fired = Vec::new();
+        for _ in 0..6 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, doodad),
+                (false, true, 0),
+                "the unreached doodad unlinks, stops and parks"
+            );
+            assert_eq!(
+                anim_state(&app, stopped),
+                (false, true, 0),
+                "the unreached stopped doodad stays stopped"
+            );
+            fired.extend(keys_since(&app, &mut cursor));
+        }
+        assert!(
+            fired.is_empty(),
+            "no unreached doodad fires its keys: {fired:?}"
+        );
+    }
+
+    /// A building's exterior group is culled by its grown box: `0x7b4fa0` (`0x7b4feb`) unions
+    /// each placed doodad's box into the group box `[group+0x24]` that `0x79a205` tests. A lamp at
+    /// x 85 outside its group's own 60..80 box is culled and links when the camera at x 81 looks
+    /// past the group's wall.
+    #[test]
+    fn a_building_doodad_outside_its_groups_own_box_is_culled_by_the_grown_box() {
+        use benilla_assets::{WmoGroupNav, WmoModel};
+        use benilla_formats::{WmoDoodad, WmoDoodadSet};
+        use benilla_movement::doodad;
+        use benilla_movement::math::{Bounds, Vec3 as MVec3};
+        use benilla_movement::terrain::MAP_ORIGIN;
+        use benilla_movement::wmo;
+        use benilla_world::terrain_stream::{FacetMap, FacetModels};
+        use benilla_world::wmo_portal::WmoPlacementId;
+        use std::sync::Arc;
+
+        struct Models {
+            m2: Arc<doodad::Model>,
+            wmo: WmoModel,
+        }
+        impl FacetModels for Models {
+            fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+                Some(self.m2.clone())
+            }
+            fn wmo(&self, _: &str) -> Option<&WmoModel> {
+                Some(&self.wmo)
+            }
+        }
+
+        let mut app = key_app();
+        // The group's model box is x −80..−60 (world 60..80 under the placement's half turn);
+        // its 1 yd MODD lamp at local −85 sits at world 85, outside the group's own box.
+        let group_box = Bounds::new(MVec3::new(-80.0, -10.0, 0.0), MVec3::new(-60.0, 10.0, 10.0));
+        let model = WmoModel {
+            group_nav: vec![WmoGroupNav {
+                flags: 0x8,
+                bbox_min: [-80.0, -10.0, 0.0],
+                bbox_max: [-60.0, 10.0, 10.0],
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }],
+            doodads: vec![WmoDoodad {
+                model: "lamp.m2".into(),
+                position: [-85.0, 0.0, 0.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                color: [0; 4],
+            }],
+            doodad_sets: vec![WmoDoodadSet { start: 0, count: 1 }],
+            group_doodad_refs: vec![vec![0]],
+            movement: Some(Arc::new(wmo::Model {
+                bounds: group_box,
+                group_bounds: vec![group_box],
+                group_flags: vec![0x8],
+                ground_types: Vec::new(),
+                portals: Default::default(),
+                loaded: true,
+                groups: vec![None],
+            })),
+            ..Default::default()
+        };
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<WmoModel>>()
+            .add(model.clone());
+        let building = app
+            .world_mut()
+            .spawn((
+                benilla_world::wmo_portal::WmoPortalInstance {
+                    handle,
+                    world_from_local: bevy::math::Affine3A::IDENTITY,
+                    name_set: 0,
+                    visible: vec![true],
+                    interior_fog: vec![false],
+                    liquid_visited: vec![false],
+                    views: Vec::new(),
+                    flooded: vec![None],
+                },
+                WmoPlacementId(7),
+            ))
+            .id();
+        let wmo_instance = benilla_formats::WmoInstance {
+            model: "building.wmo".into(),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0; 3],
+            unique_id: 7,
+            doodad_set: 0,
+            name_set: 0,
+            flags: 0,
+            raw_position: [MAP_ORIGIN, 0.0, MAP_ORIGIN],
+        };
+        let m2 = Arc::new(doodad::Model {
+            bounds: Bounds::new(MVec3::new(-0.5, -0.5, -0.5), MVec3::new(0.5, 0.5, 0.5)),
+            ..doodad::Model::default()
+        });
+        let mut map = FacetMap::new(false, |_, _| true);
+        map.insert_tile(
+            31,
+            31,
+            &[ref_chunk(0, 0, vec![0.0; 145], Vec::new(), vec![7])],
+            &[],
+            &[wmo_instance],
+            None,
+            &Models { m2, wmo: model },
+        );
+        app.insert_resource(map);
+        let doodad = spawn_keyed_doodad(&mut app, building, [85.0, 0.0, 0.0], 0.5, 2.0);
+        place_camera(&mut app, [81.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [doodad],
+            "the grown group box keeps the lamp and links it"
+        );
+        assert_eq!(list_of(&app), [doodad]);
+    }
+
+    /// A map doodad with MDDF flag `0x1` carries the def flag `0x800` (`0x7beda0`/`0x7beda6`),
+    /// which skips the scene add's feather (`0x791d65`/`0x791d6a`, alpha 1.0 from `0x791d5a`)
+    /// inside its fade level's band; the cull's fade-level skip (`0x7999bc`) cuts it past the far
+    /// edge, so it links and fires inside the band and never beyond.
+    #[test]
+    fn a_map_doodad_with_mddf_flag_one_links_inside_its_band_and_not_past_its_far_edge() {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let mut app = key_app();
+        let node = AnimationNodeIndex::new(0);
+        let spawn = |app: &mut App, at: f32| {
+            let center = benilla_assets::coords::wow_to_bevy([at, 0.0, 0.0]);
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, true)
+                        .with_box_size(1.0) // fade level 0: the 25..30 yd band
+                        .with_no_fade(),
+                    clip_anims(0, 0.5),
+                    GlobalTransform::from_translation(center),
+                ))
+                .id()
+        };
+        let near = spawn(&mut app, 20.0);
+        let _far = spawn(&mut app, 65.0);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [near],
+            "the near doodad links and fires; the one past its 30 yd far edge fires nothing"
+        );
+        assert_eq!(list_of(&app), [near]);
+    }
+
+    /// The scene add (`0x791cb0` at `0x799a2a`) sets a kept doodad animating only while its
+    /// distance fade is above zero (`0x791daf`): one whose box is past its fade band is not
+    /// reached, so it never links and fires nothing.
+    #[test]
+    fn a_doodad_kept_past_its_fade_band_stays_unlinked_and_fires_nothing() {
+        let (mut app, building) = exterior_group_app();
+        // A 1 yd box picks fade level 0, whose fade ends at 30 yd.
+        let doodad = spawn_keyed_doodad(&mut app, building, [65.0, 5.0, 1.0], 0.5, 1.0);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            Vec::<Entity>::new(),
+            "the faded doodad fires nothing"
+        );
+        assert!(
+            list_of(&app).is_empty(),
+            "and never links (doodad {doodad:?})"
+        );
+    }
+
+    /// The room walk's 10 yd test stops an interior prop past 10 yd (`0x799c2f`) and the scene
+    /// add (`0x799ca8` -> `0x791e33`) sets it again only while its distance fade is above zero
+    /// (`0x791daf`): kept in view but past its fade, it stays stopped.
+    #[test]
+    fn an_interior_prop_kept_past_its_fade_band_stays_stopped() {
+        let mut app = key_app();
+        let room = one_group_building(&mut app, 0, [10.0, -10.0, -5.0], [300.0, 10.0, 5.0]);
+        // `prop_at`'s 15 yd box picks fade level 2, whose fade ends at 200 yd.
+        let prop = prop_at(&mut app, room, [205.0, 0.0, 0.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            Vec::<Entity>::new(),
+            "the faded interior prop fires nothing"
+        );
+        assert!(
+            list_of(&app).is_empty(),
+            "and stays stopped (prop {prop:?})"
+        );
+    }
+
+    /// A `FacetMap` of tile `(31, 31)` with one flat chunk per `(index_x, index_y, mcrf_uids)`
+    /// listing those unique ids, and a 1 yd placement per id in `placed_uids`.
+    fn map_facet_map(
+        chunks: &[(u32, u32, &[u32])],
+        placed_uids: &[u32],
+    ) -> benilla_world::terrain_stream::FacetMap {
+        map_facet_tiles(&[(31, 31, chunks)], placed_uids)
+    }
+
+    /// A tile's chunks: `(index_x, index_y, mcrf_uids)` each list those unique ids.
+    type ChunkRefs<'a> = (u32, u32, &'a [u32]);
+
+    /// A `FacetMap` of tiles `(tile_x, tile_y, chunks)`, each chunk `(index_x, index_y, mcrf_uids)`
+    /// listing those unique ids, with a 1 yd placement per id in `placed_uids`.
+    fn map_facet_tiles(
+        tiles: &[(u32, u32, &[ChunkRefs<'_>])],
+        placed_uids: &[u32],
+    ) -> benilla_world::terrain_stream::FacetMap {
+        use benilla_movement::doodad;
+        use benilla_movement::math::{Bounds, Vec3 as MVec3};
+        use benilla_world::terrain_stream::{FacetMap, FacetModels};
+        use std::sync::Arc;
+
+        struct Hull(Arc<doodad::Model>);
+        impl FacetModels for Hull {
+            fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+                Some(self.0.clone())
+            }
+            fn wmo(&self, _: &str) -> Option<&benilla_assets::WmoModel> {
+                None
+            }
+        }
+        let hull = Arc::new(doodad::Model {
+            bounds: Bounds::new(MVec3::new(-0.5, -0.5, -0.5), MVec3::new(0.5, 0.5, 0.5)),
+            ..doodad::Model::default()
+        });
+        let placed: Vec<benilla_formats::Doodad> = placed_uids
+            .iter()
+            .map(|&unique_id| benilla_formats::Doodad {
+                model: format!("d{unique_id}.m2"),
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+                scale: 1.0,
+                unique_id,
+                flags: 0,
+                raw_scale: 1024,
+                raw_position: [0.0; 3],
+            })
+            .collect();
+        let mut map = FacetMap::new(false, |_, _| true);
+        for &(tile_x, tile_y, chunks) in tiles {
+            let meshes: Vec<benilla_formats::ChunkMesh> = chunks
+                .iter()
+                .map(|&(index_x, index_y, refs)| {
+                    ref_chunk(index_x, index_y, vec![0.0; 145], refs.to_vec(), Vec::new())
+                })
+                .collect();
+            map.insert_tile(
+                tile_x,
+                tile_y,
+                &meshes,
+                &placed,
+                &[],
+                None,
+                &Hull(hull.clone()),
+            );
+        }
+        map
+    }
+
+    /// A keyed map doodad host at a WoW point carrying the placement id `uid`, a `$TST` key at
+    /// 0.5 s on a 1 s clip and a 20 yd placed box (fade level 4, far edge 1250 yd).
+    fn spawn_map_doodad(app: &mut App, uid: u32, at: [f32; 3]) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        app.world_mut()
+            .spawn((
+                benilla_world::doodad_anim::DoodadAnimHost::staged_map(
+                    0.5,
+                    center,
+                    Some((node, 1.0)),
+                    0.0,
+                    true,
+                )
+                .with_box_size(20.0),
+                clip_anims(0, 0.5),
+                GlobalTransform::from_translation(center),
+                benilla_world::interact::WorldObject {
+                    kind: benilla_world::model_render::ModelKind::Doodad,
+                    label: String::new(),
+                    id: uid,
+                    detail: String::new(),
+                },
+            ))
+            .id()
+    }
+
+    /// A map doodad listed by a chunk its sphere does not overlap takes that chunk's bucket
+    /// (`0x7c3e70` puts the chunk in the sort table, `0x792d80` tail-links it by its facing-near
+    /// corner point, `0x799d40` walks each bucket's chunks into `0x799980`): `d` is listed only by the
+    /// chunk at row 12 (bucket 2) while its sphere sits in the chunk at row 15 (bucket 0, listing
+    /// nothing), and `r` is listed by the chunk at row 13 (bucket 1), so the farther bucket fires
+    /// first only when `d` takes its listing chunk's bucket.
+    #[test]
+    fn a_map_doodad_takes_the_bucket_of_a_chunk_listing_it_not_its_overlapping_chunk() {
+        let mut app = key_app();
+        place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(
+            &[(15, 15, &[]), (15, 13, &[2]), (15, 12, &[1])],
+            &[1, 2],
+        ));
+        let d = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        let r = spawn_map_doodad(&mut app, 2, [70.0, 4.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [d, r],
+            "d's listing chunk buckets to 2, r's to 1, and the farther bucket fires first"
+        );
+    }
+
+    /// A map doodad no visible chunk's MCRF lists is not reached (`0x799d40` walks only the
+    /// chunks' MCRF lists into `0x799980`): it never links and fires no key.
+    #[test]
+    fn a_map_doodad_no_visible_chunk_lists_is_not_reached() {
+        let mut app = key_app();
+        place_camera(&mut app, [10.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(15, 15, &[])], &[]));
+        let _d = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        assert!(
+            keys_over(&mut app, 5).is_empty(),
+            "no visible chunk lists it, so its keys never fire"
+        );
+        assert!(list_of(&app).is_empty(), "and it never links");
+    }
+
+    fn reached(app: &App) -> Vec<Entity> {
+        app.world().resource::<SceneDoodads>().reached().to_vec()
+    }
+
+    /// The doodad cull walks the lists of the chunks the chunk cull kept (`0x799980` from
+    /// `0x799e3f`): of a tile's doodads only those are visited, however many are resident, and one
+    /// a turned camera leaves is stopped and left out on that frame.
+    #[test]
+    fn only_the_kept_chunks_doodads_are_visited() {
+        let mut app = key_app();
+        // Facing +X from the tile's middle: row 5 is ahead, row 14 behind.
+        let behind: Vec<u32> = (10..60).collect();
+        let placed: Vec<u32> = (1..60).collect();
+        place_camera(&mut app, [250.0, 250.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(8, 5, &[1]), (8, 14, &behind)], &placed));
+        let ahead = spawn_map_doodad(&mut app, 1, [350.0, 250.0, 0.5]);
+        for &uid in &behind {
+            spawn_map_doodad(&mut app, uid, [50.0, 250.0, 0.5]);
+        }
+        app.update();
+        assert_eq!(reached(&app), [ahead]);
+        assert_eq!(app.world().resource::<SceneDoodads>().resident(), 51);
+        assert_eq!(list_of(&app), [ahead]);
+        let left_out = app
+            .world_mut()
+            .query::<&DoodadAnimHost>()
+            .iter(app.world())
+            .filter(|h| !h.kept && !h.linked)
+            .count();
+        assert_eq!(left_out, 50, "born kept, left out by the first cull");
+
+        place_camera(&mut app, [250.0, 250.0, 1.0], [-1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(reached(&app).len(), 50);
+        assert!(!reached(&app).contains(&ahead));
+        let host = app.world().get::<DoodadAnimHost>(ahead).unwrap();
+        assert!(!host.linked && !host.kept, "no list reaches it: stopped");
+    }
+
+    /// The chunks' lists follow the tiles: a doodad is visited once a tile listing it joins, no
+    /// more once it goes, and one despawned leaves its list.
+    #[test]
+    fn a_doodads_visit_follows_the_tile_that_lists_it() {
+        let mut app = key_app();
+        // Facing +X from the tile's middle: row 5 is ahead, row 14 behind.
+        place_camera(&mut app, [250.0, 250.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(8, 14, &[1])], &[1]));
+        let d = spawn_map_doodad(&mut app, 1, [350.0, 250.0, 0.5]);
+        app.update();
+        assert!(reached(&app).is_empty(), "the chunk behind lists it");
+        app.insert_resource(map_facet_map(&[(8, 5, &[1])], &[1]));
+        app.update();
+        assert_eq!((reached(&app), list_of(&app)), (vec![d], vec![d]));
+        app.world_mut()
+            .resource_mut::<benilla_world::terrain_stream::FacetMap>()
+            .remove_tile(31, 31);
+        app.update();
+        assert!(list_of(&app).is_empty(), "its tile went");
+        app.insert_resource(map_facet_map(&[(8, 5, &[1])], &[1]));
+        app.update();
+        assert_eq!(list_of(&app), [d]);
+        app.world_mut().despawn(d);
+        app.update();
+        assert!(reached(&app).is_empty());
+        assert_eq!(app.world().resource::<SceneDoodads>().resident(), 0);
+    }
+
+    /// A doodad landing on the entity index of one that was linked and went is left out by its first
+    /// cull like any other.
+    #[test]
+    fn a_doodad_on_a_gone_ones_entity_index_is_left_out() {
+        let mut app = key_app();
+        place_camera(&mut app, [250.0, 250.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(8, 5, &[1]), (8, 14, &[2])], &[1, 2]));
+        let ahead = spawn_map_doodad(&mut app, 1, [350.0, 250.0, 0.5]);
+        app.update();
+        assert_eq!(list_of(&app), [ahead]);
+        app.world_mut().despawn(ahead);
+        // The next spawns come off the freed indices: take them up to the gone doodad's.
+        let behind = (0..4096)
+            .map(|_| spawn_map_doodad(&mut app, 2, [50.0, 250.0, 0.5]))
+            .find(|e| e.index() == ahead.index())
+            .expect("the index is given out again");
+        app.update();
+        let host = app.world().get::<DoodadAnimHost>(behind).unwrap();
+        assert!(!host.kept && !host.linked);
+    }
+
+    /// A building's doodads are visited by the group that lists them (`0x7998a0` from `0x79a242`):
+    /// none of a group its cull cut.
+    #[test]
+    fn a_cut_groups_doodads_are_not_visited() {
+        let (mut app, building) = exterior_group_app();
+        let prop = prop_at(&mut app, building, [60.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(reached(&app), [prop]);
+        look_along(&mut app, [-1.0, 0.0, 0.0]);
+        app.update();
+        assert!(reached(&app).is_empty(), "the group's box is behind");
+        let host = app.world().get::<DoodadAnimHost>(prop).unwrap();
+        assert!(!host.linked && !host.kept);
+    }
+
+    /// A sealed room clears the sort table (`0x79aa67`), and only the room walk (`0x799b70`) goes
+    /// over doodads: the room's own prop is kept and drawn, and a map doodad in the same view is
+    /// neither, though its sphere is on screen.
+    #[test]
+    fn a_sealed_room_draws_its_own_props_and_no_map_doodad() {
+        use benilla_world::wmo_portal::{ExteriorWindows, SortPortalView};
+        let mut app = key_app();
+        place_camera(&mut app, [250.0, 250.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(8, 5, &[1])], &[1]));
+        let room = one_group_building(&mut app, 0, [240.0, 240.0, -5.0], [270.0, 260.0, 5.0]);
+        let prop = prop_at(&mut app, room, [265.0, 250.0, 0.5]);
+        let map = spawn_map_doodad(&mut app, 1, [350.0, 250.0, 0.5]);
+        let state = |app: &App, e: Entity| {
+            let host = app.world().get::<DoodadAnimHost>(e).unwrap();
+            (host.kept, host.drawn)
+        };
+        app.update();
+        assert_eq!(state(&app, prop), (true, true));
+        assert_eq!(state(&app, map), (true, true), "open: on screen");
+        app.insert_resource(SortPortalView {
+            inside: true,
+            view_depth: -1.0,
+            ..default()
+        });
+        app.insert_resource(ExteriorWindows::Windows(Vec::new()));
+        app.update();
+        assert_eq!(state(&app, prop), (true, true), "the room's own");
+        assert_eq!(state(&app, map), (false, false), "the cleared table's");
+    }
+
+    /// A body the culls left out is marked for the shadow maps when its sphere reaches one
+    /// (`0x7bb9d0` tests the map's own box), and never with the maps off.
+    #[test]
+    fn a_body_left_out_casts_only_within_a_shadow_maps_reach() {
+        let mut app = key_app();
+        let bounds = SceneBounds {
+            bbox: [Vec3::splat(-1.0), Vec3::splat(1.0)],
+            radius: 1.0,
+        };
+        let mut body = |at: [f32; 3]| {
+            app.world_mut()
+                .spawn((
+                    GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at)),
+                    SceneAnimLinked::default(),
+                    bounds,
+                ))
+                .id()
+        };
+        let near = body([-15.0, 0.0, 0.0]);
+        let far = body([-300.0, 0.0, 0.0]);
+        let cast = |app: &App, e: Entity| {
+            assert!(!app.world().get::<SceneKept>(e).unwrap().0, "behind");
+            app.world().get::<SceneCast>(e).unwrap().0
+        };
+        app.update();
+        assert!(!cast(&app, near) && !cast(&app, far), "mode 0: no maps");
+        app.insert_resource(EntityCasts::new(4, Vec3::NEG_Y, Some(Vec3::ZERO)));
+        app.update();
+        assert!(cast(&app, near), "within the 20 yd map");
+        assert!(!cast(&app, far), "past every band that takes its size");
+        // Mode 5's 640 yd band reaches it, but takes no sphere under 10 yd; its 160 yd one is short.
+        app.insert_resource(EntityCasts::new(5, Vec3::NEG_Y, Some(Vec3::ZERO)));
+        app.update();
+        assert!(!cast(&app, far));
+        app.world_mut().get_mut::<SceneBounds>(far).unwrap().radius = 12.0;
+        app.update();
+        assert!(cast(&app, far));
+        app.insert_resource(EntityCasts::new(4, Vec3::NEG_Y, Some(Vec3::ZERO)));
+        app.update();
+        assert!(cast(&app, far), "an object is in the held bands too");
+    }
+
+    /// Two map doodads in one chunk follow the chunk's MCRF list (`0x7c6150` tail-links them in
+    /// file order, `0x799980` walks the list head to tail and `0x823f10` head-links each set
+    /// model, so the later MCRF entry fires first). `first` is spawned first, whose entity tie
+    /// would fire it first.
+    #[test]
+    fn two_map_doodads_in_one_chunk_fire_in_mcrf_order() {
+        let mut app = key_app();
+        app.insert_resource(map_facet_map(&[(15, 15, &[1, 2])], &[1, 2]));
+        let first = spawn_map_doodad(&mut app, 1, [15.0, 4.0, 0.5]);
+        let second = spawn_map_doodad(&mut app, 2, [15.0, 8.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [second, first],
+            "the later MCRF entry fires first"
+        );
+    }
+
+    /// Two map doodads in two chunks of one bucket follow the bucket list's chunk order
+    /// (`0x7d6bf0` walks the 4x4 block from `0x7b4df0`'s depth-2 split in chunk-y outer, chunk-x
+    /// inner order, `0x792d80` tail-links each chunk at `0x6ded60`, and `0x799d40` walks the list
+    /// from its head): the chunk later in the tile's quadtree walk fires first. Chunks (index_x 0,
+    /// index_y 1) and (index_x 5, index_y 0) share bucket 9; the first precedes the second in the
+    /// quadtree's block order (low-x block before high-x block of the low-y half), where a
+    /// row-major y-outer, x-inner index would put the second first.
+    #[test]
+    fn two_map_doodads_in_one_bucket_fire_in_reverse_bucket_list_order() {
+        let mut app = key_app();
+        // Facing (5, 1) gives both chunks' facing-near corners the same bucket-9 plane distance.
+        place_camera(&mut app, [162.69, 439.20, 1.0], [5.0, 1.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(0, 1, &[1]), (5, 0, &[2])], &[1, 2]));
+        // `early` is spawned first, so an entity tie would fire it first.
+        let early = spawn_map_doodad(&mut app, 1, [483.0, 516.0, 0.5]);
+        let late = spawn_map_doodad(&mut app, 2, [516.0, 350.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [late, early],
+            "the later chunk in the bucket list fires first"
+        );
+    }
+
+    /// The `$TST` fire order of map doodads `(uid, WoW point)` spawned in the given order, the
+    /// camera at `eye` looking along `dir`, over a tile whose chunks list MCRF uids as given.
+    fn mcrf_fire_order(
+        chunks: &[(u32, u32, &[u32])],
+        doodads: &[(u32, [f32; 3])],
+        eye: [f32; 3],
+        dir: [f32; 3],
+    ) -> Vec<u32> {
+        let mut app = key_app();
+        place_camera(&mut app, eye, dir);
+        let uids: Vec<u32> = doodads.iter().map(|d| d.0).collect();
+        app.insert_resource(map_facet_map(chunks, &uids));
+        let spawned: Vec<(Entity, u32)> = doodads
+            .iter()
+            .map(|&(uid, at)| (spawn_map_doodad(&mut app, uid, at), uid))
+            .collect();
+        let uid_of = |e: Entity| spawned.iter().find(|s| s.0 == e).map(|s| s.1).unwrap();
+        keys_over(&mut app, 5).into_iter().map(uid_of).collect()
+    }
+
+    /// A map doodad is bucketed by the chunk whose MCRF lists it (`0x799d40` hands each chunk's
+    /// MCRF list to `0x799980` at `0x799e3f`), not the chunk under its sphere: doodad 1 stands in
+    /// a bucket-1 chunk that lists nothing and is listed by a bucket-4 chunk, doodad 2 by a
+    /// bucket-2 chunk, so 1 is set after 2 and fires first.
+    #[test]
+    fn a_map_doodad_listed_by_a_far_chunk_takes_that_chunks_bucket() {
+        let fired = mcrf_fire_order(
+            &[(14, 15, &[]), (14, 14, &[2]), (14, 12, &[1])],
+            &[(1, [20.0, 60.0, 0.5]), (2, [60.0, 60.0, 0.5])],
+            [-40.0, 50.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        assert_eq!(fired, [1, 2], "doodad 1 takes its listing chunk's bucket 4");
+    }
+
+    /// A map doodad in view that no chunk's MCRF lists is never reached (`0x799980` walks only
+    /// the MCRF lists): it never links and fires nothing, while its chunk's listed neighbour does.
+    #[test]
+    fn a_map_doodad_its_chunk_does_not_list_never_links() {
+        let mut app = key_app();
+        place_camera(&mut app, [-40.0, 50.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(14, 15, &[2])], &[1, 2]));
+        let unlisted = spawn_map_doodad(&mut app, 1, [20.0, 60.0, 0.5]);
+        let listed = spawn_map_doodad(&mut app, 2, [20.0, 55.0, 0.5]);
+        let fired = keys_over(&mut app, 5);
+        assert!(
+            fired.contains(&listed),
+            "the listed doodad fires: {fired:?}"
+        );
+        assert!(!fired.contains(&unlisted), "the unlisted one never fires");
+        assert!(!list_of(&app).contains(&unlisted), "and never links");
+    }
+
+    /// A chunk reaches its MCRF doodads only when its box passes the frustum (`0x799df5`, reject
+    /// `0x799dfc`): a doodad in view listed only by a chunk behind the camera is not reached.
+    #[test]
+    fn a_map_doodad_listed_only_by_a_chunk_behind_the_camera_is_not_reached() {
+        let mut app = key_app();
+        place_camera(&mut app, [90.0, 60.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(14, 15, &[1]), (14, 11, &[2])], &[1, 2]));
+        let behind = spawn_map_doodad(&mut app, 1, [150.0, 60.0, 0.5]);
+        let ahead = spawn_map_doodad(&mut app, 2, [150.0, 70.0, 0.5]);
+        let fired = keys_over(&mut app, 5);
+        assert!(
+            fired.contains(&ahead),
+            "the in-view chunk's doodad fires: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&behind),
+            "the culled chunk's doodad never fires"
+        );
+        assert!(!list_of(&app).contains(&behind), "and never links");
+    }
+
+    /// A map doodad two visible chunks list is culled by the first one the walk reaches, the
+    /// nearer bucket (`0x79a7f0` walks buckets ascending; the stamp at `0x7999dc`/`0x7999f5` lets
+    /// later chunks skip it): doodad 1, listed first by a bucket-4 chunk and then by a bucket-2
+    /// one, is set in bucket 2 before doodad 2's bucket 3, so 2 fires first.
+    #[test]
+    fn a_map_doodad_two_chunks_list_takes_the_nearer_chunks_bucket() {
+        let fired = mcrf_fire_order(
+            &[(14, 12, &[1]), (14, 13, &[2]), (14, 14, &[1])],
+            &[(1, [20.0, 60.0, 0.5]), (2, [60.0, 60.0, 0.5])],
+            [-40.0, 50.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        assert_eq!(fired, [2, 1], "doodad 1 is set from its bucket-2 chunk");
+    }
+
+    /// One chunk's doodads are set in its MCRF order (`0x799980` walks the list `0x7c6150`
+    /// tail-linked in file order), so the later entry fires first, whichever entity is older.
+    #[test]
+    fn one_chunks_doodads_fire_in_reverse_mcrf_order_whatever_the_spawn_order() {
+        for doodads in [
+            [(1, [20.0, 60.0, 0.5]), (2, [20.0, 40.0, 0.5])],
+            [(2, [20.0, 40.0, 0.5]), (1, [20.0, 60.0, 0.5])],
+        ] {
+            let fired = mcrf_fire_order(
+                &[(14, 15, &[2, 1])],
+                &doodads,
+                [-40.0, 50.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            assert_eq!(
+                fired,
+                [1, 2],
+                "MCRF [2, 1] sets 2 then 1 (spawned {doodads:?})"
+            );
+        }
+    }
+
+    /// Chunks in one bucket are set in the order the tile walk adds them (`0x792d80` tail-links
+    /// at `0x792de6`, `0x799d40` walks from the head): `0x7b4df0` visits the high-y half's
+    /// high-x quadrant before its low-x one, so chunk (8, 8) is set before (0, 8) and the
+    /// doodad of (0, 8) fires first.
+    #[test]
+    fn one_buckets_chunks_follow_the_tile_walks_quadrant_order() {
+        for doodads in [
+            [(1, [250.0, 510.0, 0.5]), (2, [250.0, 250.0, 0.5])],
+            [(2, [250.0, 250.0, 0.5]), (1, [250.0, 510.0, 0.5])],
+        ] {
+            let fired = mcrf_fire_order(
+                &[(0, 8, &[1]), (8, 8, &[2])],
+                &doodads,
+                [-110.0, 380.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            assert_eq!(
+                fired,
+                [1, 2],
+                "chunk (8, 8) is set first (spawned {doodads:?})"
+            );
+        }
+    }
+
+    /// Within a 4x4 block the walk runs chunk y outer and chunk x inner (`0x7d6c10`/`0x7d6d04`
+    /// outer, `0x7d6c30`/`0x7d6cf5` inner): chunks (1, 0) and (0, 1) in one bucket are set
+    /// (1, 0) first, so the doodad of (0, 1) fires first.
+    #[test]
+    fn one_buckets_chunks_in_a_block_follow_chunk_y_then_chunk_x() {
+        for doodads in [
+            [(1, [485.0, 515.0, 0.5]), (2, [515.0, 485.0, 0.5])],
+            [(2, [515.0, 485.0, 0.5]), (1, [485.0, 515.0, 0.5])],
+        ] {
+            let fired = mcrf_fire_order(
+                &[(0, 1, &[1]), (1, 0, &[2])],
+                &doodads,
+                [300.0, 300.0, 1.0],
+                [1.0, 1.0, 0.0],
+            );
+            assert_eq!(
+                fired,
+                [1, 2],
+                "chunk (1, 0) is set first (spawned {doodads:?})"
+            );
+        }
+    }
+
+    /// A tile still waiting on its models carries its chunks' MCRF lists from the tile load
+    /// (`0x7c6150` builds the lists with the chunk): its listed doodad is reached through the
+    /// pending chunk's terrain box.
+    #[test]
+    fn a_pending_tiles_mcrf_list_reaches_its_doodad() {
+        let mut app = key_app();
+        place_camera(&mut app, [-40.0, 50.0, 1.0], [1.0, 0.0, 0.0]);
+        let mut map = benilla_world::terrain_stream::FacetMap::new(false, |_, _| true);
+        map.set_pending_boxes(
+            31,
+            31,
+            &[ref_chunk(14, 15, vec![0.0; 145], vec![1], Vec::new())],
+        );
+        app.insert_resource(map);
+        let doodad = spawn_map_doodad(&mut app, 1, [20.0, 60.0, 0.5]);
+        assert!(
+            keys_over(&mut app, 5).contains(&doodad),
+            "the pending chunk's MCRF list reaches it"
+        );
+        assert_eq!(list_of(&app), [doodad], "and it links");
+    }
+
+    /// The tile walk adds a chunk only when its 4x4 block rect overlaps the frustum corners'
+    /// chunk rect (`0x7d6ccc` -> `0x7d6690`, the bounding box of the frustum corners converted at
+    /// `0x7959cb`-`0x795a42`): chunk (12, 12) sits one 4x4 block past the frustum's chunk-X edge
+    /// though its box still passes the per-plane frustum test at the cone's far corner. Its
+    /// listed doodad is not reached; the in-rect control chunk (0, 12) is.
+    #[test]
+    fn a_map_doodad_in_a_chunk_block_outside_the_frustum_chunk_rect_is_not_reached() {
+        let mut app = key_app();
+        place_camera(&mut app, [-669.0, 928.0, 0.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_map(&[(0, 12, &[1]), (12, 12, &[2])], &[1, 2]));
+        let control = spawn_map_doodad(&mut app, 1, [-600.0, 928.0, 0.0]);
+        let beyond = spawn_map_doodad(&mut app, 2, [-600.0, 928.0, 10.0]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [control],
+            "the control chunk's doodad fires; the block past the frustum rect does not (beyond {beyond:?})"
+        );
+        assert_eq!(
+            list_of(&app),
+            [control],
+            "the doodad of the block past the frustum rect is not reached"
+        );
+    }
+
+    /// Two same-bucket chunks in two tiles follow the areas' distance order (`0x7b5950`: each
+    /// area's bounds `[area+0x24]` to the point at `0xcd7778`/`0xcd777c` at `0x7b5ae3`, sorted
+    /// nearest first at `0x7b5b4c` by `0x7b47f0`, walked at `0x7b5c41` into `0x7b4df0`), not the
+    /// tile index: chunk (index_x 15, index_y 2) of tile (31, 31) and chunk (index_x 0, index_y
+    /// 2) of tile (32, 31) share bucket 4, and moving the camera across the tiles' shared edge
+    /// makes either area the nearer one. The farther area's chunk is set later, so its doodad
+    /// fires first.
+    #[test]
+    fn two_same_bucket_chunks_in_two_tiles_follow_the_nearer_area() {
+        let fired = |cam_y: f32| {
+            let mut app = key_app();
+            place_camera(&mut app, [300.0, cam_y, 1.0], [1.0, 0.0, 0.0]);
+            app.insert_resource(map_facet_tiles(
+                &[(31, 31, &[(15, 2, &[1])]), (32, 31, &[(0, 2, &[2])])],
+                &[1, 2],
+            ));
+            let one = spawn_map_doodad(&mut app, 1, [450.0, 10.0, 0.5]);
+            let two = spawn_map_doodad(&mut app, 2, [450.0, -10.0, 0.5]);
+            keys_over(&mut app, 5)
+                .into_iter()
+                .map(|e| {
+                    if e == one {
+                        1
+                    } else {
+                        assert_eq!(e, two);
+                        2
+                    }
+                })
+                .collect::<Vec<u32>>()
+        };
+        assert_eq!(
+            fired(-50.0),
+            [1, 2],
+            "tile (32, 31) is nearer: its chunk is set first, so tile (31, 31)'s doodad fires first"
+        );
+        assert_eq!(
+            fired(50.0),
+            [2, 1],
+            "tile (31, 31) is nearer: its chunk is set first, so tile (32, 31)'s doodad fires first"
+        );
+    }
+
+    /// The areas' distance order measures from the area of interest (`0x780860`), the position
+    /// of the unit the camera follows (`0x74b620` -> `0x7815c0`), not the camera: with the camera
+    /// nearer tile (31, 31) and the followed body nearer tile (32, 31), tile (32, 31)'s chunk is
+    /// set first, so tile (31, 31)'s doodad fires first.
+    #[test]
+    fn the_area_order_measures_from_the_followed_body_not_the_camera() {
+        let mut app = key_app();
+        place_camera(&mut app, [300.0, 50.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(benilla_world::terrain_stream::ViewFocus::body(
+            [300.0, -50.0, 1.0],
+            true,
+        ));
+        app.insert_resource(map_facet_tiles(
+            &[(31, 31, &[(15, 2, &[1])]), (32, 31, &[(0, 2, &[2])])],
+            &[1, 2],
+        ));
+        let one = spawn_map_doodad(&mut app, 1, [450.0, 10.0, 0.5]);
+        let two = spawn_map_doodad(&mut app, 2, [450.0, -10.0, 0.5]);
+        assert_eq!(
+            keys_over(&mut app, 5),
+            [one, two],
+            "the body's nearer area (32, 31) is walked first, whatever the camera's"
+        );
+    }
+
+    /// A map doodad listed by chunks in two tiles in one bucket takes the nearer area's chunk
+    /// (`0x7b5950` orders the areas, `0x7b4df0` walks each area's chunks): chunks of tile (32, 31)
+    /// list doodad 1 at quadtree rank 9 and doodad 2 at rank 8 while tile (31, 31) also lists
+    /// doodad 1, and the camera sits nearer tile (32, 31). Taking tile (31, 31)'s chunk would set
+    /// doodad 1 before doodad 2 and fire 2 first; the nearer area's chunk sets 1 after 2.
+    #[test]
+    fn a_two_tile_doodad_takes_the_nearer_areas_chunk() {
+        let mut app = key_app();
+        place_camera(&mut app, [300.0, -50.0, 1.0], [1.0, 0.0, 0.0]);
+        app.insert_resource(map_facet_tiles(
+            &[
+                (31, 31, &[(15, 2, &[1])]),
+                (32, 31, &[(0, 2, &[2]), (1, 2, &[1])]),
+            ],
+            &[1, 2],
+        ));
+        let one = spawn_map_doodad(&mut app, 1, [450.0, -50.0, 0.5]);
+        let two = spawn_map_doodad(&mut app, 2, [450.0, -10.0, 0.5]);
+        let fired: Vec<u32> = keys_over(&mut app, 5)
+            .into_iter()
+            .map(|e| {
+                if e == one {
+                    1
+                } else {
+                    assert_eq!(e, two);
+                    2
+                }
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            [1, 2],
+            "doodad 1 takes tile (32, 31)'s rank-9 chunk, set after doodad 2's rank-8 chunk"
+        );
+    }
+
+    /// A map doodad host of the scaffold's chunk grid at a WoW point, its player running node 0
+    /// held at seek 0.75, born parked as at spawn.
+    fn spawn_chunk_doodad(app: &mut App, at: [f32; 3]) -> Entity {
+        use bevy::animation::graph::AnimationNodeIndex;
+        let node = AnimationNodeIndex::new(0);
+        let center = benilla_assets::coords::wow_to_bevy(at);
+        let mut player = AnimationPlayer::default();
+        player.play(node).repeat().seek_to(0.75);
+        app.world_mut()
+            .spawn((
+                DoodadAnimHost::staged_map(0.5, center, Some((node, 1.0)), 0.0, false)
+                    .with_box_size(2.0),
+                clip_anims(0, 0.5),
+                player,
+                GlobalTransform::from_translation(center),
+            ))
+            .id()
+    }
+
+    /// A host's gate state (animating, parked, running clips) and its player's seek.
+    fn gate_state(app: &App, host: Entity) -> ((bool, bool, usize), f32) {
+        let seek = app
+            .world()
+            .entity(host)
+            .get::<AnimationPlayer>()
+            .unwrap()
+            .animation(bevy::animation::graph::AnimationNodeIndex::new(0))
+            .map_or(-1.0, |a| a.seek_time());
+        (anim_state(app, host), seek)
+    }
+
+    /// The `$TST` keys fired since `cursor`, by host.
+    fn keys_since(
+        app: &App,
+        cursor: &mut bevy::ecs::message::MessageCursor<AnimSoundEvent>,
+    ) -> Vec<Entity> {
+        let messages = app.world().resource::<Messages<AnimSoundEvent>>();
+        cursor
+            .read(messages)
+            .filter(|ev| &ev.ident == b"$TST")
+            .map(|ev| ev.entity)
+            .collect()
+    }
+
+    /// Straight behind the camera, a chunk doodad the frustum rejects within 10 yd keeps its run
+    /// and fires its keys; one beyond 10 yd stops on the same frame and fires nothing (`0x799a79`
+    /// -> `0x799aab` set / `0x799a8c` stop, before the time advance `0x81c9c0` at `0x79ac08`).
+    #[test]
+    fn a_chunk_doodad_straight_behind_the_camera_animates_within_ten_yards_only() {
+        let mut app = key_app();
+        let near = spawn_chunk_doodad(&mut app, [-6.0, 0.0, 0.0]);
+        let far = spawn_chunk_doodad(&mut app, [-16.0, 0.0, 0.0]);
+        // Facing −X from x = −1: both in view, both set.
+        place_camera(&mut app, [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "near in view");
+        assert_eq!(anim_state(&app, far), (true, false, 1), "far in view");
+        for e in [near, far] {
+            app.world_mut()
+                .get_mut::<AnimationPlayer>(e)
+                .unwrap()
+                .animation_mut(bevy::animation::graph::AnimationNodeIndex::new(0))
+                .unwrap()
+                .seek_to(0.75);
+        }
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Turn to +X: the chunk box still holds the eye, both spheres sit behind it, 5 and 15 yd.
+        place_camera(&mut app, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(
+            gate_state(&app, near),
+            ((true, false, 1), 0.75),
+            "5 yd behind: the same run, never stopped or reseeked"
+        );
+        assert_eq!(
+            anim_state(&app, far),
+            (false, true, 0),
+            "15 yd behind: stopped and parked on the turning frame itself"
+        );
+        let mut fired = keys_since(&app, &mut cursor);
+        for _ in 0..6 {
+            app.update();
+            assert_eq!(gate_state(&app, near), ((true, false, 1), 0.75));
+            assert_eq!(anim_state(&app, far), (false, true, 0));
+            fired.extend(keys_since(&app, &mut cursor));
+        }
+        assert!(
+            fired.contains(&near),
+            "5 yd behind fires its key: {fired:?}"
+        );
+        assert!(
+            !fired.contains(&far),
+            "15 yd behind fires nothing: {fired:?}"
+        );
+    }
+
+    /// A model no cull reaches is not set this frame: the animate drains the list every frame
+    /// (`0x821c09`-`0x821c28`), so a linked doodad unlinks and stops, and a stopped one stays
+    /// stopped and fires nothing.
+    #[test]
+    fn an_unreached_doodad_leaves_the_list_and_stops() {
+        let mut app = key_app();
+        let near = spawn_chunk_doodad(&mut app, [-6.0, 0.0, 0.0]);
+        let far = spawn_chunk_doodad(&mut app, [-16.0, 0.0, 0.0]);
+        place_camera(&mut app, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        app.update();
+        assert_eq!(anim_state(&app, near), (true, false, 1), "set within 10 yd");
+        assert_eq!(anim_state(&app, far), (false, true, 0), "stopped beyond");
+        let mut cursor = app
+            .world()
+            .resource::<Messages<AnimSoundEvent>>()
+            .get_cursor_current();
+        // Step forward to x = 5: the chunk box (x ≤ 0) leaves the view, so no cull reaches either.
+        place_camera(&mut app, [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let mut fired = Vec::new();
+        for _ in 0..6 {
+            app.update();
+            assert_eq!(
+                anim_state(&app, near),
+                (false, true, 0),
+                "unreached at 11 yd: unlinked, stopped and parked"
+            );
+            assert_eq!(
+                anim_state(&app, far),
+                (false, true, 0),
+                "unreached: still stopped"
+            );
+            fired.extend(keys_since(&app, &mut cursor));
+        }
+        assert!(fired.is_empty(), "no unreached doodad fires: {fired:?}");
+    }
 }
+
+#[cfg(test)]
+#[path = "scene_keys_1800_tests.rs"]
+mod tests_1800;
+
+#[cfg(test)]
+#[path = "scene_keys_link_tests.rs"]
+mod link_tests;
+
+#[cfg(test)]
+#[path = "scene_keys_attached_tests.rs"]
+mod attached_tests;

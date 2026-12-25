@@ -186,7 +186,7 @@ pub(crate) fn drive_fx_view(
             time.elapsed_secs(),
             true, // planted at a world point: ground quads decal onto the terrain
             // No host model in a preview, so the pool keeps the drain.
-            EffectHost { parent: None },
+            EffectHost::default(),
             // `WOW_FX_HOLD=1` shows the persistent lifecycle (birth then `Hold`); otherwise a
             // one-shot, reaped by the span clock above.
             Some(if req.hold {

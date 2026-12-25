@@ -180,10 +180,10 @@ pub(super) fn setup_sun(
         // One material per patch, not per texture: each patch has its own transparency weight.
         let tex_white = world_assets
             .as_mut()
-            .and_then(|a| a.texture("Environments\\Stars\\Stars.blp", (true, true), &mut images));
+            .map(|a| a.texture("Environments\\Stars\\Stars.blp", (true, true), &mut images));
         let tex_blue = world_assets
             .as_mut()
-            .and_then(|a| a.texture("Environments\\Stars\\Stars2.blp", (true, true), &mut images));
+            .map(|a| a.texture("Environments\\Stars\\Stars2.blp", (true, true), &mut images));
         for sub in &subs {
             let positions: Vec<[f32; 3]> = sub
                 .positions

@@ -103,7 +103,8 @@ impl PluginGroup for WorldPlugins {
             // The WMO portal PVS: groups reachable from the camera's, applied by `model_render`.
             .add(crate::wmo_portal::WmoPortalPlugin)
             // From inside a building, the exterior draws only through the flood's portal windows.
-            .add(crate::exterior_cull::ExteriorCullPlugin)
+            // What each view draws, filled from the culls' answers in place of Bevy's passes.
+            .add(crate::scene_draw::plugin)
             // Doodad animation: placed M2s loop their first and global sequences while drawn.
             .add(crate::doodad_anim::DoodadAnimPlugin)
             // Ground clutter: the catalog and per-chunk build; the active streamer scatters.
@@ -131,7 +132,7 @@ impl PluginGroup for WorldPlugins {
 /// Any of Bevy's own lights.
 type BevyLight = Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>;
 
-/// Whether any Bevy light exists, the gate on Bevy's light-visibility pass.
+/// Whether any Bevy light exists, the gate on the casters' fill.
 fn bevy_light_exists(lights: Query<(), BevyLight>) -> bool {
     !lights.is_empty()
 }
@@ -164,10 +165,9 @@ impl Plugin for WorldFoundation {
                     .in_set(bevy::app::AnimationSystems)
                     .before(bevy::transform::TransformSystems::Propagate),
             );
-        // Bevy's light visibility serves its shadow maps, and the world spawns no Bevy light (its
-        // lights are `WorldPointLight`s on the reference's model). With none, the pass still
-        // queues a fresh `ViewVisibility` query state every frame (~0.1 ms matching this world's
-        // archetypes), so it waits for a light.
+        // The casters' fill serves the shadow maps, and the world spawns no Bevy light (its
+        // lights are `WorldPointLight`s on the reference's model). With none, there is nothing
+        // to fill, so it waits for a light.
         app.configure_sets(
             PostUpdate,
             bevy::light::SimulationLightSystems::CheckLightVisibility.run_if(bevy_light_exists),
@@ -227,10 +227,6 @@ impl Plugin for WorldFoundation {
         app.insert_resource(bevy::transform::systems::StaticTransformOptimizations::enabled());
         // The retained static-world pass; `WOW_STATIC_GX=0` opts out, registering nothing.
         app.add_plugins(crate::static_gx::StaticGxPlugin);
-        // `WOW_MERGE_CENSUS=1`: the merge census printer.
-        if crate::static_merge::census_enabled() {
-            app.add_systems(bevy::app::Update, crate::static_merge::log_merge_census);
-        }
         // `WOW_UPLOAD_BUDGET=<MB>`: cap the per-frame GPU upload of meshes and images (bevy's
         // `RenderAssetBytesPerFrame`, unlimited by default), a measurement lever.
         if let Some(mb) = std::env::var("WOW_UPLOAD_BUDGET")
@@ -259,5 +255,6 @@ impl Plugin for WorldFoundation {
             bevy::pbr::update_mesh_previous_global_transforms,
             bevy::ecs::schedule::ScheduleCleanupPolicy::RemoveSetAndSystems,
         );
+        crate::scene_draw::drop_bevy_passes(app);
     }
 }

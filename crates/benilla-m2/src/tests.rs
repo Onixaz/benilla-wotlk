@@ -73,6 +73,61 @@ fn sequences_take_consecutive_bands() {
     assert_eq!(m.sequences[0].variation_next, -1);
 }
 
+/// Sequences claiming some 35 days, one keyed at `0xffff8080`: their bands are cut at 2^24 ms, so
+/// every band keeps its place and no key time wraps back among the first sequence's keys.
+#[test]
+fn a_junk_sequence_length_cannot_wrap_the_timeline() {
+    const JUNK: u32 = 3_036_630_667;
+    const CUT: u32 = 1 << 24;
+    let mut m = empty();
+    m.array(
+        h::SEQUENCES,
+        3,
+        &[
+            sequence(0, 100, IN_FILE),
+            sequence(61, JUNK, IN_FILE),
+            sequence(62, JUNK, IN_FILE),
+        ]
+        .concat(),
+    );
+    let t = m.track(
+        1,
+        0xffff,
+        &[
+            &[
+                (0, floats(&[1.0, 0.0, 0.0])),
+                (100, floats(&[2.0, 0.0, 0.0])),
+            ],
+            &[
+                (0, floats(&[5.0, 0.0, 0.0])),
+                (0xffff_8080, floats(&[9.0, 0.0, 0.0])),
+            ],
+            &[(50, floats(&[7.0, 0.0, 0.0]))],
+        ],
+    );
+    let (r, sc) = (m.no_track(), m.no_track());
+    let bone = fixture::bone(-1, 0, [0.0; 3], [&t, &r, &sc]);
+    m.array(h::BONES, 1, &bone);
+    let model = parse(&m).unwrap();
+
+    let bands: Vec<(u32, u32)> = model.sequences.iter().map(|s| (s.start, s.end)).collect();
+    assert_eq!(
+        bands,
+        vec![(0, 100), (101, 101 + CUT), (102 + CUT, 102 + 2 * CUT)]
+    );
+    let keys = &model.bones[0].translation.keys;
+    assert!(
+        keys.windows(2).all(|w| w[0].0 <= w[1].0),
+        "key times stay in order: {keys:?}"
+    );
+    assert_eq!(keys[..2], [(0, [1.0, 0.0, 0.0]), (100, [2.0, 0.0, 0.0])]);
+    assert!(
+        model.dropped.iter().any(|d| d.contains("1 keys past")),
+        "{:?}",
+        model.dropped
+    );
+}
+
 #[test]
 fn a_band_holds_its_end_keys_and_an_empty_one_takes_the_default() {
     let m = parse(&two_sequence_model()).unwrap();
@@ -266,6 +321,53 @@ fn texture_transform_tracks_and_lookups_decode() {
     assert_eq!(model.texture_transform_lookup, vec![0]);
     assert_eq!(model.texture_unit_lookup, vec![0]);
     assert_eq!(model.transparency_lookup, vec![0, 1, 2, 3]);
+}
+
+/// One past the texture-unit lookup is the file's next word, as the client reads it unchecked
+/// (`0x836a5e`): a zero there is the first UV set, not the sphere map. Further out, past the
+/// file's end or past an empty table (`0x835e2e`), is unreadable.
+#[test]
+fn a_texture_unit_one_past_its_table_is_the_files_next_word() {
+    let mut m = empty();
+    m.array(h::TEXTURE_UNIT_LOOKUP, 1, &fixture::shorts(&[0xffff, 0]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.texture_unit_lookup, vec![0xffff]);
+    assert_eq!(model.texture_unit(0), Some(0xffff));
+    assert_eq!(model.texture_unit(1), Some(0));
+    assert_eq!(model.texture_unit(2), None);
+
+    let mut m = empty();
+    m.array(h::TEXTURE_UNIT_LOOKUP, 1, &fixture::shorts(&[1]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.texture_unit(1), None, "the table ends the file");
+
+    let mut m = empty();
+    m.array(h::TEXTURE_UNIT_LOOKUP, 0, &fixture::shorts(&[0]));
+    let model = parse(&m).unwrap();
+    assert_eq!(
+        model.texture_unit(0),
+        None,
+        "an empty table has no word past it"
+    );
+}
+
+/// The texture lookup is read unchecked too (`0x81f4f5`), any distance past its end. Reforged's
+/// `KristallSpider.m2` has two entries and batches on 3 and 4, where its file holds 2 and 3.
+#[test]
+fn a_texture_index_past_its_table_is_the_files_word_there() {
+    let mut m = empty();
+    m.array(h::TEXTURE_LOOKUP, 2, &fixture::shorts(&[2, 3, 7, 2, 3]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.raw_data.texture_lookup_table, vec![2, 3]);
+    assert_eq!(model.texture_index(1), Some(3));
+    assert_eq!(model.texture_index(3), Some(2));
+    assert_eq!(model.texture_index(4), Some(3));
+    assert_eq!(model.texture_index(5), None, "past the file's end");
+
+    let mut m = empty();
+    m.array(h::TEXTURE_LOOKUP, 0, &fixture::shorts(&[0]));
+    let model = parse(&m).unwrap();
+    assert_eq!(model.texture_index(0), None, "an empty table");
 }
 
 fn attachment_record(id: u32, bone: u16, position: [f32; 3]) -> Vec<u8> {
@@ -543,6 +645,42 @@ fn lights_read_their_seven_tracks() {
     assert!(l.ambient_color.keys.is_empty());
 }
 
+/// A light track's empty array reads its default, visible for the visibility (`0x830448`), and a
+/// one-array track reaches every sequence (`0x82b0bb`).
+#[test]
+fn a_light_tracks_empty_array_reads_its_default() {
+    let mut m = empty();
+    m.array(
+        h::SEQUENCES,
+        2,
+        &[sequence(0, 100, IN_FILE), sequence(1, 100, IN_FILE)].concat(),
+    );
+    let mut rec = 1u16.to_le_bytes().to_vec();
+    rec.extend_from_slice(&(-1i16).to_le_bytes());
+    rec.extend(floats(&[0.0; 3]));
+    let intensity = m.track(0, 0xffff, &[&[(0, floats(&[1.5]))]]);
+    let visible = m.track(0, 0xffff, &[&[(0, vec![0])], &[]]);
+    rec.extend(m.no_track());
+    rec.extend(m.no_track());
+    rec.extend(m.no_track());
+    rec.extend(intensity);
+    rec.extend(m.no_track());
+    rec.extend(m.no_track());
+    rec.extend(visible);
+    m.array(h::LIGHTS, 1, &rec);
+    let model = parse(&m).unwrap();
+    let l = &model.lights[0];
+    let (lo, hi) = l.visibility.ranges[1];
+    assert_eq!(lo, hi, "the empty array is one padded key");
+    assert_eq!(l.visibility.keys[lo as usize].1, 1.0);
+    let (lo, _) = l.diffuse_intensity.ranges[1];
+    assert_eq!(l.diffuse_intensity.keys[lo as usize].1, 1.5);
+    assert!(
+        l.diffuse_color.keys.is_empty(),
+        "a track with no arrays keeps no keys"
+    );
+}
+
 #[test]
 fn combiner_ops_are_read_under_flag_8_alone() {
     let mut m = empty();
@@ -625,4 +763,71 @@ fn a_sequence_lookup_probes_quadratically_from_the_last_slot() {
     // A full table without the id ends instead of spinning.
     let full = [0u16; 7];
     assert_eq!(find_sequence_slot(&full, &s, 10), None);
+}
+
+/// A texture's filename is read to its NUL, not to its count, which only gates it: a count above 1
+/// is a name however short of its NUL, 0 or 1 is none (`0x83ce01`).
+#[test]
+fn a_texture_name_reads_to_its_nul_whatever_its_count() {
+    let mut m = empty();
+    let names: [(&[u8], usize); 4] = [
+        (b"sky\\full.blp\0", 13),
+        (b"sky\\short.blp\0", 12),
+        (b"sky\\none.blp\0", 0),
+        (b"sky\\one.blp\0", 1),
+    ];
+    let mut recs = Vec::new();
+    for (name, count) in names {
+        let ofs = m.data(name);
+        recs.extend_from_slice(&0u32.to_le_bytes());
+        recs.extend_from_slice(&3u32.to_le_bytes());
+        recs.extend_from_slice(&(count as u32).to_le_bytes());
+        recs.extend_from_slice(&ofs.to_le_bytes());
+    }
+    m.array(h::TEXTURES, 4, &recs);
+    let model = parse(&m).unwrap();
+    let got: Vec<String> = model
+        .textures
+        .iter()
+        .map(|t| t.filename.string.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(got, ["sky\\full.blp", "sky\\short.blp", "", ""]);
+}
+
+/// The load opens a BLP whatever the name's extension (`0x4b51c0`, `0x4b8be0`): bytes past the
+/// last dot go, as Project Reforged's `Environments\Stars\Fiord.m2` (patch-E.MPQ) ends
+/// `sky_horizont.blp` with `\r\n` before its NUL, and a name without an extension gains one.
+#[test]
+fn a_texture_name_opens_its_blp() {
+    let mut m = empty();
+    let names: [&[u8]; 4] = [
+        b"sky\\horizont.blp\r\n\0",
+        b"sky\\high.blp\r\0",
+        b"item\\quiver.tga\0",
+        b"dir.v2\\plain\0",
+    ];
+    let mut recs = Vec::new();
+    for name in names {
+        let ofs = m.data(name);
+        recs.extend_from_slice(&0u32.to_le_bytes());
+        recs.extend_from_slice(&3u32.to_le_bytes());
+        recs.extend_from_slice(&(name.len() as u32 - 1).to_le_bytes());
+        recs.extend_from_slice(&ofs.to_le_bytes());
+    }
+    m.array(h::TEXTURES, 4, &recs);
+    let model = parse(&m).unwrap();
+    let got: Vec<String> = model
+        .textures
+        .iter()
+        .map(|t| t.filename.string.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "sky\\horizont.blp",
+            "sky\\high.blp",
+            "item\\quiver.blp",
+            "dir.v2\\plain.blp"
+        ]
+    );
 }

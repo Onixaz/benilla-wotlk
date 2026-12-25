@@ -3,9 +3,9 @@
 //! The reference arms a doodad at load (bone 0, animation id 0, `linkFlag=1`) and re-arms it every
 //! play-window with a fresh weighted variation: the watchdog fires on `now ≥ windowHi` and runs the
 //! callback the doodad arm installed at `[model+0x70]`, which re-arms with `variationIdx = -1`.
-//! Global sequences loop with no arming. The walk advances only the models the doodad drain links
-//! each frame from the drawn and faded set, and sampling is clock-indexed
-//! (`cursor = clock − startOffset`), so pausing drifts nothing.
+//! Global sequences loop with no arming. The scene culls link each model they set animating
+//! (`0x823f10`) in the animate list and the walk advances only the linked models; sampling is
+//! clock-indexed (`cursor = clock − startOffset`), so pausing drifts nothing.
 
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::app::AnimationSystems;
@@ -19,8 +19,10 @@ use crate::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
 use crate::vis_chain::VisChainOnly;
 
 mod lazy;
-mod mat_anim;
+mod light_anim;
+pub(crate) mod mat_anim;
 pub(crate) use lazy::{LazyRig, SkinnedTwin};
+pub use light_anim::{sample_light_anims, LightAnimClock};
 use mat_anim::tick_anim_materials;
 pub use mat_anim::{
     playing_seq, register_entity_uv, register_fx_uv, register_tint, sample_mat_anim, AnimMatPart,
@@ -264,15 +266,17 @@ pub fn spawn_anim_host(
     })
 }
 
-/// The anim root of one animated placement: the draw gate's state and what to re-arm on resume.
-/// It despawns with its tile, its bone anchors with it.
+/// The anim root of one animated placement: the gate's state and what to re-arm on resume.
+/// It despawns with its tile, its bone anchors with it. A static placement that only carries
+/// emitters or ribbons gets one too, so every map doodad takes the scene culls' verdict
+/// (`0x799a79` -> `0x799aab`/`0x799a8c`).
 #[derive(Component)]
+#[component(on_add = crate::scene_doodads::host_lands, on_remove = crate::scene_doodads::host_goes)]
 pub struct DoodadAnimHost {
-    /// The placement's skinned submeshes; animation runs while any of them is drawn.
+    /// The placement's skinned submeshes, which take the host's cull verdict.
     pub(crate) meshes: Vec<Entity>,
-    /// The draw-set gate of a meshless (particles-only) host: the [`crate::particles::EmitterFade`]
-    /// its emitters, ribbons and lights were built with, so they freeze together. It carries the
-    /// prop's building (instance and room), without which a sealed room would park its own props.
+    /// What the culls test: the placement's sphere and fade, with the prop's building (instance and
+    /// room). The same [`crate::particles::EmitterFade`] its emitters were built with.
     pub(crate) fade: crate::particles::EmitterFade,
     /// The armed clip's graph node and duration (secs); `None` on the gseq-only tier.
     pub(crate) clip: Option<(AnimationNodeIndex, f32)>,
@@ -284,9 +288,20 @@ pub struct DoodadAnimHost {
     pub(crate) window_hi: f32,
     /// The animation id to re-roll over; `None` on the gseq-only tier, which has no window.
     pub(crate) anim_id: Option<u16>,
-    /// Whether the host was ticking last frame (edge-triggered pause/resume).
+    /// Whether this frame's culls set this host in the animate list (`0x823f10` with 1), written
+    /// each frame: the animate drains the list at the frame's end (`0x821c09`-`0x821c28`), so a
+    /// host no cull sets is unlinked.
+    pub linked: bool,
+    /// The [`crate::scene_list::SceneKept`] last left on the batches; they are born kept.
+    pub kept: bool,
+    /// Whether the host's animation is ticking: the animate list's verdict, or the draw set for a
+    /// prop riding a mover. The gate applies [`Self::linked`] as an edge to it.
     pub active: bool,
-    /// `Time::elapsed_secs` when `active` last went false: the reaper demotes the longest-parked.
+    /// Whether the last gate found the host drawn: kept by the culls, or in the draw set for a prop
+    /// riding a mover. The lazy-rig promote, the reaper and the palette census read it.
+    pub drawn: bool,
+    /// `Time::elapsed_secs` when `active` last went false or the host left the draw set: the
+    /// reaper demotes the longest-undrawn.
     pub(crate) parked_at: f32,
     /// The clip a [`HostSequence`] change is blending out of; `None` outside a blend.
     pub(crate) fade_out: Option<SequenceFade>,
@@ -332,12 +347,12 @@ fn apply_host_sequence(
     }
 }
 
-/// On the anim root of a prop that rides a moving entity (a transport's cargo): the draw gate's
-/// sphere in the root's model frame, placed through the root's propagated world each frame. Such a
-/// prop bakes no world point, so its [`DoodadAnimHost::fade`] is only host-relative there.
+/// On the anim root of a prop that rides a moving entity (a transport's cargo): the gate's sphere
+/// in the root's model frame, placed through the root's propagated world each frame. Such a prop
+/// bakes no world point, so its [`DoodadAnimHost::fade`] is only host-relative there.
 #[derive(Component, Clone, Copy, Debug)]
 #[component(storage = "SparseSet")]
-pub(crate) struct MoverGate {
+pub struct MoverGate {
     /// The model-space bound centre the fade sphere is built around.
     pub(crate) center: Vec3,
     /// The model-space sphere radius, before any placement scale.
@@ -356,6 +371,98 @@ impl MoverGate {
 }
 
 impl DoodadAnimHost {
+    /// The placement's batches.
+    pub fn batches(&self) -> &[Entity] {
+        &self.meshes
+    }
+
+    /// A synthetic host with its rooms and clip set directly, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn staged(
+        radius: f32,
+        center: Vec3,
+        instance: Entity,
+        groups: &[u16],
+        clip: Option<(AnimationNodeIndex, f32)>,
+        armed_at: f32,
+        active: bool,
+    ) -> Self {
+        let mut fade = crate::particles::EmitterFade::sphere(radius, center);
+        fade.instance = Some(instance);
+        fade.room = Some(crate::wmo_portal::WmoGroupVis {
+            instance,
+            groups: groups.into(),
+        });
+        Self {
+            meshes: Vec::new(),
+            fade,
+            clip,
+            armed_at,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            linked: false,
+            kept: true,
+            active,
+            drawn: active,
+            parked_at: 0.0,
+            fade_out: None,
+        }
+    }
+
+    /// Sets the placed box's largest side (yd), which picks the fade level
+    /// ([`crate::model_fade::fade_level`]), for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_box_size(mut self, size: f32) -> Self {
+        self.fade.size = size;
+        self
+    }
+
+    /// The placed model's cull sphere in Bevy space and its radius, the `[rec+0x68]` sphere the
+    /// doodad culls test (`0x7987a0`, `0x799980`).
+    pub fn cull_sphere(&self) -> (Vec3, f32) {
+        (self.fade.center, self.fade.radius)
+    }
+
+    /// The WMO placement whose room walk carries this prop and the groups naming it (`0x7bf740`);
+    /// `None` for an ADT map doodad.
+    pub fn placement(&self) -> Option<(Entity, &[u16])> {
+        self.fade.room.as_ref().map(|r| (r.instance, &r.groups[..]))
+    }
+
+    /// Sets the map doodad flag `0x800` (MDDF flag `0x1`, `0x7beda0`/`0x7beda6`), which skips
+    /// the scene add's feather at alpha 1.0 up to its fade level's far edge (`0x791d65`/`0x791d6a`,
+    /// `0x791d5a`), for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_no_fade(mut self) -> Self {
+        self.fade.no_fade = true;
+        self
+    }
+
+    /// A synthetic map doodad host with no building or room, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn staged_map(
+        radius: f32,
+        center: Vec3,
+        clip: Option<(AnimationNodeIndex, f32)>,
+        armed_at: f32,
+        active: bool,
+    ) -> Self {
+        Self {
+            meshes: Vec::new(),
+            fade: crate::particles::EmitterFade::sphere(radius, center),
+            clip,
+            armed_at,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            linked: false,
+            kept: true,
+            active,
+            drawn: active,
+            parked_at: 0.0,
+            fade_out: None,
+        }
+    }
+
     /// The animation id the host plays and the end of its current play-window on the shared
     /// clock; `None` on the gseq-only tier. The window is `NEG_INFINITY` until the next re-roll
     /// arms the requested id.
@@ -380,8 +487,8 @@ impl DoodadAnimHost {
 
 /// The doodad's self-sustaining re-arm: when the armed play-window ends, roll a fresh
 /// frequency-weighted variation of the same animation id, snap to it (`blendFlag = 0`, no
-/// cross-fade) and write the next window. An undrawn host only updates [`DoodadAnimHost::clip`],
-/// for [`gate_doodad_anim`]'s resume to arm.
+/// cross-fade) and write the next window. A host not animating only updates
+/// [`DoodadAnimHost::clip`], for [`gate_doodad_anim`]'s resume to arm.
 ///
 /// Deviation: this runs for every resident host, where the reference stops a doodad culled out of
 /// its scene list (scene `[+0x20]`) and re-arms it at once on re-link, because gating it so would
@@ -487,45 +594,80 @@ fn advance_fade(
     }
 }
 
-#[derive(Default)]
-struct DoodadGateCache {
-    last_planes: Option<[bevy::math::Vec4; 6]>,
-    frustum_out: bevy::ecs::entity::EntityHashSet,
-}
-
-/// The doodads' variation re-roll and draw gate, which the scene's update stands for.
+/// The doodads' variation re-roll and animate gate.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct DoodadGateSet;
+pub struct DoodadGateSet;
 
-/// The draw gate: stop a doodad's animation while it is not drawn, and on resume seek the player
-/// to the arm's shared-clock phase. Runs before [`AnimationSystems`], so the seek lands the same
-/// frame.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn gate_doodad_anim(
-    time: Res<Time>,
-    mut hosts: Query<(
-        Entity,
-        &mut DoodadAnimHost,
-        Option<&lazy::LazyRig>,
-        Option<&RigPose>,
-        Has<crate::rig_palette::RigSkin>,
-        Option<&mut AnimationPlayer>,
-        Option<&mut GlobalSeqDrive>,
-        Has<AnimParked>,
-        Option<&MoverGate>,
-    )>,
-    vis: Query<&Visibility>,
+/// One host as [`gate_doodad_anim`] reads it.
+type GatedHost = (
+    &'static mut DoodadAnimHost,
+    Option<&'static lazy::LazyRig>,
+    Option<&'static RigPose>,
+    Has<crate::rig_palette::RigSkin>,
+    Option<&'static mut AnimationPlayer>,
+    Option<&'static mut GlobalSeqDrive>,
+    Has<AnimParked>,
+);
+
+/// What the frame's draw set is for a prop riding a mover, which no map cull visits: its sphere
+/// where its host is, on the camera's own view, under its host's cull.
+#[derive(bevy::ecs::system::SystemParam)]
+struct MoverDraw<'w, 's> {
     cam: Query<
+        'w,
+        's,
         (
-            &GlobalTransform,
-            &bevy::camera::primitives::Frustum,
-            &bevy::camera::Projection,
+            &'static GlobalTransform,
+            &'static bevy::camera::primitives::Frustum,
+            &'static bevy::camera::Projection,
         ),
         With<crate::view::WorldCamera>,
     >,
-    // The draw-set inputs (far clip, exterior-window gate, camera room, portal instances), the
-    // same `SystemParam` the particle and ribbon sims read, so a placement's riders agree.
-    scene: crate::particles::sim::SceneGates,
+    view: Res<'w, crate::view::ViewDistance>,
+    windows: Res<'w, crate::wmo_portal::ExteriorWindows>,
+    movers: Query<'w, 's, (Entity, &'static MoverGate, &'static GlobalTransform)>,
+    scene: crate::scene_draw::SceneShown<'w, 's>,
+}
+
+impl MoverDraw<'_, '_> {
+    /// Every prop on a mover, and whether the frame draws it: none without a world camera.
+    fn each(&self) -> impl Iterator<Item = (Entity, bool)> + '_ {
+        let cam = self.cam.single().ok();
+        let windows = cam.map(|(at, _, projection)| {
+            crate::exterior_cull::ExteriorGate::build(&self.windows, Some((at, projection)))
+        });
+        self.movers.iter().map(move |(entity, mover, root)| {
+            let drawn = cam
+                .zip(windows.as_ref())
+                .is_some_and(|((at, frustum, _), gate)| {
+                    let fade = mover.sphere(root);
+                    let sphere = bevy::camera::primitives::Sphere {
+                        center: fade.center.into(),
+                        radius: fade.radius,
+                    };
+                    fade.in_draw_set(
+                        at.translation(),
+                        Vec3::from(at.forward()),
+                        self.view.farclip,
+                        frustum.intersects_sphere(&sphere, false),
+                        gate.admits_sphere(fade.center, fade.radius),
+                    ) && self.scene.drawn(entity)
+                });
+            (entity, drawn)
+        })
+    }
+}
+
+/// The animate gate: a doodad linked by this frame's culls animates, one unlinked stops, and a
+/// resume seeks the player to the arm's shared-clock phase. Runs after the cull half and before
+/// [`AnimationSystems`], so the edge lands the same frame. Only the doodads the culls visited or
+/// stopped are walked ([`crate::scene_doodads::SceneDoodads::judged`]), as `0x799980`, `0x7998a0`
+/// and `0x799b70` reach only the kept chunks' and groups' own, and the props riding a mover.
+fn gate_doodad_anim(
+    time: Res<Time>,
+    doodads: Res<crate::scene_doodads::SceneDoodads>,
+    movers: MoverDraw,
+    mut hosts: Query<GatedHost>,
     // The lazy-rig lane's wake half: a drawn host without a slot promotes here.
     mut palettes: ResMut<crate::rig_palette::RigPalettes>,
     ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
@@ -533,80 +675,25 @@ fn gate_doodad_anim(
     mut twin_parts: lazy::TwinParts,
     mut commands: Commands,
     mut logged: Local<bool>,
-    mut gate_cache: Local<DoodadGateCache>,
 ) {
-    // One log line per session, the first frame any host exists.
-    if !*logged && !hosts.is_empty() {
-        *logged = true;
-        info!("doodad anim: first host armed");
-    }
     let now = time.elapsed_secs();
-    let world_cam = cam.single().ok();
-    let planes = world_cam.map(|(_, f, _)| std::array::from_fn(|i| f.half_spaces[i].normal_d()));
-    let cam_same = planes.is_some() && gate_cache.last_planes == planes;
-    if !cam_same {
-        gate_cache.last_planes = planes;
-        gate_cache.frustum_out.clear();
-    }
-    let (farclip, exterior_gate, camera_instance) =
-        scene.scene(world_cam.map(|(tf, _, proj)| (tf, proj)));
-    let in_frustum = |frustum: &bevy::camera::primitives::Frustum,
-                      fade: &crate::particles::EmitterFade| {
-        frustum.intersects_sphere(
-            &bevy::camera::primitives::Sphere {
-                center: fade.center.into(),
-                radius: fade.radius,
-            },
-            false,
-        )
-    };
-    for (entity, mut host, lazy, pose, has_rig, player, drive, parked, mover) in &mut hosts {
-        if cam_same
-            && mover.is_none()
-            && !host.active
-            && parked
-            && gate_cache.frustum_out.contains(&entity)
-        {
-            continue;
-        }
-        // A prop on a mover tests the sphere where its host is now, not the host-relative one.
-        let live = mover.map(|m| m.sphere(&worlds.get(entity).copied().unwrap_or_default()));
-        let fade = live.as_ref().unwrap_or(&host.fade);
-        let drawn = if host.meshes.is_empty() {
-            // Meshless: the reference ticks any model in the draw set, and a 0-batch model is
-            // admitted on its fade sphere like its emitters, through the same `in_draw_set`.
-            world_cam.is_some_and(|(cam_tf, frustum, _)| {
-                let in_f = in_frustum(frustum, fade);
-                if !in_f && mover.is_none() {
-                    gate_cache.frustum_out.insert(entity);
-                    return false;
-                }
-                fade.in_draw_set(
-                    cam_tf.translation(),
-                    Vec3::from(cam_tf.forward()),
-                    farclip,
-                    in_f,
-                    fade.exterior_admitted(&exterior_gate, camera_instance),
-                    scene.room_admits(fade),
-                )
-            })
-        } else {
-            // Meshed: check the 6-plane frustum first (pure math on the fade sphere) so out-of-view
-            // doodads skip per-mesh ECS `Visibility` lookups.
-            let in_f = world_cam.is_none_or(|(_, frustum, _)| in_frustum(frustum, fade));
-            if !in_f && mover.is_none() {
-                gate_cache.frustum_out.insert(entity);
-            }
-            in_f && host
-                .meshes
-                .iter()
-                .any(|&e| vis.get(e).is_ok_and(|v| *v != Visibility::Hidden))
+    let (mut walked, mut started, mut stopped) = (0usize, 0usize, 0usize);
+    // A mover's prop animates with its draw set, a map doodad with its link.
+    let placed = doodads.judged().map(|entity| (entity, None));
+    let riding = movers.each().map(|(entity, drawn)| (entity, Some(drawn)));
+    for (entity, riding) in placed.chain(riding) {
+        let Ok((mut host, lazy, pose, has_rig, player, drive, parked)) = hosts.get_mut(entity)
+        else {
+            continue; // despawned since the cull
+        };
+        walked += 1;
+        let (drawn, animating) = match riding {
+            Some(drawn) => (drawn, drawn),
+            None => (host.kept, host.linked),
         };
         // The lazy-rig promote, retried every frame the host stays drawn so a full table is only
-        // a delay. It needs a second drawn frame (`host.active`): on its first, a spawned part's
-        // `Visibility` is still the `Inherited` default the fade and cull authorities have not
-        // judged, so every far doodad of a new tile reads drawn.
-        if drawn && !has_rig && host.active {
+        // a delay. It waits for a second drawn frame (`host.drawn`), a one-frame settle after spawn.
+        if drawn && !has_rig && host.drawn {
             if let Some(lazy) = lazy {
                 lazy::promote_lazy_rig(
                     &mut commands,
@@ -620,24 +707,37 @@ fn gate_doodad_anim(
                 );
             }
         }
-        // An undrawn host that never was drawn still parks: born out of view, its global
-        // sequences would otherwise tick and re-pose it every frame (~2,300 at Dalaran).
-        if drawn == host.active && (drawn || parked) {
+        if host.drawn != drawn {
+            host.drawn = drawn;
+            if !drawn {
+                host.parked_at = now; // the reaper's age key
+            }
+        }
+        // An unlinked host born out of view still parks: its global sequences would otherwise
+        // tick and re-pose it every frame (~2,300 at Dalaran).
+        if animating == host.active && (animating || parked) {
             continue;
         }
-        host.active = drawn;
+        let was = host.active;
+        host.active = animating;
         // An edge stops or restarts the player on the armed clip alone: a blend in flight ends.
         host.fade_out = None;
         // `AnimParked` holds the pose evaluation, compose and finalize; these commands apply
         // before `AnimationSystems`, so a resume's re-arm evaluates the frame the marker drops.
-        if drawn {
+        if animating {
             commands.entity(entity).remove::<AnimParked>();
+            if !was {
+                started += 1;
+            }
         } else {
             host.parked_at = now; // the reaper's age key
             commands.entity(entity).insert(AnimParked);
+            if was {
+                stopped += 1;
+            }
         }
         if let Some(mut p) = player {
-            if drawn {
+            if animating {
                 if let Some((node, duration)) = host.clip {
                     let anim = p.start(node);
                     anim.repeat();
@@ -653,16 +753,45 @@ fn gate_doodad_anim(
         }
         if let Some(mut d) = drive {
             // No re-seek: the drive's cursor, sceneNow − attach, is a pure function of the clock.
-            d.set_paused(!drawn);
+            d.set_paused(!animating);
         }
     }
+    // One log line per session, the first frame any host is walked.
+    if !*logged && walked > 0 {
+        *logged = true;
+        info!("doodad anim: first host armed");
+    }
+    trace!("doodad anim gate: {walked} hosts walked, {started} started, {stopped} stopped");
+}
+
+/// Adds the gate alone to a dependent crate's minimal app, in `PostUpdate` inside
+/// [`DoodadGateSet`] and ahead of Bevy's animation advance.
+#[cfg(feature = "test-support")]
+pub fn add_doodad_gate(app: &mut App) {
+    app.init_resource::<crate::scene_doodads::SceneDoodads>();
+    app.add_systems(
+        PostUpdate,
+        gate_doodad_anim
+            .in_set(DoodadGateSet)
+            .before(AnimationSystems),
+    );
 }
 
 pub struct DoodadAnimPlugin;
 
 impl Plugin for DoodadAnimPlugin {
     fn build(&self, app: &mut App) {
+        // The animate's batch-alpha lane follows the advance and the key handlers, which run
+        // before the pose post-passes (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
+        app.configure_sets(
+            PostUpdate,
+            crate::schedule::ModelAlphaSet
+                .in_set(crate::schedule::WorldWork::Scene)
+                .after(bevy::app::AnimationSystems)
+                .before(crate::rig_anim::PosePost),
+        );
         app.init_resource::<UvAnimMaterials>();
+        app.init_resource::<crate::scene_doodads::SceneDoodads>();
         app.init_resource::<TintAnimMaterials>();
         // The one `rand()` stream: the reference seeds it once per process before `WinMain`
         // (`srand(GetTickCount())`); a capture leaves it unseeded.
@@ -671,7 +800,7 @@ impl Plugin for DoodadAnimPlugin {
         app.world_mut()
             .resource_mut::<benilla_assets::AnimRng>()
             .seed_for_session(deterministic);
-        // The re-roll runs before the draw gate, or a host re-appearing as its window expires
+        // The re-roll runs before the gate, or a host re-appearing as its window expires
         // resumes the old variation for a frame.
         app.add_systems(
             PostUpdate,
@@ -682,9 +811,11 @@ impl Plugin for DoodadAnimPlugin {
                 gate_doodad_anim,
             )
                 .chain()
-                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`), on the projection
-                // the camera's update left (`0x5fe880` at `0x4fa812`).
-                .in_set(crate::schedule::WorldWork::Update)
+                // The culls set or stop a model animating (`0x823f10` at `0x799aab`/`0x798926`/
+                // `0x799c2f`) in the scene render, and the gate applies that verdict ahead of the
+                // time advance (`0x81c9c0` at `0x79ac08`), on the camera's projection (`0x5fe880`
+                // at `0x4fa812`).
+                .in_set(crate::schedule::WorldWork::Scene)
                 .after(bevy::camera::CameraUpdateSystems)
                 .before(AnimationSystems)
                 .in_set(DoodadGateSet),
@@ -698,26 +829,27 @@ impl Plugin for DoodadAnimPlugin {
                 .before(crate::model_fade::arm_appear_fade)
                 .before(crate::entity_shade::detect_shade_reclaims),
         );
-        // `sample_mat_anim` runs before the fades and the visibility authority, which compose its
-        // value the same frame.
+        // Animated lights, sampled ahead of the light pack and the fog (PostUpdate) that read them.
         app.add_systems(
             Update,
+            sample_light_anims.in_set(crate::schedule::WorldWork::Update),
+        );
+        // The scene render's animate (`0x821a20` at `0x79ac13`): the batch's colour-alpha and
+        // weight tracks are sampled on the sequence and seek this frame's advance and key
+        // handlers left, then the fades, the unit and aura writers and the visibility authority
+        // compose and cull on that value.
+        app.add_systems(
+            PostUpdate,
             sample_mat_anim
-                .before(crate::model_fade::arm_appear_fade)
-                .before(crate::model_render::ModelVisSet)
-                // The world's doodads at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update),
+                .in_set(crate::schedule::ModelAlphaSet)
+                .before(crate::model_fade::apply_render_fade)
+                .before(crate::model_render::ModelVisSet),
         );
         // The material tick, in the scene render's animate, on the material each part's alpha
         // writers left it and the visibility its draw gate reads.
         app.add_systems(
             PostUpdate,
-            (
-                tick_anim_materials,
-                // After the tick, so the probe's `row` column is this frame's write.
-                mat_anim::matanim_probe,
-            )
-                .chain()
+            tick_anim_materials
                 // After the time advance's keys (`0x81c9c0` at `0x79ac08`), as the animate follows it.
                 .in_set(crate::schedule::WorldWork::Render)
                 // Ahead of the straddle twins, which copy the material the tick leaves.
@@ -730,6 +862,20 @@ impl Plugin for DoodadAnimPlugin {
 mod tests {
     use super::*;
     use benilla_assets::{GlobalBone, GlobalSeqChannel};
+
+    /// The gate over every host, each with the verdict the test wrote on it.
+    fn add_gate(app: &mut App) {
+        app.init_resource::<crate::scene_doodads::SceneDoodads>()
+            .add_systems(Update, (visit_every_host, gate_doodad_anim).chain());
+    }
+
+    /// Stands in for the scene's culls, which visit every host.
+    pub(super) fn visit_every_host(
+        hosts: Query<Entity, (With<DoodadAnimHost>, Without<MoverGate>)>,
+        mut doodads: ResMut<crate::scene_doodads::SceneDoodads>,
+    ) {
+        doodads.stand_in(hosts);
+    }
 
     fn clip(anim_id: u16) -> AnimClip {
         AnimClip {
@@ -955,7 +1101,10 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    kept: true,
+                    linked: false,
                     active: false,
+                    drawn: false,
                     parked_at: 0.0,
                     fade_out: None,
                 },
@@ -1103,7 +1252,10 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::NEG_INFINITY,
                     anim_id: Some(0),
+                    kept: true,
+                    linked: false,
                     active: true,
+                    drawn: true,
                     parked_at: 0.0,
                     fade_out: None,
                 },
@@ -1140,7 +1292,10 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::NEG_INFINITY,
                     anim_id: None,
+                    kept: true,
+                    linked: false,
                     active: true,
+                    drawn: true,
                     parked_at: 0.0,
                     fade_out: None,
                 },
@@ -1219,7 +1374,10 @@ mod tests {
                     // A gseq-only host: never armed until a sequence is asked for.
                     window_hi: f32::NEG_INFINITY,
                     anim_id: None,
+                    kept: true,
+                    linked: false,
                     active: true,
+                    drawn: true,
                     parked_at: 0.0,
                     fade_out: None,
                 },
@@ -1331,7 +1489,10 @@ mod tests {
                     armed_at: 0.0,
                     window_hi: f32::NEG_INFINITY,
                     anim_id: None,
+                    kept: true,
+                    linked: false,
                     active: true,
+                    drawn: true,
                     parked_at: 0.0,
                     fade_out: None,
                 },
@@ -1350,9 +1511,10 @@ mod tests {
         assert_eq!(h.window_hi, f32::NEG_INFINITY, "no window was ever opened");
     }
 
-    /// The deviation on [`reroll_doodad_variation`]: an undrawn host cycles, its player untouched.
+    /// The deviation on [`reroll_doodad_variation`]: a host not animating cycles, its player
+    /// untouched.
     #[test]
-    fn an_undrawn_host_keeps_cycling() {
+    fn a_parked_host_keeps_cycling() {
         let mut app = reroll_app();
         let host = lightning_host(&mut app);
         app.world_mut()
@@ -1395,8 +1557,10 @@ mod tests {
         );
     }
 
+    /// The gate's animate edge is the culls' list membership: a hidden host the list links keeps
+    /// playing, an unlinked one stops and parks, and a re-link resumes on the shared clock.
     #[test]
-    fn gate_pauses_hidden_and_resumes_on_the_shared_clock() {
+    fn the_gate_animates_on_the_lists_link_edge_whatever_the_visibility() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         // The gate's params must resolve, though this meshed host never reads these.
@@ -1405,9 +1569,9 @@ mod tests {
         app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<crate::rig_palette::RigPalettes>();
         app.init_asset::<SkinnedMeshInverseBindposes>();
-        app.add_systems(Update, gate_doodad_anim);
+        add_gate(&mut app);
 
-        let mesh = app.world_mut().spawn(Visibility::Inherited).id();
+        let mesh = app.world_mut().spawn(Visibility::Hidden).id();
         let node = AnimationNodeIndex::new(1);
         let mut player = AnimationPlayer::default();
         player.play(node).repeat();
@@ -1428,7 +1592,10 @@ mod tests {
                     // Far future: no window may expire and change the armed clip mid-test.
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
-                    active: true,
+                    kept: true,
+                    linked: true,
+                    active: false,
+                    drawn: false,
                     parked_at: 0.0,
                     fade_out: None,
                 },
@@ -1438,36 +1605,53 @@ mod tests {
             .id();
 
         app.update();
-        let playing = |app: &mut App, e: Entity| {
-            app.world_mut()
+        let playing = |app: &App, e: Entity| {
+            app.world()
                 .entity(e)
                 .get::<AnimationPlayer>()
                 .unwrap()
                 .playing_animations()
                 .count()
         };
-        assert_eq!(playing(&mut app, host), 1, "drawn ⇒ playing");
-
-        *app.world_mut()
-            .entity_mut(mesh)
-            .get_mut::<Visibility>()
-            .unwrap() = Visibility::Hidden;
-        app.update();
-        assert_eq!(playing(&mut app, host), 0, "hidden ⇒ stopped");
-        assert!(
-            !app.world()
-                .entity(host)
+        let active = |app: &App, e: Entity| {
+            app.world()
+                .entity(e)
                 .get::<DoodadAnimHost>()
                 .unwrap()
                 .active
+        };
+        assert_eq!(
+            playing(&app, host),
+            1,
+            "linked ⇒ playing, whatever the visibility"
+        );
+        assert!(active(&app, host), "linked ⇒ animating");
+
+        app.world_mut()
+            .entity_mut(host)
+            .get_mut::<DoodadAnimHost>()
+            .unwrap()
+            .linked = false;
+        app.update();
+        assert_eq!(playing(&app, host), 0, "unlinked ⇒ stopped");
+        assert!(!active(&app, host), "unlinked ⇒ not animating");
+        assert!(
+            app.world().entity(host).contains::<AnimParked>(),
+            "unlinked ⇒ parked"
         );
 
-        *app.world_mut()
-            .entity_mut(mesh)
-            .get_mut::<Visibility>()
-            .unwrap() = Visibility::Inherited;
+        app.world_mut()
+            .entity_mut(host)
+            .get_mut::<DoodadAnimHost>()
+            .unwrap()
+            .linked = true;
         app.update();
-        assert_eq!(playing(&mut app, host), 1, "re-drawn ⇒ re-armed");
+        assert_eq!(playing(&app, host), 1, "re-linked ⇒ re-armed");
+        assert!(active(&app, host), "re-linked ⇒ animating");
+        assert!(
+            !app.world().entity(host).contains::<AnimParked>(),
+            "re-linked ⇒ unparked"
+        );
         let world = app.world();
         let p = world.entity(host).get::<AnimationPlayer>().unwrap();
         let active = p.animation(node).expect("the first-seq node is active");
@@ -1478,123 +1662,74 @@ mod tests {
         );
     }
 
-    /// The control is a map doodad at the same spot with no building, which the sealed room stops.
+    /// The gate's draw verdict is the culls' own (`0x79a790`): a host in full view the occlusion
+    /// buffer or its chunk's or group's cull left out is not drawn and claims no rig slot, one they
+    /// kept is drawn and rigs, and a resident one they neither visited nor stopped is not walked.
     #[test]
-    fn a_sealed_room_keeps_its_own_meshless_props_animating() {
-        use crate::wmo_portal::{
-            CameraInteriorClaim, ExteriorWindows, InteriorClaim, WmoGroupVis, WmoPortalInstance,
-            WmoRoom,
-        };
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-        app.init_resource::<crate::view::ViewDistance>();
-        app.init_resource::<crate::rig_palette::RigPalettes>();
-        app.init_asset::<SkinnedMeshInverseBindposes>();
-        app.add_systems(Update, gate_doodad_anim);
-
-        // The camera stands inside a sealed room of `building`, with no exterior window.
-        let building = app
-            .world_mut()
-            .spawn(WmoPortalInstance {
-                handle: Handle::default(),
-                world_from_local: bevy::math::Affine3A::IDENTITY,
-                name_set: 0,
-                visible: vec![true],
-                interior_fog: vec![false],
-                liquid_visited: vec![false],
-                views: Vec::new(),
-                flooded: vec![None],
-            })
-            .id();
-        app.insert_resource(ExteriorWindows::Windows(Vec::new()));
-        app.insert_resource(CameraInteriorClaim(Some(InteriorClaim {
-            room: WmoRoom {
-                instance: building,
-                group: 0,
-            },
-            exterior_visible: false,
-        })));
-
-        // Looking straight at both hosts, 20 yd out and well inside the wall.
-        let seat =
-            Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y);
-        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
-            far: 5000.0,
-            ..default()
-        });
-        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
-            &(projection.get_clip_from_view() * GlobalTransform::from(seat).affine().inverse()),
-        );
-        app.world_mut().spawn((
-            crate::view::WorldCamera,
-            GlobalTransform::from(seat),
-            seat,
-            frustum,
-            projection,
-        ));
-
-        let node = AnimationNodeIndex::new(1);
-        let mut meshless = |fade: crate::particles::EmitterFade| {
+    fn a_host_is_drawn_by_its_cull_and_an_unvisited_one_is_not_walked() {
+        use crate::scene_doodads::SceneDoodads;
+        let mut app = gate_app();
+        app.init_resource::<SceneDoodads>()
+            .add_systems(Update, gate_doodad_anim);
+        world_camera(&mut app);
+        let center = Vec3::new(0.0, 0.0, -20.0);
+        let mut host = |kept: bool| {
             app.world_mut()
-                .spawn(DoodadAnimHost {
-                    meshes: Vec::new(), // 0 render batches
-                    fade,
-                    clip: Some((node, 2.0)),
-                    armed_at: 0.0,
-                    window_hi: f32::INFINITY,
-                    anim_id: Some(0),
-                    active: false,
-                    parked_at: 0.0,
-                    fade_out: None,
-                })
+                .spawn((
+                    DoodadAnimHost {
+                        meshes: Vec::new(),
+                        fade: crate::particles::EmitterFade::sphere(2.0, center),
+                        clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                        armed_at: 0.0,
+                        window_hi: f32::INFINITY,
+                        anim_id: Some(0),
+                        kept,
+                        linked: true,
+                        active: false,
+                        drawn: false,
+                        parked_at: 0.0,
+                        fade_out: None,
+                    },
+                    LazyRig {
+                        bones: 1,
+                        ibp: Handle::default(),
+                        parts: Vec::new(),
+                    },
+                ))
                 .id()
         };
-        let center = Vec3::new(0.0, 0.0, -20.0);
-        let prop = meshless(crate::particles::EmitterFade {
-            instance: Some(building),
-            room: Some(WmoGroupVis {
-                instance: building,
-                groups: [0u16].as_slice().into(),
-            }),
-            ..crate::particles::EmitterFade::sphere(2.0, center)
-        });
-        let map_doodad = meshless(crate::particles::EmitterFade::sphere(2.0, center));
-
-        app.update();
-        let active = |app: &App, e: Entity| {
-            app.world()
-                .entity(e)
-                .get::<DoodadAnimHost>()
-                .unwrap()
-                .active
+        let (kept, occluded, unvisited) = (host(true), host(false), host(true));
+        app.world_mut()
+            .resource_mut::<SceneDoodads>()
+            .stand_in([kept, occluded]);
+        for _ in 0..3 {
+            app.update();
+        }
+        let state = |e: Entity| {
+            let e = app.world().entity(e);
+            let host = e.get::<DoodadAnimHost>().unwrap();
+            let rigged = e.contains::<crate::rig_palette::RigSkin>();
+            (host.drawn, host.active, rigged)
         };
-        assert!(
-            active(&app, prop),
-            "a prop of the camera's OWN building is not exterior to it — it keeps animating, and \
-             its $DSL keeps firing"
-        );
-        assert!(
-            !active(&app, map_doodad),
-            "the control: a map doodad carries no building, so the sealed room stops it"
-        );
+        assert_eq!(state(kept), (true, true, true));
+        assert_eq!(state(occluded), (false, true, false), "linked, not drawn");
+        assert_eq!(state(unvisited), (false, false, false), "not walked");
     }
 
-    /// Bevy's frustum culling writes `ViewVisibility` only, so a meshed doodad off-screen keeps an
-    /// `Inherited` part; the gate judges its fade sphere against the frustum like a meshless one.
-    #[test]
-    fn a_meshed_host_outside_the_frustum_is_parked() {
+    /// The gate's resources, with no system.
+    fn gate_app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_resource::<crate::view::ViewDistance>();
         app.init_resource::<crate::wmo_portal::ExteriorWindows>();
-        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<crate::rig_palette::RigPalettes>();
         app.init_asset::<SkinnedMeshInverseBindposes>();
-        app.add_systems(Update, gate_doodad_anim);
+        app
+    }
 
-        // Looking down -Z from the origin.
-        let seat =
-            Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y);
+    /// The world camera at the origin, looking down -Z.
+    fn world_camera(app: &mut App) {
+        let seat = Transform::default().looking_at(Vec3::NEG_Z, Vec3::Y);
         let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
             far: 5000.0,
             ..default()
@@ -1609,40 +1744,55 @@ mod tests {
             frustum,
             projection,
         ));
-        let mut meshed = |center: Vec3, active: bool| {
+    }
+
+    /// A host's animation edge follows the culls' link and its draw state their kept verdict: one
+    /// set animating by the 10 yd rule alone (`0x799aab`) animates undrawn, and one born unlinked
+    /// still parks.
+    #[test]
+    fn a_host_animates_by_its_link_and_draws_by_its_cull() {
+        let mut app = gate_app();
+        add_gate(&mut app);
+        world_camera(&mut app);
+        let mut host = |kept: bool, active: bool, linked: bool| {
             let mesh = app.world_mut().spawn(Visibility::Inherited).id();
             app.world_mut()
                 .spawn(DoodadAnimHost {
                     meshes: vec![mesh],
-                    fade: crate::particles::EmitterFade::sphere(2.0, center),
+                    fade: crate::particles::EmitterFade::sphere(2.0, Vec3::new(0.0, 0.0, 30.0)),
                     clip: Some((AnimationNodeIndex::new(1), 2.0)),
                     armed_at: 0.0,
                     window_hi: f32::INFINITY,
                     anim_id: Some(0),
+                    linked,
+                    kept,
                     active,
+                    drawn: false,
                     parked_at: 0.0,
                     fade_out: None,
                 })
                 .id()
         };
-        let behind = meshed(Vec3::new(0.0, 0.0, 30.0), true);
-        let ahead = meshed(Vec3::new(0.0, 0.0, -30.0), true);
-        // Never drawn: its first verdict is already "not drawn", and it must park all the same.
-        let born_behind = meshed(Vec3::new(0.0, 0.0, 30.0), false);
+        let kept = host(true, false, true);
+        let near = host(false, false, true);
+        let stopped = host(false, true, false);
+        let born = host(false, false, false);
         app.update();
-        let world = app.world();
-        assert!(
-            world.entity(behind).contains::<AnimParked>(),
-            "behind the camera ⇒ outside the frustum ⇒ parked, whatever its part's Visibility"
-        );
-        assert!(
-            world.entity(born_behind).contains::<AnimParked>(),
-            "a host born out of view parks without ever having been drawn"
-        );
-        assert!(
-            !world.entity(ahead).contains::<AnimParked>(),
-            "in front of the camera ⇒ drawn"
-        );
+        let state = |app: &App, e: Entity| {
+            let e = app.world().entity(e);
+            let host = e.get::<DoodadAnimHost>().unwrap();
+            (host.drawn, host.active, e.contains::<AnimParked>())
+        };
+        assert_eq!(state(&app, kept), (true, true, false));
+        assert_eq!(state(&app, near), (false, true, false), "linked undrawn");
+        assert_eq!(state(&app, stopped), (false, false, true), "unlinked");
+        assert_eq!(state(&app, born), (false, false, true), "born unlinked");
+        app.world_mut()
+            .get_mut::<DoodadAnimHost>(born)
+            .unwrap()
+            .linked = true;
+        app.update();
+        assert_eq!(state(&app, born), (false, true, false), "its link wakes it");
     }
 
     /// A transport prop's `fade` is host-relative: the gate places the [`MoverGate`] sphere through
@@ -1657,7 +1807,7 @@ mod tests {
         app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<crate::rig_palette::RigPalettes>();
         app.init_asset::<SkinnedMeshInverseBindposes>();
-        app.add_systems(Update, gate_doodad_anim);
+        add_gate(&mut app);
 
         // Looking down -Z from the origin.
         let seat =
@@ -1687,7 +1837,10 @@ mod tests {
                         armed_at: 0.0,
                         window_hi: f32::INFINITY,
                         anim_id: Some(0),
+                        kept: true,
+                        linked: false,
                         active: true,
+                        drawn: true,
                         parked_at: 0.0,
                         fade_out: None,
                     },
@@ -1699,10 +1852,10 @@ mod tests {
                 ))
                 .id()
         };
-        // Host-relative point behind the camera, the boat ahead of it.
-        let ahead = mover(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 0.0, -500.0));
+        // Host-relative point behind the camera, the boat ahead of it (inside its fade band).
+        let ahead = mover(Vec3::new(0.0, 0.0, 30.0), Vec3::new(0.0, 0.0, -50.0));
         // Host-relative point ahead, the boat behind.
-        let behind = mover(Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, 500.0));
+        let behind = mover(Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, 50.0));
         app.update();
         let world = app.world();
         assert!(
@@ -1713,6 +1866,87 @@ mod tests {
             world.entity(behind).contains::<AnimParked>(),
             "the boat is behind the camera ⇒ its prop parks"
         );
+    }
+
+    /// A mover prop's animate edge follows this frame's own draw set (the frustum and the
+    /// placement's fade sphere), never a stale `Visibility` the authority writes after the
+    /// advance: a hidden mesh ahead still animates, and a visible mesh past its fade parks.
+    #[test]
+    fn a_mover_props_animation_reads_this_frames_draw_set_not_a_stale_visibility() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::rig_palette::RigPalettes>();
+        app.init_asset::<SkinnedMeshInverseBindposes>();
+        add_gate(&mut app);
+
+        // Looking down -Z from the origin.
+        let seat =
+            Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::new(0.0, 0.0, -20.0), Vec3::Y);
+        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
+            far: 5000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(seat).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            crate::view::WorldCamera,
+            GlobalTransform::from(seat),
+            seat,
+            frustum,
+            projection,
+        ));
+        let mut mover = |root: Vec3, vis: Visibility, active: bool, drawn: bool| {
+            let mesh = app.world_mut().spawn(vis).id();
+            app.world_mut()
+                .spawn((
+                    DoodadAnimHost {
+                        meshes: vec![mesh],
+                        fade: crate::particles::EmitterFade::sphere(2.0, Vec3::ZERO),
+                        clip: Some((AnimationNodeIndex::new(1), 2.0)),
+                        armed_at: 0.0,
+                        window_hi: f32::INFINITY,
+                        anim_id: Some(0),
+                        kept: true,
+                        linked: false,
+                        active,
+                        drawn,
+                        parked_at: 0.0,
+                        fade_out: None,
+                    },
+                    MoverGate {
+                        center: Vec3::ZERO,
+                        radius: 2.0,
+                    },
+                    GlobalTransform::from_translation(root),
+                ))
+                .id()
+        };
+        // The boat 30 yd ahead inside the fade band, its mesh's visibility hidden last frame.
+        let ahead = mover(Vec3::new(0.0, 0.0, -30.0), Visibility::Hidden, false, false);
+        // The boat 500 yd ahead (in the frustum, past the 100 yd band), its mesh visible last frame.
+        let far = mover(
+            Vec3::new(0.0, 0.0, -500.0),
+            Visibility::Inherited,
+            true,
+            true,
+        );
+        app.update();
+        let world = app.world();
+        let host = |e: Entity| world.entity(e).get::<DoodadAnimHost>().unwrap();
+        assert!(
+            host(ahead).drawn && host(ahead).active,
+            "this frame's draw set admits the near boat"
+        );
+        assert!(!world.entity(ahead).contains::<AnimParked>());
+        assert!(
+            !host(far).drawn && !host(far).active,
+            "past its fade band the boat parks"
+        );
+        assert!(world.entity(far).contains::<AnimParked>());
     }
 
     /// The live sphere scales with the root: a prop on a doubled host doubles its radius.
@@ -1742,7 +1976,10 @@ mod tests {
             window_hi: f32::NEG_INFINITY,
             anim_id: Some(0),
             // Parked, and the clock still answers: honouring the animate set is the caller's job.
+            linked: false,
+            kept: true,
             active: false,
+            drawn: false,
             parked_at: 0.0,
             fade_out: None,
         };
@@ -1765,5 +2002,81 @@ mod tests {
 
         host.clip = None;
         assert!(host.arm_clock(12.0).is_none());
+    }
+
+    /// With the camera held still, a parked host behind it starts the frame the culls set it
+    /// animating within 10 yd (`0x799a79` -> `0x799aab`, `0x823f10` with 1).
+    #[test]
+    fn an_out_of_view_host_starts_the_frame_the_culls_link_it() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_resource::<crate::view::ViewDistance>();
+        app.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        app.init_resource::<crate::rig_palette::RigPalettes>();
+        app.init_asset::<SkinnedMeshInverseBindposes>();
+        add_gate(&mut app);
+        let seat = Transform::from_xyz(0.0, 0.0, 0.0).looking_at(Vec3::NEG_Z, Vec3::Y);
+        let projection = bevy::camera::Projection::from(bevy::camera::PerspectiveProjection {
+            far: 1000.0,
+            ..default()
+        });
+        let view = GlobalTransform::from(seat);
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world_custom_far(
+            &(projection.get_clip_from_view() * view.affine().inverse()),
+            &view.translation(),
+            &Vec3::from(view.back()),
+            1000.0,
+        );
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, view, seat, frustum, projection));
+        let mesh = app.world_mut().spawn(Visibility::Inherited).id();
+        let node = AnimationNodeIndex::new(1);
+        let host = app
+            .world_mut()
+            .spawn((
+                DoodadAnimHost {
+                    meshes: vec![mesh],
+                    // 5 yd straight behind the camera.
+                    fade: crate::particles::EmitterFade::sphere(1.0, Vec3::new(0.0, 0.0, 5.0)),
+                    clip: Some((node, 2.0)),
+                    armed_at: 0.0,
+                    window_hi: f32::INFINITY,
+                    anim_id: Some(0),
+                    kept: true,
+                    linked: false,
+                    active: false,
+                    drawn: false,
+                    parked_at: 0.0,
+                    fade_out: None,
+                },
+                AnimationPlayer::default(),
+            ))
+            .id();
+        app.update();
+        app.update();
+        let state = |app: &App| {
+            let e = app.world().entity(host);
+            (
+                e.get::<DoodadAnimHost>().unwrap().active,
+                e.contains::<AnimParked>(),
+                e.get::<AnimationPlayer>()
+                    .unwrap()
+                    .playing_animations()
+                    .count(),
+            )
+        };
+        assert_eq!(state(&app), (false, true, 0), "unlinked behind: parked");
+        // The cull half links it; the camera has not moved.
+        app.world_mut()
+            .get_mut::<DoodadAnimHost>(host)
+            .unwrap()
+            .linked = true;
+        app.update();
+        assert_eq!(
+            state(&app),
+            (true, false, 1),
+            "linked: animating on that frame, though the camera is still and it is out of view"
+        );
     }
 }

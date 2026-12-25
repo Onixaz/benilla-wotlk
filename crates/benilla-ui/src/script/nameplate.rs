@@ -875,12 +875,8 @@ impl Plate {
         // the pointer passes through to the world frame, which picks the plate itself.
         let frame = model.arena.create(FrameKind::Frame, None, Some(world));
         model.arena.set_mouse_enabled(frame, false);
-        // The frame constructor leaves the HIGHLIGHT layer off (`0x49263e`); the gain turns it on.
-        if let Some(f) = model.arena.frame_mut(frame) {
-            f.disabled_layers |= 1 << DrawLayer::Highlight.index();
-        }
         // The plate constructor (`0x98f790`) marks it explicitly protected, so `WorldFrame` is too.
-        model.protected_frames.insert(frame);
+        model.mark_protected(frame);
         let strata = model
             .arena
             .frame(world)
@@ -1029,6 +1025,9 @@ impl Plate {
         let (flash, border, glow, name, level, skull, raid, elite) = (
             p.flash, p.border, p.glow, p.name, p.level, p.skull, p.raid, p.elite,
         );
+        let (cast_border, cast_shield, cast_icon, cast_bar) =
+            (p.cast_border, p.cast_shield, p.cast_icon, p.cast_bar);
+        let shielded = p.cast.shielded;
         let plate_id = model.frame_id(frame);
 
         // The plate's size; its position is per-frame, in `seat`.
@@ -1037,44 +1036,54 @@ impl Plate {
         input.height = g.height;
 
         // The threat flash's TOP on the plate's TOP (`0x98f790`).
-        let flash_data = model.region_data.entry(flash).or_default();
-        flash_data.anchors = vec![Anchor::new(
-            Point::Top,
-            plate_id,
-            Point::Top,
-            g.flash_off_x,
-            g.flash_off_y,
-        )];
-        flash_data.size = Some((g.flash_width, g.flash_height));
+        model.write_region_anchors(
+            flash,
+            vec![Anchor::new(
+                Point::Top,
+                plate_id,
+                Point::Top,
+                g.flash_off_x,
+                g.flash_off_y,
+            )],
+        );
+        model.region_data.entry(flash).or_default().size = Some((g.flash_width, g.flash_height));
 
         for rh in [border, glow] {
-            model.region_data.entry(rh).or_default().anchors = vec![
-                Anchor::new(Point::TopLeft, plate_id, Point::TopLeft, 0.0, 0.0),
-                Anchor::new(Point::BottomRight, plate_id, Point::BottomRight, 0.0, 0.0),
-            ];
+            model.write_region_anchors(
+                rh,
+                vec![
+                    Anchor::new(Point::TopLeft, plate_id, Point::TopLeft, 0.0, 0.0),
+                    Anchor::new(Point::BottomRight, plate_id, Point::BottomRight, 0.0, 0.0),
+                ],
+            );
         }
 
+        model.write_frame_anchors(
+            bar,
+            vec![Anchor::new(
+                Point::BottomLeft,
+                plate_id,
+                Point::BottomLeft,
+                g.bar_off_x,
+                g.bar_off_y,
+            )],
+        );
         let bar_input = model.layout_inputs.entry(bar).or_default();
-        bar_input.anchors = vec![Anchor::new(
-            Point::BottomLeft,
-            plate_id,
-            Point::BottomLeft,
-            g.bar_off_x,
-            g.bar_off_y,
-        )];
         bar_input.width = g.bar_width;
         bar_input.height = g.bar_height;
 
         // The name's and level's anchors (`0x98f790`).
-        let name_data = model.region_data.entry(name).or_default();
-        name_data.anchors = vec![Anchor::new(
-            Point::Bottom,
-            plate_id,
-            Point::Center,
-            0.0,
-            0.0,
-        )];
-        name_data.font_height = Some(g.name_height);
+        model.write_region_anchors(
+            name,
+            vec![Anchor::new(
+                Point::Bottom,
+                plate_id,
+                Point::Center,
+                0.0,
+                0.0,
+            )],
+        );
+        model.region_data.entry(name).or_default().font_height = Some(g.name_height);
 
         for rh in [name, level] {
             model.region_data.entry(rh).or_default().font_shadow = Some(FontShadow {
@@ -1083,71 +1092,81 @@ impl Plate {
             });
         }
 
+        model.write_region_anchors(
+            level,
+            vec![Anchor::new(
+                Point::Center,
+                plate_id,
+                Point::BottomRight,
+                -g.level_off_x,
+                g.level_off_y,
+            )],
+        );
         let level_data = model.region_data.entry(level).or_default();
-        level_data.anchors = vec![Anchor::new(
-            Point::Center,
-            plate_id,
-            Point::BottomRight,
-            -g.level_off_x,
-            g.level_off_y,
-        )];
         level_data.font_height = Some(g.level_height);
         level_data.font_explicit.height = true;
         model.touch_measure(level);
+        model.touch_measure(name);
 
         // The skull's and the elite icon's CENTERs on the level text's, the elite's offset; the
         // raid mark's RIGHT on the border's LEFT (`0x98f790`).
         let level_id = model.region_id(level);
         let border_id = model.region_id(border);
-        let skull_data = model.region_data.entry(skull).or_default();
-        skull_data.anchors = vec![Anchor::new(
-            Point::Center,
-            level_id,
-            Point::Center,
-            0.0,
-            0.0,
-        )];
-        skull_data.size = Some((g.skull_size, g.skull_size));
+        model.write_region_anchors(
+            skull,
+            vec![Anchor::new(
+                Point::Center,
+                level_id,
+                Point::Center,
+                0.0,
+                0.0,
+            )],
+        );
+        model.region_data.entry(skull).or_default().size = Some((g.skull_size, g.skull_size));
 
-        let elite_data = model.region_data.entry(elite).or_default();
-        elite_data.anchors = vec![Anchor::new(
-            Point::Center,
-            level_id,
-            Point::Center,
-            g.elite_off_x,
-            g.elite_off_y,
-        )];
-        elite_data.size = Some((g.elite_width, g.elite_height));
+        model.write_region_anchors(
+            elite,
+            vec![Anchor::new(
+                Point::Center,
+                level_id,
+                Point::Center,
+                g.elite_off_x,
+                g.elite_off_y,
+            )],
+        );
+        model.region_data.entry(elite).or_default().size = Some((g.elite_width, g.elite_height));
 
-        let raid_data = model.region_data.entry(raid).or_default();
-        raid_data.anchors = vec![Anchor::new(Point::Right, border_id, Point::Left, 0.0, 0.0)];
-        raid_data.size = Some((g.raid_size, g.raid_size));
+        model.write_region_anchors(
+            raid,
+            vec![Anchor::new(Point::Right, border_id, Point::Left, 0.0, 0.0)],
+        );
+        model.region_data.entry(raid).or_default().size = Some((g.raid_size, g.raid_size));
 
         // The cast border is the plate's size, its centre half a plate below the plate's; the
         // shield's half a plate below the border's (`0x98f4eb`, `0x98f592`).
-        let p = &model.nameplates.plates[i];
-        let (cast_border, cast_shield, cast_icon, cast_bar) =
-            (p.cast_border, p.cast_shield, p.cast_icon, p.cast_bar);
-        let shielded = p.cast.shielded;
-        let border_data = model.region_data.entry(cast_border).or_default();
-        border_data.anchors = vec![Anchor::new(
-            Point::Center,
-            plate_id,
-            Point::Center,
-            0.0,
-            -g.height * 0.5,
-        )];
-        border_data.size = Some((g.width, g.height));
-        let border_id = model.region_id(cast_border);
-        let shield_data = model.region_data.entry(cast_shield).or_default();
-        shield_data.anchors = vec![Anchor::new(
-            Point::Center,
-            border_id,
-            Point::Center,
-            0.0,
-            -g.height * 0.5,
-        )];
-        shield_data.size = Some((g.width, g.height));
+        model.write_region_anchors(
+            cast_border,
+            vec![Anchor::new(
+                Point::Center,
+                plate_id,
+                Point::Center,
+                0.0,
+                -g.height * 0.5,
+            )],
+        );
+        model.region_data.entry(cast_border).or_default().size = Some((g.width, g.height));
+        let cast_border_id = model.region_id(cast_border);
+        model.write_region_anchors(
+            cast_shield,
+            vec![Anchor::new(
+                Point::Center,
+                cast_border_id,
+                Point::Center,
+                0.0,
+                -g.height * 0.5,
+            )],
+        );
+        model.region_data.entry(cast_shield).or_default().size = Some((g.width, g.height));
         model.region_data.entry(cast_icon).or_default().size =
             Some((g.cast_icon_size, g.cast_icon_size));
         let cast_input = model.layout_inputs.entry(cast_bar).or_default();
@@ -1155,8 +1174,26 @@ impl Plate {
         cast_input.height = g.bar_height;
         seat_cast(model, i, g, shielded);
 
-        // The first lay-out adds anchor targets, so the full touch; once per geometry change.
-        model.touch_layout();
+        // The sizes, offsets and font heights written above, each node named to the ledger (the
+        // anchor writes named their own moves), so the next resolve stays incremental.
+        for h in [frame, bar, cast_bar] {
+            model.touch_layout_frame(h);
+        }
+        for rh in [
+            flash,
+            border,
+            glow,
+            name,
+            level,
+            skull,
+            elite,
+            raid,
+            cast_border,
+            cast_shield,
+            cast_icon,
+        ] {
+            model.touch_layout_region(rh);
+        }
         model.nameplates.plates[i].laid_out = Some(g);
     }
 
@@ -1238,7 +1275,7 @@ impl Plate {
         let last = model.nameplates.plates[i].last.take();
 
         if last.as_ref().is_none_or(|l| l.alpha != state.alpha) {
-            model.arena.set_alpha(frame, state.alpha);
+            model.arena.set_alpha(frame, (state.alpha * 255.0) as u8);
             visual = true;
         }
 
@@ -1694,22 +1731,28 @@ fn seat_cast(model: &mut Model, i: usize, g: PlateGeometry, shielded: bool) {
     let (border, icon, bar) = (p.cast_border, p.cast_icon, p.cast_bar);
     let border_id = model.region_id(border);
     let bar_y = if shielded { -g.cast_off } else { g.cast_off };
-    model.layout_inputs.entry(bar).or_default().anchors = vec![Anchor::new(
-        Point::BottomRight,
-        border_id,
-        Point::BottomRight,
-        -g.cast_off,
-        bar_y,
-    )];
+    // Written only when they move, and named precisely: a cast push re-seats every shown cast.
+    model.write_frame_anchors(
+        bar,
+        vec![Anchor::new(
+            Point::BottomRight,
+            border_id,
+            Point::BottomRight,
+            -g.cast_off,
+            bar_y,
+        )],
+    );
     let icon_y = if shielded { 0.0 } else { g.level_off_y };
-    model.region_data.entry(icon).or_default().anchors = vec![Anchor::new(
-        Point::Center,
-        border_id,
-        Point::BottomLeft,
-        g.level_off_x,
-        icon_y,
-    )];
-    model.touch_layout();
+    model.write_region_anchors(
+        icon,
+        vec![Anchor::new(
+            Point::Center,
+            border_id,
+            Point::BottomLeft,
+            g.level_off_x,
+            icon_y,
+        )],
+    );
 }
 
 /// A plate status bar: a child a level under the plate (`0x98fa1a`-`0x98fa2c`), filled with the

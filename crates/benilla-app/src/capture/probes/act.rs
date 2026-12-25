@@ -984,10 +984,10 @@ fn drag_step(probe: &mut ProbeDrag, script: &mut benilla_ui::script::UiScript) {
         }
         // `A>A` is a click: no motion between the press and the release.
         2..=5 if from_name == to_name => {}
-        // Past the 4-px drag threshold: fires `OnDragStart`.
+        // Past the drag threshold, 1% of the screen's diagonal: fires `OnDragStart`.
         2 => {
             let (x, y) = probe.from;
-            script.mouse_move(x + 8.0, y + 8.0);
+            script.mouse_move(x + 16.0, y + 16.0);
         }
         // Two waypoints, so the drag spends frames in flight.
         3 | 4 => {

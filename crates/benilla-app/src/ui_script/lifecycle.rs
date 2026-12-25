@@ -10,7 +10,7 @@ use benilla_assets::LockRecover;
 use benilla_ui::script::UiScript;
 
 use super::manifest::silenced_ui_load;
-use super::{load_ingame_ui, PlayerUiHover, UiClock, UiKeyboardCapture};
+use super::{PlayerUiHover, UiClock, UiKeyboardCapture};
 use crate::ui_script::addons;
 
 pub(crate) fn setup_script(world: &mut World) {
@@ -320,13 +320,23 @@ fn install_addon_asset_resolvers(world: &mut World, script: &mut UiScript) {
     let size_root = root.clone();
     let font_chain = chain.clone();
     let font_root = root.clone();
+    // Memoised for the VM, as the size and font probes are, since the walk stats the loose-file
+    // root. Deviates: 12340 creates the texture by name (`0x4b9760`) on each new path, so a loose
+    // file added or removed mid-session counts there and here only from the next UI load.
+    let found: std::cell::RefCell<std::collections::HashMap<String, bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     script.set_texture_probe(Box::new(move |path| {
-        benilla_assets::sprite_candidates(path).iter().any(|c| {
+        if let Some(&cached) = found.borrow().get(path) {
+            return cached;
+        }
+        let exists = benilla_assets::sprite_candidates(path).iter().any(|c| {
             chain.lock_recover().contains(c)
                 || root
                     .as_deref()
                     .is_some_and(|r| benilla_assets::loose_addon_file(r, c).is_some())
-        })
+        });
+        found.borrow_mut().insert(path.to_string(), exists);
+        exists
     }));
     // Keyed by the path exactly as the region carries it, so a hit allocates nothing (this is
     // asked per zero-size textured region per layout pass); misses are cached too.
@@ -416,18 +426,27 @@ fn unpark_boot_vm(world: &mut World) {
 /// processes no world state before its UI is up: the login request waits for the UI
 /// ([`LoginOwed`]), so every packet of the session lands in it.
 ///
-/// Two terms: the entry load is armed at `OnEnter(InWorld)`, so the frame before that transition
+/// A `/reload`'s load in flight ([`crate::game_loop::UiInitInFlight`]) holds them too: its VM
+/// is out of the world until the load ends.
+///
+/// The entry load is armed at `OnEnter(InWorld)`, so the frame before that transition
 /// (the character screen's) has neither the latch nor the state.
 pub(crate) fn ingame_ui_up(
     pending: Option<Res<PendingEntryUiLoad>>,
+    in_flight: Option<Res<crate::game_loop::UiInitInFlight>>,
     state: Option<Res<State<crate::char_select::ClientState>>>,
 ) -> bool {
-    pending.is_none() && state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
+    pending.is_none()
+        && in_flight.is_none()
+        && state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
 }
 
 /// [`ingame_ui_up`] read off the `World`, for a handler's step.
 pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
     world.get_resource::<PendingEntryUiLoad>().is_none()
+        && world
+            .get_resource::<crate::game_loop::UiInitInFlight>()
+            .is_none()
         && world
             .get_resource::<State<crate::char_select::ClientState>>()
             .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
@@ -442,6 +461,10 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
 /// [`end_ui_session`] then skips the shutdown writes, so a UI-less VM never overwrites the saved
 /// files.
 pub(crate) fn run_pending_entry_load(world: &mut World) {
+    if let Some(load) = world.remove_non_send_resource::<EntryUiLoad>() {
+        continue_entry_load(world, load);
+        return;
+    }
     if world.get_resource::<PendingEntryUiLoad>().is_none() {
         return;
     }
@@ -481,25 +504,123 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
     crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::WaterSounds);
     initialize_game(world);
-    let start = std::time::Instant::now();
-    load_ingame_ui_on_world_entry(world);
+    let login = pick.map(|(guid, _)| guid);
+    let started = std::time::Instant::now();
+    match begin_ingame_ui_load(world) {
+        Some(mut load) => {
+            load.login = login;
+            load.covering = covering;
+            load.started = started;
+            // Its slices run under the latch, as the wait before them did.
+            world.insert_resource(PendingEntryUiLoad);
+            continue_entry_load(world, load);
+        }
+        None => entry_load_done(world, login, covering, started, 0),
+    }
+}
+
+/// The world-entry UI load in flight between frames: the VM out of every feed's reach, as
+/// [`ParkedBootVm`] is, and how far the load has got. The latch ([`PendingEntryUiLoad`]) stands
+/// between its slices, so the feeds wait and the loading screen holds.
+pub(crate) struct EntryUiLoad {
+    script: UiScript,
+    load: super::manifest::UiLoad,
+    identity: Option<(String, String)>,
+    ui_scale: f32,
+    /// The login the load owes once it is done.
+    login: Option<u64>,
+    covering: bool,
+    started: std::time::Instant,
+    slices: u32,
+}
+
+/// How long one frame's slice of an in-game UI load (a world entry's or a `/reload`'s) runs before
+/// the frame ends and the loading screen repaints. The reference repaints the screen from inside
+/// its load, at most every 250 ms unless the bar has filled (`0x40a947`, `0xfa` against the last
+/// paint's time), and runs nothing else meanwhile. Here the frame ends instead, since a paint needs
+/// the frame's render: the paint runs between slices, with the VM out of the world, every feed
+/// held and the timers and the poll standing ([`crate::game_loop::UiInitInFlight`]), so nothing
+/// reaches the half-built UI and every packet meanwhile reaches the built one. A slice ends after
+/// a file, never inside one. With none in the world the load runs whole in one call.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct EntryLoadSlice(pub(crate) std::time::Duration);
+
+impl Default for EntryLoadSlice {
+    fn default() -> Self {
+        Self(std::time::Duration::from_millis(250))
+    }
+}
+
+/// The share of the in-game UI load's files run, 0 to 1, for the loading screen's bar: the
+/// reference's TOC loader reports each file (`0x814340` -> `0x40af90`). In the world only between
+/// the load's slices, a world entry's or a `/reload`'s.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UiLoadProgress(pub(crate) f32);
+
+/// Between two slices of a UI load: its progress for the bar, and the loop held
+/// ([`crate::game_loop::UiInitInFlight`]).
+fn hold_ui_init(world: &mut World, load: &EntryUiLoad, reload: bool) {
+    world.insert_resource(UiLoadProgress(load.load.progress()));
+    world.insert_resource(crate::game_loop::UiInitInFlight { reload });
+}
+
+/// A UI load ended, finished or dropped: the loop runs again.
+fn release_ui_init(world: &mut World) {
+    world.remove_resource::<UiLoadProgress>();
+    world.remove_resource::<crate::game_loop::UiInitInFlight>();
+}
+
+/// One frame's slice of the world-entry UI load, then the next frame's turn, or its end.
+fn continue_entry_load(world: &mut World, mut load: EntryUiLoad) {
+    // The session closed under the load (its close drops the latch) or the world was left: the
+    // half-built UI is dropped, and the close already skipped the shutdown writes.
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    if world.remove_resource::<PendingEntryUiLoad>().is_none() || !in_world {
+        world.remove_resource::<PendingEntryUiLoad>();
+        release_ui_init(world);
+        info!("ui_script: the world was left during the in-game UI load — dropped");
+        return;
+    }
+    let budget = world.get_resource::<EntryLoadSlice>().map(|s| s.0);
+    if !advance_ingame_ui_load(world, &mut load, budget) {
+        hold_ui_init(world, &load, false);
+        world.insert_resource(PendingEntryUiLoad);
+        world.insert_non_send_resource(load);
+        return;
+    }
+    release_ui_init(world);
+    let (login, covering, started, slices) = (load.login, load.covering, load.started, load.slices);
+    finish_ingame_ui_load(world, load);
+    entry_load_done(world, login, covering, started, slices);
+}
+
+/// The world-entry load's end: the idles it registers, then the login owed to the next pass.
+fn entry_load_done(
+    world: &mut World,
+    login: Option<u64>,
+    covering: bool,
+    started: std::time::Instant,
+    slices: u32,
+) {
     // The movement init registers the movement idle at 2.0 (`0x405662` -> `0x4015d3`), then the
     // world entry the client idle after the UI init (`0x4055f6`, then `0x40566e`), so after a fresh
     // login the client idle runs ahead of the UI idle.
     crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Movement);
     crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Client);
     // The login on the next pass (`0x4db95a`): every packet of the session then lands in this UI.
-    if let Some((guid, _)) = pick {
+    if let Some(guid) = login {
         world.insert_resource(LoginOwed(guid));
     }
     if benilla_assets::trace::enabled() {
         benilla_assets::trace::line("ui", "in-game UI up");
     }
-    // Every entry logs the load's cost, whether the cover hid it, and the session every
-    // `VmMemo` keys on.
+    // Every entry logs the load's cost, whether the cover hid it, the frames it spread over, and
+    // the session every `VmMemo` keys on.
     info!(
-        "ui_script: in-game UI up in {:.0} ms (behind the cover: {}, vm session: {})",
-        start.elapsed().as_secs_f32() * 1000.0,
+        "ui_script: in-game UI up in {:.0} ms over {slices} frame(s) (behind the cover: {}, vm session: {})",
+        started.elapsed().as_secs_f32() * 1000.0,
         covering,
         world
             .get_non_send_resource::<UiScript>()
@@ -570,17 +691,28 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
     super::extract::seat_text_measurer(script, atlas, s);
 }
 
-/// Load the in-game UI for this session onto a VM built for it, once per world entry. The reference
-/// builds the UI in the UI init (re-making the Lua state) and destroys it, so every login runs
-/// every addon's file scope afresh. Safe on the state edge because the initial transition runs
-/// after `PostStartup`: a capture booting straight into `InWorld` still loads after
-/// [`benilla_assets::AssetSet::Open`].
+/// The in-game UI load whole, in one call, for tests: the game slices it
+/// ([`run_pending_entry_load`], [`run_pending_reload`]).
+#[cfg(test)]
 pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
+    if let Some(mut load) = begin_ingame_ui_load(world) {
+        advance_ingame_ui_load(world, &mut load, None);
+        finish_ingame_ui_load(world, load);
+    }
+}
+
+/// Load the in-game UI for this session onto a VM built for it, at each world entry and
+/// `/reload`, up to its first file: the VM minted and seeded, the load begun. `None` when no UI
+/// loads. The reference builds the UI in the UI init (re-making the Lua state) and destroys it, so
+/// every login runs every addon's file scope afresh. A capture booting straight into `InWorld`
+/// still loads after [`benilla_assets::AssetSet::Open`], since the initial transition runs after
+/// `PostStartup`.
+fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // The parked VM goes back into the world, where the CVar fold reads it; a reload has none
     // parked and uses the live one.
     unpark_boot_vm(world);
     if !ui_wanted(world) {
-        return;
+        return None;
     }
     mint_entry_vm(world);
     // The game CVars' registration (`0x52ab2d` -> `0x51d9b0`), after the guild's game init: it runs
@@ -590,7 +722,7 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     crate::ui_quest::set_trivial_tracking(world, false);
     let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
         warn!("ui_script: entering the world with no VM — the in-game UI will not load");
-        return;
+        return None;
     };
     // The character whose AddOn enable state gates which addons run.
     let identity = world
@@ -677,11 +809,64 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     // `0x52a9e6`: arm the `PLAYER_LOGIN` one-shot before `FrameXML` and addons load, so
     // `IsLoggedIn()` (`0x60a450`) answers nil at file scope until world entry fires `PLAYER_LOGIN`.
     script.arm_player_login();
+    let load = silenced_ui_load(&mut script, |script| {
+        super::live::lend_world(world, script, |script| {
+            super::manifest::UiLoad::begin(
+                script,
+                identity.as_ref(),
+                &roster,
+                version_check,
+                super::manifest::layer_enabled(),
+            )
+        })
+    });
+    Some(EntryUiLoad {
+        script,
+        load,
+        identity,
+        ui_scale,
+        login: None,
+        covering: false,
+        started: std::time::Instant::now(),
+        slices: 0,
+    })
+}
+
+/// Run the load's files until it is done or `budget` has passed since this call: `true` once done.
+fn advance_ingame_ui_load(
+    world: &mut World,
+    load: &mut EntryUiLoad,
+    budget: Option<std::time::Duration>,
+) -> bool {
+    let start = std::time::Instant::now();
+    load.slices += 1;
+    let EntryUiLoad { script, load, .. } = load;
     // No sound during the load edge, as in the reference's UI init. Every call into Lua reads the
     // client through the lent `World`.
+    silenced_ui_load(script, |script| {
+        super::live::lend_world(world, script, |script| {
+            while load.step(script) {
+                if budget.is_some_and(|b| start.elapsed() >= b) {
+                    return false;
+                }
+            }
+            true
+        })
+    })
+}
+
+/// The in-game UI load after its last file: the load's tail, then the VM back in the world.
+fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
+    let EntryUiLoad {
+        mut script,
+        load,
+        identity,
+        ui_scale,
+        ..
+    } = load;
+    let _ = load.into_failures();
     silenced_ui_load(&mut script, |script| {
         super::live::lend_world(world, script, |script| {
-            let _ = load_ingame_ui(script, identity.as_ref(), &roster, version_check);
             crate::ui_chat::commands::register_dev_commands(
                 script,
                 crate::run_mode::dev_affordances(),
@@ -710,6 +895,9 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     world.insert_resource(crate::combat_text::read_damage_text_font(&script));
     // The load is over: disarm its instruction bound, so no handler is killed for being slow.
     script.clear_instruction_budget();
+    // A model file the load named while it was loading may have landed between two slices, when
+    // `land_files` handed its facts to the VM the world held then: this VM is owed them still.
+    crate::ui_models::deliver_resident_files(world, &mut script);
     world.insert_non_send_resource(script);
     world.insert_resource(AddOnIdentity(identity));
     // FrameXML made the world frame, which registers its idle at -1000.0 (`0x4fae91`).
@@ -893,6 +1081,8 @@ pub(crate) fn shutdown_ui_state(script: &mut UiScript, identity: Option<&(String
 /// game shutdown and then in the glue build, so the character screen runs on a state of its own.
 /// Ours is a fresh boot VM, or the stock glue's ([`install_glue_side_vm`]).
 pub(crate) fn end_ui_session(world: &mut World) {
+    // A world-entry load still in flight is dropped unfinished: its VM never saw the world.
+    world.remove_non_send_resource::<EntryUiLoad>();
     close_ui_session(world, ShutdownRoot::GameDestroy);
     crate::account_data::release_character(world);
     // The reference's exit to the glue: `"charselect"` after a logout, `"login"` after a
@@ -939,6 +1129,8 @@ fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
     if !ui_loaded {
         return;
     }
+    // The target clear and the auto-repeat cancel (`0x528f3b`-`0x528f76`); the game's destroy has no object manager left (`0x406601`).
+    crate::ui_focus::shutdown_clear_target(world, root == ShutdownRoot::Reload);
     // The focus clear (`0x528f89` -> `0x51ff20`), then the trade cancel (`0x528f91` -> `0x704040`).
     crate::ui_script::safe_world::lend(world, |script| script.set_focus_guid(0));
     if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
@@ -973,7 +1165,12 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     unpark_boot_vm(world);
     // An entry load still armed means no in-game UI was built, and the tail would overwrite the
     // saved files with the boot VM's emptiness.
-    let ui_never_loaded = world.remove_resource::<PendingEntryUiLoad>().is_some();
+    // So does a `/reload` still loading: the UI it replaced saved at its start, and the half-built
+    // one, out of the world, is dropped unsaved.
+    let reload_in_flight = world.remove_non_send_resource::<ReloadUiLoad>().is_some();
+    release_ui_init(world);
+    let ui_never_loaded =
+        world.remove_resource::<PendingEntryUiLoad>().is_some() || reload_in_flight;
     let identity = world
         .get_resource::<AddOnIdentity>()
         .and_then(|id| id.0.clone());
@@ -1040,10 +1237,17 @@ pub(crate) struct ReloadUiPending(pub(crate) bool);
 pub(crate) struct ReloadEntry(pub(crate) bool);
 
 /// Run a pending `ReloadUI()`: the reference's teardown and rebuild, for us [`end_ui_session`] then
-/// [`load_ingame_ui_on_world_entry`] without leaving the world, so a `DisableAddOn` staged in the
-/// dying VM reaches `AddOns.txt` before the rebuild reads it. `PLAYER_ENTERING_WORLD` then refires
-/// from [`crate::ui_unit`]'s feed on the new VM. In-world only, as the reference's gate is;
-/// elsewhere the request is dropped.
+/// the in-game UI load without leaving the world, so a `DisableAddOn` staged in the dying VM
+/// reaches `AddOns.txt` before the rebuild reads it. `PLAYER_ENTERING_WORLD` then refires from
+/// [`crate::ui_unit`]'s feed on the new VM. In-world only, as the reference's gate is; elsewhere
+/// the request is dropped.
+///
+/// The reference raises the plain loading screen over the current map first (`0x52b02a` ->
+/// `0x40ab70`), and its UI init fills the bar file by file and blocks the loop until it returns,
+/// when the screen drops (`0x52b04d` -> `0x409550`). Here the load runs in slices
+/// ([`EntryLoadSlice`]), one a frame from the next on, by [`continue_reload_load`], with the loop
+/// held between them ([`crate::game_loop::UiInitInFlight`]); with no slice in the world it runs
+/// whole in this call.
 pub(crate) fn run_pending_reload(world: &mut World) {
     // Only a call that reloads returns at once (`0x52b052`); one that does not runs on (`0x52b05d`).
     world
@@ -1061,25 +1265,121 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         return;
     }
     info!("ui_script: ReloadUI — ending the UI session and building a new one");
-    // So does the calendar (the calendar's statics, `0xc207e8`-`0xc20f90`).
-    let calendar = world
-        .get_non_send_resource_mut::<UiScript>()
-        .map(|mut s| s.take_calendar());
-    // So do the logging flags (`0xb759d0`), cleared only at a logout (`0x5072b0`).
-    let logging = world
-        .get_non_send_resource::<UiScript>()
-        .map(|s| s.logging_flags());
-    // So do the currency categories' open flags, set only at a world entry (`0x52b887`).
-    let currency_folds = world
-        .get_non_send_resource_mut::<UiScript>()
-        .map(|mut s| s.take_currency_folds());
+    let kept = ReloadKept {
+        // So does the calendar (the calendar's statics, `0xc207e8`-`0xc20f90`).
+        calendar: world
+            .get_non_send_resource_mut::<UiScript>()
+            .map(|mut s| s.take_calendar()),
+        // So do the logging flags (`0xb759d0`), cleared only at a logout (`0x5072b0`).
+        logging: world
+            .get_non_send_resource::<UiScript>()
+            .map(|s| s.logging_flags()),
+        // So do the currency categories' open flags, set only at a world entry (`0x52b887`).
+        currency_folds: world
+            .get_non_send_resource_mut::<UiScript>()
+            .map(|mut s| s.take_currency_folds()),
+    };
     // The reload byte, set ahead of the shutdown (`0x52b00c`, before `0x52b03e`).
     world.get_resource_or_init::<ReloadEntry>().0 = true;
+    let started = std::time::Instant::now();
+    let slice = world.get_resource::<EntryLoadSlice>().map(|s| s.0);
+    // The screen over the current map, with no destination to wait for (`0x52b021`-`0x52b02a`).
+    if slice.is_some() && ui_wanted(world) {
+        let map = world
+            .get_resource::<benilla_world::world_map::CurrentMap>()
+            .map(|m| m.0);
+        let now = world
+            .get_resource::<Time<Real>>()
+            .map_or(0.0, |t| t.elapsed_secs());
+        if let Some(mut screen) = world.get_resource_mut::<crate::loading_screen::LoadingScreen>() {
+            screen.raise_for_reload(map, now);
+        }
+    }
     // A boot VM, never the glue's: the reload builds no glue, and the load replaces this VM at
     // once.
     close_ui_session(world, ShutdownRoot::Reload);
     install_boot_vm(world);
-    load_ingame_ui_on_world_entry(world);
+    match begin_ingame_ui_load(world) {
+        // The files from the next frame on, once the screen has painted.
+        Some(load) if slice.is_some() => {
+            hold_ui_init(world, &load, true);
+            world.insert_non_send_resource(ReloadUiLoad {
+                load,
+                kept,
+                started,
+            });
+        }
+        Some(mut load) => {
+            advance_ingame_ui_load(world, &mut load, None);
+            let slices = load.slices;
+            finish_ingame_ui_load(world, load);
+            reload_done(world, kept, started, slices);
+        }
+        None => reload_done(world, kept, started, 0),
+    }
+    // The reload's call ends here, returning 1 (`0x52b052`-`0x52b05c`).
+    world
+        .get_resource_or_init::<crate::game_loop::UiIdleReloaded>()
+        .0 = true;
+}
+
+/// What a `/reload` carries from the dying VM to the one it builds.
+struct ReloadKept {
+    calendar: Option<Box<benilla_ui::script::CalendarModel>>,
+    logging: Option<(bool, bool)>,
+    currency_folds: Option<benilla_ui::script::CurrencyFolds>,
+}
+
+/// A `/reload`'s UI load in flight between frames, its VM out of the world as
+/// [`EntryUiLoad`]'s is.
+pub(crate) struct ReloadUiLoad {
+    load: EntryUiLoad,
+    kept: ReloadKept,
+    started: std::time::Instant,
+}
+
+/// In the held idle slot ([`crate::game_loop::IdleStep::Held`]): the `/reload`'s next slice, and
+/// on its last the load's tail and the reload's, after which the frame's idle walk runs.
+pub(crate) fn continue_reload_load(world: &mut World) {
+    let Some(mut reload) = world.remove_non_send_resource::<ReloadUiLoad>() else {
+        // Nothing to continue: the hold must not outlive its load.
+        release_ui_init(world);
+        return;
+    };
+    let in_world = world
+        .get_resource::<State<crate::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    if !in_world {
+        release_ui_init(world);
+        world.get_resource_or_init::<ReloadEntry>().0 = false;
+        info!("ui_script: the world was left during the ReloadUI load — dropped");
+        return;
+    }
+    let budget = world.get_resource::<EntryLoadSlice>().map(|s| s.0);
+    if !advance_ingame_ui_load(world, &mut reload.load, budget) {
+        hold_ui_init(world, &reload.load, true);
+        world.insert_non_send_resource(reload);
+        return;
+    }
+    release_ui_init(world);
+    let ReloadUiLoad {
+        load,
+        kept,
+        started,
+    } = reload;
+    let slices = load.slices;
+    finish_ingame_ui_load(world, load);
+    reload_done(world, kept, started, slices);
+}
+
+/// The reload's tail after its UI load: the carried state onto the new VM, then the world-enter
+/// cascade the UI init ends with.
+fn reload_done(world: &mut World, kept: ReloadKept, started: std::time::Instant, slices: u32) {
+    let ReloadKept {
+        calendar,
+        logging,
+        currency_folds,
+    } = kept;
     if let (Some(calendar), Some(mut script)) =
         (calendar, world.get_non_send_resource_mut::<UiScript>())
     {
@@ -1110,10 +1410,10 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
-    // The reload's call ends here, returning 1 (`0x52b052`-`0x52b05c`).
-    world
-        .get_resource_or_init::<crate::game_loop::UiIdleReloaded>()
-        .0 = true;
+    info!(
+        "ui_script: ReloadUI — in-game UI up in {:.0} ms over {slices} frame(s)",
+        started.elapsed().as_secs_f32() * 1000.0
+    );
 }
 
 /// `AppExit`, the quit roots, read as a message because a quit from in-world never leaves
@@ -1135,12 +1435,14 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
 fn exit_gate(
     id: Res<AddOnIdentity>,
     pending_entry: Option<Res<PendingEntryUiLoad>>,
+    in_flight: Option<Res<crate::game_loop::UiInitInFlight>>,
     state: Option<Res<State<crate::char_select::ClientState>>>,
     mut exits: MessageReader<AppExit>,
 ) -> Option<Option<(String, String)>> {
     exits.read().next()?;
-    // Same guard as [`end_ui_session`]: a quit inside the entry-load window has no UI to save.
-    if pending_entry.is_some() {
+    // Same guard as [`end_ui_session`]: a quit inside the entry-load window, or inside a
+    // `/reload`'s load, has no UI to save.
+    if pending_entry.is_some() || in_flight.is_some() {
         return None;
     }
     // The game's destroy skips its UI shutdown with no game up (`0x406516`-`0x40651c`), so a quit

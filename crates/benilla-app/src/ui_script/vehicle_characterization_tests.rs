@@ -13,6 +13,9 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 use bevy::prelude::*;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
+use super::input_characterization_tests as input;
+use crate::net::MoveKind;
+use crate::player::move_queue::MoveEvent;
 
 /// A Wintergrasp Demolisher (`Vehicle.dbc` 106).
 const DEMOLISHER: u64 = 0xF150_0000_0000_0106;
@@ -126,11 +129,29 @@ fn control(mover: u64) -> SessionEvent {
     }
 }
 
+/// The movement's last update no later than the frame's clock, as the input pass finds it.
+fn clock_is_the_last_update(rig: &mut Rig) {
+    let world = rig.app.world_mut();
+    let now = crate::async_clock::frame_now(world);
+    world.resource_mut::<crate::player::Player>().driven.last_ms = Some(now);
+}
+
+/// The bar a server sends for the vehicle we take, the vehicle its head.
+fn pet_bar(guid: u64) -> SessionEvent {
+    use benilla_protocol::messages::{PetSpells, PET_STATE_VEHICLE};
+    SessionEvent::PetSpells(Box::new(PetSpells {
+        pet_guid: guid,
+        state: PET_STATE_VEHICLE,
+        ..Default::default()
+    }))
+}
+
 /// A party of us and `P1`.
 fn party() -> SessionEvent {
     SessionEvent::GroupList {
         group_type: 0,
         own_flags: 0,
+        own_assignments: 0,
         own_roles: 0,
         members: vec![benilla_protocol::messages::GroupMemberEntry {
             name: "Galas".into(),
@@ -219,6 +240,7 @@ fn demolisher_rig() -> Option<Rig> {
 /// vehicle; leaving it: the mover handed back, then the seat's events. Against the feeds this
 /// replaced, each seat change we make as the mover first runs the state setter's slider update for
 /// our own body, which holds no vehicle: both shows bare and no angle (`0x748eae` -> `0x74c5a0`).
+/// Off the seat we are under no vehicle, so no `VEHICLE_PASSENGERS_CHANGED` tells us (`0x74c6ae`).
 /// The mover's events fire from its setter (`0x729010` -> `0x747f40`), as they did.
 #[test]
 fn boarding_and_leaving_a_demolisher() {
@@ -274,7 +296,6 @@ fn boarding_and_leaving_a_demolisher() {
             at("VEHICLE_POWER_SHOW", out),
             at("UNIT_EXITING_VEHICLE player", out),
             at("UNIT_EXITED_VEHICLE player VehicleDismount", out),
-            at("VEHICLE_PASSENGERS_CHANGED", out),
         ]
     );
 }
@@ -285,7 +306,6 @@ fn boarding_and_leaving_a_demolisher() {
 /// step's `UNIT_EXITING_VEHICLE` and `UNIT_EXITED_VEHICLE`.
 #[test]
 fn our_seat_cleared_syncs_the_mover_ahead_of_its_signals() {
-    use super::input_characterization_tests as input;
     let Some(mut rig) = demolisher_rig() else {
         return;
     };
@@ -433,9 +453,8 @@ fn a_reload_in_a_vehicle_hides_the_sliders_and_gains_it_again() {
 }
 
 /// The verbs that ask or set act inside their call: the launch power (`0x5f9f10`), and the exit
-/// (`0x5fb660` -> `0x74c7f0`), the controlled vehicle's dismiss with our pose, sent before the call
-/// returns; the feed this replaced sent it a frame later. The pose carries `FALLING`: the vehicle's
-/// activation as the mover tried a fall (`0x6eccf0` at `0x6ee910`), with no ground in the rig.
+/// (`0x5fb660` -> `0x74c7f0`), the controlled vehicle's dismiss on its queue before the call returns
+/// (`0x6ef540`), which its movement idle sends.
 #[test]
 fn the_exit_and_the_power_act_inside_their_call() {
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -452,25 +471,224 @@ fn the_exit_and_the_power_act_inside_their_call() {
         &mut rig,
         "VehicleAimSetNormPower(0.5) return string.format('%.2f', VehicleAimGetNormPower())",
     );
+    // The exit is the pet's dismiss, which needs the vehicle at the head of our pets (`0x5d46fa`).
+    call(&mut rig, "VehicleExit() return 'x'");
+    assert_eq!(input::queued(&rig), []);
+    rig.packets(vec![pet_bar(DEMOLISHER)], 1);
+    rx.try_iter().count();
     let exit = call(&mut rig, "VehicleExit() return 'x'");
-    let sent: Vec<String> = rx
-        .try_iter()
-        .filter_map(|c| match c {
-            crate::net::ClientCommand::Vehicle(v) => Some(format!("{v:?}")),
-            _ => None,
-        })
-        .collect();
+    let queued = input::queued(&rig);
+    let at_once = input::moves(&rx);
+    rig.run(1);
+    assert_eq!((power, exit), ("0.50".into(), "x".into()));
+    assert_eq!(queued, [MoveEvent::LeaveVehicle { to: None }]);
+    assert_eq!(at_once, []);
+    assert_eq!(input::moves(&rx), [MoveKind::DismissVehicle]);
+}
+
+/// Leaving the vehicle we drive with its keys held (`0x5d46f0`): the input's stop ends the move and
+/// takes it up again (`0x5fbf10`), then the request halts the vehicle unsent and tells of it at
+/// rest (`0x6f06ab`); our stopped seat then holds it (`0x74bad3`), so the next key moves nothing. A
+/// change of seats goes the same way with the seat asked for (`0x6f06d2`). Asked in the input pass,
+/// after the frame's clock is stored (`0x47f10d`), so the request queues behind the stops. With no
+/// ground under it the vehicle falls, so the stop itself waits for a landing (`0x98c8d0`).
+#[test]
+fn leaving_the_vehicle_we_drive_halts_it_and_holds_it() {
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    input::uncovered(&mut rig);
+    rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 2);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![
+            charm(DEMOLISHER),
+            control(DEMOLISHER),
+            farsight(DEMOLISHER),
+            pet_bar(DEMOLISHER),
+        ],
+        3,
+    );
+    input::key_body(&mut rig, "MOVEFORWARD");
+    rig.run(2);
+    assert_eq!(input::started(&rig), [1, 0, 0, 0], "it drives");
+    let told = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::Move { kind, flags, .. } => Some((
+                    kind,
+                    flags.intersects(crate::creature_anim::move_flags::FORWARD),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    told(&rx);
+    clock_is_the_last_update(&mut rig);
+    call(&mut rig, "VehicleExit() return 'x'");
+    rig.run(1);
     assert_eq!(
-        sections(&[("power", vec![power]), ("exit", vec![exit]), ("sent", sent)]),
+        told(&rx),
         [
-            "-- power",
-            "0.50",
-            "-- exit",
-            "x",
-            "-- sent",
-            "Controlled { mover: 17388398161277485318, flags: MoveFlags(0x00001000), flags2: 0, pos: \
-             [-8949.95, -132.493, 83.5312], pitch: 0.0, orientation: 0.0, seat: None }",
+            (MoveKind::Stop, true),
+            (MoveKind::StartForward, true),
+            (MoveKind::DismissVehicle, false),
         ]
+    );
+    input::key_body(&mut rig, "STRAFELEFT");
+    rig.run(1);
+    assert_eq!(told(&rx), [(MoveKind::Stop, false)], "its seat stopped");
+    assert_eq!(input::started(&rig), [0; 4]);
+    call(&mut rig, "VehicleNextSeat() return 'x'");
+    rig.run(1);
+    let next = MoveKind::ChangeSeats {
+        vehicle: 0,
+        seat: 1,
+    };
+    assert_eq!(told(&rx), [(next, false)]);
+}
+
+/// A rooted vehicle whose server turns it as it takes the reins: the root refuses the path and leaves
+/// its facing (`0x6eb6a1`), which the vehicle's block keeps while no mover steers it, whatever the
+/// turn toward it shows (`0x735f60`).
+#[test]
+fn a_vehicle_no_one_steers_keeps_the_facing_its_server_gave_it() {
+    use benilla_protocol::MoverState;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let mut create = vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME);
+    if let SessionEvent::ObjectCreate { mover, .. } = &mut create {
+        *mover = Some(MoverState {
+            flags: crate::creature_anim::move_flags::ROOT,
+            pitch: 0.0,
+            flags2: 0,
+        });
+    }
+    rig.packets(vec![create], 2);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    let e = entity(&rig, DEMOLISHER);
+    let at = |rig: &Rig| {
+        let world = rig.app.world();
+        let shown = world.get::<bevy::prelude::Transform>(e).expect("held");
+        (
+            world
+                .resource::<crate::player::Player>()
+                .driven
+                .block
+                .facing,
+            shown.rotation.to_euler(bevy::prelude::EulerRot::YXZ).0,
+        )
+    };
+    let start = [-8949.95, -132.493, 83.5312];
+    rig.packets(
+        vec![
+            SessionEvent::ClientControl {
+                mover: DEMOLISHER,
+                allow_move: false,
+            },
+            SessionEvent::MonsterMove {
+                guid: DEMOLISHER,
+                transport: None,
+                seat: -1,
+                exit_voluntary: false,
+                start,
+                spline_id: 9,
+                path: vec![start, start],
+                facing: benilla_protocol::MonsterMoveFacing::Angle(2.0),
+                stop: false,
+                duration_ms: 1,
+                flying: false,
+                run_mode: true,
+                arc: None,
+                facing_fixed: false,
+                falling: false,
+                animation: None,
+                cycle: None,
+                spline_flags: 0,
+                waypoints: vec![start],
+            },
+        ],
+        1,
+    );
+    let mut turning = false;
+    for _ in 0..6 {
+        let (facing, shown) = at(&rig);
+        assert_eq!(facing, 2.0);
+        turning |= shown != 2.0;
+        rig.run(1);
+    }
+    assert!(turning, "it shows the turn");
+}
+
+/// The mover handed back to us and our move to another seat in one poll, the vehicle turned since we
+/// boarded: our body is taken on its own block, facing as its seat on the vehicle does (`0x717ec0`),
+/// not as it did before it boarded, though it stands and faces just as the vehicle.
+#[test]
+fn our_body_taken_back_on_a_seat_faces_as_the_vehicle_we_turned() {
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    let facing = |rig: &Rig| rig.app.world().resource::<crate::player::Player>().facing();
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::player::Player>()
+        .hold_seat(None, 1.0);
+    rig.run(2);
+    let turned = facing(&rig);
+    assert!(
+        (turned - 1.0).abs() < 1.0e-3,
+        "the vehicle turned: {turned}"
+    );
+    rig.packets(
+        vec![
+            control(ME),
+            charm(0),
+            farsight(0),
+            SessionEvent::MonsterMove {
+                guid: ME,
+                transport: Some(DEMOLISHER),
+                seat: 1,
+                exit_voluntary: false,
+                start: [0.0; 3],
+                spline_id: 9,
+                path: vec![[0.0; 3], [0.0; 3]],
+                facing: benilla_protocol::MonsterMoveFacing::Angle(0.0),
+                stop: false,
+                duration_ms: 1,
+                flying: false,
+                run_mode: true,
+                arc: None,
+                facing_fixed: false,
+                falling: false,
+                animation: None,
+                cycle: None,
+                spline_flags: 0x80_0000,
+                waypoints: vec![[0.0; 3]],
+            },
+        ],
+        5,
+    );
+    let rider = *rig
+        .app
+        .world()
+        .get::<crate::transport::TransportRider>(entity(&rig, ME))
+        .expect("aboard");
+    assert_eq!(rider.seat, 1);
+    let there = crate::creature_anim::wrap_pi(rider.local_orientation);
+    let now = facing(&rig);
+    assert!(
+        there.abs() < 1.0e-3 && (now - turned).abs() < 1.0e-3,
+        "{there} on the seat, {now} in the world, the vehicle {turned}"
     );
 }
 
@@ -586,9 +804,10 @@ fn a_seats_zoom_reaches_our_control_the_next_frame() {
     );
 }
 
-/// A seat change whose motion runs out posts its events from the passengers' walk (`0x74b130` at
-/// `0x4fa7ae`, `0x74b0b0` -> `0x74af70`), in the world update, after the frame's `OnUpdate` pass
-/// (`0x4a8720` paints the UI's layer update ahead of the world's).
+/// A seat change whose motion runs out posts its events from the next frame's passengers' walk
+/// (`0x74b07a`; `0x74b130` at `0x4fa7ae`, `0x74b0b0` -> `0x74af70`), in the world update, after the
+/// frame's `OnUpdate` pass (`0x4a8720` paints the UI's layer update ahead of the world's). Ours to
+/// the ground changes no passengers of a vehicle we are under (`0x74c6ae`).
 #[test]
 fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
     let Some(mut rig) = demolisher_rig() else {
@@ -617,15 +836,12 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
     rig.app.world_mut().entity_mut(e).insert((
         crate::vehicle::Passenger { state: 5, ..seat },
         crate::vehicle::Transit {
-            start_s: 0.0,
             end_s: Some(0.0),
-            from: None,
-            gravity: 0.0,
-            arc_scale: 0.0,
+            ..crate::vehicle::Transit::at(0.0)
         },
     ));
     rig.take();
-    rig.run(1);
+    rig.run(2);
     let seen = rig.take();
     assert_eq!(
         pin(
@@ -639,8 +855,8 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
         ),
         [
             "ONUPDATE",
+            "ONUPDATE",
             "UNIT_EXITED_VEHICLE player VehicleDismount",
-            "VEHICLE_PASSENGERS_CHANGED"
         ]
     );
 }
@@ -654,7 +870,6 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
 /// vehicle's block takes no root.
 #[test]
 fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
-    use super::input_characterization_tests as input;
     use crate::creature_anim::move_flags::ROOT;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
@@ -690,16 +905,11 @@ fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
     rig.packets(
         vec![
             control(DEMOLISHER),
-            SessionEvent::MoveMode {
-                guid: ME,
-                counter: 4,
-                mode: MoveMode::Root,
-                apply: true,
-            },
             SessionEvent::MonsterMove {
                 guid: ME,
                 transport: None,
                 seat: -1,
+                exit_voluntary: false,
                 start,
                 spline_id: 9,
                 path: vec![start, end],
@@ -715,6 +925,12 @@ fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
                 cycle: None,
                 spline_flags: 0,
                 waypoints: vec![end],
+            },
+            SessionEvent::MoveMode {
+                guid: ME,
+                counter: 4,
+                mode: MoveMode::Root,
+                apply: true,
             },
         ],
         1,
@@ -772,7 +988,6 @@ fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
 /// hold the queue until it would have run out (`0x6f1421`).
 #[test]
 fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
-    use super::input_characterization_tests as input;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -800,6 +1015,7 @@ fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
         guid: ME,
         transport: None,
         seat: -1,
+        exit_voluntary: false,
         start,
         spline_id: id,
         path: if stop { Vec::new() } else { vec![start, end] },
@@ -819,13 +1035,13 @@ fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
     rig.packets(
         vec![
             control(DEMOLISHER),
+            path(false, 9),
             SessionEvent::MoveMode {
                 guid: ME,
                 counter: 4,
                 mode: MoveMode::Root,
                 apply: true,
             },
-            path(false, 9),
         ],
         1,
     );
@@ -851,13 +1067,69 @@ fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
     );
 }
 
+/// A root read ahead of a path on our body runs at the path's own head (`0x73c90b` -> `0x6ed7e0`),
+/// so it refuses that path (`0x6eb6a1`), whose done our body, the mover, sends at once (`0x6eaecb`).
+#[test]
+fn a_root_ahead_of_a_path_on_our_body_refuses_it() {
+    use crate::net::ClientCommand;
+    use benilla_protocol::messages::MoveMode;
+    let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    input::uncovered(&mut rig);
+    rig.run(1);
+    rx.try_iter().for_each(drop);
+    let start = benilla_assets::coords::bevy_to_wow(input::pos(&rig));
+    let end = [start[0] + 50.0, start[1], start[2]];
+    rig.packets(
+        vec![
+            SessionEvent::MoveMode {
+                guid: ME,
+                counter: 4,
+                mode: MoveMode::Root,
+                apply: true,
+            },
+            SessionEvent::MonsterMove {
+                guid: ME,
+                transport: None,
+                seat: -1,
+                exit_voluntary: false,
+                start,
+                spline_id: 9,
+                path: vec![start, end],
+                facing: benilla_protocol::MonsterMoveFacing::None,
+                stop: false,
+                duration_ms: 60_000,
+                flying: false,
+                run_mode: true,
+                arc: None,
+                facing_fixed: false,
+                falling: false,
+                animation: None,
+                cycle: None,
+                spline_flags: 0,
+                waypoints: vec![end],
+            },
+        ],
+        2,
+    );
+    let sent: Vec<String> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            ClientCommand::MoveModeAck { mode, .. } => Some(format!("ack {mode:?}")),
+            ClientCommand::MoveSplineDone { spline_id, .. } => Some(format!("done {spline_id}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["ack Root", "done 9"]);
+}
+
 /// A path on our rooted body while the vehicle is the mover is refused by its own root
 /// (`0x6eb6a1`), so the move takes its no-path leg: our body faces as it says and is put at the
 /// path's end (`0x73d199`: `0x6ee510` at `0x73d218`, `0x6f11b0` at `0x73d233`), nothing walking it
 /// there, and owes no done off the mover (`0x6eaecb`).
 #[test]
 fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
-    use super::input_characterization_tests as input;
     use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
@@ -885,6 +1157,7 @@ fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 9,
             path: vec![start, end],

@@ -243,6 +243,21 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
   `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
+## Performance gates
+
+Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
+12340 would show on screen, and none stops a rig 12340's culls set animating.
+
+| Where | 12340 | benilla |
+|---|---|---|
+| Static doodads (`crates/benilla-world/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
+| Terrain (`crates/benilla-world/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
+| A kept model's batches (`crates/benilla-world/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
+| A culled rig (`crates/benilla-app/src/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
+| A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
+| A left-out doodad's batches (`crates/benilla-world/src/model_render/visibility.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
+| A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
+
 ## Bugs in 12340
 
 Where 12340's code does something other than what it is written to do, benilla does what the code
@@ -347,6 +362,16 @@ means and records the difference here.
   while any loot window is open.
 - **benilla:** shows it on every tooltip built with a zero requester; a held token, whose requester
   is the player (`0x630789`), still shows none.
+
+### GameObject tooltip: a drop item's late name
+
+- **12340:** A GameObject's tooltip lists the quest drop items the object can hold. When such an
+  item's record is not cached, the builder asks for it with the unit tooltip's callback (`0x626cb7`)
+  where its other lookups leave the GameObject's (`0x61dce0`). The unit callback builds again only
+  for the unit the tooltip shows (`0x61dde1`-`0x61ddf2`), and this one shows none, so the item's
+  line stays missing until the object is hovered again.
+- **benilla:** builds the tooltip again when the record lands, as for the object's other quest
+  lines.
 
 ### Inventory verbs with a slot name
 
@@ -562,6 +587,26 @@ means and records the difference here.
 - **benilla:** feeds the newly selected target's nameplate cast bar at the selection (`target_set_tail`),
   so targeting a unit mid-cast shows its cast bar at once.
 
+### Occlusion volumes: bounds starting from the zero box
+
+- **12340:** The volume-list build (`0x7cd850` calls `0x7ccd20` once, at `0x7cd87a`) min/maxes each
+  static volume's vertices into the bounding box left in its table entry (`0x00af0048` onward, one
+  box per 0x28-byte entry) rather than starting from a vertex. The boxes are zero in the image, so
+  every box keeps the origin (`0x7ccd50`-`0x7ccdbc` only widens it with the vertices). The
+  frustum box test at `0x7cd8d0` then treats the volume as reaching the origin, and a volume the
+  view frustum misses can still be added when its box spans toward the origin.
+- **benilla:** takes each volume's bounds from its vertices alone (`bounds_of`), so the box is the
+  polygon's own and the frustum test culls it as written.
+
+### Model batch transparency: a layer count above the material index
+
+- **12340:** The scene animate's transparent pick reads a layered batch's base material at the
+  batch's material index minus its layer count (`0x821f32`-`0x821f40`) with no check that the layer
+  count is at most the index. A model whose layer count is larger gets a negative index and reads
+  a blend mode from before the material array (`0x821f4c`). Shipped models keep the layer count at
+  or below the index.
+- **benilla:** a layer count above the index picks the batch's own material.
+
 ### Area query: a Map.dbc row that is absent or out of range
 
 - **12340:** On a single-WMO map (`[0xcf08f4]` nonzero, `0x77fa06`), the position area query
@@ -614,3 +659,32 @@ means and records the difference here.
   on the cursor.
 - **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
   written. The clear and a held action's drop run as in 12340.
+
+### Scene cull: a moved building past the last bucket
+
+- **12340:** Outdoors the render puts each moved building's exterior groups into the distance buckets
+  from a list of their own (`0x792bd0`). A group at or past bucket 64 (`0x792d07`) leaves the whole
+  loop (`0x792d0c`) where it means to skip that group, so every moved group after it on the list
+  joins no bucket that frame and goes undrawn, however near.
+- **benilla:** leaves out that one group and buckets the rest.
+
+### Vehicle seats: a status relayed while a unit's move waits for its vehicle
+
+- **12340:** While a unit off a path waits with its monster move for its vehicle's seat animation
+  (`0x748073`), a movement status relayed for that unit is not taken. The status update returns at once
+  (`0x6eb75f`-`0x6eb768`), before it writes the skew its callers pass it a slot for, and they queue
+  the status for the receipt time plus that slot (`0x6ed9a8`, `0x6eda3d`-`0x6eda4f`; the same at
+  `0x6ed95a`-`0x6ed97c` and `0x6edb11`-`0x6edb1c`). The slot still holds the pointer to the status,
+  so the status waits for a stack address read as milliseconds. Until then nothing runs it but a
+  flush of the queue, by the unit's next monster move, which first stands the unit where the status
+  has it.
+- **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.
+
+### A flushed status naming a transport not held: a place on the old one read as the world's
+
+- **12340:** A status, any but a teleport, that names a transport with no object takes its unit off
+  the one it has (`0x6ea378`), fails there (`0x6ea415`) and is not written (`0x6ea9d0`). Nothing
+  turns the unit's place back into the world, so until its next status it stands at its old
+  transport's local place as if that were a world one, near the map's origin.
+- **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
+  a monster move.

@@ -99,6 +99,10 @@ fn seed_item_strings(s: &mut UiScript) {
         ITEM_DURATION_MIN   = "[DURATION %d m]"
         ITEM_DURATION_SEC   = "[DURATION %d s]"
 
+        ITEM_COOLDOWN_TIME = "[COOLDOWN %s]"; TIME_UNIT_DELIMITER = " "
+        DAYS_ABBR = "%d dy"; HOURS_ABBR = "%d hr"
+        MINUTES_ABBR = "%d mn"; SECONDS_ABBR = "%d sc"
+
         ITEM_CLASSES_ALLOWED = "[CLASSES %s]"
         ITEM_RACES_ALLOWED   = "[RACES %s]"
         ITEM_MIN_LEVEL       = "[MIN_LEVEL %d]"
@@ -214,6 +218,7 @@ fn right_color(s: &mut UiScript, needle: &str) -> [f32; 4] {
 }
 
 mod bindings;
+mod cooldown;
 mod law;
 mod mechanics;
 mod retrieving;

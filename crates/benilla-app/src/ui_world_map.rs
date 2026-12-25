@@ -290,7 +290,7 @@ pub(crate) fn build_catalog(
 pub(crate) struct WorldMapCatalogRes(pub(crate) WorldMapCatalog);
 
 /// Push the map catalog into the VM before any interface file runs, from
-/// [`crate::ui_script::load_ingame_ui_on_world_entry`]: addons read `GetMapContinents` and
+/// the in-game UI load's start: addons read `GetMapContinents` and
 /// `GetMapZones` at file scope, and the reference holds this DBC data from load.
 pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
     if !world.contains_resource::<WorldMapCatalogRes>() {

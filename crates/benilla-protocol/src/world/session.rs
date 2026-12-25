@@ -44,10 +44,12 @@ impl std::error::Error for WorldAuthReject {}
 
 /// The packets the glue acts on that can arrive on the link before the world stream starts: the
 /// server's cache version (sent after the authentication), which the `.wdb` files are checked
-/// against, and the account's account-data times and bytes, the realm split state and the paid
+/// against, the account's tutorial flags, whose handler the reference registers at client start
+/// (`0x404192`), and the account's account-data times and bytes, the realm split state and the paid
 /// character services' results, which the character screen asks for.
-const GLUE_KEPT: [u16; 8] = [
+const GLUE_KEPT: [u16; 9] = [
     opcode::SMSG_CLIENTCACHE_VERSION,
+    opcode::SMSG_TUTORIAL_FLAGS,
     opcode::SMSG_ACCOUNT_DATA_TIMES,
     opcode::SMSG_UPDATE_ACCOUNT_DATA,
     opcode::SMSG_REALM_SPLIT,
@@ -65,7 +67,7 @@ pub struct WorldSession {
     /// The language chat sends speak, the character's faction tongue: vmangos drops chat, even
     /// dot-commands, in a language the character does not know.
     chat_language: u32,
-    /// `SMSG_TUTORIAL_FLAGS` when it lands during the handshake rather than in the world stream.
+    /// `SMSG_TUTORIAL_FLAGS` when it lands before the world stream, for the world entry.
     tutorial_flags: Option<Vec<u8>>,
     /// What the glue acts on that arrived on the link outside the world stream ([`GLUE_KEPT`]),
     /// decoded, for [`Self::take_glue_events`].
@@ -263,12 +265,13 @@ impl WorldSession {
         self.link.expansion
     }
 
-    /// The tutorial bank captured during the login handshake, if any.
+    /// The tutorial flags read before the world stream since the last take, if any.
     pub fn take_tutorial_flags(&mut self) -> Option<Vec<u8>> {
         self.tutorial_flags.take()
     }
 
-    /// The [`GLUE_KEPT`] packets read since the last take, in arrival order.
+    /// The [`GLUE_KEPT`] packets read since the last take, in arrival order, but the tutorial flags
+    /// ([`Self::take_tutorial_flags`]).
     pub fn take_glue_events(&mut self) -> Vec<SessionEvent> {
         std::mem::take(&mut self.glue_events)
     }
@@ -279,6 +282,9 @@ impl WorldSession {
             ServerPacket::ClientCacheVersion { version } => {
                 self.glue_events
                     .push(SessionEvent::ClientCacheVersion { version: *version });
+            }
+            ServerPacket::TutorialFlags(flags) => {
+                self.tutorial_flags = Some(flags.bytes.clone());
             }
             ServerPacket::AccountDataTimes(t) => {
                 self.glue_events
@@ -524,11 +530,6 @@ impl WorldSession {
                 ServerPacket::CharEnum { characters } => {
                     self.link.roster_races = characters.iter().map(|c| (c.guid, c.race)).collect();
                     return Ok(characters);
-                }
-                // Kept for the world entry when the server sends it this early.
-                ServerPacket::TutorialFlags(flags) => {
-                    self.tutorial_flags = Some(flags.bytes);
-                    continue;
                 }
                 // The server interleaves account-data / cache packets here; skip them.
                 _ => continue,

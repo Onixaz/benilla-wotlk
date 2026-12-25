@@ -292,7 +292,7 @@ fn on_cast_failed(
     }
 }
 
-/// The pet display's tail after its line's listeners (`0x80581c`): the end on the casting unit alone (`0x80583d`, `0x80584a`), its `UNIT_SPELLCAST_FAILED`, then the finish's release (`0x805854` -> `0x8055a2`).
+/// The pet display's tail after its line's listeners (`0x80581c`): the end on the casting unit alone (`0x80583d`, `0x80584a`), its `UNIT_SPELLCAST_FAILED`, then the finish's release and selection update (`0x805854` -> `0x8054f0`: `0x8055a2`, `0x8055b5`).
 fn pet_cast_end(world: &mut World, spell_id: u32, cast_count: u8, reason: u8, wire_reason: u8) {
     let ran = world.run_system_cached_with(
         |In((spell_id, cast_count, wire_reason)): In<(u32, u8, u8)>, mut ends: PetCastEnd| {
@@ -313,8 +313,27 @@ fn pet_cast_end(world: &mut World, spell_id: u32, cast_count: u8, reason: u8, wi
         reason,
     });
     ui.world(move |world| {
+        let owned = world
+            .run_system_cached_with(
+                |In(pet): In<u64>,
+                 self_guid: Option<Res<crate::net::SelfGuid>>,
+                 player: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>| {
+                    self_guid.is_some_and(|g| g.0 == Some(pet))
+                        || player
+                            .iter()
+                            .next()
+                            .is_some_and(|s| s.0.unit_pet_guid() == Some(pet))
+                },
+                pet,
+            )
+            .unwrap_or(false);
         if let Some(mut pending) = world.get_resource_mut::<crate::spell::PendingCast>() {
             pending.release(spell_id, cast_count);
+        }
+        if owned && cast_count != 0 {
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+                crate::ui_action::signals::selection(&mut ui);
+            }
         }
     });
 }
@@ -1237,6 +1256,77 @@ mod tests {
         assert!(
             app.world().get::<Casting>(pet).is_none(),
             "the running cast ends"
+        );
+    }
+
+    /// `0x805854` -> `0x8054f0`: `SMSG_PET_CAST_FAILED` releases the pending record and signals
+    /// `ACTIONBAR_UPDATE_STATE` + `CURRENT_SPELL_CAST_CHANGED` (`0x8055b5`) when `cast_count != 0`
+    /// and the record's caster is still our controlled unit (`0x7fe8d0`).
+    #[test]
+    fn a_pets_failure_signals_selection_for_our_controlled_unit() {
+        const PET: u64 = 0xF140_0000_0000_0042;
+        const STALE: u64 = 0xF130_0000_0000_0077;
+        const GROWL: u32 = 2649;
+
+        let run = |caster: u64, cast_count: u8| {
+            let mut world = World::new();
+            world.init_resource::<crate::ui_script::live::UiEvents>();
+            world.init_resource::<GuidIndex>();
+            world.init_resource::<crate::creature_anim::PlaySeq>();
+            world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
+            world.init_resource::<Messages<crate::creature_anim::MissileRelease>>();
+            world.spawn((
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_CHARM, PET as u32),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_CHARM + 1,
+                        (PET >> 32) as u32,
+                    ),
+                ])),
+                crate::net::SelfPlayer,
+            ));
+            for guid in [PET, STALE] {
+                let e = world.spawn_empty().id();
+                world.resource_mut::<GuidIndex>().0.insert(guid, e);
+            }
+            let mut pending = crate::spell::PendingCast::default();
+            pending.file(crate::spell::PendingRecord {
+                pet: true,
+                ..crate::spell::PendingRecord::player(GROWL, cast_count, caster)
+            });
+            world.insert_resource(pending);
+            pet_cast_end(&mut world, GROWL, cast_count, 0x5F, 0x5F);
+            crate::ui_script::live::UiEvents::run_steps(&mut world);
+            let released = world
+                .resource::<crate::spell::PendingCast>()
+                .find(GROWL, cast_count)
+                .is_none();
+            let names = world.resource::<crate::ui_script::live::UiEvents>().names();
+            (released, names)
+        };
+
+        let (released, names) = run(PET, 3);
+        assert!(released);
+        assert!(
+            names.contains(&"ACTIONBAR_UPDATE_STATE")
+                && names.contains(&"CURRENT_SPELL_CAST_CHANGED"),
+            "active controlled pet must signal selection: {names:?}"
+        );
+
+        let (released, names) = run(PET, 0);
+        assert!(released);
+        assert!(
+            !names.contains(&"ACTIONBAR_UPDATE_STATE")
+                && !names.contains(&"CURRENT_SPELL_CAST_CHANGED"),
+            "cast_count == 0 must not signal selection: {names:?}"
+        );
+
+        let (released, names) = run(STALE, 3);
+        assert!(released);
+        assert!(
+            !names.contains(&"ACTIONBAR_UPDATE_STATE")
+                && !names.contains(&"CURRENT_SPELL_CAST_CHANGED"),
+            "stale non-controlled caster must not signal selection: {names:?}"
         );
     }
 }

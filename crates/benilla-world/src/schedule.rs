@@ -54,10 +54,10 @@ pub enum WorldWork {
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
     /// shades, and in `PostUpdate` the doodads' sequences and the shadow's aim.
     Update,
-    /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: the
-    /// materials' animation on the alpha and visibility that update left, and the instruments that
-    /// read the cull; in `PostUpdate`, the sorted models ([`SceneModels`]), the time advance
-    /// (`0x81c9c0` at `0x79ac08`) with the game's key walk, then the bones, then past the transform
+    /// The scene render's animate (`0x821a20` at `0x79ac13`), after the world's update: in
+    /// `PostUpdate`, the sorted models ([`SceneModels`]), the time advance (`0x81c9c0` at
+    /// `0x79ac08`) with the game's key walk, then the animate's batch-alpha lane ([`ModelAlphaSet`])
+    /// sampling, composing and culling the tracks and posing the bones, then past the transform
     /// pass the scene's cull, joints, cards, effects, sky and draws ([`SceneStep`]).
     Scene,
     /// What reads the frame's drawn set: the sprites nothing showed, the camera the static pass
@@ -73,6 +73,11 @@ pub enum WorldWork {
 /// world matrix (`0x7197d0` at `0x71fed0`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SceneModels;
+
+/// The frame's occlusion volumes and buffer built (`0x7cd850` at `0x79a7a5`, `0x79a94b`-`0x79a974`),
+/// ahead of every drawable kind the sort-table cull and the room walk test.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SceneQueries;
 
 /// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`] and
 /// [`WorldWork::Scene`], in 12340's order:
@@ -109,6 +114,19 @@ pub(crate) enum SkyDraw {
     /// The sky models (`0x7f08c0` at `0x7f0c1a`).
     Skybox,
 }
+
+/// The scene render's animate after its time advance and key walk (`0x821a20` at `0x79ac13`):
+/// the batch-alpha sample, the composition that consumes it and the visibility authority's
+/// skip below the full-alpha floor (`0x821ea3`-`0x821efd`), ahead of the pose post-passes and the
+/// transform propagation.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelAlphaSet;
+
+/// The batch-alpha writers inside [`ModelAlphaSet`]: the appear/despawn ramp, the unit lane, the
+/// aura layer and the self feather, each composing this frame's sampled alpha into the part before
+/// the water-side classification and the visibility authority.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelAlphaComposeSet;
 
 /// Installs [`WorldLive`] and the boot-order fix below; add it after `DefaultPlugins`, whose
 /// `StatesPlugin` seeds the order the fix moves.

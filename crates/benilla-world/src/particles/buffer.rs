@@ -39,9 +39,12 @@ pub enum EffectBlend {
     /// Blend mode 1: [`EffectBlend::Opaque`]'s state plus an alpha test discarding below 224/255
     /// (`VANILLA_ALPHA_KEY_REF`, the mesh cutouts' ref; see [`ParticleBlend::AlphaKey`]).
     AlphaKey,
-    /// `dst · lerp(1, src, α)`, bevy's `AlphaMode::Multiply` state: the blob shadow's
-    /// `GL_DST_COLOR/GL_ZERO` with fade, and `ModelBlend::Mod` at α = 1.
+    /// `dst · lerp(1, src, α)`, bevy's `AlphaMode::Multiply` state: `ModelBlend::Mod` at α = 1.
     Multiply,
+    /// The unit blob shadow's: [`EffectBlend::Multiply`]'s state over its own two texture stages
+    /// (`BLEND_SHADOW` in `wow_effect.wgsl`). The vertex colour is no colour here: `r` is the height
+    /// in the shadow's box, 0 at its bottom and 1 at its top, and `a` the unit's alpha.
+    Shadow,
     /// `2·src·dst` as `(Dst, Src)`: rain's state.
     Mod2x,
 }
@@ -104,6 +107,9 @@ pub enum EffectTopology {
     /// Particles expanded on the GPU: the range counts [`GpuParticle`] instances in
     /// [`EffectQuads::particles`], drawn instanced over [`EffectDraw::particle_verts`].
     Particles,
+    /// A triangle list that lays a ground map ([`EffectDraw::map`]) over the terrain: `uv` is the
+    /// map's, `color.x` the height the map's own heights are measured from.
+    GroundMap,
 }
 
 /// Which vertex-id range (`0..6` head, `6..12` tail, `0..12` both) a GPU-expanded particle draw
@@ -267,6 +273,8 @@ pub struct EffectDraw {
     pub(crate) anchor: Vec3,
     /// The rung added to the view-space sort distance (`sky_order`: positive draws later).
     pub(crate) bias: f32,
+    /// The place in the owning model's transparent order, which then decides over [`Self::anchor`].
+    pub(crate) sort: Option<crate::model_render::EffectSort>,
     /// The rasterizer depth-bias constant, nonzero only for coplanar draws, which then skip the
     /// rebase for the world meshes' own `clip_from_world`, so the tie it settles is like for like.
     pub(crate) raster_bias: i32,
@@ -278,6 +286,8 @@ pub struct EffectDraw {
     pub range: Range<u32>,
     /// Per-instance vertex-id range (`0..6`, `6..12`, or `0..12`) for [`EffectTopology::Particles`].
     pub(crate) particle_verts: Range<u32>,
+    /// The ground map an [`EffectTopology::GroundMap`] draw samples, in [`EffectQuads::maps`].
+    pub(crate) map: u32,
     /// The producing entity, the item's identity in the phase (`item.entity.1`).
     pub main_entity: Entity,
     /// [`EffectLightOverride`]'s buffer; `None` is the world's.
@@ -293,6 +303,9 @@ pub struct EffectQuads {
     /// The GPU-expanded pools and their particles ([`EffectTopology::Particles`]).
     pub pools: Vec<GpuPool>,
     pub particles: Vec<GpuParticle>,
+    /// This frame's ground maps, each a run of [`Self::map_verts`].
+    pub(crate) maps: Vec<GroundMapDraw>,
+    pub(crate) map_verts: Vec<MapVertex>,
     /// Has [`begin_effect_frame`] run this frame? A commit before it would be erased, so
     /// [`Self::commit`] asserts it in debug builds: every writer needs
     /// `.after(begin_effect_frame)`. [`clear_effect_frame_flag`] resets it in `Last`.
@@ -306,10 +319,33 @@ impl Default for EffectQuads {
             draws: Vec::new(),
             pools: Vec::new(),
             particles: Vec::new(),
+            maps: Vec::new(),
+            map_verts: Vec::new(),
             // True, so a fixture with no clear can commit; the app's `Last` reset arms the check.
             cleared_this_frame: true,
         }
     }
+}
+
+/// A ground map's side in texels.
+pub(crate) const MAP_TEXELS: u32 = 512;
+
+/// One corner of a ground quad drawn into a ground map.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct MapVertex {
+    /// The map's uv.
+    pub pos: [f32; 2],
+    pub uv: [f32; 2],
+    pub color: [f32; 4],
+    /// The quad's height from the map's, and its slab's half-height.
+    pub slab: [f32; 2],
+}
+
+/// One ground map to fill: the quads' texture and their run of [`EffectQuads::map_verts`].
+pub(crate) struct GroundMapDraw {
+    pub texture: AssetId<Image>,
+    pub range: Range<u32>,
 }
 
 /// Everything about one draw but its vertex range, as `commit_quads` and `commit_tris` take it.
@@ -324,6 +360,8 @@ pub struct EffectDrawSpec {
     pub lighting: EffectLighting,
     pub anchor: Vec3,
     pub bias: f32,
+    /// The place in the owning model's transparent order; `None` sorts at the anchor.
+    pub sort: Option<crate::model_render::EffectSort>,
     pub raster_bias: i32,
     /// The rasterizer depth-bias slope scale. The reference uses none: its one slope term
     /// (`glPolygonOffset` factor `0xc0800000` = −4.0) is in the GL arm, never built.
@@ -363,6 +401,15 @@ impl EffectQuads {
             "whole triangles only"
         );
         self.commit(start, EffectTopology::Tris, spec);
+    }
+
+    /// Close a ground-map draw over everything pushed since `begin`, over the last pushed map.
+    pub(crate) fn commit_ground_map(&mut self, start: u32, spec: EffectDrawSpec) {
+        let drawn = self.draws.len();
+        self.commit(start, EffectTopology::GroundMap, spec);
+        if let Some(draw) = self.draws.get_mut(drawn) {
+            draw.map = self.maps.len() as u32 - 1;
+        }
     }
 
     /// Push one pool and its particles for the GPU expansion and close their draw; an empty pool
@@ -450,12 +497,14 @@ impl EffectQuads {
             lit: spec.lighting == EffectLighting::Scene,
             anchor: spec.anchor,
             bias: spec.bias,
+            sort: spec.sort,
             raster_bias: spec.raster_bias,
             raster_slope: spec.raster_slope,
             cam_relative: spec.cam_relative,
             no_depth_test: spec.no_depth_test,
             range,
             particle_verts,
+            map: 0,
             main_entity: spec.main_entity,
             light: spec.light,
             clip: spec.clip,
@@ -469,6 +518,8 @@ pub fn begin_effect_frame(mut quads: ResMut<EffectQuads>) {
     quads.draws.clear();
     quads.pools.clear();
     quads.particles.clear();
+    quads.maps.clear();
+    quads.map_verts.clear();
     quads.cleared_this_frame = true;
 }
 
@@ -575,6 +626,7 @@ mod tests {
                     lighting: EffectLighting::None,
                     anchor: Vec3::ZERO,
                     bias: 0.0,
+                    sort: None,
                     raster_bias: 0,
                     raster_slope: 0.0,
                     cam_relative: false,
@@ -665,6 +717,7 @@ impl<'w> WorldEffectDraw<'w> {
                 lighting: EffectLighting::None,
                 anchor: Vec3::ZERO,
                 bias: 0.0,
+                sort: None,
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
@@ -699,9 +752,9 @@ impl EffectBatch<'_> {
         self
     }
 
-    /// Multiply into what is drawn: the blob shadow.
-    pub fn multiply(mut self) -> Self {
-        self.spec.blend = EffectBlend::Multiply;
+    /// Multiply into what is drawn by the blob shadow's stages; see [`EffectBlend::Shadow`].
+    pub fn shadow(mut self) -> Self {
+        self.spec.blend = EffectBlend::Shadow;
         self
     }
 

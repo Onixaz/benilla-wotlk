@@ -108,6 +108,32 @@ where
     Ok(())
 }
 
+/// Each side's `SetWidth` and `SetHeight` arms, kept past [`install`] for `SetSize`, which sets
+/// both axes natively, as `0x49d7a0` does with one virtual call on the object (slot `+0x24`, base
+/// `0x489fc0`), never through a Lua override on the wrapper, and with no lookup back through Lua.
+pub(super) struct SizeArms {
+    frame: (Arm, Arm),
+    region: (Arm, Arm),
+}
+
+/// `SetSize`'s two axes on `this`: its kind's `SetWidth(this, w)`, then `SetHeight(this, h)`.
+pub(super) fn set_size_axes(lua: &Lua, this: &Table, w: f64, h: f64) -> mlua::Result<()> {
+    let (set_w, set_h) = {
+        let arms = lua
+            .app_data_ref::<SizeArms>()
+            .expect("size arms — kept by `install`");
+        match side_of(lua, this)? {
+            Some(Side::Frame) => arms.frame.clone(),
+            Some(Side::Region) => arms.region.clone(),
+            None => return Err(mlua::Error::runtime("stale or invalid widget handle")),
+        }
+    };
+    let args = |v: f64| MultiValue::from_iter([Value::Table(this.clone()), Value::Number(v)]);
+    set_w(lua, args(w))?;
+    set_h(lua, args(h))?;
+    Ok(())
+}
+
 /// Open the arm collection, before either method table is built.
 pub(super) fn open_arms(lua: &Lua) {
     lua.set_app_data(Arms::default());
@@ -130,6 +156,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let arms = lua
         .remove_app_data::<Arms>()
         .expect("Region-map arms — opened by `open_arms`");
+    let size_arm = |side: Side, name: &'static str| -> mlua::Result<Arm> {
+        arms.0
+            .get(&(side, name))
+            .cloned()
+            .ok_or_else(|| mlua::Error::runtime(format!("Region map: no {name} arm")))
+    };
+    lua.set_app_data(SizeArms {
+        frame: (
+            size_arm(Side::Frame, "SetWidth")?,
+            size_arm(Side::Frame, "SetHeight")?,
+        ),
+        region: (
+            size_arm(Side::Region, "SetWidth")?,
+            size_arm(Side::Region, "SetHeight")?,
+        ),
+    });
 
     for name in REGION_MAP_METHODS {
         // The reference gives every widget all of them, so a missing arm fails here, not at an addon.

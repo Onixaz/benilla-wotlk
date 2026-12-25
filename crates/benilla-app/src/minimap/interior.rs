@@ -279,6 +279,8 @@ mod tests {
             submesh_group: Vec::new(),
             portal_vertices,
             portal_infos: vec![info(0), info(4), info(8)],
+            group_occluder_segments: Vec::new(),
+            group_loaded: Vec::new(),
             // g0 refs portals 0,1 · g1 refs portal 0 · g2 refs portals 1,2 · g3 refs portal 2
             portal_refs: vec![
                 pref(0, 1, 1),
@@ -309,20 +311,18 @@ mod tests {
             collision_decal_blended: None,
             doodads: Vec::new(),
             doodad_sets: Vec::new(),
-            lights: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
-            material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
-            group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
             group_doodad_refs: Vec::new(),
             movement: None,
             doodad_base: Default::default(),
             doodad_owner: Default::default(),
             doodad_groups: Default::default(),
+            doodad_modr: Default::default(),
         };
 
         let drawable =
@@ -374,6 +374,8 @@ mod tests {
                 [0.0, 0.5, -299.5],
                 [0.0, -0.5, -299.5],
             ],
+            group_occluder_segments: Vec::new(),
+            group_loaded: Vec::new(),
             portal_infos: vec![WmoPortalInfo {
                 start_vertex: 0,
                 count: 4,
@@ -407,20 +409,18 @@ mod tests {
             collision_decal_blended: None,
             doodads: Vec::new(),
             doodad_sets: Vec::new(),
-            lights: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
-            material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
-            group_light_refs: Vec::new(),
             group_liquids: Vec::new(),
             group_doodad_refs: Vec::new(),
             movement: None,
             doodad_base: Default::default(),
             doodad_owner: Default::default(),
             doodad_groups: Default::default(),
+            doodad_modr: Default::default(),
         };
 
         let drawable =

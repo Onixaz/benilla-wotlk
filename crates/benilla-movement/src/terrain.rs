@@ -49,9 +49,9 @@ pub struct Chunk {
     pub liquids: Vec<ChunkLiquid>,
 }
 
-/// The chunk's box (`0x7c5220`, `chunk+0x4c`): its square on the map, from its lowest height to its
-/// highest, raised to the top of each read doodad it lists (`0x7b4fa0`; a NaN top wins).
-pub fn chunk_bounds(c: &Chunk) -> Bounds {
+/// The chunk's terrain-only box (`0x7c5220`, copied to `chunk+0x8c`): its square on the map, from
+/// its lowest height to its highest, before any listed doodad raises the chunk box (`0x7b4fa0`).
+pub fn chunk_terrain_bounds(c: &Chunk) -> Bounds {
     let size = f64::from(CHUNK_SIZE);
     let origin = f64::from(MAP_ORIGIN);
     let (row, col) = (f64::from(c.row), f64::from(c.col));
@@ -65,12 +65,6 @@ pub fn chunk_bounds(c: &Chunk) -> Bounds {
         }
     }
     let z = f64::from(c.z);
-    let mut top = store(z + f64::from(hi));
-    for d in c.doodads.iter().filter(|d| d.pending.is_none()) {
-        if d.extent.max.z.partial_cmp(&top) != Some(std::cmp::Ordering::Less) {
-            top = d.extent.max.z;
-        }
-    }
     Bounds::new(
         Vec3::new(
             store(-((row + 1.0) * size) + origin),
@@ -80,9 +74,38 @@ pub fn chunk_bounds(c: &Chunk) -> Bounds {
         Vec3::new(
             store(-(row * size) + origin),
             store(-(col * size) + origin),
-            top,
+            store(z + f64::from(hi)),
         ),
     )
+}
+
+/// The chunk's stored sphere (`chunk+0x3c`/`chunk+0x48`, `0x7c5220`): the terrain box's centre and
+/// the distance from it to the box's high corner.
+pub fn chunk_sphere(c: &Chunk) -> (Vec3, f32) {
+    let b = chunk_terrain_bounds(c);
+    let center = Vec3::new(
+        (b.min.x + b.max.x) * 0.5,
+        (b.min.y + b.max.y) * 0.5,
+        (b.min.z + b.max.z) * 0.5,
+    );
+    let ex = b.max.x - center.x;
+    let ey = b.max.y - center.y;
+    let ez = b.max.z - center.z;
+    (center, (ex * ex + ey * ey + ez * ez).sqrt())
+}
+
+/// The chunk's box (`0x7c5220`, `chunk+0x4c`): its square on the map, from its lowest height to its
+/// highest, raised to the top of each read doodad it lists (`0x7b4fa0`; a NaN top wins).
+pub fn chunk_bounds(c: &Chunk) -> Bounds {
+    let mut b = chunk_terrain_bounds(c);
+    let mut top = b.max.z;
+    for d in c.doodads.iter().filter(|d| d.pending.is_none()) {
+        if d.extent.max.z.partial_cmp(&top) != Some(std::cmp::Ordering::Less) {
+            top = d.extent.max.z;
+        }
+    }
+    b.max.z = top;
+    b
 }
 
 /// The chunk's north-west corner (`chunk+0x7c`, `+0x80`, `+0x84`), as `0x7c64b0` places it.

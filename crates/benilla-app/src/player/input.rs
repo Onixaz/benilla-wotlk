@@ -96,7 +96,7 @@ pub(super) fn forced_forward(unit_flags2: u32, vehicle_flags: Option<u32>, afloa
 pub(super) fn log_unmapped_buttons(buttons: &ButtonInput<MouseButton>) {
     for b in buttons.get_just_pressed() {
         if let MouseButton::Other(n) = b {
-            info!("mouse: unmapped button Other({n}) — bindings know BUTTON4/BUTTON5 as winit Forward/Back");
+            info!("mouse: unmapped button Other({n}) — bindings know BUTTON4/BUTTON5 as winit Back/Forward");
         }
     }
 }

@@ -3,13 +3,15 @@
 //! CPU in wgpu's usage trackers whether drawn or not. The builder reserves a handle and parks the
 //! value here; [`realize_bound`] inserts it once a bound entity is view-visible, and a handle every
 //! holder dropped (`AssetEvent::Unused`) takes its parked value with it. A reader that clones a
-//! material before binding it calls [`realize`] first.
+//! material before binding it calls [`realize`] first, or reads it with [`with_material`] to leave
+//! it parked.
 //!
 //! The deadline is the store's event publish, not extraction: `Assets::insert` only queues an
 //! `AssetEvent::Added`, which `Assets::asset_events` publishes in `PostUpdate`, and an asset
-//! realized after that is not drawn that frame (a material swap blinks). So the sweep runs at the
-//! top of `PostUpdate`, before `AssetEventSystems` and before `VisibilityPropagate` resets the
-//! bits, and reads last frame's visibility; a fresh binding draws on its second frame.
+//! realized after that is not drawn that frame (a material swap blinks). So the sweep runs in the
+//! scene animate, after `ModelAlphaSet` (the batch-alpha writers that can move a part onto a blend
+//! twin) and before `AssetEventSystems` and the views' fill, and reads last frame's
+//! visibility; a fresh binding draws on its second frame.
 //!
 //! The parked table is a process-wide mutex beside the store; main world only.
 
@@ -133,6 +135,15 @@ pub fn defer(
     with_pending(|p| p.defer(materials, material))
 }
 
+/// Parks `material` under `handle`, for a dependent crate's test app whose index ids would collide
+/// in the process-wide table with another app's.
+#[cfg(any(test, feature = "test-support"))]
+pub fn defer_handle(handle: Handle<WowModelMaterial>, material: WowModelMaterial) {
+    with_pending(|p| {
+        p.0.insert(handle.id(), material);
+    });
+}
+
 /// Makes the asset behind `id` exist now ([`Parked::realize`]).
 pub fn realize(materials: &mut Assets<WowModelMaterial>, id: AssetId<WowModelMaterial>) -> bool {
     with_pending(|p| p.realize(materials, id))
@@ -184,8 +195,9 @@ type BoundMoved = (
     Without<super::park::ParkedMesh>,
 );
 
-/// Top of `PostUpdate`, before `AssetEventSystems` and `VisibilityPropagate`: realizes the
-/// material of every bound entity visible last frame and purges every handle reported unused.
+/// After the scene animate's `ModelAlphaSet`, before `AssetEventSystems` and the views' fill:
+/// realizes the material of every bound entity visible last frame and purges every handle
+/// reported unused.
 pub(super) fn realize_bound(
     bound: Query<(&MeshMaterial3d<WowModelMaterial>, Option<&ViewVisibility>), BoundMoved>,
     mut materials: ResMut<Assets<WowModelMaterial>>,
@@ -262,7 +274,6 @@ mod tests {
     #[test]
     fn the_sweep_publishes_its_added_in_the_frame_it_realizes() {
         use bevy::asset::{AssetEvent, AssetEventSystems, AssetPlugin};
-        use bevy::camera::visibility::VisibilitySystems;
 
         #[derive(Resource)]
         struct Table(Parked<Stub>);
@@ -335,7 +346,7 @@ mod tests {
                     PostUpdate,
                     realize_reserved
                         .before(AssetEventSystems)
-                        .before(VisibilitySystems::VisibilityPropagate),
+                        .before(crate::scene_draw::ViewFill),
                 );
             }),
             vec![1],

@@ -204,10 +204,10 @@ impl MoveModes {
 }
 
 /// The precondition both movement-input predicates test first, the reference's shared one. Of its
-/// five terms, health ([`MoverInput::dead`]) and the far-sight latch ([`MoverInput::view_is_out`])
-/// are here; the mover resolving is structural (the controller returns early on `control_lost` and
-/// `reseat`), and the aux gate `[[mover+0x118]+0xa4]` and the Knockdown animation lockout are not
-/// built.
+/// terms, health ([`MoverInput::dead`]), the far-sight latch ([`MoverInput::view_is_out`]) and the
+/// vehicle hold ([`MoverInput::vehicle`]) are here; the mover resolving is structural (the
+/// controller returns early on `control_lost` and `reseat`), and the Knockdown animation lockout
+/// (`0x71b000`) is not built.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MoverInput {
     /// The health term: the driven mover's health is not above 0 (off `[mover+0x110]`). A released
@@ -217,6 +217,8 @@ pub(crate) struct MoverInput {
     /// own body: the active player's far-sight bit (`0x5fa0ad`), read only when the mover is the
     /// active player.
     pub(crate) view_is_out: bool,
+    /// What a vehicle refuses the mover ([`crate::vehicle::MoverHold::gates`]).
+    pub(crate) vehicle: crate::vehicle::VehicleGates,
 }
 
 /// The far-sight term: the view is out and the body is our own. Mind Control sets the same field,
@@ -228,20 +230,21 @@ pub(crate) fn view_is_out(driving_own_body: bool, far_sight_engaged: bool) -> bo
 impl MoverInput {
     /// Over the terms modelled here.
     fn ready(self) -> bool {
-        !self.dead && !self.view_is_out
+        !self.dead && !self.view_is_out && !self.vehicle.held
     }
 
-    /// The gate on the forward/back and strafe emitters: the precondition and no root
-    /// (`MOVEMENTFLAGS & 0x1200`); its stand-state-7 term is one vmangos never sets.
+    /// The gate on the forward/back and strafe emitters: the precondition, no root
+    /// (`MOVEMENTFLAGS & 0x1200`) and no vehicle under it; its stand-state-7 term is one vmangos
+    /// never sets.
     pub(crate) fn may_translate(self, rooted: bool) -> bool {
-        self.ready() && !rooted
+        self.ready() && !rooted && !self.vehicle.carried
     }
 
-    /// The gate on the turn and pitch emitters: the precondition and no stun
-    /// (`UNIT_FIELD_FLAGS & 0x40000`). The mouse's gate calls it first, so a corpse turns by
-    /// neither keys nor mouse.
+    /// The gate on the turn and pitch emitters: the precondition, no stun
+    /// (`UNIT_FIELD_FLAGS & 0x40000`) and no vehicle seat that stops it. The mouse's gate calls it
+    /// first, so a corpse turns by neither keys nor mouse.
     pub(crate) fn may_turn(self, stunned: bool) -> bool {
-        self.ready() && !stunned
+        self.ready() && !stunned && !self.vehicle.fixed
     }
 
     /// The gate on the mouse's camera-to-body hand-off: the stun predicate and a standing body. A
@@ -353,10 +356,15 @@ pub(crate) struct Player {
     /// The facing and pitch of the last movement packet sent, which a facing or pitch report must
     /// leave by 0.1 rad (`0x71ae80`).
     pub(super) reported_angles: super::movement_net::ReportedAngles,
+    /// The last movement packet sent said we fall (`[+0xa30] & 0x80`, `0x71f030`), so the next
+    /// landing is reported whatever its drop (`0x73d4b8`).
+    pub(super) told_falling: bool,
     /// A full-speed pitcher's deferred pitch report (`0x721ac0`).
     pub(super) deferred_pitch: super::movement_net::DeferredStart,
     /// A full-speed turner's deferred turn report (`0x7219f0`).
     pub(super) deferred_turn: super::movement_net::DeferredStart,
+    /// What our body's own sends left on it while another unit is the mover.
+    pub(super) own_sent: Option<Sent>,
     /// The exact position floats we last sent (WoW coords). vmangos interrupts a cast on any change
     /// to its stored position (`Player.cpp:6092`), so the resolver's tiny settle after a reported
     /// rest is sent on its own ([`super::movement_net::stream_self_movement`]) before the next
@@ -408,9 +416,8 @@ pub(crate) struct Player {
     /// When the current airborne phase began (`Time::elapsed_secs`): the wire `fall_time`, and the
     /// take-off and landing edges that emit `MSG_MOVE_JUMP` and `MSG_MOVE_FALL_LAND`.
     pub(super) airborne_since: Option<f32>,
-    /// A fall ended on the ground in one of this frame's moves (`0x6eb0b0`), though a later
-    /// one may have left it again: the landing the animation plays (`0x73d2b0`).
-    pub(super) landed: bool,
+    /// What started the fall under way, for the animation.
+    pub(super) fall: Option<crate::creature_anim::FallStart>,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
@@ -469,12 +476,55 @@ pub(crate) struct Player {
     /// [`crate::transport::Transport`] support, kept through deck jumps, detached on world ground,
     /// in water or when the transport despawns.
     pub(super) ride: Option<PlayerRide>,
-    /// Seated in a vehicle: its transport tail as the server gave it, which every move of ours
-    /// carries so the server relays us as a rider.
-    pub(crate) seat_tail: Option<benilla_protocol::messages::TransportPose>,
+    /// The vehicle seat our mover is on, whose transport tail every move of ours carries so the
+    /// server relays us as a rider.
+    pub(crate) seat: Option<SeatHold>,
     /// Each channel's started bit as the last sync left it (`0x10000`-`0x100000` of the input
     /// control's word), which a sync's start tests (`0x5fae70`, `0x5fafb0`, `0x5fb0b0`).
     pub(crate) synced: super::mover_sync::Synced,
+}
+
+/// What the move sender leaves on the unit it sends for, a fresh one's facing -10, its pitch the
+/// float maximum (`0x73f8bc`), told of no fall (`0x73fb3a`) and with no deferred turn or pitch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Sent {
+    angles: super::movement_net::ReportedAngles,
+    told_falling: bool,
+    pitch: super::movement_net::DeferredStart,
+    turn: super::movement_net::DeferredStart,
+}
+
+/// Our mover's vehicle seat ([`Player::seat`]), its facing held against the vehicle's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeatHold {
+    /// The place on the vehicle, as the server gave it.
+    pub(crate) pose: benilla_protocol::messages::TransportPose,
+    /// The vehicle's facing.
+    pub(crate) yaw: f32,
+    /// The seat stops its passenger turning (`0x74b900`).
+    pub(crate) fixed: bool,
+}
+
+impl SeatHold {
+    /// The facing in the world of a mover as it was held.
+    pub(crate) fn facing(&self) -> f32 {
+        super::wrap_pi(self.yaw + self.pose.orientation)
+    }
+
+    /// How far a mover now faced `facing` has turned on the seat since it was held.
+    pub(crate) fn turned(&self, facing: f32) -> Option<f32> {
+        let turn = super::wrap_pi(facing - self.yaw - self.pose.orientation);
+        (turn.abs() > 1.0e-4).then_some(turn)
+    }
+
+    /// The transport tail of a mover faced `facing`.
+    pub(crate) fn tail(&self, facing: f32) -> benilla_protocol::messages::TransportPose {
+        let local = self.pose.orientation + self.turned(facing).unwrap_or(0.0);
+        benilla_protocol::messages::TransportPose {
+            orientation: local.rem_euclid(std::f32::consts::TAU),
+            ..self.pose
+        }
+    }
 }
 
 /// The player's attachment to a transport's frame ([`Player::ride`]).
@@ -642,6 +692,55 @@ impl Player {
         self.face_yaw
     }
 
+    /// Swap what the mover's sends left on it for `sent`.
+    pub(super) fn swap_sent(&mut self, sent: Sent) -> Sent {
+        use std::mem::replace;
+        Sent {
+            angles: replace(&mut self.reported_angles, sent.angles),
+            told_falling: replace(&mut self.told_falling, sent.told_falling),
+            pitch: replace(&mut self.deferred_pitch, sent.pitch),
+            turn: replace(&mut self.deferred_turn, sent.turn),
+        }
+    }
+
+    /// Whether the mover changed and its unit's pose is not taken yet: the pose is the last one's.
+    pub(crate) fn reseating(&self) -> bool {
+        self.reseat
+    }
+
+    /// Face `yaw`, for a test.
+    #[cfg(test)]
+    pub(crate) fn face_for_test(&mut self, yaw: f32) {
+        self.face_yaw = yaw;
+        self.model_yaw = yaw;
+    }
+
+    /// The rendered heading (Bevy yaw), which chases [`Self::facing`].
+    pub(crate) fn model_yaw(&self) -> f32 {
+        self.model_yaw
+    }
+
+    /// Hold our mover on `seat`, or on none, faced `facing`; how far that turns it.
+    pub(crate) fn hold_seat(&mut self, seat: Option<SeatHold>, facing: f32) -> f32 {
+        self.seat = seat;
+        let turn = super::wrap_pi(facing - self.face_yaw);
+        if turn != 0.0 {
+            self.face_yaw = super::wrap_pi(facing);
+            self.model_yaw = super::wrap_pi(self.model_yaw + turn);
+        }
+        turn
+    }
+
+    /// The unit the mover globals name, or named last (`0x729010`): the one possessed, else our own.
+    pub(crate) fn mover(&self, self_guid: Option<u64>) -> Option<u64> {
+        self.foreign_mover.or(self_guid)
+    }
+
+    /// Our mover's vehicle seat stops it turning (`0x74b900`).
+    pub(crate) fn seat_fixed(&self) -> bool {
+        self.seat.is_some_and(|s| s.fixed)
+    }
+
     /// The mover pitch, the direction's pitch while swimming or flying (`0x987e30`).
     pub(crate) fn mover_pitch(&self) -> f32 {
         self.mover_pitch
@@ -749,6 +848,17 @@ impl Player {
     /// are stored in (`benilla_world::ride_frame`).
     pub(crate) fn ride_entity(&self) -> Option<Entity> {
         self.ride.as_ref().map(|r| r.entity)
+    }
+
+    /// Board `deck`, for the tests of what reads the ride.
+    #[cfg(test)]
+    pub(crate) fn board_for_tests(&mut self, deck: Entity) {
+        self.ride = Some(PlayerRide {
+            entity: deck,
+            guid: 1,
+            local_pos: Vec3::ZERO,
+            boat_yaw: 0.0,
+        });
     }
 
     /// Whether a server spline drives the avatar ([`super::server_ride`]), for instruments. Not
@@ -1180,7 +1290,7 @@ mod move_mode_tests {
     fn a_seated_body_refuses_the_mouse_turn_and_keeps_the_keyboard_one() {
         let m = MoverInput {
             dead: false,
-            view_is_out: false,
+            ..Default::default()
         };
         for seated in [1u8, 2, 3, 4, 5, 6] {
             assert!(
@@ -1203,7 +1313,7 @@ mod move_mode_tests {
         assert!(
             !MoverInput {
                 dead: true,
-                view_is_out: false
+                ..Default::default()
             }
             .mouse_may_turn_body(false, 0),
             "dead: refused through the shared precondition"
@@ -1216,7 +1326,7 @@ mod move_mode_tests {
         let gate = |dead, rooted, stunned| {
             let m = MoverInput {
                 dead,
-                view_is_out: false,
+                ..Default::default()
             };
             (m.may_translate(rooted), m.may_turn(stunned))
         };
@@ -1276,6 +1386,42 @@ mod move_mode_tests {
         );
     }
 
+    /// A vehicle seat that stops its passenger turning refuses the turn and the mouse alone
+    /// (`0x74b900`), so with the seat's root it ends a follow.
+    #[test]
+    fn a_seat_that_stops_turning_refuses_the_turn_alone() {
+        let m = on_vehicle(crate::vehicle::VehicleGates {
+            fixed: true,
+            ..Default::default()
+        });
+        assert!(m.may_translate(false));
+        assert!(!m.may_turn(false) && !m.mouse_may_turn_body(false, 0));
+        assert!(!m.torn_down(false, false) && m.torn_down(true, false));
+    }
+
+    fn on_vehicle(vehicle: crate::vehicle::VehicleGates) -> MoverInput {
+        MoverInput {
+            vehicle,
+            ..Default::default()
+        }
+    }
+
+    /// A passenger moves with its vehicle alone and turns still (`0x74b8b0`); a change of seats
+    /// holds both (`0x74ba40`).
+    #[test]
+    fn a_vehicle_refuses_its_passengers_moves_and_a_seat_change_everything() {
+        let m = on_vehicle(crate::vehicle::VehicleGates {
+            carried: true,
+            ..Default::default()
+        });
+        assert!(!m.may_translate(false) && m.may_turn(false));
+        let m = on_vehicle(crate::vehicle::VehicleGates {
+            held: true,
+            ..Default::default()
+        });
+        assert!(!m.may_translate(false) && !m.may_turn(false) && m.torn_down(false, false));
+    }
+
     /// The reference's far-sight term, read only when the mover is the active player.
     #[test]
     fn far_sight_freezes_your_own_body_but_never_a_possessed_one() {
@@ -1283,6 +1429,7 @@ mod move_mode_tests {
             let m = MoverInput {
                 dead: false,
                 view_is_out: view_is_out(driving_own_body, far_sight_engaged),
+                ..Default::default()
             };
             (m.may_translate(false), m.may_turn(false))
         };
@@ -1307,8 +1454,8 @@ mod move_mode_tests {
         );
         assert!(
             MoverInput {
-                dead: false,
                 view_is_out: true,
+                ..Default::default()
             }
             .torn_down(false, false),
             "and it ends a follow, with neither a root nor a stun anywhere — needs both \

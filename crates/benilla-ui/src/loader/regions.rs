@@ -127,7 +127,22 @@ impl Loader<'_> {
             self.apply_fontstring_flags_handle(region, rh);
         }
         self.apply_region_visual_handle(region, raw, region_wrapper, rh, is_texture, dbg);
-        crate::script::region::implicit_creation_anchor(&mut self.model(), rh);
+        self.implicit_anchor_unless_deferred(region_wrapper, rh);
+    }
+
+    /// The implicit creation anchor, unless one of the region's authored anchors waits for its
+    /// target. 12340 applies an inherited template before the frame's own XML (`0x493393`), so a
+    /// target the template builds exists when the anchor resolves (`0x48b43d`) and the region is
+    /// anchored, its `<Size>` live. The drain gives it the implicit anchor if the target never
+    /// comes.
+    fn implicit_anchor_unless_deferred(
+        &mut self,
+        region_wrapper: &Table,
+        rh: crate::widget::RegionHandle,
+    ) {
+        if !self.region_anchor_deferred(region_wrapper) {
+            crate::script::region::implicit_creation_anchor(&mut self.model(), rh);
+        }
     }
 
     /// A frame's direct-child `<FontString>`, its "special" string (a message frame's line font, an
@@ -230,7 +245,7 @@ impl Loader<'_> {
                 );
             }
             // The implicit creation anchor, as in `apply_layers`; an EditBox's adopt replaces it.
-            crate::script::region::implicit_creation_anchor(&mut self.model(), rh);
+            self.implicit_anchor_unless_deferred(&region_wrapper, rh);
             // It is the EditBox's text region by slot, never found by a search, which could take a
             // `<Layers>` string; the box's insets anchor it.
             if el.tag.eq_ignore_ascii_case("EditBox") {

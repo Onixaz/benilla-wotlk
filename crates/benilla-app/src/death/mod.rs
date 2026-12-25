@@ -546,6 +546,29 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
     refresh_active_player(fields.unit_health().unwrap_or(0), cx.ui);
 }
 
+/// Another player's death, the player half (`0x6dc0f0`): one in our party slots (`0x6dc13a`, not
+/// the raid's) whose dead bit is clear, as the whole update left it (`0x6dc0f9`-`0x6dc10b`), shows
+/// `ERR_PLAYER_DIED_S` with its name (`0x6dc146`-`0x6dc154`).
+pub(crate) fn party_member_died(world: &mut World, guid: u64) {
+    let in_party = world
+        .get_resource::<crate::ui_party::GroupState>()
+        .is_some_and(|g| g.party_slots().any(|m| m.guid == guid));
+    let dead_flag = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid))
+        .and_then(|&e| world.get::<ObjectStore>(e))
+        .is_none_or(|s| s.0.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0);
+    if !in_party || dead_flag {
+        return;
+    }
+    let name = crate::ui_loot::live_unit_name(world, guid);
+    crate::ui_action::show_line_in_world(
+        world,
+        "death",
+        crate::ui_action::UiError::s("ERR_PLAYER_DIED_S", name),
+    );
+}
+
 /// The active-player refresh (`0x520f70`): `PLAYER_DEAD` with a cursor clear at or below 0
 /// health (`0x520fa2`), else `PLAYER_ALIVE` (`0x520fb9`).
 pub(crate) fn refresh_active_player(health: u32, ui: &mut UiEvents) {

@@ -7,8 +7,6 @@ use benilla_world::wmo_portal::UnitWmoRoom;
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::prelude::*;
 
-#[cfg(test)]
-use super::AnimData;
 use super::{resolved_id, AnimDriver};
 
 /// A model event keyframe (an M2 `$xxx` tag) crossed during playback this frame.
@@ -55,7 +53,7 @@ pub(crate) fn is_footstep_sound(ident: &[u8; 4]) -> bool {
 }
 
 /// The footfall handler's radius, 2500 yd² (50 yd), measured from the active camera's eye. It gates
-/// all the handler spawns (decal, camera shake, spray), the local player's feet included: the
+/// all the handler spawns, the local player's feet included: the
 /// `GUID == local player` compare only picks the decal's ring pool.
 const FOOTFALL_RADIUS_SQ: f32 = 2500.0;
 
@@ -128,6 +126,23 @@ impl UnitTracks {
     }
 }
 
+/// Where a scan's fired keys go: the event stream, or a list its caller puts in order first.
+pub(crate) trait KeyOut {
+    fn fire(&mut self, key: AnimSoundEvent);
+}
+
+impl KeyOut for MessageWriter<'_, AnimSoundEvent> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        self.write(key);
+    }
+}
+
+impl KeyOut for Vec<AnimSoundEvent> {
+    fn fire(&mut self, key: AnimSoundEvent) {
+        self.push(key);
+    }
+}
+
 /// Fires the event keys one unit's base and overlay clips crossed since last frame. A `t = 0` key
 /// re-fires on every loop wrap, as in the reference's walker.
 pub(crate) fn fire_unit_keys(
@@ -142,7 +157,7 @@ pub(crate) fn fire_unit_keys(
     placed: &crate::pass_now::PlacedNow,
     catalog: Option<&benilla_formats::AnimDataCatalog>,
     tracks: &mut UnitTracks,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl KeyOut,
 ) {
     // The keys resolve in this frame's world matrix (`0x7197d0` at `0x71fed0`), set ahead of the
     // time advance, through the bones the last animate posed.
@@ -195,27 +210,6 @@ pub(crate) fn fire_unit_keys(
     }
 }
 
-/// Every unit's keys in entity order, for a rig harness with no scene walk: a unit fires while its
-/// park lets it animate.
-#[cfg(test)]
-pub(super) fn fire_anim_events(
-    units: Query<ScannedUnit>,
-    placed: crate::pass_now::PlacedNow,
-    mut tracks: Local<UnitTracks>,
-    mut out: MessageWriter<AnimSoundEvent>,
-    anim_data: Option<Res<AnimData>>,
-) {
-    let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, anims, player, drv, parked, world, pose, _) in &units {
-        if parked {
-            tracks.forget(entity);
-            continue;
-        }
-        let unit = (entity, anims, player, drv, world, pose);
-        fire_unit_keys(unit, &placed, catalog, &mut tracks, &mut out);
-    }
-}
-
 /// Advance a track's memory, keyed by graph node, and return the seek to scan from, or `None` on an
 /// arm frame. The reference's arm stamps the window start at now, so the walker skips that frame
 /// and opens the next at the stamp, lower-inclusive: `t = 0` keys fire only for a clip still armed
@@ -253,44 +247,15 @@ pub(crate) fn scan_events(
     prev: f32,
     cur: f32,
     frame: &EventFrame<'_>,
-    out: &mut MessageWriter<AnimSoundEvent>,
+    out: &mut impl KeyOut,
 ) {
     if clip.events.is_empty() || cur == prev {
         return;
     }
-    let traced = benilla_assets::trace::enabled_for("aev");
     let mut fire = |lo: f32, hi: f32| {
         for e in clip.events.iter() {
             if e.time > lo && e.time <= hi {
-                let pos = frame.point(e);
-                if traced {
-                    benilla_assets::trace::line(
-                        "aev",
-                        &format!(
-                            "{} unit={entity} anim={} key={:.3}s data={} clip={:.3}s{} \
-                             bone={} at=[{:.2},{:.2},{:.2}] off={:.2}",
-                            String::from_utf8_lossy(&e.ident),
-                            clip.anim_id,
-                            e.time,
-                            e.data,
-                            clip.duration,
-                            if clip.looping { " loop" } else { "" },
-                            e.bone,
-                            pos.x,
-                            pos.y,
-                            pos.z,
-                            // Distance from the model's origin; 0 is the model-root fallback.
-                            pos.distance(frame.world.translation()),
-                        ),
-                    );
-                }
-                out.write(AnimSoundEvent {
-                    entity,
-                    ident: e.ident,
-                    data: e.data,
-                    anim_id: clip.anim_id,
-                    pos: Some(pos),
-                });
+                fire_clip_event(clip, entity, e, frame, out);
             }
         }
     };
@@ -300,6 +265,46 @@ pub(crate) fn scan_events(
         fire(prev, clip.duration + 1.0);
         fire(-1.0, cur);
     }
+}
+
+/// Fire one clip event key on `entity` at its frame's world point, tracing it under the `aev`
+/// tag (`WOW_MOVE_TRACE`, `WOW_MOVE_TRACE_TAGS=aev`).
+pub(crate) fn fire_clip_event(
+    clip: &AnimClip,
+    entity: Entity,
+    e: &benilla_assets::ClipEvent,
+    frame: &EventFrame<'_>,
+    out: &mut impl KeyOut,
+) {
+    let pos = frame.point(e);
+    if benilla_assets::trace::enabled_for("aev") {
+        benilla_assets::trace::line(
+            "aev",
+            &format!(
+                "{} unit={entity} anim={} key={:.3}s data={} clip={:.3}s{} \
+                 bone={} at=[{:.2},{:.2},{:.2}] off={:.2}",
+                String::from_utf8_lossy(&e.ident),
+                clip.anim_id,
+                e.time,
+                e.data,
+                clip.duration,
+                if clip.looping { " loop" } else { "" },
+                e.bone,
+                pos.x,
+                pos.y,
+                pos.z,
+                // Distance from the model's origin; 0 is the model-root fallback.
+                pos.distance(frame.world.translation()),
+            ),
+        );
+    }
+    out.fire(AnimSoundEvent {
+        entity,
+        ident: e.ident,
+        data: e.data,
+        anim_id: clip.anim_id,
+        pos: Some(pos),
+    });
 }
 
 #[cfg(test)]

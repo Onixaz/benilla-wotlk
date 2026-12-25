@@ -141,3 +141,52 @@ fn a_roster_walk_builds_one_row_per_call() {
         "the tests build no row"
     );
 }
+
+/// Within one call into Lua a getter's reads are kept: asking fifty times builds the views
+/// asking once does, for the token, unit, base, name, cast and player-level reads.
+#[test]
+fn a_repeated_unit_read_in_one_call_builds_its_views_once() {
+    let mut app = raid();
+    let getters = [
+        "UnitExists('%')",
+        "UnitHealth('%')",
+        "UnitGUID('%')",
+        "UnitName('%')",
+        "UnitLevel('%')",
+        "UnitCastingInfo('%')",
+        "UnitChannelInfo('%')",
+        "UnitIsFriend('player', '%')",
+    ];
+    for getter in getters {
+        for token in ["raid40", "target", "player"] {
+            let call = getter.replace('%', token);
+            let (_, once) = cost(&mut app, &format!("{call} return 'x'"));
+            let (_, fifty) = cost(&mut app, &format!("for _ = 1, 50 do {call} end return 'x'"));
+            assert_eq!(fifty, once, "{call}: fifty built {fifty}, one {once}");
+        }
+    }
+}
+
+/// A borrow of the lent `World` between two reads, as a verb's write or a host step makes, drops
+/// what the first read kept: the second answers the state as it is now.
+#[test]
+fn a_borrow_of_the_loan_between_reads_answers_the_moved_state() {
+    let mut app = raid();
+    let guids = with_live_world(app.world_mut(), |s| {
+        let before: Option<String> = s.eval("return UnitGUID('target')").expect("runs");
+        crate::ui_script::safe_world::with_world(|w| {
+            let second = w.resource::<GuidIndex>().0[&member(2)];
+            *w.resource_mut::<Selection>() = Selection {
+                target: Some(second),
+                guid: Some(member(2)),
+                ..Default::default()
+            };
+        })
+        .expect("the World is lent");
+        let after: Option<String> = s.eval("return UnitGUID('target')").expect("runs");
+        (before, after)
+    })
+    .expect("a VM");
+    assert_eq!(guids.0, Some(format!("0x{:016X}", member(1))));
+    assert_eq!(guids.1, Some(format!("0x{:016X}", member(2))));
+}

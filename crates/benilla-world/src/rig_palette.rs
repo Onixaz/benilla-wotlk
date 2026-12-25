@@ -19,6 +19,9 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use crate::mesh_tag::MAX_RIG_SLOTS;
 use crate::vis_chain::VisChainOnly;
 
+#[cfg(feature = "dev")]
+pub(crate) mod census;
+
 /// Bone capacity across every live rig, about twice a Lower Blackrock Spire census (~61 k).
 /// Mirrored by `wow_model.wgsl`'s region declaration: keep in sync.
 pub(crate) const MAX_PALETTE_BONES: usize = 131_072;
@@ -39,7 +42,8 @@ pub const BODY_RESERVE: usize = 128;
 
 /// Byte offset of the rig slot table (a base bone index a slot), after the prop-probe region.
 pub(crate) fn rig_table_region_offset() -> u64 {
-    crate::lighting::prop_probe_region_offset() + (7 * crate::lighting::MAX_PROP_PROBES * 16) as u64
+    crate::lighting::prop_probe_region_offset()
+        + (crate::lighting::PROBE_ROWS * crate::lighting::MAX_PROP_PROBES * 16) as u64
 }
 
 /// Byte offset of the rig origin table (a `vec4` a slot), after the tint table, as in the shader.
@@ -105,7 +109,7 @@ pub struct RigPalettes {
     peak_slots: usize,
     peak_bones: u32,
     live_bones: u32,
-    /// Allocations refused since the last `WOW_RIG_CENSUS` line; reset by [`census_rig_palettes`].
+    /// Allocations refused since the last `WOW_RIG_CENSUS` line; reset by the census.
     denied: u32,
     /// The exhaustion warning's once-a-session latch, never reset: [`Self::denied`] resets with
     /// each census, so gating on it would warn once a census window.
@@ -859,28 +863,28 @@ pub struct RigPart(pub Entity);
 /// every rig with a joint whose `GlobalTransform` changed.
 fn compute_rig_palettes(
     changed: Query<&RigJoint, Changed<GlobalTransform>>,
-    rigs: Query<(&RigSkin, Option<&InheritedVisibility>)>,
-    revealed: Query<Entity, (With<RigSkin>, Changed<InheritedVisibility>)>,
+    rigs: Query<&RigSkin>,
+    scene: crate::scene_draw::SceneShown,
     mut gone: RemovedComponents<RigSkin>,
     worlds: Query<Ref<GlobalTransform>>,
     ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<RigPalettes>,
-    // Rigs that moved while hidden: written on the frame they show, from that frame's joints.
+    // Rigs that moved undrawn: written on the frame they draw, from that frame's joints.
     mut stale: Local<bevy::ecs::entity::EntityHashSet>,
 ) {
     for root in gone.read() {
         stale.remove(&root);
     }
     let mut dirty_rigs: HashSet<Entity> = changed.iter().map(|j| j.0).collect();
-    dirty_rigs.extend(revealed.iter().filter(|e| stale.contains(e)));
+    dirty_rigs.extend(stale.iter().filter(|&&e| scene.posed(e)));
     for root in dirty_rigs {
-        let Ok((rig, shown)) = rigs.get(root) else {
+        let Ok(rig) = rigs.get(root) else {
             continue; // allocation failed at spawn (bind-pose fallback) or already torn down
         };
-        // A hidden rig's palette feeds no draw: a crowd's walking bodies out of view would
-        // rewrite and upload every attachment each frame. A holder outside the visibility tree
-        // (a booth's) counts as shown.
-        if shown.is_some_and(|v| !v.get()) {
+        // The palette of a rig hidden, or left out by this frame's cull and out of the shadow maps'
+        // reach, feeds no draw: 12340 poses what its culls linked (`0x821a20`). A holder outside the
+        // scene (a booth's) counts as drawn.
+        if !scene.posed(root) {
             stale.insert(root);
             continue;
         }
@@ -1137,102 +1141,6 @@ fn coalesce_ranges_with_gap(mut ranges: Vec<(u32, u32)>, gap: u32) -> Vec<(u32, 
     out
 }
 
-/// `WOW_RIG_CENSUS=<secs>` (unparseable: 5): a periodic line of who holds the palette's slots, by
-/// lane, with a bones-per-slot histogram, denials, and the prop-probe table's occupancy: probes
-/// and rigs split the same 30 `MeshTag` payload bits, so a re-split must read both.
-fn rig_census_every() -> Option<f32> {
-    static EVERY: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *EVERY.get_or_init(|| {
-        std::env::var("WOW_RIG_CENSUS")
-            .ok()
-            .map(|v| v.parse().unwrap_or(5.0))
-    })
-}
-
-/// The `[rig-census]` printer ([`rig_census_every`]).
-#[allow(clippy::type_complexity)] // one census's full lane classification
-pub(crate) fn census_rig_palettes(
-    time: Res<Time<bevy::time::Real>>,
-    rigs: Query<(
-        &RigSkin,
-        Option<&crate::doodad_anim::DoodadAnimHost>,
-        Has<crate::world_unit::WorldUnit>,
-        Has<crate::rig_rider::RigRider>,
-    )>,
-    // Rigid riders, which hold a row of their wearer's slot and no slot of their own.
-    riders: Query<&crate::rig_rider::RigRider>,
-    probes: Res<crate::lighting::PropProbes>,
-    mut palettes: ResMut<RigPalettes>,
-    mut next: Local<f32>,
-) {
-    let Some(every) = rig_census_every() else {
-        return;
-    };
-    let now = time.elapsed_secs();
-    if now < *next {
-        return;
-    }
-    *next = now + every;
-    // Lanes, `(slots, bones)` each: doodad hosts split by their draw gate, units, attached models
-    // on a slot of their own, everything else.
-    let (mut doodad, mut doodad_parked, mut unit, mut rider, mut other) = (
-        (0u32, 0u32),
-        (0u32, 0u32),
-        (0u32, 0u32),
-        (0u32, 0u32),
-        (0u32, 0u32),
-    );
-    let mut hist = [0u32; 6]; // bones/slot: ≤2, 3–4, 5–8, 9–16, 17–32, 33+
-    for (rig, host, is_unit, is_rider) in &rigs {
-        let b = rig.bones();
-        let lane = match (host, is_unit, is_rider) {
-            (Some(h), ..) if h.active => &mut doodad,
-            (Some(_), ..) => &mut doodad_parked,
-            (None, true, _) => &mut unit,
-            (None, false, true) => &mut rider,
-            (None, false, false) => &mut other,
-        };
-        lane.0 += 1;
-        lane.1 += b;
-        hist[match b {
-            0..=2 => 0,
-            3..=4 => 1,
-            5..=8 => 2,
-            9..=16 => 3,
-            17..=32 => 4,
-            _ => 5,
-        }] += 1;
-    }
-    let rigid = riders.iter().filter(|r| r.row.is_some()).count();
-    let denied = std::mem::take(&mut palettes.denied);
-    let (s, b, ps, pb) = palettes.occupancy();
-    let (p_live, p_peak) = probes.occupancy();
-    eprintln!(
-        "[rig-census] slots={s}/{} bones={b}/{MAX_PALETTE_BONES} peak={ps}/{pb} | \
-         doodad={}({}) parked={}({}) unit={}({}) rider={}({}) rigid={rigid} other={}({}) | \
-         bones/slot ≤2:{} 3-4:{} 5-8:{} 9-16:{} 17-32:{} 33+:{} | \
-         denied +{denied} | probes {p_live}/{p_peak} of {}",
-        MAX_RIG_SLOTS - 1,
-        doodad.0,
-        doodad.1,
-        doodad_parked.0,
-        doodad_parked.1,
-        unit.0,
-        unit.1,
-        rider.0,
-        rider.1,
-        other.0,
-        other.1,
-        hist[0],
-        hist[1],
-        hist[2],
-        hist[3],
-        hist[4],
-        hist[5],
-        crate::lighting::MAX_PROP_PROBES,
-    );
-}
-
 pub fn plugin(app: &mut App) {
     app.init_resource::<RigPalettes>()
         .init_resource::<RigPaletteExtract>()
@@ -1240,13 +1148,6 @@ pub fn plugin(app: &mut App) {
         .add_plugins(ExtractResourcePlugin::<RigPaletteExtract>::default())
         .add_plugins(ExtractResourcePlugin::<RigPaletteMirrors>::default())
         .add_systems(First, begin_rig_palette_frame)
-        .add_systems(
-            PostUpdate,
-            // An instrument with no 12340 counterpart: it reads the frame's palettes.
-            census_rig_palettes
-                .in_set(crate::schedule::WorldWork::Render)
-                .after(publish_rig_palettes),
-        )
         .add_systems(
             PostUpdate,
             (
@@ -1257,12 +1158,11 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 // The world render's slot (`0x4f8ea0` at `0x4fb03d`), which draws the world's M2
                 // scene (`0x823cb0` at `0x4f911d`).
-                .in_set(crate::schedule::WorldWork::Render)
-                // After the last joint-world writer, the billboard joint pass in the world update
-                // (`WorldWork::Update` runs first), which rewrites joint `GlobalTransform`s in
-                // place. After this frame's inherited visibility too, so a rig revealed this frame
-                // is written before it draws.
-                .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                .in_set(crate::schedule::WorldWork::Render),
+            // After the last joint-world writer, the billboard joint pass in the world update
+            // (`WorldWork::Update` runs first), which rewrites joint `GlobalTransform`s in
+            // place. The scene's shows and hides are in too
+            // (`WorldWork::Scene`), so a rig revealed this frame is written before it draws.
         );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render.add_systems(
@@ -1408,7 +1308,7 @@ mod tests {
         let slot = skin.slot;
         let holder = app
             .world_mut()
-            .spawn((skin, GlobalTransform::IDENTITY, InheritedVisibility::HIDDEN))
+            .spawn((skin, GlobalTransform::IDENTITY, Visibility::Hidden))
             .id();
         app.world_mut().entity_mut(joint).insert(RigJoint(holder));
         let at = |x: f32| GlobalTransform::from_translation(Vec3::new(x, 0.0, 0.0));
@@ -1434,12 +1334,65 @@ mod tests {
         app.update();
         app.world_mut()
             .entity_mut(holder)
-            .insert(InheritedVisibility::VISIBLE);
+            .insert(Visibility::Inherited);
         app.update();
         assert!(
             (row_x(&app) - 5.0).abs() < 1e-3,
             "shown: written at this frame's pose"
         );
+    }
+
+    /// A body the scene cull left out (`0x793205`) writes no rows, and one kept again is written
+    /// that frame at its live pose.
+    #[test]
+    fn a_culled_rigs_rows_wait_for_the_frame_its_cull_keeps_it() {
+        use crate::scene_list::SceneKept;
+        let mut app = App::new();
+        app.init_resource::<RigPalettes>()
+            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
+            .add_systems(Update, compute_rig_palettes);
+        let ibp = app
+            .world_mut()
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let joint = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
+        let skin = {
+            let mut p = app.world_mut().resource_mut::<RigPalettes>();
+            RigSkin::allocate(&mut p, vec![joint], ibp).unwrap()
+        };
+        let slot = skin.slot;
+        // The rig under the body's root, as a mounted or tilted body carries it.
+        let root = app
+            .world_mut()
+            .spawn((Visibility::Inherited, SceneKept(false)))
+            .id();
+        let holder = app
+            .world_mut()
+            .spawn((
+                skin,
+                GlobalTransform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(root),
+            ))
+            .id();
+        app.world_mut().entity_mut(joint).insert(RigJoint(holder));
+        app.update();
+        app.world_mut().resource_mut::<RigPalettes>().dirty.clear();
+        *app.world_mut().get_mut::<GlobalTransform>(joint).unwrap() =
+            GlobalTransform::from_translation(Vec3::new(3.0, 0.0, 0.0));
+        app.update();
+        assert!(
+            app.world().resource::<RigPalettes>().dirty.is_empty(),
+            "culled: a moving joint writes nothing"
+        );
+        app.world_mut().entity_mut(root).insert(SceneKept(true));
+        app.update();
+        let row = app
+            .world()
+            .resource::<RigPalettes>()
+            .world_palette(slot, 1)
+            .unwrap()[0];
+        assert!((row.w_axis.x - 3.0).abs() < 1e-3, "kept: written");
     }
 
     #[test]

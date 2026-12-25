@@ -530,6 +530,7 @@ fn party_with(member: u64) -> SessionEvent {
     SessionEvent::GroupList {
         group_type: 0,
         own_flags: 0,
+        own_assignments: 0,
         own_roles: 0,
         members: vec![benilla_protocol::messages::GroupMemberEntry {
             name: "Mate".into(),
@@ -559,6 +560,7 @@ fn raid_with_members(subgroup: u8, members: &[u64]) -> SessionEvent {
     SessionEvent::GroupList {
         group_type: 1,
         own_flags: 0,
+        own_assignments: 0,
         own_roles: 0,
         members: members
             .iter()
@@ -862,10 +864,7 @@ fn a_reload_reads_the_map_at_its_world_entry() {
         &["mapcont", "mapzone", "mappos", "mapovl", "mapland"],
     );
     let standing_info = rig.live_now().line(&["mapovlinfo", "maplandinfo"]);
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     let first = pin(
         &rig.take(),
         &["PLAYER_ENTERING_WORLD", "WORLD_MAP_UPDATE"],
@@ -910,10 +909,7 @@ fn a_reload_keeps_zone_state_and_fires_no_reselection() {
         12,
         "Elwynn resolved"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     let reload = rig.take();
     assert!(
         pin(&reload, &["ZONE_CHANGED_NEW_AREA"], &[]).is_empty(),
@@ -985,10 +981,7 @@ fn a_reload_keeps_the_zone_texts() {
         before,
         "Elwynn Forest|Elwynn Forest|Northshire Valley|Northshire Valley"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     assert_eq!(
         pin(&rig.take(), events, &[]),
         Vec::<String>::new(),
@@ -1037,10 +1030,7 @@ fn a_zone_event_fires_behind_the_ui_idles_signals_after_a_reload() {
         ["ZONE_CHANGED_NEW_AREA", "QUEST_LOG_UPDATE"],
         "a fresh login runs the client idle ahead of the UI idle"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     rig.take();
     rig.app
         .world_mut()
@@ -1805,10 +1795,7 @@ fn the_zone_update_writes_the_steps_wmo_group_for_the_world_map() {
         .expect("the active player");
     assert_eq!(map_player.wmo_group, 777);
     assert_eq!(map_player.zone, 12);
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(1);
+    rig.reload();
     assert_eq!(
         rig.app.world().resource::<crate::area::ZoneIds>().wmo_group,
         777,
@@ -1866,6 +1853,112 @@ fn the_zone_sounds_read_the_area_the_zone_update_resolved_at_its_step() {
         Some(Some(1519)),
         "the sounds follow the area the zone update resolved at its step"
     );
+}
+
+/// Under the loading screen the departure zone's music, ambience and Lua track play on (`0x40ab70`
+/// stops none) and nothing new is selected, not on an area change and not when the track ends; the
+/// drop (`0x409550`) stops them and the next update starts the destination's.
+#[test]
+fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
+    use crate::loading_screen::LoadingScreen;
+    use crate::sound::zone::{test_end_music, test_play_slots, test_slots, zone_sound_mix};
+    use bevy::prelude::{First, Res, ResMut, Resource};
+    use kira::sound::PlaybackState::{Playing, Stopped};
+    #[derive(Resource)]
+    struct Covered(bool);
+
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let sounds = benilla_formats::load_area_sound_catalog(&mut chain).expect("AreaTable audio");
+    // The day and night kits of the area's `ZoneMusic` row, which slot 0 holds (`0x4c8d80`).
+    let row = |area| {
+        let id = sounds.area(area).expect("audio row").zone_music;
+        sounds.zone_music(id).expect("music row").sounds
+    };
+    let (elwynn, stormwind) = (row(12), row(1519));
+    // Stormwind's intro, whose slot 5 the selector `0x4c88b0` ranks above slot 0.
+    let intro = sounds.area(1519).expect("audio row").intro_sound;
+    let intro = sounds.intro(intro).expect("intro row").sound_id;
+    let phase = |app: &bevy::prelude::App| {
+        app.world()
+            .resource::<crate::sound::zone_slots::ZoneSoundSlots>()
+            .time_of_day
+    };
+    assert_ne!(elwynn, stormwind);
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.app.insert_resource(Covered(false)).add_systems(
+        First,
+        |covered: Res<Covered>, mut screen: ResMut<LoadingScreen>| {
+            *screen = if covered.0 {
+                LoadingScreen::test_covering()
+            } else {
+                LoadingScreen::default()
+            };
+        },
+    );
+    rig.run(2);
+    let here = feet(&rig);
+    ground_at(&mut rig, here, 12);
+    due_next_zone_update(&mut rig);
+    rig.run(1);
+    let departure = zone_sound_mix(rig.app.world()).expect("scheduler");
+    assert_eq!(departure.0, elwynn[phase(&rig.app)]);
+    assert_ne!(departure.1, 0, "Elwynn has an ambience");
+    let mut device = test_play_slots(rig.app.world_mut());
+
+    rig.app.insert_resource(Covered(true));
+    rig.run(3);
+    let slots = test_slots(rig.app.world());
+    assert_eq!(
+        (slots.music, slots.ambience, slots.lua_music),
+        (Some(Playing), Some(Playing), Some(Playing)),
+        "all three play on under the screen"
+    );
+
+    // The destination's area resolves under the screen, and the track runs out.
+    ground_at(&mut rig, here, 1519);
+    due_next_zone_update(&mut rig);
+    test_end_music(rig.app.world_mut(), &mut device);
+    rig.run(3);
+    assert_eq!(
+        rig.app.world().resource::<crate::area::ZoneIds>().area,
+        1519,
+        "the zone update moved to the destination"
+    );
+    assert_eq!(
+        zone_sound_mix(rig.app.world()),
+        Some(departure),
+        "no area change is acted on"
+    );
+    let slots = test_slots(rig.app.world());
+    assert_eq!(slots.music, Some(Stopped), "nothing replaced the track");
+    assert_eq!(slots.next_track_at, None, "nor is a next one due");
+    assert_eq!(slots.ambience, Some(Playing));
+
+    rig.app.insert_resource(Covered(false));
+    rig.run(1);
+    let slots = test_slots(rig.app.world());
+    assert_eq!(
+        (slots.music, slots.ambience, slots.lua_music),
+        (None, None, None),
+        "the drop stops all three"
+    );
+    let arrival = zone_sound_mix(rig.app.world()).expect("scheduler");
+    let area = rig
+        .app
+        .world()
+        .resource::<crate::sound::zone_slots::ZoneSoundSlots>()
+        .slots[crate::sound::zone_slots::SLOT_AREA];
+    assert_eq!(
+        area.music,
+        stormwind.map(|k| k as i32),
+        "slot 0 is the destination's"
+    );
+    assert_eq!(arrival.0, intro, "the destination's music is selected");
+    assert_ne!(arrival.1, departure.1, "and its ambience");
+    assert!(slots.next_track_at.is_some(), "its first start is due");
 }
 
 /// On a single-WMO map the resolved area and so the music and ambience use the `Map.dbc` row's
@@ -2448,10 +2541,8 @@ fn a_zone_event_leads_on_update_and_trails_the_ui_idle_only_after_a_reload() {
         ["ZONE_CHANGED_NEW_AREA", "QUEST_LOG_UPDATE", "TICK"],
         "a fresh login"
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(2);
+    rig.reload();
+    rig.run(1);
     stamp(&mut rig);
     rig.run(1);
     rig.take();
@@ -2501,10 +2592,8 @@ fn a_reload_keeps_the_zone_state_and_a_logout_clears_it_with_the_sound_idles() {
             wmo_group: 0
         }
     );
-    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
-        .expect("a VM")
-        .expect("the reload");
-    rig.run(2);
+    rig.reload();
+    rig.run(1);
     rig.take();
     assert_eq!(
         *rig.app.world().resource::<crate::area::ZoneIds>(),

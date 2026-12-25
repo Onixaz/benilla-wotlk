@@ -29,9 +29,19 @@ impl GxFader {
 }
 
 /// Where a fader at distance `d` moves from `current`, by the entity path's own
-/// [`crate::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`].
-fn fade_step(size: f32, d: f32, current: FadeClass) -> FadeClass {
-    use crate::model_fade::doodad_fade_alpha as alpha;
+/// [`crate::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`]. A fader
+/// with def flag `0x800` skips the feather (`0x791d65`/`0x791d6a`): steady to its far edge, gone
+/// beyond (`0x791d5a`, the cull's `0x7999bc` skip).
+fn fade_step(size: f32, no_fade: bool, d: f32, current: FadeClass) -> FadeClass {
+    use crate::model_fade::{doodad_fade_alpha as alpha, doodad_fade_alpha_no_feather as flat};
+    if no_fade {
+        return match current {
+            FadeClass::Steady if flat(size, d) > 0.0 => FadeClass::Steady,
+            FadeClass::Steady => FadeClass::Gone,
+            _ if flat(size, d + FADE_HYST) > 0.0 => FadeClass::Steady,
+            _ => FadeClass::Gone,
+        };
+    }
     match current {
         FadeClass::Steady => {
             let a = alpha(size, d);
@@ -66,14 +76,19 @@ fn fade_step(size: f32, d: f32, current: FadeClass) -> FadeClass {
 
 /// How far a fader `d` yd away in `class` may move before [`fade_step`] can answer differently:
 /// its distance to that class's own exits, at its band's alpha thresholds
-/// (`doodad_fade_alpha_at`'s 0.99 and 0.01). Steady leaves past the steady edge, Gone inside the
-/// gone edge, and Feather [`FADE_HYST`] beyond either. A fader with no band never changes.
-fn class_slack(near: f32, far: f32, d: f32, class: FadeClass) -> f32 {
+/// (`doodad_fade_alpha_at`'s 0.99 and 0.01), or the far edge and its hysteresis for a no-feather
+/// fader. Steady leaves past the steady edge, Gone inside the gone edge, and Feather
+/// [`FADE_HYST`] beyond either. A fader with no band never changes.
+fn class_slack(near: f32, far: f32, no_fade: bool, d: f32, class: FadeClass) -> f32 {
     if near == f32::MAX {
         return f32::MAX;
     }
-    let span = far - near;
-    let (steady_edge, gone_edge) = (near + 0.01 * span, far - 0.01 * span);
+    let (steady_edge, gone_edge) = if no_fade {
+        (far, far - FADE_HYST)
+    } else {
+        let span = far - near;
+        (near + 0.01 * span, far - 0.01 * span)
+    };
     let to_exit = match class {
         FadeClass::Steady => steady_edge - d,
         FadeClass::Gone => d - gone_edge,
@@ -109,7 +124,7 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
     for b in &f.batches {
         let mut e = commands.spawn((
             Mesh3d(b.stat_mesh.clone()),
-            MeshMaterial3d(if alpha < 1.0 {
+            MeshMaterial3d(if alpha < 1.0 || b.geometry.always_transparent {
                 b.blend.clone()
             } else {
                 b.cutout.clone()
@@ -128,20 +143,17 @@ fn spawn_exile(commands: &mut Commands, f: &GxFader, alpha: f32, admitted: bool)
                 size: f.size,
                 local_center: f.local_center,
                 sphere: Some((f.center, f.radius)),
+                no_fade: f.no_fade,
                 cutout: b.cutout.clone(),
                 blend: b.blend.clone(),
+                always_transparent: b.geometry.always_transparent,
             },
             crate::exterior_cull::ExteriorScene,
             // The placement's own identity: the pick names it alike whichever lane draws it.
             (*f.object).clone(),
         ));
-        if admitted {
-            e.insert(bevy::camera::visibility::InheritedVisibility::VISIBLE);
-        } else {
-            e.insert((
-                Visibility::Hidden,
-                bevy::camera::visibility::InheritedVisibility::HIDDEN,
-            ));
+        if !admitted {
+            e.insert(Visibility::Hidden);
         }
         if let Some(aabb) = b.aabb {
             e.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -225,8 +237,8 @@ fn scan_faders(
         }
         let d = f.center.distance(cam_pos);
         let old = f.class();
-        let new = fade_step(f.size, d, old);
-        slack = slack.min(class_slack(f.near, f.far, d, new));
+        let new = fade_step(f.size, f.no_fade, d, old);
+        slack = slack.min(class_slack(f.near, f.far, f.no_fade, d, new));
         if new == old {
             continue;
         }
@@ -327,6 +339,8 @@ pub(super) fn cull_cells(
     windows: Res<crate::wmo_portal::ExteriorWindows>,
     claim: Res<crate::wmo_portal::CameraInteriorClaim>,
     instances: Query<&crate::wmo_portal::WmoPortalInstance>,
+    judge: crate::scene_draw::groups::GroupJudge,
+    mut group_culls: ResMut<crate::scene_list::GroupCulls>,
 ) {
     let _t = super::gx_perf_guard(1);
     for e in gx.pending_despawn.drain(..) {
@@ -436,6 +450,14 @@ pub(super) fn cull_cells(
         );
     }
 
+    // A group no walk lists draws nothing, nor do its props (`0x7964a0` over `0xcdb080`): the
+    // scene cull's own answers, made ahead of this pass.
+    let judged = judge.frame().filter(|_| m.portal_cull);
+    let mut unlisted = |instance: Entity, groups: &[u16]| {
+        judged.as_ref().is_some_and(|frame| {
+            judge.verdict(&mut group_culls, frame, instance, groups) == Some(false)
+        })
+    };
     // The building the camera is in is not exterior to itself, for WMO groups and prop sets.
     let own = claim.0.map(|c| c.room.instance);
     // The dev doodad kind toggle hides every cell at once; the blend-layer toggles do not reach
@@ -457,8 +479,8 @@ pub(super) fn cull_cells(
                 continue;
             }
             // ADT doodads are exterior scene: from inside a WMO they draw only through a window.
-            // Deviation: the whole baked cell on its box, where the reference tests each
-            // placement's sphere; the admitted cell holds every placement the window reaches.
+            // Performance deviation: the whole baked 133 yd cell on its box, as one draw, where
+            // 12340 tests each placement's sphere (`0x799980`); no placement it keeps is lost.
             if !gate.admits(
                 &GlobalTransform::from_translation(draw.origin),
                 Some(&draw.aabb),
@@ -517,6 +539,9 @@ pub(super) fn cull_cells(
                     && Some(entity) != own
                     && !gate.admits(&GlobalTransform::from_translation(draw.origin), Some(aabb))
                 {
+                    continue;
+                }
+                if unlisted(entity, rooms) {
                     continue;
                 }
                 sel.drawn[usize::from(*set)] = true;
@@ -582,6 +607,9 @@ pub(super) fn cull_cells(
                 if Some(entity) != own
                     && !gate.admits(&GlobalTransform::from_translation(draw.origin), Some(aabb))
                 {
+                    continue;
+                }
+                if unlisted(entity, &[*group]) {
                     continue;
                 }
                 sel.drawn[usize::from(*group)] = true;
@@ -704,12 +732,12 @@ mod tests {
             let mut d = 0.0f32;
             while d < far + 40.0 {
                 for class in [FadeClass::Steady, FadeClass::Feather, FadeClass::Gone] {
-                    let here = fade_step(size, d, class);
-                    let slack = class_slack(near, far, d, here);
+                    let here = fade_step(size, false, d, class);
+                    let slack = class_slack(near, far, false, d, here);
                     for frac in [-0.999f32, -0.5, 0.5, 0.999] {
                         let moved = (d + slack.min(500.0) * frac).max(0.0);
                         assert_eq!(
-                            fade_step(size, moved, here),
+                            fade_step(size, false, moved, here),
                             here,
                             "size {size} d {d} moved {moved} slack {slack} in {here:?}"
                         );
@@ -728,6 +756,91 @@ mod tests {
         assert!(!set_admitted(&vis, &[0, 2]));
         assert!(set_admitted(&vis, &[7]), "a missing bit fails open");
         assert!(set_admitted(&vis, &[]), "an unnamed prop is never culled");
+    }
+
+    /// A room only a cut exterior group's walk reached is in no list, so the pass draws neither
+    /// its batches nor its props (`0x7964a0` over `0xcdb080`); once the cull keeps the group, both
+    /// draw, and the portal-cull toggle draws them either way.
+    #[test]
+    fn a_room_no_kept_group_reaches_is_not_drawn() {
+        use super::super::render::GxCellDraw;
+        use crate::wmo_portal::{RoomView, WmoPortalInstance};
+        use bevy::camera::primitives::{Aabb, Frustum};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<benilla_assets::WmoModel>>();
+        world.init_resource::<crate::dev_state::DebugState>();
+        world.init_resource::<crate::view::ViewDistance>();
+        world.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        world.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        world.init_resource::<crate::wmo_portal::SortPortalView>();
+        world.init_resource::<crate::occlusion::OcclusionQueries>();
+        world.init_resource::<crate::scene_list::GroupCulls>();
+        let (camera, frustum, _) = crate::scene_list::tests::camera_at([0.0, 0.0, 0.0]);
+        world.spawn((
+            crate::view::WorldCamera,
+            camera,
+            frustum,
+            Projection::Perspective(PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 1.0,
+                ..default()
+            }),
+        ));
+        let mut drawn = |porch_x: f32, portal_cull: bool| {
+            let nav = |flags: u32, x: f32| {
+                crate::scene_list::tests::nav(flags, [x, -5.0, -5.0], [x + 5.0, 5.0, 5.0])
+            };
+            let handle = world
+                .resource_mut::<Assets<benilla_assets::WmoModel>>()
+                .add(benilla_assets::WmoModel {
+                    group_nav: vec![nav(0x8, porch_x), nav(0, 20.0)],
+                    ..Default::default()
+                });
+            let house = world
+                .spawn(WmoPortalInstance {
+                    handle,
+                    world_from_local: bevy::math::Affine3A::IDENTITY,
+                    name_set: 0,
+                    visible: vec![true, true],
+                    interior_fog: vec![false, false],
+                    liquid_visited: vec![false, false],
+                    views: vec![RoomView {
+                        group: 1,
+                        root: Some(0),
+                        frustum: Frustum::default(),
+                    }],
+                    flooded: vec![None, None],
+                })
+                .id();
+            let room = Aabb::from_min_max(Vec3::splat(-2.0), Vec3::splat(2.0));
+            let region = |key: u16, sets: Vec<std::sync::Arc<[u16]>>| GxCellDraw {
+                mesh: Handle::default(),
+                origin: benilla_assets::coords::wow_to_bevy([22.0, 0.0, 0.0]),
+                aabb: room,
+                draws: Vec::new(),
+                killed: Vec::new(),
+                killed_rev: 0,
+                groups: vec![(key, room)],
+                sets,
+            };
+            let mut gx = StaticGx::default();
+            gx.world.wmos.insert(house, region(1, Vec::new()).into());
+            gx.world
+                .props
+                .insert(house, region(0, vec![std::sync::Arc::from([1u16])]).into());
+            world.insert_resource(gx);
+            world
+                .resource_mut::<crate::dev_state::DebugState>()
+                .models
+                .portal_cull = portal_cull;
+            world.run_system_once(cull_cells).expect("the walk runs");
+            let gx = world.resource::<StaticGx>();
+            (gx.world.visible_wmos.len(), gx.world.visible.len())
+        };
+        assert_eq!(drawn(-40.0, true), (0, 0), "the porch is behind the eye");
+        assert_eq!(drawn(14.0, true), (1, 1));
+        assert_eq!(drawn(-40.0, false), (1, 1));
     }
 
     /// A prop fader past its band near edge exiles as an entity on its rooms, its retained item
@@ -760,6 +873,7 @@ mod tests {
         });
         b.fade = Some(GxFadeSeed {
             size: 0.5, // fade level 0: the 25..30 yd band
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -828,19 +942,81 @@ mod tests {
     fn the_exile_step_enters_exact_and_exits_sticky() {
         // A 0.5 yd prop is fade level 0, the 25..30 yd band at any `environmentDetail`.
         let r = 0.5;
-        assert_eq!(fade_step(r, 24.0, FadeClass::Steady), FadeClass::Steady);
-        assert_eq!(fade_step(r, 25.0, FadeClass::Steady), FadeClass::Steady);
-        assert_eq!(fade_step(r, 25.5, FadeClass::Steady), FadeClass::Feather);
+        assert_eq!(
+            fade_step(r, false, 24.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(r, false, 25.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(r, false, 25.5, FadeClass::Steady),
+            FadeClass::Feather
+        );
         // A teleport past the band end goes straight to Gone.
-        assert_eq!(fade_step(r, 35.0, FadeClass::Steady), FadeClass::Gone);
+        assert_eq!(
+            fade_step(r, false, 35.0, FadeClass::Steady),
+            FadeClass::Gone
+        );
         // Exits need the 1 yd margin: at 25.5 the probe at 26.5 still feathers.
-        assert_eq!(fade_step(r, 25.5, FadeClass::Feather), FadeClass::Feather);
-        assert_eq!(fade_step(r, 24.0, FadeClass::Feather), FadeClass::Steady);
-        assert_eq!(fade_step(r, 29.5, FadeClass::Feather), FadeClass::Feather);
-        assert_eq!(fade_step(r, 31.0, FadeClass::Feather), FadeClass::Gone);
+        assert_eq!(
+            fade_step(r, false, 25.5, FadeClass::Feather),
+            FadeClass::Feather
+        );
+        assert_eq!(
+            fade_step(r, false, 24.0, FadeClass::Feather),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(r, false, 29.5, FadeClass::Feather),
+            FadeClass::Feather
+        );
+        assert_eq!(
+            fade_step(r, false, 31.0, FadeClass::Feather),
+            FadeClass::Gone
+        );
         // Gone feathers again as soon as alpha is nonzero, and needs the margin for Steady.
-        assert_eq!(fade_step(r, 29.9, FadeClass::Gone), FadeClass::Feather);
-        assert_eq!(fade_step(r, 30.0, FadeClass::Gone), FadeClass::Gone);
-        assert_eq!(fade_step(r, 23.9, FadeClass::Gone), FadeClass::Steady);
+        assert_eq!(
+            fade_step(r, false, 29.9, FadeClass::Gone),
+            FadeClass::Feather
+        );
+        assert_eq!(fade_step(r, false, 30.0, FadeClass::Gone), FadeClass::Gone);
+        assert_eq!(
+            fade_step(r, false, 23.9, FadeClass::Gone),
+            FadeClass::Steady
+        );
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather: a no-feather fader stays
+    /// steady at alpha 1.0 through the band (never exiled) and is gone past its far edge.
+    #[test]
+    fn a_no_feather_fader_stays_steady_to_its_far_edge_and_is_gone_beyond() {
+        let r = 0.5; // fade level 0: far 30 yd
+        assert_eq!(
+            fade_step(r, true, 24.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(r, true, 27.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(
+            fade_step(r, true, 30.0, FadeClass::Steady),
+            FadeClass::Steady
+        );
+        assert_eq!(fade_step(r, true, 31.0, FadeClass::Steady), FadeClass::Gone);
+        // The 1 yd hysteresis holds a gone fader until the probe is inside the far edge.
+        assert_eq!(fade_step(r, true, 29.5, FadeClass::Gone), FadeClass::Gone);
+        assert_eq!(fade_step(r, true, 28.9, FadeClass::Gone), FadeClass::Steady);
+        let (near, far) = crate::model_fade::fade_band(r).unwrap();
+        assert_eq!(
+            class_slack(near, far, true, 27.0, FadeClass::Steady),
+            30.0 - 27.0 - SLACK_EPS
+        );
+        assert_eq!(
+            class_slack(near, far, true, 31.0, FadeClass::Gone),
+            31.0 - (30.0 - FADE_HYST) - SLACK_EPS
+        );
     }
 }

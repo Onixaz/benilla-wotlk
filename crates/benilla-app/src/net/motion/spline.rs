@@ -718,17 +718,22 @@ type SwimMarkQuery = (
     &'static mut SwimStamp,
     // [`ground_derived`]'s other inputs.
     Has<Spline>,
-    Has<super::UnitBody>,
+    // The body carries the flags the swim gates read, too.
+    Option<&'static super::UnitBody>,
     Has<crate::net::Embodied>,
     Has<crate::net::RemoteMotion>,
+    // Flight and swim opcodes change the flags without moving the unit; they write this too.
+    Option<Ref<'static, super::UnitMoveModes>>,
+    Has<crate::transport::TransportRider>,
     // Out of view: the mark feeds only the swim clips, which a parked rig skips.
     Has<benilla_world::rig_anim::AnimParked>,
 );
 
 /// The stamp [`mark_swimming_creatures`] leaves once a unit's room claim settles; 1.12 water is
 /// static, so it holds until the unit moves or the `ColliderEpoch` bumps. A stamped unit re-enters
-/// the mark only when its `Transform` or its descriptors change (a `UNIT_FIELD_FLAGS` delta must
-/// re-ask); an unstamped one every frame.
+/// the mark only when its `Transform`, its descriptors (a `UNIT_FIELD_FLAGS` delta must re-ask) or
+/// its granted modes change; an unstamped one every frame. A unit aboard a transport stays
+/// unstamped, so leaving the deck re-asks; it reads no liquid meanwhile.
 ///
 /// A field every streamed entity carries ([`NetEntity`] requires it), not a marker: a marker set
 /// and cleared as units move mints an archetype for each set of components it meets, none is ever
@@ -746,10 +751,9 @@ const CREATURE_SWIM_EXIT_BAND: f32 = 1.0 / 36.0;
 ///
 /// The decision reads `UNIT_FIELD_FLAGS` on both legs ([`crate::player::may_swim`]): a unit with
 /// none of the three bits walks the lakebed, where vmangos paths it (`Object.cpp:2007`). Depth uses
-/// the unit's own collision height; the point the reference measures it from is untraced. The
-/// levitating bail (`0x400`) is not read: a spline-walked unit has no live flag word, and vmangos
-/// sets the bit on a creature only from a script (`boss_onyxia.cpp:679`). The splash
-/// (`sound::water`) sits outside the flag gate, as in the reference.
+/// the unit's own collision height; the point the reference measures it from is untraced. A unit
+/// aboard a transport never swims (`0x730d75`), and [`held_swim`] names the units the decision
+/// leaves as they are. The splash (`sound::water`) sits outside the flag gate, as in the reference.
 #[derive(Component)]
 pub(crate) struct CreatureSwimming;
 
@@ -772,7 +776,19 @@ fn creature_swim_state(marked: bool, depth: f32, boundary: f32, unit_flags: u32)
     }
 }
 
-/// Maintains [`CreatureSwimming`] on every [`ground_derived`] body from the water over its feet.
+/// The swim state of a unit the decision leaves alone, which is its flags word's: one whose second
+/// word has `0x4` (`0x730d1f`), and a swimmer that is flying too (`0x730e83`). `None` for a unit
+/// the depth decides. A take-off clears the swim (`0x989890`) and a swim start the flight
+/// (`0x989660`), so only a word the server sent with both holds a swimmer out of the water.
+fn held_swim(flags: u32, flags2: u16) -> Option<bool> {
+    use benilla_movement::flags::{FLYING, SWIMMING};
+    let swims = flags & SWIMMING != 0;
+    let held = flags2 & crate::player::SKIPS_SWIM_DECISION != 0 || (swims && flags & FLYING != 0);
+    held.then_some(swims)
+}
+
+/// Maintains [`CreatureSwimming`] on every [`ground_derived`] body from the liquid over its feet, magma
+/// and slime included (`0x730d3d`).
 pub(in crate::net) fn mark_swimming_creatures(
     mut commands: Commands,
     mut units: Query<SwimMarkQuery>,
@@ -793,26 +809,39 @@ pub(in crate::net) fn mark_swimming_creatures(
         marked,
         mut stamp,
         splined,
-        clamped,
+        body,
         embodied,
         relayed,
+        modes,
+        aboard,
         parked,
     ) in &mut units
     {
         let evaluated = stamp.0;
         // What this visit does to the stamp: set it, drop it, or leave it.
         let (mut set, mut dropped) = (false, false);
-        let due = !evaluated || t.is_changed() || store.as_ref().is_some_and(|s| s.is_changed());
+        let due = !evaluated
+            || t.is_changed()
+            || store.as_ref().is_some_and(|s| s.is_changed())
+            || modes.is_some_and(|m| m.is_changed());
+        let mut decided = None;
         if due {
             if parked && !embodied {
                 // A parked unit drops its stamp, so the frame it wakes re-asks the water it
                 // stands in.
                 dropped = true;
-            } else if !ground_derived(net.kind, splined, clamped, embodied, relayed) {
+            } else if !ground_derived(net.kind, splined, body.is_some(), embodied, relayed) {
                 // A kind no input can admit (a GameObject) is stamped once, so the gate drops
                 // it; a player can join the set standing still, and stays unstamped. GameObjects
                 // don't swim; a relayed player's flag arrives on the wire.
                 set = !evaluated && !matches!(net.kind, EntityKind::Unit | EntityKind::Player);
+            } else if let Some(swims) = body.and_then(|b| held_swim(b.block.flags, b.block.flags2))
+            {
+                set = !evaluated;
+                decided = Some(swims);
+            } else if aboard {
+                dropped = true;
+                decided = Some(false);
             } else {
                 // The unit's own room decides whose liquid answers (an interior's, not the ADT
                 // water over it). An unsettled claim may not enter swim, but a stale mark may
@@ -822,22 +851,24 @@ pub(in crate::net) fn mark_swimming_creatures(
                     set = !evaluated;
                     let wow = bevy_to_wow(t.translation);
                     let depth = world
-                        .water_surface_at(who, wow)
-                        .map_or(f32::MIN, |s| s - wow[2]);
+                        .liquid_at(who, wow)
+                        .map_or(f32::MIN, |hit| hit.surface_z - wow[2]);
                     let boundary = swim_enter_depth(collision.copied().unwrap_or_default().0);
                     // Flags read 0 until the descriptor block lands; a changed `ObjectStore`
                     // re-asks then.
                     let flags = store.map_or(0, |s| s.0.unit_flags());
-                    let swimming = creature_swim_state(marked, depth, boundary, flags);
-                    if swimming != marked {
-                        if swimming {
-                            commands.entity(e).insert(CreatureSwimming);
-                        } else {
-                            commands.entity(e).remove::<CreatureSwimming>();
-                        }
-                    }
+                    decided = Some(creature_swim_state(marked, depth, boundary, flags));
                 }
             }
+        }
+        match decided {
+            Some(true) if !marked => {
+                commands.entity(e).insert(CreatureSwimming);
+            }
+            Some(false) if marked => {
+                commands.entity(e).remove::<CreatureSwimming>();
+            }
+            _ => {}
         }
         let stamped = set || (evaluated && !dropped && !epoch_moved);
         if stamped != evaluated {
@@ -1537,6 +1568,7 @@ mod server_moved_players {
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
+            fall: None,
             pending: std::collections::VecDeque::new(),
             relay: Default::default(),
             last_apply_ms: 0.0,
@@ -1582,6 +1614,141 @@ mod server_moved_players {
             crate::player::may_swim(0x8),
             "PLAYER_CONTROLLED alone admits a player to the depth decision"
         );
+    }
+
+    /// A creature with the swim animation (`0x8000`) swims in every kind of liquid past the line
+    /// over its feet, and leaves each where it is shallow.
+    #[test]
+    fn a_creature_swims_in_magma_and_slime_as_in_water() {
+        use benilla_formats::LiquidKind::*;
+        for kind in [Still, Ocean, Slime, Magma] {
+            for (over_feet, swims) in [(3.0, true), (1.0, false)] {
+                let (mut app, body) = hollow(EntityKind::Unit);
+                app.world_mut().entity_mut(body).insert((
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_FLAGS,
+                        0x8000,
+                    )])),
+                    benilla_world::wmo_portal::UnitWmoRoom::default(),
+                ));
+                benilla_world::liquid::lay_square_for_tests(
+                    app.world_mut(),
+                    kind,
+                    RIM_Z + over_feet,
+                );
+                app.world_mut()
+                    .run_system_once(super::mark_swimming_creatures)
+                    .expect("run the swim mark");
+                assert_eq!(
+                    app.world().get::<CreatureSwimming>(body).is_some(),
+                    swims,
+                    "{kind:?} {over_feet} yd over the feet"
+                );
+            }
+        }
+    }
+
+    /// A creature that may swim, 3 yd under water, with its body's two flags words, and the mark.
+    fn submerged(flags: u32, flags2: u16) -> (App, Entity, bevy::ecs::system::SystemId) {
+        let (mut app, unit) = hollow(EntityKind::Unit);
+        let mut body = crate::net::UnitBody::default();
+        body.block.flags = flags;
+        body.block.flags2 = flags2;
+        app.world_mut().entity_mut(unit).insert((
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_FLAGS,
+                0x8000,
+            )])),
+            benilla_world::wmo_portal::UnitWmoRoom::default(),
+            crate::net::UnitMoveModes::default(),
+            body,
+        ));
+        benilla_world::liquid::lay_square_for_tests(
+            app.world_mut(),
+            benilla_formats::LiquidKind::Still,
+            RIM_Z + 3.0,
+        );
+        let mark = app
+            .world_mut()
+            .register_system(super::mark_swimming_creatures);
+        (app, unit, mark)
+    }
+
+    /// Runs the mark and says whether the unit swims.
+    fn swims_after(app: &mut App, unit: Entity, mark: bevy::ecs::system::SystemId) -> bool {
+        app.world_mut().run_system(mark).expect("run the swim mark");
+        app.world().get::<CreatureSwimming>(unit).is_some()
+    }
+
+    /// Puts the unit's feet `up` yd over the rim.
+    fn lift(app: &mut App, unit: Entity, up: f32) {
+        app.world_mut()
+            .get_mut::<Transform>(unit)
+            .expect("the unit has a transform")
+            .translation = wow_to_bevy([0.0, 0.0, RIM_Z + up]);
+    }
+
+    /// The second word's `0x4` leaves the swim bit as the server sent it, under water and out
+    /// (`0x730d1f`).
+    #[test]
+    fn a_creature_with_the_second_word_s_0x4_keeps_the_swim_it_was_sent() {
+        use benilla_movement::flags::SWIMMING;
+        for (flags, swims) in [(0, false), (SWIMMING, true)] {
+            let (mut app, unit, mark) = submerged(flags, 0x4);
+            assert_eq!(swims_after(&mut app, unit, mark), swims, "under water");
+            lift(&mut app, unit, 10.0);
+            assert_eq!(swims_after(&mut app, unit, mark), swims, "over it");
+        }
+    }
+
+    /// A rider doesn't swim however deep its deck is, and swims from the frame it leaves the deck,
+    /// without a move of its own (`0x730d75`).
+    #[test]
+    fn a_creature_aboard_a_transport_does_not_swim() {
+        let (mut app, unit, mark) = submerged(0, 0);
+        assert!(swims_after(&mut app, unit, mark), "in the water");
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::transport::TransportRider {
+                transport_guid: 9,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat: -1,
+            });
+        lift(&mut app, unit, 0.0);
+        assert!(!swims_after(&mut app, unit, mark), "aboard");
+        assert!(!swims_after(&mut app, unit, mark), "and it stays so");
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<crate::transport::TransportRider>();
+        assert!(swims_after(&mut app, unit, mark), "overboard");
+    }
+
+    /// A swimmer sent as flying too keeps swimming over the water (`0x730e83`), until its flight
+    /// starts anew: a take-off clears the swim (`0x989890`). One sent as flying alone swims by its
+    /// depth.
+    #[test]
+    fn a_flying_swimmer_swims_on_until_it_takes_off() {
+        use benilla_movement::flags::{CAN_FLY, FLYING, SWIMMING};
+        let (mut app, unit, mark) = submerged(CAN_FLY | FLYING | SWIMMING, 0);
+        lift(&mut app, unit, 10.0);
+        assert!(swims_after(&mut app, unit, mark), "held over the water");
+        // The opcode's two writes, with the unit where it was.
+        let mut entity = app.world_mut().entity_mut(unit);
+        assert!(entity
+            .get_mut::<crate::net::UnitBody>()
+            .expect("the unit has a body")
+            .block
+            .start_flight());
+        entity.insert(crate::net::UnitMoveModes(
+            crate::creature_anim::move_flags::FLYING,
+        ));
+        assert!(!swims_after(&mut app, unit, mark), "in the air");
+
+        let (mut app, unit, mark) = submerged(CAN_FLY | FLYING, 0);
+        assert!(swims_after(&mut app, unit, mark), "a flyer under water");
+        lift(&mut app, unit, 10.0);
+        assert!(!swims_after(&mut app, unit, mark), "and out of it");
     }
 
     /// A GameObject is stamped on its first visit, so the mark's gate stops walking it each frame.

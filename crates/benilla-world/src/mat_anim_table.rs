@@ -30,8 +30,9 @@ pub(crate) fn region_bytes() -> u64 {
 }
 
 /// Off-world `wow_light`-layout buffers that also carry the region, by key. A lane whose materials
-/// bind their own light buffer (the UI model tiles) reads `matanim[slot]` from it, so the table is
-/// uploaded there too. The portrait booths are not on it: their zeroed region is the seed pose.
+/// bind their own light buffer (the UI model tiles, the body panes) reads `matanim[slot]` from it,
+/// so the table is uploaded there too. The round portraits are not on it: their zeroed region is
+/// the seed pose.
 #[derive(Resource, Clone, Default, ExtractResource)]
 pub struct MatAnimMirrors(
     pub std::collections::HashMap<&'static str, bevy::render::render_resource::Buffer>,

@@ -151,7 +151,7 @@ fn extract_one(
     let (rect, alpha, content, clip, scale) = match target {
         ZTarget::Frame(fh) => {
             let frame = model.arena.frame(fh);
-            let alpha = frame.map(|f| f.effective_alpha).unwrap_or(1.0);
+            let alpha = frame.map(|f| f.effective_alpha()).unwrap_or(1.0);
             let scale = frame.map(|f| f.effective_scale).unwrap_or(1.0);
             let clip = effective_clip(model, scroll_sources, fh);
             let content = match frame.map(|f| &f.kind_state) {
@@ -207,10 +207,10 @@ fn extract_one(
             let region = model.arena.region(rh);
             let owner = region.map(|r| r.owner);
             let owner_frame = owner.and_then(|o| model.arena.frame(o));
-            // A layer switched off by `Frame:DisableDrawLayer` hides its regions; skipped
-            // here so each region keeps its own shown state for when the layer returns.
+            // A layer that is off hides its regions (`0x49084a`); skipped here so each region keeps
+            // its own shown state for when the layer returns.
             if let (Some(r), Some(f)) = (region, owner_frame) {
-                if f.disabled_layers & (1 << r.draw_layer.index()) != 0 {
+                if !f.draws_layer(r.draw_layer) {
                     return;
                 }
             }
@@ -279,11 +279,12 @@ fn extract_one(
             // A Button's non-current state textures emit no quad, and its ButtonText carries the
             // state font pushed on each transition (`0x96f4a0`) plus the pushed offset while held.
             let mut pushed_offset: Option<[f32; 2]> = None;
-            if let Some(crate::widget::KindState::Button(bs)) = owner_frame.map(|f| &f.kind_state) {
-                let hovered = owner.is_some() && model.mouseover == owner;
+            if let Some((f, crate::widget::KindState::Button(bs))) =
+                owner_frame.map(|f| (f, &f.kind_state))
+            {
                 // The press is not read here: the state texture latches on the transition
-                // (`ButtonState::set_state`). Only the Highlight, unlatched, reads hover.
-                if !bs.region_visible(rh, hovered) {
+                // (`ButtonState::set_state`).
+                if !bs.region_visible(rh, f.draws_layer(order::DrawLayer::Highlight)) {
                     return;
                 }
                 if bs.text == Some(rh) {
@@ -300,6 +301,17 @@ fn extract_one(
             // Hidden (the VisibleRegion bit): no quad; tested before the clone below.
             let data_ref = model.region_data.get(&rh);
             if data_ref.is_some_and(|d| d.hidden) {
+                return;
+            }
+            // A ScrollingMessageFrame's line strings draw nothing: its paint draws the lines they
+            // stand for from the ring (`UiScript::emit_message_lines`).
+            if region
+                .and_then(|r| model.arena.frame(r.owner))
+                .is_some_and(|f| {
+                    matches!(&f.kind_state,
+                        crate::widget::KindState::ScrollingMessage(s) if s.line_strings.contains(&rh))
+                })
+            {
                 return;
             }
             // Deviation: the nameplate glow is shown but never drawn, because its additive
@@ -324,7 +336,7 @@ fn extract_one(
                     target,
                     z: zkey.raw(),
                     rect,
-                    alpha: owner_frame.map_or(1.0, |f| f.effective_alpha),
+                    alpha: owner_frame.map_or(1.0, |f| f.effective_alpha()),
                     content: QuadContent::Backdrop {
                         path: path.clone(),
                         color: d.vertex_color.unwrap_or([1.0, 1.0, 1.0, 1.0]),
@@ -339,7 +351,7 @@ fn extract_one(
             let mut data = data_ref.cloned().unwrap_or_default();
             // Owner's effective alpha; a Texture or FontString keeps its own alpha in
             // `vertex_color[3]` (`0x48c3e0`, `0x48d030`).
-            let alpha = owner_frame.map(|f| f.effective_alpha).unwrap_or(1.0);
+            let alpha = owner_frame.map(|f| f.effective_alpha()).unwrap_or(1.0);
             // A region draws at its resolved rect only: drawable regions carry anchors (authored,
             // or `region::implicit_creation_anchor`) and a failed resolve latches unresolvable, so
             // an unanchored Lua region draws nowhere, as in the reference. The bar fill and thumbs

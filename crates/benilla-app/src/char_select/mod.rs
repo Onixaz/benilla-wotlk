@@ -72,20 +72,24 @@ impl Plugin for CharSelectPlugin {
             )
             .add_systems(
                 Update,
-                // A dev smoke with no 12340 counterpart, with the session's edges in the poll; it
-                // reads the residency and the mover the game's destroy released (`0x406510`).
-                debug_logout_smoke
-                    .in_set(crate::game_loop::NetStep::Handlers)
-                    .after(RealmEntrySet)
-                    .after(benilla_world::schedule::WorldWork::Net),
-            )
-            .add_systems(
-                Update,
                 session_edges()
                     .after(benilla_world::schedule::WorldStage::Net)
                     .in_set(RealmEntrySet),
             );
     }
+}
+
+/// The logout smoke, which the dev build registers when `WOW_LOGOUT_SMOKE` is set.
+pub(crate) fn smoke_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        // With the session's edges in the poll; it reads the residency and the mover the game's
+        // destroy released (`0x406510`).
+        debug_logout_smoke
+            .in_set(crate::game_loop::NetStep::Handlers)
+            .after(RealmEntrySet)
+            .after(benilla_world::schedule::WorldWork::Net),
+    );
 }
 
 /// The session's edges, in every state: the reconnect auto-answer and the logout edge arrive
@@ -332,9 +336,6 @@ pub(crate) fn debug_logout_smoke(
     mut phase: Local<u8>,
     mut mark: Local<f32>,
 ) {
-    if std::env::var("WOW_LOGOUT_SMOKE").is_err() {
-        return;
-    }
     for list in lists.read() {
         if *phase < 2 {
             *link = Some(list.epoch);

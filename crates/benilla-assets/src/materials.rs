@@ -86,11 +86,11 @@ struct WowModelUniform {
 }
 
 /// Pipeline-specialization key for [`WowModelExt`]: the depth and blend states Bevy's `AlphaMode`
-/// cannot express. `fade` (`model_flags.y`) is the M2 doodad fade twin and `clutter`
-/// (`clutter_fade.w`) ground clutter; both fade opacity with depth-write on, as the reference does.
+/// cannot express. `clutter` (`clutter_fade.w`) is ground clutter, which fades opacity with
+/// depth-write on, as the reference does. The M2 fade twin (`model_flags.y`) needs no axis of its
+/// own: it keeps its batch's depth state ([`Self::writes_depth`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WowModelKey {
-    fade: bool,
     clutter: bool,
     /// Additive glow card (`clutter_fade.z` bit 2).
     additive: bool,
@@ -112,7 +112,7 @@ pub struct WowModelKey {
     /// out, the fill cost of the glue scenes' blended sheets.
     unlit_m2: bool,
     /// The authored-rig lane (`sun_scale.x` ≥ 1.5, off-world models): `WOW_RIG_LANE` compiles out
-    /// the world lobes and the shadow receive.
+    /// the world light and the shadow receive.
     rig: bool,
     /// The blend twin's re-applied cutout (`clutter_fade.z` bit 10).
     twin_cutout: bool,
@@ -135,7 +135,6 @@ impl From<&WowModelMaterial> for WowModelKey {
         let e = &m.extension;
         let markers = e.clutter_fade.z as u32;
         Self {
-            fade: e.model_flags.y > 0.5,
             clutter: e.clutter_fade.w > 0.5,
             additive: markers & 4 != 0,
             no_depth_write: markers & 1 != 0,
@@ -160,11 +159,20 @@ impl From<&WowModelMaterial> for WowModelKey {
     }
 }
 
+impl WowModelKey {
+    /// Whether the draw writes depth: the batch's flag 0x10 alone decides, whatever the blend and
+    /// while the batch fades too (`0x820044`-`0x82004c`). The depth prime always writes.
+    pub fn writes_depth(&self) -> bool {
+        self.zfill || !self.no_depth_write
+    }
+}
+
 /// The model material's WoW-specific fields (packed into [`WowModelUniform`] at binding 0).
 #[derive(Clone)]
 pub struct WowModelExt {
     /// Clutter fade: `x`, `y` = full-opacity and fully-faded view depth (yd; the ~70 yd horizon),
-    /// `w` = clutter, all zero off clutter; `z` = the batch marker bits.
+    /// `w` = clutter; `z` = the batch marker bits. Off clutter, `x` and `y` are a batch's own
+    /// waterline word where it has no rig slot, its near side and height, or zero.
     pub clutter_fade: Vec4,
     /// `x` = WMO, `y` = the fade blend twin, `z` = interior, `w` = unlit fullbright.
     pub model_flags: Vec4,
@@ -185,7 +193,7 @@ pub struct WowModelExt {
     pub wmo_unified: Vec4,
     /// An M2 batch's pixel combiner (`benilla_formats::Combiner`): `x` = its shader code + 1, `0`
     /// for the one-stage modulate; `y` = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the
-    /// second UV set.
+    /// second UV set; `z` = 1 less the batch's constant alpha.
     pub combiner: Vec4,
     /// The combiner's stage-1 texture transform: `xy` = its offset at `t = 0`, `zw` = its
     /// `matanim` rows, UV scroll and affine, `0` = identity.
@@ -414,7 +422,7 @@ impl Material for WowModelMaterial {
                 }
             }
             attrs.push(crate::ATTRIBUTE_WOW_FADE_SPHERE.at_shader_location(12));
-            // An interior-prop blob's baked SH-probe slot replaces the per-entity MeshTag payload.
+            // An interior-prop blob's baked probe slot replaces the per-entity MeshTag payload.
             if layout.0.contains(crate::ATTRIBUTE_WOW_MERGED_SLOT) {
                 descriptor.vertex.shader_defs.push("WOW_MERGED_SLOT".into());
                 if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -424,8 +432,31 @@ impl Material for WowModelMaterial {
             }
             descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
         }
+        // A WMO Composite batch carries its per-vertex layer blend; WMO batches never skin or
+        // merge, so the rebuild is Bevy's conditionals plus location 14.
+        if layout.0.contains(crate::ATTRIBUTE_WOW_LAYER_BLEND) {
+            descriptor.vertex.shader_defs.push("WOW_LAYER_BLEND".into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("WOW_LAYER_BLEND".into());
+            }
+            let mut attrs = Vec::with_capacity(7);
+            for (attr, loc) in [
+                (Mesh::ATTRIBUTE_POSITION, 0),
+                (Mesh::ATTRIBUTE_NORMAL, 1),
+                (Mesh::ATTRIBUTE_UV_0, 2),
+                (Mesh::ATTRIBUTE_UV_1, 3),
+                (Mesh::ATTRIBUTE_TANGENT, 4),
+                (Mesh::ATTRIBUTE_COLOR, 5),
+            ] {
+                if layout.0.contains(attr) {
+                    attrs.push(attr.at_shader_location(loc));
+                }
+            }
+            attrs.push(crate::ATTRIBUTE_WOW_LAYER_BLEND.at_shader_location(14));
+            descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
+        }
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
-            ds.depth_write_enabled = !key.bind_group_data.no_depth_write;
+            ds.depth_write_enabled = key.bind_group_data.writes_depth();
             if key.bind_group_data.no_depth_test {
                 ds.depth_compare = CompareFunction::Always;
             }
@@ -453,12 +484,6 @@ impl Material for WowModelMaterial {
             }
             if key.bind_group_data.rig {
                 fragment.shader_defs.push("WOW_RIG_LANE".into());
-            }
-        }
-        if key.bind_group_data.fade && !key.bind_group_data.sky_depth {
-            // A fading model's near cards occlude its far ones; the sky never writes depth.
-            if let Some(ds) = descriptor.depth_stencil.as_mut() {
-                ds.depth_write_enabled = true;
             }
         }
         if key.bind_group_data.clutter {
@@ -506,9 +531,6 @@ impl Material for WowModelMaterial {
                     target.blend = None;
                     target.write_mask = ColorWrites::empty();
                 }
-            }
-            if let Some(ds) = descriptor.depth_stencil.as_mut() {
-                ds.depth_write_enabled = true;
             }
         }
         // The waterline clip (`benilla_world::straddle`) keys on the blend pass: no new pipelines.
@@ -775,6 +797,37 @@ mod tests {
         }
     }
 
+    /// The retained static pass and the material path choose and sum a model's lamps with one
+    /// function, copied since naga_oil cannot import it with its bindings.
+    #[test]
+    fn the_static_pass_sums_the_model_lamps_as_the_material_path() {
+        let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        for name in ["fn lamp_in_cells(", "fn point_light_sum("] {
+            let body = |src: &str| {
+                let at = src.find(name).expect("in both");
+                let end = at + src[at..].find("\n}").expect("closed");
+                src[at..end].replace('\r', "")
+            };
+            assert_eq!(body(model), body(gx));
+        }
+    }
+
+    /// A model keeps the four nearest lamps of its cells (`0x834fa9`) and clutter three (`0x8354e2`),
+    /// in both passes.
+    #[test]
+    fn a_model_takes_four_lamps_of_its_cells_and_clutter_three() {
+        let model = include_str!("shaders/wow_model.wgsl");
+        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        assert!(model.contains("var slots = 4u;"));
+        assert!(model.contains("lamp_in_cells(pos_range.xyz, anchor), slots == 4u"));
+        let clutter = &model[model
+            .find("if (m.clutter_fade.w > 0.5) {")
+            .expect("clutter")..];
+        assert!(clutter[..clutter.find('}').expect("closed")].contains("slots = 3u;"));
+        assert!(gx.contains("point_light_sum(world, v.normal, v.anchor, 4u)"));
+    }
+
     /// Mode 0 draws no light, and every receive leaves its colour untouched then: the term is 1
     /// before any map is sampled.
     #[test]
@@ -892,7 +945,49 @@ mod tests {
             !src.contains("fog_weight"),
             "the fog is weighted by MOCV.a again"
         );
-        assert!(src.contains("mix(fog_rgb, pass_amb * shade_k, factor)"));
-        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor)"));
+        assert!(src.contains("mix(fog_rgb, pass_amb, factor)"));
+        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit, lit_factor)"));
+    }
+
+    /// The caster gate (`0x834660`) reads the batch's whole alpha, the constant its material holds
+    /// included: `BF2_OilSlick_02`, at 0.2, casts nothing.
+    #[test]
+    fn a_constant_alpha_reaches_the_shadow_gate() {
+        let src = include_str!("shaders/wow_model_shadow.wgsl");
+        assert!(src.contains("return fade * (1.0 - m.combiner.z) >= CASTER_ALPHA_MIN;"));
+    }
+
+    /// `Combiners_Mod` leaves alpha out of its colour and blends 5 and 6 read none, so a multiply
+    /// batch fades with nothing: it draws whole until it is culled.
+    #[test]
+    fn a_multiply_batch_keeps_its_strength_until_the_cull() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        let at = src
+            .find("// Mod (bit 7) and Mod2x (bit 8) read no source alpha")
+            .expect("the multiply note");
+        let end = src[at..].find("out.color = ").expect("the output");
+        let tail = &src[at..at + end];
+        assert!(
+            !tail.contains("obj_fade") && !tail.contains("mix("),
+            "the instance alpha weakens a multiply batch again: {tail}"
+        );
+    }
+
+    /// `ValkierWingBlack.blp` is mauve around the feathers, at alpha 0: 12340's alpha test drops
+    /// those texels, so a multiply batch draws them as its blend's identity.
+    #[test]
+    fn a_multiply_batch_skips_its_clear_texels() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        let test = "if ((is_mod || is_mod2x) && !is_wmo && faded_alpha < MULTIPLY_ALPHA_REF) {";
+        let at = src.find(test).expect("the alpha test");
+        assert!(src[at + test.len()..]
+            .trim_start()
+            .starts_with("out_rgb = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);"));
+        let at = src
+            .find("const MULTIPLY_ALPHA_REF: f32 = ")
+            .expect("the reference");
+        let value = &src[at..][..src[at..].find(';').expect("closed")];
+        let value: f32 = value.rsplit(' ').next().unwrap().parse().expect("a float");
+        assert!(0.5 / 255.0 < value && value <= 1.0 / 255.0, "{value}");
     }
 }

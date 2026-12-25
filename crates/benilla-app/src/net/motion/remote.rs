@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use bevy::time::Real;
 use std::collections::VecDeque;
 
-use crate::creature_anim::move_flags;
+use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
 use super::super::{ActiveMover, UnitSpeeds};
@@ -43,6 +43,8 @@ pub(crate) struct RemoteMotion {
     pub(crate) jump_xy_vel: [f32; 2],
     /// The takeoff Z of the relayed arc, `None` if the mover entered view airborne.
     pub(crate) fall_start_z: Option<f32>,
+    /// What started the fall under way.
+    pub(crate) fall: Option<FallStart>,
     /// Relayed moves by fire-time, the reference's movement `+0x140` queue.
     pub(crate) pending: VecDeque<PendingMove>,
     pub(crate) relay: RelayChain,
@@ -63,11 +65,46 @@ impl RemoteMotion {
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
+            // 12340 queues a first move too, so its jump event plays (`0x6efd01`).
+            fall: (mv.verb == RelayVerb::Jump).then_some(FallStart::Jump(now_ms as u32)),
             pending: VecDeque::new(),
             relay: RelayChain::default(),
             last_apply_ms: now_ms,
             last_apply_pos: mv.position,
         }
+    }
+
+    /// The block as the animation reads it, its pose in the world: on a transport through its
+    /// `deck`, and as it was with none.
+    fn mirror(&mut self, b: &MoveBlock, deck: Option<&Deck>) {
+        let falling = b.flags & mf::FALLING != 0;
+        let travels = falling || b.flags & mf::MOVING != 0;
+        if b.transport == 0 {
+            self.wow_pos = [b.position.x, b.position.y, b.position.z];
+            self.orientation = b.facing;
+        } else if let Some((_, m, yaw)) = deck {
+            let w = benilla_movement::matrix::transform(b.position, m);
+            self.wow_pos = [w.x, w.y, w.z];
+            self.orientation = b.facing + yaw;
+        }
+        self.pitch = b.pitch;
+        self.flags = MoveFlags::from_bits(b.flags & !mf::ON_TRANSPORT)
+            | (self.flags & move_flags::ON_TRANSPORT);
+        self.fall = FallStart::of(self.fall, b);
+        self.speed = if travels { b.current_speed } else { 0.0 };
+        self.vertical_velocity = if falling {
+            -(benilla_movement::fall::fall_speed(b) as f32)
+        } else {
+            0.0
+        };
+        self.jump_xy_vel = if falling {
+            [
+                b.move_dir_2d.x * b.current_speed,
+                b.move_dir_2d.y * b.current_speed,
+            ]
+        } else {
+            [0.0; 2]
+        };
     }
 
     #[cfg(test)]
@@ -81,6 +118,7 @@ impl RemoteMotion {
             vertical_velocity: 0.0,
             jump_xy_vel: [0.0; 2],
             fall_start_z: None,
+            fall: None,
             pending: VecDeque::new(),
             relay: RelayChain::default(),
             last_apply_ms: 0.0,
@@ -113,6 +151,15 @@ impl RemoteBody {
             block,
             last_ms: Some(now),
             ..Default::default()
+        }
+    }
+
+    /// The queue's flush on the block (`0x6ed7e0`): nothing left to blend toward, and off a path
+    /// (`walks`) halted (`0x6ed871`).
+    pub(in crate::net) fn flush(&mut self, walks: bool) {
+        self.block.set_blend(None, 0);
+        if !walks {
+            self.block.halt();
         }
     }
 
@@ -215,13 +262,30 @@ pub(crate) fn take_speeds(b: &mut MoveBlock, s: &benilla_protocol::MoveSpeeds) {
     }
 }
 
+/// A status taken, and whether the queue ran it, not one due as it arrived.
+type Taken = (RelayMove, bool);
+
+/// The second word's bit of a teleport whose change of seat animates.
+const TELEPORT_CUE: u16 = 0x2000;
+
+/// Whether a status's change of seat animates (`0x74b840`): one the queue `ran` does (`0x6f07c1`),
+/// one due as it arrives does not (`0x6eb939`), and a teleport by its own word (`0x6ecf95`).
+fn cues(mv: &RelayMove, ran: bool) -> bool {
+    match mv.verb {
+        RelayVerb::Teleport => mv.flags2 & TELEPORT_CUE != 0,
+        _ => ran,
+    }
+}
+
 /// The relayed unit's side of its move: the queued statuses it is cut at and takes, what it took
 /// and how far it fell, for the animation.
 struct RelayUnit<'a> {
     pending: &'a mut VecDeque<PendingMove>,
-    taken: &'a mut Vec<RelayMove>,
+    taken: &'a mut Vec<Taken>,
     /// A fall that ended: its drop below the fall's highest point.
     landed: &'a mut Option<f64>,
+    /// What started the fall under way ([`RemoteMotion::fall`]).
+    fall: &'a mut Option<FallStart>,
     /// The guid a `uap` trace writes, `None` untraced; and the status it noted before the move.
     traced: Option<u64>,
     noted: String,
@@ -246,6 +310,7 @@ impl Unit for RelayUnit<'_> {
     fn step_events(&mut self, b: &mut MoveBlock, e: &StepEvents) {
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
             *self.landed = Some(benilla_movement::fall::drop_below_apex(b));
+            *self.fall = None;
         }
     }
 
@@ -260,21 +325,26 @@ impl Unit for RelayUnit<'_> {
             let p = self.pending.pop_front().expect("front checked");
             // `0x6ef92d`: each node run clears the wait since the last status (`+0x134`).
             b.start_delay_ms = 0;
-            // `0x6efccf`: a queued jump starts before its status is written (`0x6f07d9`).
-            if p.mv.verb == RelayVerb::Jump {
-                b.start_jump(true);
+            // `0x6efccf`: a queued jump starts before its status is written (`0x6f07d9`), and only
+            // one that starts raises the jump event (`0x6efcd6`, `0x6efd01`).
+            if p.mv.verb == RelayVerb::Jump && b.start_jump(true) {
+                *self.fall = Some(FallStart::Jump(fire_of(&p)));
             }
             // The status's transport first, then the status in its frame (`0x6ea9b0`).
             let s = status_of(&p.mv, fire_of(&p));
             b.transport = s.transport;
             b.write_status(&s);
+            // `0x6efa59`, `0x6f07f6`: a status with no FALLING lands a falling unit.
+            if b.flags & mf::FALLING == 0 {
+                *self.fall = None;
+            }
             relayed_verb(b, p.mv.verb);
             let next = self.pending.front_mut().map(|n| {
                 n.armed = true;
                 status_of(&n.mv, fire_of(n))
             });
             b.set_blend(next.as_ref(), time);
-            self.taken.push(p.mv);
+            self.taken.push((p.mv, true));
         }
         Executed::Listed
     }
@@ -432,7 +502,8 @@ fn trace_remote(e: Entity, guid: u64, rm: &RemoteMotion, dz: f32, now_ms: f64) {
 }
 
 /// What a taken relayed move does beyond the block: the rider tail, the swim-to-fly bit and the
-/// relayed arc's takeoff height. `rider` is the unit's rider tail as it stands.
+/// relayed arc's takeoff height. `rider` is the unit's rider tail as it stands, and `ran` whether
+/// the queue ran it ([`cues`]).
 pub(in crate::net) fn apply_move(
     e: Entity,
     ev: &RelayMove,
@@ -440,28 +511,36 @@ pub(in crate::net) fn apply_move(
     now_ms: f64,
     commands: &mut Commands,
     rider: Option<&crate::transport::TransportRider>,
+    ran: bool,
 ) {
     use crate::creature_anim::move_flags::FALLING;
     // A transport-local pose and seat (`0x9872c0`), re-anchored each frame by `compose_riders`; no
-    // tail means off. A relayed move's transport change animates a vehicle seat's enter or exit
-    // (`0x6ef860`). A rider staying on its deck and seat keeps its tail, which its moving body
+    // tail means off. A rider staying on its deck and seat keeps its tail, which its moving body
     // writes ([`move_remote_units`]).
-    commands.entity(e).insert(crate::vehicle::TransitionCue);
-    match &ev.transport {
-        Some(t) if rider.is_some_and(|r| r.transport_guid == t.guid && r.seat == t.seat) => {}
-        Some(t) => {
-            commands.entity(e).insert(crate::transport::TransportRider {
-                transport_guid: t.guid,
-                local_pos: [t.pos.x, t.pos.y, t.pos.z],
-                local_orientation: t.orientation,
-                seat: t.seat,
-            });
-        }
-        None => {
-            commands
-                .entity(e)
-                .remove::<crate::transport::TransportRider>();
-        }
+    let ride = ev
+        .transport
+        .as_ref()
+        .map(|t| crate::transport::TransportRider {
+            transport_guid: t.guid,
+            local_pos: [t.pos.x, t.pos.y, t.pos.z],
+            local_orientation: t.orientation,
+            seat: t.seat,
+        });
+    let stays = ride
+        .zip(rider)
+        .is_some_and(|(to, r)| r.transport_guid == to.transport_guid && r.seat == to.seat);
+    if !stays {
+        let (at, cue) = (ev.position, cues(ev, ran));
+        commands.queue(move |world: &mut World| {
+            if ride.is_none() && world.get::<crate::transport::TransportRider>(e).is_none() {
+                return;
+            }
+            crate::vehicle::set_ride(world, e, ride, cue);
+            // Off its transport it stands where the status puts it, written after (`0x6ea9f0`).
+            if ride.is_none() {
+                place_body(world, e, at);
+            }
+        });
     }
     let now_falling = ev.flags.intersects(FALLING);
     let was_falling = rm.flags.intersects(FALLING);
@@ -485,8 +564,173 @@ pub(in crate::net) fn apply_move(
     rm.last_apply_pos = ev.position;
 }
 
+/// A relayed unit's place off a transport, its body's, or `at` for one its first move seeds.
+fn place_body(world: &mut World, e: Entity, at: [f32; 3]) {
+    let body = world.get::<RemoteBody>(e).map(|b| b.block);
+    let to = match body {
+        Some(b) if b.transport != 0 => return,
+        Some(b) => [b.position.x, b.position.y, b.position.z],
+        None => at,
+    };
+    let to = wow_to_bevy(to);
+    if let Some(mut t) = world.get_mut::<Transform>(e) {
+        t.translation = to;
+    }
+    if let Some(mut b) = world.get_mut::<RemoteBody>(e) {
+        b.wrote = Some(to);
+    }
+}
+
+/// Stands a relayed unit where a flush leaves its body, for the move that flushed it to read: in the
+/// world, on its deck or on its seat. The facing it shows is no part of a status.
+fn stand(world: &mut World, e: Entity) {
+    let Some(block) = world.get::<RemoteBody>(e).map(|b| b.block) else {
+        return;
+    };
+    let deck = deck_of(world, block.transport);
+    let Some(mut rm) = world.get_mut::<RemoteMotion>(e) else {
+        return;
+    };
+    rm.mirror(&block, deck.as_ref());
+    let own = wow_to_bevy(rm.wow_pos);
+    if let Some(mut r) = world.get_mut::<crate::transport::TransportRider>(e) {
+        ride_with(&mut r, &block);
+    }
+    let at = if block.transport == 0 || deck.is_some() {
+        Some(own)
+    } else {
+        crate::vehicle::world_frame(world, e).map(|(at, _)| at)
+    };
+    if let (Some(at), Some(mut t)) = (at, world.get_mut::<Transform>(e)) {
+        t.translation = at;
+    }
+    if let Some(mut b) = world.get_mut::<RemoteBody>(e) {
+        b.wrote = (block.transport == 0).then_some(own).or(b.wrote);
+    }
+}
+
+/// A unit's transport `on` cleared with no status of its own (`0x7576e0`, `0x6ea378`), its relayed
+/// body's with it, which stands where that carried it and faces as it did there (`0x98c730`). A body
+/// its relays no longer move, or on another transport, is stale and says nothing.
+pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, cue: bool) {
+    let left = on.and_then(|on| {
+        let t = world.get::<Transform>(on)?;
+        world.get::<RemoteMotion>(e)?;
+        let b = world.get::<RemoteBody>(e)?.block;
+        let ride = world.get::<crate::transport::TransportRider>(e)?;
+        let (_, m, yaw) = deck_frame(b.transport, t);
+        let at = benilla_movement::matrix::transform(b.position, &m);
+        (b.transport == ride.transport_guid)
+            .then_some((wow_to_bevy([at.x, at.y, at.z]), yaw + b.facing))
+    });
+    crate::vehicle::set_ride(world, e, None, cue);
+    let (Some((at, yaw)), Some(mut b)) = (left, world.get_mut::<RemoteBody>(e)) else {
+        return;
+    };
+    b.block.transport = 0;
+    b.relocate(at);
+    b.block.set_facing(yaw, 0.0);
+    b.wrote = Some(at);
+    if let Some(mut t) = world.get_mut::<Transform>(e) {
+        t.translation = at;
+    }
+}
+
+/// The rider tail of a body on that transport: its place and facing there.
+fn ride_with(r: &mut crate::transport::TransportRider, b: &MoveBlock) {
+    if r.transport_guid == b.transport {
+        r.local_pos = [b.position.x, b.position.y, b.position.z];
+        r.local_orientation = b.facing;
+    }
+}
+
+/// The flush of a relayed unit's queue (`0x6ed7e0`): each status still queued is written in turn,
+/// its transport first (`0x6ed718`), over what its verb did (`0x6ed160`) and with no jump of its
+/// own (`0x6ed15a`); then nothing is left to blend toward, and off a path the unit halts
+/// (`0x6ed871`). The move that flushes it reads the unit as that leaves it. `cue` is set by one that
+/// runs now (`0x73c8ee`), and not by one held (`0x74c08a`); it is returned as it then stands, for
+/// that move's own change of seat.
+pub(crate) fn flush_relay(world: &mut World, e: Entity, mut cue: bool) -> bool {
+    if world.get::<RemoteBody>(e).is_none() {
+        return cue;
+    }
+    // Each in its own call, so its transport's change is made before the next one is written.
+    while let Ok(Some(teleports)) = world.run_system_cached_with(flush_status, (e, cue)) {
+        // A teleport takes the cue with it (`0x6ecfc5`).
+        cue &= !teleports;
+        stand(world, e);
+    }
+    let walks = world.get::<Spline>(e).is_some();
+    if let Some(mut body) = world.get_mut::<RemoteBody>(e) {
+        body.flush(walks);
+    }
+    // One on a path has none queued (`0x6eb775`), and is where that has it.
+    if !walks {
+        stand(world, e);
+    }
+    cue
+}
+
+/// The head of `e`'s queue written (`0x6ed0f0`): whether it teleports, or `None` with none queued.
+fn flush_status(
+    In((e, cue)): In<(Entity, bool)>,
+    time: Res<Time<Real>>,
+    index: Res<crate::net::GuidIndex>,
+    mut commands: Commands,
+    mut units: Query<(
+        &mut RemoteMotion,
+        &mut RemoteBody,
+        Option<&crate::transport::TransportRider>,
+    )>,
+) -> Option<bool> {
+    let (mut rm, mut body, rider) = units.get_mut(e).ok()?;
+    let p = rm.pending.pop_front()?;
+    let teleports = p.mv.verb == RelayVerb::Teleport;
+    let s = status_of(&p.mv, fire_of(&p));
+    let boards = s.transport != 0 && rider.is_none_or(|r| r.transport_guid != s.transport);
+    if boards && !index.0.contains_key(&s.transport) {
+        // A teleport onto a transport not held does nothing (`0x6ec447`).
+        if teleports {
+            return Some(teleports);
+        }
+        // Any other status is not written (`0x6ea415`, `0x6ea9d0`), but takes its unit off the one
+        // it has first (`0x6ea378`; docs/DEVIATIONS.md).
+        let cue = cues(&p.mv, cue);
+        let on = rider.and_then(|r| index.0.get(&r.transport_guid).copied());
+        commands.queue(move |world: &mut World| leave_transport(world, e, on, cue));
+        return Some(teleports);
+    }
+    if body.block.transport != s.transport {
+        body.block.transport = s.transport;
+        body.lists = FacetLists::default();
+    }
+    body.block.write_status(&s);
+    if body.block.flags & mf::FALLING == 0 {
+        rm.fall = None;
+    }
+    let now_ms = time.elapsed_secs_f64() * 1000.0;
+    apply_move(e, &p.mv, &mut rm, now_ms, &mut commands, rider, cue);
+    Some(teleports)
+}
+
 /// A streamed transport: its guid, its matrix and its facing.
 pub(in crate::net) type Deck = (u64, Matrix, f32);
+
+/// The transport `guid` as a frame to move in (`0x74b4c0`).
+fn deck_frame(guid: u64, t: &Transform) -> Deck {
+    let m = crate::player::deck_matrix(t);
+    (guid, m, m.rows[0][1].atan2(m.rows[0][0]))
+}
+
+/// The deck `guid`, streamed.
+fn deck_of(world: &World, guid: u64) -> Option<Deck> {
+    let &e = world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    world.get::<crate::transport::Transport>(e)?;
+    Some(deck_frame(guid, world.get::<Transform>(e)?))
+}
 
 /// The frame a body on transport `guid` moves in: the world's, or its transport's matrix
 /// (`0x74b4c0`); `None` for a transport not streamed, which leaves the body where it is.
@@ -507,12 +751,13 @@ fn move_body(
     block: &mut MoveBlock,
     lists: &mut FacetLists,
     pending: &mut VecDeque<PendingMove>,
+    fall: &mut Option<FallStart>,
     last: u32,
     now: u32,
     decks: &[Deck],
     world: &mut dyn FacetSource,
     traced: Option<u64>,
-) -> (Vec<RelayMove>, Option<f64>) {
+) -> (Vec<Taken>, Option<f64>) {
     let mut taken = Vec::new();
     let mut landed = None;
     while let Some(head) = pending.front_mut().filter(|p| !p.armed) {
@@ -534,6 +779,7 @@ fn move_body(
         }
         if block.take_status(&s, RELAYED) {
             landed = Some(f64::from(from) - f64::from(s.position.z));
+            *fall = None;
         }
         relayed_verb(block, p.mv.verb);
         block.start_delay_ms = 0;
@@ -541,6 +787,7 @@ fn move_body(
             pending: &mut *pending,
             taken: &mut taken,
             landed: &mut landed,
+            fall: &mut *fall,
             traced,
             noted: String::new(),
         };
@@ -557,12 +804,13 @@ fn move_body(
             }
             .catch_up(fire, last.saturating_sub(fire));
         }
-        taken.push(p.mv);
+        taken.push((p.mv, false));
     }
     let mut unit = RelayUnit {
         pending,
         taken: &mut taken,
         landed: &mut landed,
+        fall,
         traced,
         noted: String::new(),
     };
@@ -632,13 +880,7 @@ pub(in crate::net) fn move_remote_units(
     let now = now_ms as u32;
     let applies = crate::player::unit_applies_on();
     // Each transport's frame this frame, as the transport lookup fills it (`0x74b4c0`).
-    let decks: Vec<Deck> = transports
-        .iter()
-        .map(|(g, t)| {
-            let m = crate::player::deck_matrix(t);
-            (g.0, m, m.rows[0][1].atan2(m.rows[0][0]))
-        })
-        .collect();
+    let decks: Vec<Deck> = transports.iter().map(|(g, t)| deck_frame(g.0, t)).collect();
     for (
         e,
         mut t,
@@ -696,6 +938,7 @@ pub(in crate::net) fn move_remote_units(
                 block,
                 lists,
                 &mut rm.pending,
+                &mut rm.fall,
                 last,
                 now,
                 &decks,
@@ -703,8 +946,8 @@ pub(in crate::net) fn move_remote_units(
                 applies.then(|| guid.map_or(0, |g| g.0)),
             )
         };
-        for mv in &taken {
-            apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref());
+        for (mv, ran) in &taken {
+            apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref(), *ran);
         }
         if let Some(descent) = landed
             .map(|d| d as f32)
@@ -720,42 +963,10 @@ pub(in crate::net) fn move_remote_units(
         // The block into the animation's view; a rider's into its tail and, through its deck, the
         // world.
         let b = &body.block;
-        let falling = b.flags & mf::FALLING != 0;
-        let travels = falling || b.flags & mf::MOVING != 0;
-        if b.transport == 0 {
-            rm.wow_pos = [b.position.x, b.position.y, b.position.z];
-            rm.orientation = b.facing;
-        } else {
-            if let Some(&(_, m, yaw)) = decks.iter().find(|d| d.0 == b.transport) {
-                let w = benilla_movement::matrix::transform(b.position, &m);
-                rm.wow_pos = [w.x, w.y, w.z];
-                rm.orientation = b.facing + yaw;
-            }
-            if let Some(r) = rider
-                .as_deref_mut()
-                .filter(|r| r.transport_guid == b.transport)
-            {
-                r.local_pos = [b.position.x, b.position.y, b.position.z];
-                r.local_orientation = b.facing;
-            }
+        rm.mirror(b, decks.iter().find(|d| d.0 == b.transport));
+        if let Some(r) = rider.as_deref_mut() {
+            ride_with(r, b);
         }
-        rm.pitch = b.pitch;
-        rm.flags = MoveFlags::from_bits(b.flags & !mf::ON_TRANSPORT)
-            | (rm.flags & move_flags::ON_TRANSPORT);
-        rm.speed = if travels { b.current_speed } else { 0.0 };
-        rm.vertical_velocity = if falling {
-            -(benilla_movement::fall::fall_speed(b) as f32)
-        } else {
-            0.0
-        };
-        rm.jump_xy_vel = if falling {
-            [
-                b.move_dir_2d.x * b.current_speed,
-                b.move_dir_2d.y * b.current_speed,
-            ]
-        } else {
-            [0.0; 2]
-        };
         // A mouse-turning mover sends no turn flag, only facings, so a standing, grounded mover's
         // turn latches the shuffle (the display-facing latch, `+0xd58` `0x800`/`0x1000`).
         let grounded_still = !rm.flags.intersects(
@@ -936,9 +1147,19 @@ mod tests {
         q: &mut VecDeque<PendingMove>,
         last: u32,
         now: u32,
-    ) -> (Vec<RelayMove>, Option<f64>) {
+    ) -> (Vec<Taken>, Option<f64>) {
         let mut lists = FacetLists::default();
-        move_body(b, &mut lists, q, last, now, &[], &mut floor, None)
+        move_body(
+            b,
+            &mut lists,
+            q,
+            &mut None,
+            last,
+            now,
+            &[],
+            &mut floor,
+            None,
+        )
     }
 
     /// A move due by the last update is taken at arrival (`0x6eb8ef`) and the update runs the
@@ -952,6 +1173,7 @@ mod tests {
         )]);
         let (taken, _) = frame(&mut b, &mut q, 1000, 1100);
         assert_eq!(taken.len(), 1);
+        assert!(!cues(&taken[0].0, taken[0].1), "(`0x6eb939`)");
         assert!(q.is_empty());
         assert!((b.position.x - 5.7).abs() < 1e-3, "{:?}", b.position);
         let mut still = runner_block();
@@ -973,9 +1195,107 @@ mod tests {
         q.push_back(queued(1050.0, mv(MoveFlags::empty(), 0.5, RelayVerb::Pose)));
         let (taken, _) = frame(&mut b, &mut q, 1000, 1100);
         assert_eq!(taken.len(), 1, "taken inside the update");
+        assert!(cues(&taken[0].0, taken[0].1), "(`0x6f07c1`)");
         assert!(q.is_empty());
         assert_eq!(b.flags & mf::MOVING, 0, "the stop's word");
         assert_eq!(b.position.x, 0.5, "stopped where the status put it");
+    }
+
+    /// The fall's start after a frame of `q`'s moves over the floor.
+    fn fall_after(
+        b: &mut MoveBlock,
+        q: &mut VecDeque<PendingMove>,
+        held: Option<FallStart>,
+        last: u32,
+        now: u32,
+    ) -> Option<FallStart> {
+        let mut fall = held;
+        let mut lists = FacetLists::default();
+        move_body(
+            b,
+            &mut lists,
+            q,
+            &mut fall,
+            last,
+            now,
+            &[],
+            &mut floor,
+            None,
+        );
+        FallStart::of(fall, b)
+    }
+
+    fn airborne(verb: RelayVerb, z: f32, up: f32) -> RelayMove {
+        let mut m = mv(move_flags::FALLING, 0.0, verb);
+        m.position[2] = z;
+        m.jump = Some(benilla_protocol::JumpInfo {
+            zspeed: -up,
+            cos_angle: 1.0,
+            sin_angle: 0.0,
+            xy_speed: 0.0,
+        });
+        m
+    }
+
+    /// A relayed jump's event comes when the queue runs it, not when it arrives (`0x6efcd6`,
+    /// `0x6efd01`); a landing and a second jump inside one frame leave the second.
+    #[test]
+    fn a_relayed_jump_starts_when_its_move_is_run() {
+        let jump = || airborne(RelayVerb::Jump, 0.0, 7.955547);
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(1150.0, jump())]);
+        let fall = fall_after(&mut b, &mut q, None, 1000, 1100);
+        assert_eq!(fall, None, "queued, not due");
+        let fall = fall_after(&mut b, &mut q, fall, 1100, 1200);
+        assert_eq!(fall, Some(FallStart::Jump(1150)));
+        q.extend([
+            queued(1210.0, mv(MoveFlags::empty(), 0.0, RelayVerb::Pose)),
+            queued(1220.0, jump()),
+        ]);
+        let fall = fall_after(&mut b, &mut q, fall, 1200, 1300);
+        assert_eq!(fall, Some(FallStart::Jump(1220)));
+        q.push_back(queued(1310.0, mv(MoveFlags::empty(), 0.0, RelayVerb::Pose)));
+        let fall = fall_after(&mut b, &mut q, fall, 1300, 1400);
+        assert_eq!(fall, None, "the status lands it");
+    }
+
+    /// A body's own step onto the ground ends its jump with no message (`0x6eb0b0`).
+    #[test]
+    fn a_relayed_jump_ends_where_the_body_lands() {
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(1010.0, airborne(RelayVerb::Jump, 0.0, 7.955547))]);
+        let mut fall = fall_after(&mut b, &mut q, None, 1000, 1100);
+        assert_eq!(fall, Some(FallStart::Jump(1010)));
+        for last in (1100..2500).step_by(50) {
+            fall = fall_after(&mut b, &mut q, fall, last, last + 50);
+        }
+        assert_eq!(fall, None);
+        assert_eq!(b.flags & mf::FALLING, 0);
+    }
+
+    /// A rise taken from a status raises no jump event: one with no jump message, and a jump's own
+    /// taken at once, whose status falls before its start is tried (`0x6eb8ef`, `0x6f0dd0`).
+    #[test]
+    fn a_relayed_rise_with_no_jump_event_is_no_jump() {
+        for verb in [RelayVerb::Pose, RelayVerb::Jump] {
+            let mut b = runner_block();
+            let mut q = VecDeque::from([queued(1000.0, airborne(verb, 5.0, 7.955547))]);
+            assert_eq!(
+                fall_after(&mut b, &mut q, None, 1000, 1100),
+                Some(FallStart::Speed)
+            );
+        }
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(1010.0, airborne(RelayVerb::Pose, 5.0, 0.0))]);
+        assert_eq!(fall_after(&mut b, &mut q, None, 1000, 1100), None);
+    }
+
+    /// A unit whose first message is its jump plays it (`0x6efd01`).
+    #[test]
+    fn a_first_message_that_is_a_jump_starts_it() {
+        let seeded = |verb| RemoteMotion::seeded(&airborne(verb, 0.0, 7.955547), 1000.0).fall;
+        assert_eq!(seeded(RelayVerb::Jump), Some(FallStart::Jump(1000)));
+        assert_eq!(seeded(RelayVerb::Pose), None);
     }
 
     /// A queued status clears the wait since the last one (`0x6ef92d`), so a runner fed on
@@ -1118,7 +1438,17 @@ mod tests {
                 let mut lists = FacetLists::default();
                 let mut none =
                     |_: &Bounds, _: &Bounds, _: u32, _: &mut Vec<Facet>, _: &mut Vec<u64>| false;
-                move_body(&mut b, &mut lists, &mut q, 1100, 1200, &[], &mut none, None);
+                move_body(
+                    &mut b,
+                    &mut lists,
+                    &mut q,
+                    &mut None,
+                    1100,
+                    1200,
+                    &[],
+                    &mut none,
+                    None,
+                );
             }
             tx.send(()).unwrap();
         });
@@ -1162,6 +1492,7 @@ mod tests {
             &mut b,
             &mut lists,
             &mut on_deck(),
+            &mut None,
             1000,
             1200,
             &[deck],
@@ -1181,6 +1512,7 @@ mod tests {
             &mut held,
             &mut lists,
             &mut on_deck(),
+            &mut None,
             1000,
             1200,
             &[],

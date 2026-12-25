@@ -122,7 +122,7 @@ pub(super) fn silenced_ui_load<S: std::borrow::Borrow<UiScript>, R>(
 }
 
 /// Loads the core, then the layer unless [`layer_enabled`] says no, then the load-time repairs:
-/// [`load_ingame_ui`] without the addons, for the tests and [`crate::addon_harness`]. Returns every
+/// [`UiLoad`] without the addons, for the tests and [`crate::addon_harness`]. Returns every
 /// failure; a loader error is tagged `"<Addon>/<file>: <error>"`.
 pub(crate) fn load_default_ui(script: &UiScript) -> Vec<String> {
     // The client's CVar table first: the stock `UIOptionsFrame.xml` reads CVars in its OnLoads,
@@ -158,34 +158,75 @@ pub(crate) fn load_default_ui(script: &UiScript) -> Vec<String> {
 /// quits, because the check verifies Blizzard's signature with a key carried in the client binary,
 /// which benilla does not ship, and a modified interface file is loaded rather than refused.
 pub(super) fn load_core(script: &UiScript) -> Vec<String> {
-    let Some(core) = reference_ui::core() else {
-        let e = format!(
-            "{}: not found — the stock interface is not built",
-            reference_ui::TOC
-        );
-        error!("ui_script: {e}");
-        script.report_load_failure(&e);
-        // Into the UI load's own record, before any banner.
+    match CoreLoad::begin(script) {
+        Err(failures) => failures,
+        Ok(mut core) => {
+            let mut failures = Vec::new();
+            while let Some(file) = core.step(script) {
+                failures.extend(file);
+            }
+            failures.extend(core.finish(script));
+            failures
+        }
+    }
+}
+
+/// [`load_core`] a file at a time: the chain's `FrameXML.toc`, its files in order into the `.toc`'s
+/// record, then `Bindings.xml`.
+struct CoreLoad {
+    core: Addon,
+    next: usize,
+    toc: benilla_ui::status::Status,
+}
+
+impl CoreLoad {
+    /// The core's load begun; `Err` with its failures when the chain has no `FrameXML.toc`, which
+    /// loads only the bindings.
+    fn begin(script: &UiScript) -> Result<Self, Vec<String>> {
+        let Some(core) = reference_ui::core() else {
+            let e = format!(
+                "{}: not found — the stock interface is not built",
+                reference_ui::TOC
+            );
+            error!("ui_script: {e}");
+            script.report_load_failure(&e);
+            // Into the UI load's own record, before any banner.
+            let mut log = benilla_ui::status::Status::default();
+            log.report(
+                benilla_ui::status::FAILURE,
+                benilla_ui::status::missing(reference_ui::TOC, false),
+            );
+            script.report_load_status(log);
+            let mut failures = vec![e];
+            failures.extend(load_core_bindings(script));
+            return Err(failures);
+        };
+        // Stock `PaperDollItemSlotButton_OnLoad` reads the slot table, which a world's VM has from
+        // birth.
+        reference_ui::seat_paperdoll_rows(script);
+        Ok(Self {
+            core,
+            next: 0,
+            toc: benilla_ui::status::Status::default(),
+        })
+    }
+
+    /// Run the next file: its failures, `None` once every file ran.
+    fn step(&mut self, script: &UiScript) -> Option<Vec<String>> {
+        let file = self.core.toc.files.get(self.next..=self.next)?;
+        self.next += 1;
+        Some(self.core.load_files_into(script, file, &mut self.toc))
+    }
+
+    /// The `.toc`'s record under its banner, then the core's `Bindings.xml`.
+    fn finish(self, script: &UiScript) -> Vec<String> {
         let mut log = benilla_ui::status::Status::default();
-        log.report(
-            benilla_ui::status::FAILURE,
-            benilla_ui::status::missing(reference_ui::TOC, false),
-        );
+        let banner = benilla_ui::status::toc_banner(reference_ui::TOC);
+        self.toc
+            .close_into(&mut log, script.framexml_debug(), banner);
         script.report_load_status(log);
-        let mut failures = vec![e];
-        failures.extend(load_core_bindings(script));
-        return failures;
-    };
-    // Stock `PaperDollItemSlotButton_OnLoad` reads the slot table, which a world's VM has from birth.
-    reference_ui::seat_paperdoll_rows(script);
-    let mut toc = benilla_ui::status::Status::default();
-    let mut failures = core.load_files_into(script, &core.toc.files, &mut toc);
-    let mut log = benilla_ui::status::Status::default();
-    let banner = benilla_ui::status::toc_banner(reference_ui::TOC);
-    toc.close_into(&mut log, script.framexml_debug(), banner);
-    script.report_load_status(log);
-    failures.extend(load_core_bindings(script));
-    failures
+        load_core_bindings(script)
+    }
 }
 
 /// The stock key-binding commands, the UI init's next step after the toc walk: the chain's
@@ -267,6 +308,20 @@ fn load_layer(script: &UiScript) -> Vec<String> {
     layer.load_files(script, &layer.toc.files)
 }
 
+/// The in-game UI load run whole, with the layer decided by the caller.
+#[cfg(test)]
+pub(super) fn load_ingame_ui_with(
+    script: &mut UiScript,
+    identity: Option<&(String, String)>,
+    roster: &[String],
+    version_check: bool,
+    layer: bool,
+) -> Vec<String> {
+    let mut load = UiLoad::begin(script, identity, roster, version_check, layer);
+    while load.step(script) {}
+    load.into_failures()
+}
+
 /// The in-game UI, the core, then the layer unless [`layer_enabled`] says no, then every
 /// third-party addon, on entering the world. The reference loads both in the game UI's init,
 /// reached only from world entry: `FrameXML.toc`, its addons.
@@ -275,39 +330,125 @@ fn load_layer(script: &UiScript) -> Vec<String> {
 /// reference keys `AddOns.txt` per character; `roster`, the realm's characters, decides an addon
 /// this one has no row for. `version_check` is the persisted `checkAddonVersion`, since this VM
 /// has no CVar table yet at load.
-pub(crate) fn load_ingame_ui(
-    script: &mut UiScript,
-    identity: Option<&(String, String)>,
-    roster: &[String],
-    version_check: bool,
-) -> Vec<String> {
-    load_ingame_ui_with(script, identity, roster, version_check, layer_enabled())
+///
+/// A machine that runs one file a [`UiLoad::step`], so a world entry or a `/reload` can spread it
+/// over frames and report its progress, as the reference's TOC loader reports each file to the
+/// loading screen (`0x814340` -> `0x40af90`).
+pub(crate) struct UiLoad {
+    stage: LoadStage,
+    failures: Vec<String>,
+    layer: Option<Addon>,
+    walk: Option<super::addons::AddonWalk>,
+    /// Core and layer files run so far.
+    files_run: usize,
+    /// The files the load expects to run, for [`UiLoad::progress`].
+    files_planned: usize,
 }
 
-/// [`load_ingame_ui`] with the layer decided by the caller.
-pub(super) fn load_ingame_ui_with(
-    script: &mut UiScript,
-    identity: Option<&(String, String)>,
-    roster: &[String],
-    version_check: bool,
-    layer: bool,
-) -> Vec<String> {
-    // Bounded, addons included: a chunk that never returns fails as a load error instead of
-    // freezing the loading screen. The caller disarms the budget once the edge is done.
-    script.set_instruction_budget(super::addons::LOAD_INSTRUCTION_BUDGET);
-    let mut failures = load_core(script);
-    if layer {
-        failures.extend(load_layer(script));
+/// Where a [`UiLoad`] has got to.
+enum LoadStage {
+    Core(Option<CoreLoad>),
+    Layer(usize),
+    Positions,
+    Addons,
+    Done,
+}
+
+impl UiLoad {
+    /// Begin the load: the core's paperdoll rows are seated and the addons discovered, and no file
+    /// has run.
+    pub(crate) fn begin(
+        script: &mut UiScript,
+        identity: Option<&(String, String)>,
+        roster: &[String],
+        version_check: bool,
+        layer: bool,
+    ) -> Self {
+        // Bounded, addons included: a chunk that never returns fails as a load error instead of
+        // freezing the loading screen. The caller disarms the budget once the edge is done.
+        script.set_instruction_budget(super::addons::LOAD_INSTRUCTION_BUDGET);
+        let (core, failures) = match CoreLoad::begin(script) {
+            Ok(core) => (Some(core), Vec::new()),
+            Err(failures) => (None, failures),
+        };
+        let layer = layer.then(Addon::layer);
+        let walk = super::addons::AddonWalk::plan(identity, roster, version_check);
+        let files_planned = core.as_ref().map_or(0, |c| c.core.toc.files.len())
+            + layer.as_ref().map_or(0, |l| l.toc.files.len())
+            + walk.planned_files();
+        Self {
+            stage: LoadStage::Core(core),
+            failures,
+            layer,
+            walk: Some(walk),
+            files_run: 0,
+            files_planned,
+        }
     }
-    failures.extend(bootstrap_positions(script));
-    // Each addon's `ADDON_LOADED` fires as that addon finishes, as the reference does.
-    failures.extend(super::addons::load_third_party(
-        script,
-        identity,
-        roster,
-        version_check,
-    ));
-    failures
+
+    /// Run the load up to and through its next file: `false` once it is done.
+    pub(crate) fn step(&mut self, script: &mut UiScript) -> bool {
+        match &mut self.stage {
+            LoadStage::Core(Some(core)) => match core.step(script) {
+                Some(failures) => {
+                    self.failures.extend(failures);
+                    self.files_run += 1;
+                }
+                None => {
+                    if let LoadStage::Core(Some(core)) =
+                        std::mem::replace(&mut self.stage, LoadStage::Layer(0))
+                    {
+                        self.failures.extend(core.finish(script));
+                    }
+                }
+            },
+            LoadStage::Core(None) => self.stage = LoadStage::Layer(0),
+            LoadStage::Layer(i) => match &self.layer {
+                Some(layer) if *i < layer.toc.files.len() => {
+                    let file = &layer.toc.files[*i..=*i];
+                    *i += 1;
+                    self.failures.extend(layer.load_files(script, file));
+                    self.files_run += 1;
+                }
+                _ => self.stage = LoadStage::Positions,
+            },
+            LoadStage::Positions => {
+                self.failures.extend(bootstrap_positions(script));
+                if let Some(walk) = self.walk.as_mut() {
+                    walk.register(script);
+                }
+                self.stage = LoadStage::Addons;
+            }
+            // Each addon's `ADDON_LOADED` fires as that addon finishes, as the reference does.
+            LoadStage::Addons => {
+                if !self.walk.as_mut().is_some_and(|w| w.step(script)) {
+                    self.stage = LoadStage::Done;
+                }
+            }
+            LoadStage::Done => return false,
+        }
+        true
+    }
+
+    /// The share of the load's files run, 0 to 1; 1 once it is done.
+    pub(crate) fn progress(&self) -> f32 {
+        if matches!(self.stage, LoadStage::Done) {
+            return 1.0;
+        }
+        let run = self.files_run + self.walk.as_ref().map_or(0, |w| w.files_run());
+        if self.files_planned == 0 {
+            return 0.0;
+        }
+        (run as f32 / self.files_planned as f32).min(1.0)
+    }
+
+    /// Every load error, tagged by file or addon, in load order.
+    pub(crate) fn into_failures(mut self) -> Vec<String> {
+        if let Some(walk) = self.walk.take() {
+            self.failures.extend(walk.into_failures());
+        }
+        self.failures
+    }
 }
 
 #[cfg(test)]
@@ -506,7 +647,8 @@ mod tests {
         }
     }
 
-    /// A patched chain's `Bindings.xml`, rows reordered, a body edited, and the loader's skips.
+    /// A patched chain's `Bindings.xml`, rows reordered, a body edited, the loader's skips and an
+    /// empty row, which it keeps.
     const PATCHED_BINDINGS: &[u8] = br#"<Bindings>
     <Binding name="TOGGLEBACKPACK" header="INTERFACE">Probe("bag")</Binding>
     <Binding name="JUMP" header="MOVEMENT">Probe("edited jump")</Binding>
@@ -518,9 +660,9 @@ mod tests {
 
     /// The core's commands are the chain's `Bindings.xml`, loaded after the toc's files (which see
     /// none) as the UI init does: its order, its headers and its bodies are what registers and
-    /// runs, the defaults are the chain's `DefaultBindings.wtf`, and a debug, an empty and a nested
-    /// row are no commands. The Mac row is a command on the Mac build alone, each build keeping
-    /// the rows of its own `platform` (`0x564470`, `0x602e82`).
+    /// runs, the defaults are the chain's `DefaultBindings.wtf`, a debug and a nested row are no
+    /// commands, and an empty row is one that runs nothing. The Mac row is a command on the Mac
+    /// build alone, each build keeping the rows of its own `platform` (`0x564470`, `0x602e82`).
     #[test]
     fn the_cores_commands_are_the_chain_bindings_xml() {
         const TOC_LUA: &[u8] =
@@ -555,6 +697,7 @@ mod tests {
                 row(&["TOGGLEBACKPACK", "B"]),
                 row(&["HEADER_MOVEMENT"]),
                 row(&["JUMP", "J"]),
+                row(&["EMPTYROW"]),
             ];
             if mac {
                 want.extend([row(&["HEADER_ITUNES_REMOTE"]), row(&["ITUNES_PLAYPAUSE"])]);
@@ -567,7 +710,11 @@ mod tests {
                 mac,
                 "{os:?}: the Mac row is a command on the Mac build alone"
             );
-            for skipped in ["TOGGLESTATS", "EMPTYROW", "NESTEDROW"] {
+            assert!(
+                s.execute_binding("EMPTYROW", true).unwrap(),
+                "{os:?}: the empty row is a command"
+            );
+            for skipped in ["TOGGLESTATS", "NESTEDROW"] {
                 assert!(
                     !s.execute_binding(skipped, true).unwrap(),
                     "{os:?}: {skipped} is no command"

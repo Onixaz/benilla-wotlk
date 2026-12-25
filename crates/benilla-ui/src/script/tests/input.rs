@@ -1128,3 +1128,162 @@ fn is_mouse_button_down_reads_the_held_buttons_by_name_index_or_any() {
     assert_eq!(ask(&mut s, ""), None);
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
+
+/// The names among `Tex` and `Txt`, the HIGHLIGHT-layer regions [`highlight_probe`] makes, that
+/// draw, one entry per quad.
+fn lit(s: &mut crate::script::UiScript) -> Vec<&'static str> {
+    use crate::script::QuadContent;
+    s.resolve();
+    let mut out: Vec<_> = s
+        .extract()
+        .iter()
+        .filter_map(|q| match &q.content {
+            QuadContent::Texture { path: Some(p), .. } if p == "Hi.blp" => Some("Tex"),
+            QuadContent::Text { text: Some(t), .. } if t == "hi" => Some("Txt"),
+            _ => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// A mouse-enabled `kind` named `F` over (0, 0)-(100, 100) with a HIGHLIGHT texture and string.
+fn highlight_probe(kind: &str) -> crate::script::UiScript {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(&format!(
+        r#"
+        F = CreateFrame("{kind}", "F")
+        F:SetPoint("BOTTOMLEFT", 0, 0); F:SetWidth(100); F:SetHeight(100); F:EnableMouse(true)
+        local tex = F:CreateTexture(nil, "HIGHLIGHT")
+        tex:SetTexture("Hi.blp"); tex:SetAllPoints(F)
+        local txt = F:CreateFontString(nil, "HIGHLIGHT")
+        txt:SetFont("Fonts\\FRIZQT__.TTF", 12); txt:SetText("hi"); txt:SetPoint("CENTER")
+    "#
+    ))
+    .unwrap();
+    s.resolve();
+    s
+}
+
+const LIT: [&str; 2] = ["Tex", "Txt"];
+
+/// Every frame type is born with its HIGHLIGHT layer off (`0x49263e`); the mouse focus entering
+/// turns it on (`0x490938`) and leaving turns it off (`0x4909d5`), a hide, an `EnableMouse(false)`
+/// and the move into relative mode being leaves too (`0x4959e0`, `0x493fd7`).
+#[test]
+fn the_highlight_layer_draws_only_under_the_mouse_on_every_frame_type() {
+    for kind in [
+        "Frame",
+        "StatusBar",
+        "Slider",
+        "EditBox",
+        "ScrollFrame",
+        "Button",
+        "CheckButton",
+    ] {
+        let mut s = highlight_probe(kind);
+        assert!(lit(&mut s).is_empty(), "{kind}: at rest");
+        s.mouse_move(50.0, 50.0);
+        assert_eq!(lit(&mut s), LIT, "{kind}: hovered");
+        s.mouse_move(400.0, 300.0);
+        assert!(lit(&mut s).is_empty(), "{kind}: left");
+
+        s.mouse_move(50.0, 50.0);
+        s.run("F:Hide() F:Show()").unwrap();
+        assert!(lit(&mut s).is_empty(), "{kind}: hidden while hovered");
+        s.tick(0.016); // the pump's re-pick; the cursor has not moved
+        assert_eq!(lit(&mut s), LIT, "{kind}: hovered again");
+        s.run("F:EnableMouse(false)").unwrap();
+        assert!(lit(&mut s).is_empty(), "{kind}: out of the mouse's reach");
+        s.run("F:EnableMouse(true)").unwrap();
+        s.tick(0.016); // the pump's re-pick; the cursor has not moved
+        assert_eq!(lit(&mut s), LIT, "{kind}: back in reach");
+        s.mouse_focus_to_world();
+        assert!(lit(&mut s).is_empty(), "{kind}: relative mode");
+        assert!(s.errors().is_empty(), "{kind}: {:?}", s.errors());
+    }
+}
+
+/// `EnableDrawLayer` and `DisableDrawLayer` write the hover's own flag (`0x490607`, `0x490627`), so
+/// the last writer wins, and the hover writes ahead of `OnEnter` (`0x490938` before `0x49096f`) and
+/// `OnLeave` (`0x4909d5` before `0x490a17`).
+#[test]
+fn the_highlight_layer_is_one_flag_for_the_hover_and_the_draw_layer_verbs() {
+    let mut s = highlight_probe("Frame");
+    s.run(r#"F:EnableDrawLayer("HIGHLIGHT")"#).unwrap();
+    assert_eq!(lit(&mut s), LIT, "enabled by Lua with no hover");
+    s.mouse_move(50.0, 50.0);
+    s.mouse_move(400.0, 300.0);
+    assert!(lit(&mut s).is_empty(), "the leave turns it off again");
+    s.mouse_move(50.0, 50.0);
+    s.run(r#"F:DisableDrawLayer("HIGHLIGHT")"#).unwrap();
+    assert!(lit(&mut s).is_empty(), "disabled by Lua under the hover");
+    s.mouse_move(400.0, 300.0);
+
+    s.run(
+        r#"
+        F:SetScript("OnEnter", function(self) self:DisableDrawLayer("HIGHLIGHT") end)
+        F:SetScript("OnLeave", function(self) self:EnableDrawLayer("HIGHLIGHT") end)
+    "#,
+    )
+    .unwrap();
+    s.mouse_move(50.0, 50.0);
+    assert!(lit(&mut s).is_empty(), "OnEnter runs after the hover step");
+    s.mouse_move(400.0, 300.0);
+    assert_eq!(lit(&mut s), LIT, "OnLeave runs after the hover step");
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+/// `LockHighlight` lights a button's HIGHLIGHT layer and holds it through a hover (`0x490a4a`,
+/// `0x49092b`, `0x4909c9`); `UnlockHighlight` darkens it unless the button is the mouse focus
+/// (`0x490a63`).
+#[test]
+fn a_highlight_lock_holds_the_layer_through_a_hover() {
+    let mut s = highlight_probe("Button");
+    s.run("F:LockHighlight()").unwrap();
+    assert_eq!(lit(&mut s), LIT, "locked with no hover");
+    s.mouse_move(50.0, 50.0);
+    s.mouse_move(400.0, 300.0);
+    assert_eq!(lit(&mut s), LIT, "the leave spares a locked button");
+    s.run("F:UnlockHighlight()").unwrap();
+    assert!(lit(&mut s).is_empty(), "unlocked with no hover");
+
+    s.mouse_move(50.0, 50.0);
+    s.run("F:LockHighlight() F:UnlockHighlight()").unwrap();
+    assert_eq!(lit(&mut s), LIT, "unlocked under the hover");
+    s.mouse_move(400.0, 300.0);
+    assert!(lit(&mut s).is_empty(), "and the leave darkens it");
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+/// `Disable` darkens the layer (`0x9704be`) and a disabled button's hover leaves it dark, its motion
+/// scripts running or not (`0x96fca6`); `Enable` lights it on a hovered (`0x970480`) or locked
+/// button (`0x97048f`) alone.
+#[test]
+fn a_disabled_button_keeps_its_highlight_layer_dark() {
+    let mut s = highlight_probe("Button");
+    s.run(
+        r#"
+        entered = 0
+        F:SetScript("OnEnter", function() entered = entered + 1 end)
+        F:Disable() F:SetMotionScriptsWhileDisabled(true)
+    "#,
+    )
+    .unwrap();
+    s.mouse_move(50.0, 50.0);
+    assert_eq!(s.eval::<i64>("return entered").unwrap(), 1);
+    assert!(lit(&mut s).is_empty(), "disabled under the hover");
+    s.run("F:Enable()").unwrap();
+    assert_eq!(lit(&mut s), LIT, "enabled under the hover");
+    s.run("F:Disable()").unwrap();
+    s.mouse_move(400.0, 300.0);
+    s.run("F:Enable()").unwrap();
+    assert!(lit(&mut s).is_empty(), "enabled with no hover");
+
+    s.run("F:LockHighlight() F:Disable()").unwrap();
+    assert!(lit(&mut s).is_empty(), "a disable darkens a locked button");
+    s.run("F:Enable()").unwrap();
+    assert_eq!(lit(&mut s), LIT, "and an enable lights it");
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}

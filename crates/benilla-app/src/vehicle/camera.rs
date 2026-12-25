@@ -137,6 +137,7 @@ type ChainUnit = (
     Option<&'static super::passenger::Transit>,
     Option<&'static crate::transport::TransportRider>,
     Option<&'static NetEntity>,
+    Has<crate::net::Embodied>,
 );
 
 /// One camera's step and what it reports: its centre, facing and target.
@@ -161,7 +162,7 @@ fn frame_of(
             rot: Quat::IDENTITY,
         });
     }
-    let (tf, .., net) = chain.get(e).ok()?;
+    let (tf, .., net, _) = chain.get(e).ok()?;
     let unit = net.is_none_or(|n| {
         matches!(
             n.kind,
@@ -183,11 +184,12 @@ fn step_link(
     next: Option<&Stepped>,
     index: &GuidIndex,
     chain: &Query<ChainUnit>,
+    player: Option<&crate::player::Player>,
     now: f64,
     dt: f32,
 ) -> Option<Stepped> {
-    let (own_tf, held, transit, rider, _) = chain.get(link.unit).ok()?;
-    let (vehicle_tf, ..) = chain.get(vehicle).ok()?;
+    let (own_tf, held, transit, rider, _, own_embodied) = chain.get(link.unit).ok()?;
+    let (vehicle_tf, .., vehicle_embodied) = chain.get(vehicle).ok()?;
     let entering = matches!(state, 1..=3);
     let control = entering && seat.is_some_and(|s| s.flags & 0x800 != 0);
     let next = next.map(|n| (vehicle, n));
@@ -196,21 +198,23 @@ fn step_link(
     let target = if control { vehicle } else { link.unit };
     let follow = !control && entering && seat.is_some_and(|s| s.flags_b & 0x200 != 0);
     let centre = if follow { vehicle } else { target };
-    let (centre_tf, ..) = chain.get(centre).ok()?;
+    let (centre_tf, .., centre_embodied) = chain.get(centre).ok()?;
+    let own_yaw = unit_facing(own_tf, own_embodied, player);
+    let vehicle_yaw = unit_facing(vehicle_tf, vehicle_embodied, player);
+    let centre_yaw = unit_facing(centre_tf, centre_embodied, player);
     let (mut pos, offset_facing) = match next {
         // The vehicle's own camera.
         Some((_, n)) if centre == vehicle => (n.pos, n.facing),
         // Our place on the vehicle, carried by its camera.
         Some((_, n)) => {
-            let vehicle_yaw = yaw_of(vehicle_tf);
             let raw =
                 Quat::from_rotation_y(-vehicle_yaw) * (own_tf.translation - vehicle_tf.translation);
             (
                 n.pos + Quat::from_rotation_y(n.facing) * raw,
-                n.facing + (yaw_of(own_tf) - vehicle_yaw),
+                n.facing + (own_yaw - vehicle_yaw),
             )
         }
-        None => (centre_tf.translation, yaw_of(centre_tf)),
+        None => (centre_tf.translation, centre_yaw),
     };
     if entering {
         if let Some(offset) = seat.and_then(camera_offset) {
@@ -220,8 +224,8 @@ fn step_link(
     // The facing (`0x75a1c0`) reads the target, not `flagsB & 0x200`'s vehicle centre.
     let facing = if follow {
         match next {
-            Some((_, n)) => n.facing + (yaw_of(own_tf) - yaw_of(vehicle_tf)),
-            None => yaw_of(own_tf),
+            Some((_, n)) => n.facing + (own_yaw - vehicle_yaw),
+            None => own_yaw,
         }
     } else {
         offset_facing
@@ -231,7 +235,7 @@ fn step_link(
         chain
             .get(vehicle)
             .ok()
-            .and_then(|(.., r, _)| r.map(|r| r.transport_guid))
+            .and_then(|(.., r, _, _)| r.map(|r| r.transport_guid))
     } else if entering {
         held.map(|p| p.vehicle)
     } else {
@@ -270,6 +274,7 @@ fn step_chain<'t>(
     chain: &Query<ChainUnit>,
     vehicles: &Query<&Vehicle>,
     tables: &'t VehicleTables,
+    player: Option<&crate::player::Player>,
     now: f64,
 ) -> Option<(Stepped, Option<&'t VehicleSeatRec>, u8)> {
     let dt = (now - memory.cams_s).max(0.0) as f32;
@@ -308,7 +313,7 @@ fn step_chain<'t>(
     let mut ours = None;
     for (i, &(unit, p, vehicle, seat)) in links.iter().enumerate().rev() {
         let course = (p.vehicle, p.seat, !matches!(p.state, 1..=3));
-        let Ok((tf, ..)) = chain.get(unit) else {
+        let Ok((tf, .., unit_embodied)) = chain.get(unit) else {
             break;
         };
         let held = old.get(i).filter(|l| l.unit == unit).copied();
@@ -320,7 +325,7 @@ fn step_chain<'t>(
             unit,
             course,
             began: now,
-            cam: VehicleCam::new(start, yaw_of(tf)),
+            cam: VehicleCam::new(start, unit_facing(tf, unit_embodied, player)),
         });
         if held.is_none_or(|l| l.course != course) {
             link.course = course;
@@ -333,13 +338,13 @@ fn step_chain<'t>(
                 chain
                     .get(unit)
                     .ok()
-                    .and_then(|(.., r, _)| r.map(|r| r.transport_guid))
+                    .and_then(|(.., r, _, _)| r.map(|r| r.transport_guid))
                     .and_then(|g| frame_of(g, carried, index, chain))
             } else if control {
                 chain
                     .get(vehicle)
                     .ok()
-                    .and_then(|(.., r, _)| r.map(|r| r.transport_guid))
+                    .and_then(|(.., r, _, _)| r.map(|r| r.transport_guid))
                     .and_then(|g| frame_of(g, carried, index, chain))
             } else {
                 frame_of(p.vehicle, carried, index, chain)
@@ -352,6 +357,7 @@ fn step_chain<'t>(
             next.as_ref(),
             index,
             chain,
+            player,
             now,
             dt,
         ) else {
@@ -478,8 +484,25 @@ fn seat_change(
 }
 
 /// A transform's yaw.
-fn yaw_of(t: &Transform) -> f32 {
+pub(super) fn yaw_of(t: &Transform) -> f32 {
     t.rotation.to_euler(EulerRot::YXZ).0
+}
+
+/// A unit's facing for the vehicle camera (`0x75a1c0` at `0x75a204`, `0x759200` at `0x75935b`,
+/// reading `[unit+0xaa0]`; and `0x6e6f40` for the camera subject's facing): the active mover's
+/// movement facing rather than its `Transform` yaw, which holds the lagged render facing
+/// (`[unit+0xa94]`) while turning in place on a model whose keybone 4 twists.
+pub(super) fn unit_facing(
+    t: &Transform,
+    embodied: bool,
+    player: Option<&crate::player::Player>,
+) -> f32 {
+    if embodied {
+        if let Some(p) = player.filter(|p| p.active) {
+            return p.facing();
+        }
+    }
+    yaw_of(t)
 }
 
 /// A motion's progress (`0x7598f0`): over the seat's own camera timing from `began`, else the
@@ -603,6 +626,7 @@ pub(super) fn feed_vehicle_camera(
             Option<&CameraPivot>,
             Option<&NetEntity>,
             Option<&super::passenger::Transit>,
+            Has<crate::net::Embodied>,
         ),
         With<SelfPlayer>,
     >,
@@ -611,6 +635,7 @@ pub(super) fn feed_vehicle_camera(
         Option<&CameraPivot>,
         Option<&NetEntity>,
         Option<&crate::entities::CollisionHeight>,
+        Has<crate::net::Embodied>,
     )>,
     vehicles: Query<&Vehicle>,
     chain: Query<ChainUnit>,
@@ -621,18 +646,20 @@ pub(super) fn feed_vehicle_camera(
     zoom: Option<ResMut<VehicleSeatZoom>>,
     focus: Option<ResMut<VehicleFocus>>,
     mut memory: Local<CameraMemory>,
-    (mut rig, time, models, mut cvars, cams): (
+    (mut rig, time, models, mut cvars, cams, player): (
         Option<ResMut<CameraControl>>,
         Res<Time<Real>>,
         Query<(&GlobalTransform, &benilla_assets::ModelAnimations)>,
         Option<ResMut<crate::cvars::Cvars>>,
         Query<&FlyCam, With<benilla_world::view::WorldCamera>>,
+        Option<Res<crate::player::Player>>,
     ),
 ) {
     let (Some(limit), Some(mut zoom), Some(mut focus)) = (limit, zoom, focus) else {
         return;
     };
-    let Ok((own, own_tf, passenger, own_pivot, own_net, transit)) = me.single() else {
+    let Ok((own, own_tf, passenger, own_pivot, own_net, transit, own_embodied)) = me.single()
+    else {
         return;
     };
     let now = time.elapsed_secs_f64();
@@ -702,20 +729,36 @@ pub(super) fn feed_vehicle_camera(
         memory.pitch.set(change.offsets.0, now, start, end);
         memory.yaw.set(change.offsets.1, now, start, end);
     }
+    let player = player.as_deref();
     let chase = chase_facing(
         &mut memory,
         now,
-        (state, transit, yaw_of(own_tf)),
-        movers.single().ok().map(|(t, v)| (yaw_of(t), v)),
+        (state, transit, unit_facing(own_tf, own_embodied, player)),
+        movers
+            .single()
+            .ok()
+            .map(|(t, v)| (unit_facing(t, true, player), v)),
         passenger.and_then(|p| {
             let e = *index.0.get(&p.vehicle)?;
             let v = vehicles.get(e).ok()?;
-            let yaw = units.get(e).ok().map(|(t, ..)| yaw_of(t))?;
+            let yaw = units
+                .get(e)
+                .ok()
+                .map(|(t, .., embodied)| unit_facing(t, embodied, player))?;
             Some((yaw, tables.seat(v.id, usize::from(p.seat))?))
         }),
     );
     // Our vehicle camera, and the facing it turns the camera by under a seat's chase or spring.
-    let stepped = step_chain(&mut memory, own, &index, &chain, &vehicles, &tables, now);
+    let stepped = step_chain(
+        &mut memory,
+        own,
+        &index,
+        &chain,
+        &vehicles,
+        &tables,
+        player,
+        now,
+    );
     let chase = match &stepped {
         Some((s, seat, st)) if chase::chases_facing(*seat, *st) => {
             memory.chase_last = Some(s.facing);
@@ -776,10 +819,10 @@ pub(super) fn feed_vehicle_camera(
         let w = benilla_assets::coords::bevy_to_wow(at);
         let m = benilla_assets::coords::bevy_to_wow(mover_at);
         let o = benilla_assets::coords::bevy_to_wow(own_tf.translation);
-        let mover_yaw = movers
-            .single()
-            .ok()
-            .map_or(yaw_of(own_tf), |(t, _)| yaw_of(t));
+        let mover_yaw = movers.single().ok().map_or_else(
+            || unit_facing(own_tf, own_embodied, player),
+            |(t, _)| unit_facing(t, true, player),
+        );
         benilla_assets::trace::line(
             "vcam",
             &format!(
@@ -806,13 +849,13 @@ pub(super) fn feed_vehicle_camera(
     focus.0 = centre
         .filter(|&(_, at)| at != mover_at)
         .and_then(|(entity, feet)| {
-            let (tf, pivot, net, ceiling) = if entity == own {
-                (own_tf, own_pivot, own_net, f32::INFINITY)
+            let (tf, pivot, net, ceiling, embodied) = if entity == own {
+                (own_tf, own_pivot, own_net, f32::INFINITY, own_embodied)
             } else {
-                let (tf, pivot, net, height) = units.get(entity).ok()?;
+                let (tf, pivot, net, height, embodied) = units.get(entity).ok()?;
                 // A vehicle is a camera target under its unit ceiling (`0x718080`).
                 let ceiling = crate::player::pivot_ceiling(height.map(|h| h.0), false);
-                (tf, pivot, net, ceiling)
+                (tf, pivot, net, ceiling, embodied)
             };
             Some(RemoteView {
                 entity,
@@ -821,7 +864,7 @@ pub(super) fn feed_vehicle_camera(
                     head_height(pivot, net.map_or(1.0, |n| n.scale)),
                     ceiling,
                 ),
-                facing: tf.rotation.to_euler(EulerRot::YXZ).0,
+                facing: unit_facing(tf, embodied, player),
             })
         });
 }
@@ -960,11 +1003,8 @@ mod tests {
 
     fn transit(start_s: f64, end_s: Option<f64>) -> super::super::passenger::Transit {
         super::super::passenger::Transit {
-            start_s,
             end_s,
-            from: None,
-            gravity: 0.0,
-            arc_scale: 1.0,
+            ..super::super::passenger::Transit::at(start_s)
         }
     }
 
@@ -1136,8 +1176,17 @@ mod tests {
         };
         let mut st: SystemState<(Query<ChainUnit>, Query<&Vehicle>)> = SystemState::new(&mut world);
         let (chain, vehicles) = st.get(&world);
-        let (stepped, ..) =
-            step_chain(&mut memory, own, &index, &chain, &vehicles, &tables, 1.02).unwrap();
+        let (stepped, ..) = step_chain(
+            &mut memory,
+            own,
+            &index,
+            &chain,
+            &vehicles,
+            &tables,
+            None,
+            1.02,
+        )
+        .unwrap();
         assert!(
             stepped.pos.distance(start) < 1e-4,
             "exit pre-delay must hold the start on the transport, got {:?} vs {:?}",
@@ -1194,6 +1243,7 @@ mod tests {
             None,
             &index,
             &chain,
+            None,
             1.0,
             0.02,
         )
@@ -1203,6 +1253,114 @@ mod tests {
             (stepped.facing - 0.3).abs() < 1e-5,
             "expected target facing 0.3, got {}",
             stepped.facing
+        );
+    }
+
+    /// An embodied vehicle's camera tracks its movement facing (`[unit+0xaa0]`, `0x75a1c0` at
+    /// `0x75a204` and `0x759200` at `0x75935b`), never its lagged render `Transform`
+    /// (`[unit+0xa94]`): while turning in place on a model with keybone 4, `vehicle_chase` must
+    /// report zero lag against `face_yaw`, the camera offset must rotate by `face_yaw`, and the
+    /// camera subject's facing (`0x6e6f40`) must match `face_yaw`.
+    #[test]
+    fn an_embodied_vehicle_feeds_its_movement_facing_not_its_lagged_transform() {
+        use benilla_formats::{VehicleCatalog, VehicleRec};
+        use bevy::ecs::system::RunSystemOnce;
+        use std::sync::Arc;
+
+        let face = 1.2f32;
+        let lagged = 0.0f32;
+
+        // `unit_facing` picks `Player::facing()` only when the unit is embodied and active.
+        let lagged_tf = Transform::from_rotation(Quat::from_rotation_y(lagged));
+        let mut active_player = crate::player::Player::default();
+        active_player.active = true;
+        active_player.queue_facing(face, 0);
+        let mut inactive_player = crate::player::Player::default();
+        inactive_player.queue_facing(face, 0);
+        assert!((unit_facing(&lagged_tf, true, Some(&active_player)) - face).abs() < 1e-6);
+        assert!((unit_facing(&lagged_tf, true, Some(&inactive_player)) - lagged).abs() < 1e-6);
+        assert!((unit_facing(&lagged_tf, false, Some(&active_player)) - lagged).abs() < 1e-6);
+
+        let mut catalog = VehicleCatalog::default();
+        let seat_rec = VehicleSeatRec {
+            flags: 0x800,
+            camera_offset: [0.0, 2.0, 0.0],
+            ..Default::default()
+        };
+        catalog.seats.insert(3005, seat_rec.clone());
+        catalog.vehicles.insert(
+            335,
+            VehicleRec {
+                seat_ids: [3005, 0, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+
+        let mut world = World::new();
+        let veh_guid = 0xF150_0081_2604_0277;
+        let veh = world
+            .spawn((
+                Transform::from_translation(Vec3::new(10.0, 0.0, 0.0))
+                    .with_rotation(Quat::from_rotation_y(lagged)),
+                Vehicle {
+                    id: 335,
+                    raw_facing: face,
+                },
+                crate::net::Embodied,
+            ))
+            .id();
+        world.spawn((
+            Transform::from_translation(Vec3::new(10.0, 0.0, 0.0))
+                .with_rotation(Quat::from_rotation_y(lagged)),
+            SelfPlayer,
+            Passenger {
+                vehicle: veh_guid,
+                seat: 0,
+                state: super::super::SEATED,
+            },
+        ));
+        let mut index = GuidIndex::default();
+        index.0.insert(veh_guid, veh);
+        world.insert_resource(index);
+        world.insert_resource(VehicleTables {
+            catalog: Arc::new(catalog),
+            ..Default::default()
+        });
+        world.init_resource::<ZoomLimit>();
+        world.init_resource::<VehicleSeatZoom>();
+        world.init_resource::<VehicleFocus>();
+        world.init_resource::<CameraControl>();
+        world.insert_resource(Time::<Real>::default());
+        world.insert_resource(active_player);
+
+        world.run_system_once(feed_vehicle_camera).unwrap();
+
+        let chase = world
+            .resource::<CameraControl>()
+            .vehicle_chase
+            .expect("seated control seat publishes vehicle_chase");
+        assert!(
+            chase.lag(face).abs() < 1e-5,
+            "vehicle_chase must not lag behind face_yaw while Transform lags (lag={})",
+            chase.lag(face)
+        );
+
+        let focus = world
+            .resource::<VehicleFocus>()
+            .0
+            .expect("camera_offset publishes VehicleFocus");
+        assert!(
+            (focus.facing - face).abs() < 1e-5,
+            "focus facing should match movement facing {face}, got {}",
+            focus.facing
+        );
+        let expected_feet = Vec3::new(10.0, 0.0, 0.0)
+            + Quat::from_rotation_y(face) * camera_offset(&seat_rec).unwrap();
+        assert!(
+            focus.feet.distance(expected_feet) < 1e-4,
+            "camera offset must rotate by face_yaw: got {:?}, expected {:?}",
+            focus.feet,
+            expected_feet
         );
     }
 }

@@ -143,32 +143,31 @@ impl TileScene {
 
     /// The light buffer the reference's collector finalizes for this scene. It gathers only what
     /// the reference stages, the fog when armed and the light when enabled: a directional light
-    /// folds ambient and one diffuse lobe into the SH, a point light joins the 4-nearest heap with
-    /// no ambient. The ambient and the lobe land in probe slot 0, which every tile part's `MeshTag`
-    /// names; the rig lane reads no rows 0-2.
+    /// gives the ambient and the one direct light, a point light joins the 4-nearest heap with no
+    /// ambient. The ambient and the direct light land in probe slot 0, which every tile part's
+    /// `MeshTag` names; the rig lane reads no rows 0-2.
     fn blob(&self) -> LightBlob {
         let l = self.light;
-        let (ambient, lobes, point) = match (l.enabled, l.omni) {
-            (false, _) => ([0.0; 3], Vec::new(), None),
+        let (ambient, direct, point) = match (l.enabled, l.omni) {
+            (false, _) => ([0.0; 3], None, None),
             // Type 1, point: model-space position; `1/(0.7d + 0.03d²)` falloff, no range gate.
             (true, true) => (
                 [0.0; 3],
-                Vec::new(),
+                None,
                 Some((benilla_assets::coords::wow_to_bevy(l.vector), l.diffuse)),
             ),
-            // Type 0, directional: the light's `+0x24` is the direction the light travels. The SH
-            // lobe takes it negated (`fchs`), while the moments at `collector+0x18…+0x50` take it
-            // as is.
+            // Type 0, directional: the light's `+0x24` is the direction the light travels, which the
+            // vertex programs negate.
             (true, false) => (
                 l.ambient,
-                vec![(
+                Some((
                     (-benilla_assets::coords::wow_to_bevy(l.vector)).normalize_or_zero(),
                     l.diffuse,
-                )],
+                )),
                 None,
             ),
         };
-        let mut blob = LightBlob::model(ambient, [0.0; 3], Vec3::NEG_Y).probe(ambient, &lobes);
+        let mut blob = LightBlob::model(ambient, [0.0; 3], Vec3::NEG_Y).probe(ambient, direct);
         if let Some((pos, colour)) = point {
             blob = blob.point(pos, POINT_RANGE, colour);
         }
@@ -402,6 +401,21 @@ pub(crate) struct ModelFiles {
     loading: HashMap<String, Handle<M2Model>>,
     /// Beside each file's facts, the handle that keeps it resident.
     loaded: HashMap<String, (Handle<M2Model>, ModelFileFacts)>,
+}
+
+/// Hand `script` the facts of every file it awaits that is resident by now. A VM built out of the
+/// world, as a sliced in-game UI load builds it, can name a file that then lands while another VM
+/// holds the world: [`land_files`] answers that one, and this VM is owed the facts still. A file
+/// still loading lands on `script` itself once it holds the world.
+pub(crate) fn deliver_resident_files(world: &World, script: &mut benilla_ui::script::UiScript) {
+    let Some(files) = world.get_resource::<ModelFiles>() else {
+        return;
+    };
+    for key in script.model_files_awaited() {
+        if let Some((_, facts)) = files.loaded.get(&key) {
+            script.set_model_facts(&key, facts.clone());
+        }
+    }
 }
 
 /// The model files as a pane's naming reaches them inside its call.
@@ -697,8 +711,7 @@ fn sync_tiles(world: &mut World) {
         Err(e) => warn!("model tiles: the pass did not run: {e}"),
     }
     // The panes draw in this paint (`0x4a8720`), after Bevy's passes: the built tiles, drawing or
-    // parked, take their pose and flags here, and the live tile cameras their lens, viewport and
-    // seen set.
+    // parked, take their pose here, and the live tile cameras their lens and viewport.
     let trees: Vec<Entity> = world
         .non_send_resource::<TileState>()
         .tiles
@@ -712,7 +725,7 @@ fn sync_tiles(world: &mut World) {
         .filter(|(_, c)| c.is_active)
         .map(|(e, _)| e)
         .collect();
-    crate::model_frame::settle_scene_in(world, &trees, &views);
+    crate::model_frame::pose_scene_in(world, &trees, &views);
 }
 
 /// What [`keep_tiles`] hands [`place_tiles`]: the panes that draw, each with its request.
@@ -934,8 +947,9 @@ fn keep_tiles(
     Some(KeptTiles { live, names })
 }
 
-/// One tile batch's frame alpha: `A <= 0` hides the batch; otherwise the tag takes `alpha` and the
-/// material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
+/// One tile batch's frame alpha: `A < 0.0001` hides the batch; otherwise the tag takes
+/// `tag_alpha`, the frame's alpha times what the batch leaves it
+/// ([`benilla_formats::AlphaAnim::instance_factor`]), and the material follows its fade twin while `alpha < 0.99999` (`0x821a20`), its steady material at 1
 /// (`0x95fb40` -> model `+0x178`, folded into `+0x19c` at `0x82f1ad`/`0x82f288`).
 fn place_tile_part(
     tag: &mut MeshTag,
@@ -943,9 +957,10 @@ fn place_tile_part(
     material: Option<&mut MeshMaterial3d<WowModelMaterial>>,
     fm: Option<&FadeMaterials>,
     alpha: f32,
+    tag_alpha: f32,
 ) {
-    // The `A <= 0` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
-    let want = if alpha > 0.0 {
+    // The `A < 0.0001` cull: a batch keyed off in this sequence, or a frame at alpha 0, is skipped.
+    let want = if benilla_formats::batch_draws(alpha) {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -953,7 +968,7 @@ fn place_tile_part(
     if *visibility != want {
         *visibility = want;
     }
-    let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+    let bits = benilla_world::mesh_tag::with_alpha(tag.0, tag_alpha);
     if tag.0 != bits {
         tag.0 = bits;
     }
@@ -1204,16 +1219,23 @@ fn place_tiles(
         };
         let mut trace_alphas: Vec<f32> = Vec::new();
         for part in &tile.parts {
-            let a = req.alpha
-                * part
-                    .anim
-                    .as_ref()
-                    .map_or(1.0, |anim| anim.sample(seq_slot, cursor_s, gseq_s));
+            let (own, factor) = part.anim.as_ref().map_or((1.0, 1.0), |anim| {
+                let own = anim.sample(seq_slot, cursor_s, gseq_s);
+                (own, anim.instance_factor(own))
+            });
+            let a = req.alpha * own;
             if trace_on() {
                 trace_alphas.push(a);
             }
             if let Ok((mut tag, mut pvis, mut mat, fm)) = parts.get_mut(part.entity) {
-                place_tile_part(&mut tag, &mut pvis, mat.as_deref_mut(), fm, a);
+                place_tile_part(
+                    &mut tag,
+                    &mut pvis,
+                    mat.as_deref_mut(),
+                    fm,
+                    a,
+                    req.alpha * factor,
+                );
             }
         }
         for part in &tile.uv_parts {
@@ -1631,6 +1653,8 @@ fn build_tile(
             blend: blend_mat,
             bake_blend: None,
             zfill: zfill_mat,
+            always_transparent: sub.geometry.always_transparent,
+            instance_alpha: 1.0,
         });
     }
 
@@ -1725,6 +1749,10 @@ fn build_tile(
                 alpha: None,
                 light_node: None,
                 on_owner_loss: OwnerLoss::Free,
+                // A tile's batches carry no sort key.
+                sort_group: None,
+                // A UI model tile is not in the world's scene animate list.
+                link_root: None,
             },
             EmitClock::Host(root),
         ) else {
@@ -1770,20 +1798,29 @@ mod tests {
             blend: blend.clone(),
             bake_blend: None,
             zfill: None,
+            always_transparent: false,
+            instance_alpha: 1.0,
         };
         let mut tag = MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0));
         let mut vis = Visibility::Inherited;
         let mut mat = MeshMaterial3d(cutout.clone());
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5);
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.5, 0.5);
         assert_eq!(mat.0, blend, "a pane alpha below 1 draws the blend twin");
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.999_995);
+        place_tile_part(
+            &mut tag,
+            &mut vis,
+            Some(&mut mat),
+            Some(&fm),
+            0.999_995,
+            0.999_995,
+        );
         assert_eq!(
             mat.0, cutout,
             "a hair under 1 stays opaque, the 0x821a20 alpha < 0.99999 threshold"
         );
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0);
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 1.0, 1.0);
         assert_eq!(mat.0, cutout, "alpha 1 settles back to the steady material");
-        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0);
+        place_tile_part(&mut tag, &mut vis, Some(&mut mat), Some(&fm), 0.0, 0.0);
         assert_eq!(vis, Visibility::Hidden, "A <= 0 hides the batch");
     }
 
@@ -1975,6 +2012,30 @@ mod tests {
             1,
             "the second session's cooldown pane must paint exactly like the first's"
         );
+    }
+
+    /// A VM built out of the world, as a sliced in-game UI load builds it, names a file that lands
+    /// while another VM holds the world: the landing answers that VM, so the new one is handed the
+    /// facts when its load ends, or its pane never takes a rect (the world map's player arrow on
+    /// the first login of a session).
+    #[test]
+    fn a_vm_built_while_its_file_landed_is_handed_the_facts() {
+        let key = benilla_ui::widget::model_key(COOLDOWN_FILE);
+        let mut world = World::new();
+        world.init_resource::<ModelFiles>();
+
+        let mut building = vm_with_a_cooldown_pane(&mut world);
+        assert_eq!(building.model_files_awaited(), vec![key.clone()]);
+        // The file lands with the world's VM answered, not this one.
+        world
+            .resource_mut::<ModelFiles>()
+            .loaded
+            .insert(key.clone(), (Handle::default(), cooldown_facts()));
+        assert!(building.visible_model_panes().is_empty());
+
+        deliver_resident_files(&world, &mut building);
+        assert_eq!(building.visible_model_panes().len(), 1);
+        assert!(building.model_files_awaited().is_empty());
     }
 
     #[test]

@@ -292,6 +292,11 @@ pub struct TooltipState {
     /// The corpse this tooltip shows (stored at `0x622458`), which its owner's name callback
     /// (`0x61dd20`) builds again; cleared with the content.
     pub corpse_guid: Option<u64>,
+    /// The GameObject this tooltip shows (`+0x330`, stored at `0x626778`).
+    pub object_guid: Option<u64>,
+    /// A record that object's quest lines missed has landed, so its plate is due a rebuild
+    /// (`0x61dce0`).
+    pub object_stale: bool,
     /// The guid of the destructible building whose health this tooltip's bar shows, set by the
     /// GameObject plate (`0x626720`); its `GAMEOBJECT_BYTES_1` byte-3 watcher (`0x61bf80`)
     /// re-drives the bar.
@@ -858,7 +863,7 @@ pub struct ButtonState {
     /// `SetMotionScriptsWhileDisabled` (`motionScriptsWhileDisabled=`): a disabled button still runs
     /// its `OnEnter` and `OnLeave` (`0x96fca0`).
     pub motion_scripts_while_disabled: bool,
-    /// `LockHighlight()`: highlighted regardless of hover, both the texture and the label font.
+    /// `LockHighlight()` (`+0x114`): the hover leaves the HIGHLIGHT layer as it is.
     pub locked_highlight: bool,
     /// The shown state texture (`+0x4c4`), written only by `set_state` and `set_state_slot`.
     shown: Option<RegionHandle>,
@@ -1046,15 +1051,15 @@ impl ButtonState {
     }
 
     /// Whether a region of this button draws: a state texture only when shown, the highlight
-    /// while hovered or locked, the checked pair by their rule, anything else always.
-    pub fn region_visible(&self, rh: RegionHandle, hovered: bool) -> bool {
+    /// with the HIGHLIGHT layer (`lit`), the checked pair by their rule, anything else always.
+    pub fn region_visible(&self, rh: RegionHandle, lit: bool) -> bool {
         let some = Some(rh);
         if some == self.normal || some == self.pushed || some == self.disabled {
             return some == self.shown;
         }
         if some == self.highlight {
-            // No `enabled` term: `Disable()` turns the whole HIGHLIGHT layer off before this.
-            return hovered || self.locked_highlight;
+            // The setter moves the texture into that layer (`0x96f3eb`); ours may lie in another.
+            return lit;
         }
         if some == self.checked_tex {
             return self.checked && (self.enabled() || self.disabled_checked.is_none());

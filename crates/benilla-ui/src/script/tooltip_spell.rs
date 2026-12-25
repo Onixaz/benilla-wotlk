@@ -185,6 +185,9 @@ pub(super) struct SpellRenderOpts {
     /// pass while `UberTooltips` is off: the name and rank, the cooldown and only the unmet
     /// requirements, with no cost, range, cast time, chance or description.
     pub(super) brief: bool,
+    /// The remaining cooldown in milliseconds, 0 for none: the white `ITEM_COOLDOWN_TIME` line
+    /// (`0x624ff0`), which the brief tooltip keeps.
+    pub(super) cooldown_ms: u32,
 }
 
 /// The action, stance and possess bars' `brief` (`0x6312fd`, `0x6256ce`, `0x625855`):
@@ -195,6 +198,45 @@ fn brief_tooltips(lua: &Lua) -> bool {
         .cvars
         .get("ubertooltips")
         .is_some_and(|c| crate::script::cvars::sstr_to_int(&c.value) == 0)
+}
+
+/// The remaining cooldown the action setter hands the builders (`0x63122b`-`0x631256`,
+/// `0x631328`-`0x631361`), 0 for one that is not running or on hold.
+fn action_cooldown_ms(lua: &Lua, slot: u32) -> u32 {
+    let (start, duration, enabled) = super::action::cooldown(lua, slot);
+    super::action::cooldown_left_ms(lua, Some((start, duration, enabled != 0)))
+}
+
+/// A spell or spell macro slot's tooltip (`0x631368`, `0x630f90`): the rank shown, brief by
+/// `UberTooltips`. Answers whether the cooldown line shows, as the builder does (`0x6252e6`).
+fn set_action_spell(lua: &Lua, this: &Table, slot: u32, spell_id: u32) -> mlua::Result<bool> {
+    let opts = SpellRenderOpts {
+        show_rank: true,
+        brief: brief_tooltips(lua),
+        cooldown_ms: action_cooldown_ms(lua, slot),
+        ..Default::default()
+    };
+    set_spell_by_id(lua, this, spell_id, None, opts, None)?;
+    Ok(opts.cooldown_ms > 0)
+}
+
+/// An item or item macro slot's tooltip (`0x6312b0`, `0x630eb8`), with the cooldown line only for
+/// an item the player holds (`held`); else the template's (`0x6312e0`, `0x630ef6`). Answers whether
+/// the cooldown line shows, as the builder does.
+fn set_action_item(
+    lua: &Lua,
+    this: &Table,
+    slot: u32,
+    item_id: u32,
+    held: bool,
+) -> mlua::Result<bool> {
+    let cooldown_ms = if held {
+        action_cooldown_ms(lua, slot)
+    } else {
+        0
+    };
+    super::tooltip_item::render_action_item(lua, this, item_id, cooldown_ms)?;
+    Ok(cooldown_ms > 0)
 }
 
 fn render_spell(
@@ -231,6 +273,7 @@ fn render_spell_lines(
         show_rank,
         alt_caster,
         brief,
+        cooldown_ms,
     } = opts;
     // The spell builder writes the name white, the aura builder gold.
     let name_color = if aura { GOLD } else { WHITE };
@@ -297,6 +340,15 @@ fn render_spell_lines(
             .filter(|_| !alt_caster && (!brief || !v.reagents_met))
         {
             append_line(lua, this, (reagents.clone(), WHITE), None, true)?;
+        }
+        // The remaining cooldown, between the reagents and the chance (`0x624ff0`).
+        if cooldown_ms > 0 {
+            let get = |key: &str| crate::strings::global(lua, key);
+            if let Some(text) =
+                super::tooltip::duration_text(cooldown_ms, "ITEM_COOLDOWN_TIME", true, &get)
+            {
+                append_line(lua, this, (text, WHITE), None, false)?;
+            }
         }
         // The chance line, white and unwrapped, between the reagents and the description.
         if let Some(chance) = v.chance.as_ref().filter(|_| !brief) {
@@ -457,6 +509,43 @@ fn fill_spell(
     }
     super::tooltip::show_or_hide_empty(lua, h);
     Ok(())
+}
+
+/// A macro slot's tooltip (`0x630d20`): the bound item's or spell's under `#showtooltip`, the
+/// macro's name in white without it or with nothing bound, and none for a macro that is gone or a
+/// command that names nothing (the spell builder's miss, `0x623920`). Answers whether it needs
+/// refreshing, as a dynamic macro always does.
+fn set_action_macro(lua: &Lua, this: &Table, slot: u32, index: u32) -> mlua::Result<bool> {
+    // The same lookup as `GetActionText` and the bar icon, so the three agree on a slot's macro.
+    let name = crate::script::model_mut_of(lua)
+        .macros
+        .get(index as usize)
+        .map(|m| m.name.clone());
+    let shown = name
+        .as_ref()
+        .and_then(|_| super::read_live(|l| l.macro_tooltip(index)).flatten())
+        .filter(|m| m.show_tooltip)
+        .unwrap_or_default();
+    if shown.item != 0 {
+        // A broken item is not found (`0x630df3`).
+        let held = {
+            let model = crate::script::model_mut_of(lua);
+            super::item_search::holds(&model, shown.item, false)
+        };
+        return Ok(set_action_item(lua, this, slot, shown.item, held)? || shown.dynamic);
+    }
+    if let Ok(spell_id @ 1..) = u32::try_from(shown.spell) {
+        return Ok(set_action_spell(lua, this, slot, spell_id)? || shown.dynamic);
+    }
+    let h = frame_handle_of(lua, this)?;
+    clear_content(&mut crate::script::model_mut_of(lua), h);
+    fire_cleared(lua, h);
+    if let Some(name) = name.filter(|_| shown.spell == 0) {
+        append_line(lua, this, (name, WHITE), None, false)?;
+    }
+    super::tooltip::show_or_hide_empty(lua, h);
+    // The name's leg answers nothing, dynamic or not (`0x630ff3`).
+    Ok(shown.spell != 0 && shown.dynamic)
 }
 
 /// Register the spell and aura content methods on the GameTooltip method table.
@@ -790,9 +879,10 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             set_reward_spell(lua, &this, id)
         })?,
     )?;
-    // GameTooltip:SetAction(slot): the action-bar hover by payload kind: a spell (0x00) to the
-    // spell builder, an item (0x80) to the item builder, a macro (0x40), which fetches it and
-    // renders only its name, white, or hides with none; 1.12 has no `#showtooltip`.
+    // GameTooltip:SetAction(slot) (`0x631000`): the action-bar hover by payload kind: a spell
+    // (0x00) to the spell builder, an item (0x80) to the item builder, a macro (0x40) to what its
+    // record shows. It answers 1 for a running cooldown or a dynamic macro, which the stock
+    // button refreshes the tooltip on, else nil. Not built: a pet slot's cooldown line and its 1.
     m.set(
         "SetAction",
         lua.create_function(|lua, (this, slot): (Table, u32)| {
@@ -800,40 +890,22 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let model = crate::script::model_mut_of(lua);
                 crate::script::action_slots::word(&model, slot)
             };
-            let Some(a) = action else { return Ok(()) };
-            match a.kind {
-                0x00 => set_spell_by_id(
-                    lua,
-                    &this,
-                    a.action,
-                    None,
-                    SpellRenderOpts {
-                        show_rank: true,
-                        brief: brief_tooltips(lua),
-                        ..Default::default()
-                    },
-                    None,
-                ),
+            let Some(a) = action else {
+                return Ok(Value::Nil);
+            };
+            let refresh = match a.kind {
+                0x00 => set_action_spell(lua, &this, slot, a.action)?,
                 0x80 => {
-                    let sell = super::tooltip_item::carried_sell(lua, a.action);
-                    super::tooltip_item::render_by_id(lua, &this, a.action, sell)
-                }
-                0x40 => {
-                    let h = frame_handle_of(lua, &this)?;
-                    let name = {
-                        let mut model = crate::script::model_mut_of(lua);
-                        clear_content(&mut model, h);
-                        // The same 1..36 lookup as `GetActionText` and the bar icon, so the
-                        // three agree on a slot's macro.
-                        model.macros.get(a.action as usize).map(|m| m.name.clone())
+                    // An equippable item is found broken too (`0x631206`), any other is not.
+                    let held = {
+                        let model = crate::script::model_mut_of(lua);
+                        let equippable = super::item_stats::item_record(&model, a.action)
+                            .is_some_and(|t| t.inventory_type != 0);
+                        super::item_search::holds(&model, a.action, equippable)
                     };
-                    fire_cleared(lua, h);
-                    if let Some(name) = name {
-                        append_line(lua, &this, (name, WHITE), None, false)?;
-                    }
-                    super::tooltip::show_or_hide_empty(lua, h);
-                    Ok(())
+                    set_action_item(lua, &this, slot, a.action, held)?
                 }
+                0x40 => set_action_macro(lua, &this, slot, a.action)?,
                 // A pet-action slot (`0x631000`'s pet leg): the pet bar's spell at the slot's
                 // index, built against the pet; a mode or order its `PET_MODE_*`/`PET_ACTION_*`
                 // text alone.
@@ -846,7 +918,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                                 alt_caster: true,
                                 ..Default::default()
                             };
-                            set_spell_by_id(lua, &this, spell_id, name, opts, None)
+                            set_spell_by_id(lua, &this, spell_id, name, opts, None)?;
                         }
                         Some((true, Some(key), _)) => {
                             let text: Option<String> = lua.globals().get(key.as_str())?;
@@ -860,13 +932,14 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                                 append_line(lua, &this, (text, WHITE), None, false)?;
                             }
                             super::tooltip::show_or_hide_empty(lua, h);
-                            Ok(())
                         }
-                        _ => Ok(()),
+                        _ => {}
                     }
+                    false
                 }
-                _ => Ok(()),
-            }
+                _ => false,
+            };
+            Ok(super::binding_abi::flag(refresh))
         })?,
     )?;
 

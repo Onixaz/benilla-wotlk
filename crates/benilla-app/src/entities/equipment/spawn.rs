@@ -23,6 +23,7 @@ fn item_fade_set(part: &super::super::EntityPart) -> FadeSet<'_> {
         blend: part.fade_blend.as_ref(),
         bake_blend: part.material_interior_bake_blend.as_ref(),
         zfill: part.zfill.as_ref(),
+        always_transparent: part.geometry.always_transparent,
     }
 }
 
@@ -36,8 +37,6 @@ struct WearerCtx<'a> {
     now: f32,
     /// The wearer's rig-palette slot, pre-shifted into `MeshTag` bits.
     rig_slot: u16,
-    /// The wearer's body bake centre, the interior classifier's fold reference.
-    body_center: Option<Vec3>,
     /// The unit's wire scale, which its held effects' draw-order rung is measured in.
     scale: f32,
     /// The `$BWP` latch: the ammo's model spawns on the body only while it holds (`0x7207a3`).
@@ -71,8 +70,11 @@ impl SeatWriters<'_, '_> {
                 c.attach = Some(attach);
                 c.seat = match c.seat {
                     crate::portrait::PortraitSeat::Body => crate::portrait::PortraitSeat::Body,
-                    crate::portrait::PortraitSeat::Rider(at) => {
-                        crate::portrait::PortraitSeat::Rider(at + delta)
+                    crate::portrait::PortraitSeat::Rider { origin, pivot } => {
+                        crate::portrait::PortraitSeat::Rider {
+                            origin: origin + delta,
+                            pivot,
+                        }
                     }
                 };
             }
@@ -146,7 +148,6 @@ pub(in crate::entities) fn attach_held_items(
             Option<&mut HeldAttached>,
             Entity,
             Option<&UnitAppearFade>,
-            Option<&benilla_world::interior::BodyBakeCenter>,
             Option<&Transform>,
             // The wearer's slot, which a slotless item's parts carry so the body tint reaches them;
             // an attached model inherits its parent's computed colours.
@@ -170,9 +171,7 @@ pub(in crate::entities) fn attach_held_items(
         return;
     };
     let now = time.elapsed_secs();
-    for (items, bones, attached, entity, unit_fade, body_center, unit_tf, skin, mut pose, nocked) in
-        &mut units
-    {
+    for (items, bones, attached, entity, unit_fade, unit_tf, skin, mut pose, nocked) in &mut units {
         // The reference fades a unit and its attachments as one, so a late part joins the ramp.
         let ctx = WearerCtx {
             wearer: entity,
@@ -180,7 +179,6 @@ pub(in crate::entities) fn attach_held_items(
             joined: join_unit_appear_fade(unit_fade.copied()),
             now,
             rig_slot: skin.map_or(0, |rb| rb.slot),
-            body_center: body_center.map(|c| c.0),
             scale: unit_tf.map_or(1.0, |t| t.scale.max_element()),
             nocked,
         };
@@ -244,6 +242,9 @@ pub(in crate::entities) fn attach_held_items(
                                 rider.bone = bone;
                                 rider.local = offset;
                             }
+                            commands
+                                .entity(root)
+                                .insert(benilla_world::scene_list::AttachedSlot(n.attach));
                             seats.reseat(root, bone, n.attach, offset - old);
                             debug!(
                                 "held move: unit {entity} display {} → attach {} (bone {bone})",
@@ -302,7 +303,8 @@ fn spawn_slot(
     let &(bone, offset) = bones.points.get(&hs.attach)?;
     let joint = pose?.anchor_for(commands, entity, bone)?;
     // The ammo's model off the body until the latch attaches it ([`super::show_nocked_ammo`]).
-    let seat = if slot_idx == super::AMMO_SLOT && !ctx.nocked {
+    let seat_hidden = slot_idx == super::AMMO_SLOT && !ctx.nocked;
+    let seat = if seat_hidden {
         Visibility::Hidden
     } else {
         Visibility::default()
@@ -314,9 +316,14 @@ fn spawn_slot(
             // Chained to the wearer (the reference sets `[model+0x1cc]`): the wearer's render alpha
             // multiplies everything under this root, glow instances included.
             benilla_world::model_fade::ParentModel(entity),
+            // The body attachment the item hangs from (`0x8316b0`), whose visibility track gates it.
+            benilla_world::scene_list::AttachedSlot(hs.attach),
         ))
         .vis_chain_only()
         .id();
+    if seat_hidden {
+        commands.entity(root).insert(super::SeatHidden);
+    }
     commands.entity(joint).add_child(root);
     // The glow hangs off the item's own attachment points, so it lives and dies with this root.
     if hs.visual != NO_GLOW {
@@ -461,7 +468,8 @@ fn spawn_slot(
     // The flexing prop's pose and clock, armed as the reference arms every M2 at load (animation 0
     // through its `playableAnimationLookup`). Its palette rows stay the rider's, composed in the
     // wearer's frame, not from its own `GlobalTransform`.
-    let mut prop_pose = (flexes && rider.is_some()).then(|| {
+    let flex_clock = flexes && rider.is_some();
+    let mut prop_pose = flex_clock.then(|| {
         let anims = dm.animations.as_ref().expect("flexes ⇒ animations");
         let mut player = AnimationPlayer::default();
         if let Some(idle) = anims.idle_clip() {
@@ -478,6 +486,36 @@ fn spawn_slot(
         ));
         benilla_world::rig_anim::RigPose::new(root, &dm.skeleton)
     });
+    // A model with an attachment visibility track advances its own clock (`0x82e550` reads the
+    // bone state's sequence at `0x82e5a1`-`0x82e5ab` and samples the track at `0x82e5b8`). The
+    // top walk skips a model whose `+0x48` parent is set (`0x821b75`/`0x821b79`), so the parent's
+    // attachment pass (`0x82e550` -> `0x82e608` -> `0x82e680`) reaches the child only while its
+    // parent is linked; its sequence time is the scene clock minus its start (`0x82f467`,
+    // `0x82f47c`-`0x82f4ab`), so the child gate holds only its pose, keys and draw. An item at
+    // rest loops its loader-idle clip.
+    if !dm.attachment_visibility.is_empty() {
+        commands
+            .entity(root)
+            .insert(benilla_world::scene_list::AttachmentVisibility(
+                dm.attachment_visibility.clone(),
+            ));
+        if !flex_clock {
+            if let Some(anims) = dm.animations.as_ref() {
+                let mut player = AnimationPlayer::default();
+                if let Some(idle) = anims.idle_clip() {
+                    let active = player.play(idle.node);
+                    if idle.looping {
+                        active.repeat();
+                    }
+                }
+                commands.entity(root).insert((
+                    player,
+                    AnimationGraphHandle(anims.graph.clone()),
+                    anims.clone(),
+                ));
+            }
+        }
+    }
     if prop_pose.is_none() {
         if let Some((center, radius)) = dm.idle_seq_bounds {
             commands
@@ -524,6 +562,8 @@ fn spawn_slot(
                     bone,
                     offset,
                     attach: Some(hs.attach),
+                    loops: part.booth_loops(),
+                    sort: part.geometry.sort,
                     twins: crate::portrait::BoothTwins {
                         blend: part.fade_blend.clone(),
                         zfill: part.zfill.clone(),
@@ -558,7 +598,6 @@ fn spawn_slot(
                 &part.material,
                 part.material_interior.as_ref(),
                 part.material_interior_bake.as_ref(),
-                ctx.body_center.unwrap_or(dm.bake_center_local),
                 entity,
             ) {
                 child.insert(lit);
@@ -590,9 +629,14 @@ fn spawn_slot(
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
                 bone,
-                seat: crate::portrait::PortraitSeat::Rider(offset + info.pivot),
+                seat: crate::portrait::PortraitSeat::Rider {
+                    origin: offset,
+                    pivot: info.pivot,
+                },
                 kind: info.kind,
                 attach: Some(hs.attach),
+                loops: part.booth_loops(),
+                sort: part.geometry.sort,
                 twins: crate::portrait::BoothTwins {
                     blend: part.fade_blend.clone(),
                     zfill: part.zfill.clone(),
@@ -634,7 +678,6 @@ fn spawn_slot(
             &part.material,
             part.material_interior.as_ref(),
             part.material_interior_bake.as_ref(),
-            ctx.body_center.unwrap_or(dm.bake_center_local),
             entity,
         ) {
             card.insert(lit);
@@ -710,6 +753,9 @@ fn spawn_slot(
                 alpha: Some(root),
                 // The wearer's light node, aliased into each attached model.
                 light_node: Some(entity),
+                sort_group: Some(root.to_bits()),
+                // The wearer's scene animate list membership gates the item's emitters.
+                link_root: Some(entity),
             },
             // A resting item's emitters run its loader-idle sequence; a flexing prop's the one it
             // plays, since a gun's blast is keyed only in BowRelease.
@@ -721,21 +767,31 @@ fn spawn_slot(
         );
     }
     // The item's own M2 point lights (a held torch's glow), riding `root` like the emitters.
-    spawn_carried_lights(commands, &dm.lights, root, |_| None);
-    // The ribbons ride the item root in Stand, where a thrown weapon's flight trail is keyed dark.
+    spawn_carried_lights(commands, &dm.lights, root, None, |_| None);
+    // The ribbons sample the item model's own bone state (`0x830785`-`0x83078f`): a flexing prop's
+    // the sequence its player plays (BowPull/BowRelease), a resting item's Stand slot 0.
+    let ribbon_seq = if flexes {
+        benilla_world::ribbons::RibbonSeq::Host(root)
+    } else {
+        benilla_world::ribbons::RibbonSeq::Fixed(0)
+    };
     for rb in &dm.ribbons {
-        benilla_world::ribbons::spawn_ribbon(
+        benilla_world::ribbons::spawn_ribbon_linked(
             commands,
             rb,
             root,
             false,
             ctx.scale,
-            // Stand, the sequence a worn item rests in.
-            benilla_world::ribbons::RibbonSeq::Fixed(0),
+            ribbon_seq,
             // The item root, chained to the wearer, for its alpha.
             Some(root),
-            // No fade sphere: a carried item follows its wearer's residency.
-            None,
+            // Entity-owned, no placed doodad.
+            false,
+            Some(entity),
+            Some((
+                root.to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(root),
+            )),
         );
     }
     // Last, so every `anchor_for` above is already registered in it.
@@ -1344,7 +1400,10 @@ mod tests {
         assert_eq!(published[0].bone, 3, "the BODY bone, not the item's bone 1");
         assert_eq!(
             published[0].seat,
-            crate::portrait::PortraitSeat::Rider(ATTACH + PIVOT),
+            crate::portrait::PortraitSeat::Rider {
+                origin: ATTACH,
+                pivot: PIVOT,
+            },
             "a rig-less rider's card carries attach + its own pivot",
         );
 
@@ -1470,8 +1529,8 @@ mod tests {
         );
     }
 
-    /// A Mod2x sheen reads no alpha, so it fades on its steady material while the shader lerps its
-    /// colour toward the blend identity by the tag alpha, the reference's preset-5 fade.
+    /// A Mod2x sheen reads no alpha, so it joins the ramp on its steady material and draws whole once
+    /// the ramp passes the cull.
     #[test]
     fn a_multiply_sheen_joins_the_wearers_ramp_on_its_steady_material() {
         const KIND: ItemModelKind = ItemModelKind::Weapon;
@@ -1547,7 +1606,7 @@ mod tests {
         assert_eq!(fm.blend, steady, "…whose 'twin' is the steady self");
         assert!(
             benilla_world::mesh_tag::alpha_of(tag.0) <= 1.0 / 63.0,
-            "…opening at tag alpha ≈ 0: the shader's identity-lerp makes it contribute nothing",
+            "…opening at tag alpha ≈ 0",
         );
     }
 
@@ -1738,6 +1797,645 @@ mod tests {
         assert_eq!(after[4], Some(shoulder_root), "the shoulders are untouched");
     }
 
+    /// A model with an attachment visibility track advances its own idle clock (`0x82e550` samples
+    /// each record at the bone state's sequence, `0x82e5a1`-`0x82e5ab` -> `0x82b280`), which the
+    /// parent's attachment pass drives (`0x82e608` -> `0x82e680`): a track that hides a glow slot
+    /// at t = 0 and shows it after half a second toggles the glow's emitters.
+    #[test]
+    fn an_items_attachment_track_follows_its_looping_idle_clock() {
+        use std::sync::Arc;
+
+        use bevy::animation::graph::AnimationGraph;
+        use bevy::animation::AnimationClip;
+        use bevy::asset::AssetPlugin;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::time::TimeUpdateStrategy;
+
+        use benilla_assets::materials::WowModelMaterial;
+        use benilla_assets::{AnimClip, ModelAnimations, PoseSource};
+
+        use crate::entities::spell_fx::{attach_effect_visuals, FxMaterials, FxTintAnims};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_asset::<WowModelMaterial>()
+            .init_resource::<FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<Assets<Mesh>>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        benilla_world::particles::add_particle_sim(&mut app);
+        app.add_systems(
+            PostUpdate,
+            (
+                bevy::animation::transition::advance_transitions,
+                bevy::animation::advance_animations,
+                bevy::animation::transition::expire_completed_transitions,
+            )
+                .chain()
+                .in_set(bevy::app::AnimationSystems),
+        );
+        let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+            benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+            Vec3::Y,
+        );
+        let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            benilla_world::view::WorldCamera,
+            looking,
+            GlobalTransform::from(looking),
+            frustum,
+            Camera::default(),
+            projection,
+        ));
+
+        let mut clip_asset = AnimationClip::default();
+        clip_asset.set_duration(1.0);
+        let clip_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(clip_asset);
+        let (graph, node) = AnimationGraph::from_clip(clip_handle);
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationGraph>>()
+            .add(graph);
+        let mut pose_src = PoseSource::default();
+        pose_src.set_node_seq(node, 0);
+        let track = benilla_formats::KeyAnim {
+            period: 1.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 0.0), (0.5, 1.0)],
+        };
+        let loops = benilla_formats::SeqLoops::new(vec![Some(track)]).expect("a loop");
+        let mut dm = empty_display();
+        dm.animations = Some(ModelAnimations {
+            graph: graph_handle,
+            clips: vec![AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node,
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: true,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Arc::new(pose_src),
+        });
+        dm.attachment_visibility =
+            Arc::new(benilla_formats::AttachmentVisibility::new(vec![Some(
+                loops,
+            )]));
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        displays.models.insert((7, ItemModelKind::Weapon), dm);
+        app.insert_resource(displays);
+
+        let bones = BoneAttach {
+            points: HashMap::from([(attach_id::HAND_RIGHT, (1u16, Vec3::ZERO))]),
+            markers: HashMap::new(),
+        };
+        let mut items = HeldItems::default();
+        items.slots[0] = Some(HeldSlot {
+            display: 7,
+            kind: ItemModelKind::Weapon,
+            attach: attach_id::HAND_RIGHT,
+            visual: NO_GLOW,
+        });
+        let wearer = app
+            .world_mut()
+            .spawn((items, bones, Transform::default()))
+            .id();
+        let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+        app.world_mut().entity_mut(wearer).insert(pose);
+        app.add_systems(Update, attach_held_items);
+        app.update();
+        let item_root = roots_of(&app, wearer)[0].expect("the item root");
+
+        let texture = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let emitter = benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(texture),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let mut fx_dm = empty_display();
+        fx_dm.emitters = vec![emitter];
+        let glow = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                GlobalTransform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut mats: ResMut<Assets<WowModelMaterial>>,
+                      mut tint: ResMut<FxTintAnims>,
+                      mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                      mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                      ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
+                      mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                    assert!(attach_effect_visuals(
+                        &mut commands,
+                        glow,
+                        &fx_dm,
+                        0.0,
+                        false,
+                        crate::entities::spell_fx::EffectHost {
+                            parent: Some(item_root),
+                            slot: Some(0),
+                            ..Default::default()
+                        },
+                        None,
+                        &mut FxMaterials {
+                            store: &mut mats,
+                            tint: &mut tint,
+                            uv: &mut uv,
+                            table: &mut table,
+                        },
+                        &ibps,
+                        &mut palettes,
+                        None,
+                    ));
+                },
+            )
+            .expect("the effect attach system runs");
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, With<benilla_world::particles::ParticleEmitter>>();
+        let glow_emitter = q.single(app.world()).expect("one glow emitter");
+
+        let mut saw_hidden = false;
+        let mut saw_shown = false;
+        for _ in 0..40 {
+            app.update();
+            let t = app.world().resource::<Time>().elapsed_secs();
+            let live = app
+                .world()
+                .get::<benilla_world::particles::ParticleEmitter>(glow_emitter)
+                .expect("the emitter")
+                .live();
+            if t <= 0.4 {
+                saw_hidden = true;
+                assert_eq!(live, 0, "hidden at t = {t}: the pool stays empty");
+            }
+            if (0.75..=0.95).contains(&t) {
+                saw_shown = true;
+                assert!(
+                    live > 0,
+                    "shown after 0.5 s at t = {t}: the emitter ticks ({live})"
+                );
+            }
+            if saw_shown {
+                break;
+            }
+        }
+        assert!(saw_hidden, "sampled the hidden half of the track");
+        assert!(saw_shown, "sampled the shown half of the track");
+    }
+
+    /// An attached child model is not posed and fires no keys while its wearer is outside the
+    /// scene animate list (`0x821b75`/`0x821b79` skip the top walk; only the parent's attachment
+    /// pass at `0x82e550` -> `0x82e608` -> `0x82e680` reaches it), while its sequence time stays
+    /// the scene clock minus the sequence start (`0x82f467`, `0x82f47c`-`0x82f4ab`). On re-link the
+    /// pose and attachment visibility track are at the scene-clock phase, so the shown half of the
+    /// 0.5 s-keyed track emits on the re-link frame.
+    #[test]
+    fn an_items_pose_holds_while_its_wearer_is_unlinked_and_resumes_on_the_scene_clock() {
+        use std::sync::Arc;
+
+        use bevy::animation::graph::AnimationGraph;
+        use bevy::animation::AnimationClip;
+        use bevy::asset::AssetPlugin;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::time::TimeUpdateStrategy;
+
+        use benilla_assets::materials::WowModelMaterial;
+        use benilla_assets::{
+            AnimClip, ModelAnimations, ModelSkeleton, PoseBone, PoseClip, PoseSource, PoseTrack,
+        };
+
+        use crate::creature_anim::AnimSoundEvent;
+        use crate::entities::spell_fx::{attach_effect_visuals, FxMaterials, FxTintAnims};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_asset::<WowModelMaterial>()
+            .init_asset::<benilla_assets::WmoModel>()
+            .init_resource::<FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::wmo_portal::ExteriorWindows>()
+            .init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<Assets<Mesh>>();
+        app.add_message::<AnimSoundEvent>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        benilla_world::particles::add_particle_sim(&mut app);
+        benilla_world::doodad_anim::add_doodad_gate(&mut app);
+        crate::scene_keys::plugin(&mut app);
+        app.configure_sets(
+            PostUpdate,
+            (
+                bevy::app::AnimationSystems,
+                benilla_world::schedule::SceneStep::Effects,
+            )
+                .chain(),
+        );
+        app.add_systems(
+            PostUpdate,
+            (
+                bevy::animation::transition::advance_transitions,
+                bevy::animation::advance_animations,
+                bevy::animation::transition::expire_completed_transitions,
+            )
+                .chain()
+                .in_set(bevy::app::AnimationSystems),
+        );
+        app.add_systems(
+            PostUpdate,
+            benilla_world::rig_anim::evaluate_rig_poses
+                .in_set(bevy::app::AnimationSystems)
+                .after(bevy::animation::transition::expire_completed_transitions),
+        );
+        // The world camera the scene culls read, at the origin facing WoW +X.
+        let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+            benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+            Vec3::Y,
+        );
+        let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            benilla_world::view::WorldCamera,
+            looking,
+            GlobalTransform::from(looking),
+            frustum,
+            Camera::default(),
+            projection,
+        ));
+
+        let mut clip_asset = AnimationClip::default();
+        clip_asset.set_duration(1.0);
+        let clip_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(clip_asset);
+        let (graph, node) = AnimationGraph::from_clip(clip_handle);
+        let graph_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AnimationGraph>>()
+            .add(graph);
+        let mut pose_src = PoseSource::default();
+        pose_src.set_node(node, 0, 0);
+        pose_src.set_node_seq(node, 0);
+        let mut pose_clip = PoseClip::default();
+        pose_clip.push(PoseBone {
+            bone: 0,
+            translation: PoseTrack::new(&[(0.0, Vec3::ZERO), (1.0, Vec3::X)]),
+            rotation: PoseTrack::default(),
+            scale: PoseTrack::default(),
+        });
+        pose_src.clips.push(pose_clip);
+        let skeleton = ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let track = benilla_formats::KeyAnim {
+            period: 1.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, 0.0), (0.5, 1.0)],
+        };
+        let loops = benilla_formats::SeqLoops::new(vec![Some(track)]).expect("a loop");
+        let mut dm = empty_display();
+        dm.skeleton = skeleton.clone();
+        dm.animations = Some(ModelAnimations {
+            graph: graph_handle,
+            clips: vec![AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                node,
+                looping: true,
+                duration: 1.0,
+                move_speed: 0.0,
+                blend_time: 0.0,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                arm_nodes: None,
+                upper_node: None,
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: true,
+            }],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Arc::new(pose_src),
+        });
+        dm.attachment_visibility =
+            Arc::new(benilla_formats::AttachmentVisibility::new(vec![Some(
+                loops,
+            )]));
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        displays.models.insert((7, ItemModelKind::Weapon), dm);
+        app.insert_resource(displays);
+
+        let bones = BoneAttach {
+            points: HashMap::from([(attach_id::HAND_RIGHT, (1u16, Vec3::ZERO))]),
+            markers: HashMap::new(),
+        };
+        let mut items = HeldItems::default();
+        items.slots[0] = Some(HeldSlot {
+            display: 7,
+            kind: ItemModelKind::Weapon,
+            attach: attach_id::HAND_RIGHT,
+            visual: NO_GLOW,
+        });
+        let at = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
+        let wearer = app
+            .world_mut()
+            .spawn((
+                items,
+                bones,
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+                benilla_world::scene_list::SceneBounds {
+                    bbox: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+                    radius: 0.5,
+                },
+                benilla_world::scene_list::MapLinkOrder(0),
+                benilla_world::scene_list::SceneAnimLinked::default(),
+            ))
+            .id();
+        let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+        app.world_mut().entity_mut(wearer).insert(pose);
+        app.add_systems(Update, attach_held_items);
+        app.update();
+        let item_root = roots_of(&app, wearer)[0].expect("the item root");
+        app.world_mut()
+            .entity_mut(item_root)
+            .insert(benilla_world::rig_anim::RigPose::new(item_root, &skeleton));
+
+        let texture = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let emitter = benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(texture),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let mut fx_dm = empty_display();
+        fx_dm.emitters = vec![emitter];
+        let glow = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                GlobalTransform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut mats: ResMut<Assets<WowModelMaterial>>,
+                      mut tint: ResMut<FxTintAnims>,
+                      mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                      mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                      ibps: Res<Assets<SkinnedMeshInverseBindposes>>,
+                      mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                    assert!(attach_effect_visuals(
+                        &mut commands,
+                        glow,
+                        &fx_dm,
+                        0.0,
+                        false,
+                        crate::entities::spell_fx::EffectHost {
+                            parent: Some(item_root),
+                            slot: Some(0),
+                            ..Default::default()
+                        },
+                        None,
+                        &mut FxMaterials {
+                            store: &mut mats,
+                            tint: &mut tint,
+                            uv: &mut uv,
+                            table: &mut table,
+                        },
+                        &ibps,
+                        &mut palettes,
+                        None,
+                    ));
+                },
+            )
+            .expect("the effect attach system runs");
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, With<benilla_world::particles::ParticleEmitter>>();
+        let glow_emitter = q.single(app.world()).expect("one glow emitter");
+
+        let clock = |app: &App| -> f32 {
+            let player = app
+                .world()
+                .get::<AnimationPlayer>(item_root)
+                .expect("the item player");
+            let mut playing = player.playing_animations();
+            let (_, anim) = playing.next().expect("the idle clip is armed");
+            assert!(playing.next().is_none(), "one clip on the item clock");
+            anim.seek_time()
+        };
+        let bone = |app: &App| -> Vec3 {
+            app.world()
+                .entity(item_root)
+                .get::<benilla_world::rig_anim::RigPose>()
+                .expect("the item pose")
+                .locals[0]
+                .translation
+        };
+        let pool = |app: &App| -> usize {
+            app.world()
+                .get::<benilla_world::particles::ParticleEmitter>(glow_emitter)
+                .expect("the emitter")
+                .live()
+        };
+        let parked = |app: &App, e: Entity| -> bool {
+            app.world()
+                .entity(e)
+                .contains::<benilla_world::rig_anim::AnimParked>()
+        };
+        let hidden = |app: &App, e: Entity| -> bool {
+            app.world().entity(e).get::<Visibility>() == Some(&Visibility::Hidden)
+        };
+
+        // Put the wearer behind the camera past the sorted-models reach; the culls stop it.
+        let move_wearer = |app: &mut App, at: [f32; 3]| {
+            let at = benilla_assets::coords::wow_to_bevy(at);
+            *app.world_mut().get_mut::<Transform>(wearer).unwrap() =
+                Transform::from_translation(at);
+            *app.world_mut().get_mut::<GlobalTransform>(wearer).unwrap() =
+                GlobalTransform::from_translation(at);
+        };
+        // One linked frame on the item clock (the spawn frame's delta is zero).
+        app.update();
+        let held = clock(&app);
+        assert!(
+            (0.05..0.35).contains(&held),
+            "a linked frame advanced the clock into the hidden half ({held})"
+        );
+        let held_bone = bone(&app);
+        assert!(
+            (held_bone.x - held).abs() < 1e-3,
+            "a linked frame posed the item at its clock ({held}): {held_bone:?}"
+        );
+        // Freeze the wearer in the hidden half: the culls unlink it. The item is not posed and
+        // emits nothing, while its clip clock stays on the scene time.
+        move_wearer(&mut app, [-40.0, 0.0, 0.0]);
+        for frame in 1..=5 {
+            app.update();
+            assert!(
+                !app.world()
+                    .get::<benilla_world::scene_list::SceneAnimLinked>(wearer)
+                    .unwrap()
+                    .0,
+                "the culls stop the wearer 40 yd behind the camera"
+            );
+            let expected = held + frame as f32 * 0.1;
+            assert!(
+                (clock(&app) - expected).abs() < 1e-3,
+                "an unlinked wearer keeps the item's clock on the scene time ({expected}): {}",
+                clock(&app)
+            );
+            assert_eq!(
+                bone(&app),
+                held_bone,
+                "an unlinked wearer holds the item's pose at {held_bone:?}"
+            );
+            assert!(
+                parked(&app, item_root),
+                "the attached child is pose-parked while its parent is unlinked"
+            );
+            assert!(
+                hidden(&app, item_root),
+                "an unlinked parent's item root is not drawn"
+            );
+            assert!(
+                hidden(&app, glow),
+                "an unlinked parent's glow root is not drawn"
+            );
+            assert_eq!(pool(&app), 0, "the unlinked child emits nothing");
+        }
+        // Re-link: the clock is at the scene-clock phase (held + 0.6 s), in the shown half of the
+        // 0.5 s-keyed track, so the pose is there and the glow emits on this frame.
+        move_wearer(&mut app, [40.0, 0.0, 0.0]);
+        app.update();
+        let back = clock(&app);
+        assert!(
+            (back - held - 0.6).abs() < 1e-3,
+            "re-linked, the clock is at the scene-clock phase ({held} -> {back})"
+        );
+        assert!(
+            !parked(&app, item_root),
+            "re-linked, the attached child is posed again"
+        );
+        assert!(
+            !hidden(&app, item_root),
+            "re-linked, the item root draws again"
+        );
+        assert!(
+            !hidden(&app, glow),
+            "re-linked at the shown phase, the glow root draws again"
+        );
+        let posed = bone(&app);
+        assert!(
+            (posed.x - back).abs() < 1e-3,
+            "re-linked, the pose samples the scene-clock phase ({back}): {posed:?}"
+        );
+        assert!(
+            pool(&app) > 0,
+            "the scene-clock phase is in the shown half, so the glow emits on the re-link frame"
+        );
+    }
+
     #[test]
     fn an_item_model_is_chained_to_its_wearer() {
         use benilla_world::model_fade::ParentModel;
@@ -1764,6 +2462,370 @@ mod tests {
                 .map(|p| p.0),
             Some(wearer),
             "…and a sheath swap elsewhere leaves that link alone"
+        );
+    }
+
+    /// A flexing ranged prop's ribbons read the item model's own bone state (`0x830785`-`0x83078f`
+    /// indexes the item model's bone-state array), so its trail follows the sequence its player
+    /// plays (BowPull/BowRelease) as its emitters do; a resting item stays on the Stand slot.
+    #[test]
+    fn a_flexing_ranged_props_ribbons_sample_the_items_own_sequence() {
+        fn attach(slot_idx: usize, attach: u16) -> (App, Entity) {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins);
+            app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            app.init_resource::<Assets<Mesh>>();
+            app.init_resource::<Assets<bevy::image::Image>>();
+            let mut displays = ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+            );
+            let mut dm = empty_display();
+            let mut p = part(false);
+            p.skinned_mesh = Some(skinned_handle());
+            dm.parts = Some(vec![p]);
+            dm.skeleton = benilla_assets::ModelSkeleton {
+                joints: vec![benilla_assets::ModelJoint {
+                    parent: -1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                }],
+                spine_bone: None,
+                head_bone: None,
+                wheel_bones: [None; 8],
+            };
+            dm.inverse_bindposes = Some(Handle::default());
+            dm.animations = Some(benilla_assets::ModelAnimations {
+                graph: Handle::default(),
+                clips: Vec::new(),
+                hand_close: [None, None],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: {
+                    let mut v = vec![0xffffu16; 162];
+                    v[0] = 0;
+                    v[crate::ranged_flex::BOW_RELEASE as usize] = 1;
+                    v
+                },
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: Default::default(),
+            });
+            let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
+            dm.ribbons = vec![benilla_assets::ModelRibbon {
+                def: benilla_formats::RibbonEmitterDef {
+                    bone: 0,
+                    priority_plane: 0,
+                    position: [0.0; 3],
+                    texture: None,
+                    blend: benilla_formats::ParticleBlend::Add,
+                    blend_mode: None,
+                    color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
+                    alpha: track(1.0),
+                    height_above: track(1.0),
+                    height_below: track(1.0),
+                    edges_per_second: 10.0,
+                    edge_lifetime: 0.5,
+                    gravity: 0.0,
+                    tile_rows: 1,
+                    tile_cols: 1,
+                    tex_slot: track(0.0),
+                    visible: None,
+                },
+                texture: Some(Handle::default()),
+                bone_pivot: [0.0; 3],
+                owner_reach: 0.0,
+                water_bound: (Vec3::ZERO, 0.0),
+            }];
+            displays.models.insert((7, ItemModelKind::Weapon), dm);
+            app.insert_resource(displays);
+
+            let bones = BoneAttach {
+                points: HashMap::from([(attach, (3u16, Vec3::ZERO))]),
+                markers: HashMap::new(),
+            };
+            let mut items = HeldItems::default();
+            items.slots[slot_idx] = Some(HeldSlot {
+                display: 7,
+                kind: ItemModelKind::Weapon,
+                attach,
+                visual: NO_GLOW,
+            });
+            let wearer = app
+                .world_mut()
+                .spawn((items, bones, Transform::default()))
+                .id();
+            let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+            app.world_mut().entity_mut(wearer).insert(pose);
+            app.add_systems(Update, attach_held_items);
+            app.update();
+            (app, wearer)
+        }
+
+        let (mut app, wearer) = attach(2, attach_id::HAND_RIGHT);
+        let prop = app
+            .world_mut()
+            .query::<(Entity, &crate::ranged_flex::RangedProp)>()
+            .iter(app.world())
+            .find(|(_, p)| p.owner == wearer)
+            .map(|(e, _)| e)
+            .expect("the ranged prop is marked");
+        let hosts: Vec<Option<Entity>> = app
+            .world_mut()
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(app.world())
+            .map(|t| t.seq_host())
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![Some(prop)],
+            "the flexing prop's ribbon reads the prop's own playing sequence"
+        );
+
+        let (mut app, _) = attach(0, attach_id::HAND_RIGHT);
+        let hosts: Vec<Option<Entity>> = app
+            .world_mut()
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(app.world())
+            .map(|t| t.seq_host())
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![None],
+            "a resting item's ribbon stays on the fixed Stand slot"
+        );
+    }
+
+    /// A flexing ranged prop's trail lights on the sequence the prop itself plays: the ribbon's
+    /// tracks read the item model's own bone state (`0x830785`-`0x83078f`) and `0x8307a0` samples
+    /// them there, so a trail keyed dark in Stand and lit in BowRelease commits edges while the
+    /// prop's player runs BowRelease, as the prop's emitters do.
+    #[test]
+    fn a_flexing_ranged_props_trail_lights_on_the_release_the_prop_plays() {
+        use bevy::animation::graph::{AnimationGraph, AnimationNodeIndex};
+        use bevy::animation::AnimationClip;
+        use bevy::asset::AssetPlugin;
+        use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+        use bevy::time::TimeUpdateStrategy;
+
+        use benilla_assets::materials::WowModelMaterial;
+
+        use crate::creature_anim::AnimSoundEvent;
+        use crate::entities::spell_fx::FxTintAnims;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_asset::<WowModelMaterial>()
+            .init_asset::<benilla_assets::WmoModel>()
+            .init_resource::<FxTintAnims>()
+            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+            .init_resource::<benilla_world::rig_palette::RigPalettes>()
+            .init_resource::<benilla_world::wmo_portal::ExteriorWindows>()
+            .init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>()
+            .init_resource::<Assets<Mesh>>();
+        app.add_message::<AnimSoundEvent>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(100),
+        ));
+        benilla_world::particles::add_particle_sim(&mut app);
+        benilla_world::doodad_anim::add_doodad_gate(&mut app);
+        app.add_plugins(benilla_world::ribbons::RibbonPlugin);
+        crate::scene_keys::plugin(&mut app);
+        // The world camera the scene culls read, at the origin facing WoW +X.
+        let looking = Transform::from_translation(Vec3::ZERO).looking_to(
+            benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
+            Vec3::Y,
+        );
+        let projection = Projection::Perspective(bevy::camera::PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 1.0,
+            near: 0.1,
+            far: 1000.0,
+            ..default()
+        });
+        let frustum = bevy::camera::primitives::Frustum::from_clip_from_world(
+            &(projection.get_clip_from_view() * GlobalTransform::from(looking).affine().inverse()),
+        );
+        app.world_mut().spawn((
+            benilla_world::view::WorldCamera,
+            looking,
+            GlobalTransform::from(looking),
+            frustum,
+            Camera::default(),
+            projection,
+        ));
+
+        // Stand in slot 0, BowRelease in slot 1.
+        let stand = AnimationNodeIndex::new(1);
+        let release = AnimationNodeIndex::new(2);
+        let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+            anim_id,
+            seq_index,
+            node,
+            looping: true,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            arm_nodes: None,
+            upper_node: None,
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: false,
+        };
+        let mut pose = benilla_assets::PoseSource::default();
+        pose.set_node_seq(stand, 0);
+        pose.set_node_seq(release, 1);
+        let texture = app
+            .world_mut()
+            .resource_mut::<Assets<bevy::image::Image>>()
+            .add(bevy::image::Image::default());
+        let mut dm = empty_display();
+        let mut p = part(false);
+        p.skinned_mesh = Some(skinned_handle());
+        dm.parts = Some(vec![p]);
+        dm.skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        dm.inverse_bindposes = Some(Handle::default());
+        dm.animations = Some(benilla_assets::ModelAnimations {
+            graph: Handle::default(),
+            clips: vec![
+                clip(0, stand, 0),
+                clip(crate::ranged_flex::BOW_RELEASE, release, 1),
+            ],
+            hand_close: [None, None],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: {
+                let mut v = vec![0xffffu16; 162];
+                v[0] = 0;
+                v[crate::ranged_flex::BOW_RELEASE as usize] = 1;
+                v
+            },
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: std::sync::Arc::new(pose),
+        });
+        let track = |v: f32| benilla_formats::RibbonTrack::constant(v);
+        dm.ribbons = vec![benilla_assets::ModelRibbon {
+            def: benilla_formats::RibbonEmitterDef {
+                bone: 0,
+                priority_plane: 0,
+                position: [0.0; 3],
+                texture: None,
+                blend: benilla_formats::ParticleBlend::Add,
+                blend_mode: None,
+                color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
+                alpha: track(1.0),
+                height_above: track(1.0),
+                height_below: track(1.0),
+                edges_per_second: 10.0,
+                edge_lifetime: 0.5,
+                gravity: 0.0,
+                tile_rows: 1,
+                tile_cols: 1,
+                tex_slot: track(0.0),
+                // Dark in Stand (slot 0), lit in BowRelease (slot 1).
+                visible: Some(benilla_formats::RibbonVisibility::new(HashMap::from([
+                    (0u16, vec![(0.0, false)]),
+                    (1u16, vec![(0.0, true)]),
+                ]))),
+            },
+            texture: Some(texture),
+            bone_pivot: [0.0; 3],
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+        }];
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        displays.models.insert((7, ItemModelKind::Weapon), dm);
+        app.insert_resource(displays);
+
+        let bones = BoneAttach {
+            points: HashMap::from([(attach_id::HAND_RIGHT, (3u16, Vec3::ZERO))]),
+            markers: HashMap::new(),
+        };
+        let mut items = HeldItems::default();
+        items.slots[2] = Some(HeldSlot {
+            display: 7,
+            kind: ItemModelKind::Weapon,
+            attach: attach_id::HAND_RIGHT,
+            visual: NO_GLOW,
+        });
+        let at = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
+        let wearer = app
+            .world_mut()
+            .spawn((
+                items,
+                bones,
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+                benilla_world::scene_list::SceneBounds {
+                    bbox: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+                    radius: 0.5,
+                },
+                benilla_world::scene_list::MapLinkOrder(0),
+                benilla_world::scene_list::SceneAnimLinked::default(),
+            ))
+            .id();
+        let rig = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+        app.world_mut().entity_mut(wearer).insert(rig);
+        app.add_systems(Update, attach_held_items);
+        app.update();
+
+        let prop = app
+            .world_mut()
+            .query::<(Entity, &crate::ranged_flex::RangedProp)>()
+            .iter(app.world())
+            .find(|(_, p)| p.owner == wearer)
+            .map(|(e, _)| e)
+            .expect("the ranged prop is marked");
+        // The prop's player runs BowRelease, as the body's `$BWR` key sets it.
+        {
+            let mut player = app
+                .world_mut()
+                .get_mut::<AnimationPlayer>(prop)
+                .expect("a flexing prop carries a player");
+            player.stop_all();
+            player.play(release).repeat().seek_to(0.1);
+        }
+        // Shown, as the visibility pass this app omits propagates it.
+        app.world_mut()
+            .entity_mut(prop)
+            .insert(Visibility::Inherited);
+        let trail = app
+            .world_mut()
+            .query_filtered::<Entity, With<benilla_world::ribbons::RibbonTrail>>()
+            .single(app.world())
+            .expect("one trail");
+        for _ in 0..4 {
+            app.update();
+        }
+        let edges = app
+            .world()
+            .get::<benilla_world::ribbons::RibbonTrail>(trail)
+            .expect("the trail")
+            .shape()
+            .1;
+        assert!(
+            edges > 0,
+            "the trail reads the prop's BowRelease slot, lit, not Stand's dark slot"
         );
     }
 }

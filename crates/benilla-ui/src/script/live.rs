@@ -302,6 +302,10 @@ pub trait LiveState {
         true
     }
 
+    /// Draw the object blips from `path`'s atlas (`SetBlipTexture`), the stock 8×2 cell layout at
+    /// whatever size the file is.
+    fn set_minimap_blips(&mut self, _path: &str) {}
+
     /// `GMTicketCategory.dbc`'s `(id, name)` rows in file order (`0x516aa0`); none without the table.
     fn gm_ticket_categories(&self) -> Vec<(u32, String)> {
         Vec::new()
@@ -443,6 +447,9 @@ pub trait LiveState {
     /// Re-dress our model's helm (or cloak) shown or hidden, as `ShowHelm` and `ShowCloak` do at
     /// the call ahead of the server's answer (`0x6e0e49`, `0x6dd10e`).
     fn dress_worn(&mut self, _cloak: bool, _show: bool) {}
+
+    /// Store `SetUIVisibility`'s flag (`0x517c3b`).
+    fn set_world_ui(&mut self, _shown: bool) {}
 
     /// Send `CMSG_SET_TAXI_BENCHMARK_MODE`, as `SetTaxiBenchmarkMode` does inside its call
     /// (`0x517b50`).
@@ -635,6 +642,16 @@ pub trait LiveState {
         _quest_id: u32,
         _get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<super::QuestTooltipRead> {
+        None
+    }
+
+    /// The logged quests in `rows` (id and log slot) that the held creature or GameObject `guid` counts for, each with its hit lines (`0x621ef7`-`0x622203`, `0x626ad0`-`0x626d4a`), formatted through `get`, each miss asked; `None` for no such object or where no view lends them.
+    fn tracked_quests(
+        &mut self,
+        _guid: u64,
+        _rows: &[(u32, u8)],
+        _get: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<super::TrackedQuests> {
         None
     }
 
@@ -1520,6 +1537,11 @@ pub trait LiveState {
     /// The icon of what macro `index` is bound to (`0x566ac0`), the inner `None` for neither a
     /// spell nor an item; `None` without a view.
     fn macro_icon(&self, _index: u32) -> Option<Option<String>> {
+        None
+    }
+
+    /// What macro `index`'s action tooltip shows (`0x630d20`); `None` without a view.
+    fn macro_tooltip(&self, _index: u32) -> Option<super::MacroTooltip> {
         None
     }
 
@@ -3088,6 +3110,8 @@ pub(crate) struct TestView {
     /// Held units' movement speeds and pitches, by guid.
     pub unit_speeds: std::collections::HashMap<u64, f32>,
     pub unit_pitches: std::collections::HashMap<u64, f32>,
+    /// What each macro's action tooltip shows, by 1-based macro index.
+    pub macro_tooltips: std::collections::HashMap<u32, super::MacroTooltip>,
     /// Macro spells `(name, subtext)` and items `(name, link)` by 1-based macro index.
     pub macro_spells: std::collections::HashMap<u32, (String, String)>,
     pub macro_items: std::collections::HashMap<u32, (String, String)>,
@@ -3219,6 +3243,8 @@ pub(crate) struct MinimapTestView {
     /// The masks asked for, in order, and whether a load fails.
     pub masks: Vec<String>,
     pub mask_fails: bool,
+    /// The blip atlases `SetBlipTexture` handed the view, in order.
+    pub blips: Vec<String>,
     /// The disc has no mask, as after `SetMaskTexture("")`.
     pub no_mask: bool,
     /// The live zoom indices the view holds, `None` for none.
@@ -3405,6 +3431,10 @@ impl LiveState for TestView {
     fn set_minimap_mask(&mut self, path: &str) -> bool {
         self.minimap.masks.push(path.to_string());
         !self.minimap.mask_fails
+    }
+
+    fn set_minimap_blips(&mut self, path: &str) {
+        self.minimap.blips.push(path.to_string());
     }
 
     fn current_map_record(&self) -> Option<super::MapRecordView> {
@@ -3787,6 +3817,10 @@ impl LiveState for TestView {
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
         self.unit_pitches.get(&guid).copied()
+    }
+
+    fn macro_tooltip(&self, index: u32) -> Option<super::MacroTooltip> {
+        self.macro_tooltips.get(&index).copied()
     }
 
     fn macro_spell(&self, index: u32) -> Option<Option<(String, String)>> {
@@ -4345,6 +4379,16 @@ impl LiveState for TestView {
             .get(&spell_id)
             .copied()
             .or_else(|| super::spellbook::stand_in_slot(spell_id).and_then(|s| s.cooldown))
+    }
+
+    fn item_spell_cooldown(
+        &self,
+        spell_id: u32,
+        _item_id: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        Some(self.cooldowns.get(&spell_id).copied())
     }
 
     fn spell_selected(&self, spell_id: u32) -> bool {

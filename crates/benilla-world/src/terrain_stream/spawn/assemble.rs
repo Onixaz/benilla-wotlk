@@ -16,6 +16,7 @@ use crate::mesh_tag::alpha_bits;
 use crate::model_fade::DoodadFade;
 use crate::model_render::{model_material, MaterialCache, ShadeSel};
 use crate::model_render::{ModelKind, ModelPart};
+use crate::vis_chain::VisChainOnly;
 use benilla_assets::materials::WowModelMaterial;
 
 /// What one placement's anim host armed, for the fx spawned beside its submeshes.
@@ -67,6 +68,8 @@ pub struct SpawnedModel {
     /// Index-parallel with `submeshes`: the batches the entity phase spawns (cards included),
     /// whether or not this call spawned them.
     pub entity_batches: Vec<bool>,
+    /// The transparent group its batches rank in, for its effects to join.
+    pub sort_group: u64,
 }
 
 /// Spawns a model's submeshes at `transform`. A transport's props pass a doodad-local `transform`
@@ -84,7 +87,7 @@ pub fn spawn_model_entities(
     object: &Arc<crate::interact::WorldObject>,
     // The MCSH terrain shade at the base; WMO group geometry and interior props ignore it.
     shade: ShadeSel,
-    // An interior M2 prop's SH-probe slot, carried in `MeshTag` on every batch, cards included.
+    // An interior M2 prop's probe slot, carried in `MeshTag` on every batch, cards included.
     interior_slot: Option<u16>,
     // The placement's draw-set gate, shared with its emitters, ribbons, lights and anim host: a
     // meshless prop's only verdict. `None` on the entity-hosted lane, as a mover has no baked
@@ -155,8 +158,26 @@ pub fn spawn_model_entities(
     let rig_root = host.as_ref().map(|h| h.root);
     // The root whose player arms the loader-idle chain, which the sequence-keyed consumers read.
     let arm = host.as_ref().and_then(|h| h.seq.map(|_| h.root));
+    // An emitter-, ribbon- or light-bearing placement with no anim host still gets a root the
+    // scene culls judge as every map doodad (`0x799a79` -> `0x799aab`/`0x799a8c`), so its effects
+    // tick and its lights link only while it is on the list.
+    let synthetic_root = (host.is_none()
+        && !dormant
+        && !entity_hosted
+        && m2.is_some_and(|(m, _)| {
+            !m.emitters.is_empty() || !m.ribbons.is_empty() || m.lights.iter().any(|l| l.spawns())
+        }))
+    .then(|| {
+        commands
+            .spawn((transform, Visibility::default()))
+            .vis_chain_only()
+            .id()
+    });
     if let Some(h) = &host {
         out.push(h.root);
+    }
+    if let Some(root) = synthetic_root {
+        out.push(root);
     }
     let mut skinned_meshes: Vec<Entity> = Vec::new();
     // The parts with a `SkinnedTwin`, which the lazy rig's wake promotes to skinned.
@@ -195,7 +216,7 @@ pub fn spawn_model_entities(
         // A billboard card culls by its `0x04` flag like any batch: the bone turns +X to the viewer
         // and the cull is GL_BACK/CCW, so a −X card is meant to go unseen.
         let two_sided = sub.two_sided;
-        // An interior M2 prop's batches carry its SH-probe slot, cards included: the reference
+        // An interior M2 prop's batches carry its probe slot, cards included: the reference
         // shades every batch of an object through one light node.
         let interior_probe = !is_wmo && interior_slot.is_some();
         // Only a non-card interior batch is steady; a card still fades with its lamp.
@@ -223,6 +244,7 @@ pub fn spawn_model_entities(
             sub.no_depth_test,
             sub.fog_policy,
             sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
+            sub.geometry.shadow,
             shade,
             batch_order,
             sub.uv_anim.as_ref(),
@@ -235,15 +257,13 @@ pub fn spawn_model_entities(
             light,
             seq_owner,
             crate::model_render::Stage2::of(sub),
+            crate::model_render::batch_alpha(sub.alpha_anim.as_ref()),
         );
-        // The fade's blend twin, the cutout itself when already blended or never fading. A multiply
-        // batch (Mod, Mod2x) keeps its cutout too: it reads no alpha, so the shader fades its
-        // colour toward the blend identity, the reference's preset-5 mechanism.
-        let blend = if steady_interior_prop
-            || matches!(
-                sub.blend,
-                ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
-            ) {
+        // The blend twin of the fade or of the batch's own partial alpha, the cutout itself when
+        // already blended or nothing makes it see-through. A multiply batch (Mod, Mod2x) keeps its
+        // cutout too: it reads no alpha, and draws whole until culled.
+        let own_alpha = sub.alpha_anim.is_some() || sub.geometry.always_transparent;
+        let blend = if !needs_twin(sub.blend, !steady_interior_prop, own_alpha) {
             cutout.clone()
         } else {
             // The source blend decides the twin's cutout: only AlphaKey alpha-tests while fading.
@@ -262,6 +282,7 @@ pub fn spawn_model_entities(
                 sub.no_depth_test,
                 sub.fog_policy,
                 sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
+                sub.geometry.shadow,
                 shade,
                 batch_order,
                 sub.uv_anim.as_ref(),
@@ -274,6 +295,7 @@ pub fn spawn_model_entities(
                 light,
                 seq_owner,
                 crate::model_render::Stage2::of(sub),
+                crate::model_render::batch_alpha(sub.alpha_anim.as_ref()),
             )
         };
         // One classification for the census tally and the diverts, so the two cannot drift.
@@ -289,8 +311,12 @@ pub fn spawn_model_entities(
                 // A projected batch stays an entity, for the `projectedTextures` gate.
                 || sub.geometry.sort.is_some_and(|s| s.projected),
             interior_prop: interior_probe,
+            // A batch the base material makes transparent at every alpha stays on the entity
+            // path, where its blend twin draws it in the transparent pass (`0x821f4c`).
             order_free: matches!(sub.blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-                && !sub.additive,
+                && !sub.additive
+                && !sub.geometry.always_transparent,
+            // An infinite size is WMO group geometry, which never fades.
             never_fade: !fade.size.is_finite(),
         };
         // A merged fader stays in the reference's fading state, the blend twin with per-vertex
@@ -357,6 +383,7 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
+                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -402,6 +429,7 @@ pub fn spawn_model_entities(
                             size: fade.size,
                             local_center,
                             radius: fade.radius,
+                            no_fade: fade.no_fade,
                             stat_mesh: stat_mesh.clone(),
                             aabb: *stat_aabb,
                             cutout: cutout.clone(),
@@ -458,6 +486,8 @@ pub fn spawn_model_entities(
             if crate::terrain_stream::merge::merge_enabled()
                 && !shared_geometry[batch_idx]
                 && class.merges()
+                // A blob is still scenery to the shadow maps (`ext_shadow::Scenery`).
+                && !sub.geometry.shadow.moves
                 // Faders merge only under `WOW_MERGE_FADERS=1`: a fader blob's depth write hides
                 // the per-entity faders behind its translucent pixels.
                 && (class.never_fade
@@ -637,8 +667,10 @@ pub fn spawn_model_entities(
                         size: fade.size,
                         local_center: Vec3::ZERO,
                         sphere: Some((fade.center, fade.radius)),
+                        no_fade: fade.no_fade,
                         cutout,
                         blend,
+                        always_transparent: sub.geometry.always_transparent,
                     },
                     probe: probe_slot.is_some(),
                     anim_mat: sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
@@ -739,7 +771,7 @@ pub fn spawn_model_entities(
         }
         // The scan marker, by the registration's own predicate, so `tick_anim_materials` visits
         // only marked parts. A batch whose colour alpha animates or dims gets its own sampler,
-        // which the visibility authority composes into the tag and the A ≤ 0 cull.
+        // which the visibility authority composes into the tag and the full-alpha floor skip.
         if sub.uv_anim.as_ref().is_some_and(|a| a.period > 0.0)
             || sub.rgb_anim.as_ref().is_some_and(|a| a.period > 0.0)
             || seq_owner.is_some()
@@ -759,14 +791,28 @@ pub fn spawn_model_entities(
                 .on_doodad_host(arm),
             );
         }
-        // `DoodadFade` lets the fade system drive the tag; a steady interior prop never fades.
-        if !steady_interior_prop {
+        // `DoodadFade` lets the fade system drive the tag; a steady interior prop never fades, but
+        // its batch blends while its own alpha is partial.
+        if steady_interior_prop {
+            if blend != cutout {
+                commands
+                    .entity(entity)
+                    .insert(crate::model_fade::AlphaTwin {
+                        steady: cutout,
+                        blend,
+                        zfill: None, // as for any placed doodad
+                        always_transparent: sub.geometry.always_transparent,
+                    });
+            }
+        } else {
             commands.entity(entity).insert(DoodadFade {
                 size: fade.size,
                 local_center: fade_center,
                 sphere: (!entity_hosted).then_some((fade.center, fade.radius)),
+                no_fade: fade.no_fade,
                 cutout,
                 blend,
+                always_transparent: sub.geometry.always_transparent,
             });
         }
         // A following card despawns with its owner and must stay a world root: keep it out.
@@ -812,9 +858,11 @@ pub fn spawn_model_entities(
             // loader's var-0 seed, the reference's two-stage load.
             window_hi: f32::NEG_INFINITY,
             anim_id: h.anim_id,
-            // Born parked: the spawn frame's default `Visibility` is not yet a verdict, so the
-            // first real one decides the slot.
+            // Born unlinked and undrawn: this frame's culls and draw gate decide the state.
+            linked: false,
+            kept: true,
             active: false,
+            drawn: false,
             parked_at: now,
             fade_out: None,
         });
@@ -842,11 +890,34 @@ pub fn spawn_model_entities(
         let anchors = h.finish(commands);
         PlacementHost { anchors, root, arm }
     });
+    let placement_host = placement_host.or_else(|| {
+        let root = synthetic_root?;
+        commands.entity(root).insert(DoodadAnimHost {
+            meshes: Vec::new(),
+            fade: fade.clone(),
+            clip: None,
+            armed_at: 0.0,
+            window_hi: f32::NEG_INFINITY,
+            anim_id: None,
+            linked: false,
+            kept: true,
+            active: false,
+            drawn: false,
+            parked_at: 0.0,
+            fade_out: None,
+        });
+        Some(PlacementHost {
+            anchors: Vec::new(),
+            root,
+            arm: None,
+        })
+    });
     SpawnedModel {
         entities: out,
         by_batch,
         host: placement_host,
         entity_batches,
+        sort_group,
     }
 }
 
@@ -885,8 +956,30 @@ fn shared_geometry(sections: &[Option<u16>]) -> Vec<bool> {
         .collect()
 }
 
+/// Whether a placed batch wants a blend twin beside its authored material: a solid one, whose
+/// placement `fades` with distance, or that is see-through of its own: its alpha can drop under 1, or
+/// its base material blends (`0x821f32`-`0x821f68`).
+fn needs_twin(blend: ModelBlend, fades: bool, own_alpha: bool) -> bool {
+    matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest) && (fades || own_alpha)
+}
+
 #[cfg(test)]
 mod tests {
+    /// A lit interior prop never fades, yet its solid batch blends at a partial alpha as any
+    /// other does; a batch that blends or multiplies is its own twin.
+    #[test]
+    fn an_interior_props_solid_batch_with_its_own_alpha_takes_a_twin() {
+        use super::{needs_twin, ModelBlend};
+        for solid in [ModelBlend::Opaque, ModelBlend::AlphaTest] {
+            assert!(needs_twin(solid, false, true), "{solid:?} indoors");
+            assert!(!needs_twin(solid, false, false), "{solid:?} at full alpha");
+            assert!(needs_twin(solid, true, false), "{solid:?} outdoors");
+        }
+        for own in [ModelBlend::Blend, ModelBlend::Mod, ModelBlend::Mod2x] {
+            assert!(!needs_twin(own, true, true), "{own:?}");
+        }
+    }
+
     use super::*;
 
     /// `World\critter\birds\Bird01.m2` (`benilla-extract animboundscan`): a 1.2 × 1.8 × 0.23 yd

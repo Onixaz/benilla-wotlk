@@ -189,9 +189,14 @@ pub(super) fn attach_item_glows(
                                 mesh: p.mesh.clone(),
                                 material: p.material.clone(),
                                 bone: glow.bone,
-                                seat: crate::portrait::PortraitSeat::Rider(seat + info.pivot),
+                                seat: crate::portrait::PortraitSeat::Rider {
+                                    origin: seat,
+                                    pivot: info.pivot,
+                                },
                                 kind: info.kind,
                                 attach: Some(glow.attach),
+                                loops: p.booth_loops(),
+                                sort: p.geometry.sort,
                                 twins: crate::portrait::BoothTwins {
                                     blend: p.fade_blend.clone(),
                                     zfill: p.zfill.clone(),
@@ -209,6 +214,8 @@ pub(super) fn attach_item_glows(
                                 bone: glow.bone,
                                 offset: seat,
                                 attach: Some(glow.attach),
+                                loops: p.booth_loops(),
+                                sort: p.geometry.sort,
                                 twins: crate::portrait::BoothTwins {
                                     blend: p.fade_blend.clone(),
                                     zfill: p.zfill.clone(),
@@ -236,7 +243,11 @@ pub(super) fn attach_item_glows(
                 false, // a weapon glow is never ground-anchored
                 // Chained to the item root and through it to the wearer, so it fades in with the
                 // body and dies with the weapon.
-                EffectHost { parent: Some(root) },
+                EffectHost {
+                    parent: Some(root),
+                    slot: Some(slot as u16),
+                    ..Default::default()
+                },
                 // Not armed by the kit player: no kit stage, the plain single-clip arm.
                 None,
                 &mut FxMaterials {

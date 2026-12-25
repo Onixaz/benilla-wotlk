@@ -44,8 +44,8 @@ const UI_MOUSE_BUTTONS: [(MouseButton, &str); 5] = [
     (MouseButton::Left, "LeftButton"),
     (MouseButton::Right, "RightButton"),
     (MouseButton::Middle, "MiddleButton"),
-    (MouseButton::Forward, "Button4"),
-    (MouseButton::Back, "Button5"),
+    (MouseButton::Back, "Button4"),
+    (MouseButton::Forward, "Button5"),
 ];
 
 /// One `OnMouseWheel` call per whole notch, `arg1 = ±1`, the fraction carried in `notches`: a
@@ -322,8 +322,8 @@ impl UiWalk {
             (0x1, MouseButton::Left),
             (0x2, MouseButton::Middle),
             (0x4, MouseButton::Right),
-            (0x8, MouseButton::Forward),
-            (0x10, MouseButton::Back),
+            (0x8, MouseButton::Back),
+            (0x10, MouseButton::Forward),
         ]
         .into_iter()
         .find(|&(b, _)| b == bit)

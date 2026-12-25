@@ -11,8 +11,8 @@ use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use super::prop_probes::MAX_PROP_PROBES;
-use super::{sh, WowLighting};
+use super::prop_probes::{MAX_PROP_PROBES, PROBE_ROWS};
+use super::WowLighting;
 use crate::dev_state::DebugState;
 use crate::ext_shadow::{shadow_value, ExtShadowQuality};
 use crate::view::ViewDistance;
@@ -23,11 +23,11 @@ use crate::view::WorldCamera;
 /// shader that binds the buffer (`wow_model`, `terrain`, `liquid`, `wdl`, `wow_effect`,
 /// `static_gx`) mirrors this row order as a prefix; keep them in sync.
 ///   0 light_ambient (w=the character ambient, a unit's ambient multiplier) · 1 light_diffuse
-///   (w=clamp on) · 2 light_sun (w=dir/SH enable) ·
+///   (w=clamp on) · 2 light_sun ·
 ///   3 light_spec (w=terrain shininess 20) · 4 fog_color (w=enable) ·
-///   5 fog_params (x=start y=end z=cutoff w=farclip) · 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b} ·
-///   12 sh_c16 · 13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean (the same) ·
-///   17 grade: `.x` the SIDN night fraction, `.yzw` the sun's SH DC at intensity 1 ·
+///   5 fog_params (x=start y=end z=cutoff w=farclip) · 6-11 unused · 12 shadow_mode (w=mode 5) ·
+///   13-14 water river {shallow,deep} (w=alpha) · 15-16 water ocean (the same) ·
+///   17 grade: `.x` the SIDN night fraction ·
 ///   18 wmo_fog_color · 19 wmo_fog_params (x=start y=end): the interior fog triple, read by
 ///      interior-tagged content in place of 4-5 ·
 ///   20 point_count (x = live entries, y = the horizon's far plane, read by `wdl`, z = the scene
@@ -49,11 +49,8 @@ struct LightStd430 {
 pub const LIGHT_HEADER_ROWS: usize = 21;
 
 /// Packs the model-lighting core from `(ambient, diffuse, sun_dir)` and leaves every other lane
-/// alone: rows 0-2, the SH block (6-11 and 12 `.xyz`, ambient in the DC `.w` lanes) and the sun's
-/// SH DC on 17 `.yzw`, the exterior M2 lane's light. The sun's bands are `Model2.bls`'s
-/// `E(n) = D·(3 + 16μ + 15μ²)/34`, μ = n·u toward the light, the interior lane's
-/// [`sh::prop_probe_coeffs`] fold: all linear in `D`, so a consumer scales each by the intensity
-/// (packed at 1). Producers call this and never copy the layout.
+/// alone: rows 0-2, the exterior M2 lane's light, its diffuse at intensity 1. Producers call this
+/// and never copy the layout.
 pub fn pack_model_core_rows(
     rows: &mut [[f32; 4]; LIGHT_HEADER_ROWS],
     ambient: [f32; 3],
@@ -62,23 +59,7 @@ pub fn pack_model_core_rows(
 ) {
     rows[0] = [ambient[0], ambient[1], ambient[2], 1.0]; // 0 light_ambient (w=character ambient 1)
     rows[1] = [diffuse[0], diffuse[1], diffuse[2], 1.0]; // 1 light_diffuse (w=clamp on)
-    rows[2] = [sun_dir.x, sun_dir.y, sun_dir.z, 1.0]; // 2 light_sun (w=dir/SH enable 1.0)
-    let sun = sh::prop_probe_coeffs([0.0; 3], &[(-sun_dir, diffuse)]);
-    // The sun folds at intensity 1 without ambient: ambient takes the DC lanes unscaled, and the
-    // fold's own DC moves to row 17 `.yzw`, where the shader scales it by the intensity.
-    for (i, row) in sun.iter().enumerate().take(6) {
-        rows[6 + i] = row.to_array(); // 6-8 sh_c10_{r,g,b} · 9-11 sh_c13_{r,g,b}
-    }
-    rows[6][3] = ambient[0]; // the DC lanes carry ambient alone
-    rows[7][3] = ambient[1];
-    rows[8][3] = ambient[2];
-    rows[12][0] = sun[6].x; // 12 sh_c16 xyz; .w is the receive's
-    rows[12][1] = sun[6].y;
-    rows[12][2] = sun[6].z;
-    // 17 `.yzw`: the sun's SH DC at intensity 1; `.x` (SIDN) is the scene's.
-    rows[17][1] = sun[0].w;
-    rows[17][2] = sun[1].w;
-    rows[17][3] = sun[2].w;
+    rows[2] = [sun_dir.x, sun_dir.y, sun_dir.z, 1.0]; // 2 light_sun
 }
 
 /// The reference commits a point light's diffuse raw, `colour × intensity × modelFade`, over-gamut
@@ -94,19 +75,59 @@ pub fn commit_raw(rgb: [f32; 3]) -> [f32; 3] {
 /// [`build_light_data`] keeps the lights nearest the camera.
 pub(super) const MAX_POINT_LIGHTS: usize = 256;
 
-/// Lights are packed only within this camera distance (yd): a light's effect ends at its 48 yd
+/// Lights are packed only within this camera distance (yd): a lamp reaches no farther than 48 yd
 /// range, a pool past 300 yd is sub-pixel and fogged, and the cap bounds the per-vertex walk.
 const POINT_PACK_RADIUS: f32 = 300.0;
 
-/// The rooms a point light belongs to: a WMO's MOLT fixture (the groups whose MOLR names it) or a
-/// prop's M2 light (the groups whose MODR names the prop). The reference admits a WMO's props only
-/// in frames the portal walk visits their group, so a culled room's torch registers no light;
-/// [`build_light_data`] drops the light while its rooms are culled. A newtype, since a bare
-/// [`crate::wmo_portal::WmoGroupVis`] would enlist the light in `apply_model_visibility`.
-#[derive(Component)]
-pub struct LightRooms(pub(crate) crate::wmo_portal::WmoGroupVis);
+/// A placed model's light's owner: its distance fade, and the model root the scene culls judge
+/// ([`crate::scene_list::ModelLinks`]), the one its emitters tick by. The light is in the scene in
+/// the frames that model is on the scene animate list ([`LightDrawn`]).
+#[derive(Component, Clone)]
+#[require(LightDrawn)]
+pub struct LightOwner {
+    pub(crate) fade: crate::particles::EmitterFade,
+    /// The placement's anim or cull root, a new one at each wake; `None` while the placement sleeps
+    /// past its fade distance, where 12340 links no model (`0x7999bc`, `0x791daf`).
+    pub(crate) root: Option<Entity>,
+}
 
-/// An authored point light (an M2 light, a WMO MOLT omni, a carried torch) as the packed table
+impl LightOwner {
+    /// The owner of a placed map or WMO doodad's lights.
+    pub(crate) fn placed(fade: crate::particles::EmitterFade, root: Option<Entity>) -> Self {
+        Self { fade, root }
+    }
+}
+
+/// Whether a gated light's owner ([`LightOwner`]) is in this frame's scene. The
+/// reference links an M2's lights into its scene light table in the model's update, run for each
+/// model on the scene's list (`0x821bfd`, `0x828b83`), which stamps each light with the frame (`0x828b9c`); its per-frame walk unlinks a
+/// light whose stamp is not this frame's (`0x81e548`, `0x8356f0`). So a light is in the table only
+/// in the frames its model is on the scene animate list, which the culls set for a model they keep
+/// and for one they leave out within 10 yd of the camera (`0x823f10`).
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LightDrawn(pub bool);
+
+/// Is a light in the scene light table? An ungated light (a carried torch, a server object's) always
+/// is; a gated one in the frames its owner is drawn.
+pub fn in_scene_table(gated: bool, drawn: bool) -> bool {
+    !gated || drawn
+}
+
+/// Sets [`LightDrawn`] on each gated light by whether its owner is in the scene this frame, by its
+/// root's place on the scene animate list ([`crate::scene_list::ModelLinks`]).
+pub(crate) fn mark_drawn_lights(
+    links: crate::scene_list::ModelLinks,
+    mut lights: Query<(Option<&LightOwner>, &mut LightDrawn), With<WorldPointLight>>,
+) {
+    for (owner, mut marked) in &mut lights {
+        // The model's update links its lights for each model on the list (`0x821bfd`,
+        // `0x828b83`).
+        let drawn = owner.is_none_or(|o| o.root.is_some_and(|r| links.linked(r)));
+        marked.set_if_neq(LightDrawn(drawn));
+    }
+}
+
+/// An authored point light (an M2 light, a carried torch) as the packed table
 /// reads it. Not a Bevy `PointLight`: nothing here reads clustered lights, and Bevy would run its
 /// light passes over every one each frame.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -115,7 +136,8 @@ pub struct WorldPointLight {
     pub color: [f32; 3],
     /// `4π × authored intensity`, the `PointLight` convention, which the packer's `/(4π)` undoes.
     pub intensity: f32,
-    /// The ≤3-nearest selection radius (yd).
+    /// The radius (yd) in which clutter takes the light; a model and the terrain have rules of their
+    /// own, in the shaders.
     pub range: f32,
 }
 
@@ -148,7 +170,8 @@ pub(super) fn register(app: &mut App) {
         // joint, so its `GlobalTransform` is this frame's only once `Propagate` has run.
         .add_systems(
             PostUpdate,
-            build_light_data
+            (mark_drawn_lights, build_light_data)
+                .chain()
                 // The render's lights (`0x4f8ea0`).
                 .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
@@ -158,10 +181,7 @@ pub(super) fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             // The render's light probes (`0x4f8ea0`).
-            super::prop_probes::publish_prop_probes
-                .in_set(crate::schedule::WorldWork::Render)
-                // Ahead of the palettes' census, which reports the table it publishes.
-                .before(crate::rig_palette::census_rig_palettes),
+            super::prop_probes::publish_prop_probes.in_set(crate::schedule::WorldWork::Render),
         );
     // A headless build (no GPU, `backends: None`), as the schedule tests use, has no render app.
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -190,7 +210,7 @@ pub fn new_shared_light_buffer(device: &RenderDevice) -> SharedLightBuffer {
 /// whole layout at each draw.
 pub fn light_blob_bytes() -> u64 {
     per_frame_blob_bytes()
-        + (7 * MAX_PROP_PROBES * 16) as u64
+        + (PROBE_ROWS * MAX_PROP_PROBES * 16) as u64
         + crate::rig_palette::palette_regions_bytes()
 }
 
@@ -211,9 +231,12 @@ fn build_light_data(
     quality: Option<Res<ExtShadowQuality>>,
     viewer: Option<Res<Viewer>>,
     cam: Query<&GlobalTransform, With<WorldCamera>>,
-    lights_q: Query<(&WorldPointLight, &GlobalTransform, Option<&LightRooms>)>,
-    // The per-frame portal PVS, for the rooms term.
-    portals: Query<&crate::wmo_portal::WmoPortalInstance>,
+    lights_q: Query<(
+        &WorldPointLight,
+        &GlobalTransform,
+        Option<&LightDrawn>,
+        Option<&crate::doodad_anim::LightAnimClock>,
+    )>,
     mut data: ResMut<WowLightData>,
     time: Res<Time>,
     mut last_dump: Local<f64>,
@@ -239,8 +262,7 @@ fn build_light_data(
     rows[15] = [os[0], os[1], os[2], osa]; // 15 water ocean shallow
     rows[16] = [od[0], od[1], od[2], oda]; // 16 water ocean deep
     rows[17][0] = l.sidn_night;
-    // Row 17 `.x` is the SIDN night fraction and `.yzw` the core packer's; 18/19 are the interior
-    // fog triple, 19.zw the terrain options, and 12.w mode 5.
+    // Row 17 `.x` is the SIDN night fraction; 18/19 are the interior fog triple, 19.zw the terrain options, and 12.w mode 5.
     rows[18] = [
         l.wmo_fog_color[0],
         l.wmo_fog_color[1],
@@ -253,7 +275,7 @@ fn build_light_data(
         if terrain.specular { 1.0 } else { 0.0 }, // 19.z Terrain Highlights
         if terrain.low_mip { 1.0 } else { 0.0 },  // 19.w Terrain Texture Low's half-size maps
     ];
-    // Rows 0-2, 6-12.xyz and 17.yzw: the model-light core.
+    // Rows 0-2: the model-light core.
     pack_model_core_rows(rows, l.ambient, l.diffuse, l.sun_dir);
     // Row 0 `.w`: the factor on a unit's ambient (`0x7c1968`); off-world blobs keep the 1.
     rows[0][3] = character_ambient.map_or(1.0, |c| c.factor);
@@ -263,21 +285,20 @@ fn build_light_data(
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
     let value = shadow_value(quality.map_or(0, |q| q.0));
     fresh.rows[12][3] = f32::from(value == 3);
-    if value == 1 {
+    if value > 0 {
         // The cutoff plane's height: 2 yd above the camera's target, else the camera (`0x79abbf`).
+        // The outdoor maps read it at modes 1 and 2, the indoor map at every mode.
         fresh.rows[5][2] = viewer.and_then(|v| v.at).map_or(cam_pos.y, |at| at.y + 2.0);
     }
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q
         .iter()
-        .filter(|(_, _, rooms)| {
-            // A culled room's light registers nothing in the reference ([`LightRooms`]); a light
-            // that names no rooms always passes.
-            crate::wmo_portal::room_admits(
-                rooms.map(|r| &r.0),
-                rooms.and_then(|r| portals.get(r.0.instance).ok()),
-            )
+        .filter(|(_, _, drawn, clock)| {
+            // A light its visibility hides is unlinked (`0x828aa8`), as is the light of a model
+            // not drawn this frame ([`LightDrawn`]).
+            clock.is_none_or(|c| c.visible())
+                && in_scene_table(drawn.is_some(), drawn.is_some_and(|d| d.0))
         })
-        .filter_map(|(pl, gt, _)| {
+        .filter_map(|(pl, gt, ..)| {
             let p = gt.translation();
             let d2 = p.distance_squared(cam_pos);
             (d2 < POINT_PACK_RADIUS * POINT_PACK_RADIUS).then(|| {
@@ -402,81 +423,6 @@ fn upload_light(
 mod tests {
     use super::*;
 
-    /// `wow_model.wgsl`'s exterior doodad and entity lane over the packed rows gives
-    /// `E = A + I·D·(4/17)(0.375 + 2μ + 1.875μ²)`: ambient never scales by the intensity I, and
-    /// every sun band scales by it once. `eval_sh_lane` mirrors the WGSL line for line, so a swap
-    /// in the shader shows only when the two are read side by side.
-    #[test]
-    fn the_sh_response_lane_matches_the_closed_form_at_every_intensity() {
-        // A committed Stormwind pair at minute ≈1185, from the reference's uploaded constants.
-        let ambient = [102.0 / 255.0, 97.0 / 255.0, 123.0 / 255.0];
-        let diffuse = [255.0 / 255.0, 112.0 / 255.0, 0.0];
-        let sun_dir = Vec3::new(0.31, -0.82, 0.48).normalize(); // travel dir; to-light = −this
-        let mut rows = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        pack_model_core_rows(&mut rows, ambient, diffuse, sun_dir);
-
-        /// The SH branch of `wow_model.wgsl`'s exterior lane, verbatim.
-        fn eval_sh_lane(rows: &[[f32; 4]; LIGHT_HEADER_ROWS], n: Vec3, intensity: f32) -> [f32; 3] {
-            let quad = [n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z];
-            let x2y2 = n.x * n.x - n.y * n.y;
-            let dot3 = |r: [f32; 4]| r[0] * n.x + r[1] * n.y + r[2] * n.z;
-            let dot4 =
-                |r: [f32; 4]| r[0] * quad[0] + r[1] * quad[1] + r[2] * quad[2] + r[3] * quad[3];
-            [0usize, 1, 2].map(|ch| {
-                // sh_c10_{r,g,b} = rows[6+ch] (.w = ambient) · sh_c13_{r,g,b} = rows[9+ch]
-                // sh_c16.xyz = rows[12][ch] · grade.yzw = rows[17][1+ch] (the sun's DC, at I=1)
-                rows[6 + ch][3]
-                    + rows[17][1 + ch] * intensity
-                    + intensity * (dot3(rows[6 + ch]) + dot4(rows[9 + ch]) + rows[12][ch] * x2y2)
-            })
-        }
-
-        let u = -sun_dir; // toward-light unit
-        let f = |mu: f32| (4.0 / 17.0) * (0.375 + 2.0 * mu + 1.875 * mu * mu);
-        // A side-on normal (μ = 0) and a mid-back one (μ ≈ −0.53, the lobe's negative dip).
-        let side = u.cross(Vec3::Y).normalize();
-        let mid_back = (u * -0.5333 + side * (1.0f32 - 0.5333 * 0.5333).sqrt()).normalize();
-        for (label, n) in [
-            ("facing", u),
-            ("away", -u),
-            ("side-on", side),
-            ("mid-back", mid_back),
-        ] {
-            for intensity in [0.5f32, 1.0, 2.5] {
-                let mu = n.dot(u);
-                let got = eval_sh_lane(&rows, n, intensity);
-                for ch in 0..3 {
-                    let want = ambient[ch] + intensity * diffuse[ch] * f(mu);
-                    assert!(
-                        (got[ch] - want).abs() < 1e-5,
-                        "{label} I={intensity} ch{ch}: got {} want {want}",
-                        got[ch]
-                    );
-                }
-            }
-        }
-        // At μ = 1 the lobe equals the FFP peak `A + D`, by the 16/17 accumulate scale.
-        let peak = eval_sh_lane(&rows, u, 1.0);
-        for ch in 0..3 {
-            let ffp_peak = ambient[ch] + diffuse[ch]; // ambient + D·max(N·L,0) at N·L = 1
-            assert!(
-                (peak[ch] - ffp_peak).abs() < 1e-5,
-                "peak ch{ch}: SH {} vs FFP {}",
-                peak[ch],
-                ffp_peak
-            );
-        }
-        // The mid-back dip goes below ambient, the reference's SH ringing; clamping per term
-        // instead of the sum would erase it.
-        let dip = eval_sh_lane(&rows, mid_back, 1.0);
-        assert!(
-            dip[0] < ambient[0],
-            "mid-back should dip below ambient: {} vs {}",
-            dip[0],
-            ambient[0]
-        );
-    }
-
     /// A held torch, authored `(0.467, 0.290, 0.133) × 3.0`, commits its raw product through the
     /// real packer, red 40% past white.
     #[test]
@@ -512,73 +458,84 @@ mod tests {
         assert!((rgb[2] - 0.4).abs() < 1e-4, "blue commits raw: {rgb:?}");
     }
 
-    /// The packed SH block gives `Model2.bls`'s `clamp01(A + D·I·(3 + 16μ + 15μ²)/34)` at each
-    /// intensity rung (2.5 lit, 1.0 mid-band, 0.5 MCSH-shadowed), with ambient in the DC lanes and
-    /// the sun's DC on `grade.yzw`.
+    /// A placed model's light is in the table only in the frames its model is drawn.
     #[test]
-    fn exterior_lane_reproduces_the_closed_form_at_every_intensity_rung() {
-        let ambient = [0.30, 0.32, 0.38];
-        let diffuse = [0.85, 0.70, 0.45];
-        let sun_dir = Vec3::new(0.3, -0.8, 0.52).normalize(); // travel dir; to-light = −sun_dir
-        let mut rows = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-        pack_model_core_rows(&mut rows, ambient, diffuse, sun_dir);
-        // The shader's exterior eval over the packed rows, per channel, at intensity `i`.
-        let eval = |n: Vec3, i: f32| -> [f32; 3] {
-            let quad = [n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z];
-            [0usize, 1, 2].map(|ch| {
-                let c10 = rows[6 + ch];
-                let c13 = rows[9 + ch];
-                let lin = c10[0] * n.x + c10[1] * n.y + c10[2] * n.z;
-                let q: f32 = (0..4).map(|k| c13[k] * quad[k]).sum::<f32>()
-                    + rows[12][ch] * (n.x * n.x - n.y * n.y);
-                (c10[3] + rows[17][1 + ch] * i + i * (lin + q)).clamp(0.0, 1.0)
-            })
+    fn a_model_light_is_in_the_table_while_its_model_is_drawn() {
+        let mut app = App::new();
+        app.init_resource::<WowLighting>()
+            .init_resource::<crate::dev_state::DebugState>()
+            .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<WowLightData>()
+            .init_resource::<Time>()
+            .add_systems(Update, build_light_data);
+        app.world_mut()
+            .spawn((crate::view::WorldCamera, GlobalTransform::IDENTITY));
+        let at = Vec3::new(0.0, 1.5, -5.0);
+        let lamp = app
+            .world_mut()
+            .spawn((
+                crate::terrain_stream::point_light([1.0, 0.8, 0.5], 1.0),
+                GlobalTransform::from_translation(at),
+                LightOwner::placed(crate::particles::EmitterFade::sphere(1.0, at), None),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().resource::<WowLightData>().0.rows[20][0],
+            0.0,
+            "a model never drawn lights nothing"
+        );
+        app.world_mut().entity_mut(lamp).insert(LightDrawn(true));
+        app.update();
+        assert_eq!(
+            app.world().resource::<WowLightData>().0.rows[20][0],
+            1.0,
+            "drawn, its light is in the table"
+        );
+        app.world_mut().entity_mut(lamp).insert(LightDrawn(false));
+        app.update();
+        assert_eq!(
+            app.world().resource::<WowLightData>().0.rows[20][0],
+            0.0,
+            "no longer drawn, its light leaves the table"
+        );
+    }
+
+    /// A model's light follows its root's place on the scene animate list (`0x821bfd`): linked, it
+    /// is in the table; stopped, it leaves; a sleeping placement, which has no root, lights nothing.
+    #[test]
+    fn a_model_light_follows_its_roots_animate_link() {
+        let mut app = App::new();
+        app.add_systems(Update, mark_drawn_lights);
+        let root = app
+            .world_mut()
+            .spawn(crate::scene_list::SceneAnimLinked(true))
+            .id();
+        let light = |app: &mut App, root: Option<Entity>| {
+            app.world_mut()
+                .spawn((
+                    crate::terrain_stream::point_light([1.0, 1.0, 1.0], 1.0),
+                    LightOwner::placed(
+                        crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
+                        root,
+                    ),
+                ))
+                .id()
         };
-        let u = -sun_dir; // toward-light
-        let side = u.cross(Vec3::Y).normalize();
-        for i in [2.5f32, 1.0, 0.5] {
-            for (n, mu, who) in [
-                (u, 1.0f32, "facing"),
-                (-u, -1.0, "away"),
-                (side, 0.0, "side"),
-            ] {
-                let b = (3.0 + 16.0 * mu + 15.0 * mu * mu) / 34.0;
-                let got = eval(n, i);
-                for ch in 0..3 {
-                    let want = (ambient[ch] + diffuse[ch] * i * b).clamp(0.0, 1.0);
-                    assert!(
-                        (got[ch] - want).abs() < 1e-5,
-                        "I={i} {who}: ch{ch} got {} want {want}",
-                        got[ch]
-                    );
-                }
-            }
-        }
-        // Over the back hemisphere the sun term never dips below the closed form's minimum,
-        // −0.0373·C·I at μ ≈ −0.53.
-        let zero_amb = {
-            let mut r = [[0.0f32; 4]; LIGHT_HEADER_ROWS];
-            pack_model_core_rows(&mut r, [0.0; 3], diffuse, sun_dir);
-            r
+        let lamp = light(&mut app, Some(root));
+        let asleep = light(&mut app, None);
+        let drawn = |app: &mut App| {
+            app.update();
+            [lamp, asleep].map(|e| app.world().get::<LightDrawn>(e).unwrap().0)
         };
-        let eval0 = |n: Vec3, i: f32| -> f32 {
-            let quad = [n.x * n.y, n.y * n.z, n.z * n.z, n.x * n.z];
-            let c10 = zero_amb[6];
-            let c13 = zero_amb[9];
-            let lin = c10[0] * n.x + c10[1] * n.y + c10[2] * n.z;
-            let q: f32 = (0..4).map(|k| c13[k] * quad[k]).sum::<f32>()
-                + zero_amb[12][0] * (n.x * n.x - n.y * n.y);
-            zero_amb[6][3] + zero_amb[17][1] * i + i * (lin + q)
-        };
-        for k in 0..=20 {
-            let mu = -1.0 + k as f32 / 20.0;
-            let n = (u * mu + side * (1.0 - mu * mu).sqrt()).normalize();
-            let floor = -0.0374 * diffuse[0] * 2.5;
-            assert!(
-                eval0(n, 2.5) >= floor,
-                "μ={mu}: ringing {} below the closed-form floor {floor}",
-                eval0(n, 2.5)
-            );
-        }
+        assert_eq!(drawn(&mut app), [true, false], "linked");
+        app.world_mut()
+            .entity_mut(root)
+            .insert(crate::scene_list::SceneAnimLinked(false));
+        assert_eq!(drawn(&mut app), [false, false], "stopped");
+        app.world_mut()
+            .entity_mut(root)
+            .insert(crate::scene_list::SceneAnimLinked(true));
+        assert_eq!(drawn(&mut app), [true, false], "linked again");
     }
 }

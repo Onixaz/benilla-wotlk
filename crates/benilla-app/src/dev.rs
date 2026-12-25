@@ -101,7 +101,13 @@ impl Plugin for DevToolsPlugin {
                 .add_plugins(crate::preflight::PreflightPlugin)
                 // A probe account's body gets vmangos `.cheat god` (damage stops at 1 hp) and GM
                 // mode off on every world entry; inert on any other account.
-                .add_plugins(crate::probe_shield::ProbeShieldPlugin);
+                .add_plugins(crate::probe_shield::ProbeShieldPlugin)
+                // The view-class census: a warning per live camera key the pipeline warm missed.
+                .add_plugins(crate::pipe_warm::census_systems)
+                // The warning on a player whose equipment stays unsettled.
+                .add_plugins(crate::entities::dev_systems)
+                // The mute chord and the panel's kit player.
+                .add_plugins(crate::sound::dev_systems);
         }
     }
 }
@@ -384,6 +390,35 @@ fn add_probes(app: &mut App, every: bool) {
             // `WOW_LIVE_FPS=<frames>`: samples frame times on a live run, then exits.
             if every || std::env::var("WOW_LIVE_FPS").is_ok() {
                 app.add_plugins(crate::capture::LiveFpsPlugin);
+            }
+            // The engine's own instruments, each gated by its variable.
+            app.add_plugins(benilla_world::instruments::InstrumentsPlugin { every });
+            // `WOW_PORTRAIT_TEST`, `WOW_CREATE_TEST`, `WOW_BOOTH_DUMP`, `WOW_BOOTH_LOG`: the model
+            // booths' instruments.
+            crate::portrait::instruments(app, every);
+            // `WOW_SOUND_PROBE`: the sound recorder's pump and its F9 marker.
+            if every || std::env::var_os("WOW_SOUND_PROBE").is_some() {
+                app.add_plugins(crate::sound::probe::plugin);
+            }
+            // `WOW_MM_PROBE=x,y,z`: a synthetic minimap slot for a server-less capture.
+            if every || std::env::var_os("WOW_MM_PROBE").is_some() {
+                app.add_plugins(crate::minimap::probe_widget_systems);
+            }
+            // `WOW_OCCLUSION_STATS=1`: per frame, the occlusion build's counts.
+            if every || std::env::var_os("WOW_OCCLUSION_STATS").is_some() {
+                app.add_plugins(crate::occlusion::stats_systems);
+            }
+            // `WOW_UI_COST=1`: the frame's UI material events.
+            if every || crate::ui_script::extract::ui_cost_enabled() {
+                app.add_plugins(crate::ui_pass::cost_systems);
+            }
+            // `WOW_LOGOUT_SMOKE=1`: the scripted logout and second entry.
+            if every || std::env::var_os("WOW_LOGOUT_SMOKE").is_some() {
+                app.add_plugins(crate::char_select::smoke_systems);
+            }
+            // Trace tag `pop` (`WOW_MOVE_TRACE`): the object index's size, once a second.
+            if every || benilla_assets::trace::enabled_for("pop") {
+                app.add_plugins(crate::net::population_systems);
             }
             // `WOW_PROBE_LOOK`, `WOW_PROBE_PITCH`, `WOW_PROBE_CAM`: each gated by its own
             // `from_env`, all ordered before `player::PlayerControlSet`.

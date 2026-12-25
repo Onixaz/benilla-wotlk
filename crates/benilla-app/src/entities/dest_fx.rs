@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{SpellGoTargets, SpellKitSound, SpellVisuals};
+use crate::creature_anim::{LoopHold, SpellGoTargets, SpellKitSound, SpellVisuals};
 use crate::net::{NetEntity, ObjectStore};
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
@@ -311,6 +311,8 @@ pub(super) fn arm_ground_effects(
                     entity: anchor,
                     kit_sound,
                     spell_id,
+                    kit_id: kit.id,
+                    hold: Some(LoopHold::State),
                 });
             }
         }

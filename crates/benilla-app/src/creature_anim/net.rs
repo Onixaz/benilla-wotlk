@@ -665,7 +665,7 @@ pub(super) fn on_title_earned(
     let (Ok(entity), Some(visuals)) = (me.single(), visuals) else {
         return;
     };
-    if let Some(begin) = super::spell_visual::title_earn_fx(&visuals, entity) {
+    if let Some(begin) = super::spell_visual::reputation_fx(&visuals, entity) {
         debug!("anim: title earned, the earn effect plays ({entity})");
         fx.write(begin);
     }

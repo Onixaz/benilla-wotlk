@@ -31,6 +31,7 @@ use crate::query_cache::QueryCache;
 /// | `0x20` | MORE_AUDIBLE, read by the exertion and injury sound group (`0x746b30`) |
 /// | `0x40` | SPELL_ATTACKABLE / no harmful vertex colouring |
 /// | `0x80` | INTERACT_WHILE_DEAD |
+/// | `0x2000000` | [`CASTS_NO_BLOB`] |
 /// | `0x10000000` | [`NEVER_SHEATHE`] |
 ///
 /// The names of `0x1`-`0x40` follow vmangos `CreatureDefines.h:146-152`.
@@ -53,6 +54,14 @@ pub(crate) mod type_flags {
 
     /// `0x800`: the creature fights mounted (`0x715f70`).
     pub(crate) const MOUNTED_COMBAT: u32 = 0x800;
+
+    /// `0x400000`: the unit head-links the map entity list (`0x743760` passes flag 8 to `0x7c0670`,
+    /// read through `0x715d90`) and links into every overlapping interior group (`0x7c2f80`).
+    pub(crate) const HEADS_MAP_ENTITY_LIST: u32 = 0x40_0000;
+
+    /// `0x2000000`: the unit's map entity is made without the blob shadow's flag (`0x715db0`, read
+    /// at `0x743863`).
+    pub(crate) const CASTS_NO_BLOB: u32 = 0x200_0000;
 
     /// `0x10000000`: the sheath setter `0x736d30` refuses a state change when no-send is 0
     /// (`0x736dde`-`0x736deb`), so a stand-state stow leaves its weapon drawn.
@@ -231,6 +240,10 @@ pub(crate) struct CreatureRecord {
     /// The template's health and power multipliers (`0x71b8d0`, `0x71b960`).
     pub(crate) health_modifier: f32,
     pub(crate) power_modifier: f32,
+    /// The entries a kill also counts for, 0 for none (`+0x1c`).
+    pub(crate) kill_credits: [u32; 2],
+    /// The quest items it can drop, up to the first 0 (`+0x40`).
+    pub(crate) quest_items: [u32; 6],
     /// `CreatureMovementInfo.dbc` id, the smooth-facing chase rate's row (`0x735f60`).
     pub(crate) movement_id: u32,
 }
@@ -878,6 +891,8 @@ pub(crate) mod net {
             civilian,
             racial_leader,
             modifiers,
+            kill_credits,
+            quest_items,
             movement_id,
         } = ev
         {
@@ -894,6 +909,7 @@ pub(crate) mod net {
                 civilian,
                 racial_leader,
                 (display_id, modifiers, movement_id),
+                (kill_credits, quest_items),
                 &mut names,
             );
             // The asking units' callback on the record (`0x72cde0`), its tooltip leg; a unit's lookup links none here, so it runs ahead of the list as before.
@@ -958,6 +974,7 @@ pub(crate) mod net {
         civilian: bool,
         racial_leader: bool,
         (display_id, (health_modifier, power_modifier), movement_id): (u32, (f32, f32), u32),
+        (kill_credits, quest_items): ([u32; 2], [u32; 6]),
         names: &mut NameCache,
     ) {
         names.insert_creature(
@@ -975,6 +992,8 @@ pub(crate) mod net {
                 display_id,
                 health_modifier,
                 power_modifier,
+                kill_credits,
+                quest_items,
                 movement_id,
             }),
         );

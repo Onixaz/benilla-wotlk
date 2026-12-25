@@ -7,7 +7,8 @@
 //! translucent.
 //!
 //! Deviation: the reference twins every translucent command, authored-blend glass included; here
-//! twins exist only during an instance alpha episode, so every steady-state look is untouched.
+//! twins exist only during an instance alpha episode, and on a unit's, an item's or an effect's solid
+//! batch whose own alpha is partial, so the authored-blend looks at rest are untouched.
 //!
 //! Deviation: Bevy sorts per entity, so twins lead by a fixed −8 yd sort bias
 //! ([`crate::model_render::ZFILL_SORT_BIAS`]) instead of by the instance's sort-key tie;
@@ -18,7 +19,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
-use crate::model_fade::FadeMaterials;
+use crate::model_fade::{AlphaTwin, FadeMaterials};
 
 /// On a fadeable part: its live twin, present exactly while the part draws translucent.
 #[derive(Component)]
@@ -37,33 +38,45 @@ type ZfillParts<'w, 's> = Query<
     's,
     (
         Entity,
-        &'static FadeMaterials,
+        Option<&'static FadeMaterials>,
+        Option<&'static AlphaTwin>,
         &'static MeshTag,
         &'static Mesh3d,
         Option<&'static ZfillTwin>,
         // A booth part's own render layer, which its twin must copy to prime the booth's view.
         Option<&'static RenderLayers>,
+        // The batch's own alpha, which its material can hold in place of the tag.
+        Option<&'static crate::doodad_anim::MatAnim>,
     ),
-    Without<ZfillTwinOf>,
+    (
+        Without<ZfillTwinOf>,
+        Or<(With<FadeMaterials>, With<AlphaTwin>)>,
+    ),
 >;
 
+#[allow(clippy::type_complexity)] // the part and twin queries, disjoint by marker
 pub(crate) fn sync_zfill_twins(
     mut commands: Commands,
     parts: ZfillParts,
-    mut twins: Query<(Entity, &ZfillTwinOf, &mut MeshTag, &mut Mesh3d), Without<FadeMaterials>>,
+    mut twins: Query<
+        (Entity, &ZfillTwinOf, &mut MeshTag, &mut Mesh3d),
+        (Without<FadeMaterials>, Without<AlphaTwin>),
+    >,
     parked: Query<
         (),
         (
-            With<FadeMaterials>,
+            Or<(With<FadeMaterials>, With<AlphaTwin>)>,
             With<crate::model_render::park::ParkedMesh>,
         ),
     >,
 ) {
-    for (part, fm, tag, mesh, twin, layers) in &parts {
-        let Some(mat) = fm.zfill.as_ref() else {
+    for (part, fm, own, tag, mesh, twin, layers, anim) in &parts {
+        let zfill = fm.map_or_else(|| own.and_then(|o| o.zfill.as_ref()), |f| f.zfill.as_ref());
+        let Some(mat) = zfill else {
             continue; // no-z-write, Mod or Mod2x batch: the reference's own twin gate
         };
-        let active = crate::mesh_tag::translucent(tag.0);
+        let active = crate::mesh_tag::translucent(tag.0)
+            || anim.is_some_and(|a| crate::model_render::is_partial_alpha(a.current));
         match twin {
             None if active => {
                 let mut twin = commands.spawn((
@@ -91,7 +104,7 @@ pub(crate) fn sync_zfill_twins(
     }
     for (twin, of, mut tag, mut mesh) in &mut twins {
         // Mirroring the part's tag and mesh keeps the rig slot right across a redress or reslot.
-        let Ok((_, _, ptag, pmesh, _, _)) = parts.get(of.0) else {
+        let Ok((_, _, _, ptag, pmesh, ..)) = parts.get(of.0) else {
             // A parked part has put its mesh down and draws nothing, so its twin goes with it, or
             // a body parked mid-fade keeps one per part; the unpark re-arms it if the fade runs on.
             if parked.contains(of.0) {
@@ -151,6 +164,8 @@ mod tests {
                     blend: Handle::default(),
                     bake_blend: None,
                     zfill: Some(Handle::default()),
+                    always_transparent: false,
+                    instance_alpha: 1.0,
                 },
                 MeshTag(crate::mesh_tag::with_alpha(0, 0.5)),
                 Mesh3d(Handle::default()),

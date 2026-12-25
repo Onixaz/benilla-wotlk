@@ -1,8 +1,8 @@
-//! Where interfaces come from: addon discovery under [`root`] and the load walk ([`Walk::load`]).
+//! Where interfaces come from: addon discovery under [`root`] and the load walk ([`AddonWalk`]).
 //! An [`Addon`] is a name, a parsed `.toc` and the [`Source`] its files come from. The core
 //! interface (the chain's own FrameXML) and benilla's layer (the compiled-in tree) are two more,
 //! but not for the lifecycle: they load outside the addon load
-//! ([`super::manifest::load_ingame_ui`]), get no `ADDON_LOADED` and have no registry row.
+//! ([`super::manifest::UiLoad`]), get no `ADDON_LOADED` and have no registry row.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,7 @@ use super::content;
 pub(crate) const LOAD_INSTRUCTION_BUDGET: u64 = 200_000_000;
 
 /// Where one interface's files come from.
+#[derive(Clone)]
 pub(super) enum Source {
     /// The layer's own files: the compiled-in tree, shadowed by `assets/ui` in a dev build.
     Builtin,
@@ -31,6 +32,7 @@ pub(super) enum Source {
 }
 
 /// One loadable interface: a name, its parsed manifest, and where its files come from.
+#[derive(Clone)]
 pub(super) struct Addon {
     /// The folder name (`"FrameXML"` for the core and `"benilla"` for the layer, which have no
     /// registry row): what the AddOn API keys on and what `ADDON_LOADED` carries.
@@ -126,9 +128,31 @@ impl Addon {
         }
     }
 
+    /// Load this addon's `.toc`-listed file at `index` as [`Addon::load`] does, reporting into
+    /// `toc`, the `.toc`'s load record: one file a call, so a load can stop between files.
+    /// `addon_table` is the load's private table ([`Addon::private_table`]), made once for all its
+    /// files.
+    fn load_file(
+        &self,
+        script: &UiScript,
+        index: usize,
+        toc: &mut Status,
+        addon_table: Option<&mlua::Table>,
+    ) -> Vec<String> {
+        let file = std::slice::from_ref(&self.toc.files[index]);
+        // A folder addon runs tainted; the core's and the chain's secure files carry no owner.
+        if matches!(self.source, Source::Dir(_)) {
+            return script.with_addon_owner(&self.name, || {
+                self.load_files_with(script, file, toc, addon_table)
+            });
+        }
+        self.load_files_with(script, file, toc, addon_table)
+    }
+
     /// Load this addon's `.toc`-listed files, in listed order, reporting into `toc`, the `.toc`'s
     /// load record. Each error is logged as it happens and also returned, tagged
     /// `"<Addon>/<file>: <error>"`, for the tests to assert empty.
+    #[cfg(test)]
     fn load(&self, script: &UiScript, toc: &mut Status) -> Vec<String> {
         // A folder addon runs tainted; the core's and the chain's secure files carry no owner.
         if matches!(self.source, Source::Dir(_)) {
@@ -155,13 +179,29 @@ impl Addon {
         files: &[String],
         toc: &mut Status,
     ) -> Vec<String> {
+        let addon_table = self.private_table(script);
+        self.load_files_with(script, files, toc, addon_table.as_ref())
+    }
+
+    /// One fresh private table for a real addon's load, shared by every `.lua` file the load runs
+    /// (`0x5f8200`); `None` for the core and benilla's layer, whose files get no varargs.
+    fn private_table(&self, script: &UiScript) -> Option<mlua::Table> {
+        self.is_real_addon()
+            .then(|| script.lua().create_table().expect("addon private table"))
+    }
+
+    /// [`Addon::load_files_into`] with the load's private table given, so a load run a file at a
+    /// time keeps one table across its files.
+    fn load_files_with(
+        &self,
+        script: &UiScript,
+        files: &[String],
+        toc: &mut Status,
+        addon_table: Option<&mlua::Table>,
+    ) -> Vec<String> {
         let mut failures = Vec::new();
         // The `<Include>` / `<Script file=>` provider; `read` is the sandbox.
         let provider = |req: &str| -> Option<Vec<u8>> { self.read(req) };
-        // One fresh private table shared by every `.lua` file in a real addon's load (`0x5f8200`).
-        let addon_table = self
-            .is_real_addon()
-            .then(|| script.lua().create_table().expect("addon private table"));
         for file in files {
             // Resolved once into the source's path space, for `read` and the loader alike.
             let path = benilla_ui::loader::join_ref(&self.prefix(), file);
@@ -185,7 +225,7 @@ impl Addon {
                 // What `<Script file=>` gets: one chunk in the one global state, in manifest order,
                 // as the addon load hands every listed file.
                 let chunk_name = self.chunk_name(file, &path);
-                let res = match addon_table.as_ref() {
+                let res = match addon_table {
                     Some(table) => {
                         script.run_chunk_named_with_addon(&bytes, &chunk_name, &self.name, table)
                     }
@@ -217,7 +257,7 @@ impl Addon {
             };
             // The loader resolves relative references against the document's own directory, and
             // names the file a raise came from.
-            let mut report = match addon_table.as_ref() {
+            let mut report = match addon_table {
                 Some(table) => benilla_ui::loader::load_in_addon(
                     script, &doc, &path, &provider, &self.name, table,
                 ),
@@ -731,91 +771,341 @@ pub(super) fn save_glue_addons(realm: &str, lists: &[benilla_ui::script::GlueAdd
 /// Load every discovered third-party addon at world entry (the UI init), returning every load error
 /// tagged by addon. `&mut` because each `ADDON_LOADED` fires ([`UiScript::fire_event`]) before the
 /// next addon's files run, as in the reference.
+#[cfg(test)]
 pub(super) fn load_third_party(
     script: &mut UiScript,
     identity: Option<&(String, String)>,
     roster: &[String],
     version_check: bool,
 ) -> Vec<String> {
-    let addons = discover();
-    // Registered even when empty: `GetNumAddOns()` must answer 0, not a previous session's list.
-    let mut infos: Vec<_> = addons.iter().map(info_for).collect();
-    // Chain rows read their files off the player's patch chain.
-    script.set_addon_chain_reader(Box::new(super::reference_ui::read));
-    // Each enable bit through the reference's query: the character's explicit row, else what the
-    // realm's other characters agree on, else the manifest's `## DefaultState`.
-    let store = EnableStore::load(
-        identity
-            .map(|(realm, _)| realm.as_str())
-            .unwrap_or_default(),
-        &store_nodes(identity, roster),
-    );
-    let character = identity.map(|(_, c)| c.as_str());
-    for (info, addon) in infos.iter_mut().zip(addons.iter()) {
-        info.enabled = store.enabled_for(&info.name, addon.toc.default_state(), character);
-    }
-    let disabled_names: HashSet<String> = infos
-        .iter()
-        .filter(|i| !i.enabled)
-        .map(|i| i.name.to_ascii_lowercase())
-        .collect();
-    script.register_addons(
-        infos,
-        root(),
-        crate::local_state::addon_saved_account_dir(),
-        identity.and_then(|(r, c)| crate::local_state::addon_saved_character_dir(r, c)),
-    );
-    // The verbs write through the character's own hash, so logout saves only what they changed.
-    script.set_addon_enable_hash(
-        character
-            .and_then(|c| store.node(c))
-            .cloned()
-            .unwrap_or_default(),
-    );
-    if addons.is_empty() {
-        return Vec::new();
-    }
-    info!(
-        "ui_script: {} addon(s) found: {}",
-        addons.len(),
-        addons
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let mut state = Walk {
-        disabled: disabled_names,
-        version_check,
-        ..Walk::default()
-    };
-    for addon in &addons {
-        // `## LoadOnDemand: 1` waits for `LoadAddOn`: the reference loads only records whose
-        // LoadOnDemand byte is 0.
-        if addon.toc.load_on_demand() {
-            info!(
-                "ui_script: {} is LoadOnDemand — not loaded (no LoadAddOn() yet)",
-                addon.name
-            );
-            continue;
-        }
-        // Re-armed per addon, so one runaway cannot fail every addon after it; a dependency
-        // chain loads under its dependent's arming, as in the harness's survey.
-        script.set_instruction_budget(LOAD_INSTRUCTION_BUDGET);
-        let _ = state.load(script, &addons, &addon.name);
-        let spent = script.instructions_used();
-        if spent > 1_000_000 {
-            // A heavy load gets a line: this counter is what the budget was chosen from.
-            info!(
-                "ui_script: {} spent {spent} VM instructions loading",
-                addon.name
-            );
-        }
-    }
-    state.failures
+    let mut walk = AddonWalk::plan(identity, roster, version_check);
+    walk.register(script);
+    while walk.step(script) {}
+    walk.into_failures()
 }
 
-/// The recursive load's bookkeeping, for [`Walk::load`].
+/// The addon load as a resumable walk, a file a [`AddonWalk::step`], so the in-game UI load can
+/// spread it over frames: the reference's TOC loader reports each file to the loading screen,
+/// which repaints from inside the load (`0x814340` -> `0x40af90` -> `0x40a920`). The order is
+/// [`AddonWalk::begin`]'s: dependencies depth first, as a recursion would take them.
+pub(super) struct AddonWalk {
+    addons: Vec<Addon>,
+    /// The registry rows, handed to the VM by [`AddonWalk::register`].
+    infos: Option<Vec<benilla_ui::script::AddOnInfo>>,
+    store: EnableStore,
+    /// The `(realm, character)` the walk was planned for.
+    identity: Option<(String, String)>,
+    state: Walk,
+    /// The next top-level addon, in directory order.
+    next: usize,
+    /// The addons being loaded, the outermost first: what a recursion's call stack would hold.
+    stack: Vec<Frame>,
+    /// Files run so far.
+    files_run: usize,
+    /// How the last top-level addon's load ended.
+    #[cfg(test)]
+    last: Option<Result<(), ()>>,
+}
+
+/// One addon of [`AddonWalk::stack`] and how far its load has got.
+struct Frame {
+    addon: usize,
+    stage: Stage,
+}
+
+/// An addon's load in [`Walk`]'s order.
+enum Stage {
+    /// Its optional dependencies, the next one's index.
+    Optional(usize),
+    /// Its required dependencies, the next one's index.
+    Required(usize),
+    /// Its `.toc` files, the next one's index, the `.toc`'s load record, and the load's private
+    /// table, shared by every one of its files (`0x5f8200`).
+    Files(usize, Status, Option<mlua::Table>),
+}
+
+/// What [`AddonWalk::begin`] made of a name.
+enum Begun {
+    /// Answered at once: loaded before, failed before, missing, disabled, out of date or a cycle.
+    Answered(Result<(), ()>),
+    /// Its load starts: a frame is on the stack.
+    Started,
+}
+
+impl AddonWalk {
+    /// Discover the addons and resolve each enable bit: no VM is touched.
+    pub(super) fn plan(
+        identity: Option<&(String, String)>,
+        roster: &[String],
+        version_check: bool,
+    ) -> Self {
+        let addons = discover();
+        // Registered even when empty: `GetNumAddOns()` must answer 0, not a previous session's
+        // list.
+        let mut infos: Vec<_> = addons.iter().map(info_for).collect();
+        // Each enable bit through the reference's query: the character's explicit row, else what
+        // the realm's other characters agree on, else the manifest's `## DefaultState`.
+        let store = EnableStore::load(
+            identity
+                .map(|(realm, _)| realm.as_str())
+                .unwrap_or_default(),
+            &store_nodes(identity, roster),
+        );
+        let character = identity.map(|(_, c)| c.as_str());
+        for (info, addon) in infos.iter_mut().zip(addons.iter()) {
+            info.enabled = store.enabled_for(&info.name, addon.toc.default_state(), character);
+        }
+        let disabled: HashSet<String> = infos
+            .iter()
+            .filter(|i| !i.enabled)
+            .map(|i| i.name.to_ascii_lowercase())
+            .collect();
+        Self {
+            addons,
+            infos: Some(infos),
+            store,
+            identity: identity.cloned(),
+            state: Walk {
+                disabled,
+                version_check,
+                ..Walk::default()
+            },
+            next: 0,
+            stack: Vec::new(),
+            files_run: 0,
+            #[cfg(test)]
+            last: None,
+        }
+    }
+
+    /// The files the walk is expected to run: every enabled, current, non-LoadOnDemand addon's.
+    /// An estimate for the loading bar: a failed dependency runs fewer.
+    pub(super) fn planned_files(&self) -> usize {
+        self.addons
+            .iter()
+            .filter(|a| {
+                !a.toc.load_on_demand()
+                    && !self.state.disabled.contains(&a.name.to_ascii_lowercase())
+                    && benilla_ui::script::addon_gate::version_reason(
+                        a.toc.interface_version(),
+                        self.state.version_check,
+                    )
+                    .is_none()
+            })
+            .map(|a| a.toc.files.len())
+            .sum()
+    }
+
+    /// Files run so far.
+    pub(super) fn files_run(&self) -> usize {
+        self.files_run
+    }
+
+    /// Hand the registry and the enable state to the VM, before any addon file runs.
+    pub(super) fn register(&mut self, script: &mut UiScript) {
+        // Chain rows read their files off the player's patch chain.
+        script.set_addon_chain_reader(Box::new(super::reference_ui::read));
+        script.register_addons(
+            self.infos.take().unwrap_or_default(),
+            root(),
+            crate::local_state::addon_saved_account_dir(),
+            self.identity
+                .as_ref()
+                .and_then(|(r, c)| crate::local_state::addon_saved_character_dir(r, c)),
+        );
+        // The verbs write through the character's own hash, so logout saves only what they changed.
+        script.set_addon_enable_hash(
+            self.identity
+                .as_ref()
+                .and_then(|(_, c)| self.store.node(c))
+                .cloned()
+                .unwrap_or_default(),
+        );
+        if self.addons.is_empty() {
+            return;
+        }
+        info!(
+            "ui_script: {} addon(s) found: {}",
+            self.addons.len(),
+            self.addons
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+
+    /// Run the walk up to its next file, and that file: `false` once every addon is done.
+    pub(super) fn step(&mut self, script: &mut UiScript) -> bool {
+        loop {
+            if self.stack.is_empty() && !self.start_next(script) {
+                return false;
+            }
+            if self.advance(script) {
+                return true;
+            }
+        }
+    }
+
+    /// One move of the innermost addon's load: `true` when it ran a file.
+    fn advance(&mut self, script: &mut UiScript) -> bool {
+        {
+            let Some(frame) = self.stack.last_mut() else {
+                return false;
+            };
+            let addon = &self.addons[frame.addon];
+            match &mut frame.stage {
+                // Optional dependencies first: a failure is ignored, a present one still loads
+                // first.
+                Stage::Optional(i) => {
+                    if let Some(dep) = addon
+                        .toc
+                        .optional_dependencies()
+                        .get(*i)
+                        .map(|d| d.to_string())
+                    {
+                        *i += 1;
+                        let _ = self.begin(script, &dep);
+                    } else {
+                        frame.stage = Stage::Required(0);
+                    }
+                }
+                // Hard dependencies: a failure aborts this addon and nothing else.
+                Stage::Required(i) => {
+                    if let Some(dep) = addon.toc.dependencies().get(*i).map(|d| d.to_string()) {
+                        *i += 1;
+                        if let Begun::Answered(Err(())) = self.begin(script, &dep) {
+                            self.block(script, &dep);
+                        }
+                    } else {
+                        self.state.loading.pop();
+                        frame.stage =
+                            Stage::Files(0, Status::default(), addon.private_table(script));
+                    }
+                }
+                Stage::Files(i, toc, addon_table) => {
+                    if *i < addon.toc.files.len() {
+                        let failures = addon.load_file(script, *i, toc, addon_table.as_ref());
+                        *i += 1;
+                        self.state.failures.extend(failures);
+                        self.files_run += 1;
+                        return true;
+                    }
+                    let toc = std::mem::take(toc);
+                    let index = frame.addon;
+                    self.state.finish(script, &self.addons[index], toc);
+                    self.complete(script, Ok(()));
+                }
+            }
+        }
+        false
+    }
+
+    /// Start the next top-level addon; `false` when none is left.
+    fn start_next(&mut self, script: &mut UiScript) -> bool {
+        while let Some(addon) = self.addons.get(self.next) {
+            self.next += 1;
+            // `## LoadOnDemand: 1` waits for `LoadAddOn`: the reference loads only records whose
+            // LoadOnDemand byte is 0.
+            if addon.toc.load_on_demand() {
+                info!(
+                    "ui_script: {} is LoadOnDemand — not loaded (no LoadAddOn() yet)",
+                    addon.name
+                );
+                continue;
+            }
+            // Re-armed per addon, so one runaway cannot fail every addon after it; a dependency
+            // chain loads under its dependent's arming, as in the harness's survey.
+            script.set_instruction_budget(LOAD_INSTRUCTION_BUDGET);
+            let name = addon.name.clone();
+            if let Begun::Started = self.begin(script, &name) {
+                return true;
+            }
+            self.log_spent(script, &name);
+        }
+        false
+    }
+
+    /// A heavy load gets a line: this counter is what the budget was chosen from.
+    fn log_spent(&self, script: &UiScript, name: &str) {
+        let spent = script.instructions_used();
+        if spent > 1_000_000 {
+            info!("ui_script: {name} spent {spent} VM instructions loading");
+        }
+    }
+
+    /// Begin one addon's load by name: [`Walk::check`], then its frame.
+    fn begin(&mut self, script: &mut UiScript, name: &str) -> Begun {
+        // Key on the addon's own spelling: a `.toc` may name a dependency in any case, and keying
+        // on the caller's would load the same addon twice.
+        let Some(index) = self
+            .addons
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(name))
+        else {
+            // Not installed: the caller decides whether that is fatal.
+            return Begun::Answered(Err(()));
+        };
+        match self.state.check(script, &self.addons[index]) {
+            Some(answer) => Begun::Answered(answer),
+            None => {
+                self.state.loading.push(self.addons[index].name.clone());
+                self.stack.push(Frame {
+                    addon: index,
+                    stage: Stage::Optional(0),
+                });
+                Begun::Started
+            }
+        }
+    }
+
+    /// The innermost addon's required dependency `dep` did not load: it fails.
+    fn block(&mut self, script: &mut UiScript, dep: &str) {
+        self.state.loading.pop();
+        let index = self.stack.last().expect("a blocked addon is loading").addon;
+        let name = self.addons[index].name.clone();
+        let e = format!("{name}: required dependency {dep} is missing or failed");
+        error!("ui_script: {e}");
+        // Retained for the player, who can usually fix it by installing the dependency.
+        script.report_load_failure(&e);
+        self.state.failures.push(e);
+        self.state.failed.insert(name);
+        self.complete(script, Err(()));
+    }
+
+    /// The innermost addon's load ended with `result`: its dependent takes it as a recursion's
+    /// return value, and a top-level addon's end logs its cost.
+    fn complete(&mut self, script: &mut UiScript, result: Result<(), ()>) {
+        let done = self.stack.pop().expect("a loading addon");
+        let Some(parent) = self.stack.last() else {
+            #[cfg(test)]
+            {
+                self.last = Some(result);
+            }
+            let name = self.addons[done.addon].name.clone();
+            self.log_spent(script, &name);
+            return;
+        };
+        // An optional dependency's answer is ignored; a required one's failure blocks its
+        // dependent.
+        if let (Stage::Required(i), Err(())) = (&parent.stage, result) {
+            let dep = self.addons[parent.addon]
+                .toc
+                .dependencies()
+                .get(i - 1)
+                .map(|d| d.to_string())
+                .unwrap_or_default();
+            self.block(script, &dep);
+        }
+    }
+
+    /// Every load error so far, tagged by addon.
+    pub(super) fn into_failures(self) -> Vec<String> {
+        self.state.failures
+    }
+}
+
+/// The walk's bookkeeping, for [`AddonWalk`].
 #[derive(Default)]
 struct Walk {
     loaded: HashSet<String>,
@@ -832,32 +1122,57 @@ struct Walk {
     version_check: bool,
 }
 
+#[cfg(test)]
 impl Walk {
-    /// Load one addon by name; `Err` means it did not load, which a hard dependent propagates. The
-    /// order is the addon load's: optional dependencies (failures ignored), required ones (a
-    /// failure aborts only this addon), the `.toc` files in order, `Bindings.xml`, the account then
-    /// per-character saved variables, then `ADDON_LOADED` (event 429), whose handlers see the
-    /// restored values. The reference then loads the addons whose `## LoadWith` names this one;
-    /// this walk does not.
+    /// Load one addon of `all` by name, its dependencies first; `Err` means it did not load.
     fn load(&mut self, script: &mut UiScript, all: &[Addon], name: &str) -> Result<(), ()> {
-        // Key on the addon's own spelling: a `.toc` may name a dependency in any case, and keying
-        // on the caller's would load the same addon twice.
-        let Some(addon) = all.iter().find(|a| a.name.eq_ignore_ascii_case(name)) else {
-            return Err(()); // not installed: the caller decides whether that is fatal
+        let mut walk = AddonWalk {
+            addons: all.to_vec(),
+            infos: None,
+            store: EnableStore::default(),
+            identity: None,
+            state: std::mem::take(self),
+            next: all.len(),
+            stack: Vec::new(),
+            files_run: 0,
+            last: None,
         };
+        let result = match walk.begin(script, name) {
+            Begun::Answered(answer) => answer,
+            Begun::Started => {
+                while !walk.stack.is_empty() {
+                    walk.advance(script);
+                }
+                walk.last.take().expect("the addon's load ended")
+            }
+        };
+        *self = walk.state;
+        result
+    }
+}
+
+impl Walk {
+    /// One addon's load, in the addon load's order: optional dependencies (failures ignored),
+    /// required ones (a failure aborts only this addon), the `.toc` files in order, `Bindings.xml`,
+    /// the account then per-character saved variables, then `ADDON_LOADED` (event 429), whose
+    /// handlers see the restored values. The reference then loads the addons whose `## LoadWith`
+    /// names this one; this walk does not.
+    ///
+    /// The checks ahead of a load: `Some` answers at once, `None` means the load goes ahead.
+    fn check(&mut self, script: &mut UiScript, addon: &Addon) -> Option<Result<(), ()>> {
         let key = addon.name.as_str();
         if self.loaded.contains(key) {
-            return Ok(());
+            return Some(Ok(()));
         }
         if self.failed.contains(key) {
-            return Err(());
+            return Some(Err(()));
         }
         // Disabled is the player's choice, not a failure: nothing is pushed to `failures`, and a
         // dependent still gets `Err` (the reference's `DEP_DISABLED`).
         if self.disabled.contains(&key.to_ascii_lowercase()) {
             info!("ui_script: {key} is disabled — not loaded");
             self.failed.insert(addon.name.clone());
-            return Err(());
+            return Some(Err(()));
         }
         // The version arm, the load gate's check 6 (`0x5f7f17`): after the enable state, before
         // the dependency loop. Not a failure either: the AddOns screens show it, and the Load out
@@ -872,7 +1187,7 @@ impl Walk {
                 benilla_ui::script::addon_gate::CLIENT_INTERFACE
             );
             self.failed.insert(addon.name.clone());
-            return Err(());
+            return Some(Err(()));
         }
         if self.loading.iter().any(|n| n == key) {
             let chain = self.loading.join(" → ");
@@ -881,42 +1196,17 @@ impl Walk {
             script.report_load_failure(&e);
             self.failures.push(e);
             self.failed.insert(addon.name.clone());
-            return Err(());
+            return Some(Err(()));
         }
-        self.loading.push(addon.name.clone());
+        None
+    }
 
-        // Optional dependencies first: a failure is ignored, a present one still loads first.
-        for dep in addon.toc.optional_dependencies() {
-            let _ = self.load(script, all, dep);
-        }
-        // Hard dependencies: a failure aborts this addon and nothing else.
-        let mut blocked = None;
-        for dep in addon.toc.dependencies() {
-            if self.load(script, all, dep).is_err() {
-                blocked = Some(dep.to_string());
-                break;
-            }
-        }
-
-        self.loading.pop();
-        if let Some(dep) = blocked {
-            let e = format!(
-                "{}: required dependency {dep} is missing or failed",
-                addon.name
-            );
-            error!("ui_script: {e}");
-            // Retained for the player, who can usually fix it by installing the dependency.
-            script.report_load_failure(&e);
-            self.failures.push(e);
-            self.failed.insert(addon.name.clone());
-            return Err(());
-        }
-
+    /// The end of one addon's load, after its files ran into `toc`: the records, `Bindings.xml`,
+    /// the saved variables, then `ADDON_LOADED`.
+    fn finish(&mut self, script: &mut UiScript, addon: &Addon, toc: Status) {
         // The add-on's record: its `.toc`'s under that banner, then its own banner, merged into the
         // UI load's.
         let debug = script.framexml_debug();
-        let mut toc = Status::default();
-        self.failures.extend(addon.load(script, &mut toc));
         let mut own = Status::default();
         let toc_path = status::addon_toc_path(&addon.name);
         toc.close_into(&mut own, debug, status::toc_banner(&toc_path));
@@ -951,7 +1241,6 @@ impl Walk {
         // first: the reference sets `[rec+0x18]`, so a handler's `IsAddOnLoaded` about itself is
         // true.
         script.fire_event("ADDON_LOADED", vec![ScriptValue::Str(addon.name.clone())]);
-        Ok(())
     }
 }
 

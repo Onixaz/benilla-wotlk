@@ -214,7 +214,7 @@ pub(super) struct Missile {
     off_path: bool,
     /// The copy's index among a motion's copies; only copy 0 floats a miss word (`0x703017`).
     index: u32,
-    /// The unit wearing the targeting kit, reaped when the flight ends (`0x6ff410`).
+    /// The unit owning the targeting kit, reaped when the flight ends (`0x6ff410`).
     targeting: Option<Targeting>,
     /// A motion script's last offset, turn and scale for the model (`0x700550`, `0x6feb20`).
     pose: Option<MotionPose>,
@@ -1356,22 +1356,26 @@ fn arm_targeting_kit(
 /// Hold column 22's kit at a flight's ground aim, on copy 0 alone (`0x702941`): its point models and
 /// its sound there, the area subset of a kit played at a point (`0x74547b`).
 fn arm_point_targeting_kit(
-    caster: Entity,
+    targeting: Targeting,
     spell_id: u32,
     (at, deck): (Vec3, Option<(Entity, Vec3)>),
-    kit_id: u32,
     commands: &mut Commands,
     out: &mut ArrivalOut,
-) -> Vec<Entity> {
+) -> (Option<Targeting>, Vec<Entity>) {
+    let Targeting {
+        unit: caster,
+        fade,
+        kit: kit_id,
+    } = targeting;
     let Some(visuals) = out.visuals.as_deref() else {
-        return Vec::new();
+        return Default::default();
     };
     let Some(kit) = visuals.0.kit(kit_id) else {
-        return Vec::new();
+        return Default::default();
     };
     // Only a unit caster plays it (`0x7028e3`).
     if !out.kinds.get(caster).is_ok_and(|n| is_unit_kind(n.kind)) {
-        return Vec::new();
+        return Default::default();
     }
     // The play is the caster's, so a beam spell's flag-0x1 kit waits for the beam to reach it with
     // its point (`0x72af60`).
@@ -1386,13 +1390,20 @@ fn arm_point_targeting_kit(
                 Some((at, deck)),
                 now,
             );
-            return Vec::new();
+            return Default::default();
         }
     }
     if let Some(kit_sound) = kit.sound {
-        out.kit
-            .sounds
-            .write(SpellKitSound::PlayAt { pos: at, kit_sound });
+        out.kit.sounds.write(SpellKitSound::PlayAt {
+            pos: at,
+            kit_sound,
+            hold: Some((
+                caster,
+                spell_id,
+                kit_id,
+                crate::creature_anim::LoopHold::Targeting(fade),
+            )),
+        });
     }
     // A point on a transport rides it through the caster (`0x702941`).
     let ride = deck.map(|(deck, local)| crate::transport::DeckRide {
@@ -1400,11 +1411,12 @@ fn arm_point_targeting_kit(
         local,
         source: caster,
     });
-    crate::creature_anim::area_kit_models(&visuals.0, kit)
+    let points = crate::creature_anim::area_kit_models(&visuals.0, kit)
         .map(|(path, attach, scale)| {
             super::dest_fx::spawn_held_point_fx(commands, path, at, ride, attach, scale)
         })
-        .collect()
+        .collect();
+    (kit.sound.map(|_| targeting), points)
 }
 
 /// Launch one queued GO from `launch`, per target and per motion copy (`0x7336b3`); `held`, the
@@ -1582,13 +1594,18 @@ fn launch_go(
             }
             _ => None,
         };
-        let mut targeting_points = match aim_at {
+        let (mut point_sound, mut targeting_points) = match aim_at {
             Aim::Ground(at) if shape.targeting_kit != 0 && arrive_in > 0.0 => {
                 let (caster, spell_id) = (go.spawn.caster, go.spawn.spell_id);
                 let at = (at, aim_deck);
-                arm_point_targeting_kit(caster, spell_id, at, shape.targeting_kit, commands, out)
+                let owner = Targeting {
+                    unit: caster,
+                    fade: fade_stamp(now),
+                    kit: shape.targeting_kit,
+                };
+                arm_point_targeting_kit(owner, spell_id, at, commands, out)
             }
-            _ => Vec::new(),
+            _ => Default::default(),
         };
         let reflect_outcome = match aim_at {
             Aim::Unit { target, .. } => go
@@ -1652,7 +1669,7 @@ fn launch_go(
                     .then(|| FaceMotion::new(launch, aim)),
                 off_path: false,
                 index,
-                targeting,
+                targeting: targeting.or(point_sound.take()),
                 pose: None,
                 kind,
                 reflect_outcome,
@@ -2335,6 +2352,8 @@ fn attach_item_glow(
             false,
             EffectHost {
                 parent: Some(missile),
+                slot: Some(slot as u16),
+                ..Default::default()
             },
             None,
             materials,
@@ -3805,6 +3824,7 @@ mod tests {
                 KIT,
                 VisualKit {
                     effect_slots: slots,
+                    sound: Some(77),
                     ..Default::default()
                 },
             )]),
@@ -3824,6 +3844,7 @@ mod tests {
         let at = Vec3::new(24.0, 0.0, 0.0);
         let mut spawn = ground_go(caster, at);
         spawn.shape.targeting_kit = KIT;
+        let spell = spawn.spell_id;
         app.world_mut().write_message(spawn);
         step(&mut app, 0.016);
         let held = |app: &mut App| -> Vec<Vec3> {
@@ -3834,7 +3855,24 @@ mod tests {
                 .collect()
         };
         assert_eq!(held(&mut app), vec![at], "the base slot alone, at the aim");
-        fly_out(&mut app);
+        let mut rig = crate::sound::LoopRig::new();
+        rig.take(
+            app.world_mut()
+                .resource_mut::<Messages<SpellKitSound>>()
+                .drain(),
+        );
+        assert_eq!(rig.live(), [(caster, 77, spell)]);
+        for _ in 0..200 {
+            step(&mut app, 0.02);
+            for clear in app
+                .world_mut()
+                .resource_mut::<Messages<crate::creature_anim::KitEffectClear>>()
+                .drain()
+            {
+                rig.end_flight(&clear);
+            }
+            assert_eq!(rig.live().is_empty(), held(&mut app).is_empty());
+        }
         assert!(held(&mut app).is_empty(), "reaped with the flight");
     }
 

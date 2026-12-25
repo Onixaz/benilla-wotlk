@@ -8,7 +8,10 @@ use benilla_wmo::{parse_wmo, Color, ParsedWmo, WmoGroup, WmoLiquid};
 
 use super::{find_wmo_chunk, parse_wmo_root, WmoRoot};
 use crate::liquid::{LiquidKind, LiquidMesh};
-use crate::models::{remap_submesh, ModelBlend, RenderSubmesh, WmoBatchClass};
+use crate::models::{
+    remap_submesh, Combiner, CombinerShader, FogPolicy, ModelBlend, RenderSubmesh, WmoBatchClass,
+    WmoEffect,
+};
 use crate::Chain;
 
 /// MLIQ grid spacing in yards, the reference's (`0x40855555`): the water and magma/slime kernels
@@ -174,6 +177,8 @@ fn class_nibble(id: u32) -> Option<u8> {
 /// which the reference copies to `grp+0x10` and `+0x2c`/`+0x30`.
 #[derive(Debug, Clone, Copy)]
 pub struct WmoGroupHeader {
+    /// MOGP `+0x00`, an offset into the root's MOGN group-name table.
+    pub name_offset: u32,
     /// `0x8` is exterior, the bit the portal flood defers on; `& 0x48 == 0` is interior.
     pub flags: u32,
     /// First index of this group's portals in [`super::WmoPortals::refs`].
@@ -202,6 +207,7 @@ pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
             .then(|| u32::from_le_bytes([mogp[i], mogp[i + 1], mogp[i + 2], mogp[i + 3]]))
     };
     Some(WmoGroupHeader {
+        name_offset: u32_at(0).unwrap_or(0),
         flags: u32::from_le_bytes([mogp[8], mogp[9], mogp[10], mogp[11]]),
         portal_ref_start: u16::from_le_bytes([mogp[0x24], mogp[0x25]]),
         portal_ref_count: u16::from_le_bytes([mogp[0x26], mogp[0x27]]),
@@ -215,37 +221,67 @@ pub fn wmo_group_header(group_bytes: &[u8]) -> Option<WmoGroupHeader> {
     })
 }
 
-/// An interior group's render triangles, per-vertex MOCV and per-triangle MOPY: the faces a game
-/// object's light attach down-rays, taking the hit's barycentric MOCV (floor 168, cap 96) as its
-/// light.
+/// A group's antiportal occluder segments (`0x007d81c0`): one per triangle (MOPY count, MOVI/MOVT
+/// order), the edge between the two vertices above the triangle's mean height, model space.
+pub fn wmo_group_antiportal_segments(group_bytes: &[u8]) -> Vec<([f32; 3], [f32; 3])> {
+    let Ok(ParsedWmo::Group(g)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
+        return Vec::new();
+    };
+    let tris = g.material_info.len().min(g.vertex_indices.len() / 3);
+    let mut out = Vec::new();
+    let mut above = [0usize; 2];
+    for ti in 0..tris {
+        let idx = &g.vertex_indices[ti * 3..ti * 3 + 3];
+        let (Some(a), Some(b), Some(c)) = (
+            g.vertex_positions.get(idx[0] as usize),
+            g.vertex_positions.get(idx[1] as usize),
+            g.vertex_positions.get(idx[2] as usize),
+        ) else {
+            continue;
+        };
+        let v = [[a.x, a.y, a.z], [b.x, b.y, b.z], [c.x, c.y, c.z]];
+        let mean = ((v[1][2] + v[2][2]) + v[0][2]) * (1.0f32 / 3.0f32);
+        let mut count = 0usize;
+        for (k, p) in v.iter().enumerate() {
+            if mean < p[2] {
+                if count < 2 {
+                    above[count] = k;
+                }
+                count += 1;
+            }
+        }
+        if count >= 2 {
+            out.push((v[above[0]], v[above[1]]));
+        }
+    }
+    out
+}
+
+/// An interior group's render triangles, per-vertex MOCV and per-triangle MOPY: the faces a unit's or
+/// a game object's light attach down-rays, taking the hit's barycentric MOCV (floor 168, cap 96) as
+/// its light.
 #[derive(Clone)]
 pub struct FootprintTris {
     /// Vertex positions, WMO model space.
     pub positions: Vec<[f32; 3]>,
     /// Triangle list in MOVI order; the MOPY vectors run parallel, one entry per triangle.
     pub indices: Vec<u16>,
-    /// Per-vertex MOCV RGB, kept as bytes because the floor/cap arithmetic is exact u8 fixed-point.
-    pub mocv: Vec<[u8; 3]>,
-    /// Per-triangle MOPY flags; `0x1` on the hit face selects the day/night exterior colours
-    /// instead of the MOCV sample.
+    /// Per-vertex MOCV RGBA as the group's load leaves it (`+0x108`), kept as bytes because the
+    /// floor/cap arithmetic is exact u8 fixed-point.
+    pub mocv: Vec<[u8; 4]>,
+    /// Per-triangle MOPY flags; `0x1` on the hit face lets the sample's alpha blend the light toward
+    /// the outdoors ([`Self::sample_light`]).
     pub mopy_flags: Vec<u8>,
-    /// Per-triangle MOPY material id, an index into the root's MOMT; the reference's footstep ray
-    /// reads it off the hit face. The on-disk `0xFF` non-index occurs only on faces
-    /// [`FOOTPRINT_REJECT`] drops; consumers still bounds-check.
-    pub mopy_material: Vec<u8>,
-    /// What the sampler does to the interpolated bytes: `clamp(scale·s + ambient)` per channel.
-    /// Under MOHD `0x2` the 3.3.5a sampler doubles the bake and adds the MOHD ambient (`0x7c82d8`);
-    /// otherwise this is ×1 + 0 over the unhalved bake, the 1.12-derived law.
-    pub sample_scale: u8,
+    /// The MOHD ambient the sampler adds under MOHD `0x2`, else black.
     pub sample_ambient: [u8; 3],
 }
 
 impl FootprintTris {
-    /// The light bytes for a barycentric sample `s` of [`Self::mocv`].
+    /// The light bytes for a barycentric sample `s` of [`Self::mocv`]: the sampler (`0x7c7fe0`)
+    /// doubles the bake, which the load halved, and adds the ambient, each channel held at 255.
     pub fn sample_light(&self, s: [u8; 3]) -> [u8; 3] {
         std::array::from_fn(|i| {
-            (u16::from(self.sample_scale) * u16::from(s[i]) + u16::from(self.sample_ambient[i]))
-                .min(255) as u8
+            (2 * u16::from(s[i]) + u16::from(self.sample_ambient[i])).min(255) as u8
         })
     }
 }
@@ -263,16 +299,10 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
     if group.flags & 0x48 != 0 || group.vertex_colors.len() != group.vertex_positions.len() {
         return None;
     }
-    // The 3.3.5a sampler reads the group's live MOCV, fixed up and faded; the 1.12-derived law
-    // samples the authored bytes.
-    let law = root.light_law();
-    let mocv: Vec<Color> = match law.unified {
-        Some(_) => fixed_colors(&group, group_bytes, root)?,
-        None => group.vertex_colors.clone(),
-    };
+    // The sampler reads the group's live MOCV, fixed up and faded, whatever MOHD `0x2` says.
+    let mocv = live_colors(&group, group_bytes, root)?;
     let mut indices = Vec::new();
     let mut mopy_flags = Vec::new();
-    let mut mopy_material = Vec::new();
     for (ti, tri) in group.vertex_indices.as_chunks::<3>().0.iter().enumerate() {
         let flags = group.material_info.get(ti).map_or(0, |m| m.flags);
         if flags & FOOTPRINT_REJECT != 0 {
@@ -280,7 +310,6 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
         }
         indices.extend_from_slice(tri);
         mopy_flags.push(flags);
-        mopy_material.push(group.material_info.get(ti).map_or(0xFF, |m| m.material_id));
     }
     Some(FootprintTris {
         positions: group
@@ -289,11 +318,9 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
             .map(|v| [v.x, v.y, v.z])
             .collect(),
         indices,
-        mocv: mocv.iter().map(|c| [c.r, c.g, c.b]).collect(),
+        mocv: mocv.iter().map(|c| [c.r, c.g, c.b, c.a]).collect(),
         mopy_flags,
-        mopy_material,
-        sample_scale: if law.unified.is_some() { 2 } else { 1 },
-        sample_ambient: law.unified.unwrap_or([0; 3]),
+        sample_ambient: root.light_law().unified.unwrap_or([0; 3]),
     })
 }
 
@@ -316,23 +343,9 @@ fn find_mogp_subchunk<'a>(group_bytes: &'a [u8], magic: &[u8; 4]) -> Option<&'a 
 }
 
 /// A group's MODR list, the MODD indices it owns: the reference creates one doodad per (index,
-/// group) from it, lit by that group's interior class and MOLR lights.
+/// group) from it, lit by that group's interior class.
 pub fn wmo_group_doodad_refs(group_bytes: &[u8]) -> Vec<u16> {
     find_mogp_subchunk(group_bytes, b"RDOM")
-        .map(|c| {
-            c.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|r| u16::from_le_bytes([r[0], r[1]]))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// A group's MOLR list, the MOLT lights its doodads receive; a group without one gives its doodads
-/// no point light at all.
-pub fn wmo_group_light_refs(group_bytes: &[u8]) -> Vec<u16> {
-    find_mogp_subchunk(group_bytes, b"RLOM")
         .map(|c| {
             c.as_chunks::<2>()
                 .0
@@ -470,143 +483,161 @@ fn build_wmo_liquid_mesh(
         liquid_type,
         // The body colour's MOMT index; MOMT is in the root, so the spawner resolves it.
         material_id: Some(lq.material_id),
+        height_range: None,
         kind,
     })
 }
 
-/// The bright-doorway fade's reach in yards: a vertex farther from every exterior portal keeps its
-/// bake.
-const DOORWAY_FADE_REACH: f32 = 6.666_666_5;
+/// What the doorway fade loses per yard from a portal (`0x9f23d4`): it reaches 6.67 yards.
+const DOORWAY_FADE_SLOPE: f32 = 0.15;
 
-/// The fade's per-yard slope, `t = 1 − 0.15·dist`.
-const DOORWAY_FADE_SLOPE: f64 = 0.15;
+/// A portal that would add this much or less adds nothing (`0x9e1134`).
+const DOORWAY_FADE_MIN: f32 = 0.001;
 
-/// The distance kernel's plane epsilon in yards: a vertex this close to a portal's plane, inside
-/// its outline, is at distance 0 and whitens outright.
-const PORTAL_PLANE_EPS: f32 = 1.0 / 6.0;
+/// A vertex this near a portal's plane, in yards, is tested against its outline where it is instead
+/// of straight across the plane (`0x9f1968`).
+const PORTAL_SNAP: f32 = 0.01;
 
-/// The reference's float-to-fixed bias: the f32 sum's bit pattern `>> 14` is the byte, never a
-/// numeric conversion.
-const FIXED_BIAS: f64 = 512.0;
+/// The grey a doorway fades the MOCV toward once the load has halved it (`0xa40594`).
+const DOORWAY_GREY: u8 = 127;
 
-/// Distance from a point to a portal polygon, the reference's kernel: 0 inside the outline within
-/// [`PORTAL_PLANE_EPS`] of the plane, else the nearest edge distance. The outline test matters:
-/// some portals are whole ceilings (Dire Maul's courtyard, 283×154 yd).
-fn portal_distance(p: [f32; 3], poly: &[[f32; 3]], plane: [f32; 4]) -> f32 {
-    let n = [plane[0], plane[1], plane[2]];
-    let pd = n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + plane[3];
-    let mut best = f32::MAX;
-    let mut inside = pd * pd < PORTAL_PLANE_EPS * PORTAL_PLANE_EPS;
-    let proj = [p[0] - n[0] * pd, p[1] - n[1] * pd, p[2] - n[2] * pd];
-    for i in 0..poly.len() {
-        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        let e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        // Outward edge test about the plane normal: a projection left of every edge is inside.
-        let out = [
-            e[1] * n[2] - e[2] * n[1],
-            e[2] * n[0] - e[0] * n[2],
-            e[0] * n[1] - e[1] * n[0],
-        ];
-        let w = [proj[0] - a[0], proj[1] - a[1], proj[2] - a[2]];
-        if out[0] * w[0] + out[1] * w[1] + out[2] * w[2] > 0.0 {
-            inside = false;
+/// One of a group's portals, as its fade reads it.
+struct Doorway<'a> {
+    corners: &'a [[f32; 3]],
+    plane: [f32; 4],
+    /// Whether the group is on the side its plane's normal points to.
+    front: bool,
+    /// Whether it leads to an exterior or exterior-lit group (MOGI `0x48`).
+    outdoors: bool,
+}
+
+/// Whether a portal's outline holds a point on its plane (`0x9830d0`): crossings counted with the
+/// normal's largest component (`0x9829b0`) dropped. A door's frame has vertices on the outline
+/// itself, so which axis counts and which comparisons take an equal value are the reference's.
+fn outline_holds(corners: &[[f32; 3]], plane: [f32; 4], p: [f32; 3]) -> bool {
+    let [nx, ny, nz] = [plane[0].abs(), plane[1].abs(), plane[2].abs()];
+    let (u, v) = if nx > ny && nx > nz {
+        (1, 2)
+    } else if nx <= ny && ny > nz {
+        (2, 0)
+    } else {
+        (0, 1)
+    };
+    let mut inside = false;
+    for (i, b) in corners.iter().enumerate() {
+        let a = corners[(i + corners.len() - 1) % corners.len()];
+        let over = b[v] >= p[v];
+        if (a[v] >= p[v]) != over
+            && ((b[u] - p[u]) * (a[v] - b[v]) <= (a[u] - b[u]) * (b[v] - p[v])) == over
+        {
+            inside = !inside;
         }
-        let wp = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    }
+    inside
+}
+
+/// Distance from a point to the nearest edge of a portal's outline (`0x984db0`).
+fn outline_distance(corners: &[[f32; 3]], p: [f32; 3]) -> f32 {
+    let mut best = f32::MAX;
+    for (i, b) in corners.iter().enumerate() {
+        let a = corners[(i + corners.len() - 1) % corners.len()];
+        let e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let w = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
         let len2 = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
         let t = if len2 > 0.0 {
-            ((wp[0] * e[0] + wp[1] * e[1] + wp[2] * e[2]) / len2).clamp(0.0, 1.0)
+            ((w[0] * e[0] + w[1] * e[1] + w[2] * e[2]) / len2).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let d = [wp[0] - e[0] * t, wp[1] - e[1] * t, wp[2] - e[2] * t];
+        let d = [w[0] - e[0] * t, w[1] - e[1] * t, w[2] - e[2] * t];
         best = best.min((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt());
     }
-    if inside {
-        0.0
-    } else {
-        best
+    best
+}
+
+impl Doorway<'_> {
+    /// How far a vertex of the group is from the portal: from its plane where it lies straight
+    /// across from the outline, negative beyond the plane (`0x7d7a84`), else from the nearest edge.
+    fn distance(&self, p: [f32; 3]) -> f32 {
+        let [nx, ny, nz, d] = self.plane;
+        let off = nx * p[0] + ny * p[1] + nz * p[2] + d;
+        let on_plane = if off.abs() < PORTAL_SNAP {
+            p
+        } else {
+            [p[0] - nx * off, p[1] - ny * off, p[2] - nz * off]
+        };
+        if !outline_holds(self.corners, self.plane, on_plane) {
+            outline_distance(self.corners, p)
+        } else if self.front {
+            off
+        } else {
+            -off
+        }
     }
 }
 
-/// One byte of the white-lerp: the bits of `(255 − ch)·t + ch + 512` as f32, `>> 14`.
-fn white_lerp_byte(ch: u8, t: f64) -> u8 {
-    let chf = f64::from(ch);
-    let s = ((255.0 - chf) * t + chf + FIXED_BIAS) as f32;
-    ((s.to_bits() >> 14) & 0xff) as u8
+/// How much of the outdoors reaches a vertex, 0 to 1 (`0x7d7900`-`0x7d7b78`): each doorway to the
+/// outdoors adds `1 − 0.15·distance`, all of it beyond its plane, and a doorway to another room
+/// within a yard keeps it all out.
+fn doorway_fade(p: [f32; 3], doorways: &[Doorway]) -> f32 {
+    let mut fade = 0.0_f32;
+    for doorway in doorways {
+        let distance = doorway.distance(p);
+        if doorway.outdoors {
+            let adds = 1.0 - distance.max(0.0) * DOORWAY_FADE_SLOPE;
+            if adds > DOORWAY_FADE_MIN {
+                fade += adds;
+            }
+        } else if distance.abs() < 1.0 {
+            return 0.0;
+        }
+    }
+    fade.min(1.0)
 }
 
-/// The reference's bright-doorway fade, run once per group in place over its MOCV before any draw;
-/// transition corridors are authored near-black and rely on it. Per vertex, `dist` is the nearest
-/// [`portal_distance`] over portals to exterior neighbours (`MOGI.flags & 0x48 != 0`): at 0 the
-/// vertex goes white-opaque, under [`DOORWAY_FADE_REACH`] with alpha 0 it is white-lerped by
-/// `t = 1 − 0.15·dist` with alpha `t·255`, else it is untouched. The MOPY pre-pass is gated on a
-/// static flag and a reference capture shows it unrun, so it is not run here.
-fn fix_color_vertex_alpha(
-    colors: &mut [Color],
-    group: &WmoGroup,
-    root: &WmoRoot,
-    header_refs: (u16, u16),
-) {
-    fade_doorway_vertices(colors, group, root, header_refs);
-}
-
-/// The fade's kernel over `colors`, a prefix of the group's vertices.
+/// The reference's doorway fade (`0x7d78c0`), run once per group in place over the MOCV of its
+/// TRANS-batch vertices (`colors`, a prefix of the group's vertices) before any draw. Each channel
+/// goes toward `grey` by the vertex's [`doorway_fade`], and the alpha becomes the fade itself, 0 away
+/// from every doorway, whatever was authored (`0x7d7be6`).
 fn fade_doorway_vertices(
     colors: &mut [Color],
     group: &WmoGroup,
     root: &WmoRoot,
     header_refs: (u16, u16),
+    grey: u8,
 ) {
     let portals = root.portals();
     let infos = root.group_infos();
     let (start, count) = (header_refs.0 as usize, header_refs.1 as usize);
-    // This group's portals whose far side is an exterior group.
-    let doors: Vec<(Vec<[f32; 3]>, [f32; 4])> = portals
+    let doorways: Vec<Doorway> = portals
         .refs
         .get(start..start + count)
         .unwrap_or(&[])
         .iter()
-        .filter(|r| infos.get(r.group as usize).is_some_and(|g| !g.interior))
-        .filter_map(|r| portals.infos.get(r.portal as usize))
-        .map(|info| {
-            let v = (0..info.count as usize)
-                .filter_map(|k| {
-                    portals
-                        .vertices
-                        .get(info.start_vertex as usize + k)
-                        .copied()
-                })
-                .collect();
-            (v, info.plane)
+        .filter_map(|r| {
+            let info = portals.infos.get(r.portal as usize)?;
+            let first = info.start_vertex as usize;
+            Some(Doorway {
+                corners: portals.vertices.get(first..first + info.count as usize)?,
+                plane: info.plane,
+                front: r.side == 1,
+                outdoors: !infos.get(r.group as usize)?.interior,
+            })
         })
-        .filter(|(v, _): &(Vec<[f32; 3]>, _)| v.len() >= 3)
         .collect();
-    if doors.is_empty() {
-        return;
-    }
-    for (i, c) in colors.iter_mut().enumerate() {
-        let Some(p) = group.vertex_positions.get(i) else {
-            continue;
+    for (c, p) in colors.iter_mut().zip(&group.vertex_positions) {
+        let fade = doorway_fade([p.x, p.y, p.z], &doorways);
+        // The reference stores an integer by the FPU's rounding, to the nearest and even on a tie.
+        let toward = |ch: u8| {
+            let ch = f32::from(ch);
+            ((f32::from(grey) - ch) * fade + ch).round_ties_even() as u8
         };
-        let p = [p.x, p.y, p.z];
-        let dist = doors
-            .iter()
-            .map(|(poly, plane)| portal_distance(p, poly, *plane))
-            .fold(f32::MAX, f32::min);
-        if dist == 0.0 {
-            *c = Color {
-                b: 0xff,
-                g: 0xff,
-                r: 0xff,
-                a: 0xff,
-            };
-        } else if dist < DOORWAY_FADE_REACH && c.a == 0 {
-            let t = 1.0 - f64::from(dist) * DOORWAY_FADE_SLOPE;
-            c.b = white_lerp_byte(c.b, t);
-            c.g = white_lerp_byte(c.g, t);
-            c.r = white_lerp_byte(c.r, t);
-            c.a = ((((t * 255.0) + FIXED_BIAS) as f32).to_bits() >> 14 & 0xff) as u8;
-        }
+        *c = Color {
+            r: toward(c.r),
+            g: toward(c.g),
+            b: toward(c.b),
+            a: (fade * 255.0).round_ties_even() as u8,
+        };
     }
 }
 
@@ -617,6 +648,14 @@ pub fn wmo_group_fixed_colors(group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<
     };
     let colors = fixed_colors(&group, group_bytes, root)?;
     Some(colors.iter().map(|c| [c.b, c.g, c.r, c.a]).collect())
+}
+
+/// Whether an antiportal group's batches draw. The group load turns its triangles into occluders
+/// and zeroes its INT and EXT batch counts (`0x7d81c0`, `0x7d82c9`). The classic drawer without
+/// MOCV loops to the EXT count (`0x7ac9c6`), so it draws none; the classic one with MOCV
+/// (`0x7acfef`) and the unified one loop over every batch.
+fn antiportal_draws(unified: bool, has_mocv: bool) -> bool {
+    unified || has_mocv
 }
 
 /// The group's MOCV as authored, BGRA.
@@ -678,26 +717,64 @@ fn trans_vertex_end(group: &WmoGroup, group_bytes: &[u8]) -> usize {
         .map_or(0, |b| usize::from(b.max_index) + 1)
 }
 
-/// The MOCV as the group draws it. The 1.12-derived law fades the authored bytes; under MOHD `0x2`
-/// the 3.3.5a load's fix-up runs first unless MOHD `0x8`, then the fade unless MOHD `0x1`, which in
-/// 3.3.5a walks the TRANS-batch vertices alone (`0x7d78c0`, up to the last one's `maxIndex`).
-fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
-    let mut colors = parallel_colors(group)?;
-    let refs =
-        wmo_group_header(group_bytes).map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count));
-    let law = root.light_law();
-    if law.unified.is_none() {
-        fix_color_vertex_alpha(&mut colors, group, root, refs);
-        return Some(colors);
+/// Zeroes the alpha of an INT batch's vertices below the TRANS end: the fix-up lifts by the alpha
+/// only past it (`0x7d73db`), so there the alpha is the doorway fade and no self-illumination.
+/// `globals` are the vertices' indices in the group.
+fn drop_trans_glow(colors: &mut [[f32; 4]], globals: &[u32], trans_end: usize) {
+    for (c, &g) in colors.iter_mut().zip(globals) {
+        if (g as usize) < trans_end {
+            c[3] = 0.0;
+        }
     }
+}
+
+/// The MOCV as 12340 holds it. The load runs the fix-up (`0x7d7380`) on every group with a MOCV
+/// unless MOHD `0x8` (`0x7d7d0c`), whatever MOHD `0x2` says, and the fade at the first draw unless
+/// MOHD `0x1` (`0x7d841d`, `0x7abf80`), walking the TRANS-batch vertices alone (`0x7d78c0`, up to the
+/// last one's `maxIndex`).
+fn live_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
+    let mut colors = parallel_colors(group)?;
+    let law = root.light_law();
     let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
     if law.mocv_fixup {
         fix_up_mocv(&mut colors, trans_end);
     }
     if law.doorway_fade {
-        fade_doorway_vertices(&mut colors[..trans_end], group, root, refs);
+        let refs = portal_refs(group_bytes);
+        fade_doorway_vertices(&mut colors[..trans_end], group, root, refs, DOORWAY_GREY);
     }
     Some(colors)
+}
+
+/// The group's portal reference range, `(start, count)`, from its header.
+fn portal_refs(group_bytes: &[u8]) -> (u16, u16) {
+    wmo_group_header(group_bytes).map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count))
+}
+
+/// The MOCV as the group draws it: [`live_colors`] under MOHD `0x2`. A root without it keeps its
+/// authored bytes here instead of the fix-up: its interior shader (`tex·MOCV·(1 + 4·MOCV.a)`) folds
+/// the fix-up and Mod2x together, so the fade runs on the authored bytes of its TRANS vertices,
+/// toward twice the grey, where 12340 halves, fades and then doubles.
+fn fixed_colors(group: &WmoGroup, group_bytes: &[u8], root: &WmoRoot) -> Option<Vec<Color>> {
+    let law = root.light_law();
+    if law.unified.is_some() {
+        return live_colors(group, group_bytes, root);
+    }
+    let mut colors = parallel_colors(group)?;
+    let trans_end = trans_vertex_end(group, group_bytes).min(colors.len());
+    if law.doorway_fade {
+        let refs = portal_refs(group_bytes);
+        let grey = 2 * DOORWAY_GREY;
+        fade_doorway_vertices(&mut colors[..trans_end], group, root, refs, grey);
+    }
+    Some(colors)
+}
+
+/// Whether texture 1 repeats in U and V: MOMT flag `0x40` clamps U and `0x80` V. All three drawers
+/// set it (`0x7a959c`, `0x7ac949`, `0x7acc14`) through `0x685d40`, whose bits GL reads as
+/// REPEAT or CLAMP_TO_EDGE (`0x69d66e`).
+fn texture1_wrap(flags: u32) -> (bool, bool) {
+    (flags & 0x40 == 0, flags & 0x80 == 0)
 }
 
 /// Build one group's render submeshes against `root`; empty if the bytes are not a group.
@@ -705,16 +782,24 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
     let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
         return Ok(Vec::new());
     };
-    // The reference fades once per group, gated on its `+0xbc` done-byte; a group loads once, so
-    // the load is the gate.
+    // The reference fades once per group, gated on its done bit `+0x198 & 2` (`0x7abf80`); a group
+    // loads once, so the load is the gate.
     let colors = fixed_colors(&group, group_bytes, root).unwrap_or_default();
+    let trans_end = trans_vertex_end(&group, group_bytes);
     let law = root.light_law();
+    let mogp = find_wmo_chunk(group_bytes, b"PGOM");
+    let antiportal = mogp
+        .and_then(|m| m.first_chunk::<4>())
+        .is_some_and(|name| root.is_antiportal(u32::from_le_bytes(*name)));
+    if antiportal && !antiportal_draws(law.unified.is_some(), !group.vertex_colors.is_empty()) {
+        return Ok(Vec::new());
+    }
     let ParsedWmo::Root(root) = &root.parsed else {
         anyhow::bail!("WmoRoot is not a root");
     };
     // MOGP `+0x28`/`+0x2a`: MOBA batches run TRANS, then INT, then EXT, the class deciding an
     // interior group's lighting; a short header reads all EXT.
-    let (trans_n, int_n) = find_wmo_chunk(group_bytes, b"PGOM")
+    let (trans_n, int_n) = mogp
         .filter(|m| m.len() >= 0x2c)
         .map_or((0usize, 0usize), |m| {
             (
@@ -722,6 +807,8 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 u16::from_le_bytes([m[0x2a], m[0x2b]]) as usize,
             )
         });
+    // An antiportal's INT count is zeroed too, so its INT batches draw as EXT.
+    let int_n = if antiportal { 0 } else { int_n };
     let mut out = Vec::new();
     {
         let has_normals = group.vertex_normals.len() == group.vertex_positions.len();
@@ -776,15 +863,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 .and_then(|i| root.textures.get(i as usize))
                 .cloned()
                 .filter(|s| !s.is_empty());
-            let blend = match material.map(|m| m.blend_mode) {
-                Some(0) | None => ModelBlend::Opaque,
-                Some(1) => ModelBlend::AlphaTest,
-                // `MOMT.blendMode` indexes the device blend directly, no M2 remap: 4 is Mod
-                // (DST_COLOR/ZERO), 5 Mod2x (DST_COLOR/SRC_COLOR).
-                Some(4) => ModelBlend::Mod,
-                Some(5) => ModelBlend::Mod2x,
-                Some(_) => ModelBlend::Blend,
-            };
+            let (blend, additive) = wmo_blend(material.map_or(0, |m| m.blend_mode));
             // MOMT flags: UNLIT `0x01` draws an exterior batch fullbright and is ignored by the
             // interior drawer; SIDN `0x10` adds the night-glow colour inside the lit sum; WINDOW
             // `0x20` gives an interior batch the brighter midpoint light.
@@ -795,7 +874,7 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
             // UNCULLED `0x04`: without it the reference back-face culls the batch. Two-sided cloth
             // is authored as the same faces twice with reversed winding, so drawing both sides
             // z-fights. A WMO has no skeleton: the skin is unused.
-            let (mut submesh, _globals) = remap_submesh(
+            let (mut submesh, globals) = remap_submesh(
                 global_indices.into_iter(),
                 vertex,
                 texture,
@@ -804,12 +883,53 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 interior,
                 emissive,
             );
+            submesh.additive = additive;
             submesh.wmo_batch = Some(class);
             submesh.sidn = (flags & 0x10 != 0)
                 .then(|| material.map(|m| m.sidn_rgb))
                 .flatten();
             submesh.window = flags & 0x20 != 0;
             submesh.wmo_unified = law.unified;
+            (submesh.wrap_x, submesh.wrap_y) = texture1_wrap(flags);
+            let texture2 = material
+                .map(|m| m.get_texture2_index(&root.texture_offset_index_map))
+                .and_then(|i| root.textures.get(i as usize))
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let effect = material.and_then(|m| {
+                wmo_effect(
+                    m.shader,
+                    law.unified.is_some(),
+                    blend,
+                    texture2.is_some(),
+                    group.texture_coords2.len() == group.vertex_positions.len()
+                        && group.vertex_colors2.len() == group.vertex_positions.len(),
+                )
+            });
+            if effect == Some(WmoEffect::Composite) {
+                submesh.uvs2 = globals
+                    .iter()
+                    .map(|&g| {
+                        let t = &group.texture_coords2[g as usize];
+                        [t.u, t.v]
+                    })
+                    .collect();
+                submesh.layer_blend = globals
+                    .iter()
+                    .map(|&g| f32::from(group.vertex_colors2[g as usize].a) / 255.0)
+                    .collect();
+            }
+            submesh.combiner = effect.map(|e| Combiner {
+                shader: CombinerShader::Wmo(e),
+                texture2: texture2.filter(|_| e != WmoEffect::Opaque),
+                skin_slot2: None,
+                // The drawer sets MOMT's clamp flags on texture 1 alone (`0x7a959c`).
+                wrap2: (true, true),
+                stage0_t2: false,
+                // Env's stage 1 is the view-space reflection, generated per vertex.
+                stage1_env: matches!(e, WmoEffect::Env | WmoEffect::EnvMetal),
+                uv1: None,
+            });
             if !has_normals {
                 submesh.normals.clear(); // no MONR: the renderer computes flat normals
             }
@@ -831,11 +951,67 @@ pub fn wmo_group_submeshes(group_bytes: &[u8], root: &WmoRoot) -> Result<Vec<Ren
                 for c in &mut submesh.vertex_colors {
                     c[3] = 1.0;
                 }
+            } else if class == WmoBatchClass::Int {
+                drop_trans_glow(&mut submesh.vertex_colors, &globals, trans_end);
             }
+            submesh.fog_policy = wmo_fog(flags, law.unified.is_some(), class);
             out.push(submesh);
         }
     }
     Ok(out)
+}
+
+/// A batch's blend by `MOMT.blendMode`, and whether it adds. The mode indexes the device blend
+/// directly (`0x7a9b51`, `0x7acf7c`), with no M2 remap: 3 is Add (SRC_ALPHA/ONE in the factor
+/// table `0xad8d90`), 4 Mod (DST_COLOR/ZERO), 5 Mod2x (DST_COLOR/SRC_COLOR). An additive batch
+/// takes the scene's fog as any other does: the WMO drawers never ask `0x7a8440` for its black
+/// fog (`0x4`).
+fn wmo_blend(mode: u32) -> (ModelBlend, bool) {
+    match mode {
+        0 => (ModelBlend::Opaque, false),
+        1 => (ModelBlend::AlphaTest, false),
+        3 => (ModelBlend::Blend, true),
+        4 => (ModelBlend::Mod, false),
+        5 => (ModelBlend::Mod2x, false),
+        _ => (ModelBlend::Blend, false),
+    }
+}
+
+/// The effect a batch draws by MOMT shader where it is not Diffuse's, the index into the classic
+/// (`0xd1c3f0`, at `0x7ac957`) or unified (`0xd1c3d4`, at `0x7a95a7`) table, unclamped.
+/// - 1, 2, 4: alpha from the primary colour alone, which shows only off an opaque blend.
+/// - 3, 5, 6 naming no texture 2: loaded as 4 (`0x7d776a`), so Opaque too.
+/// - 6 with texture 2: Composite under the unified drawer with the second MOTV and MOCV.
+///   Deviates: the classic table has no slot 6 (its draw dereferences null, `0x87307d`), and an
+///   index past the table or a Composite without the second sets has no stock effect; Benilla
+///   draws Diffuse.
+fn wmo_effect(
+    shader: u32,
+    unified: bool,
+    blend: ModelBlend,
+    has_texture2: bool,
+    has_layers: bool,
+) -> Option<WmoEffect> {
+    let opaque = (blend != ModelBlend::Opaque).then_some(WmoEffect::Opaque);
+    match shader {
+        1 | 2 | 4 => opaque,
+        3 if has_texture2 => Some(WmoEffect::Env),
+        5 if has_texture2 => Some(WmoEffect::EnvMetal),
+        3 | 5 | 6 if !has_texture2 => opaque,
+        6 if unified && has_texture2 && has_layers => Some(WmoEffect::Composite),
+        _ => None,
+    }
+}
+
+/// A batch's fog: MOMT UNFOGGED `0x02` turns it off in the classic drawers (`0x7ac7fb`,
+/// `0x7acc9a`, `0x7ace75`), and in the unified one on a TRANS batch alone, for both its passes
+/// (`0x7a95e7`, `0x7a96dc`); its other batches fog whatever the flag (`0x7a9aac`, `0x7a9af5`).
+fn wmo_fog(flags: u32, unified: bool, class: WmoBatchClass) -> FogPolicy {
+    if flags & 0x02 != 0 && (!unified || class == WmoBatchClass::Trans) {
+        FogPolicy::Off
+    } else {
+        FogPolicy::Scene
+    }
 }
 
 #[cfg(test)]
@@ -845,6 +1021,121 @@ mod tests {
 
     /// A root without MOHD `0x4`: `groupLiquid` and the tiles carry the type nibble.
     const LEGACY: WmoLiquidRule = WmoLiquidRule { mohd_ids: false };
+
+    /// The antiportal group's occluder segments (`0x7d81c0`): each triangle's edge between the two
+    /// vertices above its mean height; a triangle with one vertex at or below it adds none.
+    #[test]
+    fn an_antiportal_groups_top_edge_is_its_occluder_segment() {
+        let mut hdr = vec![0u8; 68];
+        hdr[0..4].copy_from_slice(&5u32.to_le_bytes()); // MOGP name offset
+        let mut mopy = Vec::new();
+        mopy.extend_from_slice(&[0, 0]);
+        mopy.extend_from_slice(&[0, 0]);
+        let mut movi = Vec::new();
+        for i in [0u16, 1, 2, 3, 4, 5] {
+            movi.extend_from_slice(&i.to_le_bytes());
+        }
+        let mut movt = Vec::new();
+        for p in [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 10.0],
+            [2.0, 0.0, 8.0],
+            [3.0, 0.0, 0.0],
+            [4.0, 0.0, 10.0],
+            [5.0, 0.0, 1.0],
+        ] {
+            for c in p {
+                movt.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let mut payload = hdr;
+        payload.extend(chunk(b"YPOM", &mopy));
+        payload.extend(chunk(b"IVOM", &movi));
+        payload.extend(chunk(b"TVOM", &movt));
+        let mut group = Vec::new();
+        group.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+        group.extend(chunk(b"PGOM", &payload));
+
+        let h = wmo_group_header(&group).expect("group header");
+        assert_eq!(h.name_offset, 5);
+        let segments = wmo_group_antiportal_segments(&group);
+        assert_eq!(
+            segments,
+            vec![([1.0, 0.0, 10.0], [2.0, 0.0, 8.0])],
+            "only the triangle with two vertices above its mean height yields an edge"
+        );
+    }
+
+    /// An antiportal group's EXT and INT batch counts are zeroed (`0x7d82c9`, `0x7d82cd`), so the
+    /// classic drawer without MOCV draws none of it (`0x7ac730`), while an ordinary group keeps all
+    /// three classes.
+    #[test]
+    fn an_antiportal_group_without_mocv_draws_nothing() {
+        let mut root_bytes = Vec::new();
+        root_bytes.extend(chunk(b"DHOM", &[0u8; 64]));
+        root_bytes.extend(chunk(b"NGOM", b"room\0antiportal\0"));
+        let root = parse_wmo_root(&root_bytes).expect("a synthetic root");
+
+        let group = |name_offset: u32| {
+            let mut hdr = vec![0u8; 68];
+            hdr[0..4].copy_from_slice(&name_offset.to_le_bytes());
+            // MOGP +0x28/+0x2a/+0x2c: one TRANS, one INT and one EXT batch.
+            hdr[0x28..0x2a].copy_from_slice(&1u16.to_le_bytes());
+            hdr[0x2a..0x2c].copy_from_slice(&1u16.to_le_bytes());
+            hdr[0x2c..0x2e].copy_from_slice(&1u16.to_le_bytes());
+            let mut movt = Vec::new();
+            for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+                for c in p {
+                    movt.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            let mut movi = Vec::new();
+            for i in [0u16, 1, 2] {
+                movi.extend_from_slice(&i.to_le_bytes());
+            }
+            let mut moba = Vec::new();
+            for _ in 0..3 {
+                let mut b = [0u8; 24];
+                b[12..16].copy_from_slice(&0u32.to_le_bytes());
+                b[16..18].copy_from_slice(&3u16.to_le_bytes());
+                b[20..22].copy_from_slice(&2u16.to_le_bytes());
+                moba.extend_from_slice(&b);
+            }
+            let mut payload = hdr;
+            payload.extend(chunk(b"ABOM", &moba));
+            payload.extend(chunk(b"IVOM", &movi));
+            payload.extend(chunk(b"TVOM", &movt));
+            let mut g = Vec::new();
+            g.extend(chunk(b"REVM", &17u32.to_le_bytes()));
+            g.extend(chunk(b"PGOM", &payload));
+            g
+        };
+
+        let room = wmo_group_submeshes(&group(0), &root).expect("room submeshes");
+        assert_eq!(
+            room.iter().map(|s| s.wmo_batch).collect::<Vec<_>>(),
+            vec![
+                Some(WmoBatchClass::Trans),
+                Some(WmoBatchClass::Int),
+                Some(WmoBatchClass::Ext)
+            ],
+            "an ordinary group keeps all three batch classes"
+        );
+        let antiportal = wmo_group_submeshes(&group(5), &root).expect("antiportal submeshes");
+        assert!(
+            antiportal.is_empty(),
+            "the classic drawer without MOCV loops to the zeroed EXT count"
+        );
+    }
+
+    /// MOMT `0x40` clamps texture 1 in U and `0x80` in V, each on its own.
+    #[test]
+    fn momt_flags_clamp_texture_1() {
+        assert_eq!(texture1_wrap(0x3f), (true, true));
+        assert_eq!(texture1_wrap(0x40), (false, true));
+        assert_eq!(texture1_wrap(0x80), (true, false));
+        assert_eq!(texture1_wrap(0xc0), (false, false));
+    }
 
     /// `0x7d7380`: a TRANS vertex halves its RGB and keeps its alpha; any other vertex lifts by
     /// its alpha, `(c + c·a/64) / 2` capped at 255, and goes opaque.
@@ -865,6 +1156,189 @@ mod tests {
         assert_eq!(rgba(&colors[3]), [50, 1, 127, 255], "alpha 0 only halves");
     }
 
+    /// A doorway 10 yards wide and high in the plane x = 0, for a room on its +x side.
+    const DOOR: [[f32; 3]; 4] = [
+        [0.0, -5.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [0.0, 5.0, 10.0],
+        [0.0, -5.0, 10.0],
+    ];
+
+    fn door(outdoors: bool) -> Doorway<'static> {
+        Doorway {
+            corners: &DOOR,
+            plane: [1.0, 0.0, 0.0, 0.0],
+            front: true,
+            outdoors,
+        }
+    }
+
+    fn near(got: f32, want: f32) {
+        assert!((got - want).abs() < 1e-5, "got {got}, want {want}");
+    }
+
+    /// `0x7d7a84`: straight across from the outline the distance is the plane's, counted from the
+    /// group's side, and all of the outdoors reaches what lies beyond it.
+    #[test]
+    fn a_vertex_across_from_a_doorway_fades_by_its_distance_to_the_plane() {
+        near(doorway_fade([2.0, 0.0, 5.0], &[door(true)]), 0.7);
+        near(doorway_fade([-3.0, 0.0, 5.0], &[door(true)]), 1.0);
+        let behind = Doorway {
+            front: false,
+            ..door(true)
+        };
+        near(doorway_fade([-2.0, 0.0, 5.0], &[behind]), 0.7);
+    }
+
+    /// `0x982ffd`: within 0.01 yards of a sloped plane the vertex itself is tested against the outline,
+    /// here on its upper edge, where straight across the plane it would be past it.
+    #[test]
+    fn a_vertex_on_a_sloped_doorway_is_tested_where_it_is() {
+        let slope = Doorway {
+            corners: &[
+                [-5.0, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [5.0, 4.0, -3.0],
+                [-5.0, 4.0, -3.0],
+            ],
+            plane: [0.0, 0.6, 0.8, 0.0],
+            ..door(true)
+        };
+        near(slope.distance([0.0, 4.0, -3.00625]), -0.005);
+        near(slope.distance([0.0, 4.0, -3.025]), 0.025);
+    }
+
+    /// `0x984db0`: beside the outline the distance is the nearest edge's, on either side of the plane.
+    #[test]
+    fn a_vertex_beside_a_doorway_fades_by_its_distance_to_the_edge() {
+        near(doorway_fade([3.0, 9.0, 5.0], &[door(true)]), 0.25);
+        near(doorway_fade([-3.0, 9.0, 5.0], &[door(true)]), 0.25);
+        near(doorway_fade([0.0, 12.0, 5.0], &[door(true)]), 0.0);
+    }
+
+    /// `0x7d7b02`: the doorways to the outdoors add up, to 1 at most (`0x7d7b73`).
+    #[test]
+    fn doorways_to_the_outdoors_add_up() {
+        near(doorway_fade([5.0, 0.0, 5.0], &[door(true)]), 0.25);
+        near(
+            doorway_fade([5.0, 0.0, 5.0], &[door(true), door(true)]),
+            0.5,
+        );
+        near(
+            doorway_fade([1.0, 0.0, 5.0], &[door(true), door(true)]),
+            1.0,
+        );
+    }
+
+    /// `0x7d7afd`: a doorway that would add 0.001 or less adds nothing.
+    #[test]
+    fn a_doorway_at_the_end_of_its_reach_adds_nothing() {
+        assert!(doorway_fade([6.65, 0.0, 5.0], &[door(true)]) > 0.0);
+        assert_eq!(doorway_fade([6.664, 0.0, 5.0], &[door(true)]), 0.0);
+    }
+
+    /// `0x7d7b0a`: a doorway to another room within a yard keeps the outdoors out, in either order
+    /// and on either side of it.
+    #[test]
+    fn a_doorway_to_another_room_ends_the_fade() {
+        let room = |x: f32| Doorway {
+            plane: [1.0, 0.0, 0.0, -x],
+            ..door(false)
+        };
+        let p = [2.0, 0.0, 5.0];
+        for x in [1.5, 2.5] {
+            assert_eq!(doorway_fade(p, &[door(true), room(x)]), 0.0);
+            assert_eq!(doorway_fade(p, &[room(x), door(true)]), 0.0);
+        }
+        for x in [1.0, 3.0] {
+            near(doorway_fade(p, &[door(true), room(x)]), 0.7);
+        }
+    }
+
+    /// `0x9830d0` on the outline itself, where the frames of doors and the floors under them have
+    /// vertices: the upper edge is in and the lower one, where the floor meets the sill, is out.
+    #[test]
+    fn an_outline_holds_its_upper_edge_and_not_its_lower() {
+        let across_x = [1.0, 0.0, 0.0, 0.0];
+        let at = |y, z| outline_holds(&DOOR, across_x, [0.0, y, z]);
+        assert!(at(0.0, 5.0));
+        assert!(!at(6.0, 5.0) && !at(0.0, 11.0));
+        assert!(at(-5.0, 5.0) && at(5.0, 5.0), "the posts");
+        assert!(at(0.0, 10.0), "the lintel");
+        assert!(!at(0.0, 0.0), "the sill");
+        // With y dropped the count runs along x, so there it is a side that is out.
+        let turned = DOOR.map(|[x, y, z]| [y, x, z]);
+        let across_y = [0.0, 1.0, 0.0, 0.0];
+        assert!(outline_holds(&turned, across_y, [5.0, 0.0, 5.0]));
+        assert!(!outline_holds(&turned, across_y, [-5.0, 0.0, 5.0]));
+    }
+
+    /// An INT batch reads its vertices' alpha as self-illumination past the TRANS end alone.
+    #[test]
+    fn an_int_batch_does_not_glow_by_the_doorway_fade() {
+        let mut colors = vec![[0.5, 0.5, 0.5, 0.6]; 3];
+        drop_trans_glow(&mut colors, &[9, 3, 10], 10);
+        let alpha: Vec<f32> = colors.iter().map(|c| c[3]).collect();
+        assert_eq!(alpha, [0.0, 0.0, 0.6]);
+    }
+
+    /// `MOMT.blendMode` is the device blend: 3 adds, where 2 only blends.
+    #[test]
+    fn momt_blend_3_is_additive() {
+        assert_eq!(wmo_blend(0), (ModelBlend::Opaque, false));
+        assert_eq!(wmo_blend(1), (ModelBlend::AlphaTest, false));
+        assert_eq!(wmo_blend(2), (ModelBlend::Blend, false));
+        assert_eq!(wmo_blend(3), (ModelBlend::Blend, true));
+        assert_eq!(wmo_blend(4), (ModelBlend::Mod, false));
+        assert_eq!(wmo_blend(5), (ModelBlend::Mod2x, false));
+    }
+
+    /// The effect table by MOMT shader: Composite only under the unified drawer and with its
+    /// layers, Env only with texture 2, the alpha-dropping effects only off an opaque blend.
+    #[test]
+    fn momt_shaders_pick_their_effect() {
+        use ModelBlend::{AlphaTest, Opaque};
+        let e = |shader, unified, blend, t2, layers| wmo_effect(shader, unified, blend, t2, layers);
+        assert_eq!(e(0, true, AlphaTest, true, true), None, "Diffuse");
+        assert_eq!(e(1, false, Opaque, false, false), None, "no alpha to drop");
+        assert_eq!(
+            e(2, false, AlphaTest, false, false),
+            Some(WmoEffect::Opaque)
+        );
+        assert_eq!(e(3, false, Opaque, true, false), Some(WmoEffect::Env));
+        assert_eq!(e(5, false, Opaque, true, false), Some(WmoEffect::EnvMetal));
+        assert_eq!(
+            e(3, false, AlphaTest, false, false),
+            Some(WmoEffect::Opaque)
+        );
+        assert_eq!(e(6, true, Opaque, true, true), Some(WmoEffect::Composite));
+        assert_eq!(
+            e(6, false, Opaque, true, true),
+            None,
+            "classic slot 6: no stock effect, Diffuse"
+        );
+        assert_eq!(
+            e(6, true, AlphaTest, false, true),
+            Some(WmoEffect::Opaque),
+            "no texture 2: loaded as 4"
+        );
+        assert_eq!(e(6, true, Opaque, true, false), None, "no second MOTV/MOCV");
+        assert_eq!(e(9, true, Opaque, true, true), None);
+    }
+
+    /// MOMT `0x02` drops a batch's fog, under the unified drawer only a TRANS batch's.
+    #[test]
+    fn momt_unfogged_drops_the_fog() {
+        use WmoBatchClass::{Ext, Int, Trans};
+        for class in [Trans, Int, Ext] {
+            assert_eq!(wmo_fog(0x02, false, class), FogPolicy::Off);
+            assert_eq!(wmo_fog(0xfd, false, class), FogPolicy::Scene);
+        }
+        assert_eq!(wmo_fog(0x02, true, Trans), FogPolicy::Off);
+        assert_eq!(wmo_fog(0x02, true, Int), FogPolicy::Scene);
+        assert_eq!(wmo_fog(0x02, true, Ext), FogPolicy::Scene);
+    }
+
     /// Wyrmrest Temple's root carries `0xf`: unified, no fix-up, no doorway fade.
     #[test]
     fn mohd_flags_pick_the_light_law() {
@@ -879,25 +1353,31 @@ mod tests {
         assert!(unified_faded.mocv_fixup && unified_faded.doorway_fade);
     }
 
-    /// The 3.3.5a footprint sampler under MOHD `0x2`: `clamp(2·s + ambient)` (`0x7c82d8`).
+    /// An antiportal draws nothing in the classic drawer without MOCV, whose loop its zeroed EXT
+    /// count ends at once.
     #[test]
-    fn a_unified_footprint_sample_doubles_and_adds_the_ambient() {
+    fn an_antiportal_without_mocv_draws_only_unified() {
+        assert!(!antiportal_draws(false, false));
+        assert!(antiportal_draws(false, true));
+        assert!(antiportal_draws(true, false));
+    }
+
+    /// The footprint sampler: `clamp(2·s + ambient)` (`0x7c82d8`), the ambient MOHD `0x2`'s alone.
+    #[test]
+    fn a_footprint_sample_doubles_and_adds_a_unified_roots_ambient() {
         let fp = FootprintTris {
             positions: Vec::new(),
             indices: Vec::new(),
             mocv: Vec::new(),
             mopy_flags: Vec::new(),
-            mopy_material: Vec::new(),
-            sample_scale: 2,
             sample_ambient: [94, 112, 119],
         };
         assert_eq!(fp.sample_light([13, 0, 100]), [120, 112, 255]);
-        let legacy = FootprintTris {
-            sample_scale: 1,
+        let classic = FootprintTris {
             sample_ambient: [0; 3],
             ..fp
         };
-        assert_eq!(legacy.sample_light([13, 0, 100]), [13, 0, 100]);
+        assert_eq!(classic.sample_light([13, 0, 200]), [26, 0, 255]);
     }
 
     #[test]

@@ -72,6 +72,7 @@ mod entities;
 mod facet_objects;
 mod far_sight;
 mod fishing_line;
+mod footfall;
 mod footprints;
 mod fps_limit;
 mod game_loop;
@@ -92,6 +93,7 @@ mod nameplates;
 mod names;
 mod net;
 mod npc_text;
+mod occlusion;
 mod pass_now;
 mod pending_item_ops;
 /// Ships in part (the FPS journal and the clocks it reads); the rest is `dev`.

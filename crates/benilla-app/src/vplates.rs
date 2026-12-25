@@ -518,10 +518,11 @@ pub(crate) struct PlateWorld<'w, 's> {
             &'static Guid,
             &'static Transform,
             Option<&'static ObjectStore>,
-            Option<&'static InheritedVisibility>,
         ),
         Without<SelfPlayer>,
     >,
+    /// What the scene drew last frame.
+    shown: benilla_world::scene_draw::SceneShown<'w, 's>,
     self_q: Query<
         'w,
         's,
@@ -578,6 +579,7 @@ pub(crate) fn target_plate_cast(
 #[allow(clippy::type_complexity)] // one bundled system param
 pub(crate) struct PlateDrive<'w, 's> {
     mode: Res<'w, VPlateMode>,
+    world_ui: Res<'w, crate::ui_script::WorldUiShown>,
     plates: ResMut<'w, VPlates>,
     world: PlateWorld<'w, 's>,
     names: Res<'w, NameCache>,
@@ -713,6 +715,7 @@ fn gate_plates(
 ) -> PlateStep {
     let PlateDrive {
         mode,
+        world_ui,
         mut plates,
         world,
         names,
@@ -744,7 +747,7 @@ fn gate_plates(
         return PlateStep::Nothing;
     };
     // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
-    if !script.world_ui_visible() {
+    if !world_ui.0 {
         stored_pos.clear();
         return refuse_all(&world, Some(&*script), walk);
     }
@@ -780,7 +783,7 @@ fn gate_plates(
         == Some(INSTANCE_TYPE_ARENA);
     let mut live_keys = std::collections::HashSet::new();
     let mut cands = Vec::new();
-    for (entity, net, guid, tf, store, drawn) in &world.units {
+    for (entity, net, guid, tf, store) in &world.units {
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
@@ -804,7 +807,7 @@ fn gate_plates(
         }
         // The world-object visibility test (`0x72b060` -> `0x77f0b0`, `0x734512`): a unit whose
         // body is not drawn gets no plate.
-        if drawn.is_some_and(|v| !v.get()) {
+        if !world.shown.drawn(entity) {
             continue;
         }
         // The range leg, measured from the camera's unit, the player's body; skipped in arenas.

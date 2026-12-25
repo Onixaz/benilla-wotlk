@@ -1135,6 +1135,74 @@ mod loader_tests {
         );
     }
 
+    /// A texture anchored to a region its inherited template builds is not anchorless: it keeps
+    /// its `<Size>` and its one anchor, and no implicit `SetAllPoints`. 12340 loads the template
+    /// whole before the frame's own XML (`0x493393`), so the template's `$parentText` exists when
+    /// the frame's own layers anchor to it (`0x48b43d`). One whose target never comes is
+    /// anchorless, and takes the implicit anchor.
+    #[test]
+    fn texture_anchored_to_a_template_region_keeps_its_size() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        let doc = parse(
+            r#"<Ui>
+                <Button name="NavTemplate" virtual="true">
+                    <Size><AbsDimension x="150" y="50"/></Size>
+                    <ButtonText name="$parentText">
+                        <Size x="40" y="10"/>
+                        <Anchors><Anchor point="CENTER"/></Anchors>
+                    </ButtonText>
+                </Button>
+                <Button name="Nav" inherits="NavTemplate">
+                    <Anchors>
+                        <Anchor point="BOTTOMLEFT"><Offset><AbsDimension x="10" y="10"/></Offset></Anchor>
+                    </Anchors>
+                    <Layers>
+                        <Layer level="OVERLAY">
+                            <Texture file="Interface\Arrow">
+                                <Size x="22" y="23"/>
+                                <Anchors>
+                                    <Anchor point="LEFT" relativeTo="$parentText" relativePoint="RIGHT"/>
+                                </Anchors>
+                            </Texture>
+                            <Texture file="Interface\Lost">
+                                <Size x="22" y="23"/>
+                                <Anchors>
+                                    <Anchor point="LEFT" relativeTo="NoSuchRegion" relativePoint="RIGHT"/>
+                                </Anchors>
+                            </Texture>
+                        </Layer>
+                    </Layers>
+                </Button>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        s.resolve();
+        let rect_of = |want: &str| {
+            s.extract()
+                .into_iter()
+                .find(|q| {
+                    matches!(&q.content,
+                        QuadContent::Texture { path: Some(p), .. } if p == want)
+                })
+                .and_then(|q| q.rect)
+                .unwrap_or_else(|| panic!("{want} draws"))
+        };
+        let arrow = rect_of("Interface\\Arrow");
+        assert_eq!(
+            (arrow.left, arrow.right, arrow.bottom, arrow.top),
+            (105.0, 127.0, 23.5, 46.5),
+            "22×23 at the button text's right edge (the button's centre 85,35 + 20)"
+        );
+        let lost = rect_of("Interface\\Lost");
+        assert_eq!(
+            (lost.left, lost.right, lost.bottom, lost.top),
+            (10.0, 160.0, 10.0, 60.0),
+            "a missing target leaves it anchorless: the implicit SetAllPoints fills the frame"
+        );
+    }
+
     /// A FontString with no anchors gets one middle-row point from its justify word (`&7`: 1 LEFT,
     /// 4 RIGHT, else CENTER), so unlike a texture's its `<Size>` stays live.
     #[test]
@@ -3549,7 +3617,7 @@ mod script_args_tests {
             local cr, cg, cb, ca = P.label:GetTextColor()
             local pt, rel, rpt, ox, oy = P.label:GetPoint(1)
             assert(not P:IsShown(), "hidden")
-            assert(math.abs(P:GetAlpha() - 0.5) < 1e-4, "alpha")
+            assert(math.abs(P:GetAlpha() - 127 / 255) < 1e-9, "alpha")
             assert(P:GetFrameStrata() == "DIALOG", "strata")
             assert(P:GetFrameLevel() == 7, "level")
             assert(P:GetID() == 0, "template id is not inherited")

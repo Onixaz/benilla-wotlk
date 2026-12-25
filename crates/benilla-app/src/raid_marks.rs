@@ -118,6 +118,7 @@ pub(crate) fn drive_raid_marks(
     group: Res<GroupState>,
     index: Res<GuidIndex>,
     vplates: Res<VPlates>,
+    world_ui: Res<crate::ui_script::WorldUiShown>,
     plates: Res<Nameplates>,
     units: Query<&Transform, crate::portrait::NotBooth>,
     camera: Query<&Transform, (With<WorldCamera>, crate::portrait::NotBooth)>,
@@ -153,7 +154,12 @@ pub(crate) fn drive_raid_marks(
         .clone();
 
     for slot in 0..8usize {
-        let guid = group.raid_targets[slot];
+        // No mark while the UI is hidden (`0x7e537d`).
+        let guid = if world_ui.0 {
+            group.raid_targets[slot]
+        } else {
+            0
+        };
         let unit = (guid != 0)
             .then(|| index.0.get(&guid).copied())
             .flatten()
@@ -195,8 +201,8 @@ pub(crate) fn drive_raid_marks(
                 place.unwrap_or_default(),
                 RaidMarkBillboard,
             ))
-            // After Bevy's passes: it takes its frame, flag and views itself, drawn this paint.
-            .queue(crate::pass_now::settle)
+            // After Bevy's passes: it takes its frame itself, drawn this paint.
+            .queue(crate::pass_now::place)
             .id();
         marks.live[slot] = Some(LiveMark { marker, unit });
     }
@@ -274,7 +280,7 @@ impl Plugin for RaidMarksPlugin {
                     .before(benilla_world::schedule::WorldStage::Present)
                     .before(benilla_world::schedule::WorldWork::Render)
                     .after(bevy::transform::TransformSystems::Propagate)
-                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                    .before(benilla_world::scene_draw::ViewFill),
             );
     }
 }
@@ -322,5 +328,41 @@ mod tests {
         assert_eq!(cell(3), [0.75, 0.0], "triangle: col 3, row 0");
         assert_eq!(cell(4), [0.0, 0.25], "moon: col 0, row 1");
         assert_eq!(cell(7), [0.75, 0.25], "skull: col 3, row 1");
+    }
+
+    /// A mark goes with the hidden UI (`0x7e537d`).
+    #[test]
+    fn a_hidden_ui_takes_the_marks_down() {
+        const MARKED: u64 = 7;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<VPlates>()
+            .init_resource::<Nameplates>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .add_systems(Update, drive_raid_marks);
+        app.world_mut().spawn((Transform::default(), WorldCamera));
+        let unit = app.world_mut().spawn(Transform::default()).id();
+        let marker = app.world_mut().spawn(RaidMarkBillboard).id();
+        app.insert_resource(GuidIndex([(MARKED, unit)].into()));
+        let mut group = GroupState::default();
+        group.raid_targets[0] = MARKED;
+        app.insert_resource(group);
+        let mut marks = RaidMarks {
+            material: Some(Handle::default()),
+            ..default()
+        };
+        marks.live[0] = Some(LiveMark { marker, unit });
+        app.insert_resource(marks);
+
+        app.update();
+        assert!(app.world().get_entity(marker).is_ok(), "the UI shows");
+        app.world_mut()
+            .resource_mut::<crate::ui_script::WorldUiShown>()
+            .0 = false;
+        app.update();
+        assert!(app.world().get_entity(marker).is_err(), "the UI is hidden");
+        assert!(app.world().resource::<RaidMarks>().live[0].is_none());
     }
 }

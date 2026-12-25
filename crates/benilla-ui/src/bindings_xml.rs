@@ -57,8 +57,10 @@ impl std::error::Error for Error {
 
 /// Parse `Bindings.xml` text into its bindings, in document order, with the loader's own skips. It
 /// walks the root's children only, so a nested `<Binding>` is never read; a child that is not a
-/// `<Binding>` (the tag matched case-insensitively) is skipped. A row with no `name`, an empty body
-/// or `debug="true"` is skipped too, so the stock file's nine debug rows are not commands.
+/// `<Binding>` (the tag matched case-insensitively) is skipped. A row with no `name` or with
+/// `debug="true"` is skipped too, so the stock file's nine debug rows are not commands. An empty
+/// body is a command that runs nothing (`0x564470`, the body read only at `0x564661`-`0x564685`):
+/// an addon's `<Binding name="CLICK Btn:LeftButton"/>` is listed and bindable.
 pub fn parse(text: &str) -> Result<Vec<Binding>, Error> {
     // The reference's expat has no namespace processing, so an undeclared prefix is bound and the
     // text re-read rather than costing the file, as in `framexml::parse`.
@@ -80,7 +82,7 @@ pub fn parse(text: &str) -> Result<Vec<Binding>, Error> {
             continue;
         };
         let body = direct_text(node);
-        if body.is_empty() || attr_bool(node, "debug") {
+        if attr_bool(node, "debug") {
             continue;
         }
         out.push(Binding {
@@ -251,11 +253,12 @@ mod tests {
         assert_eq!(binds[0].name, "PROBENAMED");
     }
 
-    /// The loader's three skips beyond a missing name: a `<Binding>` below the root's children is
-    /// never walked, an empty body is refused, and a truthy `debug` skips the row, as the stock
-    /// file's nine debug rows are skipped. A whitespace body is not empty.
+    /// The loader's two skips beyond a missing name: a `<Binding>` below the root's children is
+    /// never walked, and a truthy `debug` skips the row, as the stock file's nine debug rows are
+    /// skipped. An empty, self-closed or blank row is a command, as the 3.3.5a client lists an
+    /// addon's `<Binding name="CLICK Btn:LeftButton"/>`.
     #[test]
-    fn nested_empty_and_debug_rows_are_not_bindings() {
+    fn nested_and_debug_rows_are_not_bindings_but_empty_ones_are() {
         let binds = parse(
             r#"<Bindings>
     <Binding name="PROBEKEPT">Probe();</Binding>
@@ -269,11 +272,23 @@ mod tests {
     <Binding name="PROBEDEBUGCASE" DEBUG="TRUE">Probe();</Binding>
     <Binding name="PROBENOTDEBUG" debug="1">Probe();</Binding>
     <Binding name="PROBEBLANK">  </Binding>
+    <Binding name="CLICK ProbeButton:LeftButton"/>
 </Bindings>"#,
         )
         .expect("well-formed");
         let names: Vec<&str> = binds.iter().map(|b| b.name.as_str()).collect();
-        assert_eq!(names, ["PROBEKEPT", "PROBENOTDEBUG", "PROBEBLANK"]);
+        assert_eq!(
+            names,
+            [
+                "PROBEKEPT",
+                "PROBEEMPTY",
+                "PROBESELFCLOSED",
+                "PROBENOTDEBUG",
+                "PROBEBLANK",
+                "CLICK ProbeButton:LeftButton",
+            ]
+        );
+        assert_eq!(binds[1].body, "", "an empty row runs nothing");
     }
 
     #[test]

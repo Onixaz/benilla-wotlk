@@ -281,8 +281,13 @@ pub struct RenderSubmesh {
     /// The second UV set (`T2`), per vertex like [`Self::uvs`]; empty unless [`Self::combiner`]
     /// reads it.
     pub uvs2: Vec<[f32; 2]>,
+    /// The Composite effect's per-vertex blend between its textures, the second MOCV's alpha;
+    /// empty elsewhere.
+    pub layer_blend: Vec<f32>,
     /// The M2 batch's transparent sort key ([`BatchSort`]); `None` on WMO.
     pub sort: Option<BatchSort>,
+    /// The batch's part in the shadow maps; the default on WMO.
+    pub shadow: ShadowRule,
     /// The mouse trace's doodad test takes this batch (`0x81daf0`, mode 1): material layer 0, batch
     /// flag `0x08` clear, and an opaque material or one flagged `0x20`. M2 only.
     pub hit_test: bool,
@@ -290,13 +295,44 @@ pub struct RenderSubmesh {
     /// batch flag `0x08`. An entity pick's modes 0 and 4 apply no blend filter, so this, not
     /// [`Self::hit_test`], is all a GameObject's or unit's part is judged by. M2 only.
     pub hit_skip: bool,
+    /// The reference's transparent pick's base-material term: the batch draws in the transparent
+    /// pass at every alpha when the material its layer count below its own (`0x821f32`-`0x821f47`)
+    /// blends above AlphaKey (`0x821f4c`-`0x821f68`).
+    pub always_transparent: bool,
+}
+
+/// Whether a batch enters the shadow maps (`0x834660`), given an alpha of at least 0.55.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShadowCast {
+    /// An opaque or alpha-key batch casts and any other does not.
+    #[default]
+    ByBlend,
+    /// It casts nothing: M2 render flag `0x40`, a material layer above 0, or a projected batch
+    /// (batch flag `0x4`).
+    Never,
+    /// It casts whatever its blend, a blended one cut out like an alpha-key one: M2 render flag
+    /// `0x80`.
+    Always,
+}
+
+/// How a batch meets the world's shadow maps.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ShadowRule {
+    pub cast: ShadowCast,
+    /// Takes none, though lit: M2 render flag `0x100` (`0x81f28f`), on fog sheets and clouds.
+    pub unshaded: bool,
+    /// The model has an animated bone, whether this batch hangs on one or not: a bone that turns to
+    /// the camera or holds a track (bone flags `0x2f8`, counted at load, `0x83ced0`).
+    pub moves: bool,
+    /// The model's authored bounding-sphere radius, before the placement's scale.
+    pub radius: f32,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each
 /// element's depths and the transparent sort (`0x81ef30`) orders by them: sort depth farther first,
 /// then the priority plane, then the element depth farther first, then the material layer and the
 /// batch index.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BatchSort {
     /// Global flag `0x10`: every batch's sort depth is the model's, so the plane decides within
     /// it. Without it a batch sorts by its own section depth.
@@ -305,6 +341,9 @@ pub struct BatchSort {
     pub priority_plane: i8,
     /// The section's sort centre (`+0x20`), model space, carried by its centre bone.
     pub center: [f32; 3],
+    /// The pivot [`Self::center`] turns about with the view, on a spherical billboard bone: its
+    /// model X then points at the eye, so a centre ahead of the pivot sorts nearer from anywhere.
+    pub billboard_pivot: Option<[f32; 3]>,
     /// The section's sort radius (`+0x2c`), the push along the view ray.
     pub radius: f32,
     /// Batch flags `& 3`: 1 pushes the centre toward the eye, 2 away, 0 not at all.
@@ -313,6 +352,10 @@ pub struct BatchSort {
     pub material_layer: u16,
     /// The skin batch index, the last key.
     pub index: u16,
+    /// The batch's base material is opaque or alpha-key, [`RenderSubmesh::always_transparent`]
+    /// clear: at full alpha the batch draws in the opaque list, whatever its own blend
+    /// (`0x821f32`-`0x821f68`).
+    pub over_solid: bool,
     /// Batch flag `0x4`, a projected batch: drawn through the scene's projection callback, which
     /// `projectedTextures` gates (element type 1 in the scene animate, `0x821a20`).
     pub projected: bool,
@@ -333,6 +376,27 @@ pub enum CombinerShader {
     OpaqueAddAlpha,
     /// `0x8003`, `Combiners_Opaque_AddAlpha_Alpha`.
     OpaqueAddAlphaAlpha,
+    /// A WMO batch's MOMT effect where it is not Diffuse ([`WmoEffect`]).
+    Wmo(WmoEffect),
+}
+
+/// The MapObj effects whose pixel program is not `MapObjDiffuse`'s `2·P·tex`, alpha `P.a·tex.a`
+/// (`shaders\Pixel\*\MapObj*.bls`). Stage 1, where there is one, is MOMT texture 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WmoEffect {
+    /// Specular, Metal and Opaque (MOMT shaders 1, 2, 4), and 3, 5, 6 naming no texture 2:
+    /// `2·P·tex` with alpha `P.a` alone, the texture's dropped. Specular and Metal's vertex
+    /// program writes a highlight to the secondary colour, which none of the pixel programs reads.
+    Opaque,
+    /// Env (3): `2·P·tex0 + tex0.a·tex1`, stage 1 on the view-space reflection
+    /// (`MapObjDiffuse_T1_Refl`); alpha `P.a`.
+    Env,
+    /// EnvMetal (5): `2·P·tex0 + tex0.rgb·tex0.a·tex1`, stage 1 as Env's; alpha `P.a`.
+    EnvMetal,
+    /// Composite (6, the unified drawer's alone): `2·P·lerp(tex1, tex0, w)`, alpha
+    /// `P.a·lerp(tex1, tex0, w).a`, `w` the second MOCV's alpha and stage 1 on the second MOTV
+    /// (`MapObjUDiffuse_Comp`, `MapObjComposite`).
+    Composite,
 }
 
 /// A texture stage's op, the shader word's 3-bit field (`0xaf5a08`).
@@ -363,8 +427,9 @@ pub struct Combiner {
     pub wrap2: (bool, bool),
     /// Stage 0 reads the second UV set (`Diffuse_T2`).
     pub stage0_t2: bool,
-    /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`), else the second UV set
-    /// (`Diffuse_T1_T2`).
+    /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`), else [`RenderSubmesh::uvs2`]: the
+    /// second UV set (`Diffuse_T1_T2`), or the first over a sphere-mapped stage 0
+    /// (`Diffuse_Env_T2`).
     pub stage1_env: bool,
     /// Stage 1's texture transform, `None` where it holds still or reads the sphere map.
     pub uv1: Option<StageUv>,
@@ -392,12 +457,19 @@ impl CombinerShader {
             CombinerShader::OpaqueMod2xNaAlpha => 64,
             CombinerShader::OpaqueAddAlpha => 65,
             CombinerShader::OpaqueAddAlphaAlpha => 66,
+            CombinerShader::Wmo(WmoEffect::Opaque) => 80,
+            CombinerShader::Wmo(WmoEffect::Env) => 81,
+            CombinerShader::Wmo(WmoEffect::EnvMetal) => 82,
+            CombinerShader::Wmo(WmoEffect::Composite) => 83,
         }
     }
 
     /// Whether the shader samples a second texture.
     pub fn two_stages(self) -> bool {
-        !matches!(self, CombinerShader::One(_))
+        !matches!(
+            self,
+            CombinerShader::One(_) | CombinerShader::Wmo(WmoEffect::Opaque)
+        )
     }
 }
 
@@ -417,8 +489,8 @@ impl CombinerOp {
 
 /// A flat ground-plane quad: four vertices on one horizontal plane at or just above z = 0 (hover
 /// ≤ [`GROUND_HOVER_MAX`]), an axis-aligned XY rectangle wholly on one bone, as ground-ring spells
-/// author them (Battle Shout's crescents). The reference draws them as geometry slopes bury.
-/// Deviation: the fx lane redraws them as projected decals (`ground_fx`) so they drape the terrain.
+/// author them (Battle Shout's crescents). The fx lane (`ground_fx`) redraws them as projected
+/// decals, which 12340 does for a batch with flag `0x4` alone ([`BatchSort::projected`]).
 #[derive(Debug, Clone, Copy)]
 pub struct GroundQuad {
     /// Posed through the joint's matrix × the bone's inverse bind pose, as a skinned vertex.
@@ -482,9 +554,12 @@ impl Default for RenderSubmesh {
             section: None,
             combiner: None,
             uvs2: Vec::new(),
+            layer_blend: Vec::new(),
             sort: None,
+            shadow: ShadowRule::default(),
             hit_test: false,
             hit_skip: false,
+            always_transparent: false,
         }
     }
 }

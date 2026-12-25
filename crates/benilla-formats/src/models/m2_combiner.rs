@@ -23,6 +23,9 @@ pub(super) struct BatchEffect {
     pub stage0_t2: bool,
     /// Stage 1 reads the generated sphere map (`Diffuse_T1_Env`, `Diffuse_Env_Env`).
     pub stage1_env: bool,
+    /// Stage 1 samples the first UV set: `Diffuse_Env_T2` binds the vertex's `TEXCOORD0`, in every
+    /// profile's BLS, where `Diffuse_T1_T2` binds `TEXCOORD1`.
+    pub stage1_t1: bool,
 }
 
 /// The working copy of a batch the passes rewrite: its shader word, stage count, and per stage the
@@ -41,8 +44,6 @@ struct Work {
 /// Every batch's effect, in skin order.
 pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<BatchEffect> {
     let lookup = |table: &[u16], i: usize| table.get(i).copied().unwrap_or(0xffff);
-    let textures = &model.raw_data.texture_lookup_table;
-    let coords = &model.texture_unit_lookup;
     let mut work: Vec<Work> = batches
         .iter()
         .map(|b| {
@@ -57,12 +58,21 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                 count: b.texture_count.min(2),
                 shader: b.shader_id,
                 tex: [
-                    lookup(textures, t),
-                    if two { lookup(textures, t + 1) } else { 0xffff },
+                    model.texture_index(t).unwrap_or(0xffff),
+                    if two {
+                        model.texture_index(t + 1).unwrap_or(0xffff)
+                    } else {
+                        0xffff
+                    },
                 ],
+                // Read as the client reads the table, one past it included.
                 coord: [
-                    lookup(coords, c),
-                    if two { lookup(coords, c + 1) } else { 0xffff },
+                    model.texture_unit(c).unwrap_or(0xffff),
+                    if two {
+                        model.texture_unit(c + 1).unwrap_or(0xffff)
+                    } else {
+                        0xffff
+                    },
                 ],
                 weight: lookup(&model.transparency_lookup, b.weight_combo_index as usize),
             }
@@ -120,6 +130,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     texture2: None,
                     stage0_t2: false,
                     stage1_env: false,
+                    stage1_t1: false,
                 };
             }
             let layered = match w.shader {
@@ -136,6 +147,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     texture2: (w.tex[1] != 0xffff).then_some(w.tex[1]),
                     stage0_t2: false,
                     stage1_env: true,
+                    stage1_t1: false,
                 };
             }
             let op0 = (w.shader >> 4) & 7;
@@ -153,6 +165,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                     // `Diffuse_T2` for any non-zero coordinate source not on the sphere map.
                     stage0_t2: w.shader & 0x80 == 0 && w.coord[0] != 0,
                     stage1_env: false,
+                    stage1_t1: false,
                 };
             }
             // Two stages; a pair with no shader falls back to `0x11`, `Mod_Mod` on both UV sets
@@ -164,6 +177,7 @@ pub(super) fn batch_effects(model: &M2Model, batches: &[SkinBatch]) -> Vec<Batch
                 texture2: (w.tex[1] != 0xffff).then_some(w.tex[1]),
                 stage0_t2: false,
                 stage1_env: pair.is_some() && w.shader & 8 != 0,
+                stage1_t1: pair.is_some() && w.shader & 0x88 == 0x80,
             }
         })
         .collect()

@@ -114,6 +114,18 @@ fn load_tile(asset_server: &AssetServer) -> impl Fn(&str) -> Handle<Image> + '_ 
 /// The synthetic slot's z, which tells it from a FrameXML one.
 const PROBE_SLOT_Z: u64 = u64::MAX / 2;
 
+/// `WOW_MM_PROBE`'s synthetic slot, which the dev build registers when the variable is set.
+pub(crate) fn probe_widget_systems(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        // Ahead of the draw that reads it.
+        probe_minimap_widget
+            .in_set(crate::game_loop::RenderStep::UiBatches)
+            .after(crate::ui_pass::OverlayClear)
+            .before(draw_minimap),
+    );
+}
+
 /// Under `WOW_MM_PROBE` alone, a synthetic minimap slot for a server-less capture
 /// ([`crate::capture`]), which has no FrameXML to publish one: a top-right square at zoom 3.
 /// It has no layer update either, so it keeps the body's facing as its own slot's facing.
@@ -123,9 +135,6 @@ fn probe_minimap_widget(
     player: Option<Res<Player>>,
     mut in_world: ResMut<MinimapInWorld>,
 ) {
-    if std::env::var("WOW_MM_PROBE").is_err() {
-        return;
-    }
     // No world entry runs server-less; the probe stands in for it (`0x5831c5`).
     in_world.0 = true;
     let facing = player.map_or(0.0, |p| p.facing().rem_euclid(std::f32::consts::TAU));
@@ -300,8 +309,13 @@ struct MinimapAssets {
     /// (`Rotating-MinimapArrow.mdx`) shows exactly one of these layers per blip source's looping
     /// sequence, so one flat sprite each draws the same ([`blips::RimArrow`]).
     rim_arrows: blips::RimArrowArt,
-    /// The object-blip atlas (`Interface\Minimap\ObjectIcons`, 8×2 cells of 32 px).
+    /// The object-blip atlas (`Interface\Minimap\ObjectIcons`, 8×2 cells of 32 px), or the one
+    /// `SetBlipTexture` named, cut into the same 8×2 cells whatever its size: 12340 keeps one
+    /// atlas (`0xbeba38`) and never reads its size. A set atlas that failed to load is the mask's
+    /// solid green.
     object_icons: Option<Handle<Image>>,
+    /// The stock atlas, which the game init restores (`0x5832f0`, stored at `0x5833c9`).
+    stock_object_icons: Option<Handle<Image>>,
     /// The group blips' class atlas (`Interface\Minimap\PartyRaidBlips`, 8×4 cells).
     party_blips: Option<Handle<Image>>,
     /// The seven vehicle icons, in blip-list order ([`blips::VEHICLE_ICONS`]).
@@ -309,6 +323,15 @@ struct MinimapAssets {
     /// `SpellShapeshiftForm.dbc`, the tracking dots' creature-type override (a cat-form druid is a
     /// Beast).
     forms: Option<HashMap<u32, benilla_formats::ShapeshiftForm>>,
+}
+
+impl MinimapAssets {
+    /// Store the object-blip atlas `SetBlipTexture`'s create gave (`0x4b9760`): `loaded`, or the
+    /// solid green a failed load creates (`0x4b98de`), the same as the mask's, whose every cell
+    /// draws a blip as a green square.
+    fn set_object_icons(&mut self, loaded: Option<Handle<Image>>, mask: &MinimapMask) {
+        self.object_icons = Some(loaded.unwrap_or_else(|| mask.solid.clone()));
+    }
 }
 
 /// The disc's mask (`0xbeba30`), which the game init creates, `SetMaskTexture` replaces and the
@@ -406,6 +429,7 @@ fn setup_minimap(
                 arrow,
                 poi,
                 rim_arrows,
+                stock_object_icons: object_icons.clone(),
                 object_icons,
                 party_blips,
                 vehicle_icons,
@@ -530,7 +554,7 @@ fn emit_minimap(
         stirred_me,
         rotate,
         release_poi,
-        mut indoor_at,
+        (mut indoor_at, indoor_flag),
         subject,
         real_clock,
     ): (
@@ -550,7 +574,7 @@ fn emit_minimap(
         >,
         Res<MinimapRotate>,
         Res<crate::death::ReleasePoi>,
-        ResMut<MinimapIndoorAt>,
+        (ResMut<MinimapIndoorAt>, Res<MinimapInside>),
         Option<Res<crate::player::ViewSubject>>,
         // The gossip point's clock (`0x7f5bca`).
         Res<Time<bevy::time::Real>>,
@@ -638,14 +662,20 @@ fn emit_minimap(
     // A held indoor verdict over a building since unloaded draws the terrain.
     // The gossip point's expiry heads the update (`0x7f5bb7`-`0x7f5bec`).
     let expired = poi_marker.expire(real_clock.elapsed_secs_f64());
-    let (player_indoors, ran) = indoor_verdict(
-        &mut indoor_at,
-        (wx, wy, map.0),
-        zoom,
-        inside_zoom,
-        expired,
-        || interior.is_some(),
-    );
+    // No update before the world around the body is in, the flag kept: 12340's load blocks
+    // (`0x7bfde8` -> `0x7b6b00`) ahead of the entry that starts the draw (`0x5831c5`).
+    let (player_indoors, ran) = if player.active && !player.settling {
+        indoor_verdict(
+            &mut indoor_at,
+            (wx, wy, map.0),
+            zoom,
+            inside_zoom,
+            expired,
+            || interior.is_some(),
+        )
+    } else {
+        (indoor_flag.0, false)
+    };
     // A run indoors sets the tile bit (`0x7f5f95`); the laid tiles below clear it.
     if ran && player_indoors {
         indoor_at.tiles_pending = false;
@@ -1238,6 +1268,7 @@ pub(crate) struct MinimapLive<'w> {
     clock: Option<Res<'w, ClientGameTime>>,
     ping: Option<ResMut<'w, MinimapPing>>,
     mask: Option<ResMut<'w, MinimapMask>>,
+    assets: Option<ResMut<'w, MinimapAssets>>,
     world_assets: Option<ResMut<'w, WorldAssets>>,
     images: Option<ResMut<'w, Assets<Image>>>,
 }
@@ -1352,6 +1383,21 @@ impl MinimapLive<'_> {
         };
         mask.create(path, |p| world_assets.mask_texture(p, images))
     }
+
+    /// Draw the object blips from `path`'s atlas (`SetBlipTexture`), which replaces the one drawn
+    /// whether or not it loads (`0x583eee`).
+    pub(crate) fn set_blips(&mut self, path: &str) {
+        let (Some(assets), Some(mask), Some(world_assets), Some(images)) = (
+            self.assets.as_mut(),
+            self.mask.as_ref(),
+            self.world_assets.as_mut(),
+            self.images.as_mut(),
+        ) else {
+            return;
+        };
+        let loaded = world_assets.sprite_texture(path, images);
+        assets.set_object_icons(loaded, mask);
+    }
 }
 
 /// The stock disc mask the game init creates (`0x583340`).
@@ -1364,9 +1410,14 @@ const SOLID_MASK_RGBA: [u8; 4] = [0x00, 0xff, 0x00, 0xff];
 /// (`0x583364`), whatever an addon set in the last session.
 fn init_game_mask(
     mask: Option<ResMut<MinimapMask>>,
+    assets: Option<ResMut<MinimapAssets>>,
     world_assets: Option<ResMut<WorldAssets>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    // The blip atlas too, as the mask: an addon's `SetBlipTexture` lasts one session.
+    if let Some(mut assets) = assets {
+        assets.object_icons = assets.stock_object_icons.clone();
+    }
     let (Some(mut mask), Some(mut world_assets)) = (mask, world_assets) else {
         return;
     };
@@ -1603,11 +1654,6 @@ impl Plugin for MinimapPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    // The headless probe's synthetic widget, ahead of the draw that reads it.
-                    probe_minimap_widget
-                        .in_set(crate::game_loop::RenderStep::UiBatches)
-                        .after(crate::ui_pass::OverlayClear)
-                        .before(draw_minimap),
                     // Not in `LightingConsumeSet` though it reads `WowLighting`: at most one frame
                     // of late tint on a 140 px map, not worth a world API item.
                     // The draw, in the paint phase after the tick: it lends the `World` to its
@@ -1971,6 +2017,63 @@ mod mask_tests {
             });
         assert_eq!(asked.as_deref(), Some(r"Textures\MinimapMask"));
         assert_eq!(world.resource::<MinimapMask>().current, Some(stock));
+    }
+
+    /// An addon's `SetBlipTexture` atlas lasts its session: the game init draws the stock one again.
+    #[test]
+    fn the_game_init_restores_the_stock_blip_atlas() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let stock = images.add(Image::default());
+        let addon = images.add(Image::default());
+        world.insert_resource(super::MinimapAssets {
+            translate: Default::default(),
+            arrow: None,
+            poi: None,
+            rim_arrows: Default::default(),
+            object_icons: Some(addon),
+            stock_object_icons: Some(stock.clone()),
+            party_blips: None,
+            vehicle_icons: Default::default(),
+            forms: None,
+        });
+        world.run_system_cached(super::init_game_mask).unwrap();
+        assert_eq!(
+            world.resource::<super::MinimapAssets>().object_icons,
+            Some(stock)
+        );
+    }
+
+    /// `SetBlipTexture` stores whatever the create gives (`0x583eee`): an atlas that loads, or for
+    /// a file that does not, the solid green (`0x4b98de`), so each object blip draws a green cell.
+    #[test]
+    fn a_blip_atlas_that_fails_to_load_draws_the_solid_green() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let m = mask(&mut world);
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let stock = images.add(Image::default());
+        let addon = images.add(Image::default());
+        let mut assets = super::MinimapAssets {
+            translate: Default::default(),
+            arrow: None,
+            poi: None,
+            rim_arrows: Default::default(),
+            object_icons: Some(stock.clone()),
+            stock_object_icons: Some(stock),
+            party_blips: None,
+            vehicle_icons: Default::default(),
+            forms: None,
+        };
+        assets.set_object_icons(Some(addon.clone()), &m);
+        assert_eq!(assets.object_icons, Some(addon));
+        assets.set_object_icons(None, &m);
+        assert_eq!(
+            assets.object_icons,
+            Some(m.solid.clone()),
+            "the green, not no blips"
+        );
     }
 
     /// The minimap's world leave runs in the game UI's world leave (`0x528cc4` -> `0x57fbd0`), the sweep a `/reload` and a cross-map worldport also run, not at the game shutdown: the held indoor point is forgotten (`0x7f4e50`), the tile handles close (`0x57fbf0`-`0x57fc2a`) with the composite target (`0x57fc36`) and the draw stops (`0x57fc9b`), with the mask kept (closed only at `0x52916d`); the world entry resumes the draw (`0x5831c5`). The worldport's load, the reload and the logout run it as one exclusive leave.

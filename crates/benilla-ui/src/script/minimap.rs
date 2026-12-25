@@ -536,6 +536,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         .is_none_or(|probe| probe(&file).is_some())
                 };
                 if !loads {
+                    // The blip setter has already freed the drawn atlas and stored the failed
+                    // load (`0x583eee`) when it raises (`0x583f0f`): the old atlas draws no more.
+                    if name == "SetBlipTexture" {
+                        super::live::write_live(|l| l.set_minimap_blips(&file));
+                    }
                     return Err(mlua::Error::runtime(format!(
                         "{}:{load}(): Couldn't load the file {file}",
                         who()?
@@ -544,6 +549,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if name == "SetPlayerTexture" {
                     with_minimap(lua, &this, |m| m.player_texture = Some(file))
                 } else {
+                    if name == "SetBlipTexture" {
+                        super::live::write_live(|l| l.set_minimap_blips(&file));
+                    }
                     crate::script::model_mut_of(lua)
                         .minimap_art
                         .insert(name, file);

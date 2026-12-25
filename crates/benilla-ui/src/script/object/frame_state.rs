@@ -461,8 +461,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetAlpha",
         lua.create_function(|lua, (this, alpha): (Table, f32)| {
             let h = frame_handle_of(lua, &this)?;
-            // The reference clamps to 0..1; stock fade code passing a 0..255 alpha relies on it.
-            let alpha = alpha.clamp(0.0, 1.0);
+            // The reference clamps to 0..1, which stock fade code passing a 0..255 alpha relies on,
+            // and truncates `alpha × 255` to a byte (`0x49fa46`).
+            let alpha = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
             let mut model = crate::script::model_mut_of(lua);
             // Paint only: the alpha carries down the subtree, whose targets the extract re-reads.
             let targets = model.arena.subtree_targets(h);
@@ -470,6 +471,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // GetAlpha (`0x49f980`): the frame's own byte over 255.
     m.set(
         "GetAlpha",
         lua.create_function(|lua, this: Table| {
@@ -477,7 +479,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model");
-            Ok(model.arena.frame(h).map(|f| f.alpha).unwrap_or(1.0))
+            let byte = model.arena.frame(h).map_or(255, |f| f.alpha);
+            Ok(f64::from(byte) * (1.0 / 255.0))
         })?,
     )?;
     // `SetBackdrop(table|nil)` frees the old textures and builds the nine new ones (`0x4905a0`);
@@ -638,8 +641,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // EnableKeyboard / IsKeyboardEnabled: the flag key delivery gates on (`script::keyboard`),
-    // separate from having a handler.
+    // EnableKeyboard sets both bits (`0x4a0f2b`, `0x4a0f36`), IsKeyboardEnabled accepts either (`0x4a0f93`).
     m.set(
         "EnableKeyboard",
         lua.create_function(|lua, (this, enable): (Table, bool)| {
@@ -883,24 +885,16 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // GetEffectiveAlpha (`0x49f900`): the alpha byte (`SetAlpha` truncates `alpha × 255`) times the
-    // parent's effective byte over 255, integer division, then over 255; a top-level frame's
-    // parent byte is 255.
+    // GetEffectiveAlpha (`0x49f900`): the product of the own and the inherited byte over 255.
     m.set(
         "GetEffectiveAlpha",
         lua.create_function(|lua, this: Table| {
             let h = frame_handle_of(lua, &this)?;
             let model = crate::script::model_mut_of(lua);
-            let mut chain = Vec::new();
-            let mut at = Some(h);
-            while let Some(f) = at.and_then(|f| model.arena.frame(f)) {
-                chain.push((f.alpha * 255.0) as u8);
-                at = f.parent;
-            }
-            let byte = chain
-                .iter()
-                .rev()
-                .fold(255u32, |parent, &own| u32::from(own) * parent / 255);
+            let byte = model
+                .arena
+                .frame(h)
+                .map_or(255, |f| f.effective_alpha_byte());
             Ok(f64::from(byte) * (1.0 / 255.0))
         })?,
     )?;
@@ -1073,8 +1067,12 @@ fn children_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
 /// The frame's region ids in link order, the one walk `GetRegions` and `GetNumRegions` share. A
 /// detached region is left out (`SetParent(nil)` unlinks it), and so is the title region, which
 /// never reaches the linker; a Button's label and state textures are in.
+///
+/// A ScrollingMessageFrame lays out its line strings first, which are regions in link order, and
+/// leaves out its font holder ([`crate::script::messageframe::line_strings`]).
 fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
     let h = frame_handle_of(lua, this)?;
+    let lines = crate::script::messageframe::line_strings(lua, h);
     {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
@@ -1086,7 +1084,10 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
         let mut out = Vec::with_capacity(f.regions.len());
         let mut all_minted = true;
         for &r in &f.regions {
-            if Some(r) == title || !model.arena.region(r).is_some_and(|reg| !reg.detached) {
+            if Some(r) == title
+                || !model.arena.region(r).is_some_and(|reg| !reg.detached)
+                || lines.as_ref().is_some_and(|l| Some(r) == l.font_holder)
+            {
                 continue;
             }
             if let Some(&id) = model.region_to_id.get(&r) {
@@ -1114,6 +1115,7 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
         .into_iter()
         .filter(|r| Some(*r) != title)
         .filter(|r| model.arena.region(*r).is_some_and(|reg| !reg.detached))
+        .filter(|r| lines.as_ref().is_none_or(|l| Some(*r) != l.font_holder))
         .collect();
     let out = live.into_iter().map(|r| model.region_id(r)).collect();
     model.set_epoch(quiet);

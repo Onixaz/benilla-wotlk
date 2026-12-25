@@ -727,8 +727,8 @@ fn instance_tail_creator_and_readable() {
         .unwrap();
     let texts: Vec<String> = lines_of(&mut s).into_iter().map(|(t, _)| t).collect();
     assert_eq!(texts, vec!["Small Barnacled Clam", "[ITEM_OPENABLE]"]);
-    // Mid-cooldown the clam takes `SetBagItem`'s other leg (p6 = 1), which skips the openable tree;
-    // the reference prints `ITEM_COOLDOWN_TIME` there, unfed here.
+    // Mid-cooldown the clam takes `SetBagItem`'s other leg (p6 = 1), which skips the openable tree
+    // and prints the cooldown line.
     let has_cd: bool = s
         .eval(r#"TT:SetOwner(getglobal("SlotL"), "ANCHOR_RIGHT"); return TT:SetBagItem(0, 6)"#)
         .unwrap();
@@ -736,7 +736,7 @@ fn instance_tail_creator_and_readable() {
     let texts: Vec<String> = lines_of(&mut s).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         texts,
-        vec!["Small Barnacled Clam"],
+        vec!["Small Barnacled Clam", "[COOLDOWN 31 sc]"],
         "a running cooldown suppresses ITEM_OPENABLE — the two lines are exclusive here"
     );
     assert!(s.take_errors().is_empty());

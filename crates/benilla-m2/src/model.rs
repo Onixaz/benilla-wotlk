@@ -214,6 +214,11 @@ pub struct M2LightDef {
     pub attenuation_end: M2ScalarTrack,
     /// One byte a key, as `0..=255`.
     pub visibility: M2ScalarTrack,
+    /// The diffuse colour track keeps more than one timestamp array, or one with more than one key:
+    /// 12340 re-samples such a track, and with it the light's colour × intensity × model alpha, on
+    /// every update of a model already updated at full alpha (`0x830572`); the timeline above
+    /// flattens the arrays away.
+    pub diffuse_color_resampled: bool,
 }
 
 /// The texture lookup table and the collision hull's raw bytes.
@@ -242,12 +247,15 @@ pub struct M2Header {
 /// One attachment point (`M2Attachment`, `0x28` bytes), `id` narrowed to `u16`. On character
 /// models `position` equals the attach bone's pivot. Ids: 0 shield (left forearm), 1 right hand,
 /// 2 left hand, 26/27 right/left back sheath, 28 shield back, 30/31 lower back, 32/33 hips.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct M2Attachment {
     pub id: u16,
     pub bone: u16,
     /// Model-space position, raw WoW axes like [`M2Bone::pivot`].
     pub position: [f32; 3],
+    /// The attachment's visibility track at record `+0x14` (`0x82e550` evaluates it at `0x82e5b8`);
+    /// a byte key is nonzero while the attachment shows, and a track without keys is visible.
+    pub visibility: M2ScalarTrack,
 }
 
 /// The positional half of an animation-event record: found by 4CC, first match, and moved by
@@ -317,6 +325,10 @@ pub struct M2Model {
     /// The texture-unit lookup (header `0x88`), by `texture_coord_combo_index`: a UV channel or a
     /// generated environment coordinate (see [`Self::stage_is_env_mapped`]).
     pub texture_unit_lookup: Vec<u16>,
+    /// The file's word just past [`Self::texture_unit_lookup`], `None` at the file's end or for an
+    /// empty table: what the client reads for an index one past the table (see
+    /// [`Self::texture_unit`]).
+    pub texture_unit_past: Option<u16>,
     /// The texture transforms, reached through [`Self::texture_transform_lookup`].
     pub texture_transforms: Vec<M2TextureTransform>,
     /// The texture-animation lookup (header `0x98`, u16): `texture_transform_combo_index` to
@@ -358,17 +370,49 @@ pub struct M2Model {
     /// What the timeline could not hold ([`Tracks264::dropped`]), one entry per kind.
     pub dropped: Vec<String>,
     /// The `.m2` and its `.anim` files, which the emitter readers walk.
+    /// The texture lookup's file offset, for [`Self::texture_index`].
+    pub(crate) texture_lookup_ofs: usize,
     pub(crate) bytes: Vec<u8>,
     pub(crate) anims: AnimFiles,
 }
 
 impl M2Model {
+    /// The texture lookup's entry `idx`, as the client reads it from the loaded file with no bounds
+    /// check (`0x81f4f5`, `0x835ed9`): past the table is whatever word the file holds there, and
+    /// only the texture it names is checked against the texture count (`0x81f4fc`). `None` past the
+    /// file's end or for an empty table, which has no pointer.
+    pub fn texture_index(&self, idx: usize) -> Option<u16> {
+        let table = &self.raw_data.texture_lookup_table;
+        if let Some(&v) = table.get(idx) {
+            return Some(v);
+        }
+        if table.is_empty() {
+            return None;
+        }
+        let at = self.texture_lookup_ofs.checked_add(idx.checked_mul(2)?)?;
+        let w = self.bytes.get(at..at.checked_add(2)?)?;
+        Some(u16::from_le_bytes([w[0], w[1]]))
+    }
+
+    /// The texture-unit lookup's entry `idx`, as the client reads it from the loaded file with no
+    /// bounds check: one past the table is the file's next word ([`Self::texture_unit_past`]).
+    /// A two-stage batch on the table's last entry reads it for stage 1 (`0x836a5e`, `0x836648`,
+    /// `0x837820`): a one-entry table followed by a zero gives the first UV set. Further out, past
+    /// the file's end or past an empty table, is `None`.
+    pub fn texture_unit(&self, idx: usize) -> Option<u16> {
+        match self.texture_unit_lookup.get(idx) {
+            Some(&v) => Some(v),
+            None if idx == self.texture_unit_lookup.len() => self.texture_unit_past,
+            None => None,
+        }
+    }
+
     /// Whether `batch`'s stage `stage` takes generated environment coordinates: a
-    /// [`Self::texture_unit_lookup`] entry above 2 (art: `0xffff`), and an out-of-range index, is
-    /// the sphere map of the view-space reflection, which no texture transform drives.
+    /// [`Self::texture_unit`] entry above 2 (art: `0xffff`), and an index it cannot read, is the
+    /// sphere map of the view-space reflection, which no texture transform drives.
     pub fn stage_is_env_mapped(&self, batch: &crate::SkinBatch, stage: u16) -> bool {
         let idx = batch.texture_coord_combo_index as usize + stage as usize;
-        self.texture_unit_lookup.get(idx).is_none_or(|&v| v > 2)
+        self.texture_unit(idx).is_none_or(|v| v > 2)
     }
 
     /// Whether the model authors `AnimationData.dbc` id `anim_id` (`0x825e00`).

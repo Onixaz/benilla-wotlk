@@ -110,7 +110,7 @@ fn the_trigger_creature_still_carries_the_attachments_its_visible_self_rides() {
     let bytes = benilla_formats::read_m2(&chain, "Creature\\InvisibleStalker\\InvisibleStalker.m2")
         .expect("read InvisibleStalker.m2");
     let attach = benilla_formats::parse_m2_attachments(&bytes);
-    let at = |id: u16| attach.iter().find(|a| a.id == id).copied();
+    let at = |id: u16| attach.iter().find(|a| a.id == id).cloned();
 
     let hand = at(1).expect("HandRight (1) — the drawn mainhand, where the axe hangs");
     assert!(
@@ -582,6 +582,47 @@ fn resolves_gameobject_models_from_dbc() {
         }
     }
     assert!(meshed, "expected at least one GameObject model to mesh");
+}
+
+/// The MOBA class tells a building's batch from a model's: every batch of every building a GameObject
+/// shows carries one, and no batch of the props those buildings name.
+#[test]
+fn every_building_batch_has_a_class_and_no_model_batch_has() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = open_chain(&data).expect("open the patch chain");
+    let catalog =
+        benilla_formats::load_gameobject_catalog(&mut chain).expect("GameObject displays");
+    let mut wmos = std::collections::BTreeSet::new();
+    for id in 1..20_000u32 {
+        let path = catalog.model_path(id).map(str::to_ascii_lowercase);
+        wmos.extend(path.filter(|p| p.ends_with(".wmo")));
+    }
+    let mut props = std::collections::BTreeSet::new();
+    let mut batches = 0;
+    for path in &wmos {
+        // A display may name a file the archives lack.
+        let Ok(bytes) = chain.read_file(path) else {
+            continue;
+        };
+        let root = benilla_formats::parse_wmo_root(&bytes).expect(path);
+        props.extend(root.doodads().iter().map(|d| d.model.to_ascii_lowercase()));
+        for sub in benilla_formats::load_wmo(&mut chain, path).expect(path) {
+            assert!(sub.wmo_batch.is_some(), "{path}");
+            batches += 1;
+        }
+    }
+    let mut models = 0;
+    for path in props.iter().filter(|p| !p.is_empty()) {
+        if let Ok(subs) = benilla_formats::load_m2_mesh(&mut chain, path) {
+            assert!(subs.iter().all(|s| s.wmo_batch.is_none()), "{path}");
+            models += subs.len();
+        }
+    }
+    println!(
+        "{} buildings, {batches} batches, {models} prop batches",
+        wmos.len()
+    );
+    assert!(batches > 100 && models > 100, "{batches} and {models}");
 }
 
 #[test]

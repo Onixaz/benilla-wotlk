@@ -128,7 +128,7 @@ impl GlueLook {
 }
 
 /// Which glue background scene shows, by its model's token, `UI_<token>`: the login screen's main
-/// menu (`AccountLogin.xml`'s `ModelFFX`) or a race's stage.
+/// menu (`AccountLogin.xml`'s `ModelFFX`), a race's stage, or any other model a pane loads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GlueScene {
     /// `UI_MainMenu`, the streaming trial's login scene.
@@ -147,6 +147,9 @@ pub(crate) enum GlueScene {
     DeathKnight,
     /// The trial's select and create stage.
     CharacterSelect,
+    /// A model the stock GlueXML never names, by the path the pane holds: `SetModel` loads
+    /// whatever file it is given (`0x960530`), such as `UI_MainMenu_BurningCrusade`.
+    Other(&'static str),
 }
 
 impl GlueScene {
@@ -165,9 +168,16 @@ impl GlueScene {
         GlueScene::CharacterSelect,
     ];
 
-    /// The model-name token, `Interface\Glues\Models\UI_<token>\UI_<token>.mdx`.
+    /// The model-name token, `Interface\Glues\Models\UI_<token>\UI_<token>.mdx`; another model's
+    /// file stem, less any `UI_`.
     pub(crate) fn token(self) -> &'static str {
         match self {
+            GlueScene::Other(path) => {
+                let stem = file_stem(path);
+                stem.get(..3)
+                    .filter(|p| p.eq_ignore_ascii_case("UI_"))
+                    .map_or(stem, |_| &stem[3..])
+            }
             GlueScene::MainMenu => "MainMenu",
             GlueScene::MainMenuNorthrend => "MainMenu_Northrend",
             GlueScene::Human => "Human",
@@ -198,16 +208,33 @@ impl GlueScene {
         }
     }
 
-    /// The scene a model path names, by its file stem (`UI_<token>`, any case, any extension);
-    /// `None` for a file that is none of the shipped scenes.
+    /// The model file the scene loads.
+    pub(crate) fn model_path(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            GlueScene::Other(path) => path.into(),
+            stock => {
+                let token = stock.token();
+                format!("Interface\\Glues\\Models\\UI_{token}\\UI_{token}.mdx").into()
+            }
+        }
+    }
+
+    /// The scene a model path names: a shipped scene by its file stem (`UI_<token>`, any case, any
+    /// extension), else [`GlueScene::Other`]; `None` for a path with no file name.
     pub(crate) fn from_model_path(path: &str) -> Option<Self> {
-        let file = path.rsplit(['\\', '/']).next()?;
-        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-        let token = stem.get(..3).filter(|p| p.eq_ignore_ascii_case("UI_"))?;
-        let token = &stem[token.len()..];
-        Self::ALL
-            .into_iter()
-            .find(|s| s.token().eq_ignore_ascii_case(token))
+        let stem = file_stem(path);
+        if stem.is_empty() {
+            return None;
+        }
+        let shipped = stem
+            .get(..3)
+            .filter(|p| p.eq_ignore_ascii_case("UI_"))
+            .and_then(|_| {
+                Self::ALL
+                    .into_iter()
+                    .find(|s| s.token().eq_ignore_ascii_case(&stem[3..]))
+            });
+        Some(shipped.unwrap_or_else(|| GlueScene::Other(intern_model_path(path))))
     }
 
     /// The fog the stock files give the scene, near 0: the race rows are `GlueParent.lua`'s
@@ -222,7 +249,10 @@ impl GlueScene {
             GlueScene::Scourge => ([0.0, 0.22, 0.22], 26.0),
             GlueScene::Tauren => ([1.0, 0.61, 0.42], 153.0),
             GlueScene::Human | GlueScene::CharacterSelect => ([0.8, 0.65, 0.73], 222.0),
-            GlueScene::BloodElf | GlueScene::Draenei | GlueScene::DeathKnight => return None,
+            GlueScene::BloodElf
+            | GlueScene::Draenei
+            | GlueScene::DeathKnight
+            | GlueScene::Other(_) => return None,
         };
         Some(SceneFog {
             rgb,
@@ -230,6 +260,27 @@ impl GlueScene {
             far,
         })
     }
+}
+
+/// A model path's file name without its extension.
+fn file_stem(path: &str) -> &str {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+}
+
+/// `path` as a `'static` string, one allocation per distinct path (any case), so [`GlueScene`]
+/// stays `Copy`. The glue screens load a handful of scene files, so the set stays small.
+fn intern_model_path(path: &str) -> &'static str {
+    static PATHS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut paths = PATHS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(held) = paths.iter().find(|p| p.eq_ignore_ascii_case(path)) {
+        return held;
+    }
+    let held: &'static str = Box::leak(path.into());
+    paths.push(held);
+    held
 }
 
 /// A scene's fog: the colour and the span the fog fill callback reads off the pane.
@@ -300,7 +351,7 @@ impl GluePreview {
 #[derive(Resource)]
 pub(crate) struct CreateScene {
     root: Entity,
-    token: Option<&'static str>,
+    which: Option<GlueScene>,
     handle: Option<Handle<M2Model>>,
     spawned: bool,
     /// The authored camera 0, captured at spawn.
@@ -355,7 +406,7 @@ impl CreateScene {
     fn empty(root: Entity, pet_root: Entity) -> Self {
         CreateScene {
             root,
-            token: None,
+            which: None,
             handle: None,
             spawned: false,
             cam: None,
@@ -386,8 +437,8 @@ impl CreateScene {
 /// wrong stage; the reference's `SelectCharacter` loads both in one blocking call. The loads start
 /// on the click; only the commit waits.
 struct PendingSwap {
-    /// The requested scene token (`UI_<token>`).
-    token: &'static str,
+    /// The requested scene.
+    which: GlueScene,
     /// Its model, loading since the click.
     handle: Handle<M2Model>,
     /// `Time<Real>` at the click, for [`GLUE_SWAP_HOLD_SECS`].
@@ -404,22 +455,23 @@ fn may_swap(standing: bool, art_ready: bool, body_ready: bool, waited: f32) -> b
 }
 
 /// A glue scene's light rig, folded as a scene model's gather (`0x81e400`, `0x834f60`): directional
-/// ambients sum, each directional's diffuse × intensity becomes an SH lobe
-/// ([`benilla_world::lighting::prop_probe_coeffs`]), and point lights go to the point table with
-/// the model light constructor's fixed falloff `1/(0.7·d + 0.03·d²)` (`0x834a40`); the authored
+/// ambients sum, each directional keeps its diffuse × intensity until [`sun_fold`] merges them into
+/// the one direct light a model takes, and point lights go to the point table with the model light
+/// constructor's fixed falloff `1/(0.7·d + 0.03·d²)` (`0x834a40`); the authored
 /// attenuation radii are not read.
 #[derive(Debug)]
 struct SceneRig {
     /// The summed directional ambient; a point light adds none (`0x834f60`).
     ambient: [f32; 3],
-    /// The directional lobes, toward-light and committed; folded into probe slot 0.
-    lobes: Vec<(Vec3, [f32; 3])>,
+    /// The directionals, toward-light and committed; [`sun_fold`] leaves one, which goes to probe
+    /// slot 0.
+    suns: Vec<(Vec3, [f32; 3])>,
     /// The point lights: Bevy position and committed colour.
     points: Vec<(Vec3, [f32; 3])>,
 }
 
-/// Range packed with a scene point light: the reference gather has no range gate; the device takes
-/// the 3 nearest (`0x8353d0`).
+/// Range packed with a scene point light. Only clutter reads one, and a glue scene has none: its
+/// models take the four nearest lamps (`0x834fa9`) in their cells, as in the world.
 const SCENE_POINT_RANGE: f32 = 1.0e6;
 
 /// Fold the scene model's lights into a [`SceneRig`]. A directional's to-light direction is its
@@ -427,7 +479,7 @@ const SCENE_POINT_RANGE: f32 = 1.0e6;
 /// matrix's −Z, never the def position.
 fn scene_rig(lights: &[benilla_assets::ModelLight]) -> SceneRig {
     let mut ambient = [0.0f32; 3];
-    let mut lobes: Vec<(Vec3, [f32; 3])> = Vec::new();
+    let mut suns: Vec<(Vec3, [f32; 3])> = Vec::new();
     let mut points = Vec::new();
     for l in lights.iter().map(|l| &l.def) {
         let color = l.diffuse_color.map(|c| c * l.diffuse_intensity);
@@ -440,12 +492,12 @@ fn scene_rig(lights: &[benilla_assets::ModelLight]) -> SceneRig {
                 *a += c * l.ambient_intensity;
             }
             // Toward-light unit vector, as the probe fold expects (it re-normalizes).
-            lobes.push((benilla_assets::coords::wow_to_bevy(l.bone_z), color));
+            suns.push((benilla_assets::coords::wow_to_bevy(l.bone_z), color));
         }
     }
     SceneRig {
         ambient,
-        lobes,
+        suns,
         points,
     }
 }
@@ -465,7 +517,7 @@ fn ghost_rig() -> SceneRig {
         // `LightIntBand` 38 = 0x001A3855 → (26, 56, 85).
         ambient: [26.0 / 255.0, 56.0 / 255.0, 85.0 / 255.0],
         // `LightIntBand` 37 = 0x005E99C6 → (94, 153, 198), on the to-light `(0,0,+1)`.
-        lobes: vec![(
+        suns: vec![(
             benilla_assets::coords::wow_to_bevy([0.0, 0.0, 1.0]),
             [94.0 / 255.0, 153.0 / 255.0, 198.0 / 255.0],
         )],
@@ -482,7 +534,7 @@ fn ghost_rig() -> SceneRig {
 fn custom_rig(set: &[benilla_ui::widget::ModelLight], scene: SceneRig) -> SceneRig {
     let mut rig = SceneRig {
         ambient: [0.0; 3],
-        lobes: Vec::new(),
+        suns: Vec::new(),
         points: scene.points,
     };
     for l in set.iter().filter(|l| l.enabled) {
@@ -494,7 +546,7 @@ fn custom_rig(set: &[benilla_ui::widget::ModelLight], scene: SceneRig) -> SceneR
                 *a += c;
             }
             let to_light = l.vector.map(|v| -v);
-            rig.lobes
+            rig.suns
                 .push((benilla_assets::coords::wow_to_bevy(to_light), l.diffuse));
         }
     }
@@ -524,7 +576,7 @@ fn stage_rig(model: &[benilla_assets::ModelLight], lights: &PaneLights, ghost: b
 fn sun_fold(rig: SceneRig) -> SceneRig {
     let lum = |c: [f32; 3]| 0.212671 * c[0] + 0.71516 * c[1] + 0.072169 * c[2];
     let (mut per_channel, mut weighted, mut sum) = ([Vec3::ZERO; 3], Vec3::ZERO, [0.0f32; 3]);
-    for &(to_light, color) in &rig.lobes {
+    for &(to_light, color) in &rig.suns {
         let travel = -to_light.normalize_or_zero();
         for c in 0..3 {
             per_channel[c] += travel * color[c];
@@ -547,7 +599,7 @@ fn sun_fold(rig: SceneRig) -> SceneRig {
     }
     SceneRig {
         ambient,
-        lobes: vec![(-travel, diffuse)],
+        suns: vec![(-travel, diffuse)],
         points: rig.points,
     }
 }
@@ -561,7 +613,7 @@ fn scene_light_blob(rig: &SceneRig, fog: Option<SceneFog>) -> benilla_world::lig
         far: 1.0,
     });
     let mut blob = benilla_world::lighting::LightBlob::model(rig.ambient, [0.0; 3], Vec3::NEG_Y)
-        .probe(rig.ambient, &rig.lobes)
+        .probe(rig.ambient, rig.suns.first().copied())
         .fog_span(span.rgb, span.near, span.far, fog.is_some())
         .dial(1.0);
     for (pos, color) in &rig.points {
@@ -576,8 +628,10 @@ pub(crate) struct PreviewPart {
     pub(crate) static_mesh: Handle<Mesh>,
     pub(crate) skinned_mesh: Option<Handle<Mesh>>,
     pub(crate) material: Handle<WowModelMaterial>,
-    /// The batch's animated material alpha: `None` from the character assembly, set for a pet.
-    pub(crate) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// The batch's material loops ([`PreviewLoops`]).
+    pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
     /// Translucency twins ([`BoothTwins`]), drawn when the bake's instance alpha is below 1.
     pub(crate) twins: BoothTwins,
 }
@@ -592,6 +646,23 @@ pub(crate) struct PreviewRider {
     pub(crate) offset: Vec3,
     /// As [`PreviewPart::twins`]; an attached model composes onto its wearer's instance alpha.
     pub(crate) twins: BoothTwins,
+    /// The batch's material loops ([`PreviewLoops`]).
+    pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
+}
+
+/// A booth batch's animated material: its authored alpha (colour alpha × transparency weight), its
+/// time-varying tint and its texture transform, each sampled off its own model's sequence, as in
+/// the world (`0x82f0f0` at `0x82e6fd`).
+#[derive(Clone, Default)]
+pub(crate) struct PreviewLoops {
+    pub(crate) alpha: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// The colour track's tint, only when it varies in time; a constant one is already in the
+    /// material.
+    pub(crate) rgb: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    /// The texture transform, only when it animates.
+    pub(crate) uv: Option<std::sync::Arc<benilla_world::doodad_anim::UvLoops>>,
 }
 
 /// One camera-facing batch on the preview, the world's billboard card rebuilt for the booth
@@ -606,9 +677,17 @@ pub(crate) struct PreviewBillboard {
     pub(crate) bone: u16,
     /// The card's pivot in that bone's joint frame (Bevy axes).
     pub(crate) offset: Vec3,
+    /// Its model's origin in the same frame ([`super::BoothBillboardSpec::origin`]).
+    pub(crate) origin: Vec3,
     pub(crate) kind: benilla_formats::BillboardKind,
     /// As [`PreviewPart::twins`].
     pub(crate) twins: BoothTwins,
+    /// The batch's material loops ([`PreviewLoops`]).
+    pub(crate) loops: PreviewLoops,
+    /// The batch's transparent sort key.
+    pub(crate) sort: Option<benilla_formats::BatchSort>,
+    /// The card belongs to a worn item or its glow, not the character itself.
+    pub(crate) attached: bool,
 }
 
 /// One effect-bearing model on the preview: its emitters and its seat, a body bone and an offset
@@ -824,11 +903,11 @@ pub(super) fn sync_glue_scene(
     };
     let Some(which) = preview.scene else {
         // Off the glue screens: tear the scene down and free the model.
-        if scene.token.is_some() {
+        if scene.which.is_some() {
             commands.entity(scene.root).despawn_related::<Children>();
             // Strip the rig state (pose buffer, player, palette slot): the root outlives its bakes.
             super::clear_booth_rig(&mut commands, scene.root);
-            scene.token = None;
+            scene.which = None;
             scene.handle = None;
             scene.spawned = false;
             scene.cam = None;
@@ -860,20 +939,18 @@ pub(super) fn sync_glue_scene(
         preview.look,
         Some(GlueLook::Select(l)) if l.flags & benilla_protocol::CHARACTER_FLAG_GHOST != 0
     );
-    if scene.token == Some(token) {
+    if scene.which == Some(which) {
         // The requested stage is already standing: no swap pends.
         scene.pending = None;
     }
-    if scene.token != Some(token) {
+    if scene.which != Some(which) {
         // The pair swaps together or not at all ([`PendingSwap`]).
         let now = real.elapsed_secs();
         let pending = match scene.pending.take() {
-            Some(p) if p.token == token => p,
+            Some(p) if p.which == which => p,
             _ => PendingSwap {
-                token,
-                handle: asset_server.load(m2_url(&format!(
-                    "Interface\\Glues\\Models\\UI_{token}\\UI_{token}.mdx"
-                ))),
+                which,
+                handle: asset_server.load(m2_url(&which.model_path())),
                 since: now,
             },
         };
@@ -893,7 +970,7 @@ pub(super) fn sync_glue_scene(
                  {art_ready}, body {body_ready}) — the bound is GLUE_SWAP_HOLD_SECS"
             );
         }
-        scene.token = Some(token);
+        scene.which = Some(which);
         scene.handle = Some(pending.handle);
         scene.spawned = false;
         scene.cam = None;
@@ -927,7 +1004,7 @@ pub(super) fn sync_glue_scene(
                 "glue scene: re-lit{} — ambient {:?}, {} directional, {} point light(s)",
                 if ghost { " (ghost)" } else { "" },
                 rig.ambient,
-                rig.lobes.len(),
+                rig.suns.len(),
                 rig.points.len(),
             );
         }
@@ -958,22 +1035,18 @@ pub(super) fn sync_glue_scene(
         // The per-instance tint region: the glue character's modulate colour is read from here.
         tint_mirrors.0.insert("glue_scene", light.clone());
         // The mat-anim delta table: the scene's materials sample `matanim[slot]` from this buffer.
-        // The portrait booths stay off it ([`MatAnimMirrors`]): a bake photographs one instant.
+        // The round portraits stay off it ([`MatAnimMirrors`]): a bake photographs one instant.
         anim_mirrors.0.insert("glue_scene", light.clone());
         blob.write(&queue, &light);
         scene.fog = fog;
         scene.stage = preview.stage;
         scene.ghost = ghost;
         scene.lights = preview.lights.clone();
-        let dc = blob.probe_dc();
+        let (ambient, direct) = blob.probe_light();
         info!(
-            "create scene: UI_{token} rig — ambient {:?}, {} directional, {} point light(s), probe              dc ({:.2},{:.2},{:.2})",
-            rig.ambient,
-            rig.lobes.len(),
+            "create scene: UI_{token} rig — ambient {ambient:.2?}, direct {direct:.2?}, {} point \
+             light(s)",
             blob.point_count(),
-            dc[0],
-            dc[1],
-            dc[2],
         );
         // Built now: one backdrop model, the booth-lane exception to the paced rule.
         let scene_handle = scene
@@ -1038,6 +1111,8 @@ pub(super) fn sync_glue_scene(
             if let Some(bb) = &s.geometry.billboard {
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
+                    attached: false,
+                    origin: Vec3::ZERO,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
@@ -1102,6 +1177,8 @@ pub(super) fn sync_glue_scene(
             scene.root,
             &booth.layer,
             Some(&light),
+            // One authored clip loops forever, as a doodad's does.
+            benilla_world::particles::EmitClock::Pinned,
             &model.emitters,
         );
         if emitters > 0 {
@@ -1240,8 +1317,7 @@ pub(super) fn pillarbox_glue_scene(
             },
         ),
     };
-    let BoothCams { cams, subjects } = &mut cams;
-    for (booth, _, mut lens, global, mut cam, mut frustum, (layers, mut seen)) in cams.iter_mut() {
+    for (booth, _, mut lens, global, mut cam, mut frustum) in &mut cams {
         if booth.0 != GLUE_SLOT {
             continue;
         }
@@ -1261,17 +1337,8 @@ pub(super) fn pillarbox_glue_scene(
         if !same {
             cam.viewport = viewport;
             // The model frame draws in this paint (`0x4a8720`), after Bevy's passes: the lens fits
-            // the new box, and the frustum and seen set follow, here.
-            crate::model_frame::settle_view(
-                &mut cam,
-                &mut lens,
-                &global,
-                &mut frustum,
-                layers,
-                &mut seen,
-                subjects,
-                None,
-            );
+            // the new box, and the frustum follows, here.
+            crate::model_frame::fit_view(&mut cam, &mut lens, &global, &mut frustum, None);
         }
     }
 }
@@ -1292,6 +1359,12 @@ pub(super) fn sync_glue_booth(
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
     // The ghost's whole-model tint, the reference's `cc+0x184..0x18c`.
     mut tints: ResMut<benilla_world::instance_tint::InstanceTints>,
+    // The scene's UV and tint lane, which a rider's and a card's loops join.
+    (mut uv_reg, mut tint_reg, mut anim_table): (
+        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+        ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
+        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+    ),
     mut last: Local<Option<(u64, f32, u64)>>,
 ) {
     let Some(booth) = booths.0.get_mut(GLUE_SLOT) else {
@@ -1310,9 +1383,7 @@ pub(super) fn sync_glue_booth(
     let (last_rev, last_yaw, last_scene) = last.unwrap_or((u64::MAX, f32::NAN, u64::MAX));
     // `sync_glue_scene` runs first and commits a stage only beside its character, so a standing
     // stage matching the request means this bake may show ([`PendingSwap`]).
-    let staged = scene
-        .as_deref()
-        .is_none_or(|s| s.token == preview.scene.map(GlueScene::token));
+    let staged = scene.as_deref().is_none_or(|s| s.which == preview.scene);
     let rebake = staged && (last_rev != bake.revision || last_scene != scene_rev);
     let reyaw = last_yaw != preview.yaw;
     if !rebake && !reyaw {
@@ -1388,43 +1459,78 @@ pub(super) fn sync_glue_booth(
                     .as_ref()
                     .map(|m| relight(m, scene, booth_light, materials)),
             };
-        let mut booth_parts = Vec::with_capacity(bake.parts.len());
-        for p in &bake.parts {
-            booth_parts.push(BoothPart {
-                sort: None,
-                skinned: p.skinned_mesh.clone(),
-                static_mesh: p.static_mesh.clone(),
-                material: relight(&p.material, &mut scene, &mut booth_light, &mut materials),
-                twins: relight_twins(&p.twins, &mut scene, &mut booth_light, &mut materials),
-                // `None`: the character assembly does not carry its alpha loops.
-                alpha_anim: None,
-                mat_anim: false,
-            });
-        }
+        // A batch's texture transform and tint run on the scene's lane, as the scene's
+        // own batches do; only on the scene's relit variants, since a studio variant is shared
+        // with the stills.
+        let mut lane = |loops: &PreviewLoops,
+                        material: &Handle<WowModelMaterial>,
+                        twins: &BoothTwins,
+                        materials: &mut Assets<WowModelMaterial>| {
+            if scene_buf.is_none() {
+                return false;
+            }
+            register_preview_loops(
+                loops,
+                material,
+                twins,
+                (&mut uv_reg, &mut tint_reg, &mut anim_table),
+                materials,
+            )
+        };
+        let booth_parts: Vec<BoothPart> = bake
+            .parts
+            .iter()
+            .map(|p| {
+                let material = relight(&p.material, &mut scene, &mut booth_light, &mut materials);
+                let twins = relight_twins(&p.twins, &mut scene, &mut booth_light, &mut materials);
+                BoothPart {
+                    sort: p.sort,
+                    skinned: p.skinned_mesh.clone(),
+                    static_mesh: p.static_mesh.clone(),
+                    mat_anim: lane(&p.loops, &material, &twins, &mut materials),
+                    material,
+                    twins,
+                    alpha_anim: p.loops.alpha.clone(),
+                }
+            })
+            .collect();
         let booth_riders: Vec<BoothRider> = bake
             .riders
             .iter()
-            .map(|r| BoothRider {
-                mesh: r.mesh.clone(),
-                material: relight(&r.material, &mut scene, &mut booth_light, &mut materials),
-                bone: r.bone,
-                offset: r.offset,
-                twins: relight_twins(&r.twins, &mut scene, &mut booth_light, &mut materials),
+            .map(|r| {
+                let material = relight(&r.material, &mut scene, &mut booth_light, &mut materials);
+                let twins = relight_twins(&r.twins, &mut scene, &mut booth_light, &mut materials);
+                BoothRider {
+                    mesh: r.mesh.clone(),
+                    mat_anim: lane(&r.loops, &material, &twins, &mut materials),
+                    material,
+                    bone: r.bone,
+                    offset: r.offset,
+                    twins,
+                    alpha_anim: r.loops.alpha.clone(),
+                    sort: r.sort,
+                }
             })
             .collect();
         let booth_billboards: Vec<BoothBillboardSpec> = bake
             .billboards
             .iter()
-            .map(|b| BoothBillboardSpec {
-                sort: None,
-                mesh: b.mesh.clone(),
-                material: relight(&b.material, &mut scene, &mut booth_light, &mut materials),
-                bone: b.bone,
-                offset: b.offset,
-                kind: b.kind,
-                twins: relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials),
-                alpha_anim: None,
-                mat_anim: false,
+            .map(|b| {
+                let material = relight(&b.material, &mut scene, &mut booth_light, &mut materials);
+                let twins = relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials);
+                BoothBillboardSpec {
+                    sort: b.sort,
+                    origin: b.origin,
+                    mesh: b.mesh.clone(),
+                    mat_anim: lane(&b.loops, &material, &twins, &mut materials),
+                    material,
+                    bone: b.bone,
+                    offset: b.offset,
+                    kind: b.kind,
+                    twins,
+                    alpha_anim: b.loops.alpha.clone(),
+                    attached: b.attached,
+                }
             })
             .collect();
         // `WOW_BOOTH_LOG=1`: which display was baked, and whether the look or the scene rig
@@ -1533,6 +1639,47 @@ pub(super) fn sync_glue_booth(
     ));
 }
 
+/// Registers a relit batch's texture transform and tint on the UV and tint lane, on its
+/// steady material and its blend twin alike, as the scene's batches are. `true` when the part must
+/// carry the draw gate's marker.
+pub(super) fn register_preview_loops(
+    loops: &PreviewLoops,
+    material: &Handle<WowModelMaterial>,
+    twins: &BoothTwins,
+    (uv_reg, tint_reg, table): (
+        &mut benilla_world::doodad_anim::UvAnimMaterials,
+        &mut benilla_world::doodad_anim::TintAnimMaterials,
+        &mut benilla_world::mat_anim_table::MatAnimTable,
+    ),
+    materials: &mut Assets<WowModelMaterial>,
+) -> bool {
+    // A batch that already blends is its own twin: one id.
+    let steady = material.id();
+    let blend = twins
+        .blend
+        .as_ref()
+        .map(|b| b.id())
+        .filter(|&b| b != steady);
+    let ids = std::iter::once(steady).chain(blend);
+    if let Some(uv) = &loops.uv {
+        for id in ids.clone() {
+            benilla_world::doodad_anim::register_entity_uv(uv_reg, table, materials, id, uv, None);
+        }
+    }
+    if let Some(rgb) = &loops.rgb {
+        for id in ids {
+            benilla_world::doodad_anim::register_tint(
+                tint_reg,
+                table,
+                materials,
+                id,
+                benilla_world::doodad_anim::TintLoop::Shared(rgb.clone()),
+            );
+        }
+    }
+    loops.uv.is_some() || loops.rgb.is_some()
+}
+
 /// Stand the select screen's pet on scene attachment 1 (the reference's secondary model), relit
 /// onto the scene's rig, only while a scene is up. It does not yaw: the reference's facing call
 /// turns the character alone.
@@ -1545,6 +1692,12 @@ pub(super) fn sync_glue_pet(
     creatures: Option<Res<Creatures>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+    // The scene's UV and tint lane, which the pet's loops join.
+    (mut uv_reg, mut tint_reg, mut anim_table): (
+        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+        ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
+        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+    ),
 ) {
     let Some(scene) = scene.as_deref_mut() else {
         return;
@@ -1597,32 +1750,54 @@ pub(super) fn sync_glue_pet(
             blend: t.blend.as_ref().map(|m| relight(m, variants, materials)),
             zfill: t.zfill.as_ref().map(|m| relight(m, variants, materials)),
         };
+    let mut lane = |loops: &PreviewLoops,
+                    material: &Handle<WowModelMaterial>,
+                    twins: &BoothTwins,
+                    materials: &mut Assets<WowModelMaterial>| {
+        register_preview_loops(
+            loops,
+            material,
+            twins,
+            (&mut uv_reg, &mut tint_reg, &mut anim_table),
+            materials,
+        )
+    };
     let booth_parts: Vec<BoothPart> = pet
         .parts
         .iter()
-        .map(|p| BoothPart {
-            sort: None,
-            skinned: p.skinned_mesh.clone(),
-            static_mesh: p.static_mesh.clone(),
-            material: relight(&p.material, &mut scene.variants, &mut materials),
-            alpha_anim: p.alpha_anim.clone(),
-            twins: relight_twins(&p.twins, &mut scene.variants, &mut materials),
-            mat_anim: false,
+        .map(|p| {
+            let material = relight(&p.material, &mut scene.variants, &mut materials);
+            let twins = relight_twins(&p.twins, &mut scene.variants, &mut materials);
+            BoothPart {
+                sort: p.sort,
+                skinned: p.skinned_mesh.clone(),
+                static_mesh: p.static_mesh.clone(),
+                mat_anim: lane(&p.loops, &material, &twins, &mut materials),
+                material,
+                alpha_anim: p.loops.alpha.clone(),
+                twins,
+            }
         })
         .collect();
     let booth_billboards: Vec<BoothBillboardSpec> = pet
         .billboards
         .iter()
-        .map(|b| BoothBillboardSpec {
-            sort: None,
-            mesh: b.mesh.clone(),
-            material: relight(&b.material, &mut scene.variants, &mut materials),
-            bone: b.bone,
-            offset: b.offset,
-            kind: b.kind,
-            twins: relight_twins(&b.twins, &mut scene.variants, &mut materials),
-            alpha_anim: None,
-            mat_anim: false,
+        .map(|b| {
+            let material = relight(&b.material, &mut scene.variants, &mut materials);
+            let twins = relight_twins(&b.twins, &mut scene.variants, &mut materials);
+            BoothBillboardSpec {
+                sort: b.sort,
+                origin: b.origin,
+                attached: false,
+                mesh: b.mesh.clone(),
+                mat_anim: lane(&b.loops, &material, &twins, &mut materials),
+                material,
+                bone: b.bone,
+                offset: b.offset,
+                kind: b.kind,
+                twins,
+                alpha_anim: b.loops.alpha.clone(),
+            }
         })
         .collect();
     commands
@@ -1652,6 +1827,8 @@ pub(super) fn sync_glue_pet(
         scene.pet_root,
         &booth.layer,
         Some(&light),
+        // One authored clip loops forever, as a doodad's does.
+        benilla_world::particles::EmitClock::Pinned,
         &pet.emitters,
     );
     // `anchor` writes the pose buffer, `finish` commits it.
@@ -1961,14 +2138,34 @@ mod tests {
             GlueScene::from_model_path("interface/glues/models/ui_nightelf/UI_NIGHTELF.M2"),
             Some(GlueScene::NightElf)
         );
-        for odd in [
-            "",
-            "UI_",
-            "UI_Gnome.mdx",
-            "Interface\\Glues\\Models\\Orc.mdx",
-        ] {
-            assert_eq!(GlueScene::from_model_path(odd), None, "{odd}");
-        }
+        assert_eq!(GlueScene::from_model_path(""), None);
+        assert_eq!(
+            GlueScene::from_model_path("Interface\\Glues\\Models\\"),
+            None
+        );
+        // Any other file is a scene of its own, loaded from the path the pane holds.
+        let tbc =
+            "Interface\\Glues\\Models\\UI_MainMenu_BurningCrusade\\UI_MainMenu_BurningCrusade.m2";
+        let other = GlueScene::from_model_path(tbc).expect("a scene");
+        assert_eq!(other, GlueScene::Other(tbc));
+        assert_eq!(other.token(), "MainMenu_BurningCrusade");
+        assert_eq!(other.model_path(), tbc);
+        assert_eq!(
+            GlueScene::from_model_path(&tbc.to_ascii_lowercase()),
+            Some(other),
+            "the same file in another case is the same scene"
+        );
+        let alt =
+            GlueScene::from_model_path("Interface\\Glues\\Models\\UI_Alliance\\UI_Alliance2.m2");
+        assert_eq!(alt.map(GlueScene::token), Some("Alliance2"));
+        assert_eq!(
+            GlueScene::from_model_path("Interface\\Glues\\Models\\Orc.mdx").map(GlueScene::token),
+            Some("Orc")
+        );
+        assert_eq!(
+            GlueScene::Human.model_path(),
+            "Interface\\Glues\\Models\\UI_Human\\UI_Human.mdx"
+        );
         assert_eq!(GlueScene::of_race(8), GlueScene::Orc);
         assert_eq!(GlueScene::of_race(7), GlueScene::Dwarf);
         assert_eq!(GlueScene::of_race(1), GlueScene::Human);
@@ -2061,6 +2258,7 @@ mod tests {
                 visibility_off: false,
             },
             bone_pivot: [0.0; 3],
+            anim: None,
         }
     }
 
@@ -2073,8 +2271,8 @@ mod tests {
             rig.points.is_empty(),
             "a ghost selection discards the scene-DB gather whole"
         );
-        assert_eq!(rig.lobes.len(), 1);
-        let (to_light, diffuse) = rig.lobes[0];
+        assert_eq!(rig.suns.len(), 1);
+        let (to_light, diffuse) = rig.suns[0];
         // Bevy +Y is up: `wow_to_bevy([0,0,1])`. Overhead, not underfoot.
         assert_eq!(to_light, Vec3::Y, "lit from directly overhead (WoW Z up)");
         // `LightIntBand` 37 = 0x005E99C6 → (94,153,198); 38 = 0x001A3855 → (26,56,85).
@@ -2120,7 +2318,7 @@ mod tests {
 
     /// A pane set replaces the scene's directional lights and keeps its lamps (the reset,
     /// `0x4e2730`, clears only the directional sums): the race light's travel direction becomes a
-    /// lobe toward its negation.
+    /// directional toward its negation.
     #[test]
     fn a_pane_set_replaces_the_scene_directionals_and_keeps_its_lamps() {
         let model = stage_lights();
@@ -2132,7 +2330,7 @@ mod tests {
         let rig = custom_rig(&lights[1][0], scene_rig(&model));
         assert_eq!(rig.ambient, [0.15; 3], "the scene's 0.27 ambient is gone");
         assert_eq!(
-            rig.lobes,
+            rig.suns,
             vec![
                 (
                     benilla_assets::coords::wow_to_bevy([0.0, 0.0, 1.0]),
@@ -2149,7 +2347,7 @@ mod tests {
         // With no set the scene lights itself; one directional folds to itself.
         let own = stage_rig(&model, &PaneLights::default(), false);
         assert_eq!(own.ambient, [0.27; 3]);
-        assert_eq!(own.lobes.len(), 1);
+        assert_eq!(own.suns.len(), 1);
     }
 
     /// The ghost fork reads the ghost array: its own set if the pane gave one, else the preset;
@@ -2176,9 +2374,9 @@ mod tests {
         let dark = stage_rig(&model, &off, false);
         assert_eq!(dark.ambient, [0.0; 3]);
         assert!(
-            dark.lobes.iter().all(|(_, c)| *c == [0.0; 3]),
+            dark.suns.iter().all(|(_, c)| *c == [0.0; 3]),
             "{:?}",
-            dark.lobes
+            dark.suns
         );
         assert_eq!(dark.points.len(), 1);
     }
@@ -2191,46 +2389,46 @@ mod tests {
         let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
         let one = sun_fold(SceneRig {
             ambient: [0.1; 3],
-            lobes: vec![(Vec3::Y, [0.6, 0.5, 0.4])],
+            suns: vec![(Vec3::Y, [0.6, 0.5, 0.4])],
             points: Vec::new(),
         });
-        assert_eq!(one.lobes.len(), 1);
-        assert!(one.lobes[0].0.abs_diff_eq(Vec3::Y, 1e-6));
-        assert!(close(one.lobes[0].1, [0.6, 0.5, 0.4]), "{:?}", one.lobes);
+        assert_eq!(one.suns.len(), 1);
+        assert!(one.suns[0].0.abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(close(one.suns[0].1, [0.6, 0.5, 0.4]), "{:?}", one.suns);
         assert!(close(one.ambient, [0.1; 3]), "{:?}", one.ambient);
 
         let opposed = sun_fold(SceneRig {
             ambient: [0.0; 3],
-            lobes: vec![(Vec3::X, [0.8; 3]), (Vec3::NEG_X, [0.8; 3])],
+            suns: vec![(Vec3::X, [0.8; 3]), (Vec3::NEG_X, [0.8; 3])],
             points: Vec::new(),
         });
         // No luminance direction: the sun defaults straight down with diffuse −0.25·1.6.
         assert!(
-            opposed.lobes[0].0.abs_diff_eq(Vec3::Y, 1e-6),
+            opposed.suns[0].0.abs_diff_eq(Vec3::Y, 1e-6),
             "{:?}",
-            opposed.lobes
+            opposed.suns
         );
-        assert!(close(opposed.lobes[0].1, [-0.4; 3]));
+        assert!(close(opposed.suns[0].1, [-0.4; 3]));
         assert!(close(opposed.ambient, [0.4; 3]));
 
         let split = sun_fold(SceneRig {
             ambient: [0.0; 3],
-            lobes: vec![(Vec3::X, [1.0; 3]), (Vec3::NEG_X, [0.5; 3])],
+            suns: vec![(Vec3::X, [1.0; 3]), (Vec3::NEG_X, [0.5; 3])],
             points: Vec::new(),
         });
         // proj = 1 − 0.5 = 0.5, sum 1.5: diffuse 0.625 − 0.375, ambient 0.25·(1.5 − 0.5).
-        assert!(split.lobes[0].0.abs_diff_eq(Vec3::X, 1e-6));
-        assert!(close(split.lobes[0].1, [0.25; 3]), "{:?}", split.lobes);
+        assert!(split.suns[0].0.abs_diff_eq(Vec3::X, 1e-6));
+        assert!(close(split.suns[0].1, [0.25; 3]), "{:?}", split.suns);
         assert!(close(split.ambient, [0.25; 3]));
         let capped = sun_fold(SceneRig {
             ambient: [0.0; 3],
-            lobes: vec![(Vec3::X, [2.0; 3])],
+            suns: vec![(Vec3::X, [2.0; 3])],
             points: Vec::new(),
         });
-        assert!(close(capped.lobes[0].1, [1.0; 3]), "capped at 1");
+        assert!(close(capped.suns[0].1, [1.0; 3]), "capped at 1");
     }
 
-    /// The rig fold (`0x834f60`): directionals sum ambient and become lobes along bone +Z (never
+    /// The rig fold (`0x834f60`): directionals sum ambient and point along bone +Z (never
     /// the def position); points land on the point table as colour × intensity, their ambient
     /// unread.
     #[test]
@@ -2282,7 +2480,7 @@ mod tests {
             "over-gamut preserved: {c:?}"
         );
         assert_eq!(
-            rig.lobes,
+            rig.suns,
             vec![
                 (
                     benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),

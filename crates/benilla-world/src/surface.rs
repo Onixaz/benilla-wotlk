@@ -1,29 +1,23 @@
-//! The `TerrainType` id under a unit's feet, answered in one place. The reference caches it per
-//! unit at the unit's `+0xc60`, resolved on movement by an environment down-ray, and four readers
-//! share it: the `$FSD` footstep sound, the footprint decal, the footstep spray and one more.
+//! The `TerrainType` id under a unit, answered in one place. The reference keeps it on the unit
+//! (`+0xa40`), cast again when the unit's map link moves (`0x7c2a70`), and four readers share it:
+//! the footprint (`0x723b61`), the footstep spray (`0x723ce6`), the footstep sound (`0x7472e8`) and
+//! the death thud (`0x74666f`). Here each reader's event casts it: a step or a death, no frame.
 //!
-//! A terrain probe races a WMO probe over the building's collision faces, and the nearer surface
-//! supplies the type; here that race is the [`UnitWmoRoom`] claim. With a claim,
-//! [`surface_terrain_sample`] re-casts over the group's render faces and reads the hit face's
-//! `MOPY.material_id → MOMT+0x20`, a `TerrainType.dbc` id. Without one, the MCNK dominant layer
-//! goes through `GroundEffectTexture` to `TerrainType`. `None` is the reference's `−1`: silent, no
-//! print, and never a retry on the terrain under a claimed floor.
-//!
-//! The claim covers interior groups only, so a surface on an exterior group (bridges and docks,
-//! `Wood`) still takes the terrain leg, unlike the reference; the fix belongs in the claim.
+//! The ray goes down through every WMO of the map, a building's or a ship's, and the ground: see
+//! [`benilla_movement::floor`]. `None` is the reference's `−1`: silent, no print, and never the
+//! ground under a floor.
 
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_assets::{AdtTile, WmoModel};
 use benilla_formats::FootstepCatalog;
+use benilla_movement::floor::{self, Floor};
 
 use crate::terrain_stream::{
-    area_id_under, ground_effect_under, terrain_height_under, TerrainStreamer,
+    area_id_under, ground_effect_under, terrain_height_under, TerrainStreamer, WorldFacets,
 };
-use crate::wmo_portal::{
-    indoors_at, surface_terrain_sample, UnitWmoRoom, WmoPortalInstance, POSITION_PROBE_LIFT,
-};
+use crate::wmo_portal::{indoors_at, WmoPortalInstance};
 
 /// The MCNK heightfield alone, for a per-step caller the full query param would weigh down.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -47,31 +41,22 @@ pub(crate) struct SurfaceUnderfoot<'w, 's> {
     instances: Query<'w, 's, &'static WmoPortalInstance>,
     streamer: Res<'w, TerrainStreamer>,
     adt_tiles: Res<'w, Assets<AdtTile>>,
+    /// The map's WMOs, the game objects' among them.
+    facets: WorldFacets<'w>,
 }
 
 impl SurfaceUnderfoot<'_, '_> {
-    /// The `TerrainType` id under `pos` (Bevy space) for a unit holding `room`; `None` is the
+    /// The `TerrainType` id under a unit whose map link is at `at` (Bevy space); `None` is the
     /// reference's `−1`.
-    pub(crate) fn terrain_type(
-        &self,
-        cat: &FootstepCatalog,
-        room: Option<&UnitWmoRoom>,
-        pos: Vec3,
-    ) -> Option<u32> {
-        match room.and_then(UnitWmoRoom::room) {
-            Some(room) => {
-                let inst = self.instances.get(room.instance).ok()?;
-                let model = self.wmos.get(&inst.handle)?;
-                // The claim ray's own origin lift: a coplanar `z <= probe.z` test must not lose
-                // the floor, and another origin could hit a different face than the one that won.
-                let probe_world = pos + Vec3::Y * POSITION_PROBE_LIFT;
-                let local = inst
-                    .world_from_local
-                    .inverse()
-                    .transform_point3(probe_world);
-                surface_terrain_sample(model, usize::from(room.group), bevy_to_wow(local))
-            }
-            None => ground_effect_under(&self.streamer, &self.adt_tiles, pos)
+    pub(crate) fn terrain_type(&self, cat: &FootstepCatalog, at: Vec3) -> Option<u32> {
+        let [x, y, z] = bevy_to_wow(at);
+        match floor::under(
+            self.facets.map().wmo_defs(),
+            benilla_movement::math::Vec3::new(x, y, z),
+            self.terrain_height_under(at),
+        ) {
+            Floor::Wmo(kind) => kind,
+            Floor::Ground => ground_effect_under(&self.streamer, &self.adt_tiles, at)
                 .and_then(|e| cat.terrain_of(e)),
         }
     }

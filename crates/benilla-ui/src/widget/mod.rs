@@ -173,7 +173,7 @@ pub struct Frame {
     pub kind: FrameKind,
     /// Layers switched off by `DisableDrawLayer` and back on by `EnableDrawLayer`, bit `n` for
     /// [`DrawLayer::index`] `n`: a frame-level mask, so each region keeps its own shown state
-    /// underneath.
+    /// underneath. The hover and `LockHighlight` write HIGHLIGHT's bit too.
     pub disabled_layers: u8,
     /// The global name, which a later duplicate carries without owning ([`WidgetArena::lookup`]).
     pub name: Option<String>,
@@ -189,11 +189,10 @@ pub struct Frame {
     pub strata: Strata,
     /// The level within the stratum (`frameLevel +0xc4`, default 0).
     pub level: u16,
-    /// This frame's own alpha, 0.0..=1.0 (`alpha +0xc8`, default 1.0).
-    pub alpha: f32,
-    /// Always equal to [`Frame::alpha`]: alpha cascades at set time, and at draw a region
-    /// multiplies only its owner frame's alpha.
-    pub effective_alpha: f32,
+    /// This frame's own alpha byte (`+0xbc`, default 255), which only its own set writes.
+    pub alpha: u8,
+    /// The parent's effective alpha byte (`+0xbd`), 255 for a top-level frame.
+    pub inherited_alpha: u8,
     /// The frame's own Show/Hide bit (`+0xd0`, default true).
     pub shown: bool,
     /// `shown` and every ancestor effectively visible (`+0xd4`).
@@ -203,10 +202,9 @@ pub struct Frame {
     /// `EnableMouseWheel`, or an `<OnMouseWheel>` script at XML load: the mask's wheel bit (3).
     /// A frame with the script but not the bit is transparent to the wheel.
     pub mouse_wheel_enabled: bool,
-    /// `EnableKeyboard`, XML `enableKeyboard` or a key script at XML load: the mask's char and key
-    /// bits, which key delivery walks ([`crate::script::keyboard`]); a script-less frame there
-    /// declines.
-    pub keyboard_enabled: bool,
+    /// The separate char and key bits tested at `0x4a0f98` and `0x4a0f93`.
+    pub char_enabled: bool,
+    pub key_enabled: bool,
     /// `SetClampedToScreen`, geometry flags bit 4: the reference shifts the rect back on screen.
     /// Every GameTooltip is born with it here; the stock tooltips get it from their template,
     /// `GameTooltipTemplate.xml:3`.
@@ -262,12 +260,30 @@ pub struct Frame {
     pub wheel_seq: u64,
     /// The place in its strata's char and key lists, kept as [`Self::mouse_seq`] for
     /// `EnableKeyboard`, which registers both (`0x4a0f2b`, `0x4a0f36`).
+    pub char_seq: u64,
     pub key_seq: u64,
     /// The creation stamp: the order of the client's frame registry, which each frame joins at its
     /// tail when constructed (`0x494f90`) and level compaction walks.
     pub created_seq: u32,
     pub kind_state: KindState,
     next_decl: u32,
+}
+
+impl Frame {
+    /// Whether the regions in `layer` draw.
+    pub fn draws_layer(&self, layer: DrawLayer) -> bool {
+        self.disabled_layers & (1 << layer.index()) == 0
+    }
+
+    /// Turn `layer` on or off.
+    pub fn set_draw_layer(&mut self, layer: DrawLayer, on: bool) {
+        let bit = 1 << layer.index();
+        if on {
+            self.disabled_layers &= !bit;
+        } else {
+            self.disabled_layers |= bit;
+        }
+    }
 }
 
 /// A region leaf: a texture or font string owned by one frame.
@@ -331,6 +347,18 @@ pub struct WidgetArena {
     /// Bumped by every show or hide that changed what is visible, a frame's or a region's: a
     /// scroll child's span moves with it (`0x48fea0`).
     visibility_epoch: u64,
+}
+
+impl Frame {
+    /// The own byte times the inherited one over 255, truncated (`0x482e60`).
+    pub fn effective_alpha_byte(&self) -> u8 {
+        (u16::from(self.alpha) * u16::from(self.inherited_alpha) / 255) as u8
+    }
+
+    /// The alpha the frame and its regions draw at, 0.0..=1.0.
+    pub fn effective_alpha(&self) -> f32 {
+        f32::from(self.effective_alpha_byte()) / 255.0
+    }
 }
 
 impl Default for WidgetArena {
@@ -516,6 +544,7 @@ impl WidgetArena {
             f.insertion_seq = seq;
             f.mouse_seq = mouse;
             f.wheel_seq = mouse;
+            f.char_seq = mouse;
             f.key_seq = mouse;
             self.next_insertion += 1;
             self.next_mouse += 1;
@@ -562,8 +591,8 @@ impl WidgetArena {
 
     // ── Create / destroy ────────────────────────────────────────────────────────────────────────
 
-    /// Create a frame as the client's ctor does, whatever the parent: shown, MEDIUM, level 0, scale
-    /// and alpha 1.0. A dead `parent` makes a top-level frame.
+    /// Create a frame as the client's ctor does, whatever the parent: shown, MEDIUM, level 0, own
+    /// scale and alpha 1.0. A dead `parent` makes a top-level frame.
     pub fn create(
         &mut self,
         kind: FrameKind,
@@ -583,12 +612,12 @@ impl WidgetArena {
 
         let shown = true;
         let scale = 1.0f32;
-        // 1.0 whatever the parent's: only `SetAlpha` pushes alpha down the tree.
-        let alpha = 1.0f32;
-        let effective_alpha = alpha;
+        // The ctor parents the frame through `SetParent`'s core (`0x492621`), which inherits.
+        let inherited_alpha = parent.map_or(255, |p| self.frame(p).unwrap().effective_alpha_byte());
 
         let frame = Frame {
-            disabled_layers: 0,
+            // The constructor turns every layer on but HIGHLIGHT (`0x492626`-`0x49263e`).
+            disabled_layers: 1 << DrawLayer::Highlight.index(),
             kind,
             name: name.clone(),
             parent,
@@ -602,8 +631,8 @@ impl WidgetArena {
                 Strata::default()
             },
             level: 0,
-            alpha,
-            effective_alpha,
+            alpha: 255,
+            inherited_alpha,
             shown,
             effective_visible: shown && parent_visible,
             mouse_enabled: mouse_enabled_by_ctor(kind),
@@ -615,7 +644,8 @@ impl WidgetArena {
             ),
             // The EditBox ctor enables its char and key events (`0x966b70`), so a box is in the
             // key walk from birth and answers there before a keyboard frame below it.
-            keyboard_enabled: kind == FrameKind::EditBox,
+            char_enabled: kind == FrameKind::EditBox,
+            key_enabled: kind == FrameKind::EditBox,
             clamped_to_screen: matches!(kind, FrameKind::GameTooltip),
             ignore_depth: false,
             depth: 0.0,
@@ -635,6 +665,7 @@ impl WidgetArena {
             insertion_seq,
             mouse_seq,
             wheel_seq: mouse_seq,
+            char_seq: mouse_seq,
             key_seq: mouse_seq,
             created_seq,
             kind_state: match kind {
@@ -882,6 +913,15 @@ impl WidgetArena {
         }
         self.regions.remove(h.index, h.generation).is_some()
     }
+}
+
+/// The two walks the reference registers separately.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyboardChannel {
+    /// Kind-0 buckets, vtable `+0xa0` (`0x4942f0`), fires `OnChar` with the literal character.
+    Char,
+    /// Kind-1 buckets, vtable `+0xa4` (`0x494450`), fires `OnKeyDown` with the key name.
+    KeyDown,
 }
 
 mod propagation;

@@ -472,7 +472,7 @@ fn quad_summary(q: Option<&UiQuad>) -> String {
 
 /// Hand the VM the host's font engine for `seam`, so `GetStringWidth` right after `SetText`
 /// measures, as the reference answers it inline. Also seated before the manifest loads
-/// ([`super::lifecycle::load_ingame_ui_on_world_entry`]), for every `<OnLoad>`.
+/// (at the in-game UI load's start), for every `<OnLoad>`.
 pub(crate) fn seat_text_measurer(script: &mut UiScript, atlas: &UiFontAtlas, seam: f32) {
     script.set_text_measurer(Box::new(crate::ui_text::AtlasMeasurer::new(
         atlas.engine(),
@@ -2639,7 +2639,7 @@ mod extract_gate_tests {
             .copied()
             .expect("the ModelFFX publishes its effective alpha for the model");
         assert!(
-            (alpha - 0.8).abs() < 1e-6,
+            (alpha - 101.0 / 255.0).abs() < 1e-6,
             "the ModelFFX's effective alpha reached the model map, got {alpha}"
         );
         let q = scene[0];
@@ -2715,7 +2715,7 @@ mod extract_gate_tests {
             .copied()
             .expect("the pane publishes its effective alpha for the model");
         assert!(
-            (alpha - 0.5).abs() < 1e-6,
+            (alpha - 127.0 / 255.0).abs() < 1e-6,
             "the booth pane's effective alpha reached the model map, got {alpha}"
         );
         let aspect = app

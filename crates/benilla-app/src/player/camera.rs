@@ -486,6 +486,8 @@ impl FollowRig {
 /// Camera pitch clamp, ±89° (1.5533430576 rad), the same at every zoom: the reference has no
 /// separate first-person limit.
 pub(super) const CAM_PITCH_LIMIT: f32 = 89.0 * std::f32::consts::PI / 180.0;
+/// The first-person test's distance, yd (`[0xa1e308]`).
+const FIRST_PERSON_DISTANCE: f32 = 1.8315;
 /// Seconds the arm takes back out after a pull-in, `[0xa4040c]`: a fixed span, whatever the length.
 const CAM_RETURN_SECS: f32 = 2.0;
 /// How far a hit must come inside the arm to start a return, 1/9 yd (`[0xa1e354]`).
@@ -779,10 +781,34 @@ pub(crate) struct CameraControl {
 }
 
 impl CameraControl {
+    /// A mouse look is held, whose yaw no facing turns (`0x6019b0`).
+    pub(crate) fn look_held(&self) -> bool {
+        self.look.is_some()
+    }
+
     /// The target orbit distance, for a test reading a restored view.
     #[cfg(test)]
     pub(crate) fn target_distance_for_test(&self) -> f32 {
         self.target_distance
+    }
+
+    /// In first person (`0x5fe3a0`): the live distance (`[cam+0x118]`) is under 1.8315 yd. That is
+    /// the zoom as it glides, or the shorter arm a wall has pulled in (`0x6076fe`).
+    pub(crate) fn in_first_person(&self) -> bool {
+        let arm = self
+            .collision_arm
+            .arm_return
+            .map(|_| self.collision_arm.length);
+        arm.map_or(self.distance, |a| a.min(self.distance)) < FIRST_PERSON_DISTANCE
+    }
+
+    /// A rig at zoom `distance`, for a test of what reads it.
+    #[cfg(test)]
+    pub(crate) fn at_distance_for_test(distance: f32) -> Self {
+        Self {
+            distance,
+            ..default()
+        }
     }
 
     /// The TurnOrAction channel, `[input+4] & 1`, for readers outside the player: the vehicle aim
@@ -1277,8 +1303,9 @@ pub(crate) fn cursor_bit_returned_in_call(world: &mut World) {
 /// event's time (`0x5f9600` at `0x5fa668`), the world frame's default action for the armed button
 /// runs whole (`0x4f7880` at `0x5fa68d`), and the armed press clears (`0x5fa695`). A charmed
 /// player's left click is the sky's with no ray (`0x4f78ac`-`0x4f78b8` -> `0x4f7a0e` ->
-/// `0x5278c0`). The legs run in the reference's order: a drop's, the right click's object or walk,
-/// then the left click's select and the cast commits it binds.
+/// `0x5278c0`). The legs run in the reference's order: the left click's virtual-item clear, a
+/// drop's, the right click's object or walk, then the left click's select and the cast commits it
+/// binds.
 pub(crate) fn default_action_in_call(world: &mut World) {
     let now = world
         .get_resource::<crate::async_clock::InputEventTime>()
@@ -1320,6 +1347,7 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     if right {
         world.write_message(WorldRightClick);
     } else {
+        let mut drop = armed.drop;
         let charmed = world
             .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
             .iter(world)
@@ -1328,8 +1356,11 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
             if let Some(mut press) = world.get_resource_mut::<crate::target::PressPick>() {
                 press.as_sky();
             }
+            // The sky's click with a payload on entry (`0x5278d5`) never deselects (`0x5279c9`).
+            drop |= crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+                .unwrap_or(false);
         }
-        if armed.drop {
+        if drop {
             world.write_message(WorldDropClick);
         } else {
             world.write_message(WorldClick);
@@ -1338,6 +1369,9 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     // A world without a selection (a test's partial world) has no click legs.
     if !world.contains_resource::<crate::target::Selection>() {
         return;
+    }
+    if !right {
+        crate::target::click::clear_virtual_item_on_left_click(world);
     }
     crate::ui_action::drop_item::drop_item_on_unit(world);
     crate::ui_action::drop_item::drop_on_world_click(world);
@@ -1366,6 +1400,11 @@ impl FlyCam {
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;
         self.pitch = pitch;
+    }
+
+    /// Turn the rig by `by`, with the facing it is relative to.
+    pub(crate) fn turn(&mut self, by: f32) {
+        self.yaw = wrap_pi(self.yaw + by);
     }
 
     /// The rig's yaw (`[cam+0x11c]` in WoW convention, matching `player.facing()`).
@@ -1923,11 +1962,11 @@ pub(super) fn seat_camera(
 }
 
 /// Apply the self-avatar fade ([`CameraControl::self_fade_alpha`]) to the body parts and every
-/// attach model under a joint, through the blend twin's alpha; α 0 hides them. Runs after the
-/// interior classifier and the appear/despawn fades, writes only while fading, and hands the
-/// channel back on the frame the fade ends. Billboard cards (the night-elf eye glow) are world
-/// roots following an anchor in the model: one whose anchor was walked takes the same α, with
-/// `Visibility` left to the card's hidden-owner mirror.
+/// attach model under a joint, through the blend twin's alpha; α 0 hides them. Runs in the scene
+/// animate after the batch-alpha writers and ahead of the visibility authority, writes only while
+/// fading, and hands the channel back on the frame the fade ends. Billboard cards (the night-elf
+/// eye glow) are world roots following an anchor in the model: one whose anchor was walked takes
+/// the same α, with `Visibility` left to the card's hidden-owner mirror.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn apply_self_model_fade(
     mut rig: ResMut<CameraControl>,
@@ -1935,12 +1974,13 @@ pub(crate) fn apply_self_model_fade(
     children_of: Query<&Children>,
     mut parts: Query<
         (
-            &FadeMaterials,
+            &mut FadeMaterials,
             &mut MeshTag,
             &mut MeshMaterial3d<WowModelMaterial>,
             &mut Visibility,
             Option<&benilla_world::interior::InteriorLit>,
             Has<benilla_world::model_render::FarSideOfWater>,
+            Option<&benilla_world::doodad_anim::MatAnim>,
         ),
         (
             Without<RenderFade>,
@@ -1954,7 +1994,7 @@ pub(crate) fn apply_self_model_fade(
         &benilla_world::billboard::BillboardCard,
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
-        Option<&FadeMaterials>,
+        Option<&mut FadeMaterials>,
         Option<&mut MeshMaterial3d<WowModelMaterial>>,
         Option<&benilla_world::interior::InteriorLit>,
         Has<benilla_world::model_render::FarSideOfWater>,
@@ -2027,21 +2067,29 @@ pub(crate) fn apply_self_model_fade(
         }
         // From the card's authored factor (`MatAnim::current`, written first by
         // `entities::apply_unit_mat_alpha`), not the tag, so the animation survives the fade.
-        let authored = anim.map_or(1.0, |a| a.current);
-        let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored * alpha);
+        let (authored, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
+        let bits = benilla_world::mesh_tag::with_alpha(tag.0, factor * alpha);
         if tag.0 != bits {
             tag.0 = bits;
         }
         // The blend twin too: an additive card fades by alpha alone (`wow_model.wgsl`), an opaque
         // one only through the twin. `Visibility` is the card's hidden-owner mirror's.
-        if let (Some(fm), Some(mut mat)) = (fm, mat) {
-            let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
-                far_side,
-                &far_twins,
-            );
-            if mat.0 != *want {
-                mat.0 = want.clone();
+        if let Some(mut fm) = fm {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
+            if let Some(mut mat) = mat {
+                let want = benilla_world::model_render::far_resolved(
+                    fm.material_for(
+                        lit,
+                        benilla_world::model_render::is_partial_alpha(authored * alpha),
+                    ),
+                    far_side,
+                    &far_twins,
+                );
+                if mat.0 != *want {
+                    mat.0 = want.clone();
+                }
             }
         }
     }
@@ -2058,12 +2106,13 @@ fn apply_self_fade_to_descendants(
     children_of: &Query<&Children>,
     parts: &mut Query<
         (
-            &FadeMaterials,
+            &mut FadeMaterials,
             &mut MeshTag,
             &mut MeshMaterial3d<WowModelMaterial>,
             &mut Visibility,
             Option<&benilla_world::interior::InteriorLit>,
             Has<benilla_world::model_render::FarSideOfWater>,
+            Option<&benilla_world::doodad_anim::MatAnim>,
         ),
         (
             Without<RenderFade>,
@@ -2076,19 +2125,25 @@ fn apply_self_fade_to_descendants(
     walked: &mut EntityHashSet,
 ) {
     walked.insert(entity);
-    if let Ok((fm, mut tag, mut mat, mut vis, lit, far_side)) = parts.get_mut(entity) {
+    if let Ok((mut fm, mut tag, mut mat, mut vis, lit, far_side, anim)) = parts.get_mut(entity) {
+        // The batch's colour-alpha × weight factor multiplies in, as in the reference's product
+        // `A = fade × colourAlpha × weight` (`0x821ea3`-`0x821efd`).
+        let (authored, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
         if alpha >= 1.0 {
             // The release edge: un-hide, restore the alpha and hand the material back. The alpha
             // restore is ours: the classifier's writes carry the tag's alpha through.
+            if fm.instance_alpha != 1.0 {
+                fm.instance_alpha = 1.0;
+            }
             if *vis != Visibility::Inherited {
                 *vis = Visibility::Inherited;
             }
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, 1.0);
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, factor);
             if tag.0 != bits {
                 tag.0 = bits;
             }
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, false),
+                fm.material_for(lit, benilla_world::model_render::is_partial_alpha(authored)),
                 far_side,
                 far_twins,
             );
@@ -2102,16 +2157,22 @@ fn apply_self_fade_to_descendants(
             }
         } else if alpha <= 0.0 {
             // First-person: hide outright. Leave tag/material to the classifier (not drawn anyway).
+            if fm.instance_alpha != 0.0 {
+                fm.instance_alpha = 0.0;
+            }
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
         } else {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
             if *vis != Visibility::Inherited {
                 *vis = Visibility::Inherited;
             }
             // Feathering: the blend twin, with the alpha in the tag's alpha field (`with_alpha`
             // keeps the ground-shade byte, so a shadowed avatar does not flash lit).
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * factor);
             if tag.0 != bits {
                 tag.0 = bits;
             }
@@ -2302,6 +2363,24 @@ mod tests {
         );
         assert_eq!(arm.step(6.0, 6.0, CAM_RETURN_SECS / 2.0), 6.0, "landed");
         assert!(arm.arm_return.is_none(), "the return ends on landing");
+    }
+
+    /// First person reads the live distance (`0x5fe3a0`), strictly under 1.8315 yd: not a zoom still
+    /// gliding in, and also an arm a wall holds that short (`0x6076fe`).
+    #[test]
+    fn first_person_is_the_live_distance_under_the_bound() {
+        let mut rig = CameraControl::at_distance_for_test(FIRST_PERSON_DISTANCE);
+        assert!(!rig.in_first_person(), "the bound itself is third person");
+        rig.target_distance = 0.0;
+        assert!(!rig.in_first_person(), "the glide has not got there");
+        rig.distance = 1.8;
+        assert!(rig.in_first_person());
+
+        rig.distance = 6.0;
+        rig.collision_arm.step(1.0, 6.0, 0.01);
+        assert!(rig.in_first_person(), "a wall holds the camera at 1 yd");
+        rig.collision_arm.step(6.0, 6.0, CAM_RETURN_SECS);
+        assert!(!rig.in_first_person(), "clear of it, back at the zoom");
     }
 
     /// Stepping in frames lands where the one long step does: the span is seconds, not frames.

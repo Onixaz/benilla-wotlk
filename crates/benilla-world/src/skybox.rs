@@ -415,7 +415,7 @@ fn build_skyboxes(
             let texture = sub
                 .texture
                 .as_deref()
-                .and_then(|t| world_assets.texture(t, (sub.wrap_x, sub.wrap_y), &mut images));
+                .map(|t| world_assets.texture(t, (sub.wrap_x, sub.wrap_y), &mut images));
             let combiner = sub.combiner.clone().map(|mut c| {
                 c.uv1 = None;
                 c
@@ -423,7 +423,7 @@ fn build_skyboxes(
             let texture2 = combiner
                 .as_ref()
                 .and_then(|c| c.texture2.as_deref().map(|t| (t, c.wrap2)))
-                .and_then(|(t, wrap)| world_assets.texture(t, wrap, &mut images));
+                .map(|(t, wrap)| world_assets.texture(t, wrap, &mut images));
             let skinned = rig_slot.is_some()
                 && sub.joints.iter().zip(&sub.weights).any(|(j, w)| {
                     (0..4).any(|k| {
@@ -830,10 +830,10 @@ fn animate_skyboxes(
             .and_then(Option::as_ref)
             .and_then(|m| m.rig.slot);
         let sample = SkySample::of(&part.sub, part.combiner.is_some(), slot, *band_t, *gseq_now);
-        // `A = fadeAlpha · colourAlpha · weight`; `A ≤ 0` skips the batch before its blend mode is
+        // `A = fadeAlpha · colourAlpha · weight`; `A < 0.0001` skips the batch before its blend mode is
         // read, and an opaque batch with `0 < A < 1` draws blended.
         let alpha = weight * sample.alpha;
-        if alpha <= 0.0 {
+        if !benilla_formats::batch_draws(alpha) {
             vis.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -855,7 +855,7 @@ fn animate_skyboxes(
         let Some(pair) = part.mats[*rung].as_ref() else {
             continue;
         };
-        let handle = if alpha < 1.0 {
+        let handle = if crate::model_render::is_partial_alpha(alpha) {
             &pair.fade_blend
         } else {
             &pair.steady
@@ -1111,6 +1111,7 @@ mod tests {
     fn a_sky_draws_by_plane_then_farther_centre_then_layer_then_index() {
         let key = |plane: i8, z: f32, layer: u16, index: u16| RenderSubmesh {
             sort: Some(benilla_formats::BatchSort {
+                billboard_pivot: None,
                 model_depth: true,
                 priority_plane: plane,
                 center: [0.0, 0.0, z],
@@ -1118,6 +1119,7 @@ mod tests {
                 push: 0,
                 material_layer: layer,
                 index,
+                over_solid: false,
                 projected: false,
             }),
             ..RenderSubmesh::default()
@@ -1137,6 +1139,7 @@ mod tests {
     fn without_model_depth_the_pushed_centre_farther_first_leads() {
         let key = |z: f32, push: u8, plane: i8, index: u16| RenderSubmesh {
             sort: Some(benilla_formats::BatchSort {
+                billboard_pivot: None,
                 model_depth: false,
                 priority_plane: plane,
                 center: [0.0, 0.0, z],
@@ -1144,6 +1147,7 @@ mod tests {
                 push,
                 material_layer: 0,
                 index,
+                over_solid: false,
                 projected: false,
             }),
             ..RenderSubmesh::default()

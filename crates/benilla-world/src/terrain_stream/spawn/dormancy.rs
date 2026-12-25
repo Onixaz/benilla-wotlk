@@ -1,10 +1,10 @@
 //! Dormant placements: a world-static M2 placement past its fade band draws, ticks and animates
 //! nothing, as the reference admits a doodad to the frame's worklist only inside its fade distance.
-//! Its static-pass and merged batches, its collision hull, its lights and an interior prop's probe
-//! slot stay; its entity phase (parts, cards, anim host and anchors, emitters, ribbons) exists only
-//! while the camera is within the band's far edge, so a city's thousands of out-of-range placements
-//! are records rather than rows in every per-entity pass. `WOW_DORMANT=0` spawns every placement
-//! whole, as before.
+//! Its static-pass and merged batches, its collision hull, its lights (out of the scene while it
+//! sleeps) and an interior prop's probe slot stay; its entity phase (parts, cards, anim host and
+//! anchors, emitters, ribbons) exists only while the camera is within the band's far edge, so a
+//! city's thousands of out-of-range placements are records rather than rows in every per-entity
+//! pass. `WOW_DORMANT=0` spawns every placement whole, as before.
 //!
 //! Deviation: a woken placement's animation and particles start fresh, where the reference's
 //! frozen ones resume; the restart falls at the far edge of its fade band, where it is faint.
@@ -18,6 +18,7 @@ use bevy::prelude::*;
 use super::assemble::PlacementHost;
 use super::fx::{spawn_emitters_for, spawn_ribbons_for};
 use crate::interact::WorldObject;
+use crate::lighting::LightOwner;
 use crate::model_render::ShadeSel;
 use crate::particles::EmitterFade;
 use crate::wmo_portal::WmoGroupVis;
@@ -45,10 +46,14 @@ pub(super) fn sleepy(fade: &EmitterFade) -> bool {
     enabled() && crate::model_fade::fade_band(fade.size).is_some()
 }
 
-/// Whether a model has an entity phase to put to sleep: an entity batch, an emitter or a ribbon.
-/// One drawn wholly by the static pass has none, and needs no record.
+/// Whether a model has an entity phase to put to sleep: an entity batch, an emitter, a ribbon, or a
+/// light, whose root the culls judge. One drawn wholly by the static pass has none, and needs no
+/// record.
 pub(super) fn has_entity_phase(entity_batches: &[bool], m: &M2Model) -> bool {
-    entity_batches.iter().any(|&b| b) || !m.emitters.is_empty() || !m.ribbons.is_empty()
+    entity_batches.iter().any(|&b| b)
+        || !m.emitters.is_empty()
+        || !m.ribbons.is_empty()
+        || m.lights.iter().any(|l| l.spawns())
 }
 
 /// A dormant-capable placement's wake record: the spawn inputs its entity phase re-runs from.
@@ -59,6 +64,9 @@ pub(crate) struct Sleeper {
     pub(super) awake: bool,
     /// The entity phase's live entities, also in the placement's despawn list; empty asleep.
     pub(super) live: Vec<Entity>,
+    /// The placement's lights, which outlive the entity phase and follow its root
+    /// ([`Self::link_lights`]).
+    pub(super) lights: Vec<Entity>,
     pub(super) fade: EmitterFade,
     pub(super) shade: ShadeSel,
     pub(super) object: Arc<WorldObject>,
@@ -66,6 +74,18 @@ pub(crate) struct Sleeper {
     pub(super) center: Vec3,
     pub(super) anim_bound: Option<Aabb>,
     pub(super) interior_slot: Option<u16>,
+}
+
+impl Sleeper {
+    /// Point the placement's lights at its live root, or at none while it sleeps: 12340 lights by
+    /// a model only in the frames the culls list it (`0x821bfd`), never past its fade distance.
+    pub(super) fn link_lights(&self, commands: &mut Commands, root: Option<Entity>) {
+        for &light in &self.lights {
+            commands
+                .entity(light)
+                .try_insert(LightOwner::placed(self.fade.clone(), root));
+        }
+    }
 }
 
 /// One sleeper's flip test, flat: the step reads every row, and a city holds thousands of them.
@@ -171,6 +191,7 @@ pub(super) fn entity_tail(
     host: Option<&PlacementHost>,
     m: &M2Model,
     transform: Transform,
+    sort_group: u64,
     fade: &EmitterFade,
     tag: &SceneTag,
     object: &Arc<WorldObject>,
@@ -195,21 +216,30 @@ pub(super) fn entity_tail(
             SceneTag::None => {}
         }
     }
-    spawn_emitters_for(commands, &m.emitters, transform, host, fade, ents);
+    spawn_emitters_for(
+        commands,
+        &m.emitters,
+        transform,
+        sort_group,
+        host,
+        fade,
+        ents,
+    );
     spawn_ribbons_for(
         commands,
         &m.ribbons,
         transform,
+        sort_group,
         host,
         ents.first().copied(),
-        fade,
     );
     for &e in ents.iter() {
         commands.entity(e).insert((**object).clone());
     }
 }
 
-/// Despawn a sleeper's live entities and drop them from the placement's despawn list.
+/// Despawn a sleeper's live entities, drop them from the placement's despawn list and take its
+/// lights out of the scene.
 pub(super) fn sleep(commands: &mut Commands, s: &mut Sleeper, entities: &mut Vec<Entity>) {
     s.awake = false;
     let gone: bevy::ecs::entity::EntityHashSet = s.live.drain(..).collect();
@@ -217,6 +247,7 @@ pub(super) fn sleep(commands: &mut Commands, s: &mut Sleeper, entities: &mut Vec
         commands.entity(e).try_despawn();
     }
     entities.retain(|e| !gone.contains(e));
+    s.link_lights(commands, None);
 }
 
 #[cfg(test)]
@@ -230,7 +261,44 @@ mod tests {
             center: Vec3::ZERO,
             instance: None,
             room: None,
+            no_fade: false,
         }
+    }
+
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips only the feather; the cull's fade-level
+    /// skip (`0x7999bc`) still cuts the placement past its level's far edge, so it sleeps there.
+    #[test]
+    fn a_no_fade_placement_sleeps_past_its_far_edge() {
+        let mut f = gate(0.5); // fade level 0: far 30 yd
+        f.no_fade = true;
+        assert!(sleepy(&f), "a banded placement still sleeps");
+        assert!(
+            near(Vec3::new(31.0, 0.0, 0.0), &f, WAKE_MARGIN),
+            "inside its band plus the wake margin"
+        );
+        assert!(!near(Vec3::new(100_000.0, 0.0, 0.0), &f, WAKE_MARGIN));
+        assert!(!near(Vec3::new(100_000.0, 0.0, 0.0), &f, SLEEP_MARGIN));
+        let s = Sleeper {
+            mask: Vec::new(),
+            awake: true,
+            live: Vec::new(),
+            lights: Vec::new(),
+            fade: f,
+            shade: ShadeSel::Matte,
+            object: Arc::new(WorldObject {
+                kind: crate::model_render::ModelKind::Doodad,
+                label: String::new(),
+                id: 0,
+                detail: String::new(),
+            }),
+            radius: 1.0,
+            center: Vec3::ZERO,
+            anim_bound: None,
+            interior_slot: None,
+        };
+        let row = DormantRow::new(1, None, &s);
+        assert_eq!(row.wake, (30.0 + WAKE_MARGIN) * (30.0 + WAKE_MARGIN));
+        assert_eq!(row.sleep, (30.0 + SLEEP_MARGIN) * (30.0 + SLEEP_MARGIN));
     }
 
     /// The flat judge flips a row exactly where [`near`] does, with the sleep edge's hysteresis.
@@ -274,6 +342,7 @@ mod tests {
             mask: vec![true],
             awake: true,
             live: vec![a, b],
+            lights: Vec::new(),
             fade: gate(0.5),
             shade: ShadeSel::Matte,
             object: Arc::new(WorldObject {

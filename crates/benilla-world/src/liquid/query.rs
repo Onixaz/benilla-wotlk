@@ -800,6 +800,7 @@ mod tests {
             indices: vec![0, 1, 2, 1, 3, 2],
             liquid_type: 1,
             material_id: None,
+            height_range: Some([z, z]),
             kind: LiquidKind::Still,
         }
     }

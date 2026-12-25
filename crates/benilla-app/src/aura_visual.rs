@@ -760,7 +760,7 @@ type AuraParts<'w, 's> = Query<
     'w,
     's,
     (
-        &'static FadeMaterials,
+        &'static mut FadeMaterials,
         &'static mut MeshTag,
         &'static mut MeshMaterial3d<WowModelMaterial>,
         Option<&'static benilla_world::doodad_anim::MatAnim>,
@@ -773,25 +773,23 @@ type AuraParts<'w, 's> = Query<
     Without<benilla_world::billboard::BillboardCard>,
 >;
 
-/// Drive every unit's aura-alpha ramp and write its parts' render alpha and material;
-/// [`AuraNodes::authoring`] latches the release.
+/// Write every authoring unit's parts' render alpha and material on the batch's sampled colour
+/// alpha (`0x744030` at `0x73dc4e` composed in the scene render's animate, `0x821a20` at
+/// `0x79ac13`), leaving the aura alpha on `FadeMaterials::instance_alpha` for the visibility
+/// authority's product skip; [`AuraNodes::authoring`] latches the release.
 ///
 /// Each part gets the reference's product: the ramped aura alpha × the batch's animated colour
 /// alpha × its appear/despawn ramp, recomputed from state so a rerun cannot compound. A cutout or
-/// opaque batch ignores instance alpha, so a translucent unit's parts move to their blend material,
-/// keyed on the instance alpha alone.
-#[allow(clippy::type_complexity)]
+/// opaque batch ignores alpha, so a part moves to its blend material while that product is under
+/// 0.99999.
 pub(crate) fn apply_aura_alpha(
     time: Res<Time>,
     mut commands: Commands,
     mut roots: Query<(
         Entity,
         &mut AuraNodes,
-        Option<&benilla_world::model_fade::ModelFade>,
         Option<&crate::entities::mount::MountChild>,
-        Option<&UnitAppearFade>,
     )>,
-    mount_fades: Query<&benilla_world::model_fade::ModelFade>,
     children_of: Query<&Children>,
     mut parts: AuraParts,
     walk: AlphaWalk,
@@ -800,51 +798,17 @@ pub(crate) fn apply_aura_alpha(
         &benilla_world::billboard::BillboardCard,
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
+        Option<&mut FadeMaterials>,
     )>,
     mut reauthor: ResMut<benilla_world::interior::InteriorReauthor>,
 ) {
     let now = time.elapsed_secs();
-    // A mount whose rider authors an alpha takes the rider's, not its own nodes'.
-    let hosted: bevy::ecs::entity::EntityHashSet = roots
-        .iter()
-        .filter_map(|(.., m, _)| m.map(|m| m.0))
-        .collect();
     // Each authoring unit's anchors and its alpha, for one card pass after the walks; a later
     // unit's walk overwrites an anchor two units share, as successive card passes did.
     let mut card_alpha = bevy::ecs::entity::EntityHashMap::<f32>::default();
-    for (root, mut n, declared, mount, appear) in &mut roots {
-        match appear {
-            Some(&appear) => {
-                if n.absorb_appear(appear, now) {
-                    commands.entity(root).try_remove::<UnitAppearFade>();
-                }
-            }
-            // The fade went before it went live (a `Reattached` rebuild spawns steady): the held
-            // zero lifts to the settled alpha.
-            None if n.waiting_appear => n.settle_appear(),
-            None => {}
-        }
-        let alpha = if n.waiting_appear { 0.0 } else { n.tick(now) };
-        // One `afd` line per change of a unit's composed alpha: the frame clock beside the value.
-        if benilla_assets::trace::enabled_for("afd") && declared.is_none_or(|d| d.0 != alpha) {
-            benilla_assets::trace::line("afd", &format!("{root:?} {now:.3} {alpha:.4}"));
-        }
-        // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
-        // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
-        if !hosted.contains(&root) && declared.is_none_or(|d| d.0 != alpha) {
-            commands
-                .entity(root)
-                .insert(benilla_world::model_fade::ModelFade(alpha));
-        }
-        // The unit's alpha goes on its mount's model, whose particles and ribbons read it; a
-        // body-only alpha writes the rider's own model and the mount keeps its last (`0x71ac39`).
-        if let Some(m) = mount.filter(|_| !n.body_only) {
-            if mount_fades.get(m.0).map_or(true, |d| d.0 != alpha) {
-                commands
-                    .entity(m.0)
-                    .try_insert(benilla_world::model_fade::ModelFade(alpha));
-            }
-        }
+    for (root, mut n, mount) in &mut roots {
+        // The pre-animate's alpha ([`tick_body_procs`]), zero while held behind a cover.
+        let alpha = if n.waiting_appear { 0.0 } else { n.current };
         let translucent = n.translucent();
         if !translucent && !n.authoring {
             continue; // settled opaque: not ours, nothing to release
@@ -884,18 +848,24 @@ fn author_cards(
         &benilla_world::billboard::BillboardCard,
         &mut MeshTag,
         Option<&benilla_world::doodad_anim::MatAnim>,
+        Option<&mut FadeMaterials>,
     )>,
 ) {
-    for (card, mut tag, anim) in cards.iter_mut() {
+    for (card, mut tag, anim, fm) in cards.iter_mut() {
         let Some(&alpha) = card.follows().and_then(|a| card_alpha.get(&a)) else {
             continue;
         };
         // From the animation's own factor, not the tag, so the card's alpha animation survives and
         // the release lands on the card's own value.
-        let authored = anim.map_or(1.0, |a| a.current);
+        let authored = anim.map_or(1.0, |a| a.factor);
         let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored * alpha);
         if tag.0 != bits {
             tag.0 = bits;
+        }
+        if let Some(mut fm) = fm {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
         }
     }
 }
@@ -940,10 +910,13 @@ fn author_descendants(
         walked.insert(entity);
     }
     let part = alpha.and_then(|a| parts.get_mut(entity).ok().map(|p| (a, p)));
-    if let Some((alpha, (fm, mut tag, mut mat, anim, lit, fade, pending, far_side))) = part {
+    if let Some((alpha, (mut fm, mut tag, mut mat, anim, lit, fade, pending, far_side))) = part {
         // A part awaiting its appear-fade stays invisible until the ramp arms; writing it would
         // flash it at the aura alpha.
         if !pending {
+            if fm.instance_alpha != alpha {
+                fm.instance_alpha = alpha;
+            }
             // One object alpha per unit (`0x744030`, `0x71abe0`): a linear appear `RenderFade` is
             // absorbed into `AuraNodes` and dropped rather than multiplied a second time; a
             // teardown smoothstep keeps its own curve.
@@ -962,14 +935,15 @@ fn author_descendants(
                 }
                 None => 1.0,
             };
-            let combined = alpha * anim.map_or(1.0, |a| a.current) * ramp;
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, combined);
+            let (own, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
+            let combined = alpha * own * ramp;
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * factor * ramp);
             if tag.0 != bits {
                 tag.0 = bits;
             }
-            // The instance alpha alone picks the pass; the far-side-of-water axis composes on top.
+            // The whole alpha picks the pass; the far-side-of-water axis composes on top.
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(lit, benilla_world::model_render::is_partial_alpha(combined)),
                 far_side,
                 far_twins,
             )
@@ -1131,10 +1105,70 @@ pub(crate) fn play_body_procs(
     }
 }
 
-/// Advance the running flashes and fade returns, touching only the node sets that change.
-pub(crate) fn tick_body_procs(time: Res<Time>, mut nodes: Query<&mut AuraNodes>) {
+/// Fire each due proc-15 fade return (`0x73dc1f`-`0x73dc46`, the fade armed through `0x744030`
+/// at `0x73dc4e`), absorb an appear fade into the one ramp, then advance every unit's aura-alpha
+/// ramp (the pre-animate's alpha application, `0x743ec0` at `0x73dc63`) and declare it on its
+/// model root, then the running flashes, in the world update: the sorted models' pre-animate
+/// publishes this frame's alpha and a rate freeze holds clocks.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(crate) fn tick_body_procs(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut nodes: Query<(
+        Entity,
+        &mut AuraNodes,
+        Option<&benilla_world::model_fade::ModelFade>,
+        Option<&crate::entities::mount::MountChild>,
+        Option<&UnitAppearFade>,
+    )>,
+    mount_fades: Query<&benilla_world::model_fade::ModelFade>,
+) {
     let now = time.elapsed_secs();
-    for mut n in &mut nodes {
+    // A mount whose rider authors an alpha takes the rider's, not its own nodes'.
+    let hosted: bevy::ecs::entity::EntityHashSet = nodes
+        .iter()
+        .filter_map(|(.., m, _)| m.map(|m| m.0))
+        .collect();
+    for (root, mut n, declared, mount, appear) in &mut nodes {
+        // The pre-animate fires a due fade return and arms it before it applies the alpha
+        // (`0x73dc1f`-`0x73dc4e`), so a zero-ramp return lands at base on its due frame.
+        if let Some((_, back)) = n.fade_back.filter(|&(due, _)| now >= due) {
+            n.fade_back = None;
+            let base = n.base;
+            n.fade_to(base, back, now);
+        }
+        match appear {
+            Some(&appear) => {
+                if n.absorb_appear(appear, now) {
+                    commands.entity(root).try_remove::<UnitAppearFade>();
+                }
+            }
+            // The fade went before it went live (a `Reattached` rebuild spawns steady): the held
+            // zero lifts to the settled alpha.
+            None if n.waiting_appear => n.settle_appear(),
+            None => {}
+        }
+        let alpha = if n.waiting_appear { 0.0 } else { n.tick(now) };
+        // One `afd` line per change of a unit's composed alpha: the frame clock beside the value.
+        if benilla_assets::trace::enabled_for("afd") && declared.is_none_or(|d| d.0 != alpha) {
+            benilla_assets::trace::line("afd", &format!("{root:?} {now:.3} {alpha:.4}"));
+        }
+        // Declared to the engine's composed model alpha (`model_fade::ModelFade`) before the
+        // settled-opaque early-out, so the ramp's arrival at 1.0 is declared too.
+        if !hosted.contains(&root) && declared.is_none_or(|d| d.0 != alpha) {
+            commands
+                .entity(root)
+                .insert(benilla_world::model_fade::ModelFade(alpha));
+        }
+        // The unit's alpha goes on its mount's model, whose particles and ribbons read it; a
+        // body-only alpha writes the rider's own model and the mount keeps its last (`0x71ac39`).
+        if let Some(m) = mount.filter(|_| !n.body_only) {
+            if mount_fades.get(m.0).map_or(true, |d| d.0 != alpha) {
+                commands
+                    .entity(m.0)
+                    .try_insert(benilla_world::model_fade::ModelFade(alpha));
+            }
+        }
         if n.flash.is_none() && n.fade_back.is_none() {
             continue;
         }
@@ -1144,11 +1178,6 @@ pub(crate) fn tick_body_procs(time: Res<Time>, mut nodes: Query<&mut AuraNodes>)
         }
         if rgb.is_none() && n.flash.is_some() {
             n.flash = None;
-        }
-        if let Some((_, back)) = n.fade_back.filter(|&(due, _)| now >= due) {
-            n.fade_back = None;
-            let base = n.base;
-            n.fade_to(base, back, now);
         }
     }
 }

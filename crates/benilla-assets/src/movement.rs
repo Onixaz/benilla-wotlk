@@ -4,9 +4,10 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use benilla_formats::{M2Model, WmoGroupInfo};
+use benilla_formats::{M2Model, WmoGroupInfo, WmoPortals};
 use benilla_movement::liquid::GroupLiquid;
 use benilla_movement::math::{Bounds, Vec3};
+use benilla_movement::portal::{Portal, PortalRef, Portals};
 use benilla_movement::{doodad, wmo};
 
 fn f32_at(b: &[u8], o: usize) -> f32 {
@@ -62,6 +63,7 @@ pub fn wmo_group(bytes: &[u8], root_flags: u32) -> Option<wmo::Group> {
         vertices: g.vertex_positions.iter().map(|&p| v(p)).collect(),
         indices: g.vertex_indices,
         face_flags: g.material_info.iter().map(|m| m.flags).collect(),
+        face_materials: g.material_info.iter().map(|m| m.material_id).collect(),
         nodes: g
             .bsp_nodes
             .iter()
@@ -75,6 +77,8 @@ pub fn wmo_group(bytes: &[u8], root_flags: u32) -> Option<wmo::Group> {
             })
             .collect(),
         refs: g.bsp_faces,
+        portal_refs: benilla_formats::wmo_group_header(bytes)
+            .map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count)),
         liquid: g.liquid.as_ref().and_then(|l| {
             GroupLiquid::new(
                 root_flags,
@@ -90,11 +94,42 @@ pub fn wmo_group(bytes: &[u8], root_flags: u32) -> Option<wmo::Group> {
     })
 }
 
-/// A WMO root as the query reads it once read (`mapObj`): the MOHD box, the MOGI boxes and flags and each
-/// group's collision, `None` for a group whose file is not there.
+/// A WMO root's portals (MOPT, MOPV and MOPR). One whose corners the file does not have keeps its
+/// place without any.
+pub fn portals(p: &WmoPortals) -> Portals {
+    let corners = |start: u16, count: u16| {
+        let start = usize::from(start);
+        p.vertices.get(start..start + usize::from(count))
+    };
+    Portals {
+        all: p
+            .infos
+            .iter()
+            .map(|i| Portal {
+                plane: i.plane,
+                corners: corners(i.start_vertex, i.count)
+                    .unwrap_or_default()
+                    .to_vec(),
+            })
+            .collect(),
+        refs: p
+            .refs
+            .iter()
+            .map(|r| PortalRef {
+                portal: r.portal,
+                group: r.group,
+            })
+            .collect(),
+    }
+}
+
+/// A WMO root as the query reads it once read (`mapObj`): the MOHD box, the MOGI boxes and flags, the
+/// materials' ground types, the portals and each group's collision, `None` for a group whose file is not there.
 pub fn wmo_model(
     root_bytes: &[u8],
     infos: &[WmoGroupInfo],
+    ground_types: Vec<u32>,
+    root_portals: &WmoPortals,
     groups: Vec<Option<Arc<wmo::Group>>>,
 ) -> wmo::Model {
     let (lo, hi) = benilla_formats::wmo_root_bbox(root_bytes).unwrap_or_default();
@@ -105,6 +140,8 @@ pub fn wmo_model(
             .map(|g| bounds(g.bbox_min, g.bbox_max))
             .collect(),
         group_flags: infos.iter().map(|g| g.flags).collect(),
+        ground_types,
+        portals: portals(root_portals),
         loaded: true,
         groups,
     }

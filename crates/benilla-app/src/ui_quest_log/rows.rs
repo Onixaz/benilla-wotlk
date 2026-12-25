@@ -33,6 +33,17 @@ pub(crate) enum QuestAsk {
     Item(u32),
 }
 
+impl From<QuestAsk> for benilla_ui::script::QuestRecord {
+    fn from(ask: QuestAsk) -> Self {
+        match ask {
+            QuestAsk::Quest(id) => Self::Quest(id),
+            QuestAsk::Creature(entry) => Self::Creature(entry),
+            QuestAsk::GameObject(entry) => Self::GameObject(entry),
+            QuestAsk::Item(id) => Self::Item(id),
+        }
+    }
+}
+
 /// The records the quest verbs asked for, each answer queuing `QUEST_LOG_UPDATE` (`0x5de94a`, `0x5de9fa`, `0x5dea2a`, `0x5dea49`). Main-thread state a verb writes in its call, lent to it ([`crate::ui_script::live::MainState`]).
 #[derive(Default)]
 pub(crate) struct QuestAsks(HashSet<QuestAsk>);
@@ -164,6 +175,53 @@ pub(crate) struct RowWrites<'a> {
 }
 
 impl QuestRowLive<'_, '_> {
+    /// The logged quests in `rows` that `subject` counts for, in their order.
+    pub(crate) fn tracked(
+        &self,
+        subject: &super::tracked::Subject,
+        rows: &[(u32, u8)],
+        get: &dyn Fn(&str) -> Option<String>,
+        expiries: Option<&QuestExpiries>,
+    ) -> Option<benilla_ui::script::TrackedQuests> {
+        let (quest_log, net) = (self.quest_log.as_deref()?, self.net.as_deref()?);
+        let (store, objects) = (self.me.get()?.0, self.objects.as_ref()?);
+        let caches = super::tracked::Caches {
+            names: self.names.as_deref()?,
+            items: self.items.as_deref()?,
+            gos: self.gos.as_deref(),
+            net,
+            carried: &|id| count_of(&store.0, objects, id, InventoryScope::QUEST_ITEMS),
+            get,
+        };
+        let completion = CompletionInputs {
+            carried: caches.carried,
+            standing: &|faction| self.rewards.standing(&store.0, faction),
+            money: u64::from(store.0.player_money().unwrap_or(0)),
+        };
+        let misses = std::cell::RefCell::new(Vec::new());
+        let miss = |ask| misses.borrow_mut().push(ask);
+        let quests = rows
+            .iter()
+            .filter_map(|&(quest_id, slot)| {
+                let Some(t) = quest_log.template(quest_id, net) else {
+                    miss(QuestAsk::Quest(quest_id));
+                    return None;
+                };
+                let slot = store.0.player_quest_log(slot)?;
+                if slot.quest_id != quest_id {
+                    return None;
+                }
+                let expired = expiries.is_some_and(|e| e.is_expired(quest_id));
+                let done = quest_complete(t, &slot, expired, &completion);
+                super::tracked::quest(t, &slot, done, subject, &caches, &miss)
+            })
+            .collect();
+        Some(benilla_ui::script::TrackedQuests {
+            quests,
+            waits: misses.into_inner().into_iter().map(Into::into).collect(),
+        })
+    }
+
     /// Our quest-item count of `item` at the call, 0 before our create (`0x58cbd5`).
     pub(crate) fn carried(&self, item: u32) -> Option<u32> {
         let objects = self.objects.as_ref()?;

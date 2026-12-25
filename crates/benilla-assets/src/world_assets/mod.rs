@@ -48,6 +48,8 @@ pub struct WorldAssets {
     /// The AddOns folder, where `Interface\AddOns\` paths resolve as loose files, as the reference
     /// reads them from the game directory; `None` until the app installs it and in capture runs.
     loose_root: Option<PathBuf>,
+    /// What [`Self::texture`] gives for a file that does not load, made on the first.
+    failed_texture: Option<Handle<Image>>,
     /// Materials deduped by [`MaterialKey`].
     pub model_materials: SpatialCache<MaterialKey, Handle<WowModelMaterial>>,
     /// The shared global-light buffer, cloned into every deduped model material's `light_buf`.
@@ -271,6 +273,7 @@ impl WorldAssets {
             masks: HashMap::new(),
             generated: HashMap::new(),
             loose_root: None,
+            failed_texture: None,
             model_materials: SpatialCache::default(),
             shared_light,
         }
@@ -303,22 +306,29 @@ impl WorldAssets {
             + self.portraits.release_unused()
     }
 
-    /// Decode and upload a BLP once per path and wrap; later requests share the handle.
+    /// Decode and upload a BLP once per path and wrap; later requests share the handle. A file that
+    /// does not load gives 12340's solid green (`0x4b98de`, [`crate::failed_texture_image`]), one
+    /// handle for every such file.
     pub fn texture(
         &mut self,
         path: &str,
         wrap: (bool, bool),
         images: &mut Assets<Image>,
-    ) -> Option<Handle<Image>> {
+    ) -> Handle<Image> {
         let key = (normalize_path(path), wrap.0, wrap.1);
         if let Some(handle) = self.textures.fetch(&key) {
-            return Some(handle);
+            return handle;
         }
         // World art uploads as the BLP stores it; nothing reads it main-side.
-        let chain = read_texture_native_chain(&mut self.chain.lock_recover(), &key.0).ok()?;
+        let Ok(chain) = read_texture_native_chain(&mut self.chain.lock_recover(), &key.0) else {
+            return self
+                .failed_texture
+                .get_or_insert_with(|| images.add(crate::failed_texture_image()))
+                .clone();
+        };
         let handle = images.add(repeat_texture_authored(crate::for_upload(chain), wrap));
         self.textures.insert(key, handle.clone());
-        Some(handle)
+        handle
     }
 
     /// A clamp-sampled sRGB sprite, mip 0 only: the celestial discs and every UI quad.
@@ -485,7 +495,8 @@ impl WorldAssets {
     }
 
     /// A model submesh material, deduped by [`MaterialKey`] so submeshes sharing a texture share a
-    /// handle and batch; a missing texture falls back to one shared untextured material.
+    /// handle and batch; an untextured submesh takes one shared untextured material, and a texture
+    /// that does not load draws green ([`Self::texture`]).
     pub fn model_material(
         &mut self,
         texture: Option<&str>,
@@ -507,10 +518,7 @@ impl WorldAssets {
             Some(far) => Vec4::new(far * 0.75, far, 0.0, 1.0),
             None => Vec4::ZERO,
         };
-        let resolved = texture.and_then(|t| {
-            self.texture(t, wrap, images)
-                .map(|h| (normalize_path(t), h))
-        });
+        let resolved = texture.map(|t| (normalize_path(t), self.texture(t, wrap, images)));
         // Only AlphaTest reads the cutoff, so opaque and blend materials do not split on it.
         let key_alpha = if blend == ModelBlend::AlphaTest {
             (cutoff * 255.0).round() as u8

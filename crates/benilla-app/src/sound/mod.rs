@@ -37,7 +37,7 @@ mod net;
 mod object_effect;
 // Crate-visible for the dev stall watchdog, which asks `output::device_open`.
 pub(crate) mod output;
-mod probe;
+pub(crate) mod probe;
 mod reverb;
 mod sheathe;
 mod spell;
@@ -60,6 +60,8 @@ pub(crate) use kit::SoundKits;
 #[cfg(test)]
 pub(crate) use liquid_loop::liquid_loop_kit;
 pub(crate) use mixer::Mixer;
+#[cfg(test)]
+pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
@@ -112,9 +114,9 @@ pub(crate) struct SoundConfig {
     /// `Sound_EnableReverb` (default "0", `0x4d125b`): gates both the zone preset and the
     /// per-channel wet send. Read by [`reverb::zone_reverb`].
     pub reverb: bool,
-    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound starts
-    /// and the zone beds stay down, since the reference blocks on its world load; sounds already
-    /// playing, such as the glue theme's fade tail, play out as the reference's do.
+    /// Not a CVar: set while the loading cover is up ([`feed_world_hold`]). No new sound starts,
+    /// since the reference blocks on its world load; sounds already playing, the zone's music and
+    /// ambience included, play on as the reference's do (`0x40ab70` stops none).
     pub world_hold: bool,
     /// Not a CVar: the cinematic-in-progress flag `0xbd07fc` ([`feed_music_suppression`]), set at
     /// the start (`0x528bd6`) and cleared at the end after its world wait (`0x51d8d7`). No zone
@@ -201,9 +203,9 @@ impl Default for SoundConfig {
 }
 
 /// Copy the loading cover into [`SoundConfig::world_hold`] in `PreUpdate`, before every trigger.
-/// The one-frame lag behind the raise is what keeps the enter-world click audible. Its drop is
-/// the loading screen's end (`0x409550` at `0x409605`/`0x40960a`), which runs stop-all-music and
-/// stops the zone ambience.
+/// The one-frame lag behind the raise is what keeps the enter-world click audible. The falling edge
+/// is the screen's drop (`0x409550`), which runs stop-all-music (`0x409605`) and stops the zone
+/// ambience (`0x40960a`) ahead of the frame's own plays.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
     screen: Res<crate::loading_screen::LoadingScreen>,
@@ -304,7 +306,7 @@ pub(crate) struct SoundOutput {
     /// live was quieter.
     pub(crate) voices_stolen: u64,
     pub(crate) voices_denied: u64,
-    /// Same-kit copies dropped by [`kit::SAME_KIT_MAX`].
+    /// Same-kit copies stopped for a newer one by [`kit::SAME_KIT_MAX`].
     pub(crate) copies_dropped: u64,
     /// What the engine was initialised with ([`engine`]): the voice ceiling and the software
     /// HRTF apply from here.
@@ -314,9 +316,11 @@ pub(crate) struct SoundOutput {
 }
 
 impl SoundOutput {
-    /// Everything the device is mixing, the number [`engine::EngineSettings::voices`] bounds.
+    /// Everything the device is mixing, the number [`engine::EngineSettings::voices`] bounds. A
+    /// loop its kit's louder copies silence is not counted: the reference's engine gives a silent
+    /// channel the last place for its voices (`0x8e067e`).
     pub(crate) fn live_voices(&self) -> usize {
-        self.channels.len()
+        self.channels.iter().filter(|c| !c.crowded_silent()).count()
             + self.zone_streams
             + self.glue_streams
             + self.cinematic_streams
@@ -532,11 +536,6 @@ impl Plugin for SoundPlugin {
                 // At the camera, after day and night's inputs (`0x4c5b20`, `0x4fa98e`-`0x4faa3f`), before
                 // the render's consumers read it.
                 update_audio_listener.in_set(crate::game_loop::WorldStep::Listener),
-                // A dev chord with no 12340 counterpart, read with the frame's raw keys ahead of
-                // their dispatch, as the last-input stamp is.
-                toggle_mute
-                    .in_set(crate::game_loop::GameLoop::Input)
-                    .before(crate::ui_script::UiPress),
                 // The device's state, on the sound engine's heartbeat, which the poll runs
                 // (`0x87c9be` registers `0x87c4b0` on it).
                 (apply_master_volume, apply_focus_gate, poll_mix_health)
@@ -544,7 +543,6 @@ impl Plugin for SoundPlugin {
                     .in_set(crate::game_loop::NetStep::Startup),
             ),
         );
-        probe::plugin(app);
         kit::plugin(app);
         liquid_loop::plugin(app);
         zone::plugin(app);
@@ -610,6 +608,19 @@ fn update_audio_listener(
             mixer.set_listener(listener.pos, listener.rot);
         }
     }
+}
+
+/// The dev build's sound affordances, with no 12340 counterpart: the mute chord and the panel's
+/// play request.
+pub(crate) fn dev_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        // Read with the frame's raw keys ahead of their dispatch, as the last-input stamp is.
+        toggle_mute
+            .in_set(crate::game_loop::GameLoop::Input)
+            .before(crate::ui_script::UiPress),
+    );
+    kit::debug_systems(app);
 }
 
 /// The dev chord + `M` flips [`SoundConfig::muted`]; the chord never collides with a game
@@ -779,6 +790,24 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
         MIX_HEALTH_REPORT.as_secs(),
         20.0 * level.reduction.max(1e-6).log10(),
     );
+}
+
+/// Seats the resources a sound system asks for over the install's files, with no device: a play
+/// ends at its decode, which [`SoundKits::opened`] tells.
+#[cfg(test)]
+fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+    glue::test_rig(world);
+    world.init_resource::<AudioListener>();
+    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    world.insert_resource(SoundKits::new(catalog));
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let light = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    world.insert_resource(benilla_assets::WorldAssets::open(chain, light.into()));
 }
 
 #[cfg(test)]

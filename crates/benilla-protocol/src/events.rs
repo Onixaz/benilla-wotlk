@@ -326,6 +326,9 @@ pub enum SessionEvent {
         transport: Option<u64>,
         /// The vehicle seat it rides, else `-1`.
         seat: i8,
+        /// Whether a vehicle exit is the unit's own (extra movement flag `0x40`), sent with every
+        /// move (`0x73f590`).
+        exit_voluntary: bool,
         start: [f32; 3],
         /// Echoed in `CMSG_MOVE_SPLINE_DONE` when the spline drives our own player.
         spline_id: u32,
@@ -606,6 +609,10 @@ pub enum SessionEvent {
         racial_leader: bool,
         /// The health and power multipliers, 0.0 on a miss.
         modifiers: (f32, f32),
+        /// The entries a kill also counts for, 0 for none.
+        kill_credits: [u32; 2],
+        /// The quest items it can drop, up to the first 0.
+        quest_items: [u32; 6],
         /// `CreatureMovementInfo.dbc` id; 0 is none, and on a miss.
         movement_id: u32,
     },
@@ -621,6 +628,8 @@ pub enum SessionEvent {
         /// Close-lock cast bar text (`+0x10`, `0x70ba90`).
         close_text: String,
         data: [i32; 24],
+        /// The quest items the object can drop, up to the first 0.
+        quest_items: [u32; 6],
     },
     /// `SMSG_GAMEOBJECT_CUSTOM_ANIM`: the reference arms substate `8 + anim_id`, AnimationData
     /// 153..156 (Custom0..3), and rejects `anim_id >= 4`. A fishing bobber's bite sends 0.
@@ -1430,6 +1439,8 @@ pub enum SessionEvent {
     GroupList {
         group_type: u8,
         own_flags: u8,
+        /// The unmodified header byte stored for the party (`0x6d8f83`).
+        own_assignments: u8,
         /// Our own LFG role bits, as [`GroupMemberEntry::roles`].
         own_roles: u8,
         members: Vec<GroupMemberEntry>,

@@ -436,25 +436,45 @@ fn generational_handle_detects_reuse() {
 
 // ── Alpha ────────────────────────────────────────────────────────────────────────────────────
 
+/// A frame's own and effective alpha bytes.
+fn alphas(a: &WidgetArena, h: FrameHandle) -> (u8, u8) {
+    let f = a.frame(h).unwrap();
+    (f.alpha, f.effective_alpha_byte())
+}
+
+/// The bytes 12340 answers for the same frames.
 #[test]
-fn set_alpha_overwrites_the_subtree() {
+fn set_alpha_keeps_each_descendants_own_alpha() {
     let mut a = arena();
     let root = a.create(FrameKind::Frame, None, None);
     let child = a.create(FrameKind::Frame, None, Some(root));
     let grandchild = a.create(FrameKind::Frame, None, Some(child));
-    a.set_alpha(root, 0.5);
-    for h in [root, child, grandchild] {
-        assert_eq!(a.frame(h).unwrap().alpha, 0.5);
-        assert_eq!(a.frame(h).unwrap().effective_alpha, 0.5);
-    }
-    // Last write wins: the child's own SetAlpha holds until the parent sets again.
-    a.set_alpha(child, 1.0);
-    assert_eq!(a.frame(root).unwrap().effective_alpha, 0.5);
-    assert_eq!(a.frame(child).unwrap().effective_alpha, 1.0);
-    assert_eq!(a.frame(grandchild).unwrap().effective_alpha, 1.0);
-    // A frame created under a dimmed parent starts at 1.0.
+    a.set_alpha(child, 153);
+    a.set_alpha(root, 127);
+    assert_eq!(alphas(&a, root), (127, 127));
+    assert_eq!(alphas(&a, child), (153, 76));
+    assert_eq!(alphas(&a, grandchild), (255, 76));
+    a.set_alpha(root, 255);
+    assert_eq!(alphas(&a, child), (153, 153));
+    assert_eq!(alphas(&a, grandchild), (255, 153));
+}
+
+#[test]
+fn a_new_or_reparented_frame_inherits_its_parents_alpha() {
+    let mut a = arena();
+    let root = a.create(FrameKind::Frame, None, None);
+    a.set_alpha(root, 127);
     let late = a.create(FrameKind::Frame, None, Some(root));
-    assert_eq!(a.frame(late).unwrap().effective_alpha, 1.0);
+    let below = a.create(FrameKind::Frame, None, Some(late));
+    assert_eq!(alphas(&a, late), (255, 127));
+    a.set_alpha(late, 178);
+    assert_eq!(alphas(&a, below), (255, 88));
+    a.set_parent(late, None);
+    assert_eq!(alphas(&a, late), (178, 178));
+    assert_eq!(alphas(&a, below), (255, 178));
+    a.set_parent(late, Some(root));
+    assert_eq!(alphas(&a, late), (178, 88));
+    assert_eq!(alphas(&a, below), (255, 88));
 }
 
 // ── The per-kind registries ──────────────────────────────────────────────────────────────────
@@ -476,4 +496,21 @@ fn the_tooltip_registry_tracks_live_gametooltips() {
 
     a.destroy(loose);
     assert!(a.tooltip_kinds().is_empty());
+}
+
+#[test]
+fn enable_keyboard_registers_keys_then_chars_once_while_visible() {
+    let mut a = arena();
+    let h = a.create(FrameKind::Frame, None, None);
+    let first = a.next_mouse;
+    a.set_keyboard_enabled(h, true);
+    a.set_keyboard_enabled(h, true);
+    assert_eq!(a.frame(h).unwrap().key_seq, first);
+    assert_eq!(a.next_mouse, first + 2);
+
+    a.set_shown(h, false);
+    a.set_keyboard_enabled(h, false);
+    a.set_keyboard_enabled(h, true);
+    assert!(a.is_keyboard_enabled(h));
+    assert_eq!(a.next_mouse, first + 2);
 }

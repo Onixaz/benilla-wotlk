@@ -208,6 +208,8 @@ mod tests {
             spawned: true,
             doodad_set: 0,
             name_set: 0,
+            mddf_flags: 0,
+            placement_order: 0,
             doodads: Vec::new(),
             portal_instance: None,
             refs: 1,

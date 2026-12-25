@@ -59,7 +59,6 @@ pub(crate) use session::VmMemo;
 // Not test-only: the addon harness loads the whole shipped interface under each addon.
 pub(crate) use manifest::default_bindings;
 pub(crate) use manifest::load_default_ui;
-pub(crate) use manifest::load_ingame_ui;
 #[cfg(test)]
 pub(crate) use manifest::{load_stock_bindings, stock_bindings_file};
 
@@ -507,6 +506,8 @@ impl Plugin for UiScriptPlugin {
             // login's news and the screen state's arm, each raise with the `World` lent; the
             // status poll's screen move (`0x4dacd1`, `0x4dacf6`); then its world-entry leg, the login the last frame's load owes (`0x4db95a`), or the game
             // init with the UI load (`0x4db8f5`), one per call. Exclusive edges on the VM.
+            // The world-entry load runs a slice a frame, so the loading screen repaints over it.
+            .init_resource::<lifecycle::EntryLoadSlice>()
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
@@ -531,6 +532,7 @@ impl Plugin for UiScriptPlugin {
             // the world's update its render reaches (`0x49582c` -> `0x4fb031` -> `0x4faadf` ->
             // `0x7831bc`), so the frame's Lua reads the ring without it.
             .init_resource::<FrameTimeRing>()
+            .init_resource::<WorldUiShown>()
             .add_systems(
                 Update,
                 record_frame_time.in_set(crate::game_loop::StreamStep::FrameTime),
@@ -551,6 +553,13 @@ impl Plugin for UiScriptPlugin {
                         .run_if(ingame_ui_up)
                         .in_set(crate::game_loop::UiIdleStep::Rest),
                 ),
+            )
+            // A `/reload`'s load after its first call, in the idle it holds.
+            .add_systems(
+                Update,
+                lifecycle::continue_reload_load
+                    .in_set(crate::game_loop::IdleStep::Held)
+                    .run_if(crate::game_loop::idle_held),
             )
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.
@@ -575,7 +584,7 @@ pub(crate) use lifecycle::{
     destroy_game_head, end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in,
     run_leave_world_sweep, run_pending_reload, setup_script, strings_vm, with_vm_out,
     AddOnIdentity, LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending,
-    WorldLeaveSweepMessage,
+    UiLoadProgress, WorldLeaveSweepMessage,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
 pub(crate) use lifecycle::shutdown_on_exit;
@@ -586,6 +595,17 @@ pub(crate) use lifecycle::{
 };
 #[cfg(test)]
 pub(crate) use lifecycle::{load_ingame_ui_on_world_entry, run_pending_entry_load};
+
+/// `SetUIVisibility`'s flag (`[0xac80a8]`), which `TOGGLEUI` clears as it hides `UIParent`: each
+/// mark the world draws for the player tests it for itself. The client's own, so it outlives a VM.
+#[derive(Resource)]
+pub(crate) struct WorldUiShown(pub(crate) bool);
+
+impl Default for WorldUiShown {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 /// The world update's frame-time ring (`0x7831a0`), which `GetFramerate` reads at the call.
 #[derive(Resource, Default)]

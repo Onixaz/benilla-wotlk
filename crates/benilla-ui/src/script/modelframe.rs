@@ -649,6 +649,19 @@ impl crate::script::UiScript {
             })
     }
 
+    /// The model files this VM asked for and has not been answered: a pane named each while it
+    /// was loading, and its facts are owed to this VM when it lands.
+    pub fn model_files_awaited(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .model_ref()
+            .model_files_loading
+            .iter()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
     /// The host's facts for a model file, read off the loaded asset: every pane holding it runs the
     /// reference's load completion ([`ModelState::seed_from_facts`]) and takes its implicit rect.
     pub fn set_model_facts(&mut self, path: &str, facts: ModelFileFacts) {

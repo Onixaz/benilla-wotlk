@@ -135,6 +135,7 @@ fn capped(text: &str) -> &str {
 /// The per-frame engine: admit spawns, expire the dead and project the living into quads appended
 /// to [`UiQuads`]. The [`UiQuadAppend`] set keeps the mesh rebuild from landing between the
 /// script's replace and this append.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn float_combat_text(
     mut spawns: MessageReader<CombatTextSpawn>,
     mut texts: ResMut<WorldTexts>,
@@ -155,6 +156,12 @@ pub(crate) fn float_combat_text(
     mut bucket: Local<crate::smart_rect::SmartBucket>,
     // Absent in a bare test world, which draws the default face.
     font: Option<Res<DamageTextFont>>,
+    // The camera's distance and target; absent in a bare test world, which is third person.
+    (rig, subject, body): (
+        Option<Res<crate::player::CameraControl>>,
+        Option<Res<crate::player::ViewSubject>>,
+        Query<Entity, With<crate::net::Embodied>>,
+    ),
 ) {
     let now = time.elapsed_secs_f64();
     // Headless there is no camera: spawns and expiry run, nothing draws.
@@ -163,6 +170,14 @@ pub(crate) fn float_combat_text(
         .ok()
         .map(|(c, pose)| (c, GlobalTransform::from(*pose)));
     let viewport = cam.as_ref().and_then(|(c, _)| c.logical_viewport_size());
+    // The camera's target (`[cam+0x88]`) while in first person: no text is created over it
+    // (`0x7e6049`-`0x7e6063`), and a live one is dropped (`0x7e51da`-`0x7e5214`).
+    let first_person =
+        rig.filter(|r| r.in_first_person())
+            .and_then(|_| match subject.and_then(|s| s.remote) {
+                Some(remote) => Some(remote.entity),
+                None => body.single().ok(),
+            });
     for spawn in spawns.read() {
         // Category 10 (threat update, `0x71929c` -> `0x7e5100` -> `0x7e50a0`) deletes any prior
         // category-10 text on the same unit before allocating its slot.
@@ -170,6 +185,9 @@ pub(crate) fn float_combat_text(
             texts
                 .0
                 .retain(|t| !(t.anchor == spawn.anchor && t.category == 10));
+        }
+        if first_person == Some(spawn.anchor) {
+            continue;
         }
         let Some(slot) = free_slot(&texts.0, spawn.anchor) else {
             continue; // the 4-slot hard drop
@@ -234,9 +252,10 @@ pub(crate) fn float_combat_text(
             slot,
         });
     }
-    texts
-        .0
-        .retain(|t| ((now - t.born) * 1000.0) < CATEGORIES[t.category as usize].dur_ms as f64);
+    texts.0.retain(|t| {
+        first_person != Some(t.anchor)
+            && ((now - t.born) * 1000.0) < CATEGORIES[t.category as usize].dur_ms as f64
+    });
     if texts.0.is_empty() {
         return;
     }
@@ -525,6 +544,62 @@ mod tests {
         assert_eq!(texts.0[0].color, 0xFFFF_FFFF);
         let gold = texts.0.iter().find(|t| t.anchor == other).unwrap();
         assert_eq!(gold.color, COLOR_SPELL_GOLD);
+    }
+
+    /// The first-person drop (`0x7e6030`, `0x7e5170`) is over the camera's target alone: our body,
+    /// or the far-sight or possessed unit in its place.
+    #[test]
+    fn first_person_drops_the_text_over_the_cameras_target() {
+        use crate::player::{CameraControl, RemoteView, ViewSubject};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<CombatTextSpawn>()
+            .init_resource::<WorldTexts>()
+            .init_resource::<UiQuads>()
+            .init_resource::<ViewSubject>()
+            .insert_resource(CameraControl::at_distance_for_test(1.8315))
+            .add_systems(Update, float_combat_text);
+        let me = app
+            .world_mut()
+            .spawn((Transform::default(), crate::net::Embodied))
+            .id();
+        let other = app.world_mut().spawn(Transform::default()).id();
+        let float_both = |app: &mut App| {
+            for anchor in [me, other] {
+                app.world_mut().write_message(CombatTextSpawn {
+                    anchor,
+                    text: "7".into(),
+                    category: 4,
+                    color: None,
+                });
+            }
+            app.update();
+        };
+        let over = |app: &App, unit: Entity| {
+            let texts = &app.world().resource::<WorldTexts>().0;
+            texts.iter().filter(|t| t.anchor == unit).count()
+        };
+
+        // The compare is strict: 1.8315 yd is third person.
+        float_both(&mut app);
+        assert_eq!((over(&app, me), over(&app, other)), (1, 1));
+
+        // Zoomed in: the live text over us goes with the new one, the other unit's stay.
+        app.insert_resource(CameraControl::at_distance_for_test(1.8));
+        app.update();
+        assert_eq!((over(&app, me), over(&app, other)), (0, 1));
+        float_both(&mut app);
+        assert_eq!((over(&app, me), over(&app, other)), (0, 2));
+
+        // The camera on the other unit: its text is dropped, ours floats.
+        app.world_mut().resource_mut::<ViewSubject>().remote = Some(RemoteView {
+            entity: other,
+            feet: Vec3::ZERO,
+            pivot_height: 0.0,
+            facing: 0.0,
+        });
+        float_both(&mut app);
+        assert_eq!((over(&app, me), over(&app, other)), (1, 0));
     }
 
     /// The cull's walk collects indices unsorted, against the list before removal.

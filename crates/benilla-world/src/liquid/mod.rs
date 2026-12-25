@@ -43,9 +43,31 @@ pub use query::{
     Underwater, WaterChunkInfo, WmoPool,
 };
 pub(crate) use spatial::{maintain_water_index, WaterIndex};
+pub use surface::LiquidBounds;
 pub(crate) use surface::{
     spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, LiquidSurface,
 };
+
+/// Lay a still 20 yd square of `kind` round the WoW origin at height `z`, outdoors, in a world seeded
+/// by [`crate::world_point::init_world_point_resources`].
+pub fn lay_square_for_tests(
+    world: &mut bevy::prelude::World,
+    kind: benilla_formats::LiquidKind,
+    z: f32,
+) {
+    use bevy::ecs::system::RunSystemOnce;
+    let corners = [[-10.0, -10.0], [10.0, -10.0], [-10.0, 10.0], [10.0, 10.0]];
+    world.spawn(WaterChunkInfo::new(
+        LiquidSource::AdtChunk,
+        kind,
+        [2, 2],
+        corners.map(|[x, y]| [x, y, z]).to_vec(),
+        vec![true],
+    ));
+    world
+        .run_system_once(maintain_water_index)
+        .expect("the index is maintained");
+}
 
 /// Spawn a flat wet 10 yd square centred on raw WoW `wow` with `liquid_type`, an ADT-chunk
 /// surface carrying the sound source the water sounds read: a headless rig's stand-in for a
@@ -68,6 +90,15 @@ pub fn spawn_test_liquid_sound(world: &mut World, wow: [f32; 3], liquid_type: u3
     );
     world
         .spawn((info, surface::LiquidSoundSource { liquid_type }))
+        .id()
+}
+
+/// Spawn one liquid face at world corners `face`, a surface decals land on
+/// ([`LiquidDecal`](crate::decal::LiquidDecal)), for dependent-crate tests.
+pub fn spawn_test_liquid_face(world: &mut World, face: [Vec3; 3]) -> Entity {
+    let shape = avian3d::prelude::Collider::trimesh(face.to_vec(), vec![[0, 1, 2]]);
+    world
+        .spawn((LiquidSurface, Transform::IDENTITY, shape))
         .id()
 }
 
@@ -123,15 +154,31 @@ impl Plugin for LiquidPlugin {
                         .in_set(SubmersionVerdict),
                 ),
             )
+            .init_resource::<crate::occlusion::OcclusionQueries>()
+            // The sort-table cull's ADT liquid layers (`0x7935a0`), after the frame's queries are
+            // built, before the views' fill reads them.
+            .add_systems(
+                PostUpdate,
+                surface::cull_liquid_surfaces
+                    .in_set(crate::schedule::WorldWork::Scene)
+                    .after(crate::schedule::SceneQueries)
+                    // The camera's propagated frame, which the pose's hides come ahead of too.
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    // The scene's draws (`0x821a20` at `0x79ac13`) come after its culls.
+                    .before(crate::billboard::BillboardPlace)
+                    .before(surface::hide_liquid_surfaces)
+                    .before(crate::scene_draw::ViewFill),
+            )
             // The `WOW_NO_LIQUID` override: after both per-frame `Visibility` owners of a surface
-            // (the exterior cull, the model-visibility authority) and before Bevy reads it.
+            // (the liquid cull, the model-visibility authority) and before the views' fill reads it.
             .add_systems(
                 PostUpdate,
                 surface::hide_liquid_surfaces
                     // A dev override after the scene render's cull (`0x79a790` at `0x79aa56`).
                     .in_set(crate::schedule::WorldWork::Scene)
-                    .after(crate::exterior_cull::ExteriorCullSet)
-                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(crate::billboard::BillboardPlace)
+                    .before(crate::scene_draw::ViewFill)
                     .run_if(|| std::env::var_os("WOW_NO_LIQUID").is_some()),
             );
         // Added only when `WOW_FORCE_SUB` names a hold: an ordinary run carries no system for it.

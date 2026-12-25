@@ -352,7 +352,7 @@ fn fadeout_counts_two_seconds_then_hides() {
     assert_eq!(alpha_of(&s, "TT5"), 1.0, "opaque with 1.5 s left");
     s.tick(1.0);
     assert!(shown(&s, "TT5"));
-    let half = f64::from((0.5f32 * 255.0).trunc() / 255.0);
+    let half = 127.0 / 255.0;
     assert_eq!(alpha_of(&s, "TT5"), half, "byte 127 with 0.5 s left");
     s.tick(0.5);
     assert!(!shown(&s, "TT5"), "hidden at 0");
@@ -571,6 +571,59 @@ fn the_duration_ladder_ceils_every_arm_but_seconds() {
     assert_eq!(
         crate::script::tooltip::duration_text(5_000, "S", true, &singular_only).as_deref(),
         Some("<5 s>"),
+    );
+}
+
+/// The item builder's time text (`0x61abf0`): the largest two units that are not zero, each rounded
+/// down, a tail under a second reading 0 seconds.
+#[test]
+fn the_item_cooldown_text_joins_the_largest_two_units() {
+    let table = |key: &str| -> Option<String> {
+        Some(
+            match key {
+                "LEFT" => "<%s>",
+                "DAYS_ABBR" => "%d d",
+                "HOURS_ABBR" => "%d h",
+                "MINUTES_ABBR" => "%d m",
+                "SECONDS_ABBR" => "%d s",
+                "TIME_UNIT_DELIMITER" => ", ",
+                _ => return None,
+            }
+            .to_string(),
+        )
+    };
+    const SEC: u32 = 1_000;
+    const MIN: u32 = 60 * SEC;
+    const HOUR: u32 = 60 * MIN;
+    const DAY: u32 = 24 * HOUR;
+    for (ms, want) in [
+        // One unit.
+        (DAY, "<1 d>"),
+        (HOUR, "<1 h>"),
+        (30 * MIN, "<30 m>"),
+        (45 * SEC, "<45 s>"),
+        (45 * SEC + 999, "<45 s>"),
+        // Two, the rest dropped.
+        (29 * MIN + 59 * SEC, "<29 m, 59 s>"),
+        (HOUR - 1, "<59 m, 59 s>"),
+        (2 * DAY + 3 * HOUR + 4 * MIN + 5 * SEC, "<2 d, 3 h>"),
+        // A zero unit between is skipped, not counted.
+        (HOUR + 5 * SEC, "<1 h, 5 s>"),
+        (DAY + 5 * MIN + 6 * SEC, "<1 d, 5 m>"),
+        // Under a second.
+        (400, "<0 s>"),
+        (MIN + 400, "<1 m, 0 s>"),
+    ] {
+        assert_eq!(
+            crate::script::tooltip::two_unit_text(ms, "LEFT", &table).as_deref(),
+            Some(want),
+            "{ms} ms"
+        );
+    }
+    // A key the string table lacks yields no line.
+    assert_eq!(
+        crate::script::tooltip::two_unit_text(SEC, "NOPE", &table),
+        None
     );
 }
 

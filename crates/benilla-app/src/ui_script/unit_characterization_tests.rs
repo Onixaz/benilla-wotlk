@@ -1453,6 +1453,37 @@ fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
     );
 }
 
+/// A flags change (`0x73c567`) shares one queued `UNIT_AURA` with an aura update (`0x72fde8`).
+#[test]
+fn flags_queue_one_unit_aura_at_the_flush() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    for flags in [0x0800_0000, 0] {
+        let world = rig.app.world_mut();
+        crate::net::handlers::dispatch(world, vec![values(MOB, &[(FIELD_UNIT_FLAGS, flags)])]);
+        assert!(world
+            .non_send_resource::<super::live::UniqueSignals>()
+            .queued()
+            .contains(&(MOB, "UNIT_AURA")));
+        if flags == 0 {
+            crate::net::handlers::dispatch(
+                world,
+                vec![SessionEvent::AuraUpdate(
+                    benilla_protocol::messages::AuraUpdate {
+                        unit: MOB,
+                        all: true,
+                        slots: vec![],
+                    },
+                )],
+            );
+        }
+        rig.run(1);
+        let seen = pin(&rig.take(), &["UNIT_AURA"], &[]);
+        assert_eq!(seen, ["UNIT_AURA target", "UNIT_AURA focus"]);
+    }
+}
+
 /// Our flags field's step (`0x73c330`): the own flags arm's regen edge first (`0x73c36f` ->
 /// `0x728fc5`), then the reaction update's `UNIT_FACTION` (`0x73c4fe`), then the script watch's
 /// `UNIT_FLAGS`.
@@ -2178,4 +2209,137 @@ fn an_assist_fires_player_target_changed_inside_its_step() {
         log,
         vec![format!("PLAYER_TARGET_CHANGED {}", guid_text(OTHER))]
     );
+}
+
+/// Registers a spy that keeps, in the CVar `charzShutdown`, each shutdown event with whether a
+/// target is held, so the log outlives its VM.
+const SHUTDOWN_SPY: &str = "RegisterCVar('charzShutdown', '') local f = CreateFrame('Frame') \
+    for _, e in ipairs({'PLAYER_TARGET_CHANGED', 'STOP_AUTOREPEAT_SPELL', 'PLAYER_FOCUS_CHANGED', \
+      'TRADE_SKILL_CLOSE', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT'}) do f:RegisterEvent(e) end \
+    f:SetScript('OnEvent', function(_, e) SetCVar('charzShutdown', GetCVar('charzShutdown') .. e .. \
+      (UnitExists('target') and '+' or '-') .. ' ') end)";
+
+/// What [`SHUTDOWN_SPY`] kept.
+fn shutdown_log(rig: &Rig) -> String {
+    rig.app
+        .world()
+        .resource::<crate::cvars::Cvars>()
+        .get("charzShutdown")
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A `/reload` opens its UI shutdown with the target clear (`0x528f63` -> `0x5241b0`), sending and
+/// firing with the object manager up, then cancels a running auto-repeat (`0x528f76`), ahead of the
+/// focus clear (`0x528f89`), the trade cancel (`0x528f91`) and the trade skill close (`0x528f96`);
+/// its world leave zeroes the last target (`0x528e7a`). With no target the leg is skipped, the
+/// auto-repeat's cancel with it (`0x528f52`).
+#[test]
+fn a_reload_clears_the_target_ahead_of_the_focus() {
+    for targeted in [true, false] {
+        let Some((mut rig, rx)) = focused_tapped() else {
+            return;
+        };
+        let world = rig.app.world_mut();
+        if !targeted {
+            super::live::with_live_world(world, |s| s.run("ClearTarget()"))
+                .expect("a VM")
+                .expect("the clear runs");
+        }
+        let me = world.resource::<crate::net::GuidIndex>().0[&super::characterization_tests::ME];
+        if targeted {
+            world
+                .entity_mut(me)
+                .insert(crate::creature_anim::Engaged(MOB));
+        }
+        world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(5019);
+        super::live::with_live_world(world, |s| s.run(SHUTDOWN_SPY))
+            .expect("a VM")
+            .expect("the spy loads");
+        rx.try_iter().count();
+        rig.reload();
+        let sent: Vec<String> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::SetSelection { guid } => Some(format!("selection {guid:#x}")),
+                ClientCommand::AttackStop => Some("attack stop".to_string()),
+                ClientCommand::CancelAutoRepeat => Some("cancel auto repeat".to_string()),
+                ClientCommand::CancelTrade => Some("cancel trade".to_string()),
+                _ => None,
+            })
+            .collect();
+        let rest = "PLAYER_FOCUS_CHANGED- TRADE_SKILL_CLOSE- PLAYER_LEAVING_WORLD- PLAYER_LOGOUT- ";
+        let world = rig.app.world();
+        let repeat = world.resource::<crate::spell::AutoRepeatActive>().0;
+        if targeted {
+            assert_eq!(
+                shutdown_log(&rig),
+                format!("PLAYER_TARGET_CHANGED- STOP_AUTOREPEAT_SPELL- {rest}")
+            );
+            // 12340 stops the attack ahead of the select (`0x5242b4`, `0x524311`): the shared
+            // clear's order, not this step's.
+            let mut clear = sent[..2].to_vec();
+            clear.sort();
+            assert_eq!(clear, ["attack stop", "selection 0x0"]);
+            assert_eq!(sent[2..4], ["cancel auto repeat", "cancel trade"]);
+            assert_eq!(repeat, None);
+        } else {
+            assert_eq!(shutdown_log(&rig), rest);
+            assert!(sent.iter().all(|c| c == "cancel trade"), "{sent:?}");
+            assert_eq!(repeat, Some(5019), "no target, no cancel");
+        }
+        let selection = world.resource::<crate::target::Selection>();
+        assert_eq!((selection.guid, selection.last), (None, None));
+        let held = super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.eval::<bool>("TargetLastTarget() return UnitExists('target') ~= nil")
+        });
+        assert!(!held.expect("a VM").expect("the chunk runs"));
+    }
+}
+
+/// The world leave keeps a group member targeted (`0x528de5`), so a logout's UI shutdown still
+/// finds it: with the object manager gone (`0x406601`) its clear keeps it as the last target
+/// (`0x528f58`), zeroes the target, and neither sends nor fires (`0x52428b`).
+#[test]
+fn a_logout_zeroes_a_group_members_target_silently() {
+    let Some(mut rig) = pet_focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    world.insert_resource(crate::net::NetCommands(tx));
+    let other = world.resource::<crate::net::GuidIndex>().0[&OTHER];
+    *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
+        target: Some(other),
+        guid: Some(OTHER),
+        ..Default::default()
+    };
+    rig.run(1);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run(SHUTDOWN_SPY))
+        .expect("a VM")
+        .expect("the spy loads");
+    rx.try_iter().count();
+    super::lifecycle::end_ui_session(rig.app.world_mut());
+    let selection = rig.app.world().resource::<crate::target::Selection>();
+    assert_eq!((selection.guid, selection.last), (None, Some(OTHER)));
+    assert!(!rx
+        .try_iter()
+        .any(|c| matches!(c, ClientCommand::SetSelection { .. })));
+    assert!(!shutdown_log(&rig).contains("PLAYER_TARGET_CHANGED"));
+}
+
+/// The hidden UI retires every plate (`0x72b0a0`), and shows them again with the flag.
+#[test]
+fn a_hidden_ui_retires_the_plates() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    aim_plate_camera(world);
+    for shown in [true, false, true] {
+        world.resource_mut::<super::WorldUiShown>().0 = shown;
+        drive_plates(world);
+        let live = super::live::with_live_world(world, |s| s.nameplates_live()).expect("a VM");
+        assert_eq!(live, shown);
+    }
 }

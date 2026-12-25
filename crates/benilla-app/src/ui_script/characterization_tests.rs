@@ -620,6 +620,9 @@ impl Rig {
         // The reference's relative moves, one per window message, on every host: the macOS poll
         // would read this machine's mouse.
         app.insert_resource(crate::bindings::RelativeMoves::Messages);
+        // A UI load in one slice however long it takes: the game's 250 ms of wall clock would spread
+        // it over as many frames as the machine is slow, and a rig counts frames.
+        app.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::MAX));
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
@@ -748,6 +751,29 @@ impl Rig {
     /// Everything seen since the last take.
     pub fn take(&mut self) -> Vec<Seen> {
         std::mem::take(&mut self.seen)
+    }
+
+    /// `ReloadUI()`, then the frames up to the one its load ends on. 12340's reload blocks its
+    /// loop inside the UI idle's call until the new UI is up (`0x52b043`-`0x52b052`), so the
+    /// whole reload is one frame; ours loads in slices with the loop held between them
+    /// ([`crate::game_loop::UiInitInFlight`]), and the frame the load ends on stands for that one.
+    pub fn reload(&mut self) {
+        super::live::with_live_world(self.app.world_mut(), |s| s.run("ReloadUI()"))
+            .expect("a VM")
+            .expect("the reload");
+        self.run(1);
+        for _ in 0..100 {
+            if self
+                .app
+                .world()
+                .get_resource::<crate::game_loop::UiInitInFlight>()
+                .is_none()
+            {
+                return;
+            }
+            self.run(1);
+        }
+        panic!("the reload's load never ended");
     }
 
     /// Send `events` as one frame's packets and run `frames` frames; what the observer saw.
@@ -2168,6 +2194,8 @@ fn quest_progress_in_both_packet_orders() {
                 civilian: false,
                 racial_leader: false,
                 modifiers: (1.0, 1.0),
+                kill_credits: [0; 2],
+                quest_items: [0; 6],
                 movement_id: 0,
             },
             kill_quest_template(),
@@ -2388,6 +2416,8 @@ fn progress_completed_and_confirm_fire_in_their_packets_turn() {
                 civilian: false,
                 racial_leader: false,
                 modifiers: (1.0, 1.0),
+                kill_credits: [0; 2],
+                quest_items: [0; 6],
                 movement_id: 0,
             },
             kill_quest_template(),
@@ -3864,6 +3894,7 @@ fn party_with(member: u64) -> SessionEvent {
     SessionEvent::GroupList {
         group_type: 0,
         own_flags: 0,
+        own_assignments: 0,
         own_roles: 0,
         members: vec![benilla_protocol::messages::GroupMemberEntry {
             name: "Mate".into(),
@@ -4696,6 +4727,8 @@ fn creature_answer(entry: u32, name: &str) -> SessionEvent {
         civilian: false,
         racial_leader: false,
         modifiers: (0.0, 0.0),
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id: 0,
     }
 }
@@ -5817,6 +5850,8 @@ fn family_answer(entry: u32, pet_family: u32) -> SessionEvent {
         civilian,
         racial_leader,
         modifiers,
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id,
     }
 }
@@ -8399,6 +8434,133 @@ fn book_updates_fire_from_their_handlers_in_wire_order() {
             "SPELLS_CHANGED | tabs=1 book1=Fireball book2=nil tip2=nil",
         ]
     );
+}
+
+/// A live learn names a mount or a companion ahead of its companion exit (`0x542699`, `0x5426a5`), so `CastSpellByName` and `/cast` cast it in the same session, from its `COMPANION_LEARNED` on, with no book update, tab flash or placement; an unlearn's remover drops the name (`0x53fb7f` -> `0x53f550`).
+#[test]
+fn a_companion_learned_live_casts_by_name_until_unlearned() {
+    for (spell_id, entry, name) in [(HORSE, 284, "Brown Horse"), (CAT, 7385, "Bombay Cat")] {
+        let Some((mut rig, rx)) = Rig::login_tapped(
+            vec![book(&[FIREBALL_1]), creature_answer(entry, name)],
+            &[OBJECT_TYPE_PLAYER],
+        ) else {
+            return;
+        };
+        let casts = |rig: &mut Rig, chunk: &str| {
+            rx.try_iter().for_each(drop);
+            lua(rig, chunk);
+            rig.run(1);
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    crate::net::ClientCommand::CastSpell { spell_id, .. } => Some(spell_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let by_name = format!("CastSpellByName('{name}')");
+        assert_eq!(casts(&mut rig, &by_name), Vec::<u32>::new(), "not known");
+        lua(
+            &mut rig,
+            &format!(
+                "local f = CreateFrame('Frame') f:RegisterEvent('COMPANION_LEARNED') \
+                 f:SetScript('OnEvent', function() {by_name} end)"
+            ),
+        );
+        rx.try_iter().for_each(drop);
+        let learned = rig.packets(vec![SessionEvent::SpellLearned { spell_id }], 2);
+        let in_event = rx
+            .try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::CastSpell { .. }))
+            .count();
+        assert_eq!(in_event, 1, "{name} casts inside COMPANION_LEARNED");
+        assert_eq!(
+            fired(
+                &learned,
+                &[
+                    "SPELLS_CHANGED",
+                    "LEARNED_SPELL_IN_TAB",
+                    "ACTIONBAR_SLOT_CHANGED",
+                    "COMPANION_LEARNED",
+                ]
+            ),
+            ["COMPANION_LEARNED"]
+        );
+        let refused = |rig: &mut Rig| {
+            rig.packets(
+                vec![SessionEvent::CastResult {
+                    cast_count: 0,
+                    spell_id,
+                    success: false,
+                    reason: Some(0x28),
+                    arg: None,
+                    arg2: None,
+                    wire_reason: Some(0x28),
+                }],
+                1,
+            );
+        };
+        refused(&mut rig);
+        let slash = format!(
+            "local box = ChatFrame1EditBox box:SetText('/cast {name}') ChatEdit_ParseText(box, 1)"
+        );
+        assert_eq!(casts(&mut rig, &slash), [spell_id], "/cast {name}");
+        refused(&mut rig);
+        rig.packets(vec![SessionEvent::SpellRemoved { spell_id }], 2);
+        assert_eq!(casts(&mut rig, &by_name), Vec::<u32>::new(), "unlearned");
+    }
+}
+
+/// A live learn's name add (`0x542699`) by exit: past the hidden and recipe exits (`0x54265c`, `0x542664`), ahead of the companion and `AttributesEx4 & 0x8000` ones (`0x5426a5`, `0x542856`); a learn before our object is named by its init, and a supersede renames.
+#[test]
+fn a_live_learn_names_what_the_registrar_names() {
+    const HERB_GATHERING_1: u32 = 2366;
+    const HERB_GATHERING_2: u32 = 2368;
+    const LINEN_BANDAGE: u32 = 3275;
+    const LANGUAGE_COMMON: u32 = 668;
+    let Some(mut rig) = Rig::login_after(
+        vec![
+            book(&[FIREBALL_1]),
+            SessionEvent::SpellLearned { spell_id: CAT },
+        ],
+        &[OBJECT_TYPE_PLAYER],
+    ) else {
+        return;
+    };
+    let unlisted = |rig: &Rig| {
+        let book = rig.app.world().resource::<crate::ui_spellbook::SpellBook>();
+        let ids = book.live.book.unlisted.iter().map(|s| s.spell_id);
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(unlisted(&rig), [CAT], "learned before our object");
+    let seen = rig.packets(
+        [
+            HERB_GATHERING_1,
+            HORSE,
+            HORSE,
+            LINEN_BANDAGE,
+            LANGUAGE_COMMON,
+        ]
+        .map(|spell_id| SessionEvent::SpellLearned { spell_id })
+        .into(),
+        2,
+    );
+    assert_eq!(
+        fired(&seen, &["SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB"]),
+        Vec::<String>::new()
+    );
+    let live = [HORSE, HERB_GATHERING_1, CAT];
+    assert_eq!(unlisted(&rig), live, "each once, by id");
+    // The next book update lists the same.
+    rig.packets(vec![self_values(&[(FIELD_UNIT_LEVEL, 2)])], 2);
+    assert_eq!(unlisted(&rig), live);
+    rig.packets(
+        vec![SessionEvent::SpellSuperceded {
+            old_spell_id: HERB_GATHERING_1,
+            new_spell_id: HERB_GATHERING_2,
+        }],
+        2,
+    );
+    assert_eq!(unlisted(&rig), [HORSE, HERB_GATHERING_2, CAT]);
 }
 
 /// A live learn's order: book, tab flash, tutorial, placement (`0x542cd4`, `0x542d16`, `0x542d1d`, `0x542de3`).
@@ -15143,6 +15305,8 @@ fn creature_name(entry: u32, name: &str) -> SessionEvent {
         civilian: false,
         racial_leader: false,
         modifiers: (1.0, 1.0),
+        kill_credits: [0; 2],
+        quest_items: [0; 6],
         movement_id: 0,
     }
 }
@@ -16092,6 +16256,106 @@ fn another_units_death_logs_once_per_watch_inside_its_update() {
     );
 }
 
+/// Another player's death shows `ERR_PLAYER_DIED_S` ahead of its `UNIT_DIED` (`0x72923a` ->
+/// `0x6dc154`, then `0x72929d`) when it holds a party slot (`0x6dc13a`) and its dead bit is clear
+/// (`0x6dc0f9`-`0x6dc10b`): by the health watch or the destroy's death byte (`0x4d7682`), never by
+/// the dead bit's own watch, which runs with the bit set.
+#[test]
+fn a_party_members_death_shows_its_line_ahead_of_its_log() {
+    use benilla_protocol::field::FIELD_UNIT_DYNAMIC_FLAGS;
+    const MATE: u64 = 0x42;
+    const RAIDER: u64 = 0x43;
+    const STRANGER: u64 = 0x44;
+    const LINE: &str = "CHAT_MSG_SYSTEM Othar has died.";
+    const LOG: &str = "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?";
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    // A raid whose `RAIDER` sits in another subgroup, so in no party slot (`0x52d410`).
+    let mut list = group_list(1, &[("Othar", MATE), ("Rald", RAIDER)], MATE, 2);
+    if let SessionEvent::GroupList { members, .. } = &mut list {
+        members[1].flags = 1;
+    }
+    rig.packets(
+        vec![
+            player_create(MATE),
+            name_answer(MATE, "Othar"),
+            player_create(RAIDER),
+            name_answer(RAIDER, "Rald"),
+            player_create(STRANGER),
+            name_answer(STRANGER, "Strang"),
+            list,
+        ],
+        3,
+    );
+    let values = |guid, pairs: &[(u16, u32)]| SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    };
+    let mut step = |events: Vec<SessionEvent>| {
+        let seen = rig.packets(events, 2);
+        // The chat line's trailing arguments carry its running line id.
+        let text = |l: String| l.split("   ").next().unwrap_or_default().to_string();
+        let seen = log_pin(&seen, &["CHAT_MSG_SYSTEM"], &[]);
+        seen.into_iter().map(text).collect::<Vec<_>>()
+    };
+    let life = [(FIELD_UNIT_HEALTH, 500), (FIELD_UNIT_DYNAMIC_FLAGS, 0)];
+
+    assert_eq!(
+        step(vec![values(MATE, &[(FIELD_UNIT_HEALTH, 0)])]),
+        [LINE, LOG],
+        "health's watch"
+    );
+    assert_eq!(
+        step(vec![SessionEvent::DestroyedOnDeath(MATE)]),
+        Vec::<String>::new(),
+        "a destroy at 0 health runs no death"
+    );
+    step(vec![values(MATE, &life)]);
+    assert_eq!(
+        step(vec![values(MATE, &[(FIELD_UNIT_DYNAMIC_FLAGS, 0x20)])]),
+        [LOG],
+        "the dead bit's watch, a feigned death"
+    );
+    assert_eq!(
+        step(vec![values(MATE, &[(FIELD_UNIT_HEALTH, 0)])]),
+        [LOG],
+        "already flagged dead"
+    );
+    step(vec![values(MATE, &life)]);
+    assert_eq!(
+        step(vec![values(
+            MATE,
+            &[(FIELD_UNIT_HEALTH, 0), (FIELD_UNIT_DYNAMIC_FLAGS, 0x20)]
+        )]),
+        [LOG, LOG],
+        "flagged in the same update: health's watch reads the new bit"
+    );
+    for (guid, name) in [(RAIDER, "Rald"), (STRANGER, "Strang")] {
+        let log = format!("COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED {name} ?");
+        assert_eq!(
+            step(vec![values(guid, &[(FIELD_UNIT_HEALTH, 0)])]),
+            [log.as_str()],
+            "{name} is in no party slot"
+        );
+        step(vec![values(guid, &life)]);
+        assert_eq!(
+            step(vec![SessionEvent::DestroyedOnDeath(guid)]),
+            [log.as_str()],
+            "{name} is in no party slot"
+        );
+    }
+    step(vec![values(MATE, &life)]);
+    assert_eq!(
+        step(vec![
+            SessionEvent::DestroyedOnDeath(MATE),
+            SessionEvent::ObjectDestroyed(MATE),
+        ]),
+        [LINE, LOG],
+        "the destroy's death byte"
+    );
+}
+
 /// A unit's dynamic flags watch (`0x740570`) triggers Looting when bit 0 rises (`0x7405af`), in
 /// the update's handler ahead of the next packet's events, on a living unit as on a dead one; in
 /// field order it follows health's death (`0x73f330`) and leads the dead bit's (`0x740623`).
@@ -16345,6 +16609,7 @@ fn a_game_object_answer_sends_the_held_entry() {
             open_text: String::new(),
             close_text: String::new(),
             data: [0; 24],
+            quest_items: [0; 6],
         },
         &[
             "COMBAT_LOG_EVENT SWING_DAMAGE Crate 3 | clnum=1",
@@ -16457,6 +16722,7 @@ pub(super) fn group_list(
     SessionEvent::GroupList {
         group_type,
         own_flags: 0,
+        own_assignments: 0,
         own_roles: 0,
         members: members
             .iter()
@@ -17119,6 +17385,13 @@ fn spawn_building_under_us(rig: &mut Rig) -> Entity {
         .id()
 }
 
+/// Whether the world around our body is in, which ends the settle hold; no stall budget ends it.
+fn set_world_in(rig: &mut Rig, loaded: bool) {
+    let mut player = rig.app.world_mut().resource_mut::<crate::player::Player>();
+    player.settling = !loaded;
+    player.settle_deadline = f32::INFINITY;
+}
+
 /// The minimap draw's indoor edge (`0x5821c5` -> `0x7f5ba0`) writes the flag, then fires
 /// `MINIMAP_UPDATE_ZOOM` inside the draw (`0x7f5d53`), with `GetZoom` reading the new index at it
 /// (`0x7f3b40`). The verdict is re-taken only when x, y or the map moved since the last draw
@@ -17129,6 +17402,7 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     // An outdoor index apart from the indoor one's stock 3.
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
         .expect("a VM")
@@ -17168,6 +17442,49 @@ fn the_minimap_draws_indoor_edge_fires_the_zoom_event_in_that_frame() {
         zoom(&rig.packets(Vec::new(), 1)),
         vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
         "the frame we move outside"
+    );
+}
+
+/// The first verdict after an entry sees the building we stand in: 12340's load blocks
+/// (`0x403c3f` -> `0x781430`, `0x7bfde8` -> `0x7b6b00`) ahead of our create, whose entry starts the
+/// draw (`0x5831c5`). The draws while the world still streams take no verdict, and the one after it
+/// is in fires the one indoor edge, with no move.
+#[test]
+fn an_entry_takes_its_indoor_verdict_once_the_building_is_in() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run(r#"SetCVar("minimapZoom", "1") SetCVar("minimapInsideZoom", "4")"#)
+    })
+    .expect("a VM")
+    .unwrap();
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 1,
+            position: [1629.36, -4373.39, 31.2564],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    set_world_in(&mut rig, false);
+    let zoom = |seen: &[Seen]| pin(seen, &["MINIMAP_UPDATE_ZOOM"], &["mmzoom"]);
+    assert_eq!(
+        zoom(&rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=1"],
+        "the entry's own event"
+    );
+    spawn_building_under_us(&mut rig);
+    assert!(
+        zoom(&rig.packets(Vec::new(), 2)).is_empty(),
+        "the world still streams"
+    );
+    set_world_in(&mut rig, true);
+    assert_eq!(
+        zoom(&rig.packets(Vec::new(), 4)),
+        vec!["MINIMAP_UPDATE_ZOOM | mmzoom=4"],
+        "the world is in: one edge, without a move"
     );
 }
 
@@ -17224,6 +17541,7 @@ fn a_hidden_minimap_keeps_the_gossip_point_until_its_next_draw() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run("Minimap:SetZoom(1) MinimapCluster:Hide()")
     })
@@ -17271,6 +17589,7 @@ fn a_shown_minimap_clears_an_arrived_point_after_the_zoom_event() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
         .expect("a VM")
         .unwrap();
@@ -17314,6 +17633,7 @@ fn a_far_sight_subject_indoors_takes_the_minimap_inside() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
+    set_world_in(&mut rig, true);
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("Minimap:SetZoom(1)"))
         .expect("a VM")
         .unwrap();

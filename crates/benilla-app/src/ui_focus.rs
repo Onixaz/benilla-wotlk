@@ -6,7 +6,7 @@
 //! (`0x51ff20`), with the `World` lent.
 
 use benilla_protocol::field::{FIELD_UNIT_CHARM, FIELD_UNIT_SUMMON};
-use benilla_protocol::{SessionEvent, SessionEventKind};
+use benilla_protocol::{guid, SessionEvent, SessionEventKind};
 use benilla_ui::script::UiScript;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -125,6 +125,27 @@ fn clear_target(world: &mut World, guid: u64) {
     }
 }
 
+/// The UI shutdown's target leg (`0x528f3b`-`0x528f76`), nothing without a target: the target kept
+/// as the last one (`0x528f58`), its clear (`0x528f63` -> `0x5241b0`), then the auto-repeat cancel
+/// with its send (`0x528f76`). With no object manager (`held` false) the clear only zeroes the
+/// target (`0x5241b7`, `0x52428b`); the loot it would close is the world leave's (`0x528cd8`).
+pub(crate) fn shutdown_clear_target(world: &mut World, held: bool) {
+    let Some(mut selection) = world.get_resource_mut::<crate::target::Selection>() else {
+        return;
+    };
+    let Some(guid) = selection.guid else {
+        return;
+    };
+    selection.last = Some(guid);
+    if held {
+        clear_target(world, guid);
+    } else {
+        selection.target = None;
+        selection.guid = None;
+    }
+    cancel_auto_repeat(world);
+}
+
 /// The auto-repeat cancel with its send (`0x807560`, argument 1), its `STOP_AUTOREPEAT_SPELL`
 /// fired at the step with the `World` lent.
 fn cancel_auto_repeat(world: &mut World) {
@@ -173,7 +194,8 @@ fn breaks(world: &mut World, guid: u64) -> bool {
 }
 
 /// The unit teardown (`0x734fd0`), the unit leaving the object manager: the gated break
-/// (`0x735164`) at the handler's step, target then focus.
+/// (`0x735164`) at the handler's step, target then focus. No other object's teardown breaks, so a
+/// tracked GameObject or corpse stays published until the next track.
 fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::live::UiEvents>) {
     let guids = match ev {
         SessionEvent::ObjectDestroyed(guid) => vec![guid],
@@ -182,7 +204,7 @@ fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::live:
     };
     ui.world(move |world| {
         for guid in guids {
-            if breaks(world, guid) {
+            if (guid::is_player(guid) || guid::is_creature_or_pet(guid)) && breaks(world, guid) {
                 break_target(world, guid);
             }
         }
@@ -343,5 +365,39 @@ mod tests {
             group_member_or_pet(&group, Some(ME), PET, |_| None),
             "online raid member's cached pet matches"
         );
+    }
+
+    /// Only a unit's teardown breaks (`0x734fd0` -> `0x735164`): a tracked GameObject or corpse
+    /// leaving the object manager stays published until the next track, a unit does not.
+    #[test]
+    fn only_a_departed_unit_drops_the_mouseover() {
+        use crate::target::MouseoverGuid;
+
+        let mut app = App::new();
+        app.init_resource::<GroupState>()
+            .init_resource::<SelfGuid>()
+            .init_resource::<GuidIndex>()
+            .init_resource::<MouseoverGuid>()
+            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<Messages<DeselectGuid>>();
+        for (guid, kept) in [
+            (0xF110_0000_0000_0004, true),
+            (0xF101_0000_0000_0003, true),
+            (0xF130_0000_0000_0001, false),
+            (0xF150_0000_0000_0001, false),
+            (0x51, false),
+        ] {
+            for left in [
+                SessionEvent::ObjectDestroyed(guid),
+                SessionEvent::ObjectsRemoved(vec![guid]),
+            ] {
+                let world = app.world_mut();
+                world.resource_mut::<MouseoverGuid>().0 = Some(guid);
+                world.run_system_cached_with(on_unit_left, left).unwrap();
+                crate::ui_script::live::fire_handler_events(world);
+                let want = kept.then_some(guid);
+                assert_eq!(world.resource::<MouseoverGuid>().0, want, "{guid:#x}");
+            }
+        }
     }
 }

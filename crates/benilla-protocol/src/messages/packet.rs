@@ -154,6 +154,10 @@ pub struct CreatureQueryInfo {
     /// answer for a non-hunter's pet (`0x71b8d0`, `0x71b960`).
     pub health_modifier: f32,
     pub power_modifier: f32,
+    /// The entries a kill also counts for, 0 for none (record `+0x1c`, `0x98d5e1`).
+    pub kill_credits: [u32; 2],
+    /// The quest items it can drop, up to the first 0 (record `+0x40`, `0x98d648`).
+    pub quest_items: [u32; 6],
     /// `CreatureMovementInfo.dbc` id, the smooth-facing chase rate's row (`0x735f60`); 0 is none.
     pub movement_id: u32,
 }
@@ -235,6 +239,9 @@ pub enum ServerPacket {
         transport: Option<u64>,
         /// That transport's seat for a vehicle passenger, else `-1`.
         seat: i8,
+        /// Whether a vehicle exit is the unit's own (extra movement flag `0x40`), sent with every
+        /// move (`0x73f590`).
+        exit_voluntary: bool,
         start: Vector3d,
         /// Echoed in `CMSG_MOVE_SPLINE_DONE` when the spline moves our own player.
         spline_id: u32,
@@ -1449,6 +1456,7 @@ pub enum ServerPacket {
     GroupList {
         group_type: u8,
         own_flags: u8,
+        own_assignments: u8,
         /// Our own LFG role bits, as [`GroupMemberEntry::roles`].
         own_roles: u8,
         members: Vec<GroupMemberEntry>,

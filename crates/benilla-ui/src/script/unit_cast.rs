@@ -125,7 +125,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             };
             let now_ms = super::clock::now(lua) * 1000.0;
-            let cast = super::live::read_live(|l| l.unit_cast(guid, false)).flatten();
+            let cast = super::world_loan::read_unit_cast(guid, false).flatten();
             match cast.filter(|c| now_ms < c.end_ms) {
                 Some(c) => info(lua, &c, true),
                 None => Ok(MultiValue::new()),
@@ -144,7 +144,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             };
             let now_ms = super::clock::now(lua) * 1000.0;
-            let cast = super::live::read_live(|l| l.unit_cast(guid, true)).flatten();
+            let cast = super::world_loan::read_unit_cast(guid, true).flatten();
             match cast.filter(|c| now_ms < c.end_ms) {
                 Some(c) if c.channeling_text && token.eq_ignore_ascii_case("player") => {
                     let text = lua

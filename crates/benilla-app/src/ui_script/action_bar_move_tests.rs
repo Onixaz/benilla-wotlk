@@ -51,7 +51,7 @@ fn drag(s: &mut UiScript, from: &str, to: &str) {
     let (tx, ty) = centre(s, to);
     s.mouse_move(fx, fy);
     s.mouse_button(fx, fy, "LeftButton", true);
-    s.mouse_move(fx + 8.0, fy + 8.0);
+    s.mouse_move(fx + 16.0, fy + 16.0);
     s.tick(0.01);
     s.mouse_move(tx, ty);
     s.mouse_button(tx, ty, "LeftButton", false);

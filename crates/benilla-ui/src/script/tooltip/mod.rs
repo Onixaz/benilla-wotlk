@@ -408,6 +408,8 @@ pub(super) fn clear_content(model: &mut Model, h: FrameHandle) {
         t.unit_guid = None;
         t.health_object = None;
         t.corpse_guid = None;
+        t.object_guid = None;
+        t.object_stale = false;
         t.item_id = 0;
         t.item_guid = 0;
         t.item_link = Default::default();
@@ -477,7 +479,7 @@ fn full_alpha(model: &mut Model, h: FrameHandle) {
     if let Ok(t) = tip_mut(model, h) {
         t.fade = None;
     }
-    model.arena.set_alpha(h, 1.0);
+    model.arena.set_alpha(h, 255);
 }
 
 /// `FadeOut` (`0x61b290`): a cursor-mode plate takes the tooltip's own hide step at once
@@ -543,6 +545,35 @@ pub(in crate::script) fn duration_text(
     };
     let template = plural_template(&format!("{key_prefix}_{suffix}"), n, get)?;
     Some(template.replacen("%d", &n.to_string(), 1))
+}
+
+/// The item builder's time text (`0x61abf0`) in the `%s` of `key`: the largest two units that are
+/// not zero, each rounded down, joined by `TIME_UNIT_DELIMITER`. Seconds take whatever is left, so
+/// a tail under a second reads 0.
+pub(in crate::script) fn two_unit_text(
+    ms: u32,
+    key: &str,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    const UNITS: [(&str, u32); 4] = [
+        ("DAYS_ABBR", 86_400_000),
+        ("HOURS_ABBR", 3_600_000),
+        ("MINUTES_ABBR", 60_000),
+        ("SECONDS_ABBR", 1_000),
+    ];
+    let mut left = ms;
+    let mut units = Vec::new();
+    for (unit, unit_ms) in UNITS {
+        if units.len() < 2 && (left >= unit_ms || (unit_ms == 1_000 && left > 0)) {
+            units.push(crate::strings::fill(
+                &get(unit)?,
+                &[(left / unit_ms).into()],
+            ));
+            left %= unit_ms;
+        }
+    }
+    let time = units.join(&get("TIME_UNIT_DELIMITER").unwrap_or_default());
+    Some(crate::strings::fill(&get(key)?, &[(&time).into()]))
 }
 
 /// [`crate::strings::plural`], the `_P1` pick of `GetText(token, gender, n)`. There is no gender:
@@ -982,11 +1013,10 @@ pub(super) fn update(lua: &Lua, h: FrameHandle, elapsed: f32) {
     *left -= elapsed;
     let left = *left;
     if left <= 0.0 {
-        model.arena.set_alpha(h, 1.0);
+        model.arena.set_alpha(h, 255);
         drop(model);
         hide_tooltip(lua, h);
     } else {
-        let byte = (left.min(1.0) * 255.0).trunc();
-        model.arena.set_alpha(h, byte / 255.0);
+        model.arena.set_alpha(h, (left.min(1.0) * 255.0) as u8);
     }
 }

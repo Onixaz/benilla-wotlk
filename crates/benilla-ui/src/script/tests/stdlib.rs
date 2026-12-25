@@ -449,6 +449,35 @@ fn a_runscript_error_reaches_the_handler_and_not_the_caller() {
 
 // ── Handler errors ──
 
+/// An error a Rust function raises carries mlua's traceback, built at the raise, its frames named
+/// from their call sites: the globals are not searched for each frame's function.
+#[test]
+fn a_host_functions_error_traceback_does_not_search_the_globals() {
+    let s = script();
+    s.run_chunk_named(
+        b"function BenillaRaisingGlobal() local r = UnitDetailedThreatSituation() return r end \
+          function BenillaRaisingCaller() local r = BenillaRaisingGlobal() return r end",
+        "=probe",
+    )
+    .unwrap();
+    let caller: mlua::Function = s.lua().globals().get("BenillaRaisingCaller").unwrap();
+    let e = caller.call::<()>(()).unwrap_err().to_string();
+    assert!(
+        e.contains("Usage: UnitDetailedThreatSituation"),
+        "the message: {e}"
+    );
+    for name in ["UnitDetailedThreatSituation", "BenillaRaisingGlobal"] {
+        assert!(
+            e.contains(&format!("in global '{name}'")),
+            "{name}'s frame is named from its call site: {e}"
+        );
+        assert!(
+            !e.contains(&format!("in function '{name}'")),
+            "{name}'s frame is not looked up in the globals: {e}"
+        );
+    }
+}
+
 /// A handler's error carries its message and a traceback named from call sites, 5.1's way, and
 /// an error raised from the host keeps its own text.
 #[test]

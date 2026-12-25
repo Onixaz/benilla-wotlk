@@ -59,11 +59,12 @@ const WORD_WINDOW: u32 = 1 << 26;
 // The batch authors vertex colours. White passes every lane unchanged except INT's
 // ×(1 + 4·MOCV.a) self-illumination, which a colourless entity batch skips, so it keys on this.
 const WORD_HAS_VC: u32 = 1 << 27;
-// `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site. Not `WORD_SHADE_LIT`, so
-// lifting the shader's `min(I, 1)` cap leaves this at 1.0.
+// `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site.
 const WORD_MATTE: u32 = 1 << 28;
+// Lit, but takes no shadow map ([`benilla_formats::ShadowRule::unshaded`]).
+const WORD_UNSHADED: u32 = 1 << 29;
 // An interior M2 prop is WORD_INTERIOR with WORD_WMO clear, the entity shader's `interior_prop =
-// flags.z && !flags.x`: SH-probe light from its record slot, interior fog, no live point lights.
+// flags.z && !flags.x`: probe light from its record slot, interior fog.
 
 /// On unless `WOW_STATIC_GX=0`; read once, and the plugin registers nothing when off.
 pub fn enabled() -> bool {
@@ -163,14 +164,16 @@ struct GxItem {
     fader: Option<u32>,
 }
 
-/// A WMO-prop item's referrer set (an index into [`GxCell::sets`]) and folded SH-probe slot;
+/// A WMO-prop item's referrer set (an index into [`GxCell::sets`]) and folded probe slot;
 /// `None` takes exterior light, as on the entity path.
 struct GxItemProp {
     set: u16,
     slot: Option<u16>,
 }
 
-/// One fader placement's exile seed and state, keyed by uniqueId and released by owner tile.
+/// One fader placement's exile seed and state, keyed by uniqueId and released by owner tile. A
+/// placement with def flag `0x800` skips the feather (`0x791d65`/`0x791d6a`): it stays steady to
+/// its far edge and goes gone beyond (`0x791d5a`, the cull's `0x7999bc` skip), never exiled.
 struct GxFader {
     owner: (i32, i32),
     uid: u32,
@@ -179,6 +182,8 @@ struct GxFader {
     transform: Transform,
     /// The placed box's largest side, which picks the fade level.
     size: f32,
+    /// Def flag `0x800` skips the feather: steady at alpha 1.0 to the far edge, gone beyond.
+    no_fade: bool,
     local_center: Vec3,
     /// World box centre, which the scan measures the camera's distance to.
     center: Vec3,
@@ -346,7 +351,7 @@ pub struct GxBatch<'a> {
 }
 
 /// The prop half of [`GxBatch`]: the building's instance entity (region key, PVS source and
-/// lifetime), the rooms naming the prop (empty: always admitted) and its SH-probe slot.
+/// lifetime), the rooms naming the prop (empty: always admitted) and its probe slot.
 pub struct GxPropBatch {
     pub instance: Entity,
     pub groups: Arc<[u16]>,
@@ -360,6 +365,9 @@ pub struct GxPropBatch {
 pub struct GxFadeSeed {
     /// The placed box's largest side in yards; selects the fade level.
     pub size: f32,
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather (`0x791d5a` alpha 1.0) up to the
+    /// level's far edge; the cull (`0x7999bc`) cuts it beyond.
+    pub no_fade: bool,
     /// Model-local bbox centre; the fade distance is measured to its world image.
     pub local_center: Vec3,
     /// The placement's world bounding-sphere radius, about the centre's world image: its exiled
@@ -378,7 +386,7 @@ pub enum GxSite<'a> {
     /// A WMO placement's group geometry, with the per-batch group map (`WmoModel::submesh_group`).
     Wmo { instance: Entity, groups: &'a [u16] },
     /// A WMO doodad prop: the building's instance entity, the rooms that name the prop and its
-    /// SH-probe slot. A placement without an instance has no PVS key and is declined.
+    /// probe slot. A placement without an instance has no PVS key and is declined.
     Prop {
         instance: Entity,
         groups: &'a Arc<[u16]>,
@@ -557,6 +565,7 @@ impl StaticGx {
                 object: b.object.clone(),
                 transform: b.transform,
                 size: seed.size,
+                no_fade: seed.no_fade,
                 local_center: seed.local_center,
                 center: b.transform.transform_point(seed.local_center),
                 radius: seed.radius,
@@ -709,10 +718,10 @@ impl Plugin for StaticGxPlugin {
         info!("static-gx: ARMED (default; WOW_STATIC_GX=0 opts out) — retained static-world pass");
         app.init_resource::<StaticGx>().add_systems(
             PostUpdate,
-            // Bake, scene walk, publish; after `CheckVisibility`, which is load-bearing. A spawned
+            // Bake, scene walk, publish; after the views' fill, which is load-bearing. A spawned
             // exile flushed by an earlier sync point would be visible before bevy_pbr ticked its
             // specialization, a render panic (`bevy_pbr-0.18.1/material.rs:1061`); after it, the
-            // exile shows the next frame, ticked. The shadow-map casters' check (`ext_shadow`) is
+            // exile shows the next frame, ticked. The shadow-map casters' fill (`ext_shadow`) is
             // the same trap (`light.rs:1856`), so after it too. `chain_ignore_deferred` adds no
             // sync points.
             (
@@ -724,7 +733,7 @@ impl Plugin for StaticGxPlugin {
                 // The render's static world pass (`0x4f8ea0`).
                 .in_set(crate::schedule::WorldWork::Render)
                 .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                .after(crate::scene_draw::ViewFill)
                 .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
         );
         render::build(app);
@@ -878,6 +887,7 @@ mod tests {
         let g = tri([0.0; 3]);
         let mk_seed = || GxFadeSeed {
             size: 0.8,
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -972,6 +982,7 @@ mod tests {
     fn seed() -> GxFadeSeed {
         GxFadeSeed {
             size: 0.8,
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -1061,6 +1072,7 @@ mod tests {
         a.owner = (1, 1);
         a.fade = Some(GxFadeSeed {
             size: 0.8,
+            no_fade: false,
             local_center: Vec3::ZERO,
             radius: 1.0,
             stat_mesh: Handle::default(),
@@ -1106,6 +1118,48 @@ mod tests {
         assert!(gx.cells.is_empty() && gx.world.cells.is_empty());
     }
 
+    /// Every caster lane tests its alpha key at 128/255 (`0x82da8f`), not at the drawing's 224/255,
+    /// and reads the texture mipped.
+    #[test]
+    fn a_leaf_casts_from_half_alpha() {
+        for (src, pass) in [
+            (
+                include_str!("../shaders/static_gx.wgsl"),
+                "fn fragment_shadow(",
+            ),
+            (
+                include_str!("../../../benilla-assets/src/shaders/wow_model_shadow.wgsl"),
+                "fn alpha_test(",
+            ),
+        ] {
+            let key: f32 = src
+                .split_once("const CASTER_ALPHA_KEY: f32 = ")
+                .and_then(|(_, rest)| rest.split_once(';'))
+                .expect("the casters' key")
+                .0
+                .parse()
+                .unwrap();
+            assert!((key - 128.0 / 255.0).abs() < 1e-6, "{pass} {key}");
+            let body = &src[src.find(pass).expect(pass)..];
+            let body = &body[..body.find("\n}").expect("closed")];
+            assert!(body.contains("a < CASTER_ALPHA_KEY"), "{pass}");
+            assert!(!body.contains("SampleLevel"), "{pass} reads one mip");
+        }
+    }
+
+    /// Both lanes ease a shadow by the interpolated normal as it comes: normalised again, a face
+    /// whose corners share smoothed normals would darken more than 12340's.
+    #[test]
+    fn the_shadow_eases_by_the_interpolated_normal() {
+        for src in [
+            include_str!("../shaders/static_gx.wgsl"),
+            include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl"),
+        ] {
+            assert_eq!(src.matches("receive_scale(").count(), 2);
+            assert_eq!(src.matches(", in.world_normal);").count(), 2);
+        }
+    }
+
     /// The static lane's unified TRANS item fogs its two passes as `wow_model.wgsl` does
     /// (`benilla_assets`' `a_unified_trans_batch_fogs_each_pass_with_its_own_fog`).
     #[test]
@@ -1116,6 +1170,6 @@ mod tests {
             "the fog is weighted by MOCV.a again"
         );
         assert!(src.contains("mix(fog_color.xyz, pass_amb * shade_k, factor)"));
-        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor)"));
+        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_lit, lit_factor)"));
     }
 }

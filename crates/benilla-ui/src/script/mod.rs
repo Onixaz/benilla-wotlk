@@ -408,7 +408,9 @@ pub use petition::{
 };
 pub use quest_log::QuestRequest;
 pub use tabard::{emblem_mask_path, EMBLEM_MASK_TOKEN, TABARD_COUNTS, TABARD_CREATION_COST};
-pub use tooltip_quest::{QuestRecord, QuestTooltipRead, QuestTooltipView};
+pub use tooltip_quest::{
+    QuestRecord, QuestTooltipRead, QuestTooltipView, TrackedQuest, TrackedQuests,
+};
 pub use unit_cast::UnitCast;
 pub use video_pairs::VIDEO_PAIR_CVARS;
 pub use worldmap_arrow::ARROW_MODEL;
@@ -462,8 +464,8 @@ pub use lfg::{
 pub use loot::{LootRow, LootState, LOOT_PORTRAIT_UNIT};
 pub use loot_roll::{LootRollEntry, LootRollsState};
 pub use macros::{
-    MacroBinding, MacroChange, MacroState, MacroView, MAX_ACCOUNT_MACROS, MAX_MACRO_BODY,
-    MAX_MACRO_INDEX, MAX_MACRO_NAME,
+    MacroBinding, MacroChange, MacroState, MacroTooltip, MacroView, MAX_ACCOUNT_MACROS,
+    MAX_MACRO_BODY, MAX_MACRO_INDEX, MAX_MACRO_NAME,
 };
 pub use mail::{
     MailAttachmentView, MailComplaint, MailInboxRow, MailInvoice, MailPacket, MailRead,
@@ -484,7 +486,7 @@ pub use party::{
 };
 pub use pet::{
     run_pet_menu, PetActionView, PetBarLive, PetLatch, PetMenuCall, PetMenuOutcome, PetMenuVerb,
-    PetStats, PossessView,
+    PetStats, PossessView, PET_DISMISS_MS,
 };
 pub use pvp::{
     HonorState, InspectArenaTeamWords, InspectHonorData, RankTitle, PLAYER_FLAGS_PVP_TIMER,
@@ -1734,7 +1736,7 @@ impl UiScript {
             .arena
             .frames_named(name)
             .find(|(_, f)| f.effective_visible)
-            .map(|(_, f)| f.effective_alpha)
+            .map(|(_, f)| f.effective_alpha())
     }
 
     /// Resolve and cache every frame's rect, which `GetWidth`/`GetHeight`/`extract` read, then fire

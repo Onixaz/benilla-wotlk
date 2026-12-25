@@ -6,26 +6,32 @@
 //! by normalized age, each particle varying its life, size and spin by its own birth rolls.
 
 use benilla_assets::ModelEmitter;
-use benilla_formats::ParticleEmitterDef;
+use benilla_formats::{ParamsNow, ParticleEmitterDef};
 use bevy::prelude::*;
 
+#[cfg(test)]
+mod animate_list_tests;
 pub mod buffer;
 mod depthdump;
 mod dumps;
 pub(crate) mod emit;
 mod emitdump;
+mod ground_map;
 mod model;
 mod quads;
 pub mod render;
-pub(crate) mod sim; // `SceneGates` is the ribbon sim's draw-set input too
+pub(crate) mod sim;
 
 use emit::{emit_local, next_u32, rand01, rand_s11};
 use sim::simulate_particles;
 // The water-plane classification, shared with the ribbon sim.
 pub(crate) use sim::{far_side_of_water, model_far_side, water_height, WaterInterleave};
 
-/// A backstop cap on one emitter's live particles; a campfire's steady state is about 30 + 24.
-const MAX_PARTICLES: usize = 1024;
+/// The largest pool of a child emitter (`0x97ee91`); a parent's has no bound of its own.
+const MAX_CHILD_POOL: usize = 0x1000;
+
+/// The vertices one emitter draws at most (`0xaa2ca4`), a child as well as its parent.
+const MAX_DRAWN_VERTS: usize = 0x4000;
 
 /// The emission scalar, the particle manager's global scale, which only the `particleDensity`
 /// callback (`0x78d860`) writes, through its setter (`0x980f70`).
@@ -214,6 +220,8 @@ pub struct ParticleEmitter {
     /// `None`), invalidated whenever `WaterIndex` changes or the eye crosses the water surface.
     water_cache: Option<(bool, bool)>,
     accumulator: f32,
+    /// The slots of the pool ([`pool_slots`]), which only grow.
+    pool: usize,
     /// The emitter origin's world position last frame, the reference's `rt+0x248`: the delta behind
     /// follow-delta and velocity inherit.
     emitter_prev: Option<Vec3>,
@@ -224,6 +232,11 @@ pub struct ParticleEmitter {
     /// Last frame's `enabled && rate > 0`: a burst emitter (file flag `0x8000`) births its one
     /// `ftol(rate)` puff on the rising edge (the reference's `block+0x168`).
     gate_prev: bool,
+    /// The last sampled parameter tracks and base rate, held while the enable track is zero once
+    /// the model has animated at full alpha (`0x82d3e3`-`0x82d3f3` skips every track sample past
+    /// `model+0x90`, set at `0x828f7b` when `0x828f6d` finds `+0x198` equal to 1.0).
+    params_now: ParamsNow,
+    rate_now: f32,
     /// Seconds since spawn, the clip clock of a pinned lane's rate track.
     age: f32,
     /// The entity whose live `AnimationPlayer` picks the sequence and clip time the tracks sample.
@@ -234,11 +247,21 @@ pub struct ParticleEmitter {
     /// The owner's reach in world yards, the draw-order rung ([`owner_last_bias`]) of this cloud
     /// and its children, which draw at the parent's anchor and so must clear the parent's owner.
     owner_reach: f32,
+    /// [`EmitterFrames::sort_group`].
+    sort_group: Option<u64>,
     /// The owner's model-local bound sphere, for the water-plane classification.
     water_bound: (Vec3, f32),
     /// No quads until it is resident, or the engine fallback flashes through the additive blend.
     texture: Handle<Image>,
-    /// True while the owner is out of the frame's draw set; a gated pool pushes no quads.
+    /// The model root whose scene animate list membership governs this cloud's tick
+    /// (`0x821bfd` -> `0x828a00` -> `0x8309c0` -> `0x97eb10`): a placed doodad's
+    /// [`crate::doodad_anim::DoodadAnimHost`] or a unit's or GameObject's
+    /// [`crate::scene_list::SceneAnimLinked`]; `None` follows the draw set alone. An attached child
+    /// model under another root is reached only while the parent's attachment visibility track
+    /// shows its slot (`0x82e550` -> `0x82e5b8`, read at `0x828f50`/`0x828f57`).
+    link_root: Option<Entity>,
+    /// True while the cloud did not draw this frame (unlinked or outside the draw set); a
+    /// gated pool pushes no quads and hides its model instances.
     gated: bool,
     /// The owner's freeze, for a scene its camera cannot report (all `<Model>` tile panes share one
     /// camera): it holds pool and age, but never on a [`Self::draining`] emitter.
@@ -275,7 +298,13 @@ struct ChildEmitter {
     texture: Handle<Image>,
     particles: Vec<Particle>,
     accumulator: f32,
+    /// As [`ParticleEmitter`]'s, times the slots its parent asks for ([`Self::grow_pool`]).
+    pool: usize,
     gate_prev: bool,
+    /// The values the emitter was built with (`0x833c02`-`0x833cdd`, `0x833bf3`-`0x833c00`); its
+    /// recursion model never animates, so they never change.
+    built_params: ParamsNow,
+    built_rate: f32,
     rng: u32,
     /// As [`ParticleEmitter`]'s.
     gpu_template: Option<Option<Box<buffer::GpuPool>>>,
@@ -299,15 +328,35 @@ pub(crate) type EffectWrite = (
     Without<ChildDraw>,
 );
 
+impl ChildEmitter {
+    /// Grow the pool with the parent's: the child's own slots once per slot the parent asks for
+    /// (`0x97ee50`-`0x97eea0`).
+    fn grow_pool(&mut self, parent_slots: usize) {
+        let own = pool_slots(
+            self.built_params.lifespan,
+            self.def.lifespan_vary,
+            self.built_rate,
+            self.def.rate_vary,
+        );
+        let slots = own.saturating_mul(parent_slots).min(MAX_CHILD_POOL);
+        self.pool = self.pool.max(slots);
+    }
+}
+
 #[cfg(test)]
 impl ChildEmitter {
     fn bare(def: ParticleEmitterDef) -> Self {
+        let built_params = def.params.built();
+        let built_rate = def.timing.built_rate();
         Self {
             def,
             texture: Handle::default(),
             particles: Vec::new(),
             accumulator: 0.0,
+            pool: MAX_CHILD_POOL,
             gate_prev: false,
+            built_params,
+            built_rate,
             rng: 7,
             gpu_template: None,
         }
@@ -341,6 +390,12 @@ pub struct EmitterFrames {
     pub light_node: Option<Entity>,
     /// What losing `owner` means ([`OwnerLoss`]).
     pub on_owner_loss: OwnerLoss,
+    /// The model instance ([`crate::model_render::M2BatchSort::group`]) among whose transparent
+    /// batches the cloud sorts; `None`, for a model whose batches carry no key, draws it after them.
+    pub sort_group: Option<u64>,
+    /// The model root whose animate list membership gates this cloud's tick; `None` for an
+    /// effect with no scene model.
+    pub link_root: Option<Entity>,
 }
 
 impl ParticleEmitter {
@@ -369,13 +424,6 @@ impl ParticleEmitter {
         self.pane_alpha = alpha;
     }
 
-    /// The cloud's draw alpha from its owner's render alpha and distance fade, folding in the
-    /// model frame's pane alpha (`+0x178` into `+0x198` at `0x82f26e`, clamped into
-    /// `emitter+0x130` at `0x830c05` and applied at `0x979dc4`, `0x97a77c`).
-    pub(crate) fn draw_alpha(&self, source: f32, fade: f32) -> f32 {
-        emitter_alpha(source, fade, self.pane_alpha)
-    }
-
     /// Freeze or thaw this cloud from the owner's side ([`Self::frozen`]). Thawing clears
     /// [`Self::gated`], so the cloud draws from its next step.
     pub fn set_frozen(&mut self, frozen: bool) {
@@ -388,6 +436,12 @@ impl ParticleEmitter {
     /// Whether the owner froze this cloud, so an owner can skip a same-value write.
     pub fn is_frozen(&self) -> bool {
         self.frozen
+    }
+
+    /// [`EmitterFrames::sort_group`], for dependent-crate tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sort_group(&self) -> Option<u64> {
+        self.sort_group
     }
 
     /// The authored def, for the particle census probe ([`crate::capture`]).
@@ -406,7 +460,7 @@ impl ParticleEmitter {
         owner_last_bias(self.owner_reach)
     }
 
-    /// Whether the draw-set gate let this emitter tick and push quads this frame.
+    /// Whether this emitter drew this frame: linked and admitted by its draw set.
     pub fn drawn(&self) -> bool {
         !self.gated
     }
@@ -519,10 +573,11 @@ impl ParticleEmitter {
     }
 }
 
-/// A placed model's draw-set gate, shared with its ribbons ([`crate::ribbons`]): out of the draw
-/// set an emitter neither simulates nor draws, as the reference ticks particles in the owning
-/// model's animate step, run only for drawn models; inside it only emission LOD applies.
-/// Entity-owned emitters carry none: server visibility bounds them.
+/// A placed model's cull sphere, fade and rooms, on its host and on each emitter, which takes the
+/// distance fade from it. An emitter of a model the culls left out does not draw, though it still
+/// ticks while its model is linked in the animate list (`0x821bfd` -> `0x828a00` -> `0x8309c0` ->
+/// `0x97eb10`, which a doodad rejected within 10 yd joins at `0x799a79` -> `0x799aab`); unlinked it
+/// freezes. Entity-owned emitters carry none: server visibility bounds them.
 #[derive(Component, Clone)]
 pub struct EmitterFade {
     /// The owner doodad's world bounding-sphere radius, for the far-clip and window tests.
@@ -532,14 +587,17 @@ pub struct EmitterFade {
     pub size: f32,
     /// The owner's world bbox centre, which the fade measures to, not the emitter's position.
     pub center: Vec3,
-    /// The WMO placement whose doodad set holds the owner (`None` for an ADT doodad), for the
-    /// exterior-window exemption: a prop of the building the camera stands in keeps burning.
+    /// The WMO placement whose doodad set holds the owner (`None` for an ADT doodad), whose group
+    /// culls and room walk judge it.
     pub(crate) instance: Option<Entity>,
     /// The rooms of [`Self::instance`] naming the owner, built with it in `terrain_stream::spawn`:
     /// the reference admits a WMO prop to the frame's scene only for the groups its portal walk
     /// reaches, so a prop in a culled room has no emitters to tick. By value, since a `WmoGroupVis`
     /// component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
+    /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
+    /// skips the scene add's feather (`0x791d65`/`0x791d6a`) up to its fade level's far edge.
+    pub(crate) no_fade: bool,
 }
 
 impl EmitterFade {
@@ -553,24 +611,43 @@ impl EmitterFade {
             center,
             instance: None,
             room: None,
+            no_fade: false,
+        }
+    }
+
+    /// The gate of a placement that is nobody's furniture, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn test_sphere(radius: f32, size: f32, center: Vec3) -> Self {
+        Self {
+            radius,
+            size,
+            center,
+            instance: None,
+            room: None,
+            no_fade: false,
         }
     }
 
     /// The owner's distance-fade alpha, which multiplies its particles as it does its batches;
-    /// the draw set ends at its zero.
+    /// the draw set ends at its zero. Def flag `0x800` (`0x791d65`/`0x791d6a`) keeps the alpha
+    /// `0x791d5a` loads at 1.0 up to its fade level's far edge, where the cull cuts it (`0x7999bc`).
     pub fn distance_alpha(&self, cam_pos: Vec3) -> f32 {
-        crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos))
+        let dist = self.center.distance(cam_pos);
+        if self.no_fade {
+            crate::model_fade::doodad_fade_alpha_no_feather(self.size, dist)
+        } else {
+            crate::model_fade::doodad_fade_alpha(self.size, dist)
+        }
     }
 
-    /// Whether the owner is in the frame's scene worklist, so its emitters tick and draw. The
-    /// first four terms test the owner's fade sphere (`[rec+0x68]`):
+    /// Whether a prop riding a moving object, which no map cull visits, is in the frame's draw set.
+    /// The terms test its fade sphere (`[rec+0x68]`):
     /// 1. the size-levelled distance fade is above zero ([`crate::model_fade`]),
     /// 2. the sphere is inside the far-clip wall ([`crate::view::within_farclip`]), since term 1
     ///    admits a never-fading owner (a brazier) at any distance,
     /// 3. `lateral_in_frustum`, the side and near planes,
-    /// 4. `exterior_admitted`: the reference links a doodad into the worklist through the
-    ///    per-window populate walk, and an unlinked one emits nothing,
-    /// 5. `room_admitted`, the portal PVS of the owner's room ([`Self::room_admitted`]).
+    /// 4. `exterior_admitted`: the reference draws a doodad admitted through the per-window
+    ///    populate walk, and an unlinked one draws nothing.
     pub fn in_draw_set(
         &self,
         cam_pos: Vec3,
@@ -578,30 +655,11 @@ impl EmitterFade {
         farclip: f32,
         lateral_in_frustum: bool,
         exterior_admitted: bool,
-        room_admitted: bool,
     ) -> bool {
-        crate::model_fade::doodad_fade_alpha(self.size, self.center.distance(cam_pos)) > 0.0
+        self.distance_alpha(cam_pos) > 0.0
             && crate::view::within_farclip(farclip, cam_pos, cam_fwd, self.center, self.radius)
             && lateral_in_frustum
             && exterior_admitted
-            && room_admitted
-    }
-
-    /// Term 5 ([`crate::wmo_portal::room_admits`], failing closed when the placement is gone).
-    pub fn room_admitted(&self, instance: Option<&crate::wmo_portal::WmoPortalInstance>) -> bool {
-        crate::wmo_portal::room_admits(self.room.as_ref(), instance)
-    }
-
-    /// Term 4, given the frame's gate and the placement the camera is inside.
-    pub fn exterior_admitted(
-        &self,
-        gate: &crate::exterior_cull::ExteriorGate,
-        camera_instance: Option<Entity>,
-    ) -> bool {
-        if self.instance.is_some() && self.instance == camera_instance {
-            return true; // a prop of the building the camera stands in is not exterior to it
-        }
-        gate.admits_sphere(self.center, self.radius)
     }
 }
 
@@ -647,15 +705,12 @@ pub fn spawn_emitter(
     };
     // The reach is model-local and the rung a view-space distance, so it takes the scale.
     let owner_reach = emitter.owner_reach * placement.scale.max_element();
-    // Seed the RNG from the placement position so two campfires don't flicker in lockstep.
-    let t = placement.translation;
-    let rng = (t.x.to_bits() ^ t.y.to_bits().rotate_left(11) ^ t.z.to_bits().rotate_left(22))
-        .wrapping_mul(0x9E37_79B9)
-        | 1;
     // A lit emitter consumes its object's light node as a lit batch does, and is often the only
     // consumer (the Onyxia lava trap's batches are all unlit), so it registers the edge itself.
     let lit_node = frames.light_node.filter(|_| def.lit);
-    let mut spawned = commands.spawn((
+    let mut spawned = commands.spawn_empty();
+    let rng = emitter_seed(spawned.id());
+    spawned.insert((
         // The sim writes the anchor here for the probes; the draw's sort key rides its record.
         Transform::IDENTITY,
         ParticleEmitter {
@@ -675,17 +730,22 @@ pub fn spawn_emitter(
             tumble: Vec::new(),
             water_cache: None,
             accumulator: 0.0,
+            pool: 0,
             emitter_prev: None,
             inherit_accum: 0.0,
             inherit_vel: Vec3::ZERO,
             gate_prev: false,
+            params_now: ParamsNow::default(),
+            rate_now: 0.0,
             age: 0.0,
             host,
             seq,
             rng,
             owner_reach,
+            sort_group: frames.sort_group,
             water_bound: emitter.water_bound,
             texture,
+            link_root: frames.link_root,
             gated: false,
             frozen: false,
             recursion: emitter.recursion.clone(),
@@ -709,16 +769,25 @@ pub fn spawn_emitter(
     Some(spawned.id())
 }
 
+/// The random seed of an emitter, its own for every instance as 12340's `rand()` pair is
+/// (`0x97f18e`-`0x97f1a8`, `0x981196`-`0x9811b0`): two emitters of one model at one place, or one
+/// effect played twice, don't throw the same particles. Never 0, where xorshift32 stays.
+fn emitter_seed(emitter: Entity) -> u32 {
+    let mut x = emitter.to_bits();
+    x = (x ^ (x >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x = (x ^ (x >> 33)).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    (x >> 32) as u32 | 1
+}
+
 /// An emitter that draws geometry-model instances ([`model::update_model_particles`]), so the
 /// instance pass skips every quad-only emitter.
 #[derive(Component)]
 pub(crate) struct GeometryEmitter;
 
-/// The depth bias that draws a model's effects after its own transparent batches, as the reference
-/// brackets a model's emitters after its batches. Sort keys are view z plus bias, ascending
+/// The depth bias that draws an effect after its model's transparent batches where it has no place
+/// in their order: a batch with no sort key, or a geometry particle. Sort keys are view z plus bias, ascending
 /// ([`crate::sky_order`]); every batch centre lies within `reach` world yards of the origin and
-/// view z is 1-Lipschitz, so a rung above `reach` clears them. All of a model's effects take one
-/// rung, as the reference draws them in file order within the one bracket;
+/// view z is 1-Lipschitz, so a rung above `reach` clears them;
 /// [`benilla_formats::owner_last_rung`] rounds it.
 pub(crate) fn owner_last_bias(reach: f32) -> f32 {
     benilla_formats::owner_last_rung(reach)
@@ -756,12 +825,17 @@ pub(crate) fn wire_child_emitters(
                 if em.def.params.peak_lifespan() <= 0.0 || em.def.timing.peak_rate() <= 0.0 {
                     return None;
                 }
+                let built_params = em.def.params.built();
+                let built_rate = em.def.timing.built_rate();
                 Some(ChildEmitter {
                     def: em.def.clone(),
                     texture,
                     particles: Vec::new(),
                     accumulator: 0.0,
+                    pool: 0,
                     gate_prev: false,
+                    built_params,
+                    built_rate,
                     rng: {
                         rng_seed = rng_seed.wrapping_mul(0x9E37_79B9) | 1;
                         rng_seed
@@ -830,6 +904,49 @@ fn accumulate_emission(
     burst
 }
 
+/// The slots an emitter's pool has at these values (`0x97edf0`): room for 1.15 times the particles
+/// that its rate keeps alive, both at their widest variance, truncated.
+fn pool_slots(lifespan: f32, lifespan_vary: f32, rate: f32, rate_vary: f32) -> usize {
+    let life = f64::from(lifespan) + f64::from(lifespan_vary);
+    let rate = f64::from(rate) + f64::from(rate_vary);
+    (life * rate * f64::from(1.15_f32)) as usize
+}
+
+/// This frame's births out of `accumulator`, no more than the pool's `free` slots. A burst's
+/// particles past them are lost (`0x97d98c`-`0x97d9be`); a pour goes on owing them
+/// (`0x97db07`-`0x97db5b`).
+fn take_births(is_burst: bool, accumulator: &mut f32, free: usize) -> usize {
+    let births = (accumulator.max(0.0) as usize).min(free);
+    *accumulator = if is_burst {
+        0.0
+    } else {
+        *accumulator - births as f32
+    };
+    births
+}
+
+/// How many of an emitter's `live` particles are drawn, the first in its list (`0x97e7d3`-`0x97e7ec`):
+/// 4096 with a head or a tail quad, 2048 with both. Those past them live on unseen.
+fn drawn_count(def: &ParticleEmitterDef, live: usize) -> usize {
+    let verts = 4 * (usize::from(def.draws_head()) + usize::from(def.draws_tail()));
+    MAX_DRAWN_VERTS
+        .checked_div(verts)
+        .map_or(live, |most| live.min(most))
+}
+
+/// Moves the particles a depth-sorted emitter draws to the front of its list when it has more than
+/// [`drawn_count`]: the farthest ones, by `depth` of the stored position (`0x97e5a0`-`0x97e642`).
+fn farthest_first(
+    def: &ParticleEmitterDef,
+    particles: &mut [Particle],
+    depth: impl Fn(Vec3) -> f32,
+) {
+    let drawn = drawn_count(def, particles.len());
+    if def.depth_sorted() && drawn < particles.len() {
+        particles.select_nth_unstable_by(drawn, |a, b| depth(b.pos).total_cmp(&depth(a.pos)));
+    }
+}
+
 /// Registers the effect lane and the particle systems; emitters come from [`spawn_emitter`].
 pub struct ParticlePlugin;
 
@@ -862,6 +979,27 @@ impl Plugin for ParticlePlugin {
             // Re-arm the write-order tripwire (`buffer::EffectQuads::cleared_this_frame`).
             .add_systems(Last, buffer::clear_effect_frame_flag);
     }
+}
+
+/// Adds the particle sim alone to a dependent crate's minimal app, for tests through the real
+/// system.
+#[cfg(feature = "test-support")]
+pub fn add_particle_sim(app: &mut App) {
+    if !app.world().contains_resource::<Assets<Image>>() {
+        app.init_asset::<Image>();
+    }
+    app.init_resource::<ParticleTuning>()
+        .init_resource::<buffer::EffectQuads>()
+        .init_resource::<crate::view::ViewDistance>()
+        .init_resource::<crate::wmo_portal::ExteriorWindows>()
+        .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+        .init_resource::<crate::liquid::Underwater>()
+        .init_resource::<crate::liquid::WaterIndex>()
+        .init_resource::<avian3d::collider_tree::ColliderTrees>()
+        .add_systems(
+            PostUpdate,
+            simulate_particles.in_set(crate::schedule::SceneStep::Effects),
+        );
 }
 
 #[cfg(test)]
@@ -963,8 +1101,8 @@ pub(crate) mod tests {
         assert_eq!(emitter_alpha(1.0, 1.0, 1.0), 1.0);
         assert!((emitter_alpha(1.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
         assert!((emitter_alpha(0.5, 0.5, 0.5) - 0.125).abs() < 1e-6);
-        // The sim writes `*alpha = draw_alpha`, the value `DrawFrame.alpha` carries: a half-alpha
-        // pane must reach the emitter's stored alpha.
+        // The sim stores the folded alpha in `*alpha`, the value `DrawFrame.alpha` carries: a
+        // half-alpha pane must reach the emitter's stored alpha.
         let (pane, alpha) = simulated_alpha(0.5);
         assert_eq!(pane, 0.5);
         assert!(
@@ -1088,8 +1226,9 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -depth),
             instance: None,
             room: None,
+            no_fade: false,
         }
-        .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, true, true, true)
+        .in_draw_set(Vec3::ZERO, Vec3::NEG_Z, farclip, true, true)
     }
 
     /// The rung must clear the reach strictly, or a batch at the model's edge ties with the effect;
@@ -1130,6 +1269,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: the owner keeps
+    /// alpha 1.0 (`0x791d5a`) inside its band, and the cull's fade-level skip (`0x7999bc`) cuts it
+    /// past its level's far edge.
+    #[test]
+    fn a_no_fade_owner_draws_at_full_alpha_inside_its_band_and_culls_past_its_far_edge() {
+        let mut f = EmitterFade {
+            radius: 1.0,
+            size: 0.6, // fade level 0: the 25..30 yd band
+            center: Vec3::new(0.0, 0.0, -27.0),
+            instance: None,
+            room: None,
+            no_fade: true,
+        };
+        assert_eq!(
+            f.distance_alpha(Vec3::ZERO),
+            1.0,
+            "no feather inside the band"
+        );
+        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true));
+        f.no_fade = false;
+        assert!(
+            (f.distance_alpha(Vec3::ZERO) - 0.6).abs() < 1e-6,
+            "feathers at 27 yd"
+        );
+        f.center = Vec3::new(0.0, 0.0, -1000.0);
+        f.no_fade = true;
+        assert_eq!(
+            f.distance_alpha(Vec3::ZERO),
+            0.0,
+            "culled past the 30 yd far edge"
+        );
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 2000.0, true, true));
+    }
+
     #[test]
     fn the_lateral_frustum_term_is_anded() {
         let f = EmitterFade {
@@ -1138,89 +1311,12 @@ pub(crate) mod tests {
             center: Vec3::new(0.0, 0.0, -60.0),
             instance: None,
             room: None,
+            no_fade: false,
         };
-        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, true));
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, false, true, true));
+        assert!(f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true));
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, false, true));
         // So is the exterior-window term.
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, false, true));
-        // And the room term: the window admits the building, the PVS the room.
-        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, true, false));
-    }
-
-    /// A building's props are not exterior to a camera inside it; an ADT doodad belongs to none.
-    #[test]
-    fn a_sealed_room_keeps_its_own_props_burning_and_stops_everything_else() {
-        use crate::exterior_cull::ExteriorGate;
-        let mut w = World::new();
-        let (here, elsewhere) = (w.spawn_empty().id(), w.spawn_empty().id());
-        let sealed = ExteriorGate::Window(None);
-        let fade = |instance| EmitterFade {
-            radius: 2.0,
-            size: 4.0,
-            center: Vec3::new(0.0, 0.0, -60.0),
-            instance,
-            room: None,
-        };
-
-        assert!(
-            fade(Some(here)).exterior_admitted(&sealed, Some(here)),
-            "a prop of the building the camera is in must keep emitting"
-        );
-        assert!(
-            !fade(Some(elsewhere)).exterior_admitted(&sealed, Some(here)),
-            "another building's prop is exterior scene, and the room is sealed"
-        );
-        assert!(
-            !fade(None).exterior_admitted(&sealed, Some(here)),
-            "an ADT map doodad belongs to no building — the reported mushroom"
-        );
-        // Outdoors the gate stands down.
-        for instance in [Some(here), Some(elsewhere), None] {
-            assert!(fade(instance).exterior_admitted(&ExteriorGate::Open, Some(here)));
-        }
-        // With no instance on either side, `None == None` is not the camera's own building.
-        assert!(!fade(None).exterior_admitted(&sealed, None));
-    }
-
-    /// All four arms of the room gate, including the one that fails closed.
-    #[test]
-    fn a_prop_in_a_culled_room_emits_nothing_and_an_orphan_refuses() {
-        use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance};
-        let cot = WmoPortalInstance {
-            handle: Handle::default(),
-            world_from_local: bevy::math::Affine3A::IDENTITY,
-            name_set: 0,
-            liquid_visited: vec![false; 3],
-            views: Vec::new(),
-            flooded: vec![None; 3],
-            visible: vec![true, false, false],
-            interior_fog: vec![false; 3],
-        };
-        let fade = |groups: Option<&[u16]>| EmitterFade {
-            radius: 2.0,
-            size: 4.0,
-            center: Vec3::new(0.0, 0.0, -60.0),
-            instance: None,
-            room: groups.map(|g| WmoGroupVis {
-                instance: Entity::PLACEHOLDER,
-                groups: g.into(),
-            }),
-        };
-
-        // Not a building's prop: never gated.
-        assert!(
-            fade(None).room_admitted(Some(&cot)),
-            "an unclaimed emitter is never gated"
-        );
-        assert!(fade(Some(&[0])).room_admitted(Some(&cot)));
-        assert!(!fade(Some(&[1, 2])).room_admitted(Some(&cot)));
-        // A prop several rooms name draws while any is visible, the submeshes' `drawn_by` law.
-        assert!(fade(Some(&[1, 0])).room_admitted(Some(&cot)));
-        // Unlike the rest of the cull, a despawned placement fails closed.
-        assert!(
-            !fade(Some(&[0])).room_admitted(None),
-            "an orphaned emitter draws nothing"
-        );
+        assert!(!f.in_draw_set(Vec3::ZERO, Vec3::NEG_Z, 777.0, true, false));
     }
 
     /// Level-4 owners inside their 1200 yd band only: there the fade term is a constant 1, so the
@@ -1245,8 +1341,9 @@ pub(crate) mod tests {
                         center,
                         instance: None,
                         room: None,
+                        no_fade: false,
                     }
-                    .in_draw_set(cam, fwd, farclip, true, true, true);
+                    .in_draw_set(cam, fwd, farclip, true, true);
                     assert_eq!(
                         mesh_drawn, emitter_drawn,
                         "wall disagreement at farclip {farclip} depth {depth} radius {radius}"
@@ -1285,6 +1382,68 @@ pub(crate) mod tests {
         );
     }
 
+    /// The stock emitters named here, with their file's lifespan and rate.
+    #[test]
+    fn a_pool_holds_what_the_rate_keeps_alive_and_no_more() {
+        assert_eq!(pool_slots(0.3, 0.0, 250.0, 0.0), 86, "FootstepSprayWater");
+        assert_eq!(pool_slots(3.0, 2.0, 3000.0, 0.0), 17249, "past 1024");
+        assert_eq!(pool_slots(3.0, 0.0, 0.15, 0.0), 0, "less than one slot");
+        assert_eq!(
+            pool_slots(1.0, 1.0, 10.0, 10.0),
+            45,
+            "both variances widen it"
+        );
+        assert_eq!(
+            pool_slots(1.0, 0.0, 20.0, 0.0),
+            22,
+            "1.15 is stored as a float just under it"
+        );
+    }
+
+    #[test]
+    fn an_emitter_draws_4096_particles_or_half_as_many_with_two_quads() {
+        let drawn = |flags, live| {
+            let def = ParticleEmitterDef {
+                flags,
+                ..plain_def()
+            };
+            drawn_count(&def, live)
+        };
+        assert_eq!(drawn(0x20000, 5000), 4096, "the head");
+        assert_eq!(drawn(0x40000, 5000), 4096, "the tail");
+        assert_eq!(drawn(0x60000, 5000), 2048, "both");
+        assert_eq!(drawn(0x20000, 4000), 4000);
+    }
+
+    #[test]
+    fn a_burst_loses_what_finds_no_slot_and_a_pour_goes_on_owing_it() {
+        let mut owed = 250.0;
+        assert_eq!(take_births(true, &mut owed, 86), 86);
+        assert_eq!(owed, 0.0, "the rest of the burst is lost");
+        owed = 250.0;
+        assert_eq!(take_births(true, &mut owed, 0), 0);
+        assert_eq!(owed, 0.0, "all of it in a full pool");
+        owed = 5.5;
+        assert_eq!(take_births(false, &mut owed, 2), 2);
+        assert_eq!(owed, 3.5, "a pour keeps the rest");
+        assert_eq!(take_births(false, &mut owed, 9), 3);
+        assert_eq!(owed, 0.5, "and its fraction");
+    }
+
+    #[test]
+    fn a_childs_pool_is_its_own_slots_per_slot_of_its_parent_and_bounded() {
+        let mut child = ChildEmitter::bare(plain_def());
+        child.pool = 0;
+        child.built_params.lifespan = 1.0;
+        child.built_rate = 10.0;
+        child.grow_pool(5);
+        assert_eq!(child.pool, 55, "11 slots per parent slot");
+        child.grow_pool(2);
+        assert_eq!(child.pool, 55, "it never shrinks");
+        child.grow_pool(100_000);
+        assert_eq!(child.pool, 0x1000);
+    }
+
     /// A continuous emitter drops its owed fraction while disabled.
     #[test]
     fn continuous_emitter_pours_rate_dt() {
@@ -1294,6 +1453,34 @@ pub(crate) mod tests {
         assert!((acc - 6.0).abs() < 1e-4, "30/s × 0.2 s, no burst latch");
         accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
         assert_eq!(acc, 0.0, "disabled zeroes the owed fraction");
+    }
+
+    /// Emitters attached to a unit all spawn at the identity.
+    #[test]
+    fn emitters_at_one_place_have_seeds_of_their_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        let spawn = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|mut c: Commands| {
+                    spawn_emitter(
+                        &mut c,
+                        &model_emitter(0),
+                        Transform::IDENTITY,
+                        default(),
+                        EmitClock::Pinned,
+                    )
+                })
+                .unwrap()
+                .expect("the emitter spawns")
+        };
+        let seed = |app: &App, e: Entity| app.world().get::<ParticleEmitter>(e).unwrap().rng;
+        let (a, b) = (spawn(&mut app), spawn(&mut app));
+        assert_ne!(seed(&app, a), seed(&app, b), "side by side");
+        let last = seed(&app, b);
+        app.world_mut().despawn(b);
+        let next = spawn(&mut app);
+        assert_ne!(seed(&app, next), last, "one after the other");
     }
 
     /// The follow-delta response: the line through the two authored (speed, fraction) samples,

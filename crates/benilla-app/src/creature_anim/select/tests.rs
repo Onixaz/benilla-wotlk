@@ -188,18 +188,18 @@ fn swimming_back_forward_strafe_and_idle() {
 fn airborne_splits_jump_fall_and_gait_freeze() {
     // A jump arc plays the 37/38 bracket, a FALLING_FAR latch the Fall (40) loop, and a step-off
     // fall before the latch no special: the gait holds through it.
-    let s = MovementState {
-        flags: move_flags::FORWARD | move_flags::FALLING,
-        ..Default::default()
+    let special = |far, fall| {
+        current_special(&MovementState {
+            flags: move_flags::FORWARD | move_flags::FALLING | far,
+            fall,
+            ..Default::default()
+        })
     };
-    assert_eq!(current_special(&s, true), Some(Special::Jump));
-    assert_eq!(current_special(&s, false), None);
-    let far = MovementState {
-        flags: move_flags::FORWARD | move_flags::FALLING | move_flags::FALLING_FAR,
-        ..Default::default()
-    };
-    assert_eq!(current_special(&far, true), Some(Special::Fall));
-    assert_eq!(current_special(&far, false), Some(Special::Fall));
+    let (jump, near) = (Some(FallStart::Jump(1)), MoveFlags::empty());
+    assert_eq!(special(near, jump), Some(Special::Jump));
+    assert_eq!(special(near, None), None);
+    assert_eq!(special(move_flags::FALLING_FAR, jump), Some(Special::Fall));
+    assert_eq!(special(move_flags::FALLING_FAR, None), Some(Special::Fall));
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn standstate_is_a_pose_special_only_while_still() {
         stand_state: 1,
         ..Default::default()
     };
-    assert_eq!(current_special(&sit, false), Some(Special::Pose(1)));
+    assert_eq!(current_special(&sit), Some(Special::Pose(1)));
     // SitDown 96 → Sit 97 → SitUp 98.
     assert_eq!(Special::Pose(1).enter(), 96);
     assert_eq!(Special::Pose(1).loop_id(), 97);
@@ -272,7 +272,7 @@ fn standstate_is_a_pose_special_only_while_still() {
         stand_state: 1,
         ..Default::default()
     };
-    assert_eq!(current_special(&sit_moving, false), None);
+    assert_eq!(current_special(&sit_moving), None);
     assert_eq!(gait_candidates(&sit_moving, 2.5, None, None), &[4, 0]);
 }
 
@@ -898,15 +898,16 @@ fn state_emote_idle_never_reached_during_a_special() {
     // Special, every non-bare-Stand pick, the state-emote idle, Stand.
     let jumping = MovementState {
         flags: move_flags::FALLING,
+        fall: Some(FallStart::Jump(1)),
         ..Default::default()
     };
-    assert!(current_special(&jumping, true).is_some());
+    assert!(current_special(&jumping).is_some());
     for stand_state in [1u8, 3, 8] {
         let posed = MovementState {
             stand_state,
             ..Default::default()
         };
-        assert!(current_special(&posed, false).is_some());
+        assert!(current_special(&posed).is_some());
     }
 }
 
@@ -1345,11 +1346,11 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
     };
     let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
     assert_eq!(v.flags, move_flags::FALLING | move_flags::FALLING_FAR);
-    assert_eq!(current_special(&v, false), Some(Special::Fall));
+    assert_eq!(current_special(&v), Some(Special::Fall));
     let v = unify(None, None, Some(&arc(0.1, false)), None, false, None);
     assert_eq!(v.flags, move_flags::FALLING);
     assert!(v.vertical_speed > 0.0);
-    assert_eq!(current_special(&v, true), Some(Special::Jump));
+    assert_eq!(current_special(&v), Some(Special::Jump));
     let v = unify(None, None, Some(&arc(1.5, true)), None, false, None);
     assert!(v.flags.is_empty());
     assert_eq!(jump_land_pick(v.flags), Some(39));
@@ -1459,6 +1460,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         vertical_velocity: 0.0,
         jump_xy_vel: [0.0; 2],
         fall_start_z: None,
+        fall: None,
         relay: Default::default(),
         last_apply_ms: 0.0,
         last_apply_pos: [0.0; 3],

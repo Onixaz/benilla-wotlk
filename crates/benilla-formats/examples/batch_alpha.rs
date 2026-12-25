@@ -1,6 +1,6 @@
 //! Every render batch's animated alpha over one sequence, `colourAlpha × weight` in
-//! `A = instanceAlpha × colourAlpha × weight`. A batch that never reaches exactly 1.0 stays on the
-//! fade blend twin, which writes depth even for a `no_depth_write` batch (M2 render flag 0x10).
+//! `A = instanceAlpha × colourAlpha × weight`. A batch that never reaches exactly 1.0 stays on its
+//! blend twin.
 //! `cargo run -p benilla-formats --example batch_alpha -- 'Creature\Voidwalker\Voidwalker.m2' 0`
 
 fn main() -> anyhow::Result<()> {

@@ -74,9 +74,8 @@ impl BoothRig {
 
 /// The booths' two lights, each with its own variant cache since a twin points at one buffer:
 ///
-/// - [`Self::studio`] lights the round unit-frame portraits. Deviation: a fixed neutral front-lit
-///   studio ([`studio_light`]) replaces the portrait bake's hard-coded rig (white directional),
-///   because the studio is the look chosen for them.
+/// - [`Self::studio`] lights the round unit-frame portraits with the one light their bake sets
+///   ([`studio_light`]).
 /// - [`Self::pane`] lights the body panes, transcriptions of `<PlayerModel>`, with the one light
 ///   the reference widget's constructor sets ([`model_pane_light`]).
 #[derive(Resource, Default)]
@@ -151,7 +150,7 @@ pub(crate) fn material_variant(
 /// - `"PlayerModel"` registers a factory, which allocates the character model base (`0x3f8` bytes)
 ///   and runs its constructor; `DressUpModel` and `TabardModel` subclass the same base.
 /// - The constructor sets the embedded light at `+0x324`: directional, propagation direction
-///   `(0, 1, 0)` (written at `+0x24` and negated before the SH basis; it overwrites a dead
+///   `(0, 1, 0)` (written at `+0x24` and negated by the vertex programs; it overwrites a dead
 ///   `(0, -0.7071, -0.7071)`), diffuse `(0.8, 0.8, 0.64)` (`+0x3c`), ambient `(0.7, 0.7, 0.7)`
 ///   (`+0x30`), enabled.
 /// - It is the widget's only light: the fill callback (set at `[model+0x3bc]`) stages just this
@@ -173,19 +172,22 @@ pub(super) fn model_pane_light() -> LightBlob {
     .dial(0.4) // row 19.w, which no shader reads
 }
 
-/// The round portraits' studio light: neutral warm-white ambient and diffuse, the sun from the
-/// camera's three-quarter side so the face shown is lit, fog and point lights off. The layout comes
-/// from the scene's own packer ([`LightBlob`]); only the values live here.
+/// The round portraits' light, from the bake's own light callback (`0x616bc0`, installed at
+/// `0x619d1a`), which nothing else uses: ambient 0.45 grey (`0xa24020`) and one white light
+/// travelling along the model's `(-1, 0, -1)` (`0x616be4`-`0x616bfc`), from above and in front.
+///
+/// That direction is not a unit vector, and the merge into the one sun a model's shader takes
+/// (`0x835280`) measures the colour along the unit one: `proj` is √2, so the ambient gains
+/// `0.25·(1 − √2)`, and the diffuse `1.25·√2 − 0.25` is capped at 1 on upload (`0x873ca0`).
+/// No fog and no point light.
 pub(super) fn studio_light() -> LightBlob {
-    // −sun_dir is the to-light vector: toward the camera side (−Z, a bit of −X from the yaw, up).
-    let sun_dir = Vec3::new(0.25, -0.45, 0.85).normalize();
-    // Fog and the SIDN night lane stay at the builder's off-world defaults; no shader reads 19.w.
+    let proj = std::f32::consts::SQRT_2;
     LightBlob::model(
-        [0.58, 0.56, 0.54], // studio ambient, neutral warm-white
-        [0.85, 0.82, 0.78], // studio diffuse
-        sun_dir,
+        [0.45 + 0.25 * (1.0 - proj); 3],
+        [(1.25 * proj - 0.25).min(1.0); 3],
+        benilla_assets::coords::wow_to_bevy([-1.0, 0.0, -1.0]).normalize(),
     )
-    .dial(0.4)
+    .dial(0.4) // row 19.w, which no shader reads
 }
 
 #[cfg(test)]
@@ -222,15 +224,20 @@ mod tests {
         assert!(Vec3::X.dot(to_light) > 0.99, "lit from the viewer's left");
     }
 
-    /// The studio light keys from the camera's side, the opposite of the pane light.
+    /// The bake callback's light after the merge: a face turned halfway between the model's front
+    /// and straight up is lit in full, a back or an underside by the ambient alone.
     #[test]
-    fn studio_light_keys_from_the_camera_side() {
+    fn studio_light_is_the_reference_bakes_from_above_in_front() {
         let blob = studio_light();
         let rows = blob.header_rows();
+        assert!((rows[0][0] - 0.346447).abs() < 1e-5, "{:?}", rows[0]);
+        assert_eq!(rows[0][..3], [rows[0][0]; 3], "grey");
+        assert_eq!(rows[1][..3], [1.0; 3], "white, capped");
         let to_light = -Vec3::from_slice(&rows[2][..3]);
-        assert!(
-            to_light.z < -0.5,
-            "the studio key points back toward the camera (−Z): {to_light:?}"
-        );
+        let face = |v| benilla_assets::coords::wow_to_bevy(v).dot(to_light);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((face([half, 0.0, half]) - 1.0).abs() < 1e-6, "{to_light:?}");
+        assert!(face([-1.0, 0.0, 0.0]) < 0.0 && face([0.0, 0.0, -1.0]) < 0.0);
+        assert!(face([0.0, 1.0, 0.0]).abs() < 1e-6, "from neither side");
     }
 }

@@ -35,6 +35,10 @@ pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
         ("Render/UiBatches", RenderStep::UiBatches.intern()),
         ("Render/UiRender", RenderStep::UiRender.intern()),
         ("Render/Layers", RenderStep::Layers.intern()),
+        (
+            "Render/LayerFill",
+            benilla_world::scene_draw::LayerFill.intern(),
+        ),
         ("Render/Read", RenderStep::Read.intern()),
         ("Post/WorldUpdate", PostPaint::WorldUpdate.intern()),
         ("Post/Scene", PostPaint::Scene.intern()),
@@ -292,6 +296,11 @@ const CENSUS: &[(&str, &str)] = &[
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
     ("benilla_app::game_loop::run_idle", "Idle"),
+    // A held `/reload`'s next slice, in the walk's place (`0x52b043`, inside the UI idle).
+    (
+        "benilla_app::ui_script::lifecycle::continue_reload_load",
+        "Idle",
+    ),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::cursor::", "Paint/LayerUpdate"),
     ("benilla_app::cvars::", "Paint/LayerUpdate"),
@@ -318,7 +327,12 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     // The passengers' walk (`0x74b130`).
     (
-        "benilla_app::vehicle::passenger::advance_transits",
+        "benilla_app::vehicle::passenger::walk_passengers",
+        "World/Passengers",
+    ),
+    // Each passenger's own frame through its vehicle's, which the camera reads.
+    (
+        "benilla_app::vehicle::ride::follow_vehicles",
         "World/Passengers",
     ),
     // The camera (`0x607b00`) and its projection.
@@ -387,11 +401,6 @@ const CENSUS: &[(&str, &str)] = &[
     // The rest of it: the characters' ambient (`0x782560`), the scene the render draws.
     ("benilla_app::area::", "World/World"),
     ("benilla_app::aura_visual::", "World/World"),
-    ("benilla_app::entities::apply_unit_mat_alpha", "World/World"),
-    (
-        "benilla_app::player::camera::apply_self_model_fade",
-        "World/World",
-    ),
     ("benilla_world::assets::", "World/World"),
     ("benilla_world::card_store::", "World/World"),
     ("benilla_world::clutter::", "World/World"),
@@ -404,10 +413,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::model_fade::", "World/World"),
     ("benilla_world::model_render::", "World/World"),
     ("benilla_world::straddle::", "World/World"),
-    (
-        "benilla_world::terrain_stream::rescatter_clutter",
-        "World/World",
-    ),
     (
         "benilla_world::terrain_stream::scope_placement_art",
         "World/World",
@@ -457,21 +462,41 @@ const CENSUS: &[(&str, &str)] = &[
 const POST_CENSUS: &[(&str, &str)] = &[
     // The test harnesses' frame-end check's marker, after Bevy's passes and before the render.
     ("benilla_app::pass_now::frame_check::mark_passes", "Between"),
-    // The world at the camera (`0x7831a0` at `0x4faadf`): the doodads' sequences.
-    ("benilla_world::doodad_anim::", "Post/WorldUpdate"),
-    ("benilla_world::model_render::", "Post/WorldUpdate"),
+    // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
+    // advance (`0x823f10` at `0x799aab`, `0x81c9c0` at `0x79ac08`).
+    ("benilla_world::doodad_anim::", "Post/Scene"),
+    // The scene render's animate: the bound material realization, after the batch-alpha writers
+    // swap a part onto its blend twin and before the store publishes its `Added`.
+    (
+        "benilla_world::model_render::lazy::realize_bound",
+        "Post/Scene",
+    ),
     // The world render's scene (`0x79a870` at `0x77effe`): the sorted models' update (`0x793450` at
     // `0x79ab2f`), which models animate, their fade and tilt, then the time advance and the animate
-    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the cull (`0x79a790` at `0x79aa56`),
-    // the joints, the cards and effects on them, the camera-anchored sky, then the models' draw
-    // callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at `0x4f91d9`).
+    // (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`), the batch alpha's sample, composition
+    // and cull, the joints, the cards and effects on them, the camera-anchored sky, then the
+    // models' draw callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at
+    // `0x4f91d9`).
     ("benilla_app::entities::", "Post/Scene"),
+    (
+        "benilla_app::player::camera::apply_self_model_fade",
+        "Post/Scene",
+    ),
     ("benilla_world::model_fade::", "Post/Scene"),
+    (
+        "benilla_world::entity_shade::shade_kept_again",
+        "Post/Scene",
+    ),
+    ("benilla_world::model_render::", "Post/Scene"),
+    (
+        "benilla_world::terrain_stream::rescatter_clutter",
+        "Post/Scene",
+    ),
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
     ("benilla_app::quest_markers::", "Post/Scene"),
-    ("benilla_world::exterior_cull::", "Post/Scene"),
     ("benilla_world::liquid::", "Post/Scene"),
+    ("benilla_world::wdl::cull_horizon_areas", "Post/Scene"),
     ("benilla_world::rig_anim::", "Post/Scene"),
     ("benilla_app::bowstring::", "Post/Scene"),
     ("benilla_app::fishing_line::", "Post/Scene"),
@@ -493,15 +518,19 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     (
-        "benilla_world::doodad_anim::mat_anim::matanim_probe",
+        "benilla_world::doodad_anim::mat_anim::probe::matanim_probe",
         "Render/World",
     ),
     (
-        "benilla_world::model_render::visibility::trace_model_visibility",
+        "benilla_world::model_render::visibility::trace::trace_model_visibility",
         "Render/World",
     ),
     (
-        "benilla_world::terrain_stream::merge::log_blob_vis",
+        "benilla_world::terrain_stream::merge::blob_vis::log_blob_vis",
+        "Render/World",
+    ),
+    (
+        "benilla_app::occlusion::trace_occlusion_stats",
         "Render/World",
     ),
     (
@@ -514,7 +543,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Post/WorldUpdate",
     ),
     (
-        "benilla_world::ext_shadow::mute_blended_parts",
+        "benilla_world::ext_shadow::mute_non_casters",
         "Post/WorldUpdate",
     ),
     (
@@ -523,6 +552,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ),
     (
         "benilla_world::ext_shadow::aim_shadow_light",
+        "Post/WorldUpdate",
+    ),
+    (
+        "benilla_world::ext_shadow::place_entity_casts",
         "Post/WorldUpdate",
     ),
     // The world render's inputs (`0x4f8ea0`): the shadow, the lights, the static pass, the plates'
@@ -546,6 +579,12 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::lighting::", "Render/World"),
     ("benilla_world::liquid::drift::", "Render/World"),
     ("benilla_world::rig_rider::", "Render/World"),
+    // What each view draws, off the culls' answers.
+    ("benilla_world::scene_draw::", "Render/World"),
+    (
+        "benilla_world::scene_draw::layers::fill_layer_views",
+        "Render/LayerFill",
+    ),
     ("benilla_world::straddle::", "Render/World"),
     ("benilla_world::weather::", "Render/World"),
     ("benilla_world::zfill::", "Render/World"),
@@ -565,6 +604,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // breath's puff and the swing impacts.
     ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
     // (Their `creature_anim` and `entities` systems take those modules' rows.)
+    ("benilla_app::occlusion::", "Post/Scene"),
     ("benilla_app::scene_keys::", "Post/Scene"),
     // A GameObject model's completion callback and its re-arm, called inside the time advance
     // (`0x832415`).
@@ -711,6 +751,10 @@ const POST_CENSUS: &[(&str, &str)] = &[
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
     ("::transport::tick_transports", IdleHandler::Movement),
     ("::transport::stamp_ride_frames", IdleHandler::Movement),
+    (
+        "::entities::destructible::defs::tend_building_defs",
+        IdleHandler::Movement,
+    ),
     (
         "::net::motion::remote::move_remote_units",
         IdleHandler::Movement,
@@ -987,7 +1031,10 @@ fn the_world_update_runs_in_its_call_order() {
     // Each step's systems, in the step's order; inside a step the plugin orders its own.
     let steps: [&[&str]; 12] = [
         &["benilla_app::ui_script::extract::tick_script"],
-        &["benilla_app::vehicle::passenger::advance_transits"],
+        &[
+            "benilla_app::vehicle::passenger::walk_passengers",
+            "benilla_app::vehicle::ride::follow_vehicles",
+        ],
         &[
             "benilla_app::vehicle::camera::feed_vehicle_camera",
             "benilla_app::player::controller::seat",
@@ -1016,11 +1063,7 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_world::sky::apply_sky_visibility",
         ],
         &["benilla_world::weather::weather_tick"],
-        &[
-            "benilla_app::area::world_area_step",
-            "benilla_world::model_render::visibility::apply_model_visibility",
-            "benilla_app::entities::apply_unit_mat_alpha",
-        ],
+        &["benilla_app::area::world_area_step"],
         &["benilla_app::vehicle::shot::send_trajectory_casts"],
         &["benilla_app::net::motion::facing::drive_display_facing"],
         &["benilla_app::ui_notices::world_state_ui_timers"],
@@ -1164,13 +1207,21 @@ fn the_viewer_liquid_is_decided_at_the_scene_render_after_the_world_updates_read
         assert!(at(reader) < verdict, "{reader} reads the last render's");
     }
     for reader in [
-        "benilla_world::model_render::classify_water_side",
         "benilla_world::straddle::band_instances",
         // The particulate's dispatch is the verdict's own (`0x79b8e0` at `0x790a35`).
         "benilla_world::liquid::drift::configure_drift",
     ] {
         assert!(at(reader) > verdict, "{reader} reads this render's");
     }
+    // The water-side classification moved into the scene's animate, after the world update's
+    // verdict in the paint's tail.
+    let post = frame(&mut app, PostUpdate);
+    assert!(
+        post.order.iter().any(|k| {
+            post.names[&NodeId::System(*k)] == "benilla_world::model_render::classify_water_side"
+        }),
+        "the batch side is classified in the scene's animate"
+    );
 }
 
 /// A game object's state field lands in the values update's handler (`0x711050`), which runs the
@@ -1706,9 +1757,15 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::wmo_portal::interior::track_current_interior",
             "::wmo_portal::compute_wmo_pvs",
         ),
+        // The objects' shade sample (`0x7a06a0` at `0x7a1e44`) runs in the world update, ahead
+        // of the scene render's visibility authority.
         (
-            "::model_render::visibility::apply_model_visibility",
             "::entity_shade::update_ground_shade",
+            "::model_render::visibility::apply_model_visibility",
+        ),
+        (
+            "::entity_shade::update_ground_shade",
+            "bevy_animation::advance_animations",
         ),
         (
             "::aura_visual::apply_aura_alpha",
@@ -1798,8 +1855,8 @@ fn the_scene_runs_in_its_render_order() {
             "::creature_anim::lod::gate_rig_animation",
         ),
         (
-            "::doodad_anim::gate_doodad_anim",
             "::model_fade::publish_model_alpha",
+            "::doodad_anim::gate_doodad_anim",
         ),
         (
             "::ext_shadow::aim_shadow_light",
@@ -1818,8 +1875,8 @@ fn the_scene_runs_in_its_render_order() {
             "::doodad_anim::gate_doodad_anim",
         ),
         (
-            "::doodad_anim::gate_doodad_anim",
             "::ext_shadow::mute_world_casters",
+            "::doodad_anim::gate_doodad_anim",
         ),
         (
             "::ext_shadow::aim_shadow_light",
@@ -1843,10 +1900,6 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "bevy_camera::visibility::update_frusta",
-            "::billboard::billboard_joint_palette",
-        ),
-        (
-            "::exterior_cull::apply_exterior_cull",
             "::billboard::billboard_joint_palette",
         ),
         (
@@ -1898,6 +1951,63 @@ fn the_scene_runs_in_its_render_order() {
             "::particles::model::update_model_particles",
             "::target::highlight::apply_highlight",
         ),
+        // The unit's pre-animate tint and the scene render's head refill run ahead of the advance
+        // (`0x720db0` at `0x73dc1a`, `0x7b2a80` at `0x79a946`).
+        (
+            "::aura_visual::apply_aura_tint",
+            "bevy_animation::advance_animations",
+        ),
+        (
+            "::terrain_stream::rescatter_clutter",
+            "::entities::conform::conform_units",
+        ),
+        (
+            "::terrain_stream::rescatter_clutter",
+            "bevy_animation::advance_animations",
+        ),
+        // The scene render's animate batch-alpha lane: the advance and the key handlers leave the
+        // sequence and seek the sample reads; every consumer follows the sample, and the
+        // visibility authority skips on the composed product (`0x821ea3`-`0x821efd`).
+        (
+            "bevy_animation::advance_animations",
+            "::doodad_anim::mat_anim::sample_mat_anim",
+        ),
+        (
+            "::ranged_flex::flex_ranged_props",
+            "::doodad_anim::mat_anim::sample_mat_anim",
+        ),
+        (
+            "::doodad_anim::mat_anim::sample_mat_anim",
+            "::model_fade::apply_render_fade",
+        ),
+        (
+            "::doodad_anim::mat_anim::sample_mat_anim",
+            "::model_render::visibility::apply_model_visibility",
+        ),
+        (
+            "::model_fade::apply_render_fade",
+            "::model_render::classify_water_side",
+        ),
+        (
+            "::model_fade::apply_render_fade",
+            "::entities::apply_unit_mat_alpha",
+        ),
+        (
+            "::model_render::classify_water_side",
+            "::model_render::visibility::apply_model_visibility",
+        ),
+        (
+            "::entities::apply_unit_mat_alpha",
+            "::aura_visual::apply_aura_alpha",
+        ),
+        (
+            "::aura_visual::apply_aura_alpha",
+            "::player::camera::apply_self_model_fade",
+        ),
+        (
+            "::player::camera::apply_self_model_fade",
+            "::model_render::visibility::apply_model_visibility",
+        ),
     ];
     let mut missing: Vec<String> = order
         .iter()
@@ -1906,6 +2016,35 @@ fn the_scene_runs_in_its_render_order() {
         .collect();
     missing.sort();
     assert!(missing.is_empty(), "the scene's order: {missing:#?}");
+}
+
+/// The culls set or stop the animate list (`0x79a790` at `0x79aa56`) ahead of the animate's effect
+/// pass that walks it (`0x821bee`-`0x821c07`, inside `0x821a20` at `0x79ac13`), so the emitters and
+/// ribbons tick on this frame's verdict.
+#[test]
+fn the_effects_tick_on_this_frames_animate_list_verdict() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::cull_scene_anim_list"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let culls = "::scene_keys::cull_scene_anim_list";
+    for effects in [
+        "::particles::sim::simulate_particles",
+        "::ribbons::simulate_ribbons",
+    ] {
+        assert!(
+            declared_before(&post, culls, effects),
+            "{culls} before {effects}"
+        );
+    }
 }
 
 /// The scene render (`0x79a870`) walks the keys before it poses and draws: the sorted models
@@ -2071,10 +2210,6 @@ fn the_render_runs_in_its_sub_order() {
             "::ui_models::compose_tiles",
             "::pipe_warm::warm_ui_quad_lane",
         ),
-        (
-            "::portrait::log_booth_pose",
-            "::portrait::test_bake::dump_booth_target",
-        ),
     ];
     let post_order = [
         (
@@ -2113,6 +2248,149 @@ fn the_render_runs_in_its_sub_order() {
         .collect();
     assert!(raced.is_empty(), "the engine against the loop: {raced:#?}");
 }
+
+/// The scene cull is the frame's only visibility pass: Bevy's hierarchy propagation, draw flag
+/// reset, per-view check, hidden sweep and light caster checks are out of the client's schedule,
+/// and the fills that read the cull's answers are in it.
+#[test]
+fn the_scene_cull_is_the_only_visibility_pass() {
+    let mut app = census_client();
+    let post = frame(&mut app, PostUpdate);
+    if !named(&post) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let runs = |path: &str| {
+        post.order
+            .iter()
+            .any(|k| post.names[&NodeId::System(*k)].split('<').next() == Some(path))
+    };
+    let left: Vec<_> = [
+        "bevy_camera::visibility::visibility_propagate_system",
+        "bevy_camera::visibility::reset_view_visibility",
+        "bevy_camera::visibility::check_visibility",
+        "bevy_camera::visibility::mark_newly_hidden_entities_invisible",
+        "bevy_light::check_dir_light_mesh_visibility",
+        "bevy_light::check_point_light_mesh_visibility",
+    ]
+    .into_iter()
+    .filter(|path| runs(path))
+    .collect();
+    assert!(left.is_empty(), "Bevy's passes still run: {left:?}");
+    for path in [
+        "benilla_world::scene_draw::world_view::fill_world_views",
+        "benilla_world::scene_draw::casters::fill_cascade_casters",
+        "benilla_world::scene_draw::layers::fill_layer_views",
+    ] {
+        assert!(runs(path), "{path} fills the views");
+    }
+}
+
+/// What the world's views draw is settled when they are filled: a system that shows or hides an
+/// entity after that works on a layer view's subjects, which fill later, or on none drawn there.
+#[test]
+fn nothing_shows_or_hides_a_world_subject_after_the_views_fill() {
+    let mut app = census_client();
+    let shown = app.world_mut().register_component::<Visibility>();
+    let order = post_run_order(&mut app);
+    if !order.iter().any(|(name, ..)| name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let fill = order
+        .iter()
+        .position(|(name, ..)| name.ends_with("::scene_draw::world_view::fill_world_views"))
+        .expect("the world views' fill runs");
+    let late: Vec<&str> = order[fill..]
+        .iter()
+        .filter(|(name, _, access, exclusive)| {
+            !exclusive
+                && name.starts_with("benilla")
+                && writes_of(access).is_none_or(|w| w.contains(&shown))
+        })
+        .map(|(name, ..)| name.as_str())
+        .collect();
+    assert_eq!(
+        late, LATE_SHOWS,
+        "each shows or hides after the world's fill"
+    );
+}
+
+/// The views' fill takes the verdict the model walk read (`0x821c7f` tests the draw bits the culls
+/// set at `0x793188`), so nothing between the two shows or hides what stands over a batch.
+#[test]
+fn nothing_shows_or_hides_a_body_between_the_model_walk_and_the_views_fill() {
+    let mut app = census_client();
+    let shown = app.world_mut().register_component::<Visibility>();
+    let kept = app
+        .world_mut()
+        .register_component::<benilla_world::scene_list::SceneKept>();
+    let order = post_run_order(&mut app);
+    if !order.iter().any(|(name, ..)| name.contains("::")) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let at = |path: &str| {
+        order
+            .iter()
+            .position(|(name, ..)| name.ends_with(path))
+            .unwrap_or_else(|| panic!("{path} runs"))
+    };
+    let walk = at("::model_render::visibility::apply_model_visibility");
+    let fill = at("::scene_draw::world_view::fill_world_views");
+    assert!(walk < fill, "the walk leaves the fill its batches");
+    let between: BTreeSet<&str> = order[walk + 1..fill]
+        .iter()
+        .filter(|(_, _, access, exclusive)| {
+            !exclusive && writes_of(access).is_none_or(|w| w.contains(&shown) || w.contains(&kept))
+        })
+        .map(|(name, ..)| name.as_str())
+        .collect();
+    assert_eq!(
+        between,
+        BTreeSet::from(WALK_TO_FILL_SHOWS),
+        "each moves a verdict the fill holds"
+    );
+}
+
+/// What the park and the model walk take up is drawn that frame (`0x821a20` reads the flag and the
+/// alpha as it draws): the park, the walk, the take-up and the views' fill run in a declared order,
+/// which applies the commands of each before the next.
+#[test]
+fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    let (park, walk, taken, fill) = (
+        "::model_render::park::park_hidden_parts",
+        "::model_render::visibility::apply_model_visibility",
+        "::model_render::take_up_shown",
+        "::scene_draw::world_view::fill_world_views",
+    );
+    if !post.systems.values().any(|s| s.name.ends_with(walk)) {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    assert!(declared_before(&post, park, walk), "the park, the walk");
+    assert!(declared_before(&post, walk, taken), "the walk, the take-up");
+    assert!(declared_before(&post, taken, fill), "the take-up, the fill");
+}
+
+/// The systems that write a `Visibility` between the model walk and the views' fill, each on
+/// entities no model batch is or hangs under: the liquid surfaces, the horizon areas, the particles'
+/// model instances and the pipeline warm-up's own meshes.
+const WALK_TO_FILL_SHOWS: [&str; 6] = [
+    "benilla_app::pipe_warm::run_warm_pass",
+    "benilla_world::liquid::surface::cull_liquid_surfaces",
+    "benilla_world::liquid::surface::hide_liquid_surfaces",
+    "benilla_world::particles::model::update_model_particles",
+    "benilla_world::particles::sim::simulate_particles",
+    "benilla_world::wdl::cull_horizon_areas",
+];
+
+/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
+const LATE_SHOWS: &[&str] = &["benilla_app::portrait::booth::push_booth_mat_alpha"];
 
 /// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
 /// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
@@ -2332,10 +2610,10 @@ fn no_render_system_reads_the_world_update_a_frame_old() {
 
 /// The render's writers of what Bevy's own passes draw, each run after a pass that reads it, as
 /// `(system, input, pass)`: such a write reaches the draw a frame late. A writer that also sets
-/// every value the pass derives from it (the propagated transform for a `Transform`, the inherited
-/// flag for a `Visibility`, the camera's lens and frustum for a `Projection`, its target size for a
-/// `RenderTarget`, its seen set for a `Camera`, the rig's pose for an `AnimationPlayer`) lands this
-/// frame, and so does not count.
+/// every value the pass derives from it (the propagated transform for a `Transform`, the camera's
+/// lens and frustum for a `Projection`, its target size for a `RenderTarget`, the rig's pose for an
+/// `AnimationPlayer`) lands this frame, and so does not count. What a view draws is no pass of
+/// Bevy's: a layer view's list is filled after every render step that writes one.
 fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)> {
     use bevy::ecs::component::ComponentId;
     use bevy::ecs::query::ComponentAccessKind;
@@ -2344,16 +2622,8 @@ fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)
         // Each input Bevy's passes read, with the values its pass derives from it.
         let inputs: Vec<(ComponentId, Vec<ComponentId>)> = vec![
             (
-                world.register_component::<Visibility>(),
-                vec![world.register_component::<InheritedVisibility>()],
-            ),
-            (
                 world.register_component::<Transform>(),
                 vec![world.register_component::<GlobalTransform>()],
-            ),
-            (
-                world.register_component::<Camera>(),
-                vec![world.register_component::<bevy::camera::visibility::VisibleEntities>()],
             ),
             (
                 world.register_component::<Projection>(),
@@ -2493,8 +2763,8 @@ const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     "::ui_script::extract::paint_script",
     // The minimap's draw (`0x581e80`) into its own images, and its zoom event (`0x7f5d53`).
     "::minimap::draw_minimap",
-    // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees settled and their cameras
-    // refreshed after the placement (`model_frame::settle_scene_in`).
+    // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees posed and their cameras
+    // fitted after the placement (`model_frame::pose_scene_in`).
     "::ui_models::sync_tiles",
     // The cinematic's begin edges (`0x5ed429`), raised to Lua.
     "::cinematic::feed_ui",
@@ -3410,4 +3680,87 @@ fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
             "{gone} is polled in the frame"
         );
     }
+}
+
+/// The scene render (`0x79a870`) has one animate decision for a doodad: the sort-table cull
+/// (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`) set or stop it
+/// (`0x823f10` at `0x799aab`, `0x799a8c`, `0x798926`, `0x799c2f`) ahead of the sorted models
+/// (`0x793450` at `0x79ab2f`), and the time advance (`0x81c9c0` at `0x79ac08`) and the animate
+/// (`0x821a20` at `0x79ac13`) step only the models left set; the gate applies that verdict to
+/// the player after the culls and before the advance, so an edge lands on its own frame.
+#[test]
+fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
+    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
+    let mut app = headless_client();
+    census(&mut app, Update, SyncPoints::Declared);
+    let post = census(&mut app, PostUpdate, SyncPoints::Declared);
+    if !post
+        .systems
+        .values()
+        .any(|s| s.name.ends_with("::cull_scene_anim_list"))
+    {
+        eprintln!("skipped: this build carries no system names");
+        return;
+    }
+    let cull = "::scene_keys::cull_scene_anim_list";
+    let gate = "::doodad_anim::gate_doodad_anim";
+    let order = [
+        ("::model_fade::publish_model_alpha", cull),
+        (cull, gate),
+        (gate, "bevy_animation::advance_animations"),
+        (gate, "::scene_keys::fire_scene_anim_keys"),
+    ];
+    let mut missing: Vec<String> = order
+        .iter()
+        .filter(|(a, b)| !declared_before(&post, a, b))
+        .map(|(a, b)| format!("{a} before {b}"))
+        .collect();
+    missing.sort();
+    assert!(missing.is_empty(), "the doodad animate order: {missing:#?}");
+}
+
+/// A UI init in flight holds the loop as the reference's blocking one does (`0x52a980`): a world
+/// entry's holds the timers and the poll, and a `/reload`'s the idle walk too, where only its own
+/// continuation runs; with none in flight everything runs.
+#[test]
+fn a_ui_init_in_flight_holds_the_timers_the_poll_and_a_reloads_idle_walk() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Ran>();
+        app.add_systems(
+            Update,
+            (
+                (|mut r: ResMut<Ran>| r.0.push("timers")).in_set(GameLoop::Timers),
+                (|mut r: ResMut<Ran>| r.0.push("net")).in_set(GameLoop::Net),
+                (|mut r: ResMut<Ran>| r.0.push("held"))
+                    .in_set(IdleStep::Held)
+                    .run_if(idle_held),
+            ),
+        );
+        app.add_systems(IdleWork(IdleHandler::Glue), |mut r: ResMut<Ran>| {
+            r.0.push("glue");
+        });
+    });
+    let mut frame = |held: Option<UiInitInFlight>| {
+        match held {
+            Some(h) => app.world_mut().insert_resource(h),
+            None => {
+                app.world_mut().remove_resource::<UiInitInFlight>();
+            }
+        }
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Ran>().0)
+    };
+    assert_eq!(frame(None), ["timers", "net", "glue"]);
+    assert_eq!(
+        frame(Some(UiInitInFlight { reload: false })),
+        ["glue"],
+        "a world entry's load: the glue idle carries it on"
+    );
+    assert_eq!(
+        frame(Some(UiInitInFlight { reload: true })),
+        ["held"],
+        "a reload's: only its continuation"
+    );
 }

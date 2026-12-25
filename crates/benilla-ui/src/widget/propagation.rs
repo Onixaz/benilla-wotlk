@@ -2,7 +2,7 @@
 
 use crate::order::Strata;
 
-use super::{FrameHandle, RegionHandle, WidgetArena, SCALE_EPS};
+use super::{FrameHandle, KeyboardChannel, RegionHandle, WidgetArena, SCALE_EPS};
 
 impl WidgetArena {
     // ── Visibility ───────────────────────────────────────────────────────────────────────────────
@@ -234,9 +234,7 @@ impl WidgetArena {
 
     // ── Alpha ────────────────────────────────────────────────────────────────────────────────────
 
-    /// `SetAlpha`: write the raw value to `h` and every descendant frame (`+0xc8`), with no
-    /// draw-time product, so a child's own later `SetAlpha` holds until an ancestor's next. Every
-    /// draw target `set_alpha` on `h` reaches: `h`, its descendants, and their regions.
+    /// Every draw target `set_alpha` on `h` reaches: `h`, its descendants, and their regions.
     pub fn subtree_targets(&self, h: FrameHandle) -> Vec<crate::order::ZTarget> {
         let mut out = Vec::new();
         let mut stack = vec![h];
@@ -254,14 +252,34 @@ impl WidgetArena {
         out
     }
 
-    pub fn set_alpha(&mut self, h: FrameHandle, alpha: f32) {
-        let Some(f) = self.frame_mut(h) else { return };
-        f.alpha = alpha;
-        f.effective_alpha = alpha;
-        let children = self.frame(h).expect("just wrote it").children.clone();
-        for c in children {
-            self.set_alpha(c, alpha);
+    /// Set `h`'s own alpha byte (`0x48ea10`) and hand its effective alpha down; a descendant's own
+    /// byte is never written.
+    pub fn set_alpha(&mut self, h: FrameHandle, alpha: u8) {
+        match self.frame_mut(h) {
+            Some(f) if f.alpha != alpha => f.alpha = alpha,
+            _ => return,
         }
+        self.propagate_alpha(h);
+    }
+
+    /// Write `h`'s effective alpha as each child's inherited byte and go on below a child it
+    /// changed (`0x491680`).
+    fn propagate_alpha(&mut self, h: FrameHandle) {
+        let (effective, children) = {
+            let f = self.frame(h).expect("live node in propagation");
+            (f.effective_alpha_byte(), f.children.clone())
+        };
+        for c in children {
+            self.inherit_alpha(c, effective);
+        }
+    }
+
+    fn inherit_alpha(&mut self, h: FrameHandle, inherited: u8) {
+        match self.frame_mut(h) {
+            Some(f) if f.inherited_alpha != inherited => f.inherited_alpha = inherited,
+            _ => return,
+        }
+        self.propagate_alpha(h);
     }
 
     // ── Reparenting ──────────────────────────────────────────────────────────────────────────────
@@ -317,8 +335,8 @@ impl WidgetArena {
 
     /// `SetParent`'s move (`0x4911b0`): relink, strata := the parent's (MEDIUM for none), level :=
     /// the parent's + 1 (0 for none) with its same-strata subtree shifted along (`0x4910a0` with
-    /// propagate 1), scale re-inherited; alpha is untouched. False for a frame that died inside an
-    /// `OnHide`, which has nothing to move.
+    /// propagate 1), scale and alpha re-inherited, the frame's own kept. False for a frame that
+    /// died inside an `OnHide`, which has nothing to move.
     pub fn reparent_relink(&mut self, h: FrameHandle, new_parent: Option<FrameHandle>) -> bool {
         if self.frame(h).is_none() {
             return false;
@@ -349,6 +367,11 @@ impl WidgetArena {
         self.set_frame_level(h, plevel, true);
         let ps = self.parent_effective_scale(h);
         self.propagate_scale(h, ps);
+        // The new parent's effective alpha (`0x491253`), 255 for none (`0x4912ca`).
+        let inherited = new_parent
+            .and_then(|np| self.frame(np))
+            .map_or(255, |p| p.effective_alpha_byte());
+        self.inherit_alpha(h, inherited);
         true
     }
 
@@ -434,24 +457,39 @@ impl WidgetArena {
         }
     }
 
-    /// `EnableKeyboard` (`0x4a0ec0`, its turn-on arm at `0x4a0f27`): turning it on for a shown frame registers it at the tail of
-    /// its level in its strata's char and key lists (`0x48f6d0`), a new [`super::Frame::key_seq`].
+    /// `EnableKeyboard` changes keys before chars (`0x4a0f2b`, `0x4a0f36`, `0x4a0f43`, `0x4a0f4c`).
     pub fn set_keyboard_enabled(&mut self, h: FrameHandle, enabled: bool) {
+        self.set_keyboard_channel(h, KeyboardChannel::KeyDown, enabled);
+        self.set_keyboard_channel(h, KeyboardChannel::Char, enabled);
+    }
+
+    /// Only a newly enabled event on a visible frame joins its level's tail (`0x48f6b1`–`0x48f6d5`).
+    pub(crate) fn set_keyboard_channel(
+        &mut self,
+        h: FrameHandle,
+        channel: KeyboardChannel,
+        enabled: bool,
+    ) {
         let stamp = self.next_mouse;
         let Some(f) = self.frame_mut(h) else {
             return;
         };
-        let joins = enabled && !f.keyboard_enabled && f.effective_visible;
-        f.keyboard_enabled = enabled;
+        let (bit, seq) = match channel {
+            KeyboardChannel::Char => (&mut f.char_enabled, &mut f.char_seq),
+            KeyboardChannel::KeyDown => (&mut f.key_enabled, &mut f.key_seq),
+        };
+        let joins = enabled && !*bit && f.effective_visible;
+        *bit = enabled;
         if joins {
-            f.key_seq = stamp;
+            *seq = stamp;
             self.next_mouse += 1;
         }
     }
 
-    /// `IsKeyboardEnabled`.
+    /// `IsKeyboardEnabled` accepts either bit (`0x4a0f93`, `0x4a0f98`).
     pub fn is_keyboard_enabled(&self, h: FrameHandle) -> bool {
-        self.frame(h).is_some_and(|f| f.keyboard_enabled)
+        self.frame(h)
+            .is_some_and(|f| f.key_enabled || f.char_enabled)
     }
 
     /// `EnableMouseWheel`, the wheel's own bit and list, separate from the mouse's: turning it on

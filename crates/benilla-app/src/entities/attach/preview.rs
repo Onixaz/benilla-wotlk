@@ -549,9 +549,13 @@ fn glue_ghost_arm(
             match &part.billboard {
                 Some(info) => billboards.push(PreviewBillboard {
                     mesh: part.mesh.clone(),
+                    loops: part.booth_loops(),
+                    sort: part.geometry.sort,
+                    attached: true,
                     material: part.material.clone(),
                     bone: point.bone,
                     offset: point.offset + info.pivot,
+                    origin: point.offset,
                     kind: info.kind,
                     twins: BoothTwins {
                         blend: part.fade_blend.clone(),
@@ -560,6 +564,8 @@ fn glue_ghost_arm(
                 }),
                 None => riders.push(PreviewRider {
                     mesh: part.mesh.clone(),
+                    loops: part.booth_loops(),
+                    sort: part.geometry.sort,
                     material: part.material.clone(),
                     bone: point.bone,
                     offset: point.offset,
@@ -724,8 +730,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
             skinned_mesh: p.skinned_mesh.clone(),
             material: steady_material(p, &char_mats).unwrap_or_else(|| p.material.clone()),
             twins: part_twins(p, &char_mats),
-            // Not carried yet: a character batch's authored dimming constant previews at 1.0.
-            alpha_anim: None,
+            loops: p.booth_loops(),
+            sort: p.geometry.sort,
         })
         .collect();
 
@@ -739,9 +745,13 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
             let info = p.billboard.as_ref()?;
             Some(PreviewBillboard {
                 mesh: p.mesh.clone(),
+                loops: p.booth_loops(),
+                sort: p.geometry.sort,
+                attached: false,
                 material: p.material.clone(),
                 bone: info.bone,
                 offset: Vec3::ZERO,
+                origin: Vec3::ZERO,
                 kind: info.kind,
                 twins: BoothTwins {
                     blend: p.fade_blend.clone(),
@@ -773,9 +783,13 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                 match &p.billboard {
                     Some(info) => preview_billboards.push(PreviewBillboard {
                         mesh: p.mesh.clone(),
+                        loops: p.booth_loops(),
+                        sort: p.geometry.sort,
+                        attached: true,
                         material: p.material.clone(),
                         bone: point.bone,
                         offset: point.offset + info.pivot,
+                        origin: point.offset,
                         kind: info.kind,
                         twins: BoothTwins {
                             blend: p.fade_blend.clone(),
@@ -784,6 +798,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                     }),
                     None => riders.push(PreviewRider {
                         mesh: p.mesh.clone(),
+                        loops: p.booth_loops(),
+                        sort: p.geometry.sort,
                         material: p.material.clone(),
                         bone: point.bone,
                         offset: point.offset,
@@ -830,9 +846,13 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                     match &p.billboard {
                         Some(info) => preview_billboards.push(PreviewBillboard {
                             mesh: p.mesh.clone(),
+                            loops: p.booth_loops(),
+                            sort: p.geometry.sort,
+                            attached: true,
                             material: p.material.clone(),
                             bone: point.bone,
                             offset: offset + info.pivot,
+                            origin: offset,
                             kind: info.kind,
                             twins: BoothTwins {
                                 blend: p.fade_blend.clone(),
@@ -841,6 +861,8 @@ fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assemble
                         }),
                         None => riders.push(PreviewRider {
                             mesh: p.mesh.clone(),
+                            loops: p.booth_loops(),
+                            sort: p.geometry.sort,
                             material: p.material.clone(),
                             bone: point.bone,
                             offset,
@@ -1085,7 +1107,8 @@ fn assemble_pet(
                 static_mesh: p.mesh.clone(),
                 skinned_mesh: p.skinned_mesh.clone(),
                 material: p.material.clone(),
-                alpha_anim: p.alpha_anim.clone(),
+                loops: p.booth_loops(),
+                sort: p.geometry.sort,
                 // The pet hangs on the scene, never the character, so it is never ghosted with its
                 // owner; the twins are the batch's all the same.
                 twins: BoothTwins {
@@ -1100,10 +1123,14 @@ fn assemble_pet(
                 let info = p.billboard.as_ref()?;
                 Some(PreviewBillboard {
                     mesh: p.mesh.clone(),
+                    loops: p.booth_loops(),
+                    sort: p.geometry.sort,
+                    attached: false,
                     material: p.material.clone(),
                     bone: info.bone,
                     // The rigged pet's booth joint already bakes the pivot.
                     offset: Vec3::ZERO,
+                    origin: Vec3::ZERO,
                     kind: info.kind,
                     twins: BoothTwins {
                         blend: p.fade_blend.clone(),

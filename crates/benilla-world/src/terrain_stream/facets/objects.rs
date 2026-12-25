@@ -49,7 +49,46 @@ pub struct FacetObject {
 
 /// The game objects the app streams in, in the order they came: the input the facet map links.
 #[derive(Resource, Default, Clone, Debug)]
-pub struct FacetObjects(pub Vec<FacetObject>);
+pub struct FacetObjects {
+    pub list: Vec<FacetObject>,
+    /// What changed in the list since the map last took it in.
+    due: Due,
+}
+
+/// What of the list the map has yet to take in.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Due {
+    /// The whole list.
+    All,
+    /// The entries at these places, which moved; the rest stand.
+    Moved(Vec<usize>),
+}
+
+impl Default for Due {
+    fn default() -> Self {
+        Self::Moved(Vec::new())
+    }
+}
+
+impl FacetObjects {
+    /// The list changed: an object came, went or is another than it was.
+    pub fn changed(&mut self) {
+        self.due = Due::All;
+    }
+
+    /// Only the entry at `at` moved.
+    pub fn moved(&mut self, at: usize) {
+        if let Due::Moved(m) = &mut self.due {
+            if !m.contains(&at) {
+                m.push(at);
+            }
+        }
+    }
+
+    pub(super) fn take_due(&mut self) -> Due {
+        std::mem::take(&mut self.due)
+    }
+}
 
 /// Where a linked object sits: a chunk by tile and chunk index, or a WMO group by def and group.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,7 +113,7 @@ pub(super) struct Linked {
 #[derive(Default)]
 pub(super) struct Objects {
     list: Vec<Linked>,
-    by_guid: HashMap<u64, usize>,
+    by_guid: bevy::platform::collections::HashMap<u64, usize>,
     /// The map changed under them: every object links afresh, in the order they came.
     stale: bool,
 }
@@ -82,6 +121,10 @@ pub(super) struct Objects {
 impl Objects {
     pub(super) fn mark_stale(&mut self) {
         self.stale = true;
+    }
+
+    pub(super) fn is_stale(&self) -> bool {
+        self.stale
     }
 }
 
@@ -111,33 +154,37 @@ impl FacetMap {
             self.reindex();
         }
         for o in objects {
-            let model = models(&o.model);
-            match self.objects.by_guid.get(&o.guid).copied() {
-                Some(i) => {
-                    let l = &self.objects.list[i];
-                    if l.input == *o && l.model.is_some() == model.is_some() && !self.objects.stale
-                    {
-                        continue;
-                    }
-                    self.unlink(o.guid);
-                    let built = build(o, model);
-                    self.objects.list[i] = built;
-                    if !self.objects.stale {
-                        self.link(i);
-                    }
-                }
-                None => {
-                    self.objects.list.push(build(o, model));
-                    let i = self.objects.list.len() - 1;
-                    self.objects.by_guid.insert(o.guid, i);
-                    if !self.objects.stale {
-                        self.link(i);
-                    }
-                }
-            }
+            self.set_object(o, models(&o.model));
         }
         if self.objects.stale {
             self.relink_all();
+        }
+    }
+
+    /// Takes in one object as it stands, the others as they were: nothing for one that stands and
+    /// whose model is read as before, else it is linked afresh.
+    pub(super) fn set_object(&mut self, o: &FacetObject, model: Option<Arc<doodad::Model>>) {
+        match self.objects.by_guid.get(&o.guid).copied() {
+            Some(i) => {
+                let l = &self.objects.list[i];
+                if l.input == *o && l.model.is_some() == model.is_some() && !self.objects.stale {
+                    return;
+                }
+                self.unlink(o.guid);
+                let built = build(o, model);
+                self.objects.list[i] = built;
+                if !self.objects.stale {
+                    self.link(i);
+                }
+            }
+            None => {
+                self.objects.list.push(build(o, model));
+                let i = self.objects.list.len() - 1;
+                self.objects.by_guid.insert(o.guid, i);
+                if !self.objects.stale {
+                    self.link(i);
+                }
+            }
         }
     }
 
@@ -149,6 +196,22 @@ impl FacetMap {
             self.unlink(*g);
         }
         for i in 0..self.objects.list.len() {
+            self.link(i);
+        }
+    }
+
+    /// Links afresh the objects linked into the def `uid`, as showing or hiding one does
+    /// (`0x783ac0`-`0x783ade`): off a def now hidden, and into what else they reach.
+    pub(super) fn relink_on(&mut self, uid: u32) {
+        let on = |l: &Linked| {
+            let into = |k: &Link| matches!(k, Link::Group(u, _) if *u == uid);
+            l.links.iter().any(into)
+        };
+        let linked: Vec<usize> = (0..self.objects.list.len())
+            .filter(|&i| on(&self.objects.list[i]))
+            .collect();
+        for i in linked {
+            self.unlink(self.objects.list[i].input.guid);
             self.link(i);
         }
     }
@@ -186,7 +249,11 @@ impl FacetMap {
                     }
                 }
                 Link::Group(uid, g) => {
-                    let Some(def) = self.defs.iter_mut().find(|d| d.unique_id == uid) else {
+                    let Some(def) = self
+                        .def_slots
+                        .get(&uid)
+                        .and_then(|&at| self.defs.get_mut(at))
+                    else {
                         continue;
                     };
                     let Some(group) = Arc::make_mut(def).groups.get_mut(g) else {
@@ -214,7 +281,11 @@ impl FacetMap {
         let mut links = Vec::new();
         // `0x7c2f27`: a cast that hit a group links inside its def alone (`0x7c2d30`).
         if let Some((uid, hit)) = l.input.room {
-            if let Some(def) = self.defs.iter_mut().find(|d| d.unique_id == uid) {
+            if let Some(def) = self
+                .def_slots
+                .get(&uid)
+                .and_then(|&at| self.defs.get_mut(at))
+            {
                 let groups = link::interior_groups(def, hit, &bounds);
                 let def = Arc::make_mut(def);
                 for g in groups {

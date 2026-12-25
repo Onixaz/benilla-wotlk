@@ -62,6 +62,11 @@ pub struct ChunkLiquid {
     /// The vertices in the chunk's frame (`+0x78`), a row of `end[1] − begin[1] + 1` after
     /// another, as `0x7cdf80` lays them out.
     pub vertices: Vec<Vec3>,
+    /// The layer's stored lowest and highest height (`+0x28`, `+0x2c`): its cull box z range
+    /// (`0x7cde80`) and the range the camera height is clamped to when the layer is bucketed
+    /// (`0x7c5bec`).
+    pub min_height: f32,
+    pub max_height: f32,
 }
 
 /// The LiquidType of an MCLQ block in slot `slot` (`0..4`, the MCNK header's liquid bit less 2)
@@ -75,10 +80,18 @@ pub fn mclq_kind(slot: u32, map: u32) -> u32 {
 }
 
 impl ChunkLiquid {
-    /// An MCLQ block of `chunk` (`0x7c5690`): the whole 8×8 grid, the block's tile bytes, and the
-    /// 81 heights as its vertex data reads them (`0x8a3200`): each vertex's stored height where
-    /// the type's LiquidMaterial vertex format is 0 or 1, else 0.
-    pub fn mclq(chunk: &Chunk, kind: u32, heights: &[f32], cells: [u8; 64]) -> Self {
+    /// An MCLQ block of `chunk` (`0x7c5690`): the whole 8×8 grid, the block's tile bytes, the
+    /// block header's stored min/max height (`0x7c5857`-`0x7c585f`), and the 81 heights as its
+    /// vertex data reads them (`0x8a3200`): each vertex's stored height where the type's
+    /// LiquidMaterial vertex format is 0 or 1, else 0.
+    pub fn mclq(
+        chunk: &Chunk,
+        kind: u32,
+        heights: &[f32],
+        cells: [u8; 64],
+        min_height: f32,
+        max_height: f32,
+    ) -> Self {
         let (begin, end) = ([0, 0], [MCLQ_TILES, MCLQ_TILES]);
         Self {
             kind,
@@ -87,13 +100,16 @@ impl ChunkLiquid {
             cells: Some(cells),
             exists: Vec::new(),
             vertices: vertex_grid(chunk, begin, end, heights),
+            min_height,
+            max_height,
         }
     }
 
     /// An MH2O instance of `chunk` (`0x7c5690`): `height` rows of `width` tiles from row
-    /// `y_offset` and column `x_offset`, its exists bits (all set where it stores none,
-    /// `0x8a3110`), and its `(width + 1)·(height + 1)` heights as its vertex data reads them
-    /// (`0x8a3130`): the stored heights under vertex format 0 or 1, else 0.
+    /// `y_offset` and column `x_offset`, the instance's stored min/max height
+    /// (`0x7c5a0f`-`0x7c5a18`), its exists bits (all set where it stores none, `0x8a3110`), and
+    /// its `(width + 1)·(height + 1)` heights as its vertex data reads them (`0x8a3130`): the
+    /// stored heights under vertex format 0 or 1, else 0.
     #[allow(clippy::too_many_arguments)]
     pub fn mh2o(
         chunk: &Chunk,
@@ -104,6 +120,8 @@ impl ChunkLiquid {
         height: u8,
         exists: Vec<bool>,
         heights: &[f32],
+        min_height: f32,
+        max_height: f32,
     ) -> Self {
         let begin = [i32::from(y_offset), i32::from(x_offset)];
         let end = [begin[0] + i32::from(height), begin[1] + i32::from(width)];
@@ -112,6 +130,8 @@ impl ChunkLiquid {
             begin,
             end,
             cells: None,
+            min_height,
+            max_height,
             exists,
             vertices: vertex_grid(chunk, begin, end, heights),
         }
@@ -537,7 +557,7 @@ mod tests {
         // Tile (row 0, col 0) water, (row 0, col 1) ocean: class 0 against class 1.
         cells[0] = 0;
         cells[1] = 1;
-        let l = ChunkLiquid::mclq(&c, 1, &[12.0; 81], cells);
+        let l = ChunkLiquid::mclq(&c, 1, &[12.0; 81], cells, 12.0, 12.0);
         assert_eq!(l.vertices.len(), 81);
         let mut f = Vec::new();
         chunk_liquid_facets(&c, &l, &whole(&c), [0, 0, 7, 7], &mut f);
@@ -552,7 +572,7 @@ mod tests {
         let c = chunk();
         let mut cells = [DRY; 64];
         cells[0] = 0;
-        let l = ChunkLiquid::mclq(&c, 1, &[12.0; 81], cells);
+        let l = ChunkLiquid::mclq(&c, 1, &[12.0; 81], cells, 12.0, 12.0);
         let mut low = whole(&c);
         low.max.z = 12.0 - 10.0 - 1.0;
         let mut f = Vec::new();
@@ -569,7 +589,7 @@ mod tests {
         let c = chunk();
         // Two rows of three tiles from row 2, column 4; the middle of the first row is dry.
         let exists = vec![true, false, true, true, true, true];
-        let l = ChunkLiquid::mh2o(&c, 2, 4, 2, 3, 2, exists, &[11.5; 12]);
+        let l = ChunkLiquid::mh2o(&c, 2, 4, 2, 3, 2, exists, &[11.5; 12], 11.5, 11.5);
         assert_eq!((l.begin, l.end, l.vertices.len()), ([2, 4], [4, 7], 12));
         let mut f = Vec::new();
         chunk_liquid_facets(&c, &l, &whole(&c), [0, 0, 7, 7], &mut f);
@@ -586,11 +606,23 @@ mod tests {
     #[test]
     fn the_grid_steps_an_eighth_of_the_chunk_down_rows_and_along_columns() {
         let c = chunk();
-        let l = ChunkLiquid::mclq(&c, 1, &[10.0; 81], [0; 64]);
+        let l = ChunkLiquid::mclq(&c, 1, &[10.0; 81], [0; 64], 10.0, 10.0);
         assert_eq!(l.vertices[0], Vec3::new(0.0, 0.0, 0.0));
         let last = l.vertices[80];
         assert!((last.x + 33.333332).abs() < 1e-3 && (last.y + 33.333332).abs() < 1e-3);
         assert!((l.vertices[9].x + 4.1666665).abs() < 1e-5 && l.vertices[9].y == 0.0);
+    }
+
+    /// `0x7c5857`-`0x7c585f` and `0x7c5a0f`-`0x7c5a18` copy the stored layer min/max height
+    /// (`+0x28`, `+0x2c`), never the vertex extremes: a range wider than the vertices keeps it.
+    #[test]
+    fn a_liquid_layer_keeps_its_stored_height_range_not_its_vertex_extremes() {
+        let c = chunk();
+        let mclq = ChunkLiquid::mclq(&c, 1, &[12.0; 81], [0; 64], -4.0, 30.0);
+        assert_eq!((mclq.min_height, mclq.max_height), (-4.0, 30.0));
+        // An MH2O instance of vertex format 2 stores no heights at all: the stored range stays.
+        let mh2o = ChunkLiquid::mh2o(&c, 2, 0, 0, 2, 2, vec![true; 4], &[0.0; 9], 5.0, 9.0);
+        assert_eq!((mh2o.min_height, mh2o.max_height), (5.0, 9.0));
     }
 
     #[test]
@@ -674,6 +706,8 @@ mod tests {
             bounds: b,
             group_bounds: vec![b],
             group_flags: vec![0],
+            ground_types: Vec::new(),
+            portals: Default::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };

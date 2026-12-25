@@ -548,6 +548,47 @@ fn an_edit_binds_its_macro_inside_the_call() {
     );
 }
 
+/// What the action tooltip reads off a record (`0x630d20`): the `#showtooltip` mark beside the
+/// bound spell, -1 for a name that is no spell, and nothing bound for an option group, which is
+/// not evaluated.
+#[test]
+fn a_macro_tooltip_reads_the_showtooltip_mark_and_the_binding() {
+    use benilla_ui::script::MacroTooltip;
+    let mut world = macro_world(MacroState {
+        account: vec![macro_view("Fire", "")],
+        character: Vec::new(),
+    });
+    let mut read = |body: &str| {
+        crate::ui_script::live::with_live_world(&mut world, |s| {
+            s.run(&format!("EditMacro(1, nil, nil, '{body}')")).unwrap();
+        })
+        .expect("a VM");
+        world.resource::<super::MacroBoundSpells>().tooltip(1)
+    };
+    let shows = |show_tooltip, spell| MacroTooltip {
+        show_tooltip,
+        spell,
+        ..Default::default()
+    };
+    assert_eq!(read("/cast Fireball"), shows(false, 133));
+    assert_eq!(read("#showtooltip\\n/cast Fireball"), shows(true, 133));
+    assert_eq!(read("#show Fireball\\n/say hi"), shows(false, 133));
+    assert_eq!(read("#showtooltip\\n/say hi"), shows(true, 0));
+    assert_eq!(read("#showtooltip\\n/cast Nothing"), shows(true, -1));
+    assert_eq!(
+        read("#showtooltip\\n/cast [mod] Fireball"),
+        MacroTooltip {
+            dynamic: true,
+            ..shows(true, 0)
+        }
+    );
+    // A macro that is gone shows nothing.
+    assert_eq!(
+        world.resource::<super::MacroBoundSpells>().tooltip(2),
+        MacroTooltip::default()
+    );
+}
+
 /// A macro file's load (`0x567c10`): its spells bound as each body parses (`0x567f2e`), then the
 /// sort's `UPDATE_MACROS` (`0x567f88`), and the bar's whole-bar signal only once the world is
 /// entered (`0x567f97`, `0xbd0792`): a fresh login's character file lands before our create.

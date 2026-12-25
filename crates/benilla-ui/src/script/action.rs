@@ -219,6 +219,42 @@ fn stand_in_pages(_: &Model) -> (u32, u8) {
     (0, 0)
 }
 
+/// Action `action`'s cooldown as `GetActionCooldown` answers it, in `GetTime` seconds.
+pub(super) fn cooldown(lua: &Lua, action: u32) -> (f64, f64, i32) {
+    let now = crate::script::clock::now(lua);
+    let model = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data");
+    let (anchor, ui_now) = (model.clock_wall.get(), model.now);
+    let live =
+        super::read_live(|l| l.action_cooldown(action.wrapping_sub(1), anchor, ui_now)).flatten();
+    if let Some((start_ms, duration_ms, enabled)) = live {
+        return (
+            start_ms as f64 / 1000.0,
+            f64::from(duration_ms) / 1000.0,
+            i32::from(enabled),
+        );
+    }
+    drop(model);
+    match stand_in(lua, action).and_then(|(_, cooldown)| cooldown) {
+        Some((start, duration, enabled)) if start + duration > now || !enabled => {
+            (start, duration, i32::from(enabled))
+        }
+        _ => (0.0, 0.0, 1),
+    }
+}
+
+/// The milliseconds a tooltip setter reads as left of a `(start, duration, enabled)` cooldown, 0
+/// for one that is not running or on hold (`0x63122b`-`0x631250`). A start before this process's
+/// clock, a cooldown the login brought, is negative and runs.
+pub(super) fn cooldown_left_ms(lua: &Lua, cooldown: Option<(f64, f64, bool)>) -> u32 {
+    let Some((start, duration, true)) = cooldown.filter(|c| c.1 > 0.0) else {
+        return 0;
+    };
+    let left = start + duration - crate::script::clock::now(lua);
+    (left * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -649,32 +685,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // replay the sweep and its finish flash.
     g.set(
         "GetActionCooldown",
-        lua.create_function(|lua, action: u32| {
-            let now = crate::script::clock::now(lua);
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model app_data");
-            let (anchor, ui_now) = (model.clock_wall.get(), model.now);
-            let live =
-                super::read_live(|l| l.action_cooldown(action.wrapping_sub(1), anchor, ui_now))
-                    .flatten();
-            if let Some((start_ms, duration_ms, enabled)) = live {
-                return Ok((
-                    start_ms as f64 / 1000.0,
-                    f64::from(duration_ms) / 1000.0,
-                    i32::from(enabled),
-                ));
-            }
-            drop(model);
-            Ok(
-                match stand_in(lua, action).and_then(|(_, cooldown)| cooldown) {
-                    Some((start, duration, enabled)) if start + duration > now || !enabled => {
-                        (start, duration, i32::from(enabled))
-                    }
-                    _ => (0.0, 0.0, 1),
-                },
-            )
-        })?,
+        lua.create_function(|lua, action: u32| Ok(cooldown(lua, action)))?,
     )?;
 
     Ok(())

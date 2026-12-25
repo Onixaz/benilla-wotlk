@@ -400,7 +400,7 @@ fn an_armed_trail_commits_a_strip_to_the_effect_stream() {
             trail,
             Transform::default(),
             GlobalTransform::default(),
-            InheritedVisibility::VISIBLE,
+            Visibility::Inherited,
             benilla_world::model_fade::ParentModel(wearer),
         ))
         .id();
@@ -474,7 +474,7 @@ fn a_hidden_weapon_draws_nothing() {
         trail,
         Transform::default(),
         GlobalTransform::default(),
-        InheritedVisibility::HIDDEN,
+        Visibility::Hidden,
         benilla_world::model_fade::ParentModel(wearer),
     ));
     for _ in 0..6 {
@@ -528,7 +528,7 @@ fn an_indoor_wearers_committed_ambient_wins_over_the_scenes() {
                 trail,
                 Transform::default(),
                 GlobalTransform::default(),
-                InheritedVisibility::VISIBLE,
+                Visibility::Inherited,
                 benilla_world::model_fade::ParentModel(wearer),
             ))
             .id();

@@ -186,6 +186,127 @@ pub(super) fn ensure_font_region(
     Some(rh)
 }
 
+/// A ScrollingMessageFrame's line strings, as 12340's layout (`0x969fa0`) keeps them: a pool of
+/// FontStrings, one per line it has ever displayed at once, each linked to the frame as a shown
+/// ARTWORK region when first needed (`0x969b80`, `0x96a0c7`) and kept, so `GetRegions` lists the
+/// whole pool in link order. `None` for any other frame.
+///
+/// Each layout walks back from the anchored line, newest first, placing a line only if its whole
+/// height fits in what the frame has left, at its height over its scale (`0x96a03a`); the first
+/// always fits (`0x96a207`-`0x96a215`). A placed line's string takes its text and is shown, or
+/// hidden while the line has faded (`0x96a21a`-`0x96a237`); every string past the placed ones is
+/// hidden and keeps its last text (`0x96a290`). The frame's font holder ([`ensure_font_region`])
+/// is the frame's own font, not a region.
+pub(crate) struct LineStrings {
+    /// The FontString holding the frame's font, left out of the list.
+    pub(crate) font_holder: Option<crate::widget::RegionHandle>,
+}
+
+pub(crate) fn line_strings(lua: &mlua::Lua, fh: FrameHandle) -> Option<LineStrings> {
+    let is_smf = {
+        let model = crate::script::model_mut_of(lua);
+        matches!(
+            model.arena.frame(fh).map(|f| &f.kind_state),
+            Some(KindState::ScrollingMessage(_))
+        )
+    };
+    if !is_smf {
+        return None;
+    }
+    // The font holder first, so a pooled string is never taken for it.
+    let font_holder = ensure_font_region(lua, fh);
+    let mut model = crate::script::model_mut_of(lua);
+    let font = UiScript::message_frame_font(&model, fh);
+    let scale = model.arena.frame(fh).map_or(1.0, |f| f.effective_scale);
+    // The resolved rect is scaled and the font height is frame-local, as in the paint.
+    let height = model.resolved.get(&fh).map_or(0.0, |r| r.top - r.bottom);
+    let pitch = font.height.unwrap_or(14.0) * scale;
+    let gap = font.spacing * scale;
+    // (text, faded) per placed line, newest first.
+    let placed: Vec<(String, bool)> = {
+        let Some(KindState::ScrollingMessage(smf)) = model.arena.frame(fh).map(|f| &f.kind_state)
+        else {
+            return None;
+        };
+        let mut placed = Vec::new();
+        if pitch > 0.0 && height > 0.0 && !smf.lines.is_empty() {
+            let top_index = smf.lines.len().saturating_sub(1 + smf.scroll_offset);
+            let mut left = height;
+            for idx in (0..=top_index).rev() {
+                let line = &smf.lines[idx];
+                let rows = f32::from(line.rows.max(1));
+                let line_h = rows * pitch + rows * gap;
+                if line_h > left && !placed.is_empty() {
+                    break;
+                }
+                left -= line_h;
+                placed.push((line.text.clone(), line.alpha <= 0.0));
+            }
+        }
+        placed
+    };
+    let mut pool = match model.arena.frame(fh).map(|f| &f.kind_state) {
+        Some(KindState::ScrollingMessage(smf)) => smf.line_strings.clone(),
+        _ => Vec::new(),
+    };
+    // A pooled string the frame lost (a `SetParent` away) is replaced.
+    pool.retain(|&rh| {
+        model
+            .arena
+            .region(rh)
+            .is_some_and(|r| r.owner == fh && !r.detached)
+    });
+    while pool.len() < placed.len() {
+        let Some(rh) = model.arena.create_region(
+            fh,
+            crate::widget::RegionKind::FontString,
+            crate::order::DrawLayer::Artwork,
+            0,
+        ) else {
+            break;
+        };
+        model
+            .region_data
+            .insert(rh, crate::script::RegionData::default());
+        pool.push(rh);
+    }
+    for (i, &rh) in pool.iter().enumerate() {
+        let Some(d) = model.region_data.get_mut(&rh) else {
+            continue;
+        };
+        match placed.get(i) {
+            Some((text, faded)) => {
+                if d.text.as_deref() != Some(text.as_str()) {
+                    d.text = Some(text.clone());
+                }
+                d.hidden = *faded;
+            }
+            None => d.hidden = true,
+        }
+    }
+    if let Some(KindState::ScrollingMessage(smf)) =
+        model.arena.frame_mut(fh).map(|f| &mut f.kind_state)
+    {
+        if smf.line_strings != pool {
+            smf.line_strings = pool;
+        }
+    }
+    Some(LineStrings { font_holder })
+}
+
+/// Free a ScrollingMessageFrame's line strings, as `Clear` (`0x969960`) and `SetMaxLines`
+/// (`0x9698e0`) destroy the pool (`0x9694f0`): they leave its regions, and a held one is stale.
+pub(crate) fn free_line_strings(lua: &mlua::Lua, fh: FrameHandle) {
+    let mut model = crate::script::model_mut_of(lua);
+    let pool = match model.arena.frame_mut(fh).map(|f| &mut f.kind_state) {
+        Some(KindState::ScrollingMessage(smf)) => std::mem::take(&mut smf.line_strings),
+        _ => return,
+    };
+    for rh in pool {
+        crate::script::region::free_region(&mut model, rh);
+    }
+}
+
 impl UiScript {
     pub(super) fn message_frame_font(model: &Model, fh: FrameHandle) -> MessageFont {
         model

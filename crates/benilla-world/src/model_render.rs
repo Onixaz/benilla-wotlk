@@ -13,12 +13,12 @@ mod batch;
 pub mod lazy;
 pub mod park;
 mod sort;
-mod visibility;
+pub(crate) mod visibility;
 
 pub use batch::{
     BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, OffWorldBatch, SkyboxBatch,
 };
-pub use sort::{M2BatchSort, SortOrigin};
+pub use sort::{EffectKind, EffectSort, M2BatchSort, SortOrigin};
 pub use visibility::is_partial_alpha;
 
 /// Yards of transparent sort bias per authored batch step: a model's coplanar batches tie on one
@@ -62,6 +62,8 @@ pub struct MatKey {
     fog_policy: benilla_formats::FogPolicy,
     /// The batch samples the generated sphere-map coordinate, not its vertex UVs.
     env_map: bool,
+    /// The batch's shadow bits ([`shadow_markers`]).
+    shadow: u32,
     /// The static terrain-shade selector, fixed per placement.
     shade: ShadeSel,
     /// Authored batch index + 1 (0 = unordered): the transparent sort bias of every batch, and for
@@ -89,6 +91,8 @@ pub struct MatKey {
     /// The combiner's shader code and stage flags ([`Stage2::lanes`]), its stage-1 texture, and
     /// its stage-1 transform's address.
     stage2: Option<Stage2Key>,
+    /// The batch's constant alpha, as its bits.
+    batch_alpha: u32,
 }
 
 /// [`MatKey::stage2`]: the shader code, stage flags, stage-1 texture and stage-1 transform address.
@@ -135,9 +139,8 @@ pub enum ShadeSel {
     Matte,
     /// The base sits on MCSH-shadowed terrain: the reference's dim 0.5.
     Shaded,
-    /// An authored M2 light rig (the glue create booth): the SH probe in slot 0 of the material's
-    /// own light buffer, on the reference's `Model2.bls` curve, plus up to three nearest point
-    /// lights; no sun or MCSH.
+    /// An authored M2 light rig (the glue create booth): the probe in slot 0 of the material's own
+    /// light buffer, plus the four nearest point lights; no sun or MCSH.
     Rig,
 }
 
@@ -154,13 +157,19 @@ impl ShadeSel {
     }
 }
 
+/// A batch's constant alpha for its material ([`benilla_formats::AlphaAnim::material_alpha`]), 1
+/// where it has none.
+pub fn batch_alpha(anim: Option<&std::sync::Arc<benilla_formats::AlphaAnim>>) -> f32 {
+    anim.and_then(|a| a.material_alpha()).unwrap_or(1.0)
+}
+
 /// A material-dedup cache, one per model-spawning subsystem; entries expire by distance if swept.
 pub type MaterialCache = benilla_assets::SpatialCache<MatKey, Handle<WowModelMaterial>>;
 
 /// Build or fetch the deduped [`WowModelMaterial`] for one model batch. `fade_variant` marks the
 /// blend twin every fade rides, built with the source blend, never `Blend`: the twin always blends
 /// but its alpha test keys on the stored mode, so AlphaKey keeps its 224/255 cutout and Opaque has
-/// none.
+/// none. `batch_alpha` is the batch's constant alpha ([`batch_alpha`]).
 pub fn model_material(
     cache: &mut MaterialCache,
     materials: &mut Assets<WowModelMaterial>,
@@ -176,6 +185,7 @@ pub fn model_material(
     no_depth_test: bool,
     fog_policy: benilla_formats::FogPolicy,
     env_map: bool,
+    shadow: benilla_formats::ShadowRule,
     shade: ShadeSel,
     batch_order: u16,
     uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
@@ -188,8 +198,10 @@ pub fn model_material(
     light: &Buffer,
     instance: Option<Entity>,
     stage2: Option<Stage2<'_>>,
+    batch_alpha: f32,
 ) -> Handle<WowModelMaterial> {
     let lanes = stage2.map(Stage2::lanes);
+    let shadow = shadow_markers(shadow);
     let key = MatKey {
         light: light.id(),
         texture: texture.as_ref().map(Handle::id),
@@ -204,6 +216,7 @@ pub fn model_material(
         no_depth_test,
         fog_policy,
         env_map,
+        shadow,
         shade,
         batch_order,
         uv_anim: uv_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
@@ -226,6 +239,7 @@ pub fn model_material(
                     .map(|u| u as *const benilla_formats::StageUv as usize),
             )
         }),
+        batch_alpha: batch_alpha.to_bits(),
     };
     if let Some(h) = cache.fetch(&key) {
         return h;
@@ -296,28 +310,33 @@ pub fn model_material(
                     // framebuffer holds gamma as in the reference, 10 twin cutout (the source
                     // alpha-tests: 224/255 on the unfaded alpha; an Opaque source has no test), 12
                     // env map, 13 sky depth, 15 opaque fade (a faded single-stage Opaque batch
-                    // takes its alpha from the primary colour alone, `0x836600`).
-                    f32::from(
-                        u16::from(no_depth_write)
-                            | (u16::from(no_depth_test) << 1)
-                            | (u16::from(is_additive) << 2)
-                            | (u16::from(
-                                matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-                                    && !fade_variant
-                                    && !is_additive,
-                            ) << 3)
-                            | (u16::from(fog_policy as u8) << 4)
-                            | (u16::from(blend == ModelBlend::Mod) << 7)
-                            | (u16::from(blend == ModelBlend::Mod2x) << 8)
-                            | (u16::from(fade_variant && source_cutout) * TWIN_CUTOUT_MARKER)
-                            | (u16::from(env_map) * ENV_MAP_MARKER)
-                            | (u16::from(sky_depth) * SKY_DEPTH_MARKER)
-                            | (u16::from(opaque_fade_marker(
-                                blend,
-                                fade_variant,
-                                is_additive,
-                                stage2.is_some(),
-                            )) * OPAQUE_FADE_MARKER),
+                    // takes its alpha from the primary colour alone, `0x836600`), 16-18 takes no
+                    // shadow map, never casts, always casts ([`shadow_markers`]).
+                    marker_word(
+                        shadow
+                            | u32::from(
+                                u16::from(no_depth_write)
+                                    | (u16::from(no_depth_test) << 1)
+                                    | (u16::from(is_additive) << 2)
+                                    | (u16::from(
+                                        matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
+                                            && !fade_variant
+                                            && !is_additive,
+                                    ) << 3)
+                                    | (u16::from(fog_policy as u8) << 4)
+                                    | (u16::from(blend == ModelBlend::Mod) << 7)
+                                    | (u16::from(blend == ModelBlend::Mod2x) << 8)
+                                    | (u16::from(fade_variant && source_cutout)
+                                        * TWIN_CUTOUT_MARKER)
+                                    | (u16::from(env_map) * ENV_MAP_MARKER)
+                                    | (u16::from(sky_depth) * SKY_DEPTH_MARKER)
+                                    | (u16::from(opaque_fade_marker(
+                                        blend,
+                                        fade_variant,
+                                        is_additive,
+                                        stage2.is_some(),
+                                    )) * OPAQUE_FADE_MARKER),
+                            ),
                     ),
                     0.0,
                 ),
@@ -388,9 +407,11 @@ pub fn model_material(
                         1.0,
                     )
                 }),
-                combiner: lanes.map_or(Vec4::ZERO, |(code, flags)| {
-                    Vec4::new(code as f32, flags as f32, 0.0, 0.0)
-                }),
+                // z what the batch's constant alpha takes off, 0 = none.
+                combiner: {
+                    let (code, flags) = lanes.unwrap_or((0, 0));
+                    Vec4::new(code as f32, flags as f32, 1.0 - batch_alpha, 0.0)
+                },
                 // xy stage 1's offset at t = 0, the seed its table row is added to.
                 stage1: {
                     let uv1 =
@@ -435,6 +456,33 @@ pub(crate) const SKY_DEPTH_MARKER: u16 = 1 << 13;
 /// (`0x81fe90`, table `0xa453b0`), so the fragment outputs `obj_fade` alone. Fragment-only, not a
 /// `WowModelKey` axis.
 pub(crate) const OPAQUE_FADE_MARKER: u16 = 1 << 15;
+
+/// `clutter_fade.z` marker bit 16: the batch takes no shadow map ([`shadow_markers`]).
+pub(crate) const UNSHADED_MARKER: u32 = 1 << 16;
+
+/// `clutter_fade.z` marker bits 17 and 18: the batch never casts, or casts whatever its blend
+/// ([`benilla_formats::ShadowCast`]), read by `wow_model_shadow.wgsl`.
+pub(crate) const NEVER_CASTS_MARKER: u32 = 1 << 17;
+pub(crate) const ALWAYS_CASTS_MARKER: u32 = 1 << 18;
+
+/// The `clutter_fade.z` word as the material holds it: exact in an `f32` up to bit 23.
+pub(crate) fn marker_word(bits: u32) -> f32 {
+    debug_assert!(bits < 1 << 24);
+    bits as f32
+}
+
+/// A batch's shadow bits in `clutter_fade.z`. A lit batch takes the maps, an additive one like an
+/// opaque one, unless render flag `0x100` says not (`0x81f28f`); the shader reads whether it is lit.
+/// A multiply batch takes none: it draws unlit, and the light set-up that binds the maps skips it
+/// (`0x873d0d`).
+fn shadow_markers(rule: benilla_formats::ShadowRule) -> u32 {
+    (u32::from(rule.unshaded) * UNSHADED_MARKER)
+        | match rule.cast {
+            benilla_formats::ShadowCast::ByBlend => 0,
+            benilla_formats::ShadowCast::Never => NEVER_CASTS_MARKER,
+            benilla_formats::ShadowCast::Always => ALWAYS_CASTS_MARKER,
+        }
+}
 
 /// Whether a material carries [`OPAQUE_FADE_MARKER`]: single-stage `ModelBlend::Opaque` fade twin,
 /// not additive, with no two-stage combiner.
@@ -518,6 +566,7 @@ pub fn zfill_material(
         no_depth_test: false,
         fog_policy: benilla_formats::FogPolicy::Scene,
         env_map: false,
+        shadow: 0,
         shade: ShadeSel::Lit,
         batch_order: 0,
         uv_anim: None,
@@ -531,6 +580,7 @@ pub fn zfill_material(
         sky_depth: false,
         instance: None,
         stage2: None,
+        batch_alpha: 1.0f32.to_bits(),
     };
     if let Some(h) = cache.fetch(&key) {
         return h;
@@ -599,7 +649,7 @@ fn far_sort_bias(near: f32) -> f32 {
 
 /// The twin's `clutter_fade.z` word: [`FAR_SIDE_MARKER`] added, every other marker kept.
 fn far_markers(z: f32) -> f32 {
-    f32::from(z as u16 | FAR_SIDE_MARKER)
+    marker_word(z as u32 | u32::from(FAR_SIDE_MARKER))
 }
 
 /// The live far twins, by near id and back. The handles are strong: a pair lives until
@@ -610,7 +660,40 @@ pub struct FarSideTwins {
         bevy::platform::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
     to_near:
         bevy::platform::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
+    /// The copies that hold a waterline of their own ([`waterline_copy_of`]), by source and word,
+    /// and each one's source.
+    to_waterline: bevy::platform::collections::HashMap<WaterlineKey, Handle<WowModelMaterial>>,
+    from_waterline:
+        bevy::platform::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
 }
+
+/// A source material and the waterline word's bits.
+type WaterlineKey = (AssetId<WowModelMaterial>, [u32; 2]);
+
+fn waterline_key(
+    source: AssetId<WowModelMaterial>,
+    word: crate::straddle::ClipWord,
+) -> WaterlineKey {
+    (source, word.map(f32::to_bits))
+}
+
+/// `source` clipped at `word`: the straddle split of a batch with no rig slot, whose word no table
+/// row holds. It rides the clutter lane's fade depths, unread off clutter.
+fn waterline_copy_of(
+    source: &WowModelMaterial,
+    word: crate::straddle::ClipWord,
+) -> WowModelMaterial {
+    let mut copy = source.clone();
+    copy.extension.clutter_fade.x = word[1];
+    copy.extension.clutter_fade.y = word[0];
+    copy
+}
+
+/// On a straddling batch with no rig slot: the waterline its material holds. The Visibility
+/// authority composes it into its pick, as it does [`FarSideOfWater`].
+#[derive(Component, Clone, Copy, PartialEq)]
+#[component(storage = "SparseSet")]
+pub(crate) struct WaterlineClip(crate::straddle::ClipWord);
 
 impl FarSideTwins {
     /// The live far twin of `near`; a miss means it is not built yet, and the caller keeps `near`.
@@ -621,12 +704,26 @@ impl FarSideTwins {
         self.to_far.get(&near.id())
     }
 
-    /// The near identity of a far twin, for the mat-anim registry, which keys by near id.
+    /// The near identity of a far twin or a waterline copy, for the mat-anim registry, which keys
+    /// by near id.
     pub(crate) fn near_of(
         &self,
         id: AssetId<WowModelMaterial>,
     ) -> Option<AssetId<WowModelMaterial>> {
-        self.to_near.get(&id).map(bevy::asset::Handle::id)
+        let near = self.to_near.get(&id).map(Handle::id);
+        self.from_waterline
+            .get(&near.unwrap_or(id))
+            .map(Handle::id)
+            .or(near)
+    }
+
+    /// The live copy of `source` that holds `clip`'s waterline; a miss means it is not built yet.
+    pub(crate) fn waterline_of(
+        &self,
+        source: &Handle<WowModelMaterial>,
+        clip: &WaterlineClip,
+    ) -> Option<&Handle<WowModelMaterial>> {
+        self.to_waterline.get(&waterline_key(source.id(), clip.0))
     }
 }
 
@@ -656,7 +753,9 @@ const GC_DEADLINE_SECS: f32 = 2.0;
 /// Swap each transparent M2 batch onto or off its far-side twin: the reference draws a model's
 /// transparents on the eye's far side before the water pass, split per model, and every batch
 /// carries its model's transform. An instance inside the `±r` band draws on both sides, clipped at
-/// the waterline (`M2UseClipPlanes`, [`crate::straddle`]); WMO translucents never classify. Only
+/// the waterline (`M2UseClipPlanes`, [`crate::straddle`]), and so does a batch with no rig slot (a
+/// placed doodad's) by its own bound, which clips to the same pixels; WMO translucents never
+/// classify. Only
 /// changed batches re-classify; the eye crossing the surface or surfaces streaming walk them all.
 #[allow(clippy::type_complexity)]
 pub(crate) fn classify_water_side(
@@ -685,6 +784,9 @@ pub(crate) fn classify_water_side(
                 Has<FarSideOfWater>,
                 Option<&MeshTag>,
                 Has<crate::straddle::StraddlesWater>,
+                Option<&bevy::camera::primitives::Aabb>,
+                Has<crate::model_fade::FadeMaterials>,
+                Option<&WaterlineClip>,
             ),
             // A straddle twin is the classification's output, never its input.
             Without<crate::straddle::StraddleTwinOf>,
@@ -723,11 +825,29 @@ pub(crate) fn classify_water_side(
     let edited: Vec<AssetId<WowModelMaterial>> = near_edits
         .read()
         .filter_map(|ev| match ev {
-            AssetEvent::Modified { id } if twins.to_far.contains_key(id) => Some(*id),
+            AssetEvent::Modified { id }
+                if twins.to_far.contains_key(id)
+                    || twins.to_waterline.keys().any(|(source, _)| source == id) =>
+            {
+                Some(*id)
+            }
             _ => None,
         })
         .collect();
     for id in edited {
+        if let Some(near) = materials.get(id).cloned() {
+            // A copy's own far twin follows by the event this write sends.
+            for ((source, word), copy) in &twins.to_waterline {
+                if *source == id {
+                    materials
+                        .insert(
+                            copy.id(),
+                            waterline_copy_of(&near, word.map(f32::from_bits)),
+                        )
+                        .expect("a waterline copy's slot is strongly held");
+                }
+            }
+        }
         if let (Some(near), Some(far)) = (materials.get(id).cloned(), twins.to_far.get(&id)) {
             let far = far.id();
             // Cannot fail: `to_far` holds the twin's strong handle.
@@ -780,6 +900,16 @@ pub(crate) fn classify_water_side(
                 }
             }
         }
+        if twins.to_waterline.values().any(|h| !used.contains(&h.id())) {
+            let twins = &mut *twins;
+            twins.to_waterline.retain(|_, h| {
+                let live = used.contains(&h.id());
+                if !live {
+                    twins.from_waterline.remove(&h.id());
+                }
+                live
+            });
+        }
     } else {
         // Only the changed set; an entity dirty on two legs classifies twice, the second a no-op.
         let handle_dirty: Vec<Entity> = set.p0().iter().chain(unparked.read()).collect();
@@ -821,7 +951,8 @@ pub(crate) fn classify_water_side(
 }
 
 /// One candidate batch for [`classify_part`]: entity, transform, layers, handle, whether the
-/// Visibility authority owns the handle, marked far, tag (the straddle slot), marked straddling.
+/// Visibility authority owns the handle, marked far, tag (the straddle slot), marked straddling,
+/// bound, whether a fade can write the handle, and the waterline its material holds.
 type PartItem<'a> = (
     Entity,
     &'a GlobalTransform,
@@ -831,10 +962,55 @@ type PartItem<'a> = (
     bool,
     Option<&'a MeshTag>,
     bool,
+    Option<&'a bevy::camera::primitives::Aabb>,
+    bool,
+    Option<&'a WaterlineClip>,
 );
 
-/// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
-/// reactive path passes `None`.
+/// Gives each parked batch the model walk left to the draws its mesh for this frame's fill, the draw
+/// reading the flag and the alpha as it draws (`0x821c7f`, `0x821ea3`-`0x821efd`), on the side of
+/// the water it stands on, which [`classify_water_side`] passes over while it is parked.
+#[allow(clippy::type_complexity)] // `PartItem`'s query
+pub(crate) fn take_up_shown(
+    mut shown: ResMut<crate::scene_draw::ShownParts>,
+    interleave: crate::particles::WaterInterleave,
+    clips: Res<crate::straddle::WaterClips>,
+    mut twins: ResMut<FarSideTwins>,
+    mut materials: ResMut<Assets<WowModelMaterial>>,
+    mut commands: Commands,
+    mut parts: Query<
+        (
+            Entity,
+            &GlobalTransform,
+            Option<&bevy::camera::visibility::RenderLayers>,
+            &mut MeshMaterial3d<WowModelMaterial>,
+            Has<crate::model_fade::DoodadFade>,
+            Has<FarSideOfWater>,
+            Option<&MeshTag>,
+            Has<crate::straddle::StraddlesWater>,
+            Option<&bevy::camera::primitives::Aabb>,
+            Has<crate::model_fade::FadeMaterials>,
+            Option<&WaterlineClip>,
+        ),
+        Without<crate::straddle::StraddleTwinOf>,
+    >,
+) {
+    for batch in shown.unparked() {
+        if let Ok(item) = parts.get_mut(batch) {
+            classify_part(
+                &interleave,
+                &clips,
+                &mut twins,
+                &mut materials,
+                &mut commands,
+                None,
+                item,
+            );
+        }
+        commands.entity(batch).queue_silenced(park::take_up_mesh);
+    }
+}
+
 /// The billboard cards [`classify_water_side`] re-classifies: a card moves with its owner
 /// (`BillboardCard::re_place`, a card write) or along its own translation track; its scale pulse
 /// changes the transform without moving it, and re-classifies nothing.
@@ -880,6 +1056,8 @@ impl CardMoves<'_, '_> {
     }
 }
 
+/// Classify one batch. `used` collects the live near identities for the twin GC's mark; the
+/// reactive path passes `None`.
 fn classify_part(
     interleave: &crate::particles::WaterInterleave,
     clips: &crate::straddle::WaterClips,
@@ -889,7 +1067,7 @@ fn classify_part(
     materials: &mut Assets<WowModelMaterial>,
     commands: &mut Commands,
     used: Option<&mut std::collections::HashSet<AssetId<WowModelMaterial>>>,
-    (entity, gt, layers, mut mat, authority_owned, marked, tag, straddling): PartItem<'_>,
+    (entity, gt, layers, mut mat, authority_owned, marked, tag, straddling, bound, fades, clip): PartItem<'_>,
 ) {
     use bevy::camera::visibility::RenderLayers;
     // A booth-layered batch has its own camera and scene, with no world water.
@@ -897,6 +1075,17 @@ fn classify_part(
         return;
     }
     let cur = mat.0.id();
+    // A batch with no rig slot has no row to hold its waterline: its own bound decides, and its
+    // material holds the word. One a fade writes keeps its slot's word or none.
+    let slotless =
+        bound.filter(|_| !fades && tag.is_none_or(|t| crate::mesh_tag::rig_of(t.0) == 0));
+    let sphere = slotless.map(|b| {
+        (
+            gt.transform_point(Vec3::from(b.center)),
+            gt.affine().matrix3.x_axis.length() * Vec3::from(b.half_extents).length(),
+        )
+    });
+    let point = sphere.map_or(gt.translation(), |(centre, _)| centre);
     // The dry fast path for the reactive walk: a near-side part that does not straddle, over no
     // loaded surface and under a dry eye, stays near whatever its material, so none of the
     // verdict below can move.
@@ -906,7 +1095,7 @@ fn classify_part(
         && !straddling
         && !tag.is_some_and(|t| clips.straddles(crate::mesh_tag::rig_of(t.0)))
         && !twins.to_near.contains_key(&cur)
-        && interleave.dry_at(gt.translation())
+        && interleave.dry_at(point)
     {
         return;
     }
@@ -914,6 +1103,12 @@ fn classify_part(
         Some(n) => (n.clone(), true),
         None => (mat.0.clone(), false),
     };
+    // The batch's own material, under a waterline copy it draws now.
+    let near = twins
+        .from_waterline
+        .get(&near.id())
+        .cloned()
+        .unwrap_or(near);
     // The current verdict: the marker, or the handle for the batches this system swaps itself.
     let far_now = marked || swapped;
     let qualifies = match materials.get(near.id()) {
@@ -921,7 +1116,7 @@ fn classify_part(
             matches!(m.base.alpha_mode, AlphaMode::Blend)
                 && m.extension.model_flags.x <= 0.5
                 // A WMO skybox sits at the eye and the far depth, on no side of the water plane.
-                && (m.extension.clutter_fade.z as u16) & SKY_DEPTH_MARKER == 0
+                && (m.extension.clutter_fade.z as u32) & u32::from(SKY_DEPTH_MARKER) == 0
         }
         None => false,
     };
@@ -935,14 +1130,40 @@ fn classify_part(
                 .entity(entity)
                 .remove::<crate::straddle::StraddlesWater>();
         }
+        if clip.is_some() {
+            commands.entity(entity).remove::<WaterlineClip>();
+        }
         return;
     }
+    // The waterline word of a batch with no slot, in the band its bound's sphere spans.
+    let word = sphere.and_then(|(centre, r)| {
+        let d = crate::particles::water_height(interleave, Some(entity), centre)?;
+        let near_side = if interleave.eye_submerged() {
+            -1.0
+        } else {
+            1.0
+        };
+        crate::straddle::straddles(d, r, straddling).then_some([centre.y - d, near_side])
+    });
+    let source = near;
+    let near = match word {
+        Some(word) => waterline_copy(twins, materials, &source, word),
+        None => source.clone(),
+    };
+    if clip.map(|c| c.0) != word {
+        match word {
+            Some(word) => commands.entity(entity).insert(WaterlineClip(word)),
+            None => commands.entity(entity).remove::<WaterlineClip>(),
+        };
+    }
     if let Some(used) = used {
+        used.insert(source.id());
         used.insert(near.id());
     }
     // A straddler keeps its near identity, clipped to the eye's half, and `sync_straddle_twins`
     // hangs its far twin beside it; the verdict is the word the clip itself reads.
-    let straddles = tag.is_some_and(|t| clips.straddles(crate::mesh_tag::rig_of(t.0)));
+    let straddles =
+        word.is_some() || tag.is_some_and(|t| clips.straddles(crate::mesh_tag::rig_of(t.0)));
     if straddles != straddling {
         trace_side(
             if straddles { "straddle" } else { "unstraddle" },
@@ -963,9 +1184,12 @@ fn classify_part(
         // Built here, where the store is writable; the twin sync only reads the map.
         far_twin(twins, materials, &near);
     }
-    let far = !straddles
-        && crate::particles::far_side_of_water(interleave, Some(entity), gt.translation());
+    let far = !straddles && crate::particles::far_side_of_water(interleave, Some(entity), point);
     if far == far_now {
+        // On or off a waterline copy, on the near side.
+        if !far && !authority_owned && mat.0 != near {
+            mat.0 = near;
+        }
         return;
     }
     trace_side(if far { "far-side" } else { "near-side" }, entity, gt);
@@ -982,6 +1206,25 @@ fn classify_part(
             mat.0 = near;
         }
     }
+}
+
+/// The copy of `source` that holds `word`, built on first ask; `source` must be live, as
+/// `qualifies` proved.
+fn waterline_copy(
+    twins: &mut ResMut<FarSideTwins>,
+    materials: &mut Assets<WowModelMaterial>,
+    source: &Handle<WowModelMaterial>,
+    word: crate::straddle::ClipWord,
+) -> Handle<WowModelMaterial> {
+    let key = waterline_key(source.id(), word);
+    if let Some(h) = twins.to_waterline.get(&key) {
+        return h.clone();
+    }
+    let copy = waterline_copy_of(materials.get(source.id()).unwrap(), word);
+    let h = materials.add(copy);
+    twins.to_waterline.insert(key, h.clone());
+    twins.from_waterline.insert(h.id(), source.clone());
+    h
 }
 
 /// The far twin of `near`, built on first ask; `near` must be live, as `qualifies` proved.
@@ -1018,42 +1261,46 @@ fn trace_side(what: &str, entity: Entity, gt: &GlobalTransform) {
 /// Replace the fog-policy bits (4-6) of a packed `clutter_fade.z` word, keeping every other
 /// marker; the mask lives beside the packer so no caller masks the word by hand.
 pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
-    f32::from((z as u16 & !(7 << 4)) | ((policy as u16) << 4))
+    marker_word((z as u32 & !(7 << 4)) | ((policy as u32) << 4))
 }
 
 /// The model-render lane's registrations.
 pub fn plugin(app: &mut App) {
     sort::plugin(app);
-    // Before `ModelVisSet`, so the authority's pick sees this frame's side, and after the fade
-    // resolve. The self feather is unordered: it composes the same marker and can lag one frame
-    // as the eye crosses the surface.
+    app.init_resource::<crate::scene_draw::ShownParts>();
+    app.init_resource::<crate::ext_shadow::EntityCasts>();
+    // The scene render's animate (`0x821a20` at `0x79ac13`): before the visibility authority, so
+    // its pick sees this frame's side, after the fade resolve, and after the batch's sampled
+    // colour alpha so the authority skips on this frame's composed product (`0x821ea3`-`0x821efd`).
+    // The self feather composes the same marker and can lag one frame as the eye crosses the
+    // surface; the liquid verdict is decided in the world update ahead of it.
+    app.configure_sets(
+        PostUpdate,
+        ModelVisSet
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::schedule::ModelAlphaComposeSet),
+    )
+    .configure_sets(
+        PostUpdate,
+        crate::schedule::ModelAlphaComposeSet
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::doodad_anim::sample_mat_anim),
+    );
     app.init_resource::<FarSideTwins>().add_systems(
-        Update,
+        PostUpdate,
         classify_water_side
-            .after(crate::liquid::SubmersionVerdict)
-            .after(crate::model_fade::apply_render_fade)
-            .before(crate::model_render::ModelVisSet)
-            // The world at the camera (`0x7831a0` at `0x4faadf`).
-            .in_set(crate::schedule::WorldWork::Update),
+            .in_set(crate::schedule::ModelAlphaSet)
+            .after(crate::schedule::ModelAlphaComposeSet)
+            .before(ModelVisSet),
     );
-    // The model-`Visibility` authority, the one writer, after the portal PVS it reads.
-    app.add_systems(
-        Update,
-        visibility::apply_model_visibility
-            .after(crate::wmo_portal::WmoPvsSet)
-            .in_set(ModelVisSet)
-            // The shade's election of drawn roots reads the verdict.
-            .before(crate::entity_shade::detect_shade_reclaims),
-    );
-    // `WOW_VIS_TRACE=<label>` traces one model's placements.
-    if let Some(trace) = visibility::VisTrace::from_env() {
-        app.insert_resource(trace);
-    }
+    // The model-`Visibility` authority, the one writer, after the batch-alpha writers: it skips
+    // a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`); the portal PVS it
+    // reads is decided in the world update ahead of the scene.
     app.add_systems(
         PostUpdate,
-        visibility::trace_model_visibility
-            // An instrument with no 12340 counterpart, with the render that reads the cull.
-            .in_set(crate::schedule::WorldWork::Render),
+        (visibility::apply_model_visibility, take_up_shown)
+            .chain()
+            .in_set(ModelVisSet),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.
     app.init_resource::<ModelMaterials>().add_systems(
@@ -1063,25 +1310,33 @@ pub fn plugin(app: &mut App) {
             .chain()
             .in_set(crate::schedule::WorldWork::Update),
     );
-    // A material becomes an asset the frame something visible binds it: before the store
-    // publishes its queued `Added` event and before `VisibilityPropagate` clears what it reads.
+    // A material becomes an asset the frame something visible binds it, after the scene animate's
+    // batch-alpha writers that can move a part onto its blend twin (`ModelAlphaSet`): before the
+    // store publishes its queued `Added` event and before the views' fill moves what it
+    // reads, so a twin first bound in the animate draws on that frame.
     app.add_systems(
         PostUpdate,
         lazy::realize_bound
-            // Model streaming, no 12340 counterpart: where the objects' display (`0x4d4b30`) and
-            // the world's update (`0x7831a0`) read their models.
-            .in_set(crate::schedule::WorldWork::Update)
+            // Model streaming, no 12340 counterpart: the realized material is the one the
+            // scene's draws bind.
+            .in_set(crate::schedule::WorldWork::Scene)
+            .after(crate::schedule::ModelAlphaSet)
             .before(bevy::asset::AssetEventSystems)
-            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            .before(crate::scene_draw::ViewFill),
     );
-    // A long-hidden streamed part puts its `Mesh3d` down, on last frame's propagated verdict.
+    // A long-hidden streamed part puts its `Mesh3d` down, and one its body's cull keeps again takes
+    // it up for this frame's walk and draw.
     if park::enabled() {
         app.add_systems(
-            Update,
+            PostUpdate,
             park::park_hidden_parts
-                .after(ModelVisSet)
-                // The world at the camera (`0x7831a0` at `0x4faadf`).
-                .in_set(crate::schedule::WorldWork::Update),
+                // Between the scene's culls, which the time advance follows, and the animate's
+                // batch walk (`0x81c9c0` at `0x79ac08`, `0x821a20` at `0x79ac13`).
+                .in_set(crate::schedule::WorldWork::Scene)
+                .after(crate::schedule::SceneModels)
+                .after(bevy::app::AnimationSystems)
+                .before(crate::schedule::ModelAlphaSet)
+                .before(crate::doodad_anim::sample_mat_anim),
         );
     }
 }
@@ -1145,9 +1400,36 @@ pub struct ForcedProjection;
 
 /// A spawned model submesh's subsystem and blend layer, which the panel toggles on.
 #[derive(Component, Clone, Copy)]
+#[require(crate::scene_list::SceneKept)]
+#[component(on_add = crate::scene_draw::part_lands)]
 pub struct ModelPart {
     pub kind: ModelKind,
     pub blend: ModelBlend,
+}
+
+/// A base model's batch, not an attached model's: its unit root and the model flag `0x4000` the
+/// unit pre-animate copies `UNIT_FIELD_FLAGS_2` bit `0x2` into (`0x73e3e1`-`0x73e3fe`), which the
+/// scene's draw walk tests to skip the model's batches (`0x821c7f`-`0x821c86`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseModelPart {
+    /// The unit root whose `UNIT_FIELD_FLAGS_2` drives the flag.
+    pub unit: Entity,
+    /// The model flag `0x4000`: the visibility authority skips the batch.
+    pub hidden: bool,
+}
+
+/// The unit visibility check's result (`0x730f30`): the base model's flag `0x4000` is set and no
+/// attached model shows (`0x730fa4`-`0x730fd9`), keeping the unit out of the model list
+/// (`0x4f8d57`-`0x4f8e32`, the hit test) and its base model out of the particle list
+/// (`0x4f8e7e`-`0x4f8e8c`, `0x828f05`). With a mount model the handoff writes the world model's
+/// bits from that result (`0x731027`-`0x731082`) and clears hidden (`0x73106a`, `0x731085`).
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[component(storage = "SparseSet")]
+pub struct UnitModelHidden {
+    /// Out of the model list (`0x4f8d57`-`0x4f8e32`).
+    pub hidden: bool,
+    /// The world model's particle-list bit is clear (`0x828f05`).
+    pub particles_off: bool,
 }
 
 /// Why the streamer left this submesh on the entity path, one static label per batch for the
@@ -1157,8 +1439,8 @@ pub struct ModelPart {
 #[component(storage = "SparseSet")]
 pub struct EntityPathWhy(pub &'static str);
 
-/// The model-`Visibility` authority's set, and the ground shade that reads its verdict; the
-/// first-person self hide runs after it and wins.
+/// The model-`Visibility` authority's set: the batch-alpha writers compose before it, and it
+/// skips a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelVisSet;
 
@@ -1208,6 +1490,86 @@ mod tests {
 
     use super::replace_fog_policy;
     use benilla_formats::FogPolicy;
+
+    /// A store whose ids no other test's store hands out: built materials park in one table for the
+    /// whole process, by id ([`super::lazy`]), so a test that reads its own back must not share them.
+    fn materials_with_own_ids() -> bevy::prelude::Assets<benilla_assets::materials::WowModelMaterial>
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STORES: AtomicUsize = AtomicUsize::new(1);
+        let materials = bevy::prelude::Assets::default();
+        for _ in 0..STORES.fetch_add(1, Ordering::Relaxed) * 4096 {
+            materials.reserve_handle();
+        }
+        materials
+    }
+
+    /// `Mage_DeepFreeze.M2`'s ice is opaque with flag 0x10: 12340 writes no depth for it while it
+    /// fades either (`0x820047`), and the depth prime alone writes whatever its batch.
+    #[test]
+    fn a_fade_twin_keeps_its_batchs_depth_write() {
+        use benilla_assets::materials::{WowModelKey, WowModelMaterial};
+        use benilla_formats::{FogPolicy, ModelBlend};
+        use bevy::prelude::Assets;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("fade-twin-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = materials_with_own_ids();
+        let writes = |materials: &Assets<WowModelMaterial>, h: &super::Handle<WowModelMaterial>| {
+            super::lazy::with_material(materials, h.id(), |m| WowModelKey::from(m).writes_depth())
+                .expect("built")
+        };
+        for blend in [ModelBlend::Opaque, ModelBlend::AlphaTest] {
+            for no_depth_write in [false, true] {
+                for fade in [false, true] {
+                    let h = super::model_material(
+                        &mut cache,
+                        &mut materials,
+                        None,
+                        blend,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        fade,
+                        no_depth_write,
+                        false,
+                        FogPolicy::Scene,
+                        false,
+                        benilla_formats::ShadowRule::default(),
+                        super::ShadeSel::Lit,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        None,
+                        false,
+                        &light,
+                        None,
+                        None,
+                        1.0,
+                    );
+                    assert_eq!(
+                        writes(&materials, &h),
+                        !no_depth_write,
+                        "{blend:?} flagged {no_depth_write} fading {fade}"
+                    );
+                }
+            }
+        }
+        let prime = super::zfill_material(&mut cache, &mut materials, None, false, false, &light);
+        assert!(writes(&materials, &prime));
+    }
 
     #[test]
     fn replace_fog_policy_preserves_pipeline_markers() {
@@ -1347,6 +1709,115 @@ mod tests {
         );
     }
 
+    /// A dead sea monster's fin: a see-through batch with no rig slot, across its water plane, draws
+    /// on both sides of the water, each copy with the waterline and its own half (`0x821d6a`-
+    /// `0x821da9`); wholly on one side it draws there alone, on its own material.
+    #[test]
+    fn a_batch_with_no_rig_slot_splits_at_the_waterline() {
+        use bevy::asset::AssetPlugin;
+        use bevy::camera::primitives::Aabb;
+        use bevy::prelude::*;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("waterline-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<super::WowModelMaterial>()
+            .init_resource::<super::FarSideTwins>()
+            .init_resource::<crate::liquid::WaterIndex>()
+            .init_resource::<crate::liquid::Underwater>()
+            .init_resource::<crate::straddle::WaterClips>()
+            .add_systems(
+                Update,
+                (
+                    crate::liquid::maintain_water_index,
+                    super::classify_water_side,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn(crate::liquid::WaterChunkInfo::new(
+            crate::liquid::LiquidSource::AdtChunk,
+            benilla_formats::LiquidKind::Still,
+            [2, 2],
+            [[-50.0, -50.0], [50.0, -50.0], [-50.0, 50.0], [50.0, 50.0]]
+                .map(|[x, y]| [x, y, 7.0])
+                .to_vec(),
+            vec![true],
+        ));
+        let own = {
+            let mut materials = app
+                .world_mut()
+                .resource_mut::<Assets<super::WowModelMaterial>>();
+            // Any blended material will do; the depth prime has the fewest inputs.
+            let own = super::zfill_material(
+                &mut super::MaterialCache::default(),
+                &mut materials,
+                None,
+                false,
+                false,
+                &light,
+            );
+            super::lazy::realize(&mut materials, own.id());
+            own
+        };
+        // The model's origin stays under the surface; the batch's bound is what moves.
+        let part = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                MeshMaterial3d(own.clone()),
+                bevy::mesh::MeshTag(0),
+                Aabb::from_min_max(Vec3::new(-1.0, 6.0, -1.0), Vec3::new(1.0, 9.0, 1.0)),
+            ))
+            .id();
+        let see = |app: &mut App, low: f32| {
+            let b = Aabb::from_min_max(Vec3::new(-1.0, low, -1.0), Vec3::new(1.0, low + 3.0, 1.0));
+            app.world_mut().entity_mut(part).insert(b);
+            app.world_mut()
+                .get_mut::<GlobalTransform>(part)
+                .unwrap()
+                .set_changed();
+            app.update();
+            let e = app.world().entity(part);
+            let drawn = e
+                .get::<MeshMaterial3d<super::WowModelMaterial>>()
+                .unwrap()
+                .0
+                .clone();
+            (
+                drawn,
+                e.contains::<crate::straddle::StraddlesWater>(),
+                e.contains::<super::FarSideOfWater>(),
+            )
+        };
+        let (drawn, split, far) = see(&mut app, 6.0);
+        assert!(split && !far, "across the plane: both lists");
+        assert_ne!(drawn, own);
+        let twins = app.world().resource::<super::FarSideTwins>();
+        let materials = app.world().resource::<Assets<super::WowModelMaterial>>();
+        let word = |h: &Handle<super::WowModelMaterial>| {
+            let f = materials.get(h).expect("live").extension.clutter_fade;
+            (f.x, f.y, f.z as u16 & super::FAR_SIDE_MARKER != 0)
+        };
+        assert_eq!(word(&drawn), (1.0, 7.0, false), "the near half, above");
+        let far_half = twins.far_of(&drawn).expect("built");
+        assert_eq!(word(far_half), (1.0, 7.0, true), "the far half, below");
+        assert_eq!(twins.near_of(far_half.id()), Some(own.id()));
+        assert_eq!(twins.near_of(drawn.id()), Some(own.id()));
+
+        assert_eq!(see(&mut app, 20.0), (own.clone(), false, false), "above");
+        let (drawn, split, far) = see(&mut app, -20.0);
+        assert!(!split && far, "below: the far list alone");
+        let twins = app.world().resource::<super::FarSideTwins>();
+        assert_eq!(twins.far_of(&own), Some(&drawn));
+    }
+
     #[test]
     fn far_twin_keeps_the_source_identity_one_rung_down() {
         assert_eq!(
@@ -1374,23 +1845,102 @@ mod tests {
             crate::sky_order::FAR_SIDE_BIAS as i32 + super::ZFILL_SORT_BIAS as i32,
             "the zfill far key stays put — the pull is sub-integer"
         );
-        let src = super::ZFILL_MARKER | super::TWIN_CUTOUT_MARKER | (3 << 4);
-        let z = super::far_markers(f32::from(src)) as u16;
-        assert_ne!(z & super::FAR_SIDE_MARKER, 0, "the sort-only pipeline bit");
+        let far = u32::from(super::FAR_SIDE_MARKER);
+        let src = u32::from(super::ZFILL_MARKER | super::TWIN_CUTOUT_MARKER | (3 << 4))
+            | super::UNSHADED_MARKER;
+        let z = super::far_markers(super::marker_word(src)) as u32;
+        assert_ne!(z & far, 0, "the sort-only pipeline bit");
+        assert_eq!(z & !far, src, "every other marker preserved");
+        // The marker word stays f32-exact with every bit up to `ALWAYS_CASTS_MARKER` set.
+        let all = (super::ALWAYS_CASTS_MARKER << 1) - 1;
+        assert_eq!(super::marker_word(all) as u32, all);
         assert_eq!(
-            z & !super::FAR_SIDE_MARKER,
-            src,
-            "every other marker preserved"
+            super::replace_fog_policy(super::marker_word(all), benilla_formats::FogPolicy::Off)
+                as u32
+                | 7 << 4,
+            all,
+            "relighting for off-world booths preserves the markers past the fog policy"
         );
-        // The marker word stays f32-exact with every bit up to `OPAQUE_FADE_MARKER` set.
-        let all = src | super::FAR_SIDE_MARKER | super::OPAQUE_FADE_MARKER | 0x0f;
-        assert_eq!(f32::from(all) as u16, all);
-        assert_eq!(
-            super::replace_fog_policy(f32::from(all), benilla_formats::FogPolicy::Off) as u16
-                & super::OPAQUE_FADE_MARKER,
-            super::OPAQUE_FADE_MARKER,
-            "relighting for off-world booths preserves OPAQUE_FADE_MARKER"
-        );
+    }
+
+    /// A lit batch takes the shadow maps, an additive one too, unless flagged `0x100`
+    /// (`0x81f282`-`0x81f2b5`); an unlit one and a multiply one take none. The shader reads the
+    /// marker and the unlit flag together.
+    #[test]
+    fn a_batch_takes_shadow_by_its_flags_and_not_for_adding() {
+        use super::{ModelBlend, ShadeSel, UNSHADED_MARKER};
+        use benilla_formats::ShadowRule;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow-marker-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = materials_with_own_ids();
+        for (blend, additive, lit) in [
+            (ModelBlend::Opaque, false, true),
+            (ModelBlend::AlphaTest, false, true),
+            (ModelBlend::Blend, false, true),
+            (ModelBlend::Blend, true, true),
+            (ModelBlend::Mod, false, false),
+            (ModelBlend::Mod2x, false, false),
+        ] {
+            for fade in [false, true] {
+                for (unlit, unshaded) in [(false, false), (true, false), (false, true)] {
+                    let h = super::model_material(
+                        &mut cache,
+                        &mut materials,
+                        None,
+                        blend,
+                        false,
+                        false,
+                        false,
+                        unlit,
+                        additive,
+                        fade,
+                        false,
+                        false,
+                        FogPolicy::Scene,
+                        false,
+                        ShadowRule {
+                            unshaded,
+                            ..Default::default()
+                        },
+                        ShadeSel::Lit,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        None,
+                        false,
+                        &light,
+                        None,
+                        None,
+                        1.0,
+                    );
+                    let takes = super::lazy::with_material(&materials, h.id(), |m| {
+                        m.extension.model_flags.w < 0.5
+                            && m.extension.clutter_fade.z as u32 & UNSHADED_MARKER == 0
+                    })
+                    .expect("built");
+                    assert_eq!(
+                        takes,
+                        lit && !unlit && !unshaded,
+                        "{blend:?} additive {additive} fading {fade} unlit {unlit}"
+                    );
+                }
+            }
+        }
+        let shader = include_str!("../../benilla-assets/src/shaders/wow_model.wgsl");
+        assert!(shader.contains(&format!(
+            "if (!is_emissive && (u32(m.clutter_fade.z) & {UNSHADED_MARKER}u) == 0u) {{"
+        )));
     }
 
     /// Only a single-stage `ModelBlend::Opaque` fade twin carries the marker (`0x836600`): a steady

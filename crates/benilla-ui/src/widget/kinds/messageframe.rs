@@ -73,6 +73,10 @@ pub struct ScrollingMessageState {
     /// `SetInsertMode`, `+0x344`, BOTTOM from the constructor: which edge the newest line hangs
     /// off.
     pub insert_mode: InsertMode,
+    /// The line strings, newest placed line first: regions of the frame that stand for its
+    /// displayed lines, made as the displayed count first needs them and kept until `Clear` or
+    /// `SetMaxLines`. They draw nothing: the lines are painted from [`Self::lines`].
+    pub line_strings: Vec<super::super::RegionHandle>,
 }
 
 impl Default for ScrollingMessageState {
@@ -90,6 +94,7 @@ impl Default for ScrollingMessageState {
             hyperlinks_enabled: true,
             head: -1,
             insert_mode: InsertMode::Bottom,
+            line_strings: Vec::new(),
         }
     }
 }

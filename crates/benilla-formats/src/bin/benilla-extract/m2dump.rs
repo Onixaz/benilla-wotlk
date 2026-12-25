@@ -358,15 +358,18 @@ fn print_m2anim_summary(s: &M2AnimSummary, bytes: &benilla_m2::M2Model) {
         );
     }
     println!("ribbon emitters:    {}", s.ribbon_emitter_count);
-    // A keyed ribbon track prints its whole `(ms, value)` ramp; its first value alone can read 0.
-    let scalar = |t: &benilla_formats::ValueTrack| -> String {
-        match t.keys.len() {
-            0 | 1 => format!("{:.2}", t.first()),
+    // A keyed ribbon track prints its slot-0 `(s, value)` ramp; its first value alone can read 0.
+    let scalar = |t: &benilla_formats::RibbonTrack<f32>| -> String {
+        let Some(a) = t.slot(0) else {
+            return "-".into();
+        };
+        match a.keys.len() {
+            0 | 1 => format!("{:.2}", a.keys.first().map_or(0.0, |&(_, v)| v)),
             _ => {
-                let keys: Vec<String> = t
+                let keys: Vec<String> = a
                     .keys
                     .iter()
-                    .map(|&(ms, v)| format!("({ms}, {v:.2})"))
+                    .map(|&(t, v)| format!("({t:.3}s, {v:.2})"))
                     .collect();
                 format!("keys [{}]", keys.join(", "))
             }
@@ -377,17 +380,16 @@ fn print_m2anim_summary(s: &M2AnimSummary, bytes: &benilla_m2::M2Model) {
         .iter()
         .enumerate()
     {
-        let rgb = if r.color.keys.len() <= 1 {
-            let c = r.color.first();
-            format!("[{:.2} {:.2} {:.2}]", c[0], c[1], c[2])
-        } else {
-            let keys: Vec<String> = r
-                .color
-                .keys
-                .iter()
-                .map(|&(ms, c)| format!("({ms}, [{:.2} {:.2} {:.2}])", c[0], c[1], c[2]))
-                .collect();
-            format!("keys [{}]", keys.join(", "))
+        let rgb = match r.color.slot(0).map(|a| a.keys.as_slice()) {
+            Some([(_, c)]) => format!("[{:.2} {:.2} {:.2}]", c[0], c[1], c[2]),
+            Some(keys) => {
+                let keys: Vec<String> = keys
+                    .iter()
+                    .map(|&(t, c)| format!("({t:.3}s, [{:.2} {:.2} {:.2}])", c[0], c[1], c[2]))
+                    .collect();
+                format!("keys [{}]", keys.join(", "))
+            }
+            None => "-".into(),
         };
         println!(
             "  ribbon {i}  bone {:>3}  {:?}  {:.1} edges/s  life {:.2}s  g {:.2}  tex {}",
@@ -1297,7 +1299,7 @@ pub fn m2part(chain: &mut Chain, internal_path: &str) -> Result<()> {
             e.twinkle_min,
             e.twinkle_max,
             if (e.twinkle_max - e.twinkle_min).abs() < 1e-6 {
-                "degenerate — steady at ramp size"
+                "degenerate — steady at min × ramp size"
             } else {
                 "active"
             }

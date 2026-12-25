@@ -96,6 +96,14 @@ impl UnitBody {
         body
     }
 
+    /// Stands the body at `pos`, faced `yaw`, as its unit leaves its transport (`0x98c730`); where
+    /// the move then puts it is drawn, not taken back.
+    pub(in crate::net) fn off_transport(&mut self, pos: Vec3, yaw: f32) {
+        self.relocate(pos);
+        self.block.set_facing(yaw, 0.0);
+        self.wrote = None;
+    }
+
     /// Puts the body where something other than the move put it; the anchors move with it.
     fn relocate(&mut self, pos: Vec3) {
         let [x, y, z] = bevy_to_wow(pos);
@@ -761,6 +769,7 @@ pub(in crate::net) fn move_spline_units(
     targets: Query<&GlobalTransform>,
     children: Query<&Children>,
     parts: Query<&ViewVisibility, With<benilla_world::model_render::ModelPart>>,
+    scene: benilla_world::scene_draw::SceneShown,
     mut last_frame: Local<Option<u32>>,
     tiers: Query<(
         Option<&crate::creature_anim::SplineTier>,
@@ -831,9 +840,11 @@ pub(in crate::net) fn move_spline_units(
                 b.hover_height = store.map_or(0.0, |s| s.0.unit_hover_height());
             }
             // The cull's bit (`0x4f9f70`): any part of the model drawn by the last render.
-            body.drawn = children
-                .iter_descendants(e)
-                .any(|c| parts.get(c).is_ok_and(|v| v.get()));
+            // One the last cull left out has none, and is not searched.
+            body.drawn = scene.kept(e)
+                && children
+                    .iter_descendants(e)
+                    .any(|c| parts.get(c).is_ok_and(|v| v.get()));
             drew = body.drawn;
             if let Some((tier, effect)) = body.tier_owed.take() {
                 // `0x73d157` -> `0x73af00`: a tier set with no effect delay plays at once.

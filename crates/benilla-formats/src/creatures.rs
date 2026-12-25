@@ -64,7 +64,7 @@ pub struct NpcAppearance {
 }
 
 /// One CreatureDisplayInfo row (the parts we use).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DisplayRow {
     model_id: u32,
     /// `ExtendedDisplayInfoID`: the `CreatureDisplayInfoExtra` key; 0 = none.
@@ -83,7 +83,7 @@ struct DisplayRow {
 }
 
 /// One CreatureModelData row (the parts we use).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct ModelRow {
     path: String,
     scale: f32,
@@ -95,7 +95,8 @@ struct ModelRow {
     blood: i32,
     /// `FootprintTextureID` (field 6), read signed: `−1` leaves no prints.
     footprint_texture: i32,
-    /// `FootprintTextureLength`/`Width` (fields 7/8), in inches (× 1/36 to yards).
+    /// `FootprintTextureLength`/`Width` (fields 7/8), in inches (× 1/36 to yards). The length is
+    /// the print's side across the walk: see [`CreatureCatalog::footprint`].
     footprint_length: f32,
     footprint_width: f32,
     /// `collisionHeight` (field 15), raw model units.
@@ -111,8 +112,8 @@ struct ModelRow {
     death_thud_shake: u32,
     /// `MissileCollisionRadius`, `…Push` and `…Raise` (fields 25-27).
     missile_collision: [f32; 3],
-    /// The geometry box's lowest and highest Z (fields 19 and 22, `+0x4c` and `+0x58`).
-    geo_box_z: [f32; 2],
+    /// `GeoBoxMin` and `GeoBoxMax` (fields 17-22, `+0x44`-`+0x58`), raw model units, WoW axes.
+    geo_box: [[f32; 3]; 2],
 }
 
 /// A model's missile hit sphere inputs (`0x6fbff0`), before the unit's scale.
@@ -128,13 +129,13 @@ pub struct MissileCollision {
     pub collision_height: f32,
 }
 
-/// A footprint decal: the `FootprintTextures.dbc` key and the print size in yards (length along
-/// the facing, width across), before the unit's scale.
+/// A footprint decal: the `FootprintTextures.dbc` key and the texture's size on the ground in
+/// yards, across the facing and along it, before the unit's scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FootprintParams {
     pub texture_id: u32,
-    pub length: f32,
-    pub width: f32,
+    pub across: f32,
+    pub along: f32,
 }
 
 /// The creature display tables; `Default` is empty, which consumers treat as a failed load.
@@ -158,7 +159,74 @@ pub fn compose_unit_model_scale(product: f32, family: Option<f32>, is_pet: bool)
     }
 }
 
+/// The selection ring's radius for a box with no width and no depth, at any scale (`0x720374`).
+const EMPTY_BOX_RING: f32 = 1.2;
+/// The widest selection ring (`0x7203e5`).
+const RING_MAX: f32 = 10.0;
+
+/// A unit's selection ring radius in yards (`0x720330`), from its box
+/// ([`CreatureCatalog::unit_box`]) and its true scale: the root of half the box's diagonal over the
+/// ground, scaled, so a unit of four times the scale has a ring of twice the radius. Past 5 yd the
+/// half diagonal adds 0.06 of the square of the rest (`0x7203be`-`0x7203d5`).
+pub fn ring_radius([min, max]: [[f32; 3]; 2], scale: f32) -> f32 {
+    let (dx, dy) = (max[0] - min[0], max[1] - min[1]);
+    // `0x9ea27c`.
+    if dx.abs() < f32::EPSILON * 2.0 && dy.abs() < f32::EPSILON * 2.0 {
+        return EMPTY_BOX_RING;
+    }
+    let half = 0.5 * dx.hypot(dy) * scale;
+    let past = (half - 5.0).max(0.0);
+    (half.sqrt() + 0.06 * past * past).min(RING_MAX)
+}
+
 impl CreatureCatalog {
+    /// One display per `(display id, MountHeight, GeoBoxMin and GeoBoxMax)`, all at scale 1.
+    pub fn from_geo_boxes(rows: impl IntoIterator<Item = (u32, f32, [[f32; 3]; 2])>) -> Self {
+        let mut catalog = Self::default();
+        for (id, mount_height, geo_box) in rows {
+            let model = ModelRow {
+                scale: 1.0,
+                mount_height,
+                geo_box,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                scale: 1.0,
+                ..Default::default()
+            };
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
+    /// One display per `(display id, Flags, FootprintTextureID, shake id)`: a yard square of print,
+    /// and the shake for a step and for the death thud alike.
+    pub fn from_footfalls(rows: impl IntoIterator<Item = (u32, u32, i32, u32)>) -> Self {
+        let mut catalog = Self::default();
+        for (id, flags, footprint_texture, shake) in rows {
+            let model = ModelRow {
+                scale: 1.0,
+                flags,
+                footprint_texture,
+                footprint_length: 36.0,
+                footprint_width: 18.0,
+                footstep_shake: shake,
+                death_thud_shake: shake,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                scale: 1.0,
+                ..Default::default()
+            };
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
     /// A display's own `creatureModelScale`, the mount scale law: a mounted unit's true scale takes
     /// the mount display's column alone (`0x73d5d0`), without its `modelScale`.
     pub fn display_scale(&self, display_id: u32) -> Option<f32> {
@@ -292,8 +360,28 @@ impl CreatureCatalog {
     /// (`0x717ad0`).
     pub fn stand_height(&self, display_id: u32) -> Option<f32> {
         let row = self.display.get(&display_id)?;
-        let [low, high] = self.models.get(&row.model_id)?.geo_box_z;
-        Some(high - low)
+        let [low, high] = self.models.get(&row.model_id)?.geo_box;
+        Some(high[2] - low[2])
+    }
+
+    /// A unit's box, `[min, max]` before its model's scale (`0x71ed80`): its display's geometry box
+    /// (`0x71edb3`), and mounted, that box raised by the mount's `MountHeight` less half its own
+    /// height (`0x71ee30`-`0x71ee54`), joined with the mount's (`0x71ee57`). Zero with no row.
+    pub fn unit_box(&self, display: Option<u32>, mount: Option<u32>) -> [[f32; 3]; 2] {
+        let model = |id: Option<u32>| self.models.get(&self.display.get(&id?)?.model_id);
+        let own = model(display).map_or([[0.0; 3]; 2], |m| m.geo_box);
+        let Some(mount) = model(mount) else {
+            return own;
+        };
+        let [mut min, mut max] = own;
+        let rise = mount.mount_height - (max[2] - min[2]) * 0.5;
+        min[2] += rise;
+        max[2] += rise;
+        let [mount_min, mount_max] = mount.geo_box;
+        [
+            std::array::from_fn(|i| min[i].min(mount_min[i])),
+            std::array::from_fn(|i| max[i].max(mount_max[i])),
+        ]
     }
 
     /// A display's missile hit sphere inputs, `CreatureModelData` fields 15 and 25-27.
@@ -343,17 +431,33 @@ impl CreatureCatalog {
             .is_some_and(|m| m.flags & 0x10 != 0)
     }
 
-    /// A display's footprint decal, fields 6..=8, in yards (inches × 1/36); `None` for a `−1`
-    /// texture or a 0×0 print.
+    /// Whether a unit of this display leaves footprints at all: `CreatureModelData.Flags & 0x20`
+    /// forbids it, on a mount too (`0x723b14`).
+    pub fn may_leave_footprints(&self, display_id: u32) -> bool {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .is_none_or(|m| m.flags & 0x20 == 0)
+    }
+
+    /// A display's footprint decal, fields 6..=8; `None` for a `−1` texture or a 0×0 print.
+    ///
+    /// The columns' names mislead: `FootprintTextureLength` is the side **across** the walk and
+    /// `FootprintTextureWidth` the one along it. `0x73e5cf`-`0x73e5ea` stores them in that order,
+    /// width first, and `0x79f760` shrinks the texture's v, heel to toe, to the first. The texture
+    /// covers a box of `0.66` (`0xa3e9b4`) times the size to each side of the foot (`0x79f6f0`).
     pub fn footprint(&self, display_id: u32) -> Option<FootprintParams> {
         let row = self.display.get(&display_id)?;
         let model = self.models.get(&row.model_id)?;
         let texture_id = u32::try_from(model.footprint_texture).ok()?;
-        let (length, width) = (model.footprint_length / 36.0, model.footprint_width / 36.0);
-        (length > 0.0 && width > 0.0).then_some(FootprintParams {
+        /// Yards an inch of the columns covers.
+        const SPAN: f32 = 2.0 * 0.66 / 36.0;
+        let across = model.footprint_length * SPAN;
+        let along = model.footprint_width * SPAN;
+        (across > 0.0 && along > 0.0).then_some(FootprintParams {
             texture_id,
-            length,
-            width,
+            across,
+            along,
         })
     }
 
@@ -545,7 +649,11 @@ pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
                         missile_collision: std::array::from_fn(|i| {
                             f32::from_bits(u32_at(r, 25 + i).unwrap_or(0))
                         }),
-                        geo_box_z: [19, 22].map(|i| f32::from_bits(u32_at(r, i).unwrap_or(0))),
+                        geo_box: [17, 20].map(|corner| {
+                            std::array::from_fn(|i| {
+                                f32::from_bits(u32_at(r, corner + i).unwrap_or(0))
+                            })
+                        }),
                     },
                 );
             }
@@ -831,7 +939,7 @@ mod tests {
             footstep_shake: 0,
             death_thud_shake: 0,
             missile_collision: [0.0; 3],
-            geo_box_z: [0.0; 2],
+            geo_box: [[0.0; 3]; 2],
         }
     }
 
@@ -880,13 +988,64 @@ mod tests {
     fn the_stand_height_is_the_geometry_box_z_extent() {
         let mut cat = CreatureCatalog::default();
         let mut m = model_row(2.0);
-        m.geo_box_z = [-0.5, 3.0];
+        m.geo_box = [[0.0, 0.0, -0.5], [0.0, 0.0, 3.0]];
         cat.models.insert(1, m);
         cat.display.insert(10, display_row(1, 0, 1.5));
         cat.display.insert(30, display_row(99, 0, 1.0));
         assert_eq!(cat.stand_height(10), Some(3.5));
         assert_eq!(cat.stand_height(30), None, "no model row");
         assert_eq!(cat.stand_height(11), None, "no display row");
+    }
+
+    /// `0x71ed80`: the display's geometry box, a mount's joined after the rider's rises by
+    /// `MountHeight` less half its height, and a missing row at either end left out.
+    #[test]
+    fn a_units_box_joins_its_mounts() {
+        let rider = [[-0.5, -1.0, 0.0], [0.5, 1.0, 2.0]];
+        let horse = [[-1.5, -0.5, -0.25], [1.0, 0.5, 1.5]];
+        let cat = CreatureCatalog::from_geo_boxes([(1, 0.0, rider), (2, 1.75, horse)]);
+        assert_eq!(cat.unit_box(Some(1), None), rider);
+        assert_eq!(cat.unit_box(Some(1), Some(3)), rider, "no mount row");
+        let joined = [[-1.5, -1.0, -0.25], [1.0, 1.0, 2.75]];
+        assert_eq!(cat.unit_box(Some(1), Some(2)), joined);
+        let seat = [[-1.5, -0.5, -0.25], [1.0, 0.5, 1.75]];
+        assert_eq!(cat.unit_box(None, Some(2)), seat, "a rider with no row");
+        assert_eq!(cat.unit_box(Some(3), None), [[0.0; 3]; 2]);
+    }
+
+    /// `0x720330`: the scale goes under the root, a box past 5 yd grows by the square of the rest
+    /// up to 10 yd, and an empty box has 1.2 yd at any scale.
+    #[test]
+    fn the_ring_grows_by_the_root_of_the_scale() {
+        // 3 by 4, a diagonal of 5.
+        let cube = [[-1.0, -2.0, 0.0], [2.0, 2.0, 9.0]];
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} for {b}");
+        near(ring_radius(cube, 1.0), 2.5_f32.sqrt());
+        near(ring_radius(cube, 0.25), 0.625_f32.sqrt());
+        near(ring_radius(cube, 2.0), 5.0_f32.sqrt());
+        near(ring_radius(cube, 4.0), 10.0_f32.sqrt() + 0.06 * 25.0);
+        assert_eq!(ring_radius(cube, 8.0), 10.0);
+        assert_eq!(ring_radius([[0.0; 3]; 2], 2.25), 1.2);
+        // A box with its corners swapped is as wide.
+        near(ring_radius([cube[1], cube[0]], 1.0), 2.5_f32.sqrt());
+        // No width alone is no empty box.
+        near(ring_radius([[0.0; 3], [0.0, 2.0, 0.0]], 1.0), 1.0);
+    }
+
+    /// `GeoBoxMin` and `GeoBoxMax` are fields 17-22: boxes about the model's origin, the lower
+    /// corner first on every axis.
+    #[test]
+    fn the_geometry_box_is_fields_seventeen_to_twenty_two() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+        let boxes: Vec<_> = cat.models.values().map(|m| m.geo_box).collect();
+        let ordered = |b: &&[[f32; 3]; 2]| (0..3).all(|i| b[0][i] < b[1][i]);
+        let spans = |b: &&[[f32; 3]; 2]| (0..2).all(|i| b[0][i] < 0.0 && b[1][i] > 0.0);
+        let filled = boxes.iter().filter(ordered).count();
+        let about = boxes.iter().filter(ordered).filter(spans).count();
+        assert!(filled * 10 > boxes.len() * 8, "{filled} of {}", boxes.len());
+        assert!(about * 10 > filled * 9, "{about} of {filled}");
     }
 
     /// `0x71c050` × `creatureModelScale` × `modelScale`: a character-model display multiplies in
@@ -951,7 +1110,9 @@ mod tests {
         );
     }
 
-    /// HumanMale's Base boot print (id 1) is 12×10 inches, 1/3 × 5/18 yd; a `−1` model has none.
+    /// HumanMale's Base boot print (id 1) has a length of 12 inches and a width of 10, which is
+    /// 0.44 yd across the walk and 0.37 along it; the iron golem's, 100 and 50, is twice as wide
+    /// as long. A `−1` model has none.
     #[test]
     fn footprints_resolve_on_real_data() {
         let data = crate::wow_data_or_skip!();
@@ -970,8 +1131,11 @@ mod tests {
             .expect("some display wears the HumanMale body");
         let p = cat.footprint(human).expect("HumanMale leaves prints");
         assert_eq!(p.texture_id, 1, "the Base boot print");
-        assert!((p.length - 12.0 / 36.0).abs() < 1e-6, "length {}", p.length);
-        assert!((p.width - 10.0 / 36.0).abs() < 1e-6, "width {}", p.width);
+        assert!((p.across - 0.44).abs() < 1e-3, "across {}", p.across);
+        assert!((p.along - 0.3667).abs() < 1e-3, "along {}", p.along);
+        let golem = cat.footprint(26128).expect("the iron golem leaves prints");
+        assert!((golem.across - 3.667).abs() < 1e-3, "{}", golem.across);
+        assert!((golem.along - 1.833).abs() < 1e-3, "{}", golem.along);
         let printless = cat
             .display
             .iter()

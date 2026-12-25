@@ -185,8 +185,18 @@ pub(crate) struct LayoutScope {
     dep_next: Vec<u32>,
     /// Edge slots [`Self::retarget`] freed, for [`Self::edge`] to reuse rather than grow `dep_to`.
     dep_free: Vec<u32>,
+    /// The same edges from the reader's side: per id, the head of the list of edges it reads
+    /// through, each edge's read node in `dep_from` and the next in `src_next`. An incremental
+    /// pass seeds what its dirty nodes read from here, not by walking every node's dependents.
+    src_head: Vec<u32>,
+    src_next: Vec<u32>,
+    dep_from: Vec<u32>,
     /// Per id: in the dirty closure.
     dirty: Vec<bool>,
+    /// The ids of the dirty closure, each once, in the order they turned dirty.
+    dirty_list: Vec<u32>,
+    /// Per id: seeded this pass, for the incremental selection's dedup; reset through `seeded`.
+    seed_mark: Vec<bool>,
     /// The closure's worklist.
     stack: Vec<u32>,
     /// The cached frame roster, `(handle, id)`, kept across resolves.
@@ -223,6 +233,13 @@ impl LayoutScope {
         self.dep_to.clear();
         self.dep_next.clear();
         self.dep_free.clear();
+        self.src_head.clear();
+        self.src_head.resize(n, u32::MAX);
+        self.src_next.clear();
+        self.dep_from.clear();
+        self.dirty_list.clear();
+        self.seed_mark.clear();
+        self.seed_mark.resize(n, false);
         self.stack.clear();
         self.plan.clear();
         self.regions.clear();
@@ -231,8 +248,14 @@ impl LayoutScope {
 
     /// The incremental entry: the cached graph survives, and only the dirty marks reset.
     fn begin_incremental(&mut self) {
-        self.dirty.clear();
+        for &id in &self.dirty_list {
+            if let Some(d) = self.dirty.get_mut(id as usize) {
+                *d = false;
+            }
+        }
+        self.dirty_list.clear();
         self.dirty.resize(self.node_of.len(), false);
+        self.seed_mark.resize(self.node_of.len(), false);
         self.stack.clear();
         self.staged.clear();
     }
@@ -244,7 +267,9 @@ impl LayoutScope {
             self.now.resize(n, NO_NODE);
             self.node_of.resize(n, u32::MAX);
             self.dep_head.resize(n, u32::MAX);
+            self.src_head.resize(n, u32::MAX);
             self.dirty.resize(n, false);
+            self.seed_mark.resize(n, false);
         }
         if self.last.len() < n {
             self.last.resize(n, NO_NODE);
@@ -378,10 +403,18 @@ impl LayoutScope {
                 let e = self.dep_to.len() as u32;
                 self.dep_to.push(from);
                 self.dep_next.push(*head);
+                self.dep_from.push(u32::MAX);
+                self.src_next.push(u32::MAX);
                 e
             }
         };
         *head = e;
+        if self.src_head.len() <= from as usize {
+            self.src_head.resize(from as usize + 1, u32::MAX);
+        }
+        self.dep_from[e as usize] = to;
+        self.src_next[e as usize] = self.src_head[from as usize];
+        self.src_head[from as usize] = e;
     }
 
     /// Re-point node `id`'s outgoing edges after an anchor retarget. `old` and `new` are its full
@@ -418,11 +451,34 @@ impl LayoutScope {
                 } else {
                     self.dep_next[prev as usize] = next;
                 }
+                self.unlink_src(from, e);
                 self.dep_free.push(e);
                 return;
             }
             prev = e;
             e = next;
+        }
+    }
+
+    /// Take edge `e` out of reader `from`'s list.
+    fn unlink_src(&mut self, from: u32, e: u32) {
+        let Some(&head) = self.src_head.get(from as usize) else {
+            return;
+        };
+        let mut prev = u32::MAX;
+        let mut at = head;
+        while at != u32::MAX {
+            let next = self.src_next[at as usize];
+            if at == e {
+                if prev == u32::MAX {
+                    self.src_head[from as usize] = next;
+                } else {
+                    self.src_next[prev as usize] = next;
+                }
+                return;
+            }
+            prev = at;
+            at = next;
         }
     }
 
@@ -432,6 +488,7 @@ impl LayoutScope {
         if let Some(d) = self.dirty.get_mut(id as usize) {
             if !*d {
                 *d = true;
+                self.dirty_list.push(id);
                 self.stack.push(id);
             }
         }
@@ -452,8 +509,10 @@ impl LayoutScope {
     /// Mark every node dirty, for what a per-node diff cannot see (a death, a screen move).
     fn dirty_all(&mut self) {
         for (id, &n) in self.node_of.iter().enumerate() {
-            if n != u32::MAX {
+            if n != u32::MAX && !self.dirty[id] {
                 self.dirty[id] = true;
+                #[allow(clippy::cast_possible_truncation)]
+                self.dirty_list.push(id as u32);
             }
         }
     }
@@ -826,8 +885,13 @@ impl UiScript {
             } else {
                 for (id, &n) in scope.node_of.iter().enumerate() {
                     if n != u32::MAX && scope.now[id] != scope.last[id] {
-                        scope.stack.push(id as u32);
-                        scope.dirty[id] = true;
+                        #[allow(clippy::cast_possible_truncation)]
+                        let id32 = id as u32;
+                        scope.stack.push(id32);
+                        if !scope.dirty[id] {
+                            scope.dirty[id] = true;
+                            scope.dirty_list.push(id32);
+                        }
                     }
                 }
                 scope.close();
@@ -839,36 +903,58 @@ impl UiScript {
         let mut sweep_regions: Vec<u32> = Vec::new();
         let mut seed_frames: Vec<u32> = Vec::new();
         let mut seed_regions: Vec<u32> = Vec::new();
-        // Whether a node in the closure reads `id`; a rect nothing dirty reads is not seeded.
-        let read_by_dirty = |scope: &LayoutScope, id: u32| -> bool {
-            let mut e = scope.dep_head[id as usize];
-            while e != u32::MAX {
-                if scope.dirty[scope.dep_to[e as usize] as usize] {
-                    return true;
+        // A rect nothing dirty reads is not seeded. The solve takes its ids in id order: every live
+        // id under full scope, where all of them are dirty; else the dirty closure and what it
+        // reads through the reader-side edges, so a pass costs its closure, not the graph.
+        let mut chosen: Vec<(u32, bool)> = Vec::new();
+        if full_scope {
+            for (id, &n) in scope.node_of.iter().enumerate() {
+                if n != u32::MAX {
+                    #[allow(clippy::cast_possible_truncation)]
+                    chosen.push((id as u32, scope.dirty[id]));
                 }
-                e = scope.dep_next[e as usize];
             }
-            false
-        };
-        for id in 0..scope.node_of.len() {
-            let n = scope.node_of[id];
-            if n == u32::MAX {
-                continue;
+        } else {
+            let mut marked: Vec<u32> = Vec::new();
+            for &d in &scope.dirty_list {
+                if scope
+                    .node_of
+                    .get(d as usize)
+                    .is_some_and(|&n| n != u32::MAX)
+                {
+                    chosen.push((d, true));
+                }
+                let mut e = scope.src_head.get(d as usize).copied().unwrap_or(u32::MAX);
+                while e != u32::MAX {
+                    let t = scope.dep_from[e as usize];
+                    e = scope.src_next[e as usize];
+                    let ti = t as usize;
+                    if scope.node_of.get(ti).is_some_and(|&n| n != u32::MAX)
+                        && !scope.dirty[ti]
+                        && !scope.seed_mark[ti]
+                    {
+                        scope.seed_mark[ti] = true;
+                        marked.push(t);
+                        chosen.push((t, false));
+                    }
+                }
             }
-            let (idx, is_region, dirty) = (n & !REGION_TAG, n & REGION_TAG != 0, scope.dirty[id]);
-            #[allow(clippy::cast_possible_truncation)]
-            let id32 = id as u32;
-            if is_region {
-                if dirty {
+            for t in marked {
+                scope.seed_mark[t as usize] = false;
+            }
+            chosen.sort_unstable_by_key(|&(id, _)| id);
+        }
+        for (id, dirty) in chosen {
+            let n = scope.node_of[id as usize];
+            let (idx, is_region) = (n & !REGION_TAG, n & REGION_TAG != 0);
+            match (is_region, dirty) {
+                (true, true) => {
                     sweep_regions.push(idx);
                     seed_regions.push(idx);
-                } else if read_by_dirty(scope, id32) {
-                    seed_regions.push(idx);
                 }
-            } else if dirty {
-                solve_frames.push(idx);
-            } else if read_by_dirty(scope, id32) {
-                seed_frames.push(idx);
+                (true, false) => seed_regions.push(idx),
+                (false, true) => solve_frames.push(idx),
+                (false, false) => seed_frames.push(idx),
             }
         }
         // This solve's width, beside `layout_solves` (how often) and `layout_rounds` (how deep).
