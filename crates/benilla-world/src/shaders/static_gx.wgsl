@@ -63,8 +63,12 @@ const WORD_HAS_VC: u32 = 134217728u;   // 1 << 27: the batch authors vertex colo
 // flags.z && !flags.x`: probe lighting, interior fog.
 const WORD_MATTE: u32 = 268435456u;    // 1 << 28: ShadeSel::Matte, fixed intensity 1.0
 
+const WORD_UNSHADED: u32 = 536870912u; // 1 << 29: M2 render flag 0x100, lit but takes no shadow map
+
 // The alpha-test cutout reference 224/255, as wow_model.wgsl's VANILLA_ALPHA_KEY.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
+// The shadow casters' own, 128/255 (`0x82da8f`), as wow_model_shadow.wgsl's CASTER_ALPHA_KEY.
+const CASTER_ALPHA_KEY: f32 = 0.5019608;
 
 // ---- mirrored law (wow_model.wgsl) ----
 
@@ -296,6 +300,32 @@ fn fog_curve(span: vec2<f32>, rate: f32, eye_z: f32) -> f32 {
     return select(pow(linear, r), linear, r == 1.0);
 }
 
+// The item's texture under its two wrap modes; explicit gradients, so only the active one samples.
+fn sample_layer(
+    word: u32,
+    rec: vec4<u32>,
+    uv: vec2<f32>,
+    uv_ddx: vec2<f32>,
+    uv_ddy: vec2<f32>,
+) -> vec4<f32> {
+    let layer = i32(rec.x & 0xffffu);
+    let wrap_x = (word & WORD_WRAP_X) != 0u;
+    let wrap_y = (word & WORD_WRAP_Y) != 0u;
+    if (wrap_x && wrap_y) {
+        return textureSampleGrad(tex_array, samp_repeat, uv, layer, uv_ddx, uv_ddy);
+    }
+    if (!wrap_x && !wrap_y) {
+        return textureSampleGrad(tex_array, samp_clamp, uv, layer, uv_ddx, uv_ddy);
+    }
+    let dims = vec2<f32>(textureDimensions(tex_array).xy);
+    let inset = 0.5 / dims;
+    let uv_mixed = vec2<f32>(
+        select(clamp(uv.x, inset.x, 1.0 - inset.x), uv.x, wrap_x),
+        select(clamp(uv.y, inset.y, 1.0 - inset.y), uv.y, wrap_y),
+    );
+    return textureSampleGrad(tex_array, samp_repeat, uv_mixed, layer, uv_ddx, uv_ddy);
+}
+
 @fragment
 fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let eye_z = in.world_position.w;
@@ -307,29 +337,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     }
 #endif
     let rec = recs[in.word & 0xffffu];
-    // Explicit gradients computed once in uniform control flow, scaled by render-scale mip_bias,
-    // so only the active wrap mode samples `tex_array` (1× instead of 3×).
+    // Gradients taken in uniform control flow, scaled by render-scale mip_bias.
     let lod_scale = exp2(view.mip_bias);
     let uv_ddx = dpdx(in.uv) * lod_scale;
     let uv_ddy = dpdy(in.uv) * lod_scale;
     var base = vec4<f32>(1.0);
     if ((in.word & WORD_TEXTURED) != 0u) {
-        let layer = i32(rec.x & 0xffffu);
-        let wrap_x = (in.word & WORD_WRAP_X) != 0u;
-        let wrap_y = (in.word & WORD_WRAP_Y) != 0u;
-        if (wrap_x && wrap_y) {
-            base = textureSampleGrad(tex_array, samp_repeat, in.uv, layer, uv_ddx, uv_ddy);
-        } else if (!wrap_x && !wrap_y) {
-            base = textureSampleGrad(tex_array, samp_clamp, in.uv, layer, uv_ddx, uv_ddy);
-        } else {
-            let dims = vec2<f32>(textureDimensions(tex_array).xy);
-            let inset = 0.5 / dims;
-            let uv_mixed = vec2<f32>(
-                select(clamp(in.uv.x, inset.x, 1.0 - inset.x), in.uv.x, wrap_x),
-                select(clamp(in.uv.y, inset.y, 1.0 - inset.y), in.uv.y, wrap_y),
-            );
-            base = textureSampleGrad(tex_array, samp_repeat, uv_mixed, layer, uv_ddx, uv_ddy);
-        }
+        base = sample_layer(in.word, rec, in.uv, uv_ddx, uv_ddy);
     }
 #ifdef GX_CUTOUT
     if (base.a < VANILLA_ALPHA_KEY) {
@@ -343,10 +357,13 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     let folded = select(base.rgb, base.rgb * vc.rgb, has_vc);
     // The pixel combiner: the texel modulated by the interpolated vertex light (`gx_lit_primary`).
     var rgb = folded * in.lit_primary;
+    // The baked pass's part of a TRANS item's `rgb`.
+    var baked = vec3<f32>(0.0);
     if ((in.word & WORD_WMO) != 0u) {
         // The entity path's algebra: (tex×vc)/max(vc, 1/255) is not tex in floats; keep it.
         let tex_rgb = folded / max(vc.rgb, vec3<f32>(1.0 / 255.0));
         rgb = tex_rgb * in.lit_primary;
+        baked = tex_rgb * vc.rgb * (1.0 - vc.a);
         let interior = (in.word & WORD_INTERIOR) != 0u;
         if (interior && (in.word & WORD_CLASS_INT) != 0u && has_vc) {
             // INT self-illumination, the reference's interior pixel shader (literal 4.0):
@@ -370,6 +387,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
     var pass_amb = vec3<f32>(0.0);
     var trans_w = 1.0;
     var shade_k = 1.0;
+    var shade_lit = 1.0;
     let unified = rec.y;
     if ((in.word & WORD_WMO) != 0u && (unified & 16777216u) != 0u) {
         let mocv = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), in.color, has_vc);
@@ -411,17 +429,29 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
         }
     }
     // The shadow maps on a lit item, wow_model.wgsl's receive (`benilla_world::ext_shadow`); its
-    // edge-on ease reads the pixel's normal.
-    if ((in.word & WORD_UNLIT) == 0u) {
-        let n_lit = wow_normalize(in.world_normal);
+    // edge-on ease reads the interpolated normal.
+    if ((in.word & (WORD_UNLIT | WORD_UNSHADED)) == 0u) {
+        let cutoff = wow_light.fog_params.z;
+        let cascaded = wow_light.shadow_mode.w > 0.5;
+        let trans = (in.word & WORD_WMO) != 0u && (in.word & WORD_CLASS_TRANS) != 0u;
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
-            (in.word & WORD_INTERIOR) != 0u,
-            wow_light.shadow_mode.w > 0.5,
-            wow_light.fog_params.z,
+            (in.word & WORD_INTERIOR) != 0u || trans,
+            cascaded,
+            cutoff,
         );
         if (shadow < 1.0) {
-            shade_k = wow_shadow::shadow_scale(wow_shadow::grazing_fade(shadow, n_lit));
+            shade_k = wow_shadow::receive_scale(shadow, in.world_normal);
+        }
+        shade_lit = shade_k;
+        if (trans) {
+            let outdoors =
+                wow_shadow::model_term(in.world_position.xyz, false, cascaded, cutoff);
+            shade_lit = wow_shadow::receive_scale(outdoors, in.world_normal);
+        }
+        if (shade_lit != shade_k) {
+            rgb = baked * shade_k + (rgb - baked) * shade_lit;
+        } else if (shade_k < 1.0) {
             rgb = rgb * shade_k;
         }
     }
@@ -444,7 +474,7 @@ fn fragment(in: GxVsOut) -> @location(0) vec4<f32> {
             let lit_factor = fog_curve(wow_light.fog_params.xy, wow_light.point_count.z, eye_z);
             rgb = mix(
                 mix(fog_color.xyz, pass_amb * shade_k, factor),
-                mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor),
+                mix(wow_light.fog_color.xyz, pass_lit * shade_lit, lit_factor),
                 trans_w,
             );
         }
@@ -476,13 +506,14 @@ fn vertex_shadow(v: GxVertex) -> GxShadowOut {
     return out;
 }
 
-// The alpha-key test of a cutout batch, the main pass's own.
+// The alpha-key test of a cutout batch, at the casters' own key and mipped by the map's texel.
 @fragment
 fn fragment_shadow(in: GxShadowOut) {
+    let uv_ddx = dpdx(in.uv);
+    let uv_ddy = dpdy(in.uv);
     if ((in.word & WORD_TEXTURED) != 0u) {
-        let layer = i32(recs[in.word & 0xffffu].x & 0xffffu);
-        let a = textureSampleLevel(tex_array, samp_repeat, in.uv, layer, 0.0).a;
-        if (a < VANILLA_ALPHA_KEY) {
+        let a = sample_layer(in.word, recs[in.word & 0xffffu], in.uv, uv_ddx, uv_ddy).a;
+        if (a < CASTER_ALPHA_KEY) {
             discard;
         }
     }

@@ -19,6 +19,7 @@ pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
     let idle_ms = crate::async_clock::now(world);
     let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
+    wire_in::other_units_update(world);
     server_ride::drive_self_ride(world, idle_ms);
     let Some(begun) = crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
     else {
@@ -212,6 +213,7 @@ fn relative_move(
             player.foreign_mover.is_none(),
             mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
         ),
+        vehicle: live.hold.gates(&player),
     };
     let stand_state = player.stand_pending.unwrap_or(stand_byte);
     let turns_body = mover.mouse_may_turn_body(stunned, stand_state);
@@ -453,6 +455,16 @@ fn control_body(
         >,
         // Whether any object holds a guid, the executor's transport wait (`0x71c600`).
         Option<Res<crate::net::GuidIndex>>,
+        // The unit we drive while it stands, what it shows turning toward its facing.
+        Query<
+            (),
+            (
+                With<Embodied>,
+                With<crate::net::DisplayFacing>,
+                Without<crate::net::Spline>,
+                Without<crate::net::RemoteMotion>,
+            ),
+        >,
     ),
 ) -> Option<Begun> {
     let (world, transports) = (&world_q.0, &world_q.1);
@@ -663,8 +675,11 @@ fn control_body(
                 if let Ok((_, t, ..)) = body.single() {
                     let yaw = server_ride::yaw_of(t.rotation);
                     player.pos = t.translation;
-                    player.face_yaw = yaw;
                     player.model_yaw = yaw;
+                    // Standing, it only shows the turn to its facing (`0x735f60`), which is its block's.
+                    if world_q.5.is_empty() {
+                        player.face_yaw = yaw;
+                    }
                 }
             }
             // Far sight outlives all three (Sentry Totem has no interrupt flags), and the
@@ -692,16 +707,21 @@ fn control_body(
                 subject: dynamics.subject,
                 surface_y: dynamics.surface_y,
             });
-            // Flush a stale run once, but never under a ride, whose FORWARD is deliberate, nor across
-            // a hand-over: the flags and pose are the body let go, and the stop would carry them
-            // under the new mover's guid. The take-control edge clears them.
+            // With no mover nothing is sent (`0x71ef28`), the setter's flush having halted the block
+            // (`0x6ed7e0`). Never under a ride, whose FORWARD is deliberate, nor across a hand-over,
+            // whose take-control edge clears them.
             if !player.server_riding && !player.reseat {
-                movement_net::park_mover(&net.0 .0, &mut player);
+                player.move_flags = MoveFlags::empty();
+                player.wire_tail = Default::default();
             }
-            // After the park, so a fear's ack carries the stopped word.
             // The server's events but the knockbacks, which wait for the executor; a path on the
             // block holds them all, its unit skipped by the movers walk (`0x6f1421`).
-            let acks = if player.driven.path.is_some() {
+            let acks = if player
+                .driven
+                .path
+                .as_ref()
+                .is_some_and(benilla_movement::spline::Path::live)
+            {
                 Vec::new()
             } else {
                 player
@@ -966,7 +986,7 @@ fn control_body(
             waiting: speed_ui.6.single().is_ok_and(|(.., waiting)| waiting),
             packet_offset,
             flags2: p.driven.block.flags2,
-            seat_tail: p.seat_tail,
+            seat: p.seat,
             stage: driven::Stage::Start,
         };
         Some(Begun::Drive(Box::new(Drive {
@@ -1120,7 +1140,7 @@ fn control_after(
     // The block's word with the transport's bit, which the status adds from the transport
     // (`0x9871ce`); the block's own `0x200` is the internal hold. The animation reads it as is.
     let mut move_flags_now = MoveFlags::from_bits(bf & !0x200);
-    if b.transport != 0 || p.seat_tail.is_some() {
+    if b.transport != 0 || p.seat.is_some() {
         move_flags_now |= move_flags::ON_TRANSPORT;
     }
     let pose_flags = move_flags_now;

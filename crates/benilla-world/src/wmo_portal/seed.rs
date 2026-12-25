@@ -9,8 +9,8 @@
 //!   walkable floor. Stored as the walking set (non-DETAIL) and the DETAIL set, each with its
 //!   column index.
 //! - Leg B, portal crossings: the eye's side of the portal plane picks the group
-//!   (`group_a iff (signed_dist ≥ 0) == (side > 0)`). A near-parallel portal (`|denom| < 1e-4`)
-//!   counts only within the 0.1 yd snap of its plane, and a crossing within about 1e-4 of the
+//!   (`group_a iff (signed_dist ≥ 0) == (side > 0)`). An eye within 0.1 yd of a portal's
+//!   plane crosses it where it is (`0x983062`), and a crossing within about 1e-4 of the
 //!   nearest face hit still wins.
 //! - The terrain race: terrain is tested first (`0x7a39f0` with `0x100`) and its hit bounds the
 //!   room search's segment, so the WMO hit is dropped only when terrain on the same segment is
@@ -23,11 +23,9 @@
 use benilla_assets::column_grid::ColumnGrid;
 use benilla_assets::{WmoGroupNav, WmoLinkFaces, WmoModel, WmoPortalInfo, WmoPortalRef};
 pub use benilla_formats::triangle_z_at as floor_z_at;
+use benilla_movement::portal::{crossing, SNAP};
 
-use super::{
-    point_in_poly_2d, portal_poly, EXTERIOR, LINK_GROUP_SKIP, MAX_FLOOR_DROP, NEAREST_TIE_EPS,
-    PORTAL_NEAR_PARALLEL, PORTAL_PLANE_SNAP,
-};
+use super::{portal_poly, EXTERIOR, LINK_GROUP_SKIP, MAX_FLOOR_DROP, NEAREST_TIE_EPS};
 
 /// The down-ray's verdict: the camera's group and, when the nearest crossing was a portal, the
 /// group across it, both flood roots. Outside, both are `None`.
@@ -35,6 +33,26 @@ use super::{
 pub struct DownRaySeeds {
     pub in_group: Option<usize>,
     pub(crate) across: Option<usize>,
+}
+
+/// One placement's nearest crossing under the viewer (`0x7d59b0`), whatever its group's flags.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ViewerHit {
+    pub(crate) seeds: DownRaySeeds,
+    /// The drop from the eye to the crossing.
+    pub(crate) depth: f32,
+    /// The crossing is a portal's, which wins within [`NEAREST_TIE_EPS`] of the nearest hit.
+    pub(crate) portal: bool,
+    /// The group is an exterior (`0x8`) one, which leaves the viewer in no building.
+    pub(crate) exterior: bool,
+}
+
+impl ViewerHit {
+    /// Whether this placement's crossing takes the slot from the nearest one so far, the earlier
+    /// placement keeping a tie of faces and a portal taking one.
+    pub(crate) fn takes(&self, nearest: Option<f32>) -> bool {
+        nearest.is_none_or(|n| self.depth < n || (self.portal && self.depth - n < NEAREST_TIE_EPS))
+    }
 }
 
 /// One face set Leg A casts on: per-group triangles and their per-group column index (`None`, or a
@@ -47,7 +65,22 @@ pub(crate) struct FaceSet<'a> {
 
 /// [`down_ray_pick`] over the asset's stored pieces; `terrain_z` is in this model's local space.
 pub fn down_ray_seeds(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -> DownRaySeeds {
-    down_ray_pick(
+    inside(viewer_hit(model, eye, terrain_z))
+}
+
+/// The seeds of a hit on a room, none for one on an exterior group.
+fn inside(hit: Option<ViewerHit>) -> DownRaySeeds {
+    hit.filter(|h| !h.exterior)
+        .map_or_else(DownRaySeeds::default, |h| h.seeds)
+}
+
+/// [`down_ray_hit`] over the asset's stored pieces; `terrain_z` is in this model's local space.
+pub(crate) fn viewer_hit(
+    model: &WmoModel,
+    eye: [f32; 3],
+    terrain_z: Option<f32>,
+) -> Option<ViewerHit> {
+    down_ray_hit(
         [
             FaceSet {
                 tris: &model.group_collision_tris,
@@ -67,9 +100,8 @@ pub fn down_ray_seeds(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -
     )
 }
 
-/// The eye's current group, by the module doc's mechanism. `terrain_z` is the terrain height under
-/// the eye in WMO model space, or `None` where there is none to hit: off the streamed tiles, or a
-/// hole cut through the ground into this interior.
+/// [`down_ray_hit`]'s seeds, none over an exterior group.
+#[cfg(test)]
 pub(crate) fn down_ray_pick(
     faces: [FaceSet<'_>; 2],
     nav: &[WmoGroupNav],
@@ -79,6 +111,29 @@ pub(crate) fn down_ray_pick(
     eye: [f32; 3],
     terrain_z: Option<f32>,
 ) -> DownRaySeeds {
+    inside(down_ray_hit(
+        faces,
+        nav,
+        portal_vertices,
+        portal_infos,
+        portal_refs,
+        eye,
+        terrain_z,
+    ))
+}
+
+/// The group under the eye, by the module doc's mechanism. `terrain_z` is the terrain height under
+/// the eye in WMO model space, or `None` where there is none to hit: off the streamed tiles, or a
+/// hole cut through the ground into this interior.
+fn down_ray_hit(
+    faces: [FaceSet<'_>; 2],
+    nav: &[WmoGroupNav],
+    portal_vertices: &[[f32; 3]],
+    portal_infos: &[WmoPortalInfo],
+    portal_refs: &[WmoPortalRef],
+    eye: [f32; 3],
+    terrain_z: Option<f32>,
+) -> Option<ViewerHit> {
     // Broad phase: the column inside the group's XY bounds, its bottom at or below the eye.
     let in_column = |g: &WmoGroupNav| {
         eye[0] >= g.bbox_min[0]
@@ -92,7 +147,8 @@ pub(crate) fn down_ray_pick(
     let mut best_z = f32::NEG_INFINITY;
     let mut best: Option<usize> = None;
     for (gi, g) in nav.iter().enumerate() {
-        if !in_column(g) {
+        // The locate casts on no `0x410080` group's faces (`0x7d59b0`).
+        if g.flags & LINK_GROUP_SKIP != 0 || !in_column(g) {
             continue;
         }
         // The column index, where the group has one, yields the same faces in the same order.
@@ -121,6 +177,7 @@ pub(crate) fn down_ray_pick(
 
     // Leg B, portal crossings, racing the face hit; a coincident portal wins the tie.
     let mut across: Option<usize> = None;
+    let mut portal = false;
     for (gi, g) in nav.iter().enumerate() {
         if !in_column(g) {
             continue;
@@ -132,31 +189,19 @@ pub(crate) fn down_ray_pick(
             let Some(info) = portal_infos.get(r.portal as usize) else {
                 continue;
             };
-            let [nx, ny, nz, d] = info.plane;
-            let z = if nz.abs() < PORTAL_NEAR_PARALLEL {
-                // A vertical doorway: crossed, at the eye, only within the 0.1 yd snap.
-                if (nx * eye[0] + ny * eye[1] + nz * eye[2] + d).abs() > PORTAL_PLANE_SNAP {
-                    continue;
-                }
-                eye[2]
-            } else {
-                let z = -(nx * eye[0] + ny * eye[1] + d) / nz;
-                if z > eye[2] {
-                    continue; // the crossing is above the eye (t < 0)
-                }
-                z
-            };
-            if z < best_z - NEAREST_TIE_EPS {
-                continue; // a face hit is strictly nearer
-            }
             let Some(verts) = portal_poly(portal_vertices, info) else {
                 continue;
             };
-            if !point_in_poly_dominant(verts, info.plane, [eye[0], eye[1], z]) {
+            let Some(depth) = crossing(info.plane, verts, eye, [0.0, 0.0, -1.0], SNAP) else {
                 continue;
+            };
+            let z = eye[2] - depth;
+            if z < best_z - NEAREST_TIE_EPS {
+                continue; // a face hit is strictly nearer
             }
             // The plane-side pick: the eye's side, oriented by `side`, picks the walked group or
             // the neighbour.
+            let [nx, ny, nz, d] = info.plane;
             let d_signed = nx * eye[0] + ny * eye[1] + nz * eye[2] + d;
             let chosen = if (d_signed >= 0.0) == (r.side > 0) {
                 gi
@@ -170,27 +215,33 @@ pub(crate) fn down_ray_pick(
             let other = if chosen == gi { r.group as usize } else { gi };
             best_z = z;
             best = Some(chosen);
-            across = (nav.get(other).is_some() && other != chosen).then_some(other);
+            portal = true;
+            // An exterior far side is no second containing group (`0x7d5c36`-`0x7d5c3e`).
+            across = (other != chosen && nav.get(other).is_some_and(|g| g.flags & EXTERIOR == 0))
+                .then_some(other);
         }
     }
 
-    // Outside: nothing within the ray, or an exterior winner; the client appends no seeds.
-    let Some(in_group) = best else {
-        return DownRaySeeds::default();
-    };
-    if eye[2] - best_z > MAX_FLOOR_DROP || nav.get(in_group).is_none_or(|g| g.flags & EXTERIOR != 0)
-    {
-        return DownRaySeeds::default();
+    // Nothing within the ray; the client appends no seeds.
+    let in_group = best?;
+    let depth = eye[2] - best_z;
+    if depth > MAX_FLOOR_DROP {
+        return None;
     }
     // The terrain race: terrain above the eye is off the segment; terrain strictly nearer than the
     // WMO hit is open ground, outside; a tie keeps the WMO (the client's strict `<`).
     if terrain_z.is_some_and(|tz| tz <= eye[2] && tz > best_z) {
-        return DownRaySeeds::default();
+        return None;
     }
-    DownRaySeeds {
-        in_group: Some(in_group),
-        across,
-    }
+    Some(ViewerHit {
+        seeds: DownRaySeeds {
+            in_group: Some(in_group),
+            across,
+        },
+        depth,
+        portal,
+        exterior: nav.get(in_group).is_none_or(|g| g.flags & EXTERIOR != 0),
+    })
 }
 
 /// The zone-text ray length, the client's 1000.0; the render probe's is 1760.
@@ -363,8 +414,8 @@ pub(crate) struct LinkLegs {
 /// The link cast's portal leg (`0x7af520` per group, `0x7c1dc0`): the nearest crossing of an
 /// admitted interior group's own portals within the cast, and the group on the cast start's side of
 /// that portal, with its depth. A group takes part as in the face legs: its box spans the segment
-/// and, interior, holds `mid`. A near-parallel portal counts only within the 0.1 yd snap, as in the
-/// camera seed.
+/// and, interior, holds `mid`. A cast that starts within 0.1 yd of a portal's plane crosses it at its
+/// start, as in the camera seed ([`crossing`]).
 fn link_portal_crossing(
     nav: &[WmoGroupNav],
     portals: LinkPortals<'_>,
@@ -377,6 +428,7 @@ fn link_portal_crossing(
     } else {
         (eye[2] - ZONE_RAY_LEN, eye[2])
     };
+    let toward = if up { 1.0 } else { -1.0 };
     let mut best: Option<(usize, f32)> = None;
     for (gi, g) in nav.iter().enumerate() {
         let spans = eye[0] >= g.bbox_min[0]
@@ -394,31 +446,21 @@ fn link_portal_crossing(
             let Some(info) = portals.infos.get(r.portal as usize) else {
                 continue;
             };
-            let [nx, ny, nz, d] = info.plane;
-            let signed = nx * eye[0] + ny * eye[1] + nz * eye[2] + d;
-            let z = if nz.abs() < PORTAL_NEAR_PARALLEL {
-                if signed.abs() > PORTAL_PLANE_SNAP {
-                    continue;
-                }
-                eye[2]
-            } else {
-                -(nx * eye[0] + ny * eye[1] + d) / nz
-            };
-            let depth = if up { z - eye[2] } else { eye[2] - z };
-            // The intersect runs to the group query's initial `t` of 1.05 of the cast.
-            if !(0.0..=1.05 * ZONE_RAY_LEN).contains(&depth)
-                || best.is_some_and(|(_, b)| depth >= b)
-            {
-                continue;
-            }
             let Some(verts) = portal_poly(portals.vertices, info) else {
                 continue;
             };
-            if !point_in_poly_dominant(verts, info.plane, [eye[0], eye[1], z]) {
+            let Some(depth) = crossing(info.plane, verts, eye, [0.0, 0.0, toward], SNAP) else {
+                continue;
+            };
+            // The intersect runs to the group query's initial `t` of 1.05 of the cast, and a later
+            // crossing wins a tie (`0x7af66d`).
+            if depth > 1.05 * ZONE_RAY_LEN || best.is_some_and(|(_, b)| depth > b) {
                 continue;
             }
             // The start's side of the plane, oriented by `side`, picks the walked group or the
             // neighbour; a dead neighbour ref (`0xffff`) is no room.
+            let [nx, ny, nz, d] = info.plane;
+            let signed = nx * eye[0] + ny * eye[1] + nz * eye[2] + d;
             let chosen = if (signed >= 0.0) == (r.side > 0) {
                 gi
             } else {
@@ -600,24 +642,6 @@ fn ray_claim(
     })
 }
 
-/// Point-in-polygon with the plane's dominant axis projected out, for a point on or near the plane.
-fn point_in_poly_dominant(verts: &[[f32; 3]], plane: [f32; 4], p: [f32; 3]) -> bool {
-    let (u, v) = dominant_axes(plane);
-    point_in_poly_2d(verts.iter().map(|q| (q[u], q[v])), (p[u], p[v]))
-}
-
-/// The two axes spanning a plane's dominant-axis projection (drop the normal's largest component).
-pub(super) fn dominant_axes(plane: [f32; 4]) -> (usize, usize) {
-    let [nx, ny, nz, _] = plane;
-    if nx.abs() >= ny.abs() && nx.abs() >= nz.abs() {
-        (1, 2)
-    } else if ny.abs() >= nz.abs() {
-        (0, 2)
-    } else {
-        (0, 1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{EXTERIOR, EXTERIOR_LIT};
@@ -759,6 +783,26 @@ mod tests {
         let stair = nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 11.0], 0, 1);
         let taproom = nav(0, [-20.0, -20.0, 10.0], [20.0, 20.0, 20.0], 1, 1);
         ([stair, taproom], [quad(0.0, 5.0), Vec::new()])
+    }
+
+    /// An exterior group across the crossed portal is no second containing group
+    /// (`0x7d5c36`-`0x7d5c3e` store `0xffff` for it).
+    #[test]
+    fn an_exterior_group_across_the_portal_seeds_nothing() {
+        let ([mut porch, taproom], tris) = stairwell();
+        let (pverts, pinfo) = horizontal_portal(10.0, 5.0);
+        let refs = [(1, -1), (0, 1)].map(|(group, side)| WmoPortalRef {
+            portal: 0,
+            group,
+            side,
+        });
+        let mut across = |flags: u32| {
+            porch.flags = flags;
+            let groups = [porch, taproom];
+            no_terrain(&tris, &groups, &pverts, &[pinfo], &refs, [0.0, 0.0, 12.0])
+        };
+        assert_eq!((across(0).in_group, across(0).across), (Some(1), Some(0)));
+        assert_eq!((across(0x8).in_group, across(0x8).across), (Some(1), None));
     }
 
     #[test]
@@ -1105,6 +1149,45 @@ mod tests {
         // On the plaza's own face the exterior group wins, box or no box.
         let street = [0.0, 10.0, 40.1];
         assert_eq!(link_down_ray(&links, &navs, street, street, None), None);
+    }
+
+    /// A cast that starts within 0.1 yd of any portal's plane crosses it at its start (`0x983062`),
+    /// a level one over the start too: for the camera's seed (`0x7af3ee`) and the object link
+    /// (`0x7af643`).
+    #[test]
+    fn a_level_portal_just_over_the_start_is_crossed() {
+        let below = nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 10.0], 0, 1);
+        let above = nav(0, [-5.0, -5.0, 10.0], [5.0, 5.0, 20.0], 1, 1);
+        let navs = [below, above];
+        let (verts, info) = horizontal_portal(10.0, 5.0);
+        let infos = [info];
+        let refs = [(1, -1), (0, 1)].map(|(group, side)| WmoPortalRef {
+            portal: 0,
+            group,
+            side,
+        });
+        let tris = [quad(0.0, 5.0), Vec::new()];
+        // No face for the link, so that the portal alone can answer.
+        let links = WmoLinkFaces::new(vec![Vec::new(); 2], vec![Vec::new(); 2]);
+        let portals = LinkPortals {
+            vertices: &verts,
+            infos: &infos,
+            refs: &refs,
+        };
+        for (z, crossed) in [(9.95, true), (9.85, false)] {
+            let at = [0.0, 0.0, z];
+            let seeds = DownRaySeeds {
+                in_group: Some(0),
+                across: crossed.then_some(1),
+            };
+            assert_eq!(
+                no_terrain(&tris, &navs, &verts, &infos, &refs, at),
+                seeds,
+                "{z}"
+            );
+            let link = link_ray(&links, &navs, portals, at, at, false).map(|h| (h.group, h.depth));
+            assert_eq!(link, crossed.then_some((0, 0.0)), "{z}");
+        }
     }
 
     /// Gundrak's top landing: the stairwell (group 0) owns the landing face at z 10, level with the

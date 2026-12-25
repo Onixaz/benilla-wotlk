@@ -295,7 +295,7 @@ pub(crate) struct SoundOutput {
     /// live was quieter.
     pub(crate) voices_stolen: u64,
     pub(crate) voices_denied: u64,
-    /// Same-kit copies dropped by [`kit::SAME_KIT_MAX`].
+    /// Same-kit copies stopped for a newer one by [`kit::SAME_KIT_MAX`].
     pub(crate) copies_dropped: u64,
     /// What the engine was initialised with ([`engine`]): the voice ceiling and the software
     /// HRTF apply from here.
@@ -305,9 +305,11 @@ pub(crate) struct SoundOutput {
 }
 
 impl SoundOutput {
-    /// Everything the device is mixing, the number [`engine::EngineSettings::voices`] bounds.
+    /// Everything the device is mixing, the number [`engine::EngineSettings::voices`] bounds. A
+    /// loop its kit's louder copies silence is not counted: the reference's engine gives a silent
+    /// channel the last place for its voices (`0x8e067e`).
     pub(crate) fn live_voices(&self) -> usize {
-        self.channels.len()
+        self.channels.iter().filter(|c| !c.crowded_silent()).count()
             + self.zone_streams
             + self.glue_streams
             + self.cinematic_streams
@@ -777,6 +779,24 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
         MIX_HEALTH_REPORT.as_secs(),
         20.0 * level.reduction.max(1e-6).log10(),
     );
+}
+
+/// Seats the resources a sound system asks for over the install's files, with no device: a play
+/// ends at its decode, which [`SoundKits::opened`] tells.
+#[cfg(test)]
+fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+    glue::test_rig(world);
+    world.init_resource::<AudioListener>();
+    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    world.insert_resource(SoundKits::new(catalog));
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let light = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    world.insert_resource(benilla_assets::WorldAssets::open(chain, light.into()));
 }
 
 #[cfg(test)]

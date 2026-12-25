@@ -27,7 +27,7 @@ use crate::wmo_portal::SortPortalView;
 mod bevy_passes;
 mod casters;
 mod drawn;
-mod groups;
+pub(crate) mod groups;
 mod layers;
 mod parts;
 mod terrain;

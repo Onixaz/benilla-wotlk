@@ -128,8 +128,7 @@ impl FollowedUnit<'_, '_> {
                 .or(deck.filter(|&g| is_vehicle_transport(g)));
             let Some(vehicle) = vehicle else {
                 return if Some(unit) == driven {
-                    player.seat_tail.is_none()
-                        && player.move_flags.intersects(move_flags::ON_TRANSPORT)
+                    player.seat.is_none() && player.move_flags.intersects(move_flags::ON_TRANSPORT)
                 } else {
                     deck.is_some()
                 };
@@ -287,19 +286,23 @@ mod tests {
         let other = world.spawn_empty().id();
         world.resource_mut::<GuidIndex>().0.insert(VEHICLE, vehicle);
         let keeps = |world: &mut World, remote: Option<Entity>, flags: MoveFlags, seated: bool| {
-            let seat_tail = seated.then_some(benilla_protocol::messages::TransportPose {
-                guid: VEHICLE,
-                pos: benilla_protocol::wire::Vector3d {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
+            let seat = seated.then_some(super::super::SeatHold {
+                pose: benilla_protocol::messages::TransportPose {
+                    guid: VEHICLE,
+                    pos: benilla_protocol::wire::Vector3d {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    orientation: 0.0,
+                    seat: 0,
                 },
-                orientation: 0.0,
-                seat: 0,
+                yaw: 0.0,
+                fixed: false,
             });
             let player = super::super::Player {
                 move_flags: flags,
-                seat_tail,
+                seat,
                 ..default()
             };
             let view = ViewSubject {

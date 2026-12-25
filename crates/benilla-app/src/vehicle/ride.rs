@@ -7,7 +7,9 @@
 //! rig moves as a mount's rider does ([`crate::entities::mount`]), so nothing riding the
 //! passenger is rebuilt; it holds the seat's ride anim (`0x747b20`).
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::transform::helper::TransformHelper;
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::VehicleSeatRec;
@@ -16,10 +18,14 @@ use benilla_world::model_fade::DespawnFade;
 use benilla_world::rig_anim::{RigFrame, RigPose};
 
 use crate::entities::mount::{MountBody, MountChild};
-use crate::entities::BoneAttach;
-use crate::net::{GuidIndex, NetEntity};
+use crate::entities::{BoneAttach, VisualAttached};
+use crate::net::{Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfGuid};
+use crate::player::{Player, SeatHold};
 use crate::transport::TransportRider;
 
+use super::camera::unit_facing;
+use super::passenger::{SeatRecord, Transit};
+use super::targeting::SEAT_ALLOWS_TURNING;
 use super::transit::TransitAnchor;
 use super::{Passenger, Vehicle, VehicleTables, SEATED};
 
@@ -182,75 +188,420 @@ pub(super) fn seat_point(
     points?.points.get(id).copied()
 }
 
-/// The seat attachment's offset from its bone, which the anchor under that bone carries.
-fn joint_offset(seat: &VehicleSeatRec, points: Option<&BoneAttach>) -> Option<Vec3> {
-    seat_point(seat, points).map(|(_, offset)| offset)
+/// The seat whose hold a passenger is drawn in (`0x74a7f0`): its own once seated, and through a
+/// pre-delay the one it is leaving, if any (`0x74ab82`).
+pub(super) fn held_seat(p: &Passenger, record: Option<&SeatRecord>) -> Option<(u64, u8)> {
+    match p.state {
+        SEATED => Some((p.vehicle, p.seat)),
+        1 | 4 => record.and_then(SeatRecord::left),
+        _ => None,
+    }
 }
 
-/// A seated unit's position is its vehicle's (`0x749d80`): its rig hangs from the seat, and what
-/// reads the unit's own frame, ours or a remote's, follows the vehicle with it.
-#[allow(clippy::type_complexity)] // a Bevy system's full input set
-pub(super) fn follow_vehicles(
-    index: Res<GuidIndex>,
-    vehicles: Query<&Transform, (With<Vehicle>, Without<Passenger>)>,
-    mut passengers: Query<
+/// Where a passenger stands on a seat (`0x7490f0`): the model the seat hangs from, its bone there
+/// with the seat's attachment, and the passenger's transform under that bone, else under the
+/// model's own frame.
+pub(super) struct SeatPlace {
+    model: Entity,
+    bone: Option<u16>,
+    local: Transform,
+}
+
+/// The models a seat and its passenger are placed by.
+#[derive(SystemParam)]
+pub(super) struct SeatModels<'w, 's> {
+    #[allow(clippy::type_complexity)] // the body, its bones, its mount and its display, one read
+    vehicles: Query<
+        'w,
+        's,
         (
-            &Passenger,
-            &mut Transform,
-            Option<&mut crate::net::RemoteMotion>,
-            Option<&TransportRider>,
-            Has<crate::net::Embodied>,
+            Has<VisualAttached>,
+            Option<&'static BoneAttach>,
+            Option<&'static MountChild>,
+            Option<&'static ObjectStore>,
         ),
-        Without<Vehicle>,
+        With<Vehicle>,
     >,
-    me: Query<(), (With<crate::net::Embodied>, Without<Passenger>)>,
-    mut player: Option<ResMut<crate::player::Player>>,
-) {
-    if let (Some(player), false) = (player.as_deref_mut(), me.is_empty()) {
-        if player.seat_tail.is_some() {
-            player.seat_tail = None;
+    mounts: Query<'w, 's, (Has<VisualAttached>, Option<&'static BoneAttach>), With<MountBody>>,
+    own: Query<'w, 's, Option<&'static BoneAttach>>,
+    frames: TransformHelper<'w, 's>,
+}
+
+impl SeatModels<'_, '_> {
+    /// The model `vehicle`'s seats hang from, its mount's before its body's (`0x6e6f80`); none while
+    /// that is still building.
+    fn model(&self, vehicle: Entity) -> Option<(Entity, Option<&BoneAttach>)> {
+        let (built, points, mount, store) = self.vehicles.get(vehicle).ok()?;
+        let (model, built, points) = match mount {
+            Some(&MountChild(m)) => {
+                let (built, points) = self.mounts.get(m).ok()?;
+                (m, built, points)
+            }
+            None => {
+                let mounts = store.is_some_and(|s| s.0.unit_mount_display_id() != 0);
+                (vehicle, built && !mounts, points)
+            }
+        };
+        built.then_some((model, points))
+    }
+
+    /// Whether the model `vehicle`'s seats hang from is up.
+    pub(super) fn built(&self, vehicle: Entity) -> bool {
+        self.model(vehicle).is_some()
+    }
+
+    /// `passenger`'s place on `seat` of `vehicle`, turned to `facing`; none before its model is up.
+    pub(super) fn place(
+        &self,
+        seat: &VehicleSeatRec,
+        vehicle: Entity,
+        passenger: Entity,
+        facing: f32,
+        poses: &Query<&mut RigPose>,
+    ) -> Option<SeatPlace> {
+        let (model, points) = self.model(vehicle)?;
+        // `0x748400`: the passenger's own point, made model-space from its bone's bind pivot.
+        let pivot = u16::try_from(seat.passenger_attachment_id)
+            .ok()
+            .and_then(|id| self.own.get(passenger).ok()??.points.get(&id).copied())
+            .and_then(|(bone, offset)| Some(poses.get(passenger).ok()?.bind_pivot(bone)? + offset));
+        let scale = |e: Entity| {
+            let frame = self.frames.compute_global_transform(e).ok()?;
+            Some(frame.scale().x)
+        };
+        let local = seat_transform(
+            seat,
+            facing,
+            scale(passenger)? / scale(model)?.max(0.001),
+            pivot,
+        );
+        let point = seat_point(seat, points);
+        Some(SeatPlace {
+            model,
+            bone: point.map(|(bone, _)| bone),
+            local: Transform {
+                translation: local.translation + point.map_or(Vec3::ZERO, |(_, offset)| offset),
+                ..local
+            },
+        })
+    }
+
+    /// A place's point in the world (`0x7493b0`), on the vehicle as it stands this frame.
+    pub(super) fn world(&self, place: &SeatPlace, poses: &Query<&mut RigPose>) -> Option<Vec3> {
+        let frame = |e| self.frames.compute_global_transform(e).ok();
+        let point = match place.bone {
+            Some(bone) => {
+                let rig = poses.get(place.model).ok()?;
+                let joint = frame(rig.joints_root)?.affine() * *rig.model.get(usize::from(bone))?;
+                joint.transform_point3(place.local.translation)
+            }
+            None => frame(place.model)?.transform_point(place.local.translation),
+        };
+        Some(point)
+    }
+}
+
+/// How deep a chain of rides a place is carried through.
+const RIDE_DEPTH: usize = 8;
+
+/// What a place on a ride is carried through: each unit's frame, its seat and its ride.
+type RideUnits<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        Option<&'static Passenger>,
+        Option<&'static mut TransportRider>,
+        Has<Embodied>,
+    ),
+>;
+
+/// Whether the passenger `p` is aboard the vehicle of its ride `r`: from the change that boards it
+/// to the one that leaves (`0x6ea1d0`), its motion there included.
+fn aboard(p: &Passenger, r: &TransportRider) -> bool {
+    matches!(p.state, 1..=SEATED) && p.vehicle == r.transport_guid
+}
+
+/// The transport block of a passenger's own packets, while it is aboard.
+pub(crate) fn seat_tail(
+    rider: Option<&TransportRider>,
+    seat: Option<&Passenger>,
+) -> Option<TransportPose> {
+    let r = rider.filter(|r| seat.is_some_and(|p| aboard(p, r)))?;
+    Some(TransportPose {
+        guid: r.transport_guid,
+        pos: benilla_protocol::wire::Vector3d {
+            x: r.local_pos[0],
+            y: r.local_pos[1],
+            z: r.local_pos[2],
+        },
+        orientation: r.local_orientation,
+        seat: r.seat,
+    })
+}
+
+/// A unit's own position and facing, and aboard a vehicle that vehicle with its place there.
+struct Footing {
+    own: (Vec3, f32),
+    ride: Option<(u64, Vec3, f32)>,
+}
+
+impl Footing {
+    /// The unit we drive (`driven`) stands and faces as its mover does ([`unit_facing`]), which a
+    /// packet moves ahead of its transform.
+    fn of(
+        own: &Transform,
+        seat: Option<&Passenger>,
+        rider: Option<&TransportRider>,
+        driven: bool,
+        player: Option<&Player>,
+    ) -> Self {
+        let player = player.filter(|p| !p.reseat);
+        let at = player.filter(|p| driven && p.active).map(|p| p.pos);
+        Self {
+            own: (
+                at.unwrap_or(own.translation),
+                unit_facing(own, driven, player),
+            ),
+            ride: seat
+                .zip(rider)
+                .filter(|(p, r)| aboard(p, r))
+                .map(|(p, r)| (p.vehicle, wow_to_bevy(r.local_pos), r.local_orientation)),
         }
     }
-    for (passenger, mut transform, motion, rider, driven) in &mut passengers {
-        if driven {
-            if let Some(player) = player.as_deref_mut() {
-                let tail = rider
-                    .filter(|_| passenger.state == SEATED)
-                    .map(|r| TransportPose {
-                        guid: r.transport_guid,
-                        pos: benilla_protocol::wire::Vector3d {
-                            x: r.local_pos[0],
-                            y: r.local_pos[1],
-                            z: r.local_pos[2],
-                        },
-                        orientation: r.local_orientation,
-                        seat: r.seat,
-                    });
-                if player.seat_tail != tail {
-                    player.seat_tail = tail;
+}
+
+/// The world position and facing of `unit` (`0x717fc0`, `0x717ec0`): aboard a vehicle its local
+/// place and facing through the vehicle's, up the chain of rides (`0x717f7a`); any other's own.
+fn carried(
+    unit: Entity,
+    read: &dyn Fn(Entity) -> Option<Footing>,
+    index: &GuidIndex,
+    depth: usize,
+) -> Option<(Vec3, f32)> {
+    let Footing { own, ride } = read(unit)?;
+    let through = ride
+        .filter(|_| depth < RIDE_DEPTH)
+        .and_then(|(vehicle, local, turn)| {
+            let (at, yaw) = carried(*index.0.get(&vehicle)?, read, index, depth + 1)?;
+            Some((at + Quat::from_rotation_y(yaw) * local, yaw + turn))
+        });
+    Some(through.unwrap_or(own))
+}
+
+/// [`carried`] with the `World` lent.
+pub(crate) fn world_frame(world: &World, unit: Entity) -> Option<(Vec3, f32)> {
+    let read = |e: Entity| {
+        Some(Footing::of(
+            world.get::<Transform>(e)?,
+            world.get::<Passenger>(e),
+            world.get::<TransportRider>(e),
+            world.get::<Embodied>(e).is_some(),
+            world.get_resource::<Player>(),
+        ))
+    };
+    carried(unit, &read, world.get_resource::<GuidIndex>()?, 0)
+}
+
+/// [`carried`] for a system.
+#[derive(SystemParam)]
+pub(super) struct RideFrames<'w, 's> {
+    #[allow(clippy::type_complexity)] // a unit's frame and what it rides, one read
+    units: Query<
+        'w,
+        's,
+        (
+            &'static Transform,
+            Option<&'static Passenger>,
+            Option<&'static TransportRider>,
+            Has<Embodied>,
+        ),
+    >,
+    index: Res<'w, GuidIndex>,
+    player: Option<Res<'w, Player>>,
+}
+
+impl RideFrames<'_, '_> {
+    pub(super) fn of(&self, unit: Entity) -> Option<(Vec3, f32)> {
+        let read = |e: Entity| {
+            let (own, seat, rider, driven) = self.units.get(e).ok()?;
+            Some(Footing::of(
+                own,
+                seat,
+                rider,
+                driven,
+                self.player.as_deref(),
+            ))
+        };
+        carried(unit, &read, &self.index, 0)
+    }
+
+    pub(super) fn held(&self, guid: u64) -> Option<Entity> {
+        self.index.0.get(&guid).copied()
+    }
+
+    /// An object's own frame, none for one not held.
+    pub(super) fn frame(&self, guid: u64) -> Option<Transform> {
+        Some(*self.units.get(self.held(guid)?).ok()?.0)
+    }
+}
+
+/// The seat a unit aboard a vehicle, faced `facing`, holds that on; none off one. Of a vehicle or a
+/// seat row not held nothing stops it turning (`0x74b95f`, `0x74b981`).
+fn seat_hold(
+    rider: &TransportRider,
+    seat: &Passenger,
+    vehicle: Option<(f32, u32)>,
+    facing: f32,
+    tables: &VehicleTables,
+) -> Option<SeatHold> {
+    let row = vehicle.and_then(|(_, id)| tables.seat(id, usize::from(seat.seat)));
+    let pose = seat_tail(Some(rider), Some(seat))?;
+    Some(SeatHold {
+        pose,
+        yaw: vehicle.map_or(facing - pose.orientation, |(yaw, _)| yaw),
+        fixed: row.is_some_and(|r| r.flags & SEAT_ALLOWS_TURNING == 0),
+    })
+}
+
+/// What the display facing asks of a seat (`0x73616c`).
+#[derive(SystemParam)]
+pub(crate) struct SeatTurns<'w, 's> {
+    tables: Option<Res<'w, VehicleTables>>,
+    vehicles: Query<'w, 's, &'static Vehicle>,
+}
+
+impl SeatTurns<'_, '_> {
+    /// Whether a unit in `seat` of `vehicle` turns toward what it faces: in a seat with `0x400`
+    /// (`0x736175`), or with no seat row (`0x736173`).
+    pub(crate) fn lets(&self, vehicle: Entity, seat: i8) -> bool {
+        let row = self.tables.as_ref().and_then(|tables| {
+            let id = self.vehicles.get(vehicle).ok()?.id;
+            tables.seat(id, usize::try_from(seat).ok()?)
+        });
+        row.is_none_or(|r| r.flags & SEAT_ALLOWS_TURNING != 0)
+    }
+}
+
+/// [`seat_hold`] of the held unit `guid`.
+pub(crate) fn seat_of(world: &World, guid: u64) -> Option<SeatHold> {
+    let index = &world.get_resource::<GuidIndex>()?.0;
+    let unit = *index.get(&guid)?;
+    let (rider, seat) = (world.get(unit)?, world.get::<Passenger>(unit)?);
+    let vehicle = index.get(&seat.vehicle).and_then(|&v| {
+        let id = world.get::<Vehicle>(v)?.id;
+        Some((world_frame(world, v)?.1, id))
+    });
+    let facing = world_frame(world, unit)?.1;
+    seat_hold(rider, seat, vehicle, facing, world.get_resource()?)
+}
+
+/// A unit aboard a vehicle stands at its local place through it, faced as it turns ([`carried`]),
+/// from the change that boards it, ahead of its model's motion: what reads the unit's own frame,
+/// ours or a remote's, follows the vehicle with it. What our mover turned on its seat since is its
+/// local facing's, and its camera, relative to that facing (`0x604490`), turns with the vehicle but
+/// under a look, whose yaw is its own (`0x6019b0`).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system's full input set
+pub(super) fn follow_vehicles(
+    (index, self_guid): (Res<GuidIndex>, Option<Res<SelfGuid>>),
+    tables: Res<VehicleTables>,
+    vehicles: Query<&Vehicle>,
+    mut units: RideUnits,
+    mut passengers: Query<(
+        Entity,
+        &Passenger,
+        Option<&Guid>,
+        Option<&mut crate::net::RemoteMotion>,
+        Option<&crate::net::DisplayFacing>,
+    )>,
+    mut player: Option<ResMut<Player>>,
+    rig: Option<Res<crate::player::CameraControl>>,
+    mut cams: Query<&mut crate::player::FlyCam>,
+) {
+    let mover = player
+        .as_deref()
+        .and_then(|p| p.mover(self_guid.and_then(|g| g.0)));
+    let mut seated = false;
+    for (entity, passenger, guid, motion, facing) in &mut passengers {
+        let rider = units
+            .get(entity)
+            .ok()
+            .and_then(|(_, _, rider, _)| rider.copied())
+            .filter(|r| aboard(passenger, r));
+        let Some(mut rider) = rider else {
+            continue;
+        };
+        let moves = mover.is_some() && guid.map(|g| g.0) == mover;
+        // A mover not yet re-seated onto keeps the last one's pose in [`Player`].
+        let turned = player
+            .as_deref()
+            .filter(|p| moves && !p.reseat)
+            .and_then(|p| {
+                p.seat
+                    .filter(|s| (s.pose.guid, s.pose.seat) == (rider.transport_guid, rider.seat))?
+                    .turned(p.facing())
+            });
+        if let Some(turned) = turned {
+            rider.local_orientation =
+                (rider.local_orientation + turned).rem_euclid(std::f32::consts::TAU);
+            if let Ok((_, _, Some(mut held), _)) = units.get_mut(entity) {
+                held.local_orientation = rider.local_orientation;
+            }
+        }
+        let driver = player.as_deref();
+        let read = |e: Entity| {
+            let (own, seat, rider, driven) = units.get(e).ok()?;
+            Some(Footing::of(own, seat, rider, driven, driver))
+        };
+        let Some((at, yaw)) = carried(entity, &read, &index, 0) else {
+            continue;
+        };
+        let vehicle = index.0.get(&passenger.vehicle).and_then(|&v| {
+            let id = vehicles.get(v).ok()?.id;
+            Some((carried(v, &read, &index, 0)?.1, id))
+        });
+        // Shown turned on its seat as far as its display facing is (`+0xaa0` at `0x717ecd`).
+        let mut shown = facing
+            .and_then(crate::net::DisplayFacing::deck)
+            .map_or(yaw, |turned| yaw - rider.local_orientation + turned);
+        if let Some(player) = player.as_deref_mut().filter(|_| moves) {
+            seated = true;
+            let hold = seat_hold(&rider, passenger, vehicle, yaw, &tables);
+            if player.reseat {
+                if player.seat != hold {
+                    player.seat = hold;
+                }
+            } else {
+                let turn = player.hold_seat(hold, yaw);
+                player.pos = at;
+                shown = player.model_yaw();
+                // Boarding, the camera's own transition eases the turn out of its view.
+                let looks =
+                    rig.as_ref().is_some_and(|r| r.look_held()) && passenger.state == SEATED;
+                if turn != 0.0 && !looks {
+                    for mut cam in &mut cams {
+                        cam.turn(turn);
+                    }
                 }
             }
         }
-        if passenger.state != SEATED {
-            continue;
-        }
-        let Some(&vehicle) = index.0.get(&passenger.vehicle) else {
-            continue;
-        };
-        let Ok(at) = vehicles.get(vehicle).map(|t| t.translation) else {
-            continue;
-        };
-        if transform.translation != at {
-            transform.translation = at;
+        if let Ok((mut transform, ..)) = units.get_mut(entity) {
+            let rotation = Quat::from_rotation_y(shown);
+            if transform.translation != at || transform.rotation != rotation {
+                transform.translation = at;
+                transform.rotation = rotation;
+            }
         }
         if let Some(mut motion) = motion {
             motion.wow_pos = benilla_assets::coords::bevy_to_wow(at);
+            motion.orientation = yaw;
         }
-        if driven {
-            if let Some(player) = player.as_deref_mut() {
-                player.pos = at;
-            }
-        }
+    }
+    if let Some(player) = player
+        .as_deref_mut()
+        .filter(|p| !seated && p.seat.is_some())
+    {
+        player.seat = None;
     }
 }
 
@@ -266,26 +617,24 @@ pub(super) fn ride_seats(
             Option<&Passenger>,
             Option<&TransportRider>,
             Option<&SeatRide>,
-            Option<&BoneAttach>,
-            &GlobalTransform,
             Has<TransitAnchor>,
             Option<&super::aim::MoveFlags2>,
+            Option<&SeatRecord>,
+            Option<&Transit>,
+            Option<&crate::net::DisplayFacing>,
         ),
         Or<(With<Passenger>, With<SeatRide>)>,
     >,
     mut vehicles: Query<
         (
             &Vehicle,
-            &GlobalTransform,
-            Option<&BoneAttach>,
-            Option<&MountChild>,
             Option<&mut VehicleSeatLoop>,
             Option<&benilla_assets::ModelAnimations>,
             Option<&mut benilla_world::rig_anim::KeyBoneAnims>,
         ),
         Without<DespawnFade>,
     >,
-    mounts: Query<(&GlobalTransform, Option<&BoneAttach>), With<MountBody>>,
+    models: SeatModels,
     mut poses: Query<&mut RigPose>,
     seat_anchors: Query<(), With<SeatAnchor>>,
     index: Res<GuidIndex>,
@@ -294,30 +643,24 @@ pub(super) fn ride_seats(
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, net, passenger, rider, ride, own_points, own_tf, in_transit, flags2) in &passengers
+    for (entity, net, passenger, rider, ride, in_transit, flags2, record, transit, turned) in
+        &passengers
     {
-        // Seated, or in the exit's pre-delay, which holds the seat (`0x74a7f0`).
-        let seated = passenger
-            .filter(|p| p.state == SEATED || p.state == 4)
-            .and_then(|p| Some((p, *index.0.get(&p.vehicle)?)));
-        let wanted = seated.and_then(|(p, v)| {
-            let (vehicle, vehicle_tf, points, mount, ..) = vehicles.get(v).ok()?;
-            let seat = tables.seat(vehicle.id, usize::from(p.seat))?;
-            // The model the seat hangs from; a mount still building waits a frame.
-            let (model, model_tf, points) = match mount {
-                Some(&MountChild(m)) => {
-                    let (tf, points) = mounts.get(m).ok()?;
-                    (m, tf, Some(points?))
-                }
-                None => (v, vehicle_tf, points),
+        let wanted = passenger.and_then(|p| {
+            let (guid, slot) = held_seat(p, record)?;
+            let v = *index.0.get(&guid)?;
+            let seat = tables.seat(vehicles.get(v).ok()?.0.id, usize::from(slot))?;
+            // Through a pre-delay the facing it sat at (`0x74ac04`).
+            let facing = match transit {
+                Some(t) if p.state != SEATED => t.seat_facing,
+                // Seated, its display facing there (`+0xaa0` at `0x74aaf8`).
+                _ => turned
+                    .and_then(crate::net::DisplayFacing::deck)
+                    .or(rider.map(|r| r.local_orientation))
+                    .unwrap_or(0.0),
             };
-            let j_offset = joint_offset(seat, points);
-            let attachment = usize::try_from(seat.attachment_id)
-                .ok()
-                .and_then(|i| SEAT_ATTACHMENTS.get(i))
-                .copied();
-            let seat_point = attachment.and_then(|a| points?.points.get(&a).copied());
-            Some((p, v, seat, model, *model_tf, j_offset, seat_point))
+            let place = models.place(seat, v, entity, facing, &poses)?;
+            Some((p, v, slot, seat, place))
         });
         // A seat whose anchor went with the vehicle's model (a display swap tears the model's
         // children down, the anchor and the rig's joints on it with them): the passenger's own
@@ -333,7 +676,9 @@ pub(super) fn ride_seats(
         }
         // Leave a seat the passenger left, or one whose vehicle went.
         if let Some(r) = ride {
-            let kept = wanted.is_some_and(|(p, v, ..)| v == r.vehicle && p.seat == r.seat);
+            let kept = wanted
+                .as_ref()
+                .is_some_and(|&(_, v, slot, ..)| v == r.vehicle && slot == r.seat);
             if !kept {
                 // A rig an exit's motion already carries stays on it.
                 if !in_transit {
@@ -353,13 +698,13 @@ pub(super) fn ride_seats(
                 // An exit's motion owns the anims from here: its transit gives the exit's, in
                 // this frame's commands or an earlier one's, and drops them as it lands. Only a
                 // seat left without one drops the ride's here.
-                if in_transit || passenger.is_some_and(|p| p.state == 5) {
+                if in_transit || passenger.is_some_and(|p| matches!(p.state, 2 | 5)) {
                     commands.entity(entity).remove::<SeatRide>();
                 } else {
                     commands.entity(entity).remove::<(SeatRide, SeatPose)>();
                 }
                 // Only this seat's own ride loop on the vehicle ends with the ride.
-                if let Ok((_, _, _, _, seat_loop, _, bone_anims)) = vehicles.get_mut(r.vehicle) {
+                if let Ok((_, seat_loop, _, bone_anims)) = vehicles.get_mut(r.vehicle) {
                     if let Some(kb) = r.loop_bone {
                         if let Some(mut kba) = bone_anims {
                             kba.stop(kb);
@@ -375,26 +720,14 @@ pub(super) fn ride_seats(
                 continue;
             }
         }
-        let Some((p, vehicle, seat, model, vehicle_tf, j_offset, seat_point)) = wanted else {
+        let Some((p, vehicle, slot, seat, place)) = wanted else {
             continue;
         };
-        let facing = rider.map_or(0.0, |r| r.local_orientation);
-        // `0x748400`: the passenger's own point, made model-space from its bone's bind pivot.
-        let pivot = u16::try_from(seat.passenger_attachment_id)
-            .ok()
-            .and_then(|id| own_points?.points.get(&id).copied())
-            .and_then(|(bone, offset)| Some(poses.get(entity).ok()?.bind_pivot(bone)? + offset));
-        let scale = own_tf.scale().x / vehicle_tf.scale().x.max(0.001);
-        let local = seat_transform(seat, facing, scale, pivot);
-        let local = match j_offset {
-            Some(offset) => Transform {
-                translation: local.translation + offset,
-                ..local
-            },
-            None => local,
-        };
-        let exit_anims = plays_exit_anims(seat, flags2.map_or(0, |f| f.0));
-        let pose = seat_pose(seat, p.state, exit_anims);
+        let SeatPlace { model, bone, local } = place;
+        // The anims are the record's row's, a change under way's own (`0x747b20`).
+        let row = record.and_then(|r| r.seat(&tables)).unwrap_or(seat);
+        let exit_anims = plays_exit_anims(row, flags2.map_or(0, |f| f.0));
+        let pose = seat_pose(row, p.state, exit_anims);
         if let Some(r) = ride {
             let state_changed = r.state != p.state;
             if r.local != local {
@@ -420,15 +753,12 @@ pub(super) fn ride_seats(
         if poses.get(entity).is_err() {
             continue;
         }
-        let joint = seat_point.and_then(|(bone, offset)| {
-            let joint = poses
-                .get_mut(model)
-                .ok()?
-                .anchor_for(&mut commands, model, bone)?;
-            Some((joint, offset))
+        let joint = bone.and_then(|bone| {
+            let mut rig = poses.get_mut(model).ok()?;
+            rig.anchor_for(&mut commands, model, bone)
         });
         // Under the attachment, or at the vehicle's own frame without one (`0x7490f0`'s tail).
-        let parent = joint.map_or(model, |(joint, _)| joint);
+        let parent = joint.unwrap_or(model);
         let anchor = commands
             .spawn((
                 local,
@@ -449,9 +779,10 @@ pub(super) fn ride_seats(
         // (`0x7489c0`, through `0x756f80`): on its key bone when `< 35` (excluding 26), else on
         // the whole model.
         let mut loop_bone = None;
-        if let Some(anim) = seat_anim(seat.vehicle_anims[2]).filter(|_| seat.flags & 0x2_0000 != 0)
+        if let Some(anim) = seat_anim(seat.vehicle_anims[2])
+            .filter(|_| p.state == SEATED && seat.flags & 0x2_0000 != 0)
         {
-            if let Ok((_, _, _, _, seat_loop, anims, bone_anims)) = vehicles.get_mut(vehicle) {
+            if let Ok((_, seat_loop, anims, bone_anims)) = vehicles.get_mut(vehicle) {
                 match super::passenger::vehicle_anim_bone(seat.vehicle_anim_bones[2]) {
                     Some(kb) => {
                         if let Some(anims) = anims.filter(|a| a.pose.key_bone(kb).is_some()) {
@@ -472,11 +803,11 @@ pub(super) fn ride_seats(
                     }
                     None => {
                         if let Some(mut seat_loop) = seat_loop {
-                            seat_loop.set(p.seat, anim);
+                            seat_loop.set(slot, anim);
                         } else {
                             commands
                                 .entity(vehicle)
-                                .insert(VehicleSeatLoop(vec![(p.seat, anim)]));
+                                .insert(VehicleSeatLoop(vec![(slot, anim)]));
                         }
                     }
                 }
@@ -484,7 +815,7 @@ pub(super) fn ride_seats(
         }
         commands.entity(entity).insert(SeatRide {
             vehicle,
-            seat: p.seat,
+            seat: slot,
             state: p.state,
             anchor,
             local,
@@ -584,8 +915,8 @@ mod tests {
         );
     }
 
-    /// A seated unit's frame is the vehicle's as it moves, and our own carries its seat's tail
-    /// onto the wire until it leaves.
+    /// A seated unit's place is its local one through its vehicle's facing and position, and our own
+    /// carries its seat's tail onto the wire until it leaves.
     #[test]
     fn a_seated_unit_follows_its_vehicle_and_owes_the_tail() {
         use crate::player::Player;
@@ -598,13 +929,16 @@ mod tests {
                     id: 7,
                     raw_facing: 0.0,
                 },
-                Transform::from_xyz(4.0, 0.0, 2.0),
+                Transform::from_xyz(4.0, 0.0, 2.0)
+                    .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
             ))
             .id();
         let mut index = GuidIndex::default();
         index.0.insert(BIKE, bike);
         w.insert_resource(index);
+        w.init_resource::<VehicleTables>();
         w.init_resource::<Player>();
+        w.insert_resource(SelfGuid(Some(0x10)));
         let me = w
             .spawn((
                 Passenger {
@@ -619,25 +953,172 @@ mod tests {
                     seat: 1,
                 },
                 Transform::default(),
-                crate::net::Embodied,
+                Guid(0x10),
+                Embodied,
             ))
             .id();
         w.run_system_once(follow_vehicles).unwrap();
-        assert_eq!(
-            w.entity(me).get::<Transform>().unwrap().translation,
-            Vec3::new(4.0, 0.0, 2.0)
-        );
+        // A quarter turn left puts the vehicle's front (WoW +X) on Bevy's -X and its left (WoW +Y)
+        // on +Z.
+        let want = Vec3::new(4.0 - 1.0, 3.0, 2.0 + 2.0);
+        let at = w.entity(me).get::<Transform>().unwrap().translation;
+        assert!(at.distance(want) < 1.0e-5, "{at}");
         let player = w.resource::<Player>();
-        assert_eq!(player.pos, Vec3::new(4.0, 0.0, 2.0));
-        let tail = player.seat_tail.expect("seated, the tail is owed");
+        assert_eq!(player.pos, at);
+        let tail = player.seat.expect("seated, the tail is owed").pose;
         assert_eq!((tail.guid, tail.seat), (BIKE, 1));
         assert_eq!(tail.orientation, 0.5);
 
         w.entity_mut(me).remove::<Passenger>();
         w.run_system_once(follow_vehicles).unwrap();
+        assert!(w.resource::<Player>().seat.is_none(), "out of the seat");
+    }
+
+    /// Aboard, our facing is the vehicle's and our own on the seat (`0x717ec0`), so its turn turns us
+    /// and the camera, held to our facing, with it; what we turn on the seat is our own there; a
+    /// seat without `0x400` stops us turning (`0x74b900`).
+    #[test]
+    fn a_seated_unit_turns_with_its_vehicle_and_on_its_seat() {
+        use bevy::ecs::system::RunSystemOnce;
+        use std::sync::Arc;
+        const BIKE: u64 = 0x20;
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0e-5;
+        for (flags, fixed) in [(0x400, false), (0, true)] {
+            let mut cat = benilla_formats::VehicleCatalog::default();
+            cat.vehicles.insert(
+                7,
+                benilla_formats::VehicleRec {
+                    id: 7,
+                    seat_ids: [0, 9, 0, 0, 0, 0, 0, 0],
+                    ..Default::default()
+                },
+            );
+            cat.seats.insert(
+                9,
+                VehicleSeatRec {
+                    id: 9,
+                    flags,
+                    ..Default::default()
+                },
+            );
+            let mut w = World::new();
+            w.insert_resource(VehicleTables {
+                catalog: Arc::new(cat),
+                ..Default::default()
+            });
+            let bike = w
+                .spawn((
+                    Vehicle {
+                        id: 7,
+                        raw_facing: 0.0,
+                    },
+                    Transform::from_rotation(Quat::from_rotation_y(1.0)),
+                ))
+                .id();
+            let on_seat = (
+                Passenger {
+                    vehicle: BIKE,
+                    seat: 1,
+                    state: SEATED,
+                },
+                TransportRider {
+                    transport_guid: BIKE,
+                    local_pos: [0.0; 3],
+                    local_orientation: 0.5,
+                    seat: 1,
+                },
+            );
+            let me = w
+                .spawn((on_seat, Transform::default(), Guid(0x10), Embodied))
+                .id();
+            let beside = w.spawn((on_seat, Transform::default())).id();
+            let cam = w.spawn(crate::player::FlyCam::test_default()).id();
+            w.insert_resource(GuidIndex([(BIKE, bike)].into_iter().collect()));
+            w.insert_resource(SelfGuid(Some(0x10)));
+            w.init_resource::<Player>();
+            w.resource_mut::<Player>().active = true;
+            let yaw_of = |w: &World, e: Entity| {
+                let t = w.get::<Transform>(e).unwrap();
+                t.rotation.to_euler(EulerRot::YXZ).0
+            };
+            w.run_system_once(follow_vehicles).unwrap();
+            assert!(near(w.resource::<Player>().facing(), 1.5));
+            assert_eq!(w.resource::<Player>().seat_fixed(), fixed, "{flags:#x}");
+            assert!(near(yaw_of(&w, me), 1.5) && near(yaw_of(&w, beside), 1.5));
+            let from = w.get::<crate::player::FlyCam>(cam).unwrap().yaw();
+            // The vehicle turns a quarter radian: we, the one beside us and the camera with it.
+            w.get_mut::<Transform>(bike).unwrap().rotation = Quat::from_rotation_y(1.25);
+            w.run_system_once(follow_vehicles).unwrap();
+            assert!(near(w.resource::<Player>().facing(), 1.75));
+            assert!(near(yaw_of(&w, beside), 1.75));
+            let to = w.get::<crate::player::FlyCam>(cam).unwrap().yaw();
+            assert!(near(to - from, 0.25), "{from} to {to}");
+            let local = |w: &World| w.get::<TransportRider>(me).unwrap().local_orientation;
+            assert_eq!(local(&w), 0.5, "no turn of ours");
+            // Our own turn since stays on the seat.
+            w.resource_mut::<Player>().face_for_test(2.0);
+            w.run_system_once(follow_vehicles).unwrap();
+            assert!(near(w.resource::<Player>().facing(), 2.0));
+            assert!(near(local(&w), 0.75), "{}", local(&w));
+        }
+    }
+
+    /// A rider's place goes through its vehicle's own ride, each turned by its facing on the one
+    /// below (`0x717f7a`).
+    #[test]
+    fn a_place_goes_up_the_chain_of_rides() {
+        use bevy::ecs::system::RunSystemOnce;
+        const SHIP: u64 = 0xF150_0000_0000_0001;
+        const GUN: u64 = 0xF150_0000_0000_0002;
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let mut w = World::new();
+        let vehicle = |id| Vehicle {
+            id,
+            raw_facing: 0.0,
+        };
+        let on = |guid, local_pos, local_orientation| {
+            (
+                Passenger {
+                    vehicle: guid,
+                    seat: 0,
+                    state: SEATED,
+                },
+                TransportRider {
+                    transport_guid: guid,
+                    local_pos,
+                    local_orientation,
+                    seat: 0,
+                },
+                Transform::default(),
+            )
+        };
+        let ship = w
+            .spawn((
+                vehicle(7),
+                Transform::from_xyz(10.0, 5.0, 0.0).with_rotation(Quat::from_rotation_y(quarter)),
+            ))
+            .id();
+        let gun = w
+            .spawn((vehicle(8), on(SHIP, [2.0, 0.0, 1.0], quarter)))
+            .id();
+        let gunner = w.spawn(on(GUN, [3.0, 0.0, 0.5], 0.0)).id();
+        let mut index = GuidIndex::default();
+        index.0.insert(SHIP, ship);
+        index.0.insert(GUN, gun);
+        w.insert_resource(index);
+        w.init_resource::<VehicleTables>();
+        w.run_system_once(follow_vehicles).unwrap();
+        let at = |e: Entity| w.entity(e).get::<Transform>().unwrap().translation;
+        // The ship's front is -X; the gun, turned half round in all, fronts +Z.
         assert!(
-            w.resource::<Player>().seat_tail.is_none(),
-            "out of the seat"
+            at(gun).distance(Vec3::new(8.0, 6.0, 0.0)) < 1.0e-5,
+            "{}",
+            at(gun)
+        );
+        assert!(
+            at(gunner).distance(Vec3::new(8.0, 6.5, 3.0)) < 1.0e-5,
+            "{}",
+            at(gunner)
         );
     }
 

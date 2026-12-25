@@ -420,6 +420,11 @@ impl ParticleEmitterDef {
     pub fn draws_head(&self) -> bool {
         self.flags & 0x20000 != 0
     }
+    /// File flag 0x2 (runtime 0x20, `0x833e92`): the particles draw from the farthest to the nearest
+    /// (`0x97e58d`).
+    pub fn depth_sorted(&self) -> bool {
+        self.flags & 0x2 != 0
+    }
     /// File flag 0x40000 (runtime 0x8): the tail streak is drawn.
     pub fn draws_tail(&self) -> bool {
         self.flags & 0x40000 != 0

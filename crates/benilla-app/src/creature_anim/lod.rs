@@ -127,7 +127,7 @@ mod tests {
         bone_target_id, AnimClip, ModelAnimations, PoseBone, PoseClip, PoseSource, PoseTrack,
         WmoGroupNav, WmoModel,
     };
-    use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance, WmoRoom};
+    use benilla_world::wmo_portal::{RoomView, UnitWmoRoom, WmoPortalInstance, WmoRoom};
     use bevy::camera::primitives::Frustum;
 
     use super::super::{AnimDriver, AnimSoundEvent};
@@ -501,7 +501,11 @@ mod tests {
         let at = doorway.frame.min(doorway.views.len() - 1);
         let view = doorway.views[at];
         for mut room in &mut rooms {
-            room.views = vec![(0, view)];
+            room.views = vec![RoomView {
+                group: 0,
+                root: None,
+                frustum: view,
+            }];
         }
         doorway.frame += 1;
     }
@@ -670,10 +674,13 @@ mod tests {
         {
             let mut instance = app.world_mut().get_mut::<WmoPortalInstance>(room).unwrap();
             instance.visible[0] = true;
-            instance.views = vec![(
-                0,
-                Frustum::from_clip_from_world(&Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0)),
-            )];
+            instance.views = vec![RoomView {
+                group: 0,
+                root: None,
+                frustum: Frustum::from_clip_from_world(&Mat4::perspective_rh(
+                    1.2, 1.0, 0.1, 1000.0,
+                )),
+            }];
         }
         std::thread::sleep(std::time::Duration::from_secs_f32(DUR * 0.3));
         app.update();

@@ -62,6 +62,8 @@ pub struct MatKey {
     fog_policy: benilla_formats::FogPolicy,
     /// The batch samples the generated sphere-map coordinate, not its vertex UVs.
     env_map: bool,
+    /// The batch's shadow bits ([`shadow_markers`]).
+    shadow: u32,
     /// The static terrain-shade selector, fixed per placement.
     shade: ShadeSel,
     /// Authored batch index + 1 (0 = unordered): the transparent sort bias of every batch, and for
@@ -183,6 +185,7 @@ pub fn model_material(
     no_depth_test: bool,
     fog_policy: benilla_formats::FogPolicy,
     env_map: bool,
+    shadow: benilla_formats::ShadowRule,
     shade: ShadeSel,
     batch_order: u16,
     uv_anim: Option<&std::sync::Arc<benilla_formats::UvAnim>>,
@@ -198,6 +201,7 @@ pub fn model_material(
     batch_alpha: f32,
 ) -> Handle<WowModelMaterial> {
     let lanes = stage2.map(Stage2::lanes);
+    let shadow = shadow_markers(shadow);
     let key = MatKey {
         light: light.id(),
         texture: texture.as_ref().map(Handle::id),
@@ -212,6 +216,7 @@ pub fn model_material(
         no_depth_test,
         fog_policy,
         env_map,
+        shadow,
         shade,
         batch_order,
         uv_anim: uv_anim.map(|a| std::sync::Arc::as_ptr(a) as usize),
@@ -305,28 +310,33 @@ pub fn model_material(
                     // framebuffer holds gamma as in the reference, 10 twin cutout (the source
                     // alpha-tests: 224/255 on the unfaded alpha; an Opaque source has no test), 12
                     // env map, 13 sky depth, 15 opaque fade (a faded single-stage Opaque batch
-                    // takes its alpha from the primary colour alone, `0x836600`).
-                    f32::from(
-                        u16::from(no_depth_write)
-                            | (u16::from(no_depth_test) << 1)
-                            | (u16::from(is_additive) << 2)
-                            | (u16::from(
-                                matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
-                                    && !fade_variant
-                                    && !is_additive,
-                            ) << 3)
-                            | (u16::from(fog_policy as u8) << 4)
-                            | (u16::from(blend == ModelBlend::Mod) << 7)
-                            | (u16::from(blend == ModelBlend::Mod2x) << 8)
-                            | (u16::from(fade_variant && source_cutout) * TWIN_CUTOUT_MARKER)
-                            | (u16::from(env_map) * ENV_MAP_MARKER)
-                            | (u16::from(sky_depth) * SKY_DEPTH_MARKER)
-                            | (u16::from(opaque_fade_marker(
-                                blend,
-                                fade_variant,
-                                is_additive,
-                                stage2.is_some(),
-                            )) * OPAQUE_FADE_MARKER),
+                    // takes its alpha from the primary colour alone, `0x836600`), 16-18 takes no
+                    // shadow map, never casts, always casts ([`shadow_markers`]).
+                    marker_word(
+                        shadow
+                            | u32::from(
+                                u16::from(no_depth_write)
+                                    | (u16::from(no_depth_test) << 1)
+                                    | (u16::from(is_additive) << 2)
+                                    | (u16::from(
+                                        matches!(blend, ModelBlend::Opaque | ModelBlend::AlphaTest)
+                                            && !fade_variant
+                                            && !is_additive,
+                                    ) << 3)
+                                    | (u16::from(fog_policy as u8) << 4)
+                                    | (u16::from(blend == ModelBlend::Mod) << 7)
+                                    | (u16::from(blend == ModelBlend::Mod2x) << 8)
+                                    | (u16::from(fade_variant && source_cutout)
+                                        * TWIN_CUTOUT_MARKER)
+                                    | (u16::from(env_map) * ENV_MAP_MARKER)
+                                    | (u16::from(sky_depth) * SKY_DEPTH_MARKER)
+                                    | (u16::from(opaque_fade_marker(
+                                        blend,
+                                        fade_variant,
+                                        is_additive,
+                                        stage2.is_some(),
+                                    )) * OPAQUE_FADE_MARKER),
+                            ),
                     ),
                     0.0,
                 ),
@@ -447,6 +457,33 @@ pub(crate) const SKY_DEPTH_MARKER: u16 = 1 << 13;
 /// `WowModelKey` axis.
 pub(crate) const OPAQUE_FADE_MARKER: u16 = 1 << 15;
 
+/// `clutter_fade.z` marker bit 16: the batch takes no shadow map ([`shadow_markers`]).
+pub(crate) const UNSHADED_MARKER: u32 = 1 << 16;
+
+/// `clutter_fade.z` marker bits 17 and 18: the batch never casts, or casts whatever its blend
+/// ([`benilla_formats::ShadowCast`]), read by `wow_model_shadow.wgsl`.
+pub(crate) const NEVER_CASTS_MARKER: u32 = 1 << 17;
+pub(crate) const ALWAYS_CASTS_MARKER: u32 = 1 << 18;
+
+/// The `clutter_fade.z` word as the material holds it: exact in an `f32` up to bit 23.
+pub(crate) fn marker_word(bits: u32) -> f32 {
+    debug_assert!(bits < 1 << 24);
+    bits as f32
+}
+
+/// A batch's shadow bits in `clutter_fade.z`. A lit batch takes the maps, an additive one like an
+/// opaque one, unless render flag `0x100` says not (`0x81f28f`); the shader reads whether it is lit.
+/// A multiply batch takes none: it draws unlit, and the light set-up that binds the maps skips it
+/// (`0x873d0d`).
+fn shadow_markers(rule: benilla_formats::ShadowRule) -> u32 {
+    (u32::from(rule.unshaded) * UNSHADED_MARKER)
+        | match rule.cast {
+            benilla_formats::ShadowCast::ByBlend => 0,
+            benilla_formats::ShadowCast::Never => NEVER_CASTS_MARKER,
+            benilla_formats::ShadowCast::Always => ALWAYS_CASTS_MARKER,
+        }
+}
+
 /// Whether a material carries [`OPAQUE_FADE_MARKER`]: single-stage `ModelBlend::Opaque` fade twin,
 /// not additive, with no two-stage combiner.
 #[inline]
@@ -529,6 +566,7 @@ pub fn zfill_material(
         no_depth_test: false,
         fog_policy: benilla_formats::FogPolicy::Scene,
         env_map: false,
+        shadow: 0,
         shade: ShadeSel::Lit,
         batch_order: 0,
         uv_anim: None,
@@ -611,7 +649,7 @@ fn far_sort_bias(near: f32) -> f32 {
 
 /// The twin's `clutter_fade.z` word: [`FAR_SIDE_MARKER`] added, every other marker kept.
 fn far_markers(z: f32) -> f32 {
-    f32::from(z as u16 | FAR_SIDE_MARKER)
+    marker_word(z as u32 | u32::from(FAR_SIDE_MARKER))
 }
 
 /// The live far twins, by near id and back. The handles are strong: a pair lives until
@@ -1078,7 +1116,7 @@ fn classify_part(
             matches!(m.base.alpha_mode, AlphaMode::Blend)
                 && m.extension.model_flags.x <= 0.5
                 // A WMO skybox sits at the eye and the far depth, on no side of the water plane.
-                && (m.extension.clutter_fade.z as u16) & SKY_DEPTH_MARKER == 0
+                && (m.extension.clutter_fade.z as u32) & u32::from(SKY_DEPTH_MARKER) == 0
         }
         None => false,
     };
@@ -1223,7 +1261,7 @@ fn trace_side(what: &str, entity: Entity, gt: &GlobalTransform) {
 /// Replace the fog-policy bits (4-6) of a packed `clutter_fade.z` word, keeping every other
 /// marker; the mask lives beside the packer so no caller masks the word by hand.
 pub fn replace_fog_policy(z: f32, policy: benilla_formats::FogPolicy) -> f32 {
-    f32::from((z as u16 & !(7 << 4)) | ((policy as u16) << 4))
+    marker_word((z as u32 & !(7 << 4)) | ((policy as u32) << 4))
 }
 
 /// The model-render lane's registrations.
@@ -1453,6 +1491,19 @@ mod tests {
     use super::replace_fog_policy;
     use benilla_formats::FogPolicy;
 
+    /// A store whose ids no other test's store hands out: built materials park in one table for the
+    /// whole process, by id ([`super::lazy`]), so a test that reads its own back must not share them.
+    fn materials_with_own_ids() -> bevy::prelude::Assets<benilla_assets::materials::WowModelMaterial>
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STORES: AtomicUsize = AtomicUsize::new(1);
+        let materials = bevy::prelude::Assets::default();
+        for _ in 0..STORES.fetch_add(1, Ordering::Relaxed) * 4096 {
+            materials.reserve_handle();
+        }
+        materials
+    }
+
     /// `Mage_DeepFreeze.M2`'s ice is opaque with flag 0x10: 12340 writes no depth for it while it
     /// fades either (`0x820047`), and the depth prime alone writes whatever its batch.
     #[test]
@@ -1470,7 +1521,7 @@ mod tests {
             })
             .into();
         let mut cache = super::MaterialCache::default();
-        let mut materials = Assets::<WowModelMaterial>::default();
+        let mut materials = materials_with_own_ids();
         let writes = |materials: &Assets<WowModelMaterial>, h: &super::Handle<WowModelMaterial>| {
             super::lazy::with_material(materials, h.id(), |m| WowModelKey::from(m).writes_depth())
                 .expect("built")
@@ -1493,6 +1544,7 @@ mod tests {
                         false,
                         FogPolicy::Scene,
                         false,
+                        benilla_formats::ShadowRule::default(),
                         super::ShadeSel::Lit,
                         0,
                         None,
@@ -1793,23 +1845,102 @@ mod tests {
             crate::sky_order::FAR_SIDE_BIAS as i32 + super::ZFILL_SORT_BIAS as i32,
             "the zfill far key stays put — the pull is sub-integer"
         );
-        let src = super::ZFILL_MARKER | super::TWIN_CUTOUT_MARKER | (3 << 4);
-        let z = super::far_markers(f32::from(src)) as u16;
-        assert_ne!(z & super::FAR_SIDE_MARKER, 0, "the sort-only pipeline bit");
+        let far = u32::from(super::FAR_SIDE_MARKER);
+        let src = u32::from(super::ZFILL_MARKER | super::TWIN_CUTOUT_MARKER | (3 << 4))
+            | super::UNSHADED_MARKER;
+        let z = super::far_markers(super::marker_word(src)) as u32;
+        assert_ne!(z & far, 0, "the sort-only pipeline bit");
+        assert_eq!(z & !far, src, "every other marker preserved");
+        // The marker word stays f32-exact with every bit up to `ALWAYS_CASTS_MARKER` set.
+        let all = (super::ALWAYS_CASTS_MARKER << 1) - 1;
+        assert_eq!(super::marker_word(all) as u32, all);
         assert_eq!(
-            z & !super::FAR_SIDE_MARKER,
-            src,
-            "every other marker preserved"
+            super::replace_fog_policy(super::marker_word(all), benilla_formats::FogPolicy::Off)
+                as u32
+                | 7 << 4,
+            all,
+            "relighting for off-world booths preserves the markers past the fog policy"
         );
-        // The marker word stays f32-exact with every bit up to `OPAQUE_FADE_MARKER` set.
-        let all = src | super::FAR_SIDE_MARKER | super::OPAQUE_FADE_MARKER | 0x0f;
-        assert_eq!(f32::from(all) as u16, all);
-        assert_eq!(
-            super::replace_fog_policy(f32::from(all), benilla_formats::FogPolicy::Off) as u16
-                & super::OPAQUE_FADE_MARKER,
-            super::OPAQUE_FADE_MARKER,
-            "relighting for off-world booths preserves OPAQUE_FADE_MARKER"
-        );
+    }
+
+    /// A lit batch takes the shadow maps, an additive one too, unless flagged `0x100`
+    /// (`0x81f282`-`0x81f2b5`); an unlit one and a multiply one take none. The shader reads the
+    /// marker and the unlit flag together.
+    #[test]
+    fn a_batch_takes_shadow_by_its_flags_and_not_for_adding() {
+        use super::{ModelBlend, ShadeSel, UNSHADED_MARKER};
+        use benilla_formats::ShadowRule;
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let light: bevy::render::render_resource::Buffer = device
+            .create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow-marker-test"),
+                size: 64,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+            .into();
+        let mut cache = super::MaterialCache::default();
+        let mut materials = materials_with_own_ids();
+        for (blend, additive, lit) in [
+            (ModelBlend::Opaque, false, true),
+            (ModelBlend::AlphaTest, false, true),
+            (ModelBlend::Blend, false, true),
+            (ModelBlend::Blend, true, true),
+            (ModelBlend::Mod, false, false),
+            (ModelBlend::Mod2x, false, false),
+        ] {
+            for fade in [false, true] {
+                for (unlit, unshaded) in [(false, false), (true, false), (false, true)] {
+                    let h = super::model_material(
+                        &mut cache,
+                        &mut materials,
+                        None,
+                        blend,
+                        false,
+                        false,
+                        false,
+                        unlit,
+                        additive,
+                        fade,
+                        false,
+                        false,
+                        FogPolicy::Scene,
+                        false,
+                        ShadowRule {
+                            unshaded,
+                            ..Default::default()
+                        },
+                        ShadeSel::Lit,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        None,
+                        false,
+                        &light,
+                        None,
+                        None,
+                        1.0,
+                    );
+                    let takes = super::lazy::with_material(&materials, h.id(), |m| {
+                        m.extension.model_flags.w < 0.5
+                            && m.extension.clutter_fade.z as u32 & UNSHADED_MARKER == 0
+                    })
+                    .expect("built");
+                    assert_eq!(
+                        takes,
+                        lit && !unlit && !unshaded,
+                        "{blend:?} additive {additive} fading {fade} unlit {unlit}"
+                    );
+                }
+            }
+        }
+        let shader = include_str!("../../benilla-assets/src/shaders/wow_model.wgsl");
+        assert!(shader.contains(&format!(
+            "if (!is_emissive && (u32(m.clutter_fade.z) & {UNSHADED_MARKER}u) == 0u) {{"
+        )));
     }
 
     /// Only a single-stage `ModelBlend::Opaque` fade twin carries the marker (`0x836600`): a steady

@@ -60,6 +60,13 @@ pub struct ObjectLink {
     pub bbox: [Vec3; 2],
 }
 
+/// On an object whose model 12340 places again after its create: a transport's or trapdoor's as it is
+/// made (`0x70b5c0`, `0x711b50`, `0x70d980`), a destructible building's state model once a rebuild
+/// raises it (`0x70e50e`). It sets a building's flag `0x400` for good (`0x7b64f0`), and the shadow
+/// maps then take the building and its props as moving scenery (`0x7bc8ec`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MovedObject;
+
 /// The viewer's own body; a marker because every use is a query filter.
 #[derive(Component)]
 #[component(storage = "SparseSet")]

@@ -957,8 +957,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     var pass_lit = vec3<f32>(0.0);
     var pass_amb = vec3<f32>(0.0);
     var trans_w = 1.0;
-    // The shadow-map scale the receive applied to `rgb`, re-applied to each pass.
+    // The shadow-map scale the receive applied to `rgb`, re-applied to each pass, and a TRANS
+    // batch's lit pass's own.
     var shade_k = 1.0;
+    var shade_lit = 1.0;
     let highlight = select(vec3<f32>(0.0), wow_light.light_ambient.rgb, highlighted);
     let anim_tint = m.tint.rgb + wow_light.matanim[u32(m.anim_slots.y)].xyz;
 #ifdef WOW_UNLIT_M2
@@ -987,11 +989,14 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The pixel combiner: `tex × P`, P the clamped primary colour. The WMO branch divides Bevy's
     // MOCV fold back out of the texel, guarded; a dim channel's product is ~0 either way.
     var lit_rgb = albedo * in.lit_primary;
+    // The baked pass's part of a TRANS batch's `lit_rgb`.
+    var baked = vec3<f32>(0.0);
 #ifdef VERTEX_COLORS
     if (is_wmo) {
         let vc = in.color.rgb;
         let tex_rgb = base.rgb / max(vc, vec3<f32>(1.0 / 255.0));
         lit_rgb = tex_rgb * m.tint.rgb * in.lit_primary;
+        baked = tex_rgb * m.tint.rgb * vc * (1.0 - trans_a);
         if (is_interior && m.tint.w > 0.5 && m.tint.w < 1.5) {
             // INT: the reference's interior pixel shader, `tex·MOCV.rgb·(1 + 4·MOCV.a)` with only
             // the framebuffer's final clamp.
@@ -1056,23 +1061,37 @@ fn fragment(in: WowVsOut) -> WowFragOut {
             rgb = clamp(2.0 * tex_u * v, vec3<f32>(0.0), vec3<f32>(1.0));
         }
     }
-    // The shadow receive's edge-on ease reads the pixel's normal.
-    let n_lit = wow_normalize(in.world_normal);
-    // The shadow maps on a lit batch, an M2's only where it does not add (the map-object program is
-    // picked by light and shadow alone, whatever the blend: `0x7a84d0`): the diffuse colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The
-    // rig lane is off-world (glue scenes, `<Model>` panes) and the reference's shadow cache is the
+    // The shadow maps on every lit batch but one flagged `0x100` (`clutter_fade.z` bit 16), an
+    // additive one too (`0x81f282`-`0x81f2b5`; a map object's whatever its blend, `0x7a84d0`): the
+    // primary colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The rig
+    // lane is off-world (glue scenes, `<Model>` panes) and the reference's shadow cache is the
     // world's, so its pipeline compiles the receive out: dead code that still costs registers.
 #ifndef WOW_RIG_LANE
-    if (!is_emissive && (is_wmo || (u32(m.clutter_fade.z) & 4u) == 0u)) {
+    if (!is_emissive && (u32(m.clutter_fade.z) & 65536u) == 0u) {
         // Detail doodads bind the empty plane `0xd431ac` (`0x874760`).
+        let cutoff = select(wow_light.fog_params.z, 1e9, m.clutter_fade.w > 0.5);
+        let cascaded = wow_light.shadow_mode.w > 0.5;
+        // A TRANS batch, by a doorway, draws two passes: the lit one takes the outdoor maps, the
+        // baked one the indoor map (`0x7a9613`, `0x7a9706`, `0x7acc73`, `0x7acddf`).
+        let trans = is_wmo && m.tint.w > 1.5;
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
-            is_interior,
-            wow_light.shadow_mode.w > 0.5,
-            select(wow_light.fog_params.z, 1e9, m.clutter_fade.w > 0.5),
+            is_interior || trans,
+            cascaded,
+            cutoff,
         );
         if (shadow < 1.0) {
-            shade_k = wow_shadow::shadow_scale(wow_shadow::grazing_fade(shadow, n_lit));
+            shade_k = wow_shadow::receive_scale(shadow, in.world_normal);
+        }
+        shade_lit = shade_k;
+        if (trans) {
+            let outdoors =
+                wow_shadow::model_term(in.world_position.xyz, false, cascaded, cutoff);
+            shade_lit = wow_shadow::receive_scale(outdoors, in.world_normal);
+        }
+        if (shade_lit != shade_k) {
+            rgb = baked * shade_k + (rgb - baked) * shade_lit;
+        } else if (shade_k < 1.0) {
             rgb = rgb * shade_k;
         }
     }
@@ -1100,7 +1119,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         // colour with the effect's added term.
         let add = select(vec3<f32>(0.0), combine_add, combined);
         pass_amb = clamp(pass_amb * shade_k + add, vec3<f32>(0.0), vec3<f32>(1.0));
-        pass_lit = clamp(pass_lit * shade_k + add, vec3<f32>(0.0), vec3<f32>(1.0));
+        pass_lit = clamp(pass_lit * shade_lit + add, vec3<f32>(0.0), vec3<f32>(1.0));
         rgb = mix(pass_amb, pass_lit, trans_w);
     } else if (combined) {
         rgb = clamp(rgb + combine_add, vec3<f32>(0.0), vec3<f32>(1.0));

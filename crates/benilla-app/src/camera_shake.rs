@@ -29,10 +29,11 @@ use bevy::prelude::*;
 use benilla_formats::{CameraShake, CameraShakeCatalog, SpellShakeGroup};
 
 use crate::creature_anim::{
-    footfall_culls, footfall_side, move_flags, AnimSoundEvent, MovementState, SpellKitShake,
+    footfall_side, move_flags, AnimSoundEvent, MovementState, SpellKitShake,
 };
 use crate::entities::Creatures;
-use crate::net::{Embodied, NetEntity, ObjectStore, Spline};
+use crate::footfall::Footfalls;
+use crate::net::{Embodied, NetEntity, Spline};
 use crate::player::ViewSubject;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
@@ -210,13 +211,7 @@ fn fire_shakes(
     mut events: MessageReader<AnimSoundEvent>,
     time: Res<Time>,
     units: Query<(&NetEntity, &GlobalTransform)>,
-    parents: Query<&ChildOf>,
-    roots: Query<(
-        Option<&ObjectStore>,
-        Option<&MovementState>,
-        Option<&NetEntity>,
-    )>,
-    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    steps: Footfalls,
     creatures: Option<Res<Creatures>>,
     shakes: Option<Res<Shakes>>,
     mut live: ResMut<CameraShakes>,
@@ -225,9 +220,6 @@ fn fire_shakes(
         return;
     }
     let (Some(creatures), Some(shakes)) = (creatures, shakes) else {
-        return;
-    };
-    let Ok(eye) = camera.single().map(|t| t.translation()) else {
         return;
     };
     let now = time.elapsed_secs();
@@ -256,14 +248,8 @@ fn fire_shakes(
         }
         // The root unit's own model row and state: a rider gets its mount's footprints but not its
         // shake.
-        let mut root = ev.entity;
-        while let Ok(child_of) = parents.get(root) {
-            root = child_of.parent();
-        }
-        let Ok((store, movement, root_net)) = roots.get(root) else {
-            continue;
-        };
-        let display = root_net.unwrap_or(net).display_id;
+        let root = steps.unit_of(ev.entity);
+        let display = units.get(root).map_or(net, |(own, _)| own).display_id;
         let Some(id) = display.and_then(|d| {
             if thud {
                 creatures.death_thud_shake(d)
@@ -281,23 +267,13 @@ fn fire_shakes(
             live.add(*row, transform.translation(), now);
             continue;
         }
-        // The footstep gates in the reference's order: hover, stealth, ghost, then 50 yd from the
-        // camera, outside the `showfootprints` gate.
-        if movement.is_some_and(|m| m.flags.intersects(move_flags::HOVER)) {
-            continue;
-        }
-        if let Some(store) = store {
-            if store.0.unit_is_stealthed() || store.0.player_is_ghost() {
-                continue;
-            }
-        }
         // The fired key's own point, as the decal derives it: 75 shipped models author some
         // 4CC more than once.
         let foot = ev.pos.unwrap_or_else(|| transform.translation());
-        if footfall_culls(eye, foot) {
-            continue;
+        // The handler's gates, and no CVar (`0x723b88`).
+        if steps.passes(root, foot) {
+            live.add(*row, foot, now);
         }
-        live.add(*row, foot, now);
     }
 }
 
@@ -616,6 +592,55 @@ mod tests {
                 id: 9,
                 slots: [4, 999, 0],
             })
+    }
+
+    /// A step shakes through the handler's gates and whatever `showfootprints` says; the death thud
+    /// has no gate.
+    #[test]
+    fn a_step_shakes_through_the_handlers_gates_alone() {
+        use bevy::ecs::message::Messages;
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = crate::footfall::tests::stage();
+        world.init_resource::<Messages<AnimSoundEvent>>();
+        world.init_resource::<Time>();
+        world.insert_resource(crate::footfall::FootfallSwitches { prints: false });
+        world.insert_resource(Shakes(spell_catalog()));
+        world.insert_resource(Creatures::from_catalog(
+            benilla_formats::CreatureCatalog::from_footfalls([(1, 0, -1, 4)]),
+        ));
+        let unit = world
+            .spawn((
+                GlobalTransform::default(),
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: Some(1),
+                    scale: 1.0,
+                },
+            ))
+            .id();
+        let shook = |world: &mut World, ident: [u8; 4]| {
+            world.insert_resource(CameraShakes::default());
+            world.resource_mut::<Messages<AnimSoundEvent>>().clear();
+            world.write_message(AnimSoundEvent {
+                entity: unit,
+                ident,
+                data: 0,
+                anim_id: 0,
+                pos: None,
+            });
+            world.run_system_once(fire_shakes).unwrap();
+            world.resource::<CameraShakes>().live.len()
+        };
+        assert_eq!(shook(&mut world, *b"$FL0"), 1, "a plain step");
+        world
+            .entity_mut(unit)
+            .insert(crate::footfall::tests::fields(&[(
+                benilla_protocol::field::FIELD_PLAYER_FLAGS,
+                0x10,
+            )]));
+        assert_eq!(shook(&mut world, *b"$FL0"), 0, "a gate of the handler");
+        assert_eq!(shook(&mut world, *b"$DTH"), 1, "the thud");
     }
 
     #[test]

@@ -28,7 +28,7 @@ const fn order(kind: u8, action: u32) -> u32 {
 }
 
 /// `PET_DISMISS_START`'s argument, the dismiss cast in ms (`0x5d48c3`).
-const PET_DISMISS_MS: i64 = 10_000;
+pub const PET_DISMISS_MS: i64 = 10_000;
 
 /// A pet menu verb the app runs inside its call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
