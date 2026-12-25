@@ -2602,9 +2602,11 @@ pub(super) fn route_cast_visuals(
     spells: Option<Res<crate::ui_action::Spells>>,
     mut weapon_src: WeaponVisualSrc,
     units: Query<CastUnit, Without<ItemObject>>,
-    (holds, changed): (
+    (holds, changed, mut precasts_on): (
         Query<&CastHold>,
         Query<(Entity, &ObjectStore), (Changed<ObjectStore>, Without<ItemObject>)>,
+        // The spell whose precast kit plays on each unit, an animless kit's too.
+        Local<EntityHashMap<u32>>,
     ),
     mut channels: ChannelPoll,
 ) {
@@ -2719,18 +2721,21 @@ pub(super) fn route_cast_visuals(
                     source: Some(w.entity),
                 });
             }
-            WaitPlay::Precast { kit, seq } => play_precast_kit(
-                &mut commands,
-                &mut pending,
-                precasts,
-                w.entity,
-                w.spell_id,
-                &kit,
-                timed(w.entity, w.spell_id),
-                seq,
-                &visuals.0,
-                &mut out,
-            ),
+            WaitPlay::Precast { kit, seq } => {
+                precasts_on.insert(w.entity, w.spell_id);
+                play_precast_kit(
+                    &mut commands,
+                    &mut pending,
+                    precasts,
+                    w.entity,
+                    w.spell_id,
+                    &kit,
+                    timed(w.entity, w.spell_id),
+                    seq,
+                    &visuals.0,
+                    &mut out,
+                )
+            }
             WaitPlay::Channel { kit } => play_channel_kit(
                 &mut commands,
                 &mut pending,
@@ -2844,17 +2849,33 @@ pub(super) fn route_cast_visuals(
                     });
                 }
             }
-            // The held state's anims go with it, and the new spell's kit says whether the base
-            // re-picks (`0x7fec68`).
+            // The held state's anims and its precast kit's effects go with it (`0x7fec1c`, `0x7fec2f`),
+            // and the new spell's kit says whether the base re-picks (`0x7fec68`). 12340 bug: over a
+            // started cast it clears the new spell's kit in the held one's place (`0x80545a`).
             CastEventKind::Replaced => {
-                if let Some(prior) = held_spell(&pending, ev.entity) {
-                    commands.entity(ev.entity).try_remove::<CastHold>();
-                    pending.insert(ev.entity, None);
+                let hold = held_spell(&pending, ev.entity);
+                if let Some(prior) = precasts_on.remove(&ev.entity).or(hold) {
+                    if hold == Some(prior) {
+                        commands.entity(ev.entity).try_remove::<CastHold>();
+                        pending.insert(ev.entity, None);
+                    }
+                    out.sounds.write(SpellKitSound::EndPrecast {
+                        entity: ev.entity,
+                        spell_id: Some(prior),
+                    });
                     out.fx.write(SpellKitFx::Reap {
                         entity: ev.entity,
                         spell_id: prior,
                         class: FxClass::Hold,
                     });
+                    let kit = resolve_kit(
+                        spells,
+                        &visuals.0,
+                        prior,
+                        |s| s.precast,
+                        || weapon_src.caster(ev.entity),
+                    );
+                    clear_visual_kit(kit_clears, ev.entity, kit.as_ref());
                 }
                 repick_base(&mut commands, spells, &visuals.0, ev);
             }
@@ -2893,6 +2914,7 @@ pub(super) fn route_cast_visuals(
                     |s| s.precast,
                     || weapon_src.caster(ev.entity),
                 ) {
+                    precasts_on.insert(ev.entity, ev.spell_id);
                     play_precast_kit(
                         &mut commands,
                         &mut pending,
@@ -2938,6 +2960,9 @@ pub(super) fn route_cast_visuals(
                 }
                 if ends_cast {
                     repick_base(&mut commands, spells, &visuals.0, ev);
+                }
+                if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
+                    precasts_on.remove(&ev.entity);
                 }
                 // Reaped whatever the hold: a precast kit with no anim still starts a loop. Never the
                 // channel's kit (`0x7fec2f`).
@@ -3111,6 +3136,9 @@ pub(super) fn route_cast_visuals(
                 if held_spell(&pending, ev.entity) == Some(ev.spell_id) {
                     commands.entity(ev.entity).try_remove::<CastHold>();
                     pending.insert(ev.entity, None);
+                }
+                if precasts_on.get(&ev.entity) == Some(&ev.spell_id) {
+                    precasts_on.remove(&ev.entity);
                 }
                 if ends_cast {
                     repick_base(&mut commands, spells, &visuals.0, ev);
@@ -3506,6 +3534,7 @@ pub(super) fn route_cast_visuals(
         }
     }
     // Streamed units despawn on range-out; drop their cache rows.
+    precasts_on.retain(|e, _| units.contains(*e));
     channels.previous.retain(|e, _| units.contains(*e));
 }
 

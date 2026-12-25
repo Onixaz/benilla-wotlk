@@ -3504,6 +3504,140 @@ fn a_replacing_start_re_picks_ahead_of_its_precast() {
     }
 }
 
+/// The replaced cast's precast kit goes with it, one with no anim and so no hold too: its models, its
+/// loop and its effects, an anim's among them (`0x7fec2f`), not the new spell's (`0x80545a`). A
+/// second replacement finds none.
+#[test]
+fn a_replaced_cast_takes_its_precast_kits_effects() {
+    for anim_id in [Some(HOLD_ANIM), None] {
+        let mut app = app();
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    precast: PRECAST_KIT,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::from([(
+                PRECAST_KIT,
+                VisualKit {
+                    id: PRECAST_KIT,
+                    anim_id,
+                    ..Default::default()
+                },
+            )]),
+        );
+        let unit = app
+            .world_mut()
+            .spawn(crate::net::ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_TYPE,
+                    0x9,
+                )]),
+            ))
+            .id();
+        let start = CastEventKind::Start { visuals: true };
+        app.world_mut()
+            .write_message(cast_event(unit, SPELL, start));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<Messages<SpellKitFx>>()
+            .clear();
+        for want in [1, 0] {
+            app.world_mut()
+                .write_message(cast_event(unit, RANGED_SPELL, CastEventKind::Replaced));
+            app.update();
+            let clears: Vec<_> = app
+                .world_mut()
+                .resource_mut::<Messages<super::KitEffectClear>>()
+                .drain()
+                .map(|c| (c.entity, c.kit_id))
+                .collect();
+            assert_eq!(clears, vec![(unit, PRECAST_KIT); want], "{anim_id:?}");
+            let reaps = app
+                .world_mut()
+                .resource_mut::<Messages<SpellKitFx>>()
+                .drain()
+                .filter(|fx| {
+                    matches!(fx, SpellKitFx::Reap { entity, spell_id: SPELL, class: super::FxClass::Hold }
+                        if *entity == unit)
+                })
+                .count();
+            assert_eq!(reaps, want, "{anim_id:?}");
+        }
+    }
+}
+
+/// A harmful instant's flinch is its kit play's own, behind the kit's anim (`0x73b41d`), so a hit with
+/// no impact kit has none (`0x801ff7`); a missile's is ahead of its kit (`0x702de9`), kit or no kit.
+#[test]
+fn an_instants_flinch_is_its_kits_and_a_missiles_its_own() {
+    for impact in [0, PRECAST_KIT] {
+        let mut app = app();
+        let kit = VisualKit {
+            id: PRECAST_KIT,
+            anim_id: Some(HOLD_ANIM),
+            ..Default::default()
+        };
+        let stages = VisualStages {
+            impact,
+            ..Default::default()
+        };
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(VISUAL, stages)]),
+            HashMap::from([(PRECAST_KIT, kit)]),
+        );
+        app.world_mut()
+            .resource_mut::<crate::ui_action::Spells>()
+            .catalog = SpellCatalog::from_displays(HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                visual: VISUAL,
+                targets: 0x80,
+                ..Default::default()
+            },
+        )]));
+        let caster = app.world_mut().spawn_empty().id();
+        let target = app.world_mut().spawn_empty().id();
+        let flinches = |app: &mut App| -> Vec<_> {
+            app.world_mut()
+                .resource_mut::<Messages<WoundAnim>>()
+                .drain()
+                .map(|w| (w.entity, w.after_kit))
+                .collect()
+        };
+        app.world_mut().write_message(cast_event(
+            caster,
+            SPELL,
+            CastEventKind::Go { ends_cast: true },
+        ));
+        app.world_mut().write_message(SpellGoTargets {
+            caster,
+            ..listed_go(&[target], &[], 0x2, None)
+        });
+        app.update();
+        let own = if impact == 0 {
+            vec![]
+        } else {
+            vec![(target, true)]
+        };
+        assert_eq!(flinches(&mut app), own, "impact kit {impact}");
+        let landed = CastEventKind::Impact {
+            on_caster: false,
+            at: None,
+            caster,
+        };
+        app.world_mut()
+            .write_message(cast_event(target, SPELL, landed));
+        app.update();
+        assert_eq!(flinches(&mut app), [(target, false)], "impact kit {impact}");
+    }
+}
+
 /// What `edge` plays on a caster whose stages all name `kit_anim`: its one-shots, whether a hold
 /// stands, and its base re-picks. The spell has a cast time.
 fn stage_plays(kit_anim: Option<u16>, edge: CastEventKind) -> (Vec<u16>, bool, usize) {

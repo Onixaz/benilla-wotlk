@@ -2016,15 +2016,48 @@ fn spell_start(
                 .is_none_or(|d| {
                     crate::ui_cast::raises_events(d, self_guid.0 == Some(caster), false)
                 });
-        // Our sent trajectory cast sets no state and plays no precast at its start: `0x8053cd`
-        // skips a trajectory-marked cast, whose visuals played at the press.
+        // Our sent trajectory cast takes no free state and plays no precast at its start (`0x8053d6`):
+        // its visuals played at the press.
         let trajectory = local_trajectory.is_some_and(|l| l.has(e, spell_id));
-        // The start clears another cast's state first (`0x805392`, `0x80545c`).
-        let replaces = !trajectory
-            && casting
-                .get(e)
-                .is_ok_and(|held| held.spell_id != spell_id && (held.hidden || shows_bar));
-        if replaces {
+        let mut replaced = false;
+        let mut state = casting.get(e).ok().copied();
+        match state {
+            // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
+            // keeps the state and plays nothing again.
+            Some(held) if held.hidden && held.spell_id == spell_id => state = Some(fresh),
+            // Another sent cast's is cleared, a trajectory cast's start too (`0x80537d`-`0x805392`).
+            Some(held) if held.hidden => {
+                replaced = true;
+                state = None;
+            }
+            // A same-spell restart keeps the held count; its new pending cast is listed.
+            Some(held) if held.spell_id == spell_id => {
+                state = Some(Casting {
+                    listed: true,
+                    ..held
+                });
+            }
+            _ => {}
+        }
+        // Whether this start sets the state, and with it plays the precast.
+        let mut visuals = false;
+        // Set when none is held (`0x8053cd`-`0x8053f8`).
+        if state.is_none() && !trajectory {
+            state = Some(fresh);
+            visuals = true;
+        }
+        // A timed start with a shown bar takes the state of any other spell, or a free one, whatever
+        // its trajectory mark (`0x805409`-`0x80547d`).
+        if shows_bar && state.is_none_or(|held| held.spell_id != spell_id) {
+            replaced = true;
+            state = Some(fresh);
+            visuals = true;
+        }
+        match state {
+            Some(state) => commands.entity(e).insert(state),
+            None => commands.entity(e).remove::<Casting>(),
+        };
+        if replaced {
             cast_events.write(CastEvent {
                 entity: e,
                 spell_id,
@@ -2033,36 +2066,6 @@ fn spell_start(
                 seq,
             });
         }
-        // Whether this start sets the state, and with it plays the precast.
-        let visuals = match casting.get(e).ok().copied() {
-            _ if trajectory => false,
-            // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
-            // keeps the state and plays nothing again.
-            Some(held) if held.hidden && held.spell_id == spell_id => {
-                commands.entity(e).insert(fresh);
-                false
-            }
-            // Set when none is held (`0x8053cd`), or over another sent cast's, cleared first
-            // (`0x805392`).
-            None | Some(Casting { hidden: true, .. }) => {
-                commands.entity(e).insert(fresh);
-                true
-            }
-            // A timed start with a shown bar replaces another spell's (`0x80544e`).
-            Some(held) if shows_bar && held.spell_id != spell_id => {
-                commands.entity(e).insert(fresh);
-                true
-            }
-            // A same-spell restart keeps the held count; its new pending cast is listed.
-            Some(held) if held.spell_id == spell_id && !held.listed => {
-                commands.entity(e).insert(Casting {
-                    listed: true,
-                    ..held
-                });
-                false
-            }
-            Some(_) => false,
-        };
         if benilla_assets::trace::enabled_for("use") {
             benilla_assets::trace::line(
                 "use",
@@ -4451,6 +4454,97 @@ mod tests {
             let now = app.world().get::<Casting>(caster).map(|c| c.spell_id);
             let set = want.last() == Some(&CastEventKind::Start { visuals: true });
             assert_eq!(now, Some(if set { spell } else { HELD }), "{told}");
+        }
+    }
+
+    /// Our sent trajectory cast's start clears another hidden state too (`0x805384`-`0x805392`), then
+    /// takes no free one (`0x8053d6`) unless it is timed and shows a bar, behind a clear of its own
+    /// (`0x805409`-`0x80547d`).
+    #[test]
+    fn a_trajectory_casts_start_clears_a_hidden_state_and_sets_none() {
+        use crate::creature_anim::{CastEventKind, Casting};
+        use bevy::ecs::system::RunSystemOnce;
+        const HELD: u32 = 133;
+        const SHOT: u32 = 62306;
+        let sets = CastEventKind::Start { visuals: true };
+        let none = CastEventKind::Start { visuals: false };
+        for (held, cast_ms, want, now) in [
+            (None, 0, vec![none], None),
+            (Some(true), 0, vec![CastEventKind::Replaced, none], None),
+            (Some(false), 0, vec![none], Some(HELD)),
+            (None, 1500, vec![CastEventKind::Replaced, sets], Some(SHOT)),
+            (
+                Some(true),
+                1500,
+                vec![CastEventKind::Replaced, sets],
+                Some(SHOT),
+            ),
+        ] {
+            let mut app = App::new();
+            app.add_message::<CastEvent>()
+                .init_resource::<GuidIndex>()
+                .insert_resource(SelfGuid(Some(20)))
+                .init_resource::<crate::ui_script::live::UiEvents>();
+            let caster = app.world_mut().spawn(crate::net::Guid(20)).id();
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(20, caster);
+            if let Some(hidden) = held {
+                app.world_mut().entity_mut(caster).insert(Casting {
+                    spell_id: HELD,
+                    cast_count: 1,
+                    until: None,
+                    listed: true,
+                    hidden,
+                });
+            }
+            let mut sent = crate::vehicle::LocalTrajectoryGos::default();
+            sent.record(caster, SHOT, 0.0, 1);
+            app.insert_resource(sent);
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          index: Res<GuidIndex>,
+                          casting: Query<&Casting>,
+                          mut cast_events: MessageWriter<CastEvent>,
+                          self_guid: Res<SelfGuid>,
+                          sent: Res<crate::vehicle::LocalTrajectoryGos>,
+                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        spell_start(
+                            20,
+                            2,
+                            SHOT,
+                            0,
+                            cast_ms,
+                            None,
+                            0,
+                            None,
+                            None,
+                            &mut commands,
+                            &index,
+                            &casting,
+                            &mut cast_events,
+                            &self_guid,
+                            false,
+                            &mut ui,
+                            None,
+                            Some(&sent),
+                            7,
+                        );
+                    },
+                )
+                .unwrap();
+            let kinds: Vec<_> = app
+                .world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .map(|e| e.kind)
+                .collect();
+            let told = format!("{cast_ms} ms over {held:?}");
+            assert_eq!(kinds, want, "{told}");
+            let state = app.world().get::<Casting>(caster).map(|c| c.spell_id);
+            assert_eq!(state, now, "{told}");
         }
     }
 

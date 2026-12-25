@@ -698,6 +698,16 @@ means and records the difference here.
 - **benilla:** indexes dense rows of `64 >> shift` bits, as `0x7b7930` packs them, and clamps a
   shift past 6 to one bit a row, so texel `(3, 1)` at shift 4 reads bit 13.
 
+### A replaced cast's precast effects
+
+- **12340:** The cast-state clear (`0x7fec00`) takes the cast whose precast kit leaves the unit's
+  effect list (`0x7fec2f`). The start handler hands it the held cast over a hidden state
+  (`0x805392`), but the new cast over a started one (`0x80545a`, `0x80545c`), so the new spell's kit
+  is looked for, before it has played, and the held one's models and anims stay on. The held cast's
+  own end does not take them either: its cast count and spell no longer match the state (`0x7fed8c`,
+  `0x7fed96`).
+- **benilla:** takes the held cast's precast kit off in both cases.
+
 ### `PickupPetAction` without control: a spell slot emptied with nothing picked up
 
 - **12340:** The verb (`0x5d65c0`) clears the cursor (`0x5d6692`) and, holding nothing, hands the
