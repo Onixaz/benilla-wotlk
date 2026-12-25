@@ -842,8 +842,10 @@ pub(super) fn attach_entity_visuals(
                 None => std::collections::HashMap::new(),
             };
             let ramps = fade_gate.allows(entity, net.kind, stores.get(entity).ok());
+            let mounted_by = mount_body.map(|mount| mount.host);
             let dress = PartDress {
                 unit: entity,
+                mounted_by,
                 kind,
                 char_mats: &char_mats,
                 object: &object,
@@ -958,7 +960,8 @@ pub(super) fn attach_entity_visuals(
                             // The entity is the light node, filled whether or not a batch reads
                             // it; a lit emitter consumes it as a lit batch does.
                             light_node: Some(entity),
-                            sort_group: Some(entity.to_bits()),
+                            sort_group: Some(mounted_by.unwrap_or(entity).to_bits()),
+                            sort_host: mounted_by,
                             link_root,
                         },
                         // Rate and enable read the instance's playing sequence.
@@ -1008,8 +1011,10 @@ pub(super) fn attach_entity_visuals(
                         false,
                         link_root,
                         Some((
-                            entity.to_bits(),
-                            benilla_world::model_render::SortOrigin::Entity(entity),
+                            mounted_by.unwrap_or(entity).to_bits(),
+                            benilla_world::model_render::SortOrigin::Entity(
+                                mounted_by.unwrap_or(entity),
+                            ),
                         )),
                     );
                 }
@@ -1267,6 +1272,68 @@ pub(super) mod tests {
             player_mat: Handle::default(),
             npc_mat: Handle::default(),
         });
+    }
+
+    /// A mount and its rider are one chain of models (`0x73d793`), so the mount's batches, clouds
+    /// and trails rank among the rider's.
+    #[test]
+    fn a_mount_ranks_in_its_riders_transparent_order() {
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let part = |billboard| super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            ..super::super::display_mirror_tests::part(billboard)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part(None), part(Some(0))]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(Update, attach_entity_visuals);
+        let rider = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn((
+            NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(DISPLAY),
+                scale: 1.0,
+            },
+            super::super::mount::MountBody { host: rider },
+            Transform::default(),
+            Visibility::default(),
+        ));
+        app.update();
+
+        let world = app.world_mut();
+        let top = Some(rider.to_bits());
+        let groups: Vec<_> = world
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .iter(world)
+            .map(|s| Some(s.group))
+            .collect();
+        assert_eq!(groups, [top; 2], "the batch and the card");
+        let cloud = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .single(world)
+            .expect("one emitter");
+        assert_eq!((cloud.sort_group(), cloud.sort_host()), (top, Some(rider)));
+        let trail = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .single(world)
+            .expect("one trail");
+        assert_eq!(trail.sort_group(), top);
     }
 
     #[test]

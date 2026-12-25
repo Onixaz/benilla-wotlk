@@ -471,6 +471,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             light_node: None,
                             alpha: None,
                             sort_group: Some(sort_group),
+                            sort_host: None,
                             // The host GameObject's scene animate list membership gates the prop.
                             link_root: Some(entity),
                         },

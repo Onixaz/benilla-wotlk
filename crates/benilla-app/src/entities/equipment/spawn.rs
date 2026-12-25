@@ -570,11 +570,11 @@ fn spawn_slot(
                     },
                 },
             ));
-            // The model's batches rank inside one transparent group.
+            // The item's batches rank among the wearer's (`0x82e371`).
             if let Some(sort) =
                 benilla_world::model_render::M2BatchSort::of(&part.geometry, root.to_bits())
             {
-                child.insert(sort);
+                child.insert(sort.hung_from(entity));
             }
             if skinned.is_some() {
                 // The palette replaces the part's world matrix, so its `Aabb` is not where it
@@ -659,13 +659,13 @@ fn spawn_slot(
             benilla_world::interact::PickMesh(part.geometry.clone()),
             BillboardCard::following(&info, root),
         ));
-        // The model's batches rank inside one transparent group.
+        // Ranked as its mesh siblings are.
         if let Some(sort) = benilla_world::model_render::M2BatchSort::card(
             &part.geometry,
             root.to_bits(),
             benilla_world::model_render::SortOrigin::Entity(root),
         ) {
-            card.insert(sort);
+            card.insert(sort.hung_from(entity));
         }
         if let Some(aabb) = part.aabb {
             card.insert(aabb);
@@ -753,7 +753,8 @@ fn spawn_slot(
                 alpha: Some(root),
                 // The wearer's light node, aliased into each attached model.
                 light_node: Some(entity),
-                sort_group: Some(root.to_bits()),
+                sort_group: Some(entity.to_bits()),
+                sort_host: Some(entity),
                 // The wearer's scene animate list membership gates the item's emitters.
                 link_root: Some(entity),
             },
@@ -789,8 +790,8 @@ fn spawn_slot(
             false,
             Some(entity),
             Some((
-                root.to_bits(),
-                benilla_world::model_render::SortOrigin::Entity(root),
+                entity.to_bits(),
+                benilla_world::model_render::SortOrigin::Entity(entity),
             )),
         );
     }
@@ -871,9 +872,19 @@ mod tests {
         mesh_joints: Option<Vec<[u16; 4]>>,
         rider: Option<benilla_world::rig_rider::RigRider>,
         joints: usize,
+        wearer: Entity,
+        sorts: Vec<benilla_world::model_render::M2BatchSort>,
+        /// The emitter's and the trail's place in the sort.
+        cloud: Option<(Option<u64>, Option<Entity>)>,
+        trail: Option<Option<u64>>,
     }
 
     fn attach_a_shoulder(welded: bool, riders: u32) -> Attached {
+        attach_a_shoulder_with(welded, riders, false)
+    }
+
+    /// [`attach_a_shoulder`], with `extras` a card, an emitter and a trail on the item.
+    fn attach_a_shoulder_with(welded: bool, riders: u32, extras: bool) -> Attached {
         const KIND: ItemModelKind = ItemModelKind::ShoulderLeft;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
@@ -894,6 +905,20 @@ mod tests {
             ..Default::default()
         });
         dm.parts = Some(vec![p]);
+        if extras {
+            let sorted = std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            });
+            let parts = dm.parts.as_mut().unwrap();
+            std::sync::Arc::make_mut(&mut parts[0].geometry).sort = Some(Default::default());
+            parts.push(EntityPart {
+                geometry: sorted,
+                ..crate::entities::display_mirror_tests::part(Some(0))
+            });
+            let (emitter, ribbon) = crate::entities::spell_fx::plain_effects();
+            (dm.emitters, dm.ribbons) = (vec![emitter], vec![ribbon]);
+        }
         // A root and one spherical-billboard spike, as `LShoulder_Plate_PVPAlliance_A_01` has.
         dm.skeleton = benilla_assets::ModelSkeleton {
             joints: vec![
@@ -989,7 +1014,29 @@ mod tests {
                 _ => None,
             }
         });
+        let sorts = app
+            .world_mut()
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .iter(app.world())
+            .copied()
+            .collect();
+        let cloud = app
+            .world_mut()
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(app.world())
+            .next()
+            .map(|e| (e.sort_group(), e.sort_host()));
+        let trail = app
+            .world_mut()
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(app.world())
+            .next()
+            .map(|t| t.sort_group());
         Attached {
+            wearer,
+            sorts,
+            cloud,
+            trail,
             tags,
             wearer_slot,
             item_rig,
@@ -1146,6 +1193,26 @@ mod tests {
             !joints.is_empty() && joints.iter().all(|j| j[0] == row),
             "every vertex on rider row 4: {joints:?}"
         );
+    }
+
+    /// Every see-through element of an item ranks among its wearer's, at the wearer's sort depth
+    /// (`0x82e371`).
+    #[test]
+    fn an_item_ranks_in_its_wearers_transparent_order() {
+        use benilla_world::model_render::SortOrigin;
+        let a = attach_a_shoulder_with(false, ATTACH_SLOTS as u32, true);
+        let wearer = a.wearer.to_bits();
+        assert_eq!(a.sorts.len(), 2, "the mesh and the card");
+        assert_eq!(a.sorts[0].model, a.sorts[1].model);
+        assert_ne!(a.sorts[0].model, wearer);
+        for s in &a.sorts {
+            assert_eq!(s.group, wearer);
+            assert!(
+                matches!(s.origin, SortOrigin::Host(e) | SortOrigin::Entity(e) if e == a.wearer)
+            );
+        }
+        assert_eq!(a.cloud, Some((Some(wearer), Some(a.wearer))));
+        assert_eq!(a.trail, Some(Some(wearer)));
     }
 
     /// A wearer with no rider rows (an invisible holder) gives its item a slot of its own: one

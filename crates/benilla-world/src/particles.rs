@@ -244,6 +244,8 @@ pub struct ParticleEmitter {
     owner_reach: f32,
     /// [`EmitterFrames::sort_group`].
     sort_group: Option<u64>,
+    /// [`EmitterFrames::sort_host`].
+    sort_host: Option<Entity>,
     /// The owner's model-local bound sphere, for the water-plane classification.
     water_bound: (Vec3, f32),
     /// No quads until it is resident, or the engine fallback flashes through the additive blend.
@@ -370,6 +372,9 @@ pub struct EmitterFrames {
     /// The model instance ([`crate::model_render::M2BatchSort::group`]) among whose transparent
     /// batches the cloud sorts; `None`, for a model whose batches carry no key, draws it after them.
     pub sort_group: Option<u64>,
+    /// The model at the head of an attached model's chain of parents, whose origin is the cloud's
+    /// sort depth ([`crate::model_render::M2BatchSort::hung_from`]); `None` sorts at `anchor`.
+    pub sort_host: Option<Entity>,
     /// The model root whose animate list membership gates this cloud's tick; `None` for an
     /// effect with no scene model.
     pub link_root: Option<Entity>,
@@ -419,6 +424,12 @@ impl ParticleEmitter {
     #[cfg(any(test, feature = "test-support"))]
     pub fn sort_group(&self) -> Option<u64> {
         self.sort_group
+    }
+
+    /// [`EmitterFrames::sort_host`], for dependent-crate tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sort_host(&self) -> Option<Entity> {
+        self.sort_host
     }
 
     /// The authored def, for the particle census probe ([`crate::capture`]).
@@ -722,6 +733,7 @@ pub fn spawn_emitter(
             rng,
             owner_reach,
             sort_group: frames.sort_group,
+            sort_host: frames.sort_host,
             water_bound: emitter.water_bound,
             texture,
             link_root: frames.link_root,

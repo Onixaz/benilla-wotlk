@@ -315,6 +315,49 @@ fn a_hidden_attached_models_emitter_freezes_until_shown() {
     );
 }
 
+/// An attached model's cloud sorts at the depth of the model at the head of its chain
+/// (`0x82e371`), an unattached one's at its own model's. Within that depth both sort by the
+/// emitter's own place on its own model (`0x822c46`-`0x822ca2`).
+#[test]
+fn an_attached_models_cloud_sorts_at_its_hosts_origin() {
+    let at = |x: f32| benilla_assets::coords::wow_to_bevy([x, 0.0, 0.0]);
+    for attached in [false, true] {
+        let mut app = sim_app();
+        let mut spawn = |x| {
+            app.world_mut()
+                .spawn(GlobalTransform::from_translation(at(x)))
+                .id()
+        };
+        let (unit, item) = (spawn(12.0), spawn(10.0));
+        spawn_framed(
+            &mut app,
+            EmitterFrames {
+                owner: Some((item, [0.0; 3])),
+                anchor: Some(item),
+                sort_group: Some(unit.to_bits()),
+                sort_host: attached.then_some(unit),
+                ..default()
+            },
+            at(10.0),
+            None,
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+        let quads = app.world().resource::<buffer::EffectQuads>();
+        let sort = quads.draws.last().and_then(|d| d.sort).expect("it draws");
+        assert_eq!(sort.origin, at(if attached { 12.0 } else { 10.0 }));
+        let own =
+            benilla_assets::coords::wow_to_bevy(crate::testing::plain_particle_def().position);
+        assert_ne!(own, Vec3::ZERO, "off its model's origin");
+        assert!(
+            sort.center.distance(at(10.0) + own) < 1e-3,
+            "{:?}",
+            sort.center
+        );
+    }
+}
+
 /// A destroyed owner frees its emitter whatever the animate list says: an unlinked emitter whose
 /// pool is frozen still despawns with its owner (`0x828a00` decides the update, never the free).
 #[test]

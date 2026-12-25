@@ -260,6 +260,7 @@ pub(in crate::entities) fn redress_player_looks(
         };
         let dress = PartDress {
             unit: entity,
+            mounted_by: None,
             kind: benilla_world::model_render::ModelKind::Creature,
             char_mats: &char_mats,
             object: &benilla_world::interact::WorldObject {
