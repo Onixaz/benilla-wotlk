@@ -1,6 +1,6 @@
 //! Routes M2 animation event tags ([`AnimSoundEvent`]) to audio.
 //!
-//! - `$SND`/`$DSO`: a one-shot kit at the fired key's point.
+//! - `$SND`/`$DSO`: a kit at the fired key's point, once for a GameObject or doodad.
 //! - `$DSL`/`$DSE`: register and release an ambient loop in [`super::emitter_pool`].
 //! - `$CSD`: an emote clip's voice; the payload is a literal SoundEntries id, e.g. HumanMale
 //!   EmoteLaugh's `$CSD 6923` `HumanMaleEmoteLaugh`.
@@ -24,16 +24,36 @@ use benilla_world::schedule::WorldStage;
 
 use super::emitter_pool::AmbientEmitterPool;
 use super::emote::{play_emote_voice, EmoteSounds, EmoteVoice, VoiceOwners, VOICE_ATTACH};
-use super::kit::{play_kit, KitRef, SoundCategory, SoundKits};
+use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// `$TRD`'s height above the unit's origin, a constant the arm adds; the arm is handed no point.
 const TRD_HEIGHT: f32 = 1.0;
 
+type DoodadKeys = Or<(
+    With<benilla_world::doodad_anim::DoodadAnimHost>,
+    With<crate::transport::Transport>,
+)>;
+
+fn key_play(ident: &[u8; 4], animated_go: bool, doodad: bool) -> Option<PlayExtras> {
+    // The doodad dispatcher accepts `$DSO` at `0x7bd776` but skips `$SND` at `0x7bd5d5`.
+    if doodad && !animated_go && ident == b"$SND" {
+        return None;
+    }
+    // No handle (`0x7bd893`, `0x70c196`) forces one play (`0x4c6cb2`); attached effects pass one (`0x6f7c08`).
+    Some(PlayExtras {
+        once: animated_go || doodad,
+        ..default()
+    })
+}
+
 pub(super) fn route_anim_events(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: `$SND` can fire from a parented visual (a mount's model).
-    transforms: Query<&GlobalTransform, Without<Camera3d>>,
+    (transforms, doodads): (
+        Query<&GlobalTransform, Without<Camera3d>>,
+        Query<(), DoodadKeys>,
+    ),
     units: Query<(Option<&ObjectStore>, Option<&CastHold>)>,
     // A family-A GameObject's events take the reference's GameObject dispatcher, whose `$DS*` arms
     // differ from the placed-M2 handler's and whose display-slot arm runs in the key's place.
@@ -67,12 +87,13 @@ pub(super) fn route_anim_events(
                 out: &mut SoundOutput,
                 kit: u32,
                 ev: &AnimSoundEvent,
+                extras: PlayExtras,
                 complained: &mut std::collections::HashSet<u32>| {
         // The fired key's point where the reference's arm passes it, else the model root.
         let pos = ev
             .pos
             .or_else(|| transforms.get(ev.entity).map(|t| t.translation()).ok());
-        if let Err(e) = play_kit(
+        if let Err(e) = play_kit_ext(
             kits,
             &assets,
             out,
@@ -81,6 +102,7 @@ pub(super) fn route_anim_events(
             KitRef::Id(kit),
             pos,
             SoundCategory::Sfx,
+            extras,
         ) {
             if complained.insert(kit) {
                 warn!("anim event kit {kit}: {e:#} (further reports for this kit suppressed)");
@@ -123,7 +145,13 @@ pub(super) fn route_anim_events(
             // `$SND`/`$DSO` at the fired key: both lanes pass the event's point unchanged to the
             // positioned kit play, `(id, pos, -1, 1.0f)`.
             b"$SND" | b"$DSO" if ev.data != 0 => {
-                ring(&mut kits, &mut out, ev.data, ev, &mut complained);
+                if let Some(extras) = key_play(
+                    &ev.ident,
+                    go_lane.animated(ev.entity),
+                    doodads.contains(ev.entity),
+                ) {
+                    ring(&mut kits, &mut out, ev.data, ev, extras, &mut complained);
+                }
             }
             // `$CSD` is the emote voice: attachment 17, never the fired key (the unit dispatcher
             // hands it no position, origin + 2.0 z without the attachment), and it stops the unit's
@@ -168,7 +196,7 @@ pub(super) fn route_anim_events(
                 {
                     // At the event's point: the unit dispatcher pushes it and the handler passes
                     // it to the positioned kit play.
-                    ring(&mut kits, &mut out, kit, ev, &mut complained);
+                    ring(&mut kits, &mut out, kit, ev, default(), &mut complained);
                 }
             }
             b"$TRD" => {
@@ -185,7 +213,14 @@ pub(super) fn route_anim_events(
                         .map(|t| t.translation() + Vec3::Y * TRD_HEIGHT)
                         .ok();
                     let unit_root = AnimSoundEvent { pos: at, ..*ev };
-                    ring(&mut kits, &mut out, kit, &unit_root, &mut complained);
+                    ring(
+                        &mut kits,
+                        &mut out,
+                        kit,
+                        &unit_root,
+                        default(),
+                        &mut complained,
+                    );
                 }
             }
             _ if go_lane.play(
@@ -210,4 +245,51 @@ pub(super) fn plugin(app: &mut App) {
             .in_set(super::SoundPlays)
             .in_set(WorldStage::Present),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::kit::loops;
+
+    #[test]
+    fn the_deadmines_valves_play_each_steam_key_once() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).unwrap();
+        let kits = benilla_formats::load_sound_kit_catalog(&mut chain).unwrap();
+        for n in 1..=2 {
+            let path = format!(
+                r"World\Generic\Human\Passive Doodads\ValveSteam\DeadMineValveSteam0{n}.m2"
+            );
+            let model = benilla_formats::read_m2(&chain, &path).unwrap();
+            let key = model.events.iter().find(|e| e.ident == *b"$DSO").unwrap();
+            let flags = kits.get(key.data).unwrap().flags;
+            assert!(loops(false, false, flags));
+            let play = key_play(&key.ident, true, false).unwrap();
+            assert!(
+                !loops(play.force_loop, play.once, flags),
+                "{path} kit {}",
+                key.data
+            );
+        }
+    }
+
+    #[test]
+    fn keys_without_a_handle_play_a_looping_kit_once() {
+        for play in [
+            key_play(b"$DSO", false, true),
+            key_play(b"$DSO", true, false),
+            key_play(b"$SND", true, false),
+        ] {
+            let play = play.unwrap();
+            assert!(!loops(play.force_loop, play.once, 0x200));
+        }
+    }
+
+    #[test]
+    fn only_the_attached_effect_keeps_the_snd_loop() {
+        let fx = key_play(b"$SND", false, false).unwrap();
+        assert!(loops(fx.force_loop, fx.once, 0x200));
+        assert!(key_play(b"$SND", false, true).is_none());
+    }
 }

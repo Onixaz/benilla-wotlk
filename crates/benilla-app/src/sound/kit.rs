@@ -1139,6 +1139,7 @@ pub(super) fn pump_channels(
     let dt = time.delta_secs();
     out.channels.retain_mut(|ch| {
         if ch.handle.state() == PlaybackState::Stopped {
+            debug!("sound: stopped kit {}", ch.kit);
             return false;
         }
         if ch.fade.as_mut().is_some_and(|f| !f.step(dt)) {
