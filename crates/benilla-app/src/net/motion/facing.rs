@@ -94,13 +94,38 @@ pub(crate) struct DisplayFacing {
     /// quaternion adds ulps each frame, and the damped turn, which has no dead band, would then
     /// never settle bitwise.
     shown: Option<f32>,
-    /// A deck rider's display facing in its deck's frame, which `compose_riders` turns the shown
-    /// yaw through; the pump steps it there (`0x7362e3`).
+    /// A rider's display facing in its deck's or vehicle's frame, which `compose_riders` and the
+    /// seats turn the shown yaw through; the pump steps it there (`0x7362e3`, `0x7362b9`).
     deck: Option<f32>,
 }
 
 impl DisplayFacing {
-    /// The deck-local display facing of a rider the pump governs.
+    /// A standing unit's, its movement facing `wire`, for a test.
+    #[cfg(test)]
+    pub(crate) fn standing(wire: f32) -> Self {
+        Self {
+            wire,
+            hist: [0.0; 4],
+            velocity: 0.0,
+            moving: false,
+            shown: None,
+            deck: None,
+        }
+    }
+
+    /// A walk under way, shown at `yaw`, for a test.
+    #[cfg(test)]
+    pub(crate) fn walk(&mut self, yaw: f32) {
+        (self.moving, self.shown, self.deck) = (true, Some(yaw), None);
+    }
+
+    /// The movement facing of a unit standing off any transport, whatever it shows; a moving one's
+    /// is the pose's.
+    pub(crate) fn raw(&self) -> Option<f32> {
+        (!self.moving && self.deck.is_none()).then_some(self.wire)
+    }
+
+    /// The transport-local display facing of a rider the pump governs.
     pub(crate) fn deck(&self) -> Option<f32> {
         self.deck
     }
@@ -108,6 +133,67 @@ impl DisplayFacing {
     /// The damped turn's angular velocity (rad/s, positive turning left), the wheels' turn input.
     pub(crate) fn velocity(&self) -> f32 {
         self.velocity
+    }
+
+    /// The unit's transport changes: the facing it shows, `drawn` in the world, turns into the frame
+    /// of the new one, whose yaw is `to`, or back into the world (`0x715270`). Off one it keeps its
+    /// movement facing, which `faces` is in the world (`0x98c730`).
+    fn change_frame(&mut self, drawn: f32, faces: Option<f32>, to: Option<f32>) {
+        use std::f32::consts::TAU;
+        let shows = self.shown.filter(|_| self.moving).unwrap_or(drawn);
+        if to.is_none() {
+            let was = if self.moving { drawn } else { self.wire };
+            self.wire = faces.unwrap_or(was).rem_euclid(TAU);
+        }
+        self.moving = false;
+        self.deck = to.map(|frame| (shows - frame).rem_euclid(TAU));
+        self.shown = to.is_none().then_some(shows);
+    }
+}
+
+/// Whether the pump turns `e` as it stands ([`drive_display_facing`]).
+fn governed(world: &World, e: Entity) -> bool {
+    world.get::<DisplayFacing>(e).is_some()
+        && world
+            .get::<NetEntity>(e)
+            .is_some_and(|n| n.kind == EntityKind::Unit)
+        && world.get::<RemoteMotion>(e).is_none()
+        && world.get::<ActiveMover>(e).is_none()
+}
+
+/// `e`, drawn at `drawn`, changes to the transport or seat whose yaw is `to`, or to none
+/// (`0x6ec5b4`, `0x6ec6bf`), having faced `faces` on the one it leaves. The yaw it shows from here,
+/// for one the pump turns; one that walks goes on showing its path's on a deck.
+pub(crate) fn turn_into_frame(
+    world: &mut World,
+    e: Entity,
+    drawn: f32,
+    faces: Option<f32>,
+    to: Option<f32>,
+    seat: bool,
+) -> Option<f32> {
+    if !governed(world, e) {
+        return None;
+    }
+    let mut state = world.get_mut::<DisplayFacing>(e)?;
+    if state.moving && to.is_some() && !seat {
+        return None;
+    }
+    state.change_frame(drawn, faces, to);
+    state.deck.zip(to).map(|(d, t)| d + t).or(state.shown)
+}
+
+/// A pathless move's final facing off any transport (`0x6ee510`): the movement facing alone, which
+/// a unit the pump turns then turns to; any other shows it at once.
+pub(in crate::net) fn face(world: &mut World, e: Entity, yaw: f32) {
+    if governed(world, e) {
+        if let Some(mut state) = world.get_mut::<DisplayFacing>(e) {
+            state.wire = yaw.rem_euclid(std::f32::consts::TAU);
+            state.moving = false;
+        }
+    } else if let Some(mut t) = world.get_mut::<Transform>(e) {
+        t.rotation = Quat::from_rotation_y(yaw);
+        world.entity_mut(e).remove::<DisplayFacing>();
     }
 }
 
@@ -362,6 +448,7 @@ pub(crate) fn drive_display_facing(
             &ObjectStore,
             Option<&crate::transport::TransportRider>,
             Option<&crate::creature_anim::Engaged>,
+            Has<crate::vehicle::Passenger>,
         ),
         (
             Without<Spline>,
@@ -373,7 +460,10 @@ pub(crate) fn drive_display_facing(
         ),
     >,
     self_q: Query<Entity, With<SelfPlayer>>,
-    decks: Query<(), With<crate::transport::Transport>>,
+    (decks, seats): (
+        Query<(), With<crate::transport::Transport>>,
+        crate::vehicle::SeatTurns,
+    ),
     mut transforms: Query<&mut Transform>,
     mut facings: Query<&mut DisplayFacing>,
     // A remote player's latch belongs to the remote facing interp; sweeping it here would fight it.
@@ -389,7 +479,24 @@ pub(crate) fn drive_display_facing(
         ),
     >,
     mut holds: Query<(Entity, &ObjectStore, &mut FacingHold)>,
+    (player, movers): (
+        Option<Res<crate::player::Player>>,
+        Query<Entity, With<ActiveMover>>,
+    ),
 ) {
+    // The mover's is its own facing, no turn running (`0x735f75`-`0x735fa9`), so a unit let go
+    // stands as it was left.
+    if let Some(player) = player.filter(|p| !p.reseating()) {
+        for e in &movers {
+            if let Ok(mut state) = facings.get_mut(e) {
+                state.wire = player.facing().rem_euclid(std::f32::consts::TAU);
+                state.velocity = 0.0;
+                state.moving = false;
+                state.shown = None;
+                state.deck = None;
+            }
+        }
+    }
     for (e, store, mut hold) in &mut holds {
         match store.0.unit_health() {
             Some(0) => hold.died = true,
@@ -415,8 +522,8 @@ pub(crate) fn drive_display_facing(
     };
 
     // Collect goals first, then apply, so no transform is borrowed mutably while another is read.
-    let mut goals: Vec<(Entity, Option<f32>, GoalSource, Riding, Smoothing)> = Vec::new();
-    for (e, net, store, rider, engaged) in &candidates {
+    let mut goals: Vec<(Entity, Option<f32>, GoalSource, Option<Deck>, Smoothing)> = Vec::new();
+    for (e, net, store, rider, engaged, seated) in &candidates {
         // A GameObject sits at its authored facing; a player is no `Unit`, which keeps
         // `smoothing`'s player-controlled arm to non-players, as the reference's type test does.
         if net.kind != EntityKind::Unit {
@@ -424,20 +531,25 @@ pub(crate) fn drive_display_facing(
         }
         // In combat reads the auto-attack guid as non-zero (`0x71afb0`).
         let engaged = engaged.is_some_and(|g| g.0 != 0);
+        let mut turns = true;
         let riding = match rider {
-            None => Riding::No,
-            Some(r) => match index.0.get(&r.transport_guid).copied() {
-                Some(d) if decks.contains(d) => match transforms.get(d) {
-                    Ok(deck) => Riding::Deck(Deck {
-                        yaw: deck.rotation.to_euler(EulerRot::YXZ).0,
-                        wire: r.local_orientation.rem_euclid(std::f32::consts::TAU),
-                    }),
-                    Err(_) => continue,
-                },
-                // A rider whose deck is not streamed holds its last pose, as `compose_riders` does.
-                None => continue,
-                Some(_) => Riding::Seat,
-            },
+            None => None,
+            Some(r) => {
+                // A rider whose transport is not streamed holds its last pose, as
+                // `compose_riders` does.
+                let Some(&t) = index.0.get(&r.transport_guid) else {
+                    continue;
+                };
+                let Ok(frame) = transforms.get(t) else {
+                    continue;
+                };
+                turns = decks.contains(t) || seats.lets(t, r.seat);
+                Some(Deck {
+                    yaw: yaw_of(frame.rotation),
+                    wire: r.local_orientation.rem_euclid(std::f32::consts::TAU),
+                    seated,
+                })
+            }
         };
         let fields = &store.0;
         let smooth = smoothing_of(fields, engaged);
@@ -457,6 +569,11 @@ pub(crate) fn drive_display_facing(
                 goals.push((e, Some(hold.yaw), GoalSource::Held, riding, smooth));
                 continue;
             }
+        }
+        // A seat without `0x400` holds its passenger to its own facing (`0x736175`).
+        if !turns {
+            goals.push((e, None, GoalSource::Raw, riding, smooth));
+            continue;
         }
         let Ok(unit_t) = transforms.get(e) else {
             continue;
@@ -485,12 +602,8 @@ pub(crate) fn drive_display_facing(
 
     let dt = time.map_or(0.0, |t| t.delta_secs());
     let mut stepping: bevy::ecs::entity::EntityHashSet = default();
-    for (e, goal, source, riding, smooth) in goals {
+    for (e, goal, source, deck, smooth) in goals {
         use std::f32::consts::TAU;
-        let deck = match riding {
-            Riding::Deck(d) => Some(d),
-            _ => None,
-        };
         let Ok(mut tf) = transforms.get_mut(e) else {
             continue;
         };
@@ -516,17 +629,16 @@ pub(crate) fn drive_display_facing(
             state.deck = deck.map(|d| d.wire);
             continue;
         }
-        // On a deck the pump runs in the deck's frame, from the wire's deck-local facing.
-        let (cur, raw, frame) = match riding {
-            Riding::Deck(d) => (state.deck.unwrap_or(d.wire), d.wire, d.yaw),
-            // A vehicle seat places its passenger itself, so its raw goal is the pose it sits at.
-            Riding::Seat => {
-                state.wire = yaw_of(tf.rotation).rem_euclid(TAU);
-                (state.wire, state.wire, 0.0)
+        // On a deck or a vehicle the pump runs in its frame, from the wire's local facing; the
+        // unit's own is then what that makes, which it keeps as it leaves (`0x98c730`).
+        let (cur, raw, frame) = match deck {
+            Some(d) => {
+                state.wire = (d.wire + d.yaw).rem_euclid(TAU);
+                (state.deck.unwrap_or(d.wire), d.wire, d.yaw)
             }
             // Its own last yaw while the transform still holds it; anything else that turned the
             // body since is read back off the quaternion.
-            Riding::No => {
+            None => {
                 let cur = state
                     .shown
                     .filter(|&y| tf.rotation == Quat::from_rotation_y(y))
@@ -541,11 +653,12 @@ pub(crate) fn drive_display_facing(
             Smoothing::Filter => filter_step(cur, goal, &mut state.hist),
         };
         state.deck = deck.is_some().then_some(new);
-        state.shown = (riding == Riding::No).then_some(new);
+        state.shown = deck.is_none().then_some(new);
         // Write only on change: a settled unit's `new` is bitwise the goal, so a standing crowd
-        // stops tripping every downstream `Changed<Transform>` gate.
+        // stops tripping every downstream `Changed<Transform>` gate. A seat places its passenger
+        // itself, by the facing left here.
         let rot = Quat::from_rotation_y(new + frame);
-        if tf.rotation != rot {
+        if tf.rotation != rot && !deck.is_some_and(|d| d.seated) {
             tf.rotation = rot;
         }
         // The latch tests the yaw this pump applied (the shuffle latch's input, the increment
@@ -586,23 +699,19 @@ pub(crate) fn drive_display_facing(
             Smoothing::Filter => filter_step(cur, goal, &mut state.hist),
         };
         state.shown = Some(new);
+        // A rider moving on its transport shows the move's facing there.
+        state.deck = None;
         state.moving = true;
     }
 }
 
-/// What a candidate rides: nothing, a boat or zeppelin deck, or a vehicle seat.
-#[derive(Clone, Copy, PartialEq)]
-enum Riding {
-    No,
-    Deck(Deck),
-    Seat,
-}
-
-/// A deck rider's frame for the pump: the deck's yaw and the wire's deck-local facing.
+/// A rider's frame for the pump: its deck's or vehicle's yaw, the wire's facing in it, and whether
+/// it sits on a vehicle's seat.
 #[derive(Clone, Copy, PartialEq)]
 struct Deck {
     yaw: f32,
     wire: f32,
+    seated: bool,
 }
 
 /// The `face` trace tag: one line per turning unit per frame, naming the goal-chain row that won;
@@ -985,6 +1094,42 @@ mod tests {
         );
     }
 
+    /// A unit we turned and let go stands as we left it, not as it was before we took it
+    /// (`0x735f75`).
+    #[test]
+    fn a_unit_let_go_keeps_the_facing_we_gave_it() {
+        let mut app = App::new();
+        app.init_resource::<GuidIndex>()
+            .init_resource::<crate::player::Player>()
+            .add_systems(Update, drive_display_facing);
+        let unit = app
+            .world_mut()
+            .spawn((
+                NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                ObjectStore::default(),
+                Transform::from_rotation(Quat::from_rotation_y(1.0)),
+            ))
+            .id();
+        let yaw = |app: &App| yaw_of(app.world().get::<Transform>(unit).unwrap().rotation);
+        app.update();
+        app.update();
+        app.world_mut().entity_mut(unit).insert(ActiveMover);
+        app.world_mut()
+            .resource_mut::<crate::player::Player>()
+            .face_for_test(2.5);
+        app.world_mut().get_mut::<Transform>(unit).unwrap().rotation = Quat::from_rotation_y(2.5);
+        app.update();
+        app.world_mut().entity_mut(unit).remove::<ActiveMover>();
+        for _ in 0..16 {
+            app.update();
+        }
+        assert!((yaw(&app) - 2.5).abs() < 1.0e-5, "{}", yaw(&app));
+    }
+
     /// Row 7 sits above row 9: a fighting vendor keeps facing its victim.
     #[test]
     fn a_target_outranks_the_interaction_face_me() {
@@ -1215,6 +1360,120 @@ mod tests {
                 !app.world().entity(crew).contains::<FacingStep>(),
                 "a rider standing still on a turning deck latched a shuffle"
             );
+        }
+        let facing = |app: &App| {
+            let shown = app.world().get::<DisplayFacing>(crew).expect("governed");
+            shown.deck()
+        };
+        assert_eq!(facing(&app), Some(0.0));
+        let mv = super::super::relay::RelayMove {
+            wire_ms: 0,
+            position: [0.0; 3],
+            orientation: 0.0,
+            flags: Default::default(),
+            pitch: 0.0,
+            fall_time: 0,
+            jump: None,
+            transport: None,
+            verb: Default::default(),
+            flags2: 0,
+            spline_elevation: 0.0,
+        };
+        app.world_mut()
+            .entity_mut(crew)
+            .insert(RemoteMotion::seeded(&mv, 0.0));
+        app.update();
+        assert_eq!(facing(&app), None, "moving, it shows its move's");
+    }
+
+    /// A seated unit turns on its seat toward its target, once, where the seat has `0x400`, and stays
+    /// at its own facing there where it has not (`0x736175`); its seat draws it, not the pump.
+    #[test]
+    fn a_seated_unit_turns_to_its_target_where_its_seat_lets_it() {
+        const CART: u64 = 0xF150_0000_0000_0010;
+        const FOE: u64 = 0xF130_0000_0000_0011;
+        for (flags, turned) in [(0x400, FRAC_PI_2), (0, 0.25)] {
+            let mut app = App::new();
+            let mut catalog = benilla_formats::VehicleCatalog::default();
+            catalog.seats.insert(
+                7,
+                benilla_formats::VehicleSeatRec {
+                    id: 7,
+                    flags,
+                    ..Default::default()
+                },
+            );
+            catalog.vehicles.insert(
+                36,
+                benilla_formats::VehicleRec {
+                    id: 36,
+                    seat_ids: [7, 0, 0, 0, 0, 0, 0, 0],
+                    ..Default::default()
+                },
+            );
+            app.init_resource::<GuidIndex>()
+                .init_resource::<crate::vehicle::VehicleTables>()
+                .add_systems(Update, drive_display_facing);
+            app.world_mut()
+                .resource_mut::<crate::vehicle::VehicleTables>()
+                .catalog = std::sync::Arc::new(catalog);
+            let cart = app
+                .world_mut()
+                .spawn((
+                    crate::vehicle::Vehicle {
+                        id: 36,
+                        raw_facing: 0.0,
+                    },
+                    Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+                ))
+                .id();
+            let foe = app
+                .world_mut()
+                .spawn(Transform::from_translation(wow_to_bevy([10.0, 0.0, 0.0])))
+                .id();
+            let index = &mut app.world_mut().resource_mut::<GuidIndex>().0;
+            index.insert(CART, cart);
+            index.insert(FOE, foe);
+            let unit = app
+                .world_mut()
+                .spawn((
+                    NetEntity {
+                        kind: EntityKind::Unit,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_UNIT_TARGET, FOE as u32),
+                        (
+                            benilla_protocol::field::FIELD_UNIT_TARGET + 1,
+                            (FOE >> 32) as u32,
+                        ),
+                    ])),
+                    Transform::default(),
+                    crate::vehicle::Passenger {
+                        vehicle: CART,
+                        seat: 0,
+                        state: crate::vehicle::SEATED,
+                    },
+                    crate::transport::TransportRider {
+                        transport_guid: CART,
+                        local_pos: [0.0; 3],
+                        local_orientation: 0.25,
+                        seat: 0,
+                    },
+                ))
+                .id();
+            for _ in 0..40 {
+                app.update();
+            }
+            let u = app.world().entity(unit);
+            let shown = u.get::<DisplayFacing>().and_then(DisplayFacing::deck);
+            assert!(
+                shown.is_some_and(|s| (s - turned).abs() < 1.0e-4),
+                "{flags:#x}: {shown:?}"
+            );
+            assert!(!u.contains::<FacingStep>(), "{flags:#x}: settled");
+            assert_eq!(u.get::<Transform>(), Some(&Transform::default()));
         }
     }
 

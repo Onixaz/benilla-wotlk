@@ -706,41 +706,62 @@ pub(crate) fn heartbeat_now(sender: &Sender<ClientCommand>, player: &mut Player,
     if player.foreign_mover.is_some() || player.reseat {
         return;
     }
-    let pos = bevy_to_wow(player.pos);
-    let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
-    let WireTail {
-        fall_time,
-        jump,
-        transport,
-    } = player.wire_tail;
+    let at = (player.pos, player.face_yaw);
+    let (flags, tail) = (player.move_flags, player.wire_tail);
+    send_now(sender, player, MoveKind::Heartbeat, flags, at, tail);
+    player.last_heartbeat = now;
+}
+
+/// `CMSG_MOVE_CHNG_TRANSPORT` now, the mover put on a vehicle or off one by the server
+/// (`0x6f0cd7`): `at` its place and facing in the world, `transport` those on the new one, under
+/// its own modes. A mover not yet re-seated onto is at rest.
+pub(crate) fn transport_changed(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    at: (bevy::math::Vec3, f32),
+    transport: Option<TransportPose>,
+) {
+    let (moving, tail) = if player.reseat {
+        (MoveFlags::empty(), WireTail::default())
+    } else {
+        (player.move_flags, player.wire_tail)
+    };
+    let mut flags = moving | player.modes.wire_flags();
+    flags.set(move_flags::ON_TRANSPORT, transport.is_some());
+    let tail = WireTail { transport, ..tail };
+    send_now(sender, player, MoveKind::ChangeTransport, flags, at, tail);
+}
+
+/// One status of the mover now, off the stream's schedule.
+fn send_now(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    kind: MoveKind,
+    flags: MoveFlags,
+    (pos, facing): (bevy::math::Vec3, f32),
+    tail: WireTail,
+) {
+    let pos = bevy_to_wow(pos);
+    let facing = facing.rem_euclid(std::f32::consts::TAU);
     let pitch = player.wire_pitch();
     let flags2 = player.move_flags2();
-    super::move_trace::sent(
-        MoveKind::Heartbeat,
-        player.move_flags,
-        flags2,
-        pitch,
-        facing,
-        pos,
-        None,
-    );
+    super::move_trace::sent(kind, flags, flags2, pitch, facing, pos, None);
     let _ = sender.send(ClientCommand::Move {
-        kind: MoveKind::Heartbeat,
-        flags: player.move_flags,
+        kind,
+        flags,
         flags2,
         pos,
         orientation: facing,
         pitch,
-        fall_time,
-        jump,
-        transport,
+        fall_time: tail.fall_time,
+        jump: tail.jump,
+        transport: tail.transport,
         time: None,
     });
     player.last_pos = pos;
-    player.last_heartbeat = now;
-    let pitched = pitches(player.move_flags, flags2);
+    let pitched = pitches(flags, flags2);
     player.reported_angles.stamp(facing, pitch, pitched);
-    player.told_falling = player.move_flags.intersects(move_flags::FALLING);
+    player.told_falling = flags.intersects(move_flags::FALLING);
 }
 
 /// `CMSG_MOVE_TIME_SKIPPED`: the milliseconds the mover advanced through without integrating. The
@@ -825,8 +846,8 @@ pub(super) fn park_mover(sender: &Sender<ClientCommand>, player: &mut Player) {
 /// The rider's deck-local pose for the `ON_TRANSPORT` tail, or `None` off a deck. `bevy_to_wow` is
 /// a pure rotation, so it converts the local offset too; the local facing is `face_yaw - boat_yaw`.
 pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
-    if player.seat_tail.is_some() {
-        return player.seat_tail;
+    if let Some(seat) = &player.seat {
+        return Some(seat.tail(player.face_yaw));
     }
     player.ride.as_ref().map(|r| {
         let local = bevy_to_wow(r.local_pos);
@@ -1446,11 +1467,20 @@ mod tests {
             orientation: 0.0,
             seat: 1,
         };
-        let player = Player {
-            seat_tail: Some(seat_tail),
+        let mut player = Player {
+            seat: Some(crate::player::SeatHold {
+                pose: seat_tail,
+                yaw: 1.0,
+                fixed: false,
+            }),
+            face_yaw: 1.0,
             ..Default::default()
         };
         assert_eq!(wire_transport(&player), Some(seat_tail));
+        // Turned on the seat, its place there turns with it.
+        player.face_yaw = 1.5;
+        let turned = wire_transport(&player).expect("still seated");
+        assert!((turned.orientation - 0.5).abs() < 1.0e-6, "{turned:?}");
 
         // On a deck.
         let mut player = Player {
