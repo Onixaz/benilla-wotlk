@@ -781,6 +781,11 @@ pub(crate) struct CameraControl {
 }
 
 impl CameraControl {
+    /// A mouse look is held, whose yaw no facing turns (`0x6019b0`).
+    pub(crate) fn look_held(&self) -> bool {
+        self.look.is_some()
+    }
+
     /// The target orbit distance, for a test reading a restored view.
     #[cfg(test)]
     pub(crate) fn target_distance_for_test(&self) -> f32 {
@@ -1355,6 +1360,11 @@ impl FlyCam {
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;
         self.pitch = pitch;
+    }
+
+    /// Turn the rig by `by`, with the facing it is relative to.
+    pub(crate) fn turn(&mut self, by: f32) {
+        self.yaw = wrap_pi(self.yaw + by);
     }
 
     /// The rig's yaw (`[cam+0x11c]` in WoW convention, matching `player.facing()`).

@@ -114,7 +114,6 @@ pub(crate) mod tests {
     pub(crate) fn stage() -> World {
         let mut world = World::new();
         world.init_resource::<Player>();
-        world.init_resource::<crate::net::GuidIndex>();
         world.spawn((GlobalTransform::default(), WorldCamera));
         world
     }

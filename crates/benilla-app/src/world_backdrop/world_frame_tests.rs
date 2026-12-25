@@ -909,6 +909,7 @@ fn a_walking_speakers_bubble_keeps_up_with_it() {
         guid: NPC,
         transport: None,
         seat: -1,
+        exit_voluntary: false,
         start,
         spline_id: 9,
         path: vec![start, end],

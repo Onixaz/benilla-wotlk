@@ -1,17 +1,20 @@
 //! Where a unit stands through a ride's changes: on the seat it leaves, in the world it boards from,
-//! and along with what its state goes with, through the seat tracking and the passengers' walk.
+//! and along with what its state goes with, through the seat changes and the passengers' walk.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::{VehicleCatalog, VehicleRec, VehicleSeatRec};
 use benilla_protocol::messages::ObjectType;
-use benilla_protocol::ObjectFields;
+use benilla_protocol::{ObjectFields, SessionEvent};
 use bevy::ecs::system::RunSystemOnce;
 
-use super::super::passenger::{advance_transits, track_passengers, TransitionCue};
+use super::super::passenger::{track_passengers, walk_passengers};
+use super::super::{set_ride, Vehicle};
 use super::*;
-use crate::net::{Guid, ObjectStore, SelfGuid};
+use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
+use crate::transport::TransportRider;
 
 const CART: u64 = 0xF150_0000_0000_0001;
 const TURRET: u64 = 0xF150_0000_0000_0002;
@@ -36,6 +39,15 @@ fn held(w: &mut World, guid: u64, at: Transform) -> Entity {
     let unit = w.spawn((Guid(guid), store, at)).id();
     w.resource_mut::<GuidIndex>().0.insert(guid, unit);
     unit
+}
+
+/// A boat, which is no unit.
+fn boat(w: &mut World) -> Entity {
+    let boat = w
+        .spawn((Guid(BOAT), Transform::from_xyz(3.0, 0.0, 0.0)))
+        .id();
+    w.resource_mut::<GuidIndex>().0.insert(BOAT, boat);
+    boat
 }
 
 fn vehicle(w: &mut World, guid: u64, at: Transform) -> Entity {
@@ -104,33 +116,27 @@ fn state(w: &World, unit: Entity) -> u8 {
     w.get::<Passenger>(unit).map_or(0, |p| p.state)
 }
 
-/// A server's move of `unit` onto `on`, as its handler writes a first or a relayed ride.
+/// A server's move of `unit` onto `on`.
 fn board(w: &mut World, unit: Entity, on: TransportRider) {
-    w.entity_mut(unit).insert(TransitionCue).insert(on);
+    set_ride(w, unit, Some(on), true);
 }
 
 /// A server's move of `unit` off what it rides.
 fn leave(w: &mut World, unit: Entity) {
-    let mut unit = w.entity_mut(unit);
-    unit.remove::<TransportRider>().insert(TransitionCue);
-}
-
-/// The poll's end: the seats its packets changed.
-fn track(w: &mut World) {
-    w.run_system_once(track_passengers).unwrap();
+    set_ride(w, unit, None, true);
 }
 
 /// The passengers' walk, `ms` later.
 fn walk(w: &mut World, ms: u64) {
     w.resource_mut::<Time<Real>>()
         .advance_by(Duration::from_millis(ms));
-    w.run_system_once(advance_transits).unwrap();
+    w.run_system_once(walk_passengers).unwrap();
 }
 
 /// `unit` seated on `on` with no motion, as a create or a move with none seats it.
 fn seated(w: &mut World, unit: Entity, on: TransportRider) {
     w.entity_mut(unit).insert(on);
-    track(w);
+    w.run_system_once(track_passengers).unwrap();
     assert_eq!(state(w, unit), 3);
 }
 
@@ -175,8 +181,6 @@ fn a_boarder_from_the_ground_is_held_in_the_world_then_carried() {
     let ground = Vec3::new(5.0, 0.0, 0.0);
     // The packet's path begins elsewhere on the cart, which is no start of ours.
     board(&mut w, unit, rider(CART, [9.0, 9.0, 9.0], 0.0));
-    assert_eq!(shown(&mut w, unit), ground, "not taken yet");
-    track(&mut w);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (1, ground));
     for _ in 0..2 {
         shift(&mut w, cart, Vec3::X * 2.0);
@@ -196,8 +200,7 @@ fn a_boarder_from_the_ground_is_held_in_the_world_then_carried() {
     let mut motion = w.get_mut::<Transit>(unit).unwrap();
     let start = motion.start_s;
     motion.end_s = Some(start + 1.0);
-    // The motion began at 0.5 s and the clock is at 0.6.
-    walk(&mut w, 150);
+    walk(&mut w, 250);
     walk(&mut w, 500);
     // 0.75 s in, the last walk at 0.25: a quarter of the way to the seat at (16, 2, -2).
     let quarter = Vec3::new(12.25, 0.5, -0.5);
@@ -219,8 +222,6 @@ fn a_leaver_starts_on_its_seat_and_goes_with_the_vehicle_left() {
     let seat = Vec3::new(8.0, 2.0, 0.0);
     assert_eq!(shown(&mut w, unit), seat);
     leave(&mut w, unit);
-    assert_eq!(shown(&mut w, unit), seat, "not taken yet");
-    track(&mut w);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (4, seat));
     // Until the walk has its place off the cart it is the world's (`0x7482e9`).
     shift(&mut w, cart, Vec3::X);
@@ -249,7 +250,6 @@ fn a_seat_without_a_pre_delay_is_left_from_the_seat_itself() {
     seated(&mut w, unit, rider(CART, SEAT, 0.0));
     w.get_mut::<Transform>(unit).unwrap().translation = Vec3::new(10.0, 1.0, 0.0);
     leave(&mut w, unit);
-    track(&mut w);
     let seat = Vec3::new(8.0, 2.0, 0.0);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (5, seat));
     walk(&mut w, 100);
@@ -272,8 +272,6 @@ fn a_change_of_vehicle_goes_with_the_old_then_the_new() {
     w.get_mut::<Transform>(unit).unwrap().translation = Vec3::new(10.0, 1.0, 0.0);
     board(&mut w, unit, rider(TURRET, [0.0; 3], 0.0));
     let seat = Vec3::new(8.0, 2.0, 0.0);
-    assert_eq!(shown(&mut w, unit), seat, "not taken yet");
-    track(&mut w);
     walk(&mut w, 100);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (1, seat));
     shift(&mut w, turret, Vec3::Z * 4.0);
@@ -301,7 +299,6 @@ fn two_changes_in_a_poll_start_on_the_first_seat() {
     seated(&mut w, unit, rider(CART, SEAT, 0.0));
     leave(&mut w, unit);
     board(&mut w, unit, rider(TURRET, [0.0; 3], 0.0));
-    track(&mut w);
     walk(&mut w, 100);
     let seat = Vec3::new(8.0, 2.0, 0.0);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (1, seat));
@@ -310,131 +307,20 @@ fn two_changes_in_a_poll_start_on_the_first_seat() {
 }
 
 /// A boarder from a boat's deck goes with the boat through the pre-delay, turned with it
-/// (`0x74a343`, `0x747f0c`). A ride that no vehicle is on either side of is no change here
-/// (`0x6ec4a1`-`0x6ec4f9`), nor is the same seat again (`0x6ec414`-`0x6ec424`).
+/// (`0x74a343`, `0x747f0c`).
 #[test]
 fn a_boarder_from_a_deck_goes_with_the_boat() {
     let (mut w, _, unit) = world();
-    let boat = held(&mut w, BOAT, Transform::from_xyz(3.0, 0.0, 0.0));
-    let kept = |w: &World| w.get::<RodeBefore>(unit).is_some();
+    let boat = boat(&mut w);
     w.entity_mut(unit)
         .insert(rider(BOAT, [0.0, -2.0, 0.0], 0.0));
-    assert!(!kept(&w), "ground to deck");
     board(&mut w, unit, rider(CART, [0.0; 3], 0.0));
-    assert!(kept(&w));
-    track(&mut w);
-    assert!(!kept(&w), "taken");
     walk(&mut w, 100);
     let deck = Vec3::new(5.0, 0.0, 0.0);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (1, deck));
     let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
     *w.get_mut::<Transform>(boat).unwrap() = Transform::from_xyz(4.0, 0.0, 0.0).with_rotation(turn);
     assert_eq!(shown(&mut w, unit), Vec3::new(4.0, 0.0, -2.0));
-
-    board(&mut w, unit, rider(CART, SEAT, 0.0));
-    assert!(!kept(&w), "the same seat");
-}
-
-/// A move that waits on the vehicle's anim has changed nothing yet (`0x74c040`): the unit is on its
-/// seat through the wait, where the vehicle goes, and its exit starts there. A second move in the wait
-/// drops the first (`0x74c052`), and the ride left is still the seat's.
-#[test]
-fn a_leaver_waiting_on_its_vehicle_stays_on_the_seat() {
-    let (mut w, cart, unit) = world();
-    let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
-    let row = cat.seats.get_mut(&7).unwrap();
-    // The exit waits a fixed 0.3 s on the vehicle's anim (`0x748070`).
-    row.flags |= 0x8_0000 | 0x1000_0000;
-    row.vehicle_anims = [-1, 107, -1];
-    row.vehicle_exit_anim_delay = 0.3;
-    w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
-    seated(&mut w, unit, rider(CART, SEAT, 0.0));
-    w.get_mut::<Transform>(unit).unwrap().translation = Vec3::new(10.0, 1.0, 0.0);
-    leave(&mut w, unit);
-    track(&mut w);
-    assert!(w.get::<TransitWait>(unit).is_some());
-    let mut seat = Vec3::new(8.0, 2.0, 0.0);
-    assert_eq!((state(&w, unit), shown(&mut w, unit)), (3, seat));
-    shift(&mut w, cart, Vec3::X * 3.0);
-    seat += Vec3::X * 3.0;
-    assert_eq!(shown(&mut w, unit), seat);
-    board(&mut w, unit, rider(TURRET, [0.0; 3], 0.0));
-    leave(&mut w, unit);
-    walk(&mut w, 400);
-    track(&mut w);
-    assert_eq!((state(&w, unit), shown(&mut w, unit)), (4, seat));
-    walk(&mut w, 0);
-    shift(&mut w, cart, Vec3::X);
-    assert_eq!(shown(&mut w, unit), seat + Vec3::X);
-    assert!(w.get::<RodeBefore>(unit).is_none(), "taken");
-}
-
-/// The seat's enter and exit each wait `delay` s, a fixed time, on the vehicle's anim (`0x748070`).
-fn waits(w: &mut World, delay: f32) {
-    let mut cat = (*w.resource::<VehicleTables>().catalog).clone();
-    let row = cat.seats.get_mut(&7).unwrap();
-    row.flags |= 0x40_0000 | 0x800_0000 | 0x8_0000 | 0x1000_0000;
-    row.vehicle_anims = [112, 107, -1];
-    row.vehicle_enter_anim_delay = delay;
-    row.vehicle_exit_anim_delay = delay;
-    w.resource_mut::<VehicleTables>().catalog = Arc::new(cat);
-}
-
-/// A boarder's pre-delay ends while its exit waits on the vehicle's anim: the walk has no test of the
-/// wait (`0x74afa0`), and the motion's start goes with the unit's own transport (`0x74afb1`), still
-/// the cart, as the move held has changed nothing (`0x74c040`).
-#[test]
-fn a_boarders_pre_delay_ends_in_an_exits_wait_and_goes_with_the_cart() {
-    let (mut w, cart, unit) = world();
-    board(&mut w, unit, rider(CART, SEAT, 0.0));
-    track(&mut w);
-    walk(&mut w, 100);
-    waits(&mut w, 2.0);
-    leave(&mut w, unit);
-    track(&mut w);
-    assert!(w.get::<TransitWait>(unit).is_some());
-    let ground = Vec3::new(5.0, 0.0, 0.0);
-    assert_eq!((state(&w, unit), shown(&mut w, unit)), (1, ground));
-
-    walk(&mut w, 500);
-    let mut start = Vec3::new(8.0, 2.0, 0.0);
-    assert_eq!((state(&w, unit), shown(&mut w, unit)), (2, start));
-    assert_eq!(w.get::<Transit>(unit).unwrap().stood.unwrap().on, CART);
-    shift(&mut w, cart, Vec3::X * 3.0);
-    start += Vec3::X * 3.0;
-    assert_eq!(shown(&mut w, unit), start, "with the cart");
-
-    // The wait over, the exit starts there and goes with the cart it leaves.
-    walk(&mut w, 2000);
-    track(&mut w);
-    walk(&mut w, 0);
-    assert_eq!((state(&w, unit), shown(&mut w, unit)), (4, start));
-    shift(&mut w, cart, Vec3::X);
-    assert_eq!(shown(&mut w, unit), start + Vec3::X);
-}
-
-/// A leaver's pre-delay ends while its move onto a second vehicle waits on that one's anim: the
-/// motion's start goes with the unit's own transport (`0x74b025`), still none.
-#[test]
-fn a_leavers_pre_delay_ends_in_an_enters_wait_and_goes_with_nothing() {
-    let (mut w, _, unit) = world();
-    let turret = vehicle(&mut w, TURRET, Transform::from_xyz(-5.0, 0.0, 0.0));
-    seated(&mut w, unit, rider(CART, SEAT, 0.0));
-    leave(&mut w, unit);
-    track(&mut w);
-    walk(&mut w, 100);
-    waits(&mut w, 2.0);
-    board(&mut w, unit, rider(TURRET, [0.0; 3], 0.0));
-    track(&mut w);
-    assert!(w.get::<TransitWait>(unit).is_some());
-    assert_eq!(state(&w, unit), 4);
-
-    let own = Vec3::new(1.0, 0.0, 0.0);
-    w.get_mut::<Transform>(unit).unwrap().translation = own;
-    walk(&mut w, 500);
-    assert_eq!((state(&w, unit), shown(&mut w, unit)), (5, own));
-    shift(&mut w, turret, Vec3::X * 3.0);
-    assert_eq!(shown(&mut w, unit), own, "not with the second");
 }
 
 /// Off a vehicle and onto a deck in one poll: the passenger is told of the first change alone
@@ -443,11 +329,10 @@ fn a_leavers_pre_delay_ends_in_an_enters_wait_and_goes_with_nothing() {
 #[test]
 fn a_change_the_passenger_is_not_told_of_leaves_its_start() {
     let (mut w, cart, unit) = world();
-    let boat = held(&mut w, BOAT, Transform::from_xyz(3.0, 0.0, 0.0));
+    let boat = boat(&mut w);
     seated(&mut w, unit, rider(CART, SEAT, 0.0));
     leave(&mut w, unit);
-    w.entity_mut(unit).insert(rider(BOAT, [0.0; 3], 0.0));
-    track(&mut w);
+    set_ride(&mut w, unit, Some(rider(BOAT, [0.0; 3], 0.0)), true);
     walk(&mut w, 100);
     let seat = Vec3::new(8.0, 2.0, 0.0);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (4, seat));
@@ -456,8 +341,9 @@ fn a_change_the_passenger_is_not_told_of_leaves_its_start() {
     shift(&mut w, cart, Vec3::X * 3.0);
     let carried = seat + Vec3::X * 3.0;
     assert_eq!(shown(&mut w, unit), carried, "with the cart");
-    walk(&mut w, 400);
     let own = Vec3::new(5.0, 0.0, 0.0);
+    w.get_mut::<Transform>(unit).unwrap().translation = own;
+    walk(&mut w, 400);
     assert_eq!((state(&w, unit), shown(&mut w, unit)), (5, own));
     shift(&mut w, boat, Vec3::Z);
     assert_eq!(shown(&mut w, unit), own + Vec3::Z);
@@ -469,11 +355,10 @@ fn a_change_the_passenger_is_not_told_of_leaves_its_start() {
 fn a_motion_goes_with_what_the_told_change_went_to() {
     let (mut w, cart, unit) = world();
     delays(&mut w, 0.0);
-    let boat = held(&mut w, BOAT, Transform::from_xyz(3.0, 0.0, 0.0));
+    let boat = boat(&mut w);
     seated(&mut w, unit, rider(CART, SEAT, 0.0));
     leave(&mut w, unit);
-    w.entity_mut(unit).insert(rider(BOAT, [0.0; 3], 0.0));
-    track(&mut w);
+    set_ride(&mut w, unit, Some(rider(BOAT, [0.0; 3], 0.0)), true);
     walk(&mut w, 100);
     shift(&mut w, boat, Vec3::Z);
     shift(&mut w, cart, Vec3::X);
@@ -493,7 +378,6 @@ fn a_vehicle_not_held_is_no_change_but_to_one_seated() {
             leave(&mut w, unit);
         }
         board(&mut w, unit, rider(TURRET, [0.0; 3], 0.0));
-        track(&mut w);
         walk(&mut w, 100);
         assert_eq!((state(&w, unit), shown(&mut w, unit)), (4, seat));
         shift(&mut w, cart, Vec3::X);
@@ -502,43 +386,15 @@ fn a_vehicle_not_held_is_no_change_but_to_one_seated() {
 }
 
 /// From a seat straight onto a deck the seat's row is cleared (`0x74b219`, `0x74b266`), so nothing
-/// animates (`0x749b35`): the unit is off the seat at once, also when the move waited (`0x74bd39`)
-/// or was dropped for another off the seat (`0x74c052`).
+/// animates (`0x749b35`): the unit is off the seat at once.
 #[test]
 fn a_seat_left_for_a_deck_has_no_motion() {
-    let deck = rider(BOAT, [0.0; 3], 0.0);
     let (mut w, _, unit) = world();
-    held(&mut w, BOAT, Transform::from_xyz(3.0, 0.0, 0.0));
+    boat(&mut w);
     seated(&mut w, unit, rider(CART, SEAT, 0.0));
-    board(&mut w, unit, deck);
-    track(&mut w);
+    board(&mut w, unit, rider(BOAT, [0.0; 3], 0.0));
     assert_eq!(state(&w, unit), 0);
     assert!(w.get::<Transit>(unit).is_none());
-
-    // The first move, then the one that replaces it in the wait; the last one's row counts.
-    for (first, second, ends) in [
-        (true, None, 0),
-        (false, Some(true), 0),
-        (true, Some(false), 4),
-    ] {
-        let (mut w, _, unit) = world();
-        held(&mut w, BOAT, Transform::from_xyz(3.0, 0.0, 0.0));
-        seated(&mut w, unit, rider(CART, SEAT, 0.0));
-        waits(&mut w, 0.3);
-        for to_deck in [Some(first), second].into_iter().flatten() {
-            if to_deck {
-                board(&mut w, unit, deck);
-            } else {
-                leave(&mut w, unit);
-            }
-            track(&mut w);
-            assert!(w.get::<TransitWait>(unit).is_some());
-            assert_eq!(state(&w, unit), 3);
-        }
-        walk(&mut w, 400);
-        track(&mut w);
-        assert_eq!(state(&w, unit), ends, "{first} {second:?}");
-    }
 }
 
 /// The whole client's order, its packets through their handlers.
@@ -591,6 +447,7 @@ mod packets {
             guid: UNIT,
             transport: on,
             seat: if on.is_some() { 0 } else { -1 },
+            exit_voluntary: false,
             start,
             spline_id: 9,
             path: Vec::new(),

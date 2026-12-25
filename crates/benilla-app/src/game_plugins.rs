@@ -133,8 +133,6 @@ impl PluginGroup for GamePlugins {
             // After PlayerPlugin, whose `control` it overrides in the same stage.
             .add(CinematicPlugin)
             .add(CursorPlugin)
-            // Before NetPlugin: it reads what a unit rides ahead of the object layer's write.
-            .add(crate::vehicle::keep_rides)
             .add(NetPlugin {
                 connect: self.connect,
             })

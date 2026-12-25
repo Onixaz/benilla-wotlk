@@ -21,19 +21,20 @@ pub(crate) use body::{
     created_path, monster_move as body_monster_move, path_gait, PathGait, UnitBody,
 };
 pub(super) use body::{mark_spline_drowns, move_spline_units};
-pub(in crate::net) use facing::resolve_facing;
 pub(crate) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;
 pub(crate) use facing::{
     apply_walk_end_facing, bearing as facing_bearing, drive_display_facing, load_chase_rates,
-    FacingHold, WalkEndFacing,
+    turn_into_frame, FacingHold, WalkEndFacing,
 };
+pub(in crate::net) use facing::{face, resolve_facing};
 pub(crate) use modes::ROOT_APPLY_WIPE;
 pub(crate) use modes::{standing_bits, SwimFlyTransition, UnitMoveModes};
 pub(crate) use relay::{PendingMove, RelayMove};
 pub(crate) use remote::jump_seed;
 pub(super) use remote::move_remote_units;
 pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
+pub(crate) use remote::{flush_relay, leave_transport};
 pub(crate) use remote::{RemoteBody, RemoteMotion};
 pub(super) use spline::{
     create_spline, mark_swimming_creatures, monster_move_spline, sample_splines,

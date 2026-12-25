@@ -488,7 +488,7 @@ pub use party::{
 };
 pub use pet::{
     run_pet_menu, PetActionView, PetBarLive, PetLatch, PetMenuCall, PetMenuOutcome, PetMenuVerb,
-    PetStats, PossessView,
+    PetStats, PossessView, PET_DISMISS_MS,
 };
 pub use pvp::{
     HonorState, InspectArenaTeamWords, InspectHonorData, RankTitle, PLAYER_FLAGS_PVP_TIMER,

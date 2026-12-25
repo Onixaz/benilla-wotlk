@@ -957,7 +957,6 @@ fn watch_ridden_transport_map(
 /// `LIVING` create block or `MSG_MOVE_*` relay. [`compose_riders`] carries it every frame; the
 /// local pose changes only per packet, with no extrapolation in the deck frame.
 #[derive(Component, Clone, Copy)]
-#[component(on_add = crate::vehicle::ride_began, on_replace = crate::vehicle::ride_left)]
 pub(crate) struct TransportRider {
     pub(crate) transport_guid: u64,
     /// Position in the transport's frame, raw WoW coords.
