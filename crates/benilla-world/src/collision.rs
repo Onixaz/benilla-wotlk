@@ -50,6 +50,9 @@ pub const CAMERA_PROBE_RADIUS: f32 = 0.3;
 /// world's sphere keeps its own distance.
 const WATERLINE_BACKOFF: f32 = 1.0 / 9.0;
 
+/// The gap (yd) a probe that shrank to fit under a ceiling keeps to it.
+const PROBE_CLEARANCE: f32 = 0.01;
+
 /// The least height (yd) between the camera's eye and a liquid's surface (`0xa1ea24`).
 const EYE_OFF_WATER: f32 = 2.0 / 9.0;
 
@@ -235,14 +238,14 @@ impl WorldCollision<'_, '_> {
 
     /// Sweeps the camera boom: how far along `movement` the arm may reach, `None` when clear.
     /// Two-sided, since a camera has no facing contract. The solid world takes a
-    /// [`CAMERA_PROBE_RADIUS`] sphere; with `liquid` (`cameraWaterCollision`) set, the waterline
+    /// [`CAMERA_PROBE_RADIUS`] sphere, less under a low ceiling; with `liquid` (`cameraWaterCollision`) set, the waterline
     /// takes a ray ([`waterline_ray`](Self::waterline_ray)) and ends [`WATERLINE_BACKOFF`] short of
     /// it. The nearer hit wins.
     pub fn cast_camera(&self, from: Vec3, movement: Vec3, liquid: bool) -> Option<f32> {
         let solid = self
             .ms
             .cast_move(
-                &Collider::sphere(CAMERA_PROBE_RADIUS),
+                &Collider::sphere(self.probe_radius(from)),
                 from,
                 Quat::IDENTITY,
                 movement,
@@ -258,6 +261,43 @@ impl WorldCollision<'_, '_> {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// How much of the `rise` over `from` is open to the camera's pivot, `None` for all of it: the
+    /// reference's head-room ray (`0x605f00`), which takes the arm's trace mask, the waterline with
+    /// `liquid` (`cameraWaterCollision`) included.
+    pub fn head_room(&self, from: Vec3, rise: f32, liquid: bool) -> Option<f32> {
+        let solid = self
+            .ms
+            .spatial_query
+            .cast_ray(from, Dir3::Y, rise, true, &Self::camera_filter())
+            .map(|h| h.distance);
+        let water = liquid
+            .then(|| self.waterline_ray(from, Vec3::Y * rise))
+            .flatten();
+        let open = match (solid, water) {
+            (Some(a), Some(b)) => a.min(b),
+            (a, b) => a.or(b)?,
+        };
+        Some((open / rise).clamp(0.0, 1.0))
+    }
+
+    /// The probe's radius for an arm from `from`: [`CAMERA_PROBE_RADIUS`], or what fits under a nearer
+    /// ceiling. The reference traces a ray and leaves its pivot as little as 1/6 yd under a ceiling
+    /// the body fits under (`0x718080`), so the whole sphere would begin inside it.
+    fn probe_radius(&self, from: Vec3) -> f32 {
+        self.ms
+            .spatial_query
+            .cast_ray(
+                from,
+                Dir3::Y,
+                CAMERA_PROBE_RADIUS + PROBE_CLEARANCE,
+                true,
+                &Self::camera_filter(),
+            )
+            .map_or(CAMERA_PROBE_RADIUS, |h| {
+                (h.distance - PROBE_CLEARANCE).max(PROBE_CLEARANCE)
+            })
     }
 
     /// The camera's eye held off every liquid (`0x6061d0`), whatever `cameraWaterCollision` says: an
@@ -1253,6 +1293,46 @@ mod liquid_trace_mask {
         // Off the water's edge there is nothing to hold off.
         let shore = Vec3::new(7.0, 0.1, 0.0);
         assert_eq!(held(&mut app, Vec3::Y, shore), (shore, false));
+    }
+
+    /// The head-room is the open part of the rise, to a ceiling or, with the CVar on, to a surface.
+    #[test]
+    fn the_head_room_ends_at_a_ceiling_or_the_water() {
+        let mut app = world_with_waterline();
+        add_ceiling(&mut app, Vec3::new(3.0, 1.5, 0.0));
+        let mut room = |x: f32, y: f32, liquid: bool| {
+            app.world_mut()
+                .run_system_once(move |c: WorldCollision| {
+                    c.head_room(Vec3::new(x, y, 0.0), 1.0, liquid)
+                })
+                .expect("system runs")
+        };
+        let near = |got: Option<f32>, want: f32| got.is_some_and(|g| (g - want).abs() < 1e-4);
+        assert!(near(room(3.0, 0.75, true), 0.75), "a ceiling");
+        assert_eq!(room(3.0, 0.25, true), None, "one out of reach");
+        assert_eq!(room(0.0, 0.75, true), None, "none");
+        assert!(near(room(0.0, -0.5, true), 0.5), "the water");
+        assert_eq!(room(0.0, -0.5, false), None, "with the CVar off");
+    }
+
+    /// An arm that starts close under a ceiling runs along it, and is stopped where it meets it.
+    #[test]
+    fn an_arm_starts_close_under_a_ceiling() {
+        let mut app = world_with_waterline();
+        add_ceiling(&mut app, Vec3::new(3.0, 2.0, 0.0));
+        let mut arm = |under: f32, rise: f32| {
+            app.world_mut()
+                .run_system_once(move |c: WorldCollision| {
+                    let from = Vec3::new(3.0, 2.0 - under, 0.0);
+                    c.cast_camera(from, Vec3::new(0.0, rise, 1.5), false)
+                })
+                .expect("system runs")
+        };
+        for under in [0.5, 1.0 / 6.0, 1.0 / 9.0] {
+            assert_eq!(arm(under, 0.0), None, "{under} under it, level");
+        }
+        let open = arm(1.0 / 6.0, 0.5).expect("a rising arm meets it");
+        assert!(open > 0.01 && open < 0.6, "{open}");
     }
 
     /// Solid ground in the way of the moved eye cuts the arm it was seated on.

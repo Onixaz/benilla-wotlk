@@ -65,14 +65,6 @@ pub(crate) struct RemoteView {
     pub(crate) facing: f32,
 }
 
-impl RemoteView {
-    /// The camera-collision boom's origin: the subject's framing pivot, standing in for the capsule
-    /// top our own body uses. Rooted at our body, the boom would sweep across the world to it.
-    pub(crate) fn sweep_origin(&self) -> Vec3 {
-        self.feet + Vec3::Y * self.pivot_height
-    }
-}
-
 /// What a unit is on, and how it moves.
 type UnitCarriage = (
     Option<&'static TransportRider>,
@@ -91,9 +83,27 @@ pub(super) struct FollowedUnit<'w, 's> {
     vehicles: Query<'w, 's, &'static Vehicle>,
     tables: Option<Res<'w, VehicleTables>>,
     index: Option<Res<'w, GuidIndex>>,
+    bodies: Query<
+        'w,
+        's,
+        (
+            &'static crate::net::NetEntity,
+            Option<&'static crate::entities::CollisionHeight>,
+        ),
+    >,
 }
 
 impl FollowedUnit<'_, '_> {
+    /// The followed unit's collision height (`[unit+0x854]`), `None` for what is no unit
+    /// (`0x605f90`).
+    pub(super) fn collision_height(&self, view: &ViewSubject) -> Option<f32> {
+        let driven = self.driven.single().ok();
+        let followed = view.remote.map(|v| v.entity).or(driven)?;
+        let (net, height) = self.bodies.get(followed).ok()?;
+        matches!(net.kind, EntityKind::Unit | EntityKind::Player)
+            .then(|| height.copied().unwrap_or_default().0)
+    }
+
     /// Whether the camera keeps its view when the water moves the eye: the unit may fly (`0x60760e`)
     /// or is on a transport (`[cam+0xa0]`, `0x6075d7`).
     pub(super) fn keeps_view(&self, view: &ViewSubject, player: &super::Player) -> bool {
@@ -614,7 +624,7 @@ mod tests {
             "far sight naming an unstreamed object → the body, never the world origin"
         );
 
-        // Streamed: the subject's feet, and its pivot as the sweep origin's height.
+        // Streamed: the subject's feet and its pivot's height, from which the arm sweeps.
         app.world_mut()
             .resource_mut::<GuidIndex>()
             .0
@@ -626,12 +636,7 @@ mod tests {
             .remote
             .expect("a streamed far-sight object resolves");
         assert_eq!(remote.feet, Vec3::new(100.0, 0.0, 0.0));
-        assert_eq!(
-            remote.sweep_origin(),
-            Vec3::new(100.0, 2.0, 0.0),
-            "the boom sweeps from the SUBJECT's head, not ours — otherwise it is cast across the \
-             world and stops at the first wall in between"
-        );
+        assert_eq!(remote.pivot_height, 2.0);
 
         // Cleared to zero: home.
         set(&mut app, 0);

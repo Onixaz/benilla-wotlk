@@ -35,14 +35,6 @@ pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 
 // ── Character controller ─────────────────────────────────────────────────────────
 
-/// Capsule radius (yd), the movement constructor's placeholder 1/3. The reference overwrites it per
-/// model from `CreatureModelData` (female 0.20835); not built here.
-pub(crate) const CAPSULE_RADIUS: f32 = 1.0 / 3.0;
-/// Capsule total height (yd), one for every body: the swept shape and the head and feet offsets.
-/// Numerically [`DEFAULT_COLLISION_HEIGHT`], but a unit's depth lines use its per-model
-/// [`crate::entities::CollisionHeight`] instead.
-pub(crate) const CAPSULE_HEIGHT: f32 = 2.027_777_7;
-
 /// The movement constructor's collision height, before the reference sets the model's: the depth
 /// lines' fallback for a unit whose display id has no `CreatureModelData` row.
 pub(crate) const DEFAULT_COLLISION_HEIGHT: f32 = 2.027_777_7;

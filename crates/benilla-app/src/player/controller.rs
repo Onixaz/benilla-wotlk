@@ -1378,8 +1378,7 @@ pub(super) fn seat(
         s.dt,
         s.turn_delta,
         player.pos,
-        // The camera sweep's root: the capsule's top hemisphere centre, not the framing pivot.
-        player.pos + Vec3::Y * (CAPSULE_HEIGHT - CAPSULE_RADIUS),
+        followed.collision_height(&view),
         s.body_pivot,
         &view,
         &mut rig,
