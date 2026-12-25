@@ -156,11 +156,22 @@ pub(super) struct PlayerUnit<'a> {
     pub(super) send: super::movement_net::SendMemory<'a>,
     /// The mover's second word, which every status carries (`0x987153`).
     pub(super) flags2: u16,
-    /// A vehicle seat's transport tail, which every status carries in place of a deck's.
-    pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
+    /// A vehicle seat, whose transport tail every status carries in place of a deck's.
+    pub(super) seat: Option<super::state::SeatHold>,
+    /// The unit is the mover (`[0xca1238]`), which none is out of control.
+    pub(super) mover: bool,
 }
 
 impl PlayerUnit<'_> {
+    /// Path `id`, stopped: the mover's is dropped with its done owed, any other's stays, marked
+    /// `0x400` (`0x6eaecb`).
+    fn owe_done(&mut self, b: &mut MoveBlock, id: u32) {
+        if self.mover {
+            *self.path = None;
+            self.asked.spline_done = Some((id, drop_path(b)));
+        }
+    }
+
     fn deck(&self, guid: u64) -> Option<&Deck> {
         self.decks.iter().find(|d| d.guid == guid)
     }
@@ -170,12 +181,10 @@ impl PlayerUnit<'_> {
         use std::f32::consts::TAU;
         let deck = self.deck(b.transport);
         let deck_facing = deck.map_or(0.0, |d| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]));
-        let flags = super::movement_net::outbound_flags(
-            b.flags,
-            b.transport != 0 || self.seat_tail.is_some(),
-        );
+        let flags =
+            super::movement_net::outbound_flags(b.flags, b.transport != 0 || self.seat.is_some());
         let facing = b.facing + deck_facing;
-        let transport = self.seat_tail.or_else(|| {
+        let transport = self.seat.map(|s| s.tail(facing)).or_else(|| {
             deck.map(|d| benilla_protocol::TransportPose {
                 guid: d.guid,
                 pos: benilla_protocol::wire::Vector3d {
@@ -433,6 +442,11 @@ pub(super) fn run_case(
             }
             false
         }
+        // Halted unsent, then told (`0x6f06ab`, `0x6f06d2`).
+        E::LeaveVehicle { .. } => {
+            b.halt();
+            true
+        }
         E::Server(_) | E::PitchToAngle(_) => false,
     };
     if ran {
@@ -601,7 +615,7 @@ pub(crate) fn idle_update(
         waiting: false,
         packet_offset: 0,
         flags2: player.modes.flags2,
-        seat_tail: player.seat_tail,
+        seat: player.seat,
         stage: Stage::Start,
     };
     let p = player;
@@ -668,7 +682,8 @@ pub(super) fn run_queue_among(
             pitch: &mut p.deferred_pitch,
         },
         flags2,
-        seat_tail: None,
+        seat: None,
+        mover: true,
     };
     unit.run_events(&mut d.block, time);
     let waited = unit.waited;
@@ -688,7 +703,7 @@ pub(super) fn flush_server(
     packet_offset: u32,
 ) -> Asked {
     let flags2 = player.modes.flags2;
-    let seat_tail = player.seat_tail;
+    let seat = player.seat;
     let p = player;
     let d = &mut p.driven;
     let mut asked = Asked::default();
@@ -713,7 +728,8 @@ pub(super) fn flush_server(
             pitch: &mut p.deferred_pitch,
         },
         flags2,
-        seat_tail,
+        seat,
+        mover: true,
     };
     unit.run_server(&mut d.block, ack, time);
     asked
@@ -816,8 +832,7 @@ impl Unit for PlayerUnit<'_> {
         if let Some(p) = self.path.as_mut().filter(|p| p.live()) {
             let id = p.id;
             p.stop(b);
-            *self.path = None;
-            self.asked.spline_done = Some((id, drop_path(b)));
+            self.owe_done(b, id);
         }
         Executed::Unlisted
     }
@@ -864,8 +879,7 @@ impl Unit for PlayerUnit<'_> {
         if let Some(p) = self.path.as_mut().filter(|_| e.left == 0) {
             if p.finish(b, |g| (self.target)(g)).is_some() {
                 let id = p.id;
-                *self.path = None;
-                self.asked.spline_done = Some((id, drop_path(b)));
+                self.owe_done(b, id);
             }
         }
         if e.flags & mf::FALLING != 0 && b.flags & mf::FALLING == 0 {
@@ -919,8 +933,8 @@ impl super::Player {
     pub(crate) fn stands_in(&self, matrix: &Matrix, model: &Bounds) -> bool {
         let driven = self.active && !self.detached && !self.control_lost && !self.reseat;
         let carrier = self
-            .seat_tail
-            .map_or(self.driven.block.transport, |t| t.guid);
+            .seat
+            .map_or(self.driven.block.transport, |s| s.pose.guid);
         if !driven
             || crate::vehicle::is_vehicle_transport(carrier)
             || self.driven.block.flags & mf::FLYING != 0
@@ -1102,7 +1116,8 @@ impl Driven {
             packet_offset: run.packet_offset,
             send,
             flags2: run.flags2,
-            seat_tail: run.seat_tail,
+            seat: run.seat,
+            mover: run.mover.active_mover,
         };
         let done = match &mut run.stage {
             Stage::Due => {
@@ -1169,7 +1184,7 @@ pub(super) struct Run {
     pub(super) waiting: bool,
     pub(super) packet_offset: u32,
     pub(super) flags2: u16,
-    pub(super) seat_tail: Option<benilla_protocol::TransportPose>,
+    pub(super) seat: Option<super::state::SeatHold>,
     pub(super) stage: Stage,
 }
 
@@ -1498,15 +1513,19 @@ mod tests {
         assert!(!at(inside, &|p| p.driven.block.transport = VEHICLE));
         assert!(!at(inside, &|p| p.driven.block.transport = 7), "a player");
         assert!(!at(inside, &|p| {
-            p.seat_tail = Some(benilla_protocol::TransportPose {
-                guid: VEHICLE,
-                pos: benilla_protocol::wire::Vector3d {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
+            p.seat = Some(crate::player::SeatHold {
+                pose: benilla_protocol::TransportPose {
+                    guid: VEHICLE,
+                    pos: benilla_protocol::wire::Vector3d {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    orientation: 0.0,
+                    seat: 0,
                 },
-                orientation: 0.0,
-                seat: 0,
+                yaw: 0.0,
+                fixed: false,
             });
         }));
         assert!(!at(inside, &|p| p.driven.block.flags = mf::FLYING));
@@ -1514,6 +1533,48 @@ mod tests {
         assert!(!at(inside, &|p| p.control_lost = true));
         assert!(!at(inside, &|p| p.detached = true));
         assert!(!at(inside, &|p| p.reseat = true));
+    }
+
+    /// The dismiss of a vehicle driven on a deck (`0x6f06ab`, `0x6f06c6`): halted first with nothing
+    /// told of it, then its whole status, at rest and in the deck's frame.
+    #[test]
+    fn a_dismiss_on_a_deck_carries_the_deck_and_the_pose_on_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::Sent;
+        const BOAT: u64 = 0x1FC0_0000_0000_0001;
+        let boat = super::Deck {
+            guid: BOAT,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: super::deck_matrix(&Transform::from_xyz(50.0, 0.0, 0.0)),
+            world_box: None,
+            hull: None,
+        };
+        let mut player = crate::player::Player::default();
+        let b = &mut player.driven.block;
+        b.transport = BOAT;
+        b.position = MVec3::new(1.0, 2.0, 3.0);
+        b.facing = 0.5;
+        b.flags = mf::FORWARD | mf::LEFT;
+        player.driven.queue.enqueue(Queued {
+            time: 100,
+            event: MoveEvent::LeaveVehicle { to: None },
+        });
+        let (ran, ..) =
+            super::run_queue_among(&mut player, 100, &|_| false, &[boat], &|g| g == BOAT);
+        let [sent] = ran.as_slice() else {
+            panic!("the dismiss alone: {ran:?}");
+        };
+        assert_eq!(sent.kind, Sent::Move(crate::net::MoveKind::DismissVehicle));
+        assert_eq!(
+            sent.status.flags,
+            crate::creature_anim::move_flags::ON_TRANSPORT
+        );
+        let t = sent.status.transport.expect("its transport block");
+        assert_eq!(
+            (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation),
+            (BOAT, [1.0, 2.0, 3.0], 0.5)
+        );
     }
 
     /// A teleport whose tail names a transport not in view stops the executor at its event with
@@ -1622,7 +1683,7 @@ mod tests {
             waiting: false,
             packet_offset: 0,
             flags2: 0x20,
-            seat_tail: None,
+            seat: None,
             stage: super::Stage::Start,
         };
         let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
@@ -1726,7 +1787,7 @@ mod tests {
             waiting: false,
             packet_offset: 0,
             flags2: 0,
-            seat_tail: None,
+            seat: None,
             stage: super::Stage::Start,
         };
         let mut none = |_: &_, _: &_, _: u32, _: &mut Vec<_>, _: &mut Vec<_>| false;
@@ -1791,7 +1852,7 @@ mod tests {
             waiting,
             packet_offset: 0,
             flags2: 0,
-            seat_tail: None,
+            seat: None,
             stage: super::Stage::Start,
         };
         let step = |p: &mut crate::player::Player, run: &mut super::Run| {
@@ -1871,7 +1932,8 @@ mod tests {
                 packet_offset: 0,
                 send: super::super::movement_net::memory(&mut player),
                 flags2: 0,
-                seat_tail: None,
+                seat: None,
+                mover: true,
             };
             unit.run_events(&mut b, 100);
             asked.fall
@@ -1925,7 +1987,7 @@ mod tests {
                 waiting: false,
                 packet_offset: 0,
                 flags2: 0,
-                seat_tail: None,
+                seat: None,
                 stage: super::Stage::Start,
             };
             let send = super::super::movement_net::SendMemory {
@@ -1995,7 +2057,7 @@ mod tests {
                 waiting: false,
                 packet_offset: 0,
                 flags2: 0,
-                seat_tail: None,
+                seat: None,
                 stage: super::Stage::Start,
             };
             while !player.driven.step(
@@ -2081,7 +2143,8 @@ mod tests {
             packet_offset: 0,
             send: super::super::movement_net::memory(&mut player),
             flags2: 0,
-            seat_tail: None,
+            seat: None,
+            mover: true,
         };
         !unit.set_transport(&mut b, 0) && b.transport == guid
     }

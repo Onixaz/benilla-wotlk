@@ -69,6 +69,9 @@ pub(crate) struct RelayChain {
     ring_idx: usize,
     /// `+0x12c`: the buffer the chain holds.
     base_ms: f64,
+    /// Its unit has a path (`+0xbc`), over or not, which its last status kept: the next one is taken
+    /// as it arrives (`0x6eb775`).
+    pub(in crate::net) on_path: bool,
 }
 
 impl RelayChain {
