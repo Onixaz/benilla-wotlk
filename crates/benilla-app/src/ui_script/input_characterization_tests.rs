@@ -4,6 +4,7 @@
 
 use benilla_protocol::field::{FIELD_PLAYER_BYTES_2, FIELD_UNIT_BYTES_1};
 use benilla_protocol::SessionEvent;
+use bevy::prelude::{Entity, With};
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
@@ -163,6 +164,48 @@ fn a_scripts_sit_sends_its_stand_state_inside_the_call() {
     assert_eq!(stands(&rx), 1, "sent inside the call");
     rig.run(1);
     assert_eq!(stands(&rx), 0, "and never again from a frame");
+}
+
+/// The sit key aborts a cast movement interrupts before its setter (`0x5fc128` ahead of
+/// `0x51b223`), so it sits; a cast movement does not interrupt runs on, and the setter refuses
+/// (`0x6dcbcc`).
+#[test]
+fn a_sit_during_a_cast_sits_only_where_it_cancels_the_cast() {
+    // Hearthstone's `InterruptFlags` has the movement bit, Heroic Strike's is 0.
+    for (spell_id, sits) in [(8690, 1), (78, 0)] {
+        let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+            return;
+        };
+        rig.run(1);
+        stands(&rx);
+        let world = rig.app.world_mut();
+        let me = world
+            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .single(world)
+            .expect("our body");
+        world.entity_mut(me).insert((
+            crate::creature_anim::Casting {
+                spell_id,
+                cast_count: 1,
+                until: None,
+                listed: true,
+                hidden: false,
+            },
+            crate::creature_anim::CastHold {
+                anim_id: 51,
+                spell_id,
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+            },
+        ));
+        world
+            .resource_mut::<crate::spell::PendingCast>()
+            .arm(spell_id, 1);
+        lua(&mut rig, "SitStandOrDescendStart()");
+        assert_eq!(stands(&rx), sits, "spell {spell_id}");
+    }
 }
 
 /// The toggle picks off the echoed `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local

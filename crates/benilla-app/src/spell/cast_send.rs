@@ -2082,7 +2082,8 @@ impl CastPrelude {
         press: &mut crate::ui_cast::PressSignals,
     ) -> Vec<u32> {
         if self.stand {
-            ecs.write_message(crate::player::StandStateRequest { state: 0 });
+            // In its turn, before the tail records the cast the setter would refuse on.
+            ecs.queue(crate::player::stand_for_cast);
         }
         if self.dismount {
             debug!("ui_action: the cast dismounts first (CMSG_CANCEL_MOUNT_AURA)");
@@ -2397,7 +2398,7 @@ mod tests {
     /// reads 0x39 with no packet; the `Attributes & 0x01000000` spell casts in the saddle.
     #[test]
     fn a_seated_cast_stands_first_unless_auto_stand_refuses() {
-        use crate::net::ObjectStore;
+        use crate::net::{Embodied, ObjectStore, SelfPlayer};
         use benilla_protocol::ObjectFields;
         const SPELL: u32 = 100;
         let (mut world, rx) = world();
@@ -2408,12 +2409,30 @@ mod tests {
                 .collect(),
         );
         world.insert_resource(spells);
+        let fields = [
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
+        ];
         let seated: &'static ObjectStore =
-            Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
-                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-                (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
-            ]))));
+            Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&fields))));
+        // Our own body, whose cast state the send's tail records after the stand.
+        let me = ctx().self_guid.expect("a self guid");
+        let body = world
+            .spawn((
+                SelfPlayer,
+                Embodied,
+                Transform::default(),
+                ObjectStore(ObjectFields::from_pairs(&fields)),
+            ))
+            .insert(crate::player::LocalControl)
+            .id();
+        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(me, body);
+        world.init_resource::<crate::player::Player>();
         for auto_stand in [true, false] {
             world
                 .run_system_once(move |mut ladder: CastLadder| {
@@ -2432,7 +2451,9 @@ mod tests {
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
-            let cast = rx.try_iter().any(|c| {
+            crate::ui_cast::PressEdges::run_tails(&mut world);
+            let sent: Vec<_> = rx.try_iter().collect();
+            let cast = sent.iter().any(|c| {
                 matches!(
                     c,
                     ClientCommand::CastSpell {
@@ -2441,11 +2462,18 @@ mod tests {
                     }
                 )
             });
-            let stood = world
-                .resource_mut::<Messages<crate::player::StandStateRequest>>()
-                .drain()
-                .any(|r| r.state == 0);
+            let stood = sent
+                .iter()
+                .any(|c| matches!(c, ClientCommand::StandStateChange { state: 0 }));
             assert_eq!((cast, stood), (auto_stand, auto_stand));
+            assert_eq!(
+                world.get::<crate::creature_anim::Casting>(body).is_some(),
+                auto_stand,
+                "the cast's record follows the stand"
+            );
+            world
+                .entity_mut(body)
+                .remove::<crate::creature_anim::Casting>();
         }
     }
 
