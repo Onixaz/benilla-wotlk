@@ -1,13 +1,12 @@
 //! The scene's animate over posed rigs: each model's place from its parent's, its bone chain, its
-//! skin rows and what hangs on its bones, parents first, on the task pool.
+//! skin rows and what hangs on its bones, parents first, on the caller and one worker.
 //!
 //! 12340 takes every second linked model on its worker thread and the others on the caller
 //! (`0x81ce70`, `0x821b21`), and a model's own animate reaches the models attached to it
-//! (`0x82e550` at `0x830956`), once a frame by the scene's stamp (`0x82f10d`). Here every worker of
-//! the pool takes a share, as a model reads no other but the one it hangs on: the trees whose root
-//! moved are placed first, then the listed rigs by how many bones their frame hangs from, each
-//! step joined before the next, so a parent stands before what hangs on it and no node is written
-//! twice.
+//! (`0x82e550` at `0x830956`), once a frame by the scene's stamp (`0x82f10d`). Here the two share
+//! each step, as a model reads no other but the one it hangs on: the trees whose root moved are
+//! placed first, then the listed rigs by how many bones their frame hangs from, each step joined
+//! before the next, so a parent stands before what hangs on it and no node is written twice.
 
 use benilla_assets::ModelAnimations;
 use bevy::ecs::change_detection::Tick;
@@ -29,8 +28,8 @@ use crate::view::WorldCamera;
 /// The camera's forward, right and up, which the billboard bones face.
 type Facing = Option<(Vec3, Vec3, Vec3)>;
 
-/// Rigs or trees a task takes at a time.
-const CHUNK: usize = 16;
+/// Rigs or trees the caller takes alone, ahead of waking the worker.
+const ALONE: usize = 16;
 
 pub(super) type Rig = (
     Entity,
@@ -79,6 +78,8 @@ pub(super) struct Animate<'w, 's> {
     ibps: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
     palettes: ResMut<'w, RigPalettes>,
     lanes: Local<'s, Parallel<Lane>>,
+    /// The listed rigs whose frame hangs from no bone.
+    listed: Local<'s, Vec<Entity>>,
     /// The rigs of the step at hand.
     due: Local<'s, Vec<Entity>>,
 }
@@ -289,21 +290,22 @@ fn write_rows<'a>(
     lane.composed.clear();
 }
 
-/// Runs `f` over `items` on the task pool, a chunk a task, each with its thread's lane.
-fn spread(items: &[Entity], lanes: &Parallel<Lane>, f: impl Fn(Entity, &mut Lane) + Sync) {
-    let run = |chunk: &[Entity]| {
+/// Runs `f` over `items`, every second one on a worker (`0x81ce86`) and the others here
+/// (`0x821b53`-`0x821b5f`), each thread with its lane.
+fn share(items: &[Entity], lanes: &Parallel<Lane>, f: impl Fn(Entity, &mut Lane) + Sync) {
+    let run = |first: usize, step: usize| {
         let lane = &mut *lanes.borrow_local_mut();
-        chunk.iter().for_each(|&e| f(e, lane));
+        let mine = items.iter().skip(first).step_by(step);
+        mine.for_each(|&e| f(e, lane));
     };
-    if items.len() <= CHUNK {
-        run(items);
+    if items.len() <= ALONE {
+        run(0, 1);
         return;
     }
     ComputeTaskPool::get().scope(|scope| {
-        for chunk in items.chunks(CHUNK) {
-            let run = &run;
-            scope.spawn(async move { run(chunk) });
-        }
+        let run = &run;
+        scope.spawn(async move { run(1, 2) });
+        run(0, 2);
     });
 }
 
@@ -334,6 +336,7 @@ pub(super) fn animate_models(
         ibps,
         palettes,
         lanes,
+        listed,
         due,
     } = &mut scene;
     let cam = facing(cam, nodes);
@@ -352,23 +355,30 @@ pub(super) fn animate_models(
     }
     once(&mut moved.roots);
     // SAFETY: each root is taken once and has no parent, so its tree is its task's alone.
-    spread(&moved.roots, lanes, |root, lane| unsafe {
+    share(&moved.roots, lanes, |root, lane| unsafe {
         pass.root(root, lane);
     });
-    rigs.par_iter_mut()
-        .for_each(|(holder, mut rig, skin, parked, rider)| {
-            if parked || rig.unlinked {
-                return;
-            }
-            let lane = &mut *lanes.borrow_local_mut();
-            if pass.depth(rig.joints_root) > 0 {
-                lane.found.push(holder);
-                return;
-            }
-            // SAFETY: the query hands out each rig once, and only nodes under an anchor are
+    for (holder, rig, _, parked, _) in rigs.iter() {
+        if parked || rig.unlinked {
+            continue;
+        }
+        if pass.depth(rig.joints_root) > 0 {
+            due.push(holder);
+        } else {
+            listed.push(holder);
+        }
+    }
+    {
+        let rigs = &*rigs;
+        share(listed, lanes, |holder, lane| {
+            // SAFETY: the walk above names each rig once, and only nodes under an anchor are
             // written, which no frame of this step is.
-            unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), false, lane) };
+            if let Ok((holder, mut rig, skin, _, rider)) = unsafe { rigs.get_unchecked(holder) } {
+                unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), false, lane) };
+            }
         });
+    }
+    listed.clear();
     due.append(&mut moved.rigs);
     for step in 0.. {
         for lane in lanes.iter_mut() {
@@ -379,7 +389,7 @@ pub(super) fn animate_models(
         }
         once(due);
         let rigs = &*rigs;
-        spread(due, lanes, |holder, lane| {
+        share(due, lanes, |holder, lane| {
             // SAFETY: `once` leaves each holder to one task.
             let Ok((holder, mut rig, skin, parked, rider)) =
                 (unsafe { rigs.get_unchecked(holder) })
@@ -464,6 +474,7 @@ impl PaneAnimate<'_, '_> {
             palettes,
             lanes,
             due,
+            ..
         } = scene;
         let pass = Pass {
             cam: facing(cam, nodes),
@@ -1151,12 +1162,41 @@ mod tests {
         assert!((spark.rotation() * Vec3::Y).dot(Vec3::Y) > 0.999);
     }
 
-    /// A crowd over several tasks poses as each model does alone.
+    /// Two threads share a step, the caller and one worker, each model once (`0x81ce70`,
+    /// `0x821b21`), and the caller takes a short one alone.
+    #[test]
+    fn a_step_takes_the_caller_and_one_worker() {
+        let mut app = app();
+        let mut items: Vec<Entity> = (0..ALONE * 8)
+            .map(|_| app.world_mut().spawn_empty().id())
+            .collect();
+        items.sort_unstable();
+        let taken = |items: &[Entity]| {
+            let taken = std::sync::Mutex::new(Vec::new());
+            share(items, &Parallel::default(), |e, _| {
+                std::thread::sleep(std::time::Duration::from_micros(50));
+                let who = std::thread::current().id();
+                taken.lock().unwrap().push((e, who));
+            });
+            let taken = taken.into_inner().unwrap();
+            let mut each: Vec<Entity> = taken.iter().map(|t| t.0).collect();
+            each.sort_unstable();
+            assert_eq!(each, items, "each once");
+            let who: std::collections::HashSet<_> = taken.iter().map(|t| t.1).collect();
+            who
+        };
+        let who = taken(&items);
+        assert!(who.contains(&std::thread::current().id()));
+        assert!(who.len() <= 2, "{who:?}");
+        assert_eq!(taken(&items[..ALONE]).len(), 1);
+    }
+
+    /// A crowd over both threads poses as each model does alone.
     #[test]
     fn a_crowd_poses_as_one_does() {
         let mut app = app();
         let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
-        let crowd: Vec<Mounted> = (0..CHUNK * 8).map(|_| mounted(&mut app, &sk)).collect();
+        let crowd: Vec<Mounted> = (0..ALONE * 8).map(|_| mounted(&mut app, &sk)).collect();
         app.update();
         for (i, m) in crowd.iter().enumerate() {
             app.world_mut()
