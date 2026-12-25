@@ -1026,4 +1026,29 @@ mod tests {
         let value: f32 = value.rsplit(' ').next().unwrap().parse().expect("a float");
         assert!(0.5 / 255.0 < value && value <= 1.0 / 255.0, "{value}");
     }
+
+    /// A model's highlight is emission, which its batch colour doesn't multiply (`0x8201e6`-
+    /// `0x82033f`): a black batch under the mouse shows its texture in the highlight's colour, and a
+    /// lit one's colour goes in ahead of the one clamp. Mod and Mod2x take neither (`0x820229`-
+    /// `0x820237`).
+    #[test]
+    fn a_black_batch_still_shows_the_highlight() {
+        let src = include_str!("shaders/wow_model.wgsl");
+        assert!(src.contains("return tex * clamp(unlit_sum, vec3<f32>(0.0), vec3<f32>(1.0));"));
+        assert!(
+            !src.contains("wow_m2_unlit(base"),
+            "the unlit texel comes out of the coloured one again, which is 0 on a black batch"
+        );
+        let law = "return clamp(lit_model * c28 + highlight, vec3<f32>(0.0), vec3<f32>(1.0));";
+        let (vertex, fragment) = src.split_at(src.find("fn fragment(").expect("the fragment"));
+        assert!(vertex.contains(law));
+        let at = vertex.find("var c28 = inst_tint;").expect("the colour");
+        let colour = &vertex[at..vertex.find(law).unwrap()];
+        for part in ["if (highlighted) {", "vc.rgb", "m.tint.rgb", "matanim"] {
+            assert!(colour.contains(part), "{part}: {colour}");
+        }
+        assert!(fragment
+            .contains("if (highlighted && !is_wmo) {\n        lit_rgb = m2_tex * in.lit_primary;"));
+        assert!(fragment.contains("rgb = base.rgb * select(1.0, 0.5, is_mod2x);"));
+    }
 }

@@ -74,11 +74,11 @@ pub(super) struct EntityPart {
     pub(super) welded_billboard: bool,
     /// The animated material alpha per sequence, colour alpha × transparency weight.
     pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
-    /// The animated RGB tint (the M2Color track, time-varying only), its first key seeded into the
-    /// materials.
+    /// The RGB tint in file sequence slot 0 (an M2Color track with more than one colour), its first
+    /// key seeded into the materials.
     pub(super) rgb_anim: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
-    /// [`Self::rgb_anim`] per file sequence slot, only where the slots disagree: four of the five
-    /// such batches are empty in slot 0, so a shared material would seed white (Freezing Trap).
+    /// [`Self::rgb_anim`] per file sequence slot, only where the slots disagree: the Freezing
+    /// Trap's glow card is black, so unseen, in every slot but the one it springs in.
     pub(super) rgb_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
     /// The texture-transform translation that scrolls the batch's UVs.
     pub(super) uv_anim: Option<std::sync::Arc<benilla_formats::UvAnim>>,
