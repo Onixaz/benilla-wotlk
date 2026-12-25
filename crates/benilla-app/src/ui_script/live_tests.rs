@@ -1077,3 +1077,23 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
         Some(ME)
     );
 }
+
+/// `SetUIVisibility` stores its flag inside its call (`0x517c3b`), shown with no argument.
+#[test]
+fn set_ui_visibility_stores_the_worlds_flag_in_its_call() {
+    let mut app = app();
+    app.init_resource::<super::WorldUiShown>();
+    for (call, shown) in [
+        ("SetUIVisibility(false)", false),
+        ("SetUIVisibility(true)", true),
+        ("SetUIVisibility(nil)", false),
+        ("SetUIVisibility()", true),
+    ] {
+        super::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap()).expect("a VM");
+        assert_eq!(
+            app.world().resource::<super::WorldUiShown>().0,
+            shown,
+            "{call}"
+        );
+    }
+}

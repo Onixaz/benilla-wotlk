@@ -1,5 +1,5 @@
 //! An M2's authored bounds ([`M2Bounds`]): the header sphere and box, and the Stand-sequence box
-//! reads that size the selection ring, the chat bubble and the camera pivot.
+//! reads that size the chat bubble and the camera pivot.
 
 use anyhow::Result;
 use benilla_m2::{M2Model, M2Sequence};
@@ -23,11 +23,6 @@ pub struct M2Bounds {
     pub collision_box_max: [f32; 3],
     /// The largest vertex distance from the model origin.
     pub vert_max_from_origin: f32,
-    /// The selection ring's footprint: `sqrt(0.5 · sqrt(dx² + dy²))` over the Stand box's X and Y
-    /// extents, the reference's living-unit ring input; the ring's world radius is this ×
-    /// `OBJECT_FIELD_SCALE_X`. A model with no sequences uses the header box, and a box with zero X
-    /// and Y extents takes [`DEGENERATE_RING_FOOTPRINT`].
-    pub ring_footprint: f32,
     /// Model-space Z of attachment 17, the reference's follow-camera pivot height
     /// (`feet + (attach17.z + 0.0972)·scale`); without one the camera uses a fraction of the box.
     pub pivot_z: Option<f32>,
@@ -53,12 +48,6 @@ pub fn load_m2_bounds(chain: &mut Chain, raw_path: &str) -> Result<M2Bounds> {
     Ok(parse_m2_bounds(&model))
 }
 
-/// The ring footprint the reference stores for a box with zero X and Y extents: the writer stores
-/// the literal 1.2 (`0x3f99999a`) into `[unit+0xcf0]` without running the formula. An
-/// `InvisibleStalker` body's sequence boxes are all zero, so this is its ring; the ring also takes
-/// it for a unit with no model.
-pub const DEGENERATE_RING_FOOTPRINT: f32 = 1.2;
-
 /// The sequence animation id `anim_id` resolves to through the lookup. An id is not a record
 /// number: a chicken's record 0 is a flap and its Stand is index 2. `None` for an absent id
 /// (`0xffff`) or one out of range, the presence test folded into the box query.
@@ -72,22 +61,17 @@ fn stand(model: &M2Model) -> Option<&M2Sequence> {
     sequence(model, 0).or(model.sequences.first())
 }
 
-/// The Stand box's `(dx, dy, dz)`, the input the reference's living-unit ring is sized from;
-/// `None` without sequences. Z rides along because the chat bubble anchors on the same box, so the
-/// ring and the bubble never read different animations.
-fn stand_box(model: &M2Model) -> Option<(f32, f32, f32)> {
+/// The Stand box's Z extent, which the chat bubble anchors on; `None` without sequences.
+fn stand_box_z(model: &M2Model) -> Option<f32> {
     let s = stand(model)?;
-    // The ring squares dx and dy, so an unsorted box is harmless.
-    let d = |k: usize| s.bounds_max[k] - s.bounds_min[k];
-    Some((d(0), d(1), d(2)))
+    Some(s.bounds_max[2] - s.bounds_min[2])
 }
 
 /// `AnimationData` id 42, Swim: the second box queries.
 const SWIM_ANIM_ID: u16 = 42;
 
 /// The camera's swim pivot drop ([`M2Bounds::swim_pivot_drop`]). The reference requires ids 0 and
-/// `0x2a` both present; here Stand resolves through [`stand`], the box the ring and the chat bubble
-/// read.
+/// `0x2a` both present; here Stand resolves through [`stand`], the box the chat bubble reads.
 fn swim_pivot_drop(model: &M2Model) -> f32 {
     let (Some(stand), Some(swim)) = (stand(model), sequence(model, SWIM_ANIM_ID)) else {
         return 0.0;
@@ -107,16 +91,7 @@ pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
         })
         .fold(0.0_f32, f32::max);
     // The Stand box, or the header box for a model with no sequences (the reference's static path).
-    let (rx, ry, rz) = stand_box(model).unwrap_or((
-        h.bounding_box_max[0] - h.bounding_box_min[0],
-        h.bounding_box_max[1] - h.bounding_box_min[1],
-        h.bounding_box_max[2] - h.bounding_box_min[2],
-    ));
-    let ring_footprint = if rx == 0.0 && ry == 0.0 {
-        DEGENERATE_RING_FOOTPRINT
-    } else {
-        (0.5 * (rx * rx + ry * ry).sqrt()).sqrt()
-    };
+    let stand_z = stand_box_z(model).unwrap_or(h.bounding_box_max[2] - h.bounding_box_min[2]);
     M2Bounds {
         sphere_radius: h.bounding_sphere_radius,
         bbox_min: h.bounding_box_min,
@@ -124,9 +99,8 @@ pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
         collision_box_min: h.collision_box_min,
         collision_box_max: h.collision_box_max,
         vert_max_from_origin,
-        ring_footprint,
         pivot_z: model.pivot_attach_z,
-        stand_box_z: rz.max(0.0),
+        stand_box_z: stand_z.max(0.0),
         swim_pivot_drop: swim_pivot_drop(model),
     }
 }

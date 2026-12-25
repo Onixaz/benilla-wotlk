@@ -1434,6 +1434,7 @@ mod tests {
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
         assert!(bubbles.all && bubbles.party, "the binary's own pair");
+        assert!(d["ObjectSelectionCircle"] != 0.0 && crate::target::SelectionCircle::default().0);
         let zoom = MinimapZoom::default();
         assert_eq!(d["minimapZoom"], f32::from(zoom.outdoor));
         assert_eq!(d["minimapInsideZoom"], f32::from(zoom.inside));
@@ -1664,6 +1665,10 @@ mod tests {
         assert!(!res::<NameConfig>(&app).has(name_bit::PLAYER_PVP_TITLE));
         apply(&mut app, "UnitNameFriendlyGuardianName", "1");
         assert!(res::<NameConfig>(&app).has(name_bit::FRIENDLY_GUARDIAN));
+        apply(&mut app, "unitHighlights", "0");
+        assert!(!res::<crate::target::UnitHighlights>(&app).0);
+        apply(&mut app, "ObjectSelectionCircle", "0");
+        assert!(!res::<crate::target::SelectionCircle>(&app).0);
         apply(&mut app, "ChatBubbles", "0");
         assert!(!res::<BubbleConfig>(&app).all);
         apply(&mut app, "chatbubblesparty", "0");
@@ -2096,6 +2101,8 @@ mod tests {
             .init_resource::<ClickConfig>()
             .init_resource::<crate::target::AssistAttack>()
             .init_resource::<crate::target::StopAttackOnTargetChange>()
+            .init_resource::<crate::target::UnitHighlights>()
+            .init_resource::<crate::target::SelectionCircle>()
             .init_resource::<LootConfig>()
             .init_resource::<NameConfig>()
             .init_resource::<ClutterConfig>()

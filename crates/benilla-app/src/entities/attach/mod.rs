@@ -12,7 +12,6 @@ use bevy::animation::transition::AnimationTransitions;
 use crate::creature_anim::AnimDriver;
 use crate::net::{NetEntity, ObjectStore};
 use crate::player::CameraPivot;
-use crate::target::SelectionRadius;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::JoinedFade;
 use benilla_world::model_render::ModelKind;
@@ -928,10 +927,6 @@ pub(super) fn attach_entity_visuals(
             // The chat bubble's height: the Stand box's Z, not the posed PlayerName attachment.
             commands.entity(entity).insert(super::StandBoxHeight(
                 dm.map(|d| d.stand_box_z_local).unwrap_or(0.0),
-            ));
-            // The selection ring's model-local radius, scaled by the unit's scale.
-            commands.entity(entity).insert(SelectionRadius(
-                dm.map(|d| d.ground_radius_local).unwrap_or(0.0),
             ));
             // Emitters ride their host bone's anchor, origin rebased into the bone frame
             // (`position − pivot`), as a doodad's do; an unrigged model's follow the entity.
