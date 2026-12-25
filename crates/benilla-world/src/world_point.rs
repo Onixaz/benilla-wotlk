@@ -127,7 +127,8 @@ impl WorldPoint<'_, '_> {
         self.claim(who) != LiquidClaim::Unknown
     }
 
-    /// The liquid at `wow` for this subject, nearest surface first, lava and slime included.
+    /// The liquid at `wow` for this subject, lava and slime included; [`liquid_at`] says which one
+    /// answers where surfaces stack.
     pub fn liquid_at(&self, who: Subject, wow: [f32; 3]) -> Option<LiquidHit> {
         liquid_at(self.over(wow), wow, self.claim(who))
     }

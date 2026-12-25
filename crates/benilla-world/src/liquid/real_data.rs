@@ -345,6 +345,28 @@ fn the_rogues_quarter_is_not_under_tirisfals_lake() {
     );
 }
 
+/// Dalaran's large basin at `5650.6 521.2`, 500 yd over Crystalsong's lake: a swimmer under its
+/// surface is in the basin's water, and one who stands over it is in none.
+#[test]
+fn dalarans_basin_answers_before_the_lake_500_yards_below() {
+    let swimmer = [5650.6_f32, 521.2, 645.0];
+    let Some(scene) = liquid_scene("Northrend", swimmer) else {
+        eprintln!("skipping: no WoW client data");
+        return;
+    };
+    let at = |feet| liquid_at(scene.surfaces.iter(), feet, LiquidClaim::Outdoors).unwrap();
+    let hit = at(swimmer);
+    assert!(
+        hit.pool && (hit.surface_z - 647.28).abs() < 0.05,
+        "the basin's own surface (got {hit:?})"
+    );
+    let over = at([swimmer[0], swimmer[1], 648.0]);
+    assert!(
+        !over.pool && (over.surface_z - 147.41).abs() < 0.05,
+        "over the basin only the lake is left, far under the feet (got {over:?})"
+    );
+}
+
 /// The Felfire Hill channel's slope, the one `player::swim`'s regression test drives against the
 /// swim latch's 1/36 yd band.
 #[test]

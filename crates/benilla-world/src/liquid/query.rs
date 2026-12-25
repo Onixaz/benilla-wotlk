@@ -465,8 +465,10 @@ pub struct LiquidHit {
 /// wading and the enter-water sounds. `Inside` reads only that placement's MLIQ. `Outdoors`
 /// reads the ADT's liquid and the pools of every group the reference's world query searches, which
 /// tries the placed map-objects first, skipping groups flagged `0x2000`, then the terrain
-/// (`0x7a0b00` → `0x7a09d0` → `0x7aeb90`, then `0x7a0820`). Where surfaces stack, the lowest at
-/// this XY wins, the one a subject between them is in.
+/// (`0x7a0b00` → `0x7a09d0` → `0x7aeb90`, then `0x7a0820`). So outdoors a pool over the subject
+/// answers before the terrain's liquid, whichever is higher: Dalaran's basins lie 500 yd over
+/// Crystalsong's lake. Of the other surfaces that stack, the lowest at this XY wins, the one a
+/// subject between them is in.
 pub fn liquid_at<'a>(
     liquids: impl Iterator<Item = &'a WaterChunkInfo>,
     wow: [f32; 3],
@@ -485,6 +487,16 @@ pub fn liquid_at<'a>(
             pool: true,
         });
     }
+    // The pool's own test (`0x7c8360`), strict, with the leeway of water alone.
+    let pool_over = |hit: &LiquidHit| {
+        let leeway = if hit.kind.is_fullbright() {
+            0.0
+        } else {
+            SUBMERSION_EPS
+        };
+        hit.pool && hit.surface_z + leeway > wow[2]
+    };
+    let after = |hit: &LiquidHit| !(claim == LiquidClaim::Outdoors && pool_over(hit));
     liquids
         .filter(|w| w.answers(claim, wow[2]))
         .filter_map(|w| {
@@ -494,7 +506,10 @@ pub fn liquid_at<'a>(
                 pool: matches!(w.source, LiquidSource::WmoGroup(_)),
             })
         })
-        .min_by(|a, b| a.surface_z.total_cmp(&b.surface_z))
+        .min_by(|a, b| {
+            let first = after(a).cmp(&after(b));
+            first.then(a.surface_z.total_cmp(&b.surface_z))
+        })
 }
 
 /// Every loaded footprint containing this WoW XY, one line each: the `/liquid` chat instrument.
@@ -1075,6 +1090,40 @@ mod tests {
                 Some((50.0, false)),
                 "a 0x2000 group's pool is not searched"
             );
+        }
+    }
+
+    /// Outdoors a pool over the subject answers before terrain liquid under it, or between the two
+    /// (`0x7a0b1b`, then `0x7a0b35`). One the pool's own test refuses does not: water counts from
+    /// 0.01 yd under the subject, slime and magma strictly over it.
+    #[test]
+    fn a_pool_over_an_outdoor_subject_comes_before_the_terrains_liquid() {
+        let lake = flat_info(LiquidSource::AdtChunk, LiquidKind::Still, 5.0);
+        let pool = |kind| {
+            let pool = WmoPool {
+                owner: None,
+                floor: f32::NEG_INFINITY,
+                queried_outdoors: true,
+            };
+            flat_info(LiquidSource::WmoGroup(pool), kind, 8.0)
+        };
+        for (kind, z, want) in [
+            (LiquidKind::Still, 7.0, 8.0),
+            (LiquidKind::Still, 3.0, 8.0),
+            (LiquidKind::Still, 8.005, 8.0),
+            (LiquidKind::Still, 8.5, 5.0),
+            (LiquidKind::Slime, 7.0, 8.0),
+            (LiquidKind::Slime, 8.0, 5.0),
+            (LiquidKind::Magma, 7.995, 8.0),
+            (LiquidKind::Magma, 8.005, 5.0),
+        ] {
+            let pool = pool(kind);
+            for all in [[&lake, &pool], [&pool, &lake]] {
+                let hit = liquid_at(all.into_iter(), [5.0, 5.0, z], LiquidClaim::Outdoors);
+                let hit = hit.unwrap();
+                assert_eq!(hit.surface_z, want, "{kind:?} from {z}");
+                assert_eq!(hit.pool, want == 8.0, "{kind:?} from {z}");
+            }
         }
     }
 
