@@ -8,8 +8,7 @@ use bevy::prelude::*;
 
 use super::{move_trace, state, BodyQuery, ClientCommand, NetCommands, Player, StandStateRequest};
 
-/// Runs this frame's stand-state decision, and returns the committed stand
-/// state: the local commit over the server's echoed byte, which the pose and sheath guard read.
+/// Runs this frame's stand-state decision.
 pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
@@ -20,7 +19,7 @@ pub(super) fn update(
     commands: &mut Commands,
     moving: bool,
     turned: bool,
-) -> u8 {
+) {
     // The echo into `UNIT_FIELD_BYTES_1` drives every observer's pose; `stand_pending`, the local
     // commit ([`apply_locally`]), overlays it until it lands.
     let (stand_byte, reads_dead) = body
@@ -83,7 +82,6 @@ pub(super) fn update(
     if let Some(s) = request_stand {
         commit(player, s, stand_state, body, net, sheath, commands);
     }
-    player.stand_pending.unwrap_or(stand_byte)
 }
 
 /// `ToggleSheath` inside its call (`0x6e23a0`, called at `0x51a6d1`): past its silent guards, the
@@ -179,6 +177,21 @@ fn send_and_apply(
 pub(crate) fn set_stand(world: &mut World, s: u8) {
     if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, Some(s)) {
         changed_tail(world, s);
+    }
+}
+
+/// The cast send's stand (`0x80ae9c`-`0x80aed6`), ahead of the cast's packet and start visuals
+/// (`0x80b4ee`, `0x80b573`): the setter to standing from any other state the client copy holds.
+pub(crate) fn stand_for_cast(world: &mut World) {
+    let seated = world.run_system_cached(
+        |player: Option<Res<Player>>,
+         me: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>| {
+            let byte = me.iter().next().map_or(0, |s| s.0.unit_stand_state());
+            player.is_some_and(|p| p.committed_stand_state(byte) != 0)
+        },
+    );
+    if seated.unwrap_or(false) {
+        set_stand(world, 0);
     }
 }
 
@@ -281,6 +294,16 @@ pub(super) fn server_stand_state(player: &mut Player, s: u8, echoed: u8) -> bool
 /// (`0x71af90` at `0x6e2b93` -> `0x6e1660`); then, past a chair's height (`0x6e2ba3`), the
 /// barber shop's close (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`).
 pub(crate) fn changed_tail(world: &mut World, s: u8) {
+    let me = world
+        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .iter(world)
+        .next();
+    // Our body reads the client copy, set ahead of the tail (`0x6e2b5a`, read by `0x6d64fa`).
+    if let Some(mut body) =
+        me.and_then(|me| world.get_mut::<crate::creature_anim::MovementState>(me))
+    {
+        body.stand_state = s;
+    }
     if s == 0 {
         super::mover_sync::sync_at_site(world, true);
     } else {
@@ -308,10 +331,6 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
         set_stand(world, 0);
     }
     // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
-    let me = world
-        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
-        .iter(world)
-        .next();
     if let Some(me) = me {
         crate::creature_anim::RepickBy::STAND.stamp(world, me);
     }
@@ -344,6 +363,22 @@ mod setter_tests {
         let cue = w.get::<crate::creature_anim::RepickCue>(me).unwrap();
         assert!(cue.stand > before);
         assert_eq!((cue.always, cue.enter), (0, 0));
+    }
+
+    /// A stand inside its caller's call reaches our body there (`0x6e2b5a`, read by `0x6d64fa`), so
+    /// its re-pick finds the new state (`0x73f1ad`).
+    #[test]
+    fn our_own_change_is_on_the_body_as_the_call_returns() {
+        use bevy::prelude::*;
+        let mut w = World::new();
+        let seated = crate::creature_anim::MovementState {
+            stand_state: 1,
+            ..Default::default()
+        };
+        let me = w.spawn((crate::net::SelfPlayer, seated)).id();
+        super::changed_tail(&mut w, 0);
+        let body = w.get::<crate::creature_anim::MovementState>(me).unwrap();
+        assert_eq!(body.stand_state, 0);
     }
 
     #[test]

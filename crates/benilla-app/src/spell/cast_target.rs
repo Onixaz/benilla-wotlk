@@ -185,6 +185,8 @@ pub(crate) struct CastContext<'a> {
     /// The caster's movement flags (the client's `[unit+0x7cc]`), read by the requirement
     /// validator's moving gate.
     pub(crate) self_move_flags: MoveFlags,
+    /// The caster's stand state, our own the client copy (`0x739ec3`, `0x6d64fa`).
+    pub(crate) stand_state: u8,
     /// The auto-dismount check's verdict (`0x71b0c0`): a mounted cast dismounts instead of
     /// refusing.
     pub(crate) auto_dismount: bool,
@@ -337,6 +339,11 @@ impl CastTargeting<'_, '_> {
                 .player
                 .as_deref()
                 .map_or(MoveFlags::empty(), |p| p.move_flags()),
+            stand_state: {
+                let byte = self_store.map_or(0, |s| s.0.unit_stand_state());
+                let player = self.player.as_deref();
+                player.map_or(byte, |p| p.committed_stand_state(byte))
+            },
             auto_dismount: {
                 let cvars = self.auto_dismount.as_deref().copied().unwrap_or_default();
                 super::validator::can_auto_dismount(
@@ -433,6 +440,7 @@ impl CastTargeting<'_, '_> {
             .and_then(|e| self.range_units.move_flags(e))
             .unwrap_or(MoveFlags::empty());
         // The auto checks answer for the active player alone (`0x71b090`, `0x71b0c0`, `0x71b130`).
+        ctx.stand_state = store.map_or(0, |s| s.0.unit_stand_state());
         ctx.auto_dismount = false;
         ctx.auto_stand = false;
         ctx.auto_unshift = false;

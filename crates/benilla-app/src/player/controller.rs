@@ -268,7 +268,6 @@ struct Drive {
     dead: bool,
     mouselook: bool,
     turn_rate: f32,
-    stand_now: u8,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
     surface_y: Option<f32>,
@@ -724,7 +723,7 @@ fn control_body(
         let moving = player.synced.moving() || player.auto_forward;
         let turned = player.synced.turning() || player.auto_turning;
         // The stand state and the sheath toggle, which interlock; returns the committed stand.
-        let stand_now = posture::update(
+        posture::update(
             &mut player,
             &body,
             &net.0,
@@ -976,7 +975,6 @@ fn control_body(
             dead,
             mouselook,
             turn_rate,
-            stand_now,
             follow_command,
             subject: dynamics.subject,
             surface_y: dynamics.surface_y,
@@ -1015,7 +1013,6 @@ fn control_after(
         dead,
         mouselook,
         turn_rate,
-        stand_now,
         follow_command,
         self_guid,
         ..
@@ -1160,7 +1157,6 @@ fn control_after(
         move_flags_now,
         anim_flags,
         hard_landing_at,
-        stand_now,
     );
 
     // The spyglass lock (aura 76): re-parking each frame stands in for the reference's camera

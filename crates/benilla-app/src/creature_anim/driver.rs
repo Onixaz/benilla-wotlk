@@ -1991,7 +1991,7 @@ fn drive_unit(
     // The stamp of the base's last one-shot of the pass, until a re-pick cuts it.
     let mut base_seq: Option<u64> = None;
     // The combat stage's turn (`0x7245f7`), which keeps a running swing for the melee enter.
-    let fights = engaged && !moving && !falls && !looting && cast_hold.is_none();
+    let fights = engaged && !moving && !falls && !looting;
     let mut oneshot_keeps = false;
     // Whether a re-pick came since the base's last arm, so the hold it plays is cut.
     let mut cut = false;
@@ -2053,7 +2053,8 @@ fn drive_unit(
                     continue;
                 }
                 let swing = combat_anim(&drv, &player, &tr, anims, catalog)
-                    .filter(|&(_, node)| fights && !cut_base(&drv, cut, node, override_id));
+                    .filter(|_| fights && cast_hold.is_none_or(|h| h.seq > seq))
+                    .filter(|&(_, node)| !cut_base(&drv, cut, node, override_id));
                 // The enter picks the running swing again (`0x71e0ff`-`0x71e117`), any other pick a
                 // parked one (`0x71e124`): either is parked over it at twice its rate (`0x7387d1`).
                 if let Some((cur, node)) = swing.filter(|_| enters || drv.deferred.is_some()) {
@@ -2779,6 +2780,12 @@ fn drive_unit(
     let held = held.filter(|_| drv.pick_key.and_then(|k| k.cast_seq()) != held);
     drv.repicked = None;
     let base_before = base_sequence(&drv, &tr, &player, anims);
+    // A precast begun behind the pass's last re-pick is none to it (`0x73f1ad` from `0x80aed6`, then
+    // `0x7fa3b4` from `0x80b573`), but its own play that took the base stays there (`0x73b389`).
+    let begun = |h: &CastHold| {
+        precast && told.is_some_and(|at| at < h.seq) && base_seq.is_none_or(|at| at < h.seq)
+    };
+    let hold_at_pick = kit_hold.filter(|h| !begun(h));
     drv.arm.armed = false;
     let frame = mode::Frame {
         entity,
@@ -2806,7 +2813,10 @@ fn drive_unit(
         mount_body: mount_body.is_some(),
         engaged,
         falls: falls && !casting_over_movement,
-        split,
+        split: select::SplitState {
+            cast_anim: cast_hold.is_some_and(|h| !begun(h)),
+            ..split
+        },
         touchdown: touchdown && !no_landing,
         arc_start,
         replayed,
@@ -2817,8 +2827,10 @@ fn drive_unit(
         auto_repeat,
         latched,
         casting_over_movement,
-        cast_hold: kit_hold,
-        cast_start: cast_start.map(|(_, a)| a),
+        cast_hold: hold_at_pick,
+        cast_start: cast_start
+            .filter(|_| hold_at_pick.is_some())
+            .map(|(_, a)| a),
         wielded,
         store,
         anim_tier,
@@ -3154,7 +3166,7 @@ fn drive_unit(
                     && !looting
                     && !masked_played
                     && cast_start.is_none()
-                    && (repick.is_some() || torso_free)
+                    && (repick.is_some() && hold_at_pick.is_some() || torso_free)
             })
             .map(|h| turn(hold_armed(h.anim_id)))
             // A live torso under an anim-kit effect has that one's (`0x71e52c`).

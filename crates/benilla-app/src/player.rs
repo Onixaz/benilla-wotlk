@@ -89,7 +89,7 @@ use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
 pub(crate) use driven::deck_matrix;
 pub(crate) use movement_net::heartbeat_now;
-pub(crate) use posture::{set_stand, sit_or_stand, toggle_sheath};
+pub(crate) use posture::{set_stand, sit_or_stand, stand_for_cast, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };

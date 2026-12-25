@@ -3530,10 +3530,15 @@ fn pose(rig: &mut Rig, stand: u8, own: bool) {
         rig.stands(stand);
         return;
     }
-    rig.insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
+    rig.insert(unit_in(stand));
+}
+
+/// A living unit's fields in the stand state `stand`.
+fn unit_in(stand: u8) -> crate::net::ObjectStore {
+    crate::net::ObjectStore(ObjectFields::from_pairs(&[
         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
         (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand.into()),
-    ])));
+    ]))
 }
 
 /// The chooser reads the state the last pick stored (`0x73f1ad`, then `0x73f1be`), so a unit that

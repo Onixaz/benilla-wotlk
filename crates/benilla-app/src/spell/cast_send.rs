@@ -364,10 +364,12 @@ impl CastLadder<'_, '_> {
         // The send clears the cursor's pending cast before it goes out (`0x80b4a2`).
         let prelude = self.ground.prelude().cloned();
         self.ground.clear();
+        let stands = prelude.as_ref().is_some_and(|p| p.stand);
         let cancel_auras = prelude
             .map(|p| p.send(&self.commands, &mut self.ecs, &mut self.press))
             .unwrap_or_default();
         let send = SendCommit {
+            stands,
             cancel_auras,
             packet: SendPacket::Cursor { commit, bound },
             // The item send joins the shared tail that raises `SENT` for the active player (`0x80b2dc` -> `0x80b348`, `0x80b514`).
@@ -395,8 +397,8 @@ impl CastLadder<'_, '_> {
             },
             tail_at_step: true,
         };
-        // The form drop's listeners run before the send (`0x80af88` -> `0x721d89`, `0x80b4ee`).
-        if send.waits_for_the_drop() {
+        // The stand and the form drop's listeners run before the send (`0x80aed6`, `0x80af88` -> `0x721d89`, `0x80b4ee`).
+        if send.waits_for_the_prelude(&self.press) {
             self.press.send_commit(send);
             return;
         }
@@ -1310,6 +1312,7 @@ fn send_spell_cast(
         debug!("ui_action: cast {pressed} goes out as {spell_id}, the rank its target takes");
     }
     // The pending send's stand, dismount and unshift go out ahead of the cast.
+    let stands = prelude.stand;
     let cancel_auras = prelude.send(commands, ecs, press);
     // Every commit files its record (`0x80cda8`), so a `UNIT_SPELLCAST_SENT` listener reads it: the pet's caster is the pet, an item use's the item (`0x805fc0`), else the player.
     let record = match commit {
@@ -1332,6 +1335,7 @@ fn send_spell_cast(
     // Spell and item sends join the tail raising `SENT` for the active player, not the pet (`0x80b2dc` -> `0x80b348`, `0x80b514`).
     let player_commit = !matches!(commit, CastCommit::Pet { .. });
     let send = SendCommit {
+        stands,
         cancel_auras,
         packet: SendPacket::Attempt {
             commit,
@@ -1354,8 +1358,8 @@ fn send_spell_cast(
         tail_at_step: player_commit,
     };
     pending.mark_went(count);
-    // The form drop's listeners run before the send (`0x80af88` -> `0x721d89`, `0x80b4ee`).
-    if send.waits_for_the_drop() {
+    // The stand and the form drop's listeners run before the send (`0x80aed6`, `0x80af88` -> `0x721d89`, `0x80b4ee`).
+    if send.waits_for_the_prelude(press) {
         press.send_commit(send);
         return;
     }
@@ -1512,6 +1516,8 @@ impl SendPacket {
 /// The pending send from its form drop on (`0x80324d`): the aura cancels (`0x803458`), `SENT` and the packet (`0x80b556`, `0x80b4ee`), the record and the tail, at a step after the drop's listeners.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SendCommit {
+    /// The prelude stands the caster ahead of it (`0x80aed6`).
+    stands: bool,
     /// The form's auras the drop cancels, sent after its listeners; empty when the drop did not raise at a step (the prelude sent them).
     cancel_auras: Vec<u32>,
     packet: SendPacket,
@@ -1526,9 +1532,9 @@ pub(crate) struct SendCommit {
 }
 
 impl SendCommit {
-    /// The prelude's form drop raised at a step, so this waits for its listeners.
-    fn waits_for_the_drop(&self) -> bool {
-        !self.cancel_auras.is_empty()
+    /// The prelude's stand or form drop runs at a step, so this waits for it and its listeners.
+    fn waits_for_the_prelude(&self, press: &crate::ui_cast::PressSignals) -> bool {
+        press.raises_at_step() && (self.stands || !self.cancel_auras.is_empty())
     }
 }
 
@@ -1562,7 +1568,7 @@ fn commit_send(
     Some(send.tail)
 }
 
-/// The send's commit at its step, after its form drop's listeners, with the `World` lent: its edges queue behind it on `ui`.
+/// The send's commit at its step, after its stand and its form drop's listeners, with the `World` lent: its edges queue behind it on `ui`.
 pub(crate) fn run_send_commit(
     In(send): In<SendCommit>,
     mut ladder: CastLadder,
@@ -1965,11 +1971,7 @@ fn inhibit_legs(
     }
     // The seated block (`0x739650`): unless `Attributes & 0x08000000`, a seated caster the
     // auto-stand check refuses reads 0x3e "You have to be standing"; any other stands at the send.
-    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0)
-        && ctx
-            .rel
-            .self_store
-            .is_some_and(|s| s.0.unit_stand_state() != 0);
+    let stand = def.is_none_or(|d| d.attributes & 0x0800_0000 == 0) && ctx.stand_state != 0;
     if stand && !ctx.auto_stand {
         debug!("ui_action: cast {spell_id} refused locally — seated (0x3e)");
         return Err((0x3e, None));
@@ -2073,7 +2075,7 @@ pub(crate) struct CastPrelude {
 }
 
 impl CastPrelude {
-    /// Stand, dismount, then the form drop at a step, its aura cancels returned for the send's own step after the drop's listeners (`0x80324d` before `0x803458`); with no step queue they go out here.
+    /// Stand at a step (`0x80aed6`), dismount, then the form drop at a step, its aura cancels returned for the send's own step after the drop's listeners (`0x80324d` before `0x803458`); with no step queue they go out here.
     #[must_use]
     pub(crate) fn send(
         &self,
@@ -2082,7 +2084,11 @@ impl CastPrelude {
         press: &mut crate::ui_cast::PressSignals,
     ) -> Vec<u32> {
         if self.stand {
-            ecs.write_message(crate::player::StandStateRequest { state: 0 });
+            if press.raises_at_step() {
+                press.send_stand();
+            } else {
+                ecs.queue(crate::player::stand_for_cast);
+            }
         }
         if self.dismount {
             debug!("ui_action: the cast dismounts first (CMSG_CANCEL_MOUNT_AURA)");
@@ -2228,6 +2234,7 @@ mod tests {
             self_auras: None,
             target_auras: None,
             self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
+            stand_state: 0,
             auto_dismount: true,
             auto_stand: true,
             auto_unshift: true,
@@ -2423,12 +2430,18 @@ mod tests {
                             self_store: Some(seated),
                             ..base.rel
                         },
+                        stand_state: 1,
                         auto_stand,
                         ..base
                     };
                     ladder.send(SPELL, &seated_ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
+            let stood = world
+                .resource::<crate::ui_cast::PressEdges>()
+                .waiting()
+                .contains(&crate::ui_cast::CastBarEdge::SendStand);
+            crate::ui_cast::PressEdges::run_tails(&mut world);
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
@@ -2441,11 +2454,72 @@ mod tests {
                     }
                 )
             });
-            let stood = world
-                .resource_mut::<Messages<crate::player::StandStateRequest>>()
-                .drain()
-                .any(|r| r.state == 0);
             assert_eq!((cast, stood), (auto_stand, auto_stand));
+        }
+    }
+
+    /// The send stands its caster (`0x80aed6`) ahead of the cast's packet (`0x80b4ee`) and of its start
+    /// visuals (`0x80b573`), and one whose client copy already stands (`0x80aeaa`) sends no second
+    /// stand before the echo.
+    #[test]
+    fn a_seated_cast_stands_ahead_of_its_packet_and_its_visuals() {
+        use crate::creature_anim::{CastEvent, Casting, MovementState, RepickCue};
+        use benilla_protocol::ObjectFields;
+        for commit in [CastCommit::Spell, HEARTH_COMMIT] {
+            let (mut world, rx, me) = sender_world();
+            world.insert_resource(crate::player::Player::default());
+            world.entity_mut(me).insert((
+                crate::net::Embodied,
+                Transform::default(),
+                MovementState {
+                    stand_state: 1,
+                    ..Default::default()
+                },
+                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
+                ])),
+            ));
+            let press = |world: &mut World| {
+                world.insert_resource(crate::spell::PendingCast::default());
+                world.entity_mut(me).remove::<Casting>();
+                world
+                    .run_system_once(
+                        move |mut ladder: CastLadder, player: Res<crate::player::Player>| {
+                            let ctx = cast_target::CastContext {
+                                stand_state: player.committed_stand_state(1),
+                                ..ctx()
+                            };
+                            ladder.send(MOUNT, &ctx, commit);
+                        },
+                    )
+                    .expect("the ladder runs as a one-shot system");
+                crate::ui_cast::PressEdges::run_tails(world);
+            };
+            let sends = || -> Vec<bool> {
+                rx.try_iter()
+                    .filter_map(|c| match c {
+                        ClientCommand::StandStateChange { state: 0 } => Some(true),
+                        ClientCommand::CastSpell { .. } | ClientCommand::UseItem { .. } => {
+                            Some(false)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            press(&mut world);
+            assert_eq!(sends(), [true, false], "the stand, then the cast");
+            assert_eq!(world.get::<MovementState>(me).unwrap().stand_state, 0);
+            let stood = world.get::<RepickCue>(me).unwrap().stand;
+            let started: Vec<_> = world
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .collect();
+            assert_eq!(started.len(), 1);
+            assert!(stood > 0 && stood < started[0].seq);
+
+            press(&mut world);
+            assert_eq!(sends(), [false], "it already stands");
         }
     }
 

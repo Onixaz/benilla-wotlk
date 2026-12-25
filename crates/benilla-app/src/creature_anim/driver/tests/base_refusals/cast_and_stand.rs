@@ -561,6 +561,92 @@ fn a_cast_started_from_a_sit_shows_no_way_up() {
     }
 }
 
+/// The send stands its caster while it holds no cast (`0x80aed6` -> `0x73f1ad`), then starts the visuals
+/// (`0x80b573`): an instant's play nothing (`0x73b358`), so the way up shows to its end or the go, and a
+/// later re-pick alone offers the hold (`0x7fa3b4`, `0x724345`).
+#[test]
+fn an_instant_from_a_pose_shows_the_way_up_and_no_precast() {
+    for own in [true, false] {
+        for (stand, held, up) in WAYS_UP {
+            let mut rig = caster(&POSES);
+            if own {
+                rig.insert(crate::net::SelfPlayer);
+            } else {
+                rig.remove::<MovementState>();
+            }
+            pose(&mut rig, stand, own);
+            rig.run(1500);
+            assert_eq!(rig.base(), Some(held), "own {own}");
+            if own {
+                rig.packet(RepickBy::STAND, MovementState::default());
+                rig.queue_edge(INSTANT, CastEventKind::Sent);
+            } else {
+                rig.packet(RepickBy::STAND, unit_in(0));
+                rig.queue_edge(INSTANT, START);
+            }
+            rig.app.update();
+            for _ in 0..5 {
+                assert_eq!((rig.base(), rig.torso()), (Some(up), None), "own {own}");
+                advance(&mut rig.app, 100);
+            }
+            rig.edge(INSTANT, GO);
+            assert_eq!(rig.base(), Some(CAST), "own {own}");
+
+            pose(&mut rig, stand, own);
+            rig.run(1500);
+            rig.packet(RepickBy::STAND, (MovementState::default(), unit_in(0)));
+            rig.queue_edge(INSTANT, START);
+            rig.packet(ALWAYS, ());
+            rig.app.update();
+            assert_eq!(
+                rig.base(),
+                Some(HOLD),
+                "own {own}, a re-pick behind the start"
+            );
+        }
+    }
+}
+
+/// A timed cast from a pose plays its precast over the way up in the send's own frame, on the body
+/// that already stands (`0x73f1be`, then `0x73b389`): none goes on the torso.
+#[test]
+fn a_timed_cast_from_a_pose_takes_the_standing_body() {
+    for (stand, _, _) in WAYS_UP {
+        let mut rig = caster(&POSES);
+        rig.insert(crate::net::SelfPlayer);
+        rig.stands(stand);
+        rig.run(1500);
+        rig.packet(RepickBy::STAND, MovementState::default());
+        rig.queue_edge(TIMED, CastEventKind::Sent);
+        rig.app.update();
+        for _ in 0..15 {
+            assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
+            advance(&mut rig.app, 100);
+        }
+    }
+}
+
+/// A melee enter ahead of a cast's start picks the running swing again (`0x71e0ff`-`0x71e117`), the hold
+/// being none yet, and one behind it picks the hold (`0x7245e2`).
+#[test]
+fn a_melee_enter_reads_the_hold_by_arrival() {
+    for (enter_first, base) in [(true, MELEE), (false, HOLD)] {
+        let mut rig = caster(&[(READY, 1.0, true)]);
+        rig.engages();
+        rig.play(MELEE);
+        rig.run(200);
+        if !enter_first {
+            rig.queue_edge(INSTANT, START);
+        }
+        rig.packet(RepickBy::ENTER, ());
+        if enter_first {
+            rig.queue_edge(INSTANT, START);
+        }
+        rig.app.update();
+        assert_eq!(rig.base(), Some(base), "enter first: {enter_first}");
+    }
+}
+
 /// Another kit's play over a running start anim ends the start's turn (`0x73b406`), a flinch's too,
 /// under which it plays on: the pick behind it is the kit's own anim (`0x722594`).
 #[test]

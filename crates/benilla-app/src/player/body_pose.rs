@@ -16,11 +16,10 @@ pub(super) fn drive(
     move_flags_now: MoveFlags,
     anim_flags: MoveFlags,
     hard_landing_at: Option<(f32, bool)>,
-    stand_now: u8,
 ) -> Option<f32> {
     // Scale is left alone: the renderer bakes the display scale in.
     let mut cam_pivot_target = None;
-    if let Ok((entity, mut t, motion, pivot, .., twist, _, net_entity, height, cue)) =
+    if let Ok((entity, mut t, motion, pivot, _, store, _, _, twist, _, net_entity, height, cue)) =
         body.single_mut()
     {
         if let Some(found) = player.driven.repick.take() {
@@ -66,7 +65,9 @@ pub(super) fn drive(
             motion.air = Some(crate::creature_anim::AirState::of(&player.driven.block));
             motion.fall = player.fall;
             motion.flags = anim_flags;
-            motion.stand_state = stand_now;
+            // The client copy as it stands now, which a call of this pass may have set (`0x6e2b5a`).
+            motion.stand_state =
+                player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
         }
         // The counter-twist gap: the aim's offset from the rendered body.
         if let Some(mut twist) = twist {
@@ -117,7 +118,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     /// A runner a slope stops keeps its base speed (`0x987570`), and the frame's move event reaches
-    /// its body once.
+    /// its body once; the body takes the client copy of the stand state as it stands (`0x6e2b5a`).
     #[test]
     fn a_blocked_runner_keeps_its_base_speed_and_its_event_is_stamped_once() {
         let mut app = App::new();
@@ -127,6 +128,7 @@ mod tests {
         player.driven.block.flags = move_flags::FORWARD.bits();
         player.driven.block.run_speed = 7.0;
         player.driven.repick.event(true);
+        player.stand_pending = Some(1);
         world.insert_resource(player);
         let me = world
             .spawn((
@@ -142,7 +144,7 @@ mod tests {
                      mut body: BodyQuery,
                      mut landing: MessageWriter<crate::creature_anim::HardLanding>| {
                         let f = move_flags::FORWARD;
-                        drive(&mut player, &mut body, &mut landing, false, f, f, None, 0);
+                        drive(&mut player, &mut body, &mut landing, false, f, f, None);
                     },
                 )
                 .unwrap();
@@ -153,5 +155,6 @@ mod tests {
         assert_eq!(frame(world), first, "and no other");
         let motion = world.get::<MovementState>(me).unwrap();
         assert_eq!((motion.speed, motion.base_speed), (0.0, Some(7.0)));
+        assert_eq!(motion.stand_state, 1);
     }
 }

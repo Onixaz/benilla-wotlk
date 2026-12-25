@@ -114,6 +114,8 @@ pub(crate) enum CastBarEdge {
     AttackPick(crate::spell::LadderRest),
     /// The pending send from its form drop on: the drop's aura cancels, the packet and what follows it, after the drop's listeners (`0x80324d`, `0x803458`, `0x80b4ee`).
     SendCommit(crate::spell::SendCommit),
+    /// The send's stand (`0x80aed6`), ahead of its [`Self::SendCommit`].
+    SendStand,
     /// The attempt's pending bail: the refusal kit, with `Sound_EnableErrorSpeech` on (`0x80d385`-`0x80d3c1`).
     PendingBail,
     /// Our aura cancel's early form drop for this spell (`0x80324d` -> `0x721cf0`).
@@ -140,6 +142,7 @@ impl CastBarEdge {
                 | Self::LadderRest(_)
                 | Self::AttackPick(_)
                 | Self::SendCommit(_)
+                | Self::SendStand
                 | Self::ItemUseRest(_)
         )
     }
@@ -222,6 +225,7 @@ impl PressEdges {
                 CastBarEdge::SendCommit(commit) => world
                     .run_system_cached_with(crate::spell::run_send_commit, commit)
                     .expect("the send's commit runs"),
+                CastBarEdge::SendStand => crate::player::stand_for_cast(world),
                 _ => unreachable!(),
             }
             // A step the step queued runs next; its other raises wait on the queue unfired.
@@ -401,6 +405,13 @@ impl PressSignals<'_> {
     pub(crate) fn send_commit(&mut self, commit: crate::spell::SendCommit) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::SendCommit(commit));
+        }
+    }
+
+    /// The pending send's stand, before its packet and the start visuals (`0x80aed6`).
+    pub(crate) fn send_stand(&mut self) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::SendStand);
         }
     }
 
@@ -900,6 +911,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         step_ran(ran, "a cast send's commit");
         return;
     }
+    if let CastBarEdge::SendStand = edge {
+        crate::player::stand_for_cast(world);
+        return;
+    }
     if let CastBarEdge::FormCancel(spell_id) = edge {
         crate::ui_shapeshift::preempt_form_cancel(world, spell_id);
         return;
@@ -1075,6 +1090,7 @@ fn edge_system(
         | CastBarEdge::LadderRest(_)
         | CastBarEdge::AttackPick(_)
         | CastBarEdge::SendCommit(_)
+        | CastBarEdge::SendStand
         | CastBarEdge::FormCancel(_)
         | CastBarEdge::AuraCancel(_)
         | CastBarEdge::ItemUseRest(_)
