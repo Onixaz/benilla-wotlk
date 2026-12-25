@@ -5,7 +5,7 @@
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::LiquidKind;
-use benilla_world::liquid::LiquidClaim;
+use benilla_world::liquid::{LiquidClaim, LiquidHit};
 use benilla_world::world_point::{Subject, WorldPoint};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -39,23 +39,29 @@ struct Stance {
     no_flags: bool,
 }
 
-/// The record of the `liquid` over a unit, its surface and kind; `None` where it does not count.
+/// The record of the `liquid` over a unit; `None` where it does not count.
 ///
 /// - A room's pool counts from the **bottom of the unit's box** up (`0x7a1a75`), which most models
 ///   have half a yard or more under their feet; any other liquid from the feet (`0x7a1c07`).
+/// - A building's pool, a room's or one outdoors (`0x7aebf2`), gives only water the leeway
+///   (`0x7c846c`); the terrain's liquid has it in every kind (`0x7a093d`).
 /// - The splash flag (`0x7a1c41`-`0x7a1ccc`) also wants the surface over the feet, slime's strictly,
 ///   and not over the top of the box. Magma's `LiquidType` row lacks the flag (`0x2`), and a unit
 ///   with [`NoLiquidFlags`] is given none.
-fn record(liquid: Option<(f32, LiquidKind)>, at: Stance) -> Option<UnitLiquid> {
-    let (surface, kind) = liquid?;
+/// - The flags go by kind, as every `LiquidType` row's do. 12340 takes them from the row an area names
+///   in the liquid's place, if it names one (`0x9905c0`); no area names one with other flags
+///   (`liquid_type`'s `an_areas_own_liquid_has_the_flags_of_the_one_it_replaces`).
+fn record(liquid: Option<LiquidHit>, at: Stance) -> Option<UnitLiquid> {
+    let LiquidHit {
+        surface_z: surface,
+        kind,
+        pool,
+    } = liquid?;
     let water = !matches!(kind, LiquidKind::Magma | LiquidKind::Slime);
     let [bottom, top] = at.bounds.unwrap_or([at.z, f32::INFINITY]);
-    // A pool's own test gives only water the leeway (`0x7c846c`), the terrain's all (`0x7a093d`).
-    let found = match at.indoors {
-        true if water => surface + SURFACE_EPS > bottom,
-        true => surface > bottom,
-        false => surface + SURFACE_EPS > at.z,
-    };
+    let leeway = if water || !pool { SURFACE_EPS } else { 0.0 };
+    let from = if at.indoors { bottom } else { at.z };
+    let found = surface + leeway > from;
     let over_feet = if water {
         surface + SURFACE_EPS > at.z
     } else {
@@ -87,7 +93,7 @@ impl UnitLiquids<'_, '_> {
         let (net, at, store, no_flags) = self.units.get(unit).ok()?;
         let who = Subject::Unit(unit);
         let wow = bevy_to_wow(at.translation());
-        let liquid = world.liquid_at(who, wow).map(|h| (h.surface_z, h.kind));
+        let liquid = world.liquid_at(who, wow);
         let stance = Stance {
             z: wow[2],
             bounds: self
@@ -124,9 +130,20 @@ mod tests {
         ..OUTDOORS
     };
 
-    /// Whether a surface of `kind` at `surface` splashes; `None` where it does not count.
+    /// Whether a surface of `kind` at `surface` splashes, the terrain's outdoors and a pool's in a
+    /// room; `None` where it does not count.
     fn splashes(surface: f32, kind: LiquidKind, at: Stance) -> Option<bool> {
-        record(Some((surface, kind)), at).map(|l| l.splashes)
+        from(at.indoors, surface, kind, at)
+    }
+
+    /// The same for a surface that is a building's `pool` or the terrain's.
+    fn from(pool: bool, surface: f32, kind: LiquidKind, at: Stance) -> Option<bool> {
+        let hit = LiquidHit {
+            surface_z: surface,
+            kind,
+            pool,
+        };
+        record(Some(hit), at).map(|l| l.splashes)
     }
 
     /// A unit's depth in the world's liquid, of every kind.
@@ -187,6 +204,30 @@ mod tests {
         }
         assert_eq!(splashes(10.0, Still, OUTDOORS), Some(true));
         assert_eq!(splashes(10.0, Slime, OUTDOORS), Some(false));
+    }
+
+    /// At the very feet and just under them a building's pool outdoors counts for water alone; the
+    /// terrain's liquid counts in every kind. Over the feet the two are the same.
+    #[test]
+    fn a_pool_outdoors_gives_only_water_the_leeway() {
+        for surface in [10.0, 9.995] {
+            for (kind, terrain, pool) in [
+                (Still, Some(true), Some(true)),
+                (Ocean, Some(true), Some(true)),
+                (Slime, Some(false), None),
+                (Magma, Some(false), None),
+            ] {
+                assert_eq!(from(false, surface, kind, OUTDOORS), terrain, "{kind:?}");
+                assert_eq!(from(true, surface, kind, OUTDOORS), pool, "{kind:?}");
+            }
+        }
+        for kind in [Still, Ocean, Slime, Magma] {
+            let over = from(true, 10.005, kind, OUTDOORS);
+            assert_eq!(over, from(false, 10.005, kind, OUTDOORS), "{kind:?}");
+            assert_eq!(over, Some(kind != Magma), "{kind:?}");
+            // Its box starts a yard under the feet, which counts in a room alone.
+            assert_eq!(from(true, 9.5, kind, OUTDOORS), None, "{kind:?}");
+        }
     }
 
     /// A room's pool counts from the bottom of the unit's box, and only one under the box leaves

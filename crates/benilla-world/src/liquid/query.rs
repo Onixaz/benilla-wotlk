@@ -452,11 +452,13 @@ fn world_wow(transform: &Transform, local: [f32; 3]) -> [f32; 3] {
 #[derive(Component)]
 pub struct FoamPatch;
 
-/// The liquid a query landed in: its surface height (WoW Z) and kind.
+/// The liquid a query landed in: its surface height (WoW Z), its kind and whether it is a building's
+/// pool, which has a test of its own (`0x7c8360`) indoors and out.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LiquidHit {
     pub surface_z: f32,
     pub kind: LiquidKind,
+    pub pool: bool,
 }
 
 /// The liquid over a WoW-space position under `claim`: the shared query of swimming, submersion,
@@ -480,6 +482,7 @@ pub fn liquid_at<'a>(
         return Some(LiquidHit {
             surface_z: f32::MAX,
             kind,
+            pool: true,
         });
     }
     liquids
@@ -488,6 +491,7 @@ pub fn liquid_at<'a>(
             w.surface_z_at(wow[0], wow[1]).map(|surface_z| LiquidHit {
                 surface_z,
                 kind: w.kind,
+                pool: matches!(w.source, LiquidSource::WmoGroup(_)),
             })
         })
         .min_by(|a, b| a.surface_z.total_cmp(&b.surface_z))
@@ -1060,14 +1064,15 @@ mod tests {
             let open = canal(owner, true);
             let hit = liquid_at([&lake, &open].into_iter(), feet, LiquidClaim::Outdoors).unwrap();
             assert_eq!(
-                hit.surface_z, 8.0,
+                (hit.surface_z, hit.pool),
+                (8.0, true),
                 "the canal under the lake answers ({owner:?})"
             );
             let closed = canal(owner, false);
             let hit = liquid_at([&lake, &closed].into_iter(), feet, LiquidClaim::Outdoors);
             assert_eq!(
-                hit.unwrap().surface_z,
-                50.0,
+                hit.map(|h| (h.surface_z, h.pool)),
+                Some((50.0, false)),
                 "a 0x2000 group's pool is not searched"
             );
         }
