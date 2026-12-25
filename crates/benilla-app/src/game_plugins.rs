@@ -661,8 +661,7 @@ pub(crate) mod schedule_tests {
             })
     }
 
-    /// The glue booth has one feeder, the stock screens' glue VM through its scene feed, and its
-    /// own instrument.
+    /// The glue booth has one feeder, the stock screens' glue VM through its scene feed.
     #[test]
     fn the_glue_preview_has_one_feeder() {
         let mut app = headless_client();
@@ -677,8 +676,6 @@ pub(crate) mod schedule_tests {
             .iter()
             .map(|(n, _)| n.as_str())
             .filter(|n| n.contains("benilla_app::"))
-            // The booth's own `WOW_CREATE_TEST` instrument, which drives it with no screen up.
-            .filter(|n| !n.ends_with("::drive_create_test"))
             .collect();
         assert_eq!(
             names,
@@ -1227,16 +1224,16 @@ pub(crate) mod schedule_tests {
     const FRAME_FLOOR: &[(&str, usize, usize)] = &[
         // Counts `gate_doodad_anim`, every frame: a doodad's animation follows the culls' list.
         // Counts the four destructible-building systems, each gated on its component.
-        ("Update", 538, 515),
+        ("Update", 273, 194),
         // Counts `apply_host_sequence` (ship state -> props), gated on `Changed<HostSequence>`.
         // Counts `spin_wheels` (the wheel spin), gated on any unit with wheels.
         // Counts `run_object_effects`, every frame: a live loop is re-armed per frame, as the
         // reference updates each unit's playing effects (`0x6f39b0`).
-        ("PostUpdate", 309, 264),
-        ("PreUpdate", 60, 60),
-        ("First", 11, 8),
+        ("PostUpdate", 300, 244),
+        ("PreUpdate", 56, 56),
+        ("First", 10, 7),
         ("RunFixedMainLoop", 7, 7),
-        ("Last", 33, 27),
+        ("Last", 30, 24),
     ];
     /// How far a count may sit under its ceiling before the ceiling must come down with it.
     const FRAME_FLOOR_SLACK: usize = 8;
@@ -1308,6 +1305,56 @@ pub(crate) mod schedule_tests {
         for message in failures {
             eprintln!("warning (not enforced, #1333): {message}");
         }
+    }
+
+    /// The player's frame runs no instrument (#2002): each is registered by the dev build, most of
+    /// them only when their variable is set, so none costs a player its dispatch.
+    #[test]
+    fn the_player_frame_runs_no_instrument() {
+        if crate::run_mode::dev_affordances() {
+            eprintln!("skipped: the dev build registers its instruments");
+            return;
+        }
+        const INSTRUMENT: &[&str] = &[
+            "probe",
+            "census",
+            "::trace_",
+            "::dump_",
+            "::log_",
+            "::warn_",
+            "::count_material",
+            "debug",
+            "smoke",
+            "_test",
+            "test_bake",
+            "population_pulse",
+            "toggle_mute",
+        ];
+        // The combat log's miss lines, which 12340 writes too, and the props' light probes.
+        const GAME: &[&str] = &[
+            "benilla_app::combat_log::log_missile_misses",
+            "benilla_world::lighting::prop_probes::publish_prop_probes",
+        ];
+        let mut app = headless_client();
+        let censuses = frame_censuses(&mut app);
+        if !type_names_available(&censuses[0].1) {
+            eprintln!("skipped: this build carries no system names");
+            return;
+        }
+        let found: Vec<String> = censuses
+            .iter()
+            .flat_map(|(schedule, c)| c.systems.values().map(move |s| (schedule, &s.name)))
+            .filter(|(_, name)| {
+                name.starts_with("benilla_")
+                    && !GAME.contains(&name.as_str())
+                    && INSTRUMENT.iter().any(|i| name.contains(i))
+            })
+            .map(|(schedule, name)| format!("{schedule} {name}"))
+            .collect();
+        assert!(
+            found.is_empty(),
+            "register these from the dev build: {found:#?}"
+        );
     }
 
     /// The `ApplyDeferred` the build inserts between a system with commands and its dependents.

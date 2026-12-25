@@ -139,7 +139,6 @@ fn spawn_base_part(app: &mut App, unit: Entity, billboard: bool) -> Entity {
         inst_slot: 0,
         rigged: false,
         anchors: std::collections::HashMap::new(),
-        bake_center: Vec3::ZERO,
         idle_aabb: None,
         now: 0.0,
         fade: JoinedFade::Steady,

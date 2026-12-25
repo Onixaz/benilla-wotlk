@@ -260,6 +260,9 @@ pub(crate) fn clear_target_in_world(world: &mut World) {
 /// Drain the chat layer's `/target <name>` asks, each a setter step; an unheld pick's sound goes
 /// through the VM's sound queue, as the Lua path's does.
 pub(crate) fn target_by_name_requests(world: &mut World) {
+    if super::nothing_asked::<by_name::TargetByNameRequest>(world) {
+        return;
+    }
     while by_name_step(world, target_by_name_step) {}
 }
 
@@ -284,6 +287,9 @@ fn target_by_name_step(
 
 /// Drain the chat layer's `/assist [name]` asks, each a setter step.
 pub(crate) fn assist_requests(world: &mut World) {
+    if super::nothing_asked::<by_name::AssistRequest>(world) {
+        return;
+    }
     while by_name_step(world, assist_step) {}
 }
 

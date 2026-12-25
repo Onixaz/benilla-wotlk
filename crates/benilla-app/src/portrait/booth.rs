@@ -86,7 +86,7 @@ impl BoothInstance {
     }
 
     /// The blend twin while feathering, else `steady`. A Mod/Mod2x batch has no twin and reads no
-    /// alpha; it fades through the shader's identity lerp on the tag alpha instead.
+    /// alpha: it draws whole until the cull.
     fn material(
         self,
         steady: &Handle<WowModelMaterial>,
@@ -124,7 +124,7 @@ impl BoothInstance {
 /// drives: the batch's material alpha, the booth instance alpha and its model frame's pane alpha
 /// (`0x95fb40` -> model `+0x178`). The world's visibility writer culls against the world camera, so
 /// a booth part stays out of it and this marker claims sole `Visibility` authority, including the
-/// reference's `A <= 0` cull, which fires before the blend mode is read.
+/// reference's `A < 0.0001` cull, which fires before the blend mode is read.
 #[derive(Component)]
 pub(super) struct BoothMatAlpha {
     /// The batch's static instance alpha before its material and pane factors.
@@ -539,7 +539,8 @@ pub(super) enum BoothMotion {
 
 /// An attached model's batch alpha as `(static alpha, tag alpha, sampler)`. Live, the batch runs on
 /// its own clock; a still folds the loop's first frame into the static alpha, or the frame a
-/// portrait is shot on would pick a glow's phase.
+/// portrait is shot on would pick a glow's phase. A constant the material holds keeps its sampler
+/// in a still too: it never moves, and the cull and the material pick read it there, not in the tag.
 fn attached_alpha(
     anim: Option<&std::sync::Arc<benilla_formats::AlphaAnim>>,
     instance: BoothInstance,
@@ -549,10 +550,10 @@ fn attached_alpha(
         return (instance.alpha, instance.alpha, None);
     };
     let mat_anim = benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-    let tag_alpha = mat_anim.current * instance.alpha;
+    let tag_alpha = mat_anim.factor * instance.alpha;
     match motion {
-        BoothMotion::Frozen => (tag_alpha, tag_alpha, None),
-        BoothMotion::Loop => (instance.alpha, tag_alpha, Some(mat_anim)),
+        BoothMotion::Frozen if anim.material_alpha().is_none() => (tag_alpha, tag_alpha, None),
+        _ => (instance.alpha, tag_alpha, Some(mat_anim)),
     }
 }
 
@@ -641,7 +642,7 @@ pub(super) fn spawn_booth_model(
             let mat_anim = p.alpha_anim.as_ref().map(|anim| {
                 let mat_anim =
                     benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
-                tag_alpha = mat_anim.current * instance.alpha;
+                tag_alpha = mat_anim.factor * instance.alpha;
                 mat_anim
             });
             child.insert((
@@ -742,7 +743,7 @@ pub(super) fn spawn_booth_model(
             let mat_anim =
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
                     .following_host(Some(root));
-            tag_alpha = mat_anim.current * instance.alpha;
+            tag_alpha = mat_anim.factor * instance.alpha;
             mat_anim
         });
         child.insert((
@@ -838,8 +839,8 @@ pub(super) fn spawn_booth_model(
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
                     .following_host(Some(root))
             });
-            let sampled = mat_anim.as_ref().map_or(1.0, |m| m.current);
-            (instance.alpha, sampled * instance.alpha, mat_anim)
+            let factor = mat_anim.as_ref().map_or(1.0, |m| m.factor);
+            (instance.alpha, factor * instance.alpha, mat_anim)
         };
         card.insert((
             bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
@@ -1202,7 +1203,7 @@ pub(super) fn face_booth_billboards(
 /// Spends each [`BoothMatAlpha`] part's alpha, as the world's visibility pass does: the sampled
 /// material alpha, the instance alpha and the model frame's pane alpha (`0x95fb40` -> model
 /// `+0x178`, folded into the model's `+0x19c` at `0x82f1ad`/`0x82f288` and `+0x198` at
-/// `0x82f26e`). `A <= 0` hides it, since the reference culls before reading the blend mode; while
+/// `0x82f26e`). `A < 0.0001` hides it, since the reference culls before reading the blend mode; while
 /// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
 /// 1 its steady material.
 /// The alpha field is written alone, keeping the rig slot. Writes on change only.
@@ -1223,14 +1224,14 @@ pub(super) fn push_booth_mat_alpha(
     >,
 ) {
     for (marker, anim, mut tag, mut vis, fm, mat) in &mut parts {
-        let anim_alpha = anim.map_or(1.0, |a| a.current);
+        let (anim_alpha, anim_factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
         let pane_alpha = marker
             .slot
             .and_then(|s| alphas.0.get(&s).copied())
             .unwrap_or(1.0);
         let alpha = marker.base * anim_alpha * pane_alpha;
         // `Inherited`, so a hidden bake root still hides its parts.
-        let want = if alpha > 0.0 {
+        let want = if benilla_formats::batch_draws(alpha) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -1239,7 +1240,8 @@ pub(super) fn push_booth_mat_alpha(
         if *vis != want {
             *vis = want;
         }
-        let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha);
+        let bits =
+            benilla_world::mesh_tag::with_alpha(tag.0, marker.base * anim_factor * pane_alpha);
         if tag.0 != bits {
             tag.0 = bits;
         }
@@ -1332,6 +1334,32 @@ mod tests {
         let (base, tag, sampler) = attached_alpha(Some(&fade), ghost, BoothMotion::Loop);
         assert_eq!((base, tag), (0.5, 0.125));
         assert!(sampler.is_some());
+    }
+
+    /// A constant alpha is in the batch's material, so the tag leaves it out; the sampler still
+    /// carries it to the cull and the material pick, in a round portrait as in a live pane.
+    #[test]
+    fn an_attached_models_constant_alpha_is_not_applied_twice() {
+        let constant = std::sync::Arc::new(
+            benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: None,
+                weight: Some(benilla_formats::ScalarAnim {
+                    period: 0.0,
+                    step: true,
+                    wrap: true,
+                    gseq: false,
+                    keys: vec![(0.0, 0.25)],
+                }),
+            }])
+            .expect("a constant is worth carrying")
+            .in_material(),
+        );
+        let ghost = BoothInstance { alpha: 0.5 };
+        for motion in [BoothMotion::Frozen, BoothMotion::Loop] {
+            let (base, tag, sampler) = attached_alpha(Some(&constant), ghost, motion);
+            assert_eq!((base, tag), (0.5, 0.5));
+            assert_eq!(sampler.map(|s| s.current), Some(0.25));
+        }
     }
 
     fn booth_marker(slot: Option<crate::ui_pass::ModelSlot>) -> BoothMatAlpha {

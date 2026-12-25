@@ -688,3 +688,11 @@ means and records the difference here.
   (`0x7e7208`, `0x7e7210`), so with no world drawn (`0x4f8f1e`) each still shows, all of them in one
   column down the rect's middle.
 - **benilla:** drops a number whose rect draws no world, as one off its sides.
+
+### Scene cull: a moved building past the last bucket
+
+- **12340:** Outdoors the render puts each moved building's exterior groups into the distance buckets
+  from a list of their own (`0x792bd0`). A group at or past bucket 64 (`0x792d07`) leaves the whole
+  loop (`0x792d0c`) where it means to skip that group, so every moved group after it on the list
+  joins no bucket that frame and goes undrawn, however near.
+- **benilla:** leaves out that one group and buckets the rest.

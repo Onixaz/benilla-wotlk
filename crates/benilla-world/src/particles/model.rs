@@ -99,6 +99,7 @@ pub(super) fn update_model_particles(
                         &light.0,
                         None, // no animated loop, so no placement key
                         None,
+                        1.0,
                     );
                     // Realized now: the over-life ramp writes it every frame.
                     crate::model_render::lazy::realize(&mut materials, material.id());

@@ -872,6 +872,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
         ServerPacket::GroupList {
             group_type,
             own_flags,
+            own_assignments,
             own_roles,
             members,
             leader,
@@ -886,6 +887,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
         } => vec![SessionEvent::GroupList {
             group_type,
             own_flags,
+            own_assignments,
             own_roles,
             members,
             leader,

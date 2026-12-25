@@ -50,6 +50,22 @@ pub fn chunk_reaches(bottom: f32, top: f32) -> bool {
     bottom.partial_cmp(&top) != Some(std::cmp::Ordering::Greater)
 }
 
+/// Whether `b` lies too far from the def's world box for the turned boxes to meet: `b` taken into
+/// the def's space stays within `√3` of its half-diagonal of its centre, and twice that is asked.
+fn far(def: &PlacedWmo, b: &Bounds) -> bool {
+    let half = |lo: f32, hi: f32| (hi - lo) * 0.5;
+    let (ex, ey, ez) = (
+        half(b.min.x, b.max.x),
+        half(b.min.y, b.max.y),
+        half(b.min.z, b.max.z),
+    );
+    let reach = (ex * ex + ey * ey + ez * ez).sqrt() * 2.0 + 1.0;
+    let out = |lo: f32, hi: f32, at: f32| at < lo - reach || at > hi + reach;
+    out(def.bounds.min.x, def.bounds.max.x, b.min.x + ex)
+        || out(def.bounds.min.y, def.bounds.max.y, b.min.y + ey)
+        || out(def.bounds.min.z, def.bounds.max.z, b.min.z + ez)
+}
+
 /// The groups of `def`, by their place in its group list, an object outside every WMO links into
 /// (`0x7c2bf0`): none unless the def takes links and its root is read and its MOHD box reaches
 /// the object's box `b` taken into the def's space (`0x7f9430`, `0x7ae7e0`); then each read
@@ -60,7 +76,7 @@ pub fn outdoor_groups(def: &PlacedWmo, b: &Bounds) -> Vec<usize> {
         return out;
     }
     let Some(model) = &def.model else { return out };
-    if !model.loaded {
+    if !model.loaded || far(def, b) {
         return out;
     }
     let local = matrix::turned_box(&def.inverse, b);

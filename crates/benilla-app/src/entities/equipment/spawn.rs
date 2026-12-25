@@ -37,8 +37,6 @@ struct WearerCtx<'a> {
     now: f32,
     /// The wearer's rig-palette slot, pre-shifted into `MeshTag` bits.
     rig_slot: u16,
-    /// The wearer's body bake centre, the interior classifier's fold reference.
-    body_center: Option<Vec3>,
     /// The unit's wire scale, which its held effects' draw-order rung is measured in.
     scale: f32,
     /// The `$BWP` latch: the ammo's model spawns on the body only while it holds (`0x7207a3`).
@@ -150,7 +148,6 @@ pub(in crate::entities) fn attach_held_items(
             Option<&mut HeldAttached>,
             Entity,
             Option<&UnitAppearFade>,
-            Option<&benilla_world::interior::BodyBakeCenter>,
             Option<&Transform>,
             // The wearer's slot, which a slotless item's parts carry so the body tint reaches them;
             // an attached model inherits its parent's computed colours.
@@ -174,9 +171,7 @@ pub(in crate::entities) fn attach_held_items(
         return;
     };
     let now = time.elapsed_secs();
-    for (items, bones, attached, entity, unit_fade, body_center, unit_tf, skin, mut pose, nocked) in
-        &mut units
-    {
+    for (items, bones, attached, entity, unit_fade, unit_tf, skin, mut pose, nocked) in &mut units {
         // The reference fades a unit and its attachments as one, so a late part joins the ramp.
         let ctx = WearerCtx {
             wearer: entity,
@@ -184,7 +179,6 @@ pub(in crate::entities) fn attach_held_items(
             joined: join_unit_appear_fade(unit_fade.copied()),
             now,
             rig_slot: skin.map_or(0, |rb| rb.slot),
-            body_center: body_center.map(|c| c.0),
             scale: unit_tf.map_or(1.0, |t| t.scale.max_element()),
             nocked,
         };
@@ -600,7 +594,6 @@ fn spawn_slot(
                 &part.material,
                 part.material_interior.as_ref(),
                 part.material_interior_bake.as_ref(),
-                ctx.body_center.unwrap_or(dm.bake_center_local),
                 entity,
             ) {
                 child.insert(lit);
@@ -681,7 +674,6 @@ fn spawn_slot(
             &part.material,
             part.material_interior.as_ref(),
             part.material_interior_bake.as_ref(),
-            ctx.body_center.unwrap_or(dm.bake_center_local),
             entity,
         ) {
             card.insert(lit);
@@ -1533,8 +1525,8 @@ mod tests {
         );
     }
 
-    /// A Mod2x sheen reads no alpha, so it fades on its steady material while the shader lerps its
-    /// colour toward the blend identity by the tag alpha, the reference's preset-5 fade.
+    /// A Mod2x sheen reads no alpha, so it joins the ramp on its steady material and draws whole once
+    /// the ramp passes the cull.
     #[test]
     fn a_multiply_sheen_joins_the_wearers_ramp_on_its_steady_material() {
         const KIND: ItemModelKind = ItemModelKind::Weapon;
@@ -1610,7 +1602,7 @@ mod tests {
         assert_eq!(fm.blend, steady, "…whose 'twin' is the steady self");
         assert!(
             benilla_world::mesh_tag::alpha_of(tag.0) <= 1.0 / 63.0,
-            "…opening at tag alpha ≈ 0: the shader's identity-lerp makes it contribute nothing",
+            "…opening at tag alpha ≈ 0",
         );
     }
 

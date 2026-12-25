@@ -125,6 +125,8 @@ pub fn run(build: BuildId) -> AppExit {
 
     // The cut line: the engine's whole plugin group, the same one the client adds.
     app.add_plugins(crate::world_plugins::WorldPlugins);
+    #[cfg(feature = "dev")]
+    app.add_plugins(crate::instruments::InstrumentsPlugin::default());
     crate::schedule::order_stages(&mut app);
     stubs(&mut app);
 

@@ -218,13 +218,21 @@ pub(crate) fn exit_state(seat: &VehicleSeatRec, voluntary: bool) -> Option<u8> {
         .then_some(if seat.exit_pre_delay <= 0.0001 { 5 } else { 4 })
 }
 
-/// Seat or unseat every unit from its movement transport each frame: a held vehicle with a
-/// vehicle record seats it (`0x74b810` refuses a unit without one), anything else unseats it.
-/// The server's own moves animate the change where the seat does (`0x749aa0`); a transition under
-/// way runs out in [`advance_transits`].
+/// Seat or unseat every rider from its movement transport each frame, the passengers' list alone
+/// as `0x74b130` walks it: a held vehicle with a vehicle record seats it (`0x74b810` refuses a unit
+/// without one), anything else unseats it. The server's own moves animate the change where the seat
+/// does (`0x749aa0`); a transition under way runs out in [`advance_transits`].
 pub(super) fn track_passengers(tracking: Tracking) {
     track(tracking, None);
 }
+
+/// A unit the tracking has something to do for: it rides, is seated, or a change of either waits.
+type OnTransport = Or<(
+    With<TransportRider>,
+    With<Passenger>,
+    With<TransitionCue>,
+    With<TransitWait>,
+)>;
 
 /// The seat tracking's reads and writes.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -243,7 +251,7 @@ pub(super) struct Tracking<'w, 's> {
             Option<&'static super::aim::MoveFlags2>,
             Has<super::place::RodeBefore>,
         ),
-        With<ObjectStore>,
+        (With<ObjectStore>, OnTransport),
     >,
     vehicles: Query<'w, 's, &'static Vehicle>,
     index: Res<'w, GuidIndex>,

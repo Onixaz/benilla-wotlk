@@ -72,6 +72,15 @@ pub fn spawn_test_liquid_sound(world: &mut World, wow: [f32; 3], liquid_type: u3
         .id()
 }
 
+/// Spawn one liquid face at world corners `face`, a surface decals land on
+/// ([`LiquidDecal`](crate::decal::LiquidDecal)), for dependent-crate tests.
+pub fn spawn_test_liquid_face(world: &mut World, face: [Vec3; 3]) -> Entity {
+    let shape = avian3d::prelude::Collider::trimesh(face.to_vec(), vec![[0, 1, 2]]);
+    world
+        .spawn((LiquidSurface, Transform::IDENTITY, shape))
+        .id()
+}
+
 /// `WOW_FORCE_SUB=<frames>`: hold the camera-eye verdict submerged for the first `<frames>` frames,
 /// then release it, so the wet-to-dry crossing lands on a known frame with no water or server.
 fn forced_submersion_frames() -> u32 {

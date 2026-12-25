@@ -18,6 +18,9 @@ use crate::view::WorldCamera;
 use crate::wmo_portal::{WmoGroupVis, WmoPortalInstance};
 use benilla_assets::materials::WowModelMaterial;
 
+#[cfg(feature = "dev")]
+pub(crate) mod trace;
+
 /// One part's row for [`apply_model_visibility`].
 type PartRow = (
     Entity,
@@ -29,7 +32,10 @@ type PartRow = (
     Option<&'static mut MeshMaterial3d<WowModelMaterial>>,
     Option<&'static Aabb>,
     Option<&'static WmoGroupVis>,
-    Option<&'static crate::doodad_anim::MatAnim>,
+    (
+        Option<&'static crate::doodad_anim::MatAnim>,
+        Option<&'static crate::model_fade::AlphaTwin>,
+    ),
     Option<&'static BaseModelPart>,
     Has<crate::exterior_cull::ExteriorScene>,
     Has<super::FarSideOfWater>,
@@ -41,13 +47,17 @@ type PartRow = (
         Option<&'static RenderFade>,
         Option<&'static PendingAppearFade>,
         Option<&'static crate::scene_list::SceneKept>,
+        Option<&'static super::WaterlineClip>,
         Has<super::park::ParkedMesh>,
     ),
 );
 
-/// The batch's full alpha below which the reference skips it (`0x9e8cd0` compared at
-/// `0x821ef0`-`0x821efd`); an equal value draws.
-const MIN_DRAW_ALPHA: f32 = 0.0001;
+/// Whether the camera, the windows and the rooms judge the batch: a doodad's, a building's or one of
+/// the exterior scene. A body's turns with its own cull, or is named as it changes.
+fn placed(row: &bevy::ecs::query::QueryItem<'_, '_, PartRow>) -> bool {
+    let (_, part, .., group_vis, _, _, exterior, _, _, _) = row;
+    matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo) || group_vis.is_some() || *exterior
+}
 
 /// How many walks a left-out doodad's batch waits for its turn to be judged for its parking, which
 /// waits half a second itself. A performance deviation: 12340 reaches no batch of a model its culls
@@ -194,12 +204,12 @@ pub(super) fn apply_model_visibility(
         mat,
         aabb,
         group_vis,
-        mat_anim,
+        (mat_anim, alpha_twin),
         base_model,
         exterior,
         far_side,
         card,
-        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, _),
+        (batch_sort, parent, fade_mats, render_fade, pending_appear, kept, waterline, _),
     ): bevy::ecs::query::QueryItem<'_, '_, PartRow>|
      -> Walked {
         // Cheapest rejections first: when hidden, skip the remaining tests, `MeshTag` updates,
@@ -317,7 +327,7 @@ pub(super) fn apply_model_visibility(
             _ => 1.0,
         };
         let alpha = fade_alpha * instance * mat_factor;
-        if alpha < MIN_DRAW_ALPHA {
+        if !benilla_formats::batch_draws(alpha) {
             hide(&mut vis);
             return Walked::Undrawn;
         }
@@ -350,7 +360,7 @@ pub(super) fn apply_model_visibility(
         let room_fog = group_vis.map(|gv| inst.is_some_and(|i| gv.interior_fogged_by(i)));
 
         // The two tag fields this system owns, in one read-modify-write: the alpha (fade ×
-        // material factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
+        // what the material leaves of its factor) for `DoodadFade` holders and every non-unit `MatAnim`, lit interior
         // props included (their probe payload keeps bits 0..=15 as alpha), and the room's
         // interior-fog bit. The unit lane's alpha is `entities::apply_unit_mat_alpha`'s.
         if let Some(mut tag) = tag {
@@ -358,7 +368,8 @@ pub(super) fn apply_model_visibility(
             if fade.is_some() || mat_anim.is_some_and(|m| !m.composes_unit_tag()) {
                 // `with_alpha` keeps a visible card dimmed to 0 off the `MeshTag == 0` opaque
                 // sentinel.
-                bits = crate::mesh_tag::with_alpha(bits, alpha);
+                let factor = mat_anim.map_or(1.0, |m| m.factor);
+                bits = crate::mesh_tag::with_alpha(bits, fade_alpha * instance * factor);
             }
             if let Some(on) = room_fog {
                 bits = crate::mesh_tag::with_interior_fog(bits, on);
@@ -367,7 +378,10 @@ pub(super) fn apply_model_visibility(
                 tag.0 = bits;
             }
         }
-        if let Some(f) = fade {
+        if let Some((steady, blend, always_transparent)) = fade
+            .map(|f| (&f.cutout, &f.blend, f.always_transparent))
+            .or(alpha_twin.map(|t| (&t.steady, &t.blend, t.always_transparent)))
+        {
             if let Some(mut mat) = mat {
                 // The reference sorts a batch into the transparent pass on its full alpha
                 // (`A = fade × colourAlpha × weight`, `0x821a20`), not on the distance fade alone,
@@ -377,15 +391,16 @@ pub(super) fn apply_model_visibility(
                 // The transparent pick reads the full product `A` (`0x821f4c`-`0x821f68`), and a
                 // base material blending above AlphaKey is transparent at every alpha
                 // (`0x821f32`-`0x821f4c`).
-                let blended = f.always_transparent || is_partial_alpha(alpha);
-                let base = if blended { &f.blend } else { &f.cutout };
+                let blended = always_transparent || is_partial_alpha(alpha);
+                let base = if blended { blend } else { steady };
                 // A feathering doodad beyond the water plane takes its pick's far twin
                 // (`sky_order::FAR_SIDE_BIAS`); an opaque draw settles by depth. A twin not
                 // built yet keeps the base until next frame.
-                let want = if far_side && blended {
-                    far_twins.far_of(base).unwrap_or(base)
-                } else {
-                    base
+                // One across the plane takes the copy clipped to its near half.
+                let want = match waterline.filter(|_| blended) {
+                    Some(clip) => far_twins.waterline_of(base, clip).unwrap_or(base),
+                    None if far_side && blended => far_twins.far_of(base).unwrap_or(base),
+                    None => base,
                 };
                 if mat.0 != *want {
                     mat.0 = want.clone();
@@ -405,31 +420,41 @@ pub(super) fn apply_model_visibility(
         .for_each_init(share, |queue, row| walk(queue, row));
     let bands = inputs.casts.bands();
     let static_key = (cam_pos, cam_fwd, inputs.view.farclip, bands);
-    let static_dirty = *last_static_key != Some(static_key)
-        || inputs.windows.is_changed()
+    let toggled = last_static_key.is_none_or(|(.., b)| b != bands)
         || inputs.debug.is_changed()
-        || inputs.projected.is_changed()
+        || inputs.projected.is_changed();
+    let static_dirty = toggled
+        || *last_static_key != Some(static_key)
+        || inputs.windows.is_changed()
         || inputs.claim.is_changed()
         || !changed_instances.is_empty();
+    // What changed on a body's batch is told once, so it is taken up whatever the camera did.
+    let mut named = owed;
+    named.extend(&moved_parked);
+    named.extend(&changed_fade_parts);
+    named.extend(&changed_base_model);
+    named.extend(removed_render_fade.read());
+    named.extend(removed_pending_appear.read());
     if static_dirty {
         *last_static_key = Some(static_key);
         parked_static
             .par_iter_mut()
-            .for_each_init(share, |queue, row| walk(queue, row));
-    } else {
+            .for_each_init(share, |queue, row| {
+                if toggled || placed(&row) {
+                    walk(queue, row);
+                }
+            });
+    }
+    if !toggled {
         // Each once, whatever named it: a batch handed over twice draws twice.
-        let mut named = owed;
-        named.extend(&moved_parked);
-        named.extend(&changed_fade_parts);
-        named.extend(&changed_base_model);
-        named.extend(removed_render_fade.read());
-        named.extend(removed_pending_appear.read());
         named.sort_unstable();
         named.dedup();
         let queue = &mut *shown.queue();
         for e in named {
             if let Ok(row) = parked_static.get_mut(e) {
-                walk(queue, row);
+                if !(static_dirty && placed(&row)) {
+                    walk(queue, row);
+                }
             }
         }
     }
@@ -486,105 +511,6 @@ pub(super) fn apply_model_visibility(
 /// (`0x821a20`) is `alpha < 0.99999`, so a fixed-point track sampled a hair under 1 stays opaque.
 pub fn is_partial_alpha(alpha: f32) -> bool {
     alpha < 0.99999
-}
-
-/// `WOW_VIS_TRACE=<label-substring>` prints the verdicts of every model part whose `WorldObject`
-/// label contains it (any case), [`VIS_TRACE_HZ`] times a second, with `bound=` in world space:
-///
-/// - `vis=Hidden`: [`apply_model_visibility`] said no.
-/// - `vis=Inherited inh=false`: an ancestor said no (the exterior-scene election, a transport).
-/// - `vis=Inherited inh=true view=false`: the view fill ([`crate::scene_draw`]) left it out, by its box
-///   or its model's cull.
-#[derive(Resource)]
-pub struct VisTrace {
-    needle: String,
-    next_at: f32,
-}
-
-/// Trace passes per second.
-const VIS_TRACE_HZ: f32 = 4.0;
-
-impl VisTrace {
-    /// `None` unless `WOW_VIS_TRACE` names a substring.
-    pub(crate) fn from_env() -> Option<Self> {
-        std::env::var("WOW_VIS_TRACE")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .map(|needle| Self {
-                needle: needle.to_ascii_lowercase(),
-                next_at: 0.0,
-            })
-    }
-}
-
-/// What the trace reads per submesh.
-type TracedModels<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static crate::interact::WorldObject,
-        &'static GlobalTransform,
-        &'static Visibility,
-        // A chain-only node (an anim host root) has no `ViewVisibility` but still traces.
-        Option<&'static ViewVisibility>,
-        Option<&'static Aabb>,
-        // A billboard card inherits nothing, so its `inh=true` means only "no parent".
-        Has<crate::billboard::BillboardCard>,
-    ),
->;
-
-/// Prints [`VisTrace`]; runs after the authority, so `vis` is this frame's and `view` last frame's.
-pub(super) fn trace_model_visibility(
-    time: Res<Time>,
-    trace: Option<ResMut<VisTrace>>,
-    cam: Query<&GlobalTransform, With<WorldCamera>>,
-    q: TracedModels,
-    scene: crate::scene_draw::SceneShown,
-) {
-    let Some(mut trace) = trace else { return };
-    let now = time.elapsed_secs();
-    if now < trace.next_at {
-        return;
-    }
-    trace.next_at = now + 1.0 / VIS_TRACE_HZ;
-    let cam_t = cam.iter().next();
-    let (cam_pos, cam_fwd) = cam_t.map_or((Vec3::ZERO, Vec3::Z), |t| {
-        (t.translation(), Vec3::from(t.forward()))
-    });
-    for (e, object, xf, vis, view, aabb, card) in &q {
-        if !object.label.to_ascii_lowercase().contains(&trace.needle) {
-            continue;
-        }
-        // The world-space bound the view fill tests.
-        let (centre, radius) = match aabb {
-            Some(a) => (
-                xf.transform_point(Vec3::from(a.center)),
-                Vec3::from(a.half_extents).length() * xf.affine().matrix3.x_axis.length(),
-            ),
-            None => (xf.translation(), f32::NAN),
-        };
-        let depth = (centre - cam_pos).dot(cam_fwd);
-        println!(
-            "VIS_TRACE {e} {label} vis={vis:?} inh={inh} view={view} card={card} \
-             origin=[{ox:.1},{oy:.1},{oz:.1}] \
-             bound=[{cx:.1},{cy:.1},{cz:.1}] r={radius:.1} depth={depth:.1} \
-             cam=[{px:.1},{py:.1},{pz:.1}]",
-            label = object.label,
-            inh = scene.shown(e),
-            // "-": a chain-only node, never drawn.
-            view = view.map_or("-".into(), |v| v.get().to_string()),
-            ox = xf.translation().x,
-            oy = xf.translation().y,
-            oz = xf.translation().z,
-            cx = centre.x,
-            cy = centre.y,
-            cz = centre.z,
-            px = cam_pos.x,
-            py = cam_pos.y,
-            pz = cam_pos.z,
-        );
-    }
 }
 
 #[cfg(test)]
@@ -953,9 +879,16 @@ mod tests {
 
     /// A steady doodad batch whose alpha sits below 1 (`BF2_OilSlick_02`, a constant 0.2) draws
     /// its blend twin at rest, as the reference's transparent pass takes it; at full alpha it
-    /// keeps the authored material.
+    /// keeps the authored material. So does a batch no fade writes, a spell effect's or a lit
+    /// interior prop's, by its [`crate::model_fade::AlphaTwin`].
     #[test]
     fn a_partial_alpha_batch_blends_at_rest() {
+        for fades in [true, false] {
+            partial_alpha_at_rest(fades);
+        }
+    }
+
+    fn partial_alpha_at_rest(fades: bool) {
         let mut app = App::new();
         app.init_resource::<DebugState>()
             .init_resource::<Time>()
@@ -998,7 +931,12 @@ mod tests {
                 MeshTag(0),
                 MeshMaterial3d(cutout.clone()),
                 crate::doodad_anim::MatAnim::new(constant(0.2), 0.0, true),
-                crate::model_fade::DoodadFade {
+            ))
+            .id();
+        if fades {
+            app.world_mut()
+                .entity_mut(part)
+                .insert(crate::model_fade::DoodadFade {
                     size: 1.0,
                     local_center: Vec3::ZERO,
                     sphere: None,
@@ -1006,9 +944,17 @@ mod tests {
                     cutout: cutout.clone(),
                     blend: blend.clone(),
                     always_transparent: false,
-                },
-            ))
-            .id();
+                });
+        } else {
+            app.world_mut()
+                .entity_mut(part)
+                .insert(crate::model_fade::AlphaTwin {
+                    steady: cutout.clone(),
+                    blend: blend.clone(),
+                    zfill: None,
+                    always_transparent: false,
+                });
+        }
         let material = |app: &App| {
             app.world()
                 .entity(part)
@@ -1679,5 +1625,210 @@ mod tests {
             .left();
         assert_eq!(left.len(), doodads.len(), "each, once");
         assert!(left.iter().all(|&(d, kept)| !kept && meshed(&app, d)));
+    }
+
+    /// Releases of a batch held undrawn until it parked, each as its writer leaves it.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Release {
+        /// `FadeMaterials::instance_alpha` rises: an aura's alpha.
+        Alpha,
+        /// `BaseModelPart::hidden` clears.
+        Flag,
+        /// A `RenderFade` held at 0 is dropped.
+        RampGone,
+        /// A `PendingAppearFade` is dropped.
+        PendingGone,
+        /// The alpha rises and the writer shows the batch itself, as the self fade does.
+        AlphaAndShown,
+    }
+
+    const RELEASES: [Release; 5] = [
+        Release::Alpha,
+        Release::Flag,
+        Release::RampGone,
+        Release::PendingGone,
+        Release::AlphaAndShown,
+    ];
+
+    /// A body with one batch that `how` holds, parked under a still camera.
+    fn parked_until(app: &mut App, how: Release) -> (Entity, Entity) {
+        let held = match how {
+            Release::Flag => Held::Flag,
+            _ => Held::Instance,
+        };
+        let (root, batch) = parked_batch(app, held);
+        let mut e = app.world_mut().entity_mut(batch);
+        match how {
+            Release::RampGone => {
+                e.insert(RenderFade {
+                    started: 0.0,
+                    duration: 1.0e6,
+                    from: 0.0,
+                    to: 0.0,
+                    curve: crate::model_fade::FadeCurve::Linear,
+                });
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+            }
+            Release::PendingGone => {
+                e.insert(PendingAppearFade {
+                    since: 0.0,
+                    arrived: 0.0,
+                });
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+            }
+            _ => {}
+        }
+        for _ in 0..40 {
+            app.update();
+        }
+        assert!(!meshed(app, batch), "{how:?}: still parked");
+        (root, batch)
+    }
+
+    fn let_go(app: &mut App, batch: Entity, how: Release) {
+        let mut e = app.world_mut().entity_mut(batch);
+        match how {
+            Release::Alpha | Release::AlphaAndShown => {
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+                if how == Release::AlphaAndShown {
+                    *e.get_mut::<Visibility>().unwrap() = Visibility::Inherited;
+                }
+            }
+            Release::Flag => e.get_mut::<BaseModelPart>().unwrap().hidden = false,
+            Release::RampGone => {
+                e.remove::<RenderFade>();
+            }
+            Release::PendingGone => {
+                e.remove::<PendingAppearFade>();
+            }
+        }
+    }
+
+    fn step(app: &mut App, moving: bool) {
+        if moving {
+            let world = app.world_mut();
+            let mut cameras = world.query_filtered::<&mut GlobalTransform, With<WorldCamera>>();
+            let mut camera = cameras.single_mut(world).unwrap();
+            let to = camera.translation() + Vec3::X * 0.1;
+            *camera = GlobalTransform::from_translation(to);
+        }
+        app.update();
+    }
+
+    /// The frame, from the release's own as 0, on which `batch` has its mesh and goes to the draws:
+    /// the camera moves on the first `moving` of them and then stands; `None` for never in 100.
+    fn drawn_on(app: &mut App, batch: Entity, moving: u32) -> Option<u32> {
+        (0..100).find(|&frame| {
+            step(app, frame < moving);
+            let mut parts = app
+                .world_mut()
+                .resource_mut::<crate::scene_draw::ShownParts>();
+            parts.left() == [(batch, true)] && meshed(app, batch)
+        })
+    }
+
+    /// A parked batch released on a frame the camera moves on draws that frame, as under a still one.
+    #[test]
+    fn a_parked_batch_released_as_the_camera_moves_draws_that_frame() {
+        let mut late = Vec::new();
+        for how in RELEASES {
+            for moving in [0, 1, 5] {
+                let mut app = parking_app();
+                let (_, batch) = parked_until(&mut app, how);
+                let_go(&mut app, batch, how);
+                let on = drawn_on(&mut app, batch, moving);
+                if on != Some(0) {
+                    late.push((how, moving, on));
+                }
+            }
+        }
+        assert!(late.is_empty(), "late or never: {late:?}");
+    }
+
+    /// One released while the culls left its body out draws on the frame the camera turns to it: the
+    /// park owes it to the walk of that frame. The rule alone: no player case of it is known.
+    #[test]
+    fn a_batch_released_out_of_view_draws_as_the_camera_turns_to_it() {
+        let mut late = Vec::new();
+        for how in RELEASES {
+            for moving in [0, 1, 5] {
+                let mut app = parking_app();
+                let (root, batch) = parked_until(&mut app, how);
+                turn(&mut app, root, Away::LeftOut, false);
+                step(&mut app, false);
+                let_go(&mut app, batch, how);
+                for _ in 0..3 {
+                    step(&mut app, false);
+                }
+                turn(&mut app, root, Away::LeftOut, true);
+                let on = drawn_on(&mut app, batch, moving);
+                if on != Some(0) {
+                    late.push((how, moving, on));
+                }
+            }
+        }
+        assert!(late.is_empty(), "late or never: {late:?}");
+    }
+
+    /// An aura's alpha back from 0 over a second (Dispersion's, 47585) while the camera moves on every
+    /// frame: the body draws from the first step on, our own that the camera follows and another's
+    /// that stands.
+    #[test]
+    fn a_body_back_from_an_alpha_of_zero_draws_while_the_camera_moves() {
+        for follows in [true, false] {
+            let mut app = parking_app();
+            let (_, batch) = parked_batch(&mut app, Held::Instance);
+            for frame in 1..=60 {
+                let mut e = app.world_mut().entity_mut(batch);
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = frame as f32 / 60.0;
+                if follows {
+                    let at = GlobalTransform::from_xyz(frame as f32 * 0.1, 0.0, 0.0);
+                    *e.get_mut::<GlobalTransform>().unwrap() = at;
+                }
+                step(&mut app, true);
+                assert!(meshed(&app, batch), "follows {follows}, frame {frame}");
+            }
+            assert_eq!(drawn_on(&mut app, batch, 0), Some(0), "follows {follows}");
+        }
+    }
+
+    /// A moving camera walks the placed batches and the body batches that changed, each once, and
+    /// passes over the other parked ones.
+    #[test]
+    fn a_moving_camera_walks_no_parked_body_batch_that_stands_still() {
+        const BODIES: usize = 50;
+        let mut app = parking_app();
+        let still: Vec<Entity> = (0..BODIES)
+            .map(|_| parked_batch(&mut app, Held::Instance).1)
+            .collect();
+        let doodad = ModelPart {
+            kind: ModelKind::Doodad,
+            blend: ModelBlend::Opaque,
+        };
+        let held = (
+            Visibility::Hidden,
+            super::super::park::ParkedMesh(Handle::default()),
+        );
+        let ahead = GlobalTransform::from_xyz(0.0, 0.0, -10.0);
+        let doodad = app.world_mut().spawn((doodad, held, ahead)).id();
+        let walked = |app: &mut App| {
+            step(app, true);
+            let mut parts = app
+                .world_mut()
+                .resource_mut::<crate::scene_draw::ShownParts>();
+            (parts.counts().walked, parts.left())
+        };
+        // Named as well as placed: it is new.
+        let (count, left) = walked(&mut app);
+        assert_eq!((count, left), (1, vec![(doodad, true)]), "the doodad, once");
+        // Named twice: it moved and its alpha rose.
+        let mut one = app.world_mut().entity_mut(still[0]);
+        one.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+        *one.get_mut::<GlobalTransform>().unwrap() = ahead;
+        let (count, mut left) = walked(&mut app);
+        left.sort_unstable();
+        let mut want = vec![(doodad, true), (still[0], true)];
+        want.sort_unstable();
+        assert_eq!((count, left), (2, want), "and the changed one, once");
     }
 }

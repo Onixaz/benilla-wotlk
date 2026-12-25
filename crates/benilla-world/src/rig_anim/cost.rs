@@ -14,11 +14,11 @@ pub(super) struct Work {
     pub(super) trees: usize,
     /// The nodes it placed under a root or on a bone.
     pub(super) parts: usize,
-    /// Those of `parts` on a parked rig's bones.
+    /// Those of `parts` on the bones of a rig out of the list.
     pub(super) trailing: usize,
     /// The rigs it posed.
     pub(super) posed: usize,
-    /// The parked rigs whose anchors it moved.
+    /// The rigs out of the list whose anchors it moved.
     pub(super) followed: usize,
 }
 
@@ -42,7 +42,7 @@ pub(super) struct Tally {
     pub(super) parts: (usize, usize),
     /// The rigs posed, of the listed (`0x821b4e`).
     pub(super) rigs: (usize, usize),
-    /// The parked rigs whose anchors followed their frame, of all parked; 12340 animates none.
+    /// The rigs out of the list whose anchors followed their frame, of all; 12340 animates none.
     pub(super) parked: (usize, usize),
     /// The nodes placed under models no cull listed.
     pub(super) left_out: usize,
@@ -124,7 +124,7 @@ impl Meter<'_, '_> {
             }
         }
         for (holder, rig, _, parked, _) in rigs {
-            if parked {
+            if parked || rig.unlinked {
                 tally.parked.1 += 1;
                 continue;
             }

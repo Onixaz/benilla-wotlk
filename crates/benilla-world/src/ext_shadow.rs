@@ -347,8 +347,11 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(light_exists)
                 .after(SimulationLightSystems::CheckLightVisibility),
         )
-        .add_systems(Last, check_no_cascade_layers)
         .add_observer(drop_gone_view);
+    // It only asserts, so a build without debug assertions has nothing to run.
+    if cfg!(debug_assertions) {
+        app.add_systems(Last, check_no_cascade_layers);
+    }
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.add_systems(
             bevy::render::Render,
@@ -383,7 +386,7 @@ fn light_exists(lights: Query<(), With<ShadowLight>>) -> bool {
 
 /// An opted-out view must share no render layer with a shadow-casting directional light:
 /// `bevy_pbr` 0.18.1 `prepare_lights` unwraps the view's cascade for every view the light's
-/// layers intersect. Cheap, and debug-only: our crates keep debug assertions on in dev tests.
+/// layers intersect. Registered only with debug assertions.
 fn check_no_cascade_layers(
     views: Query<(Entity, Option<&RenderLayers>), With<bevy::light::NoDirectionalLightCascades>>,
     lights: Query<(&DirectionalLight, Option<&RenderLayers>)>,

@@ -114,6 +114,18 @@ fn load_tile(asset_server: &AssetServer) -> impl Fn(&str) -> Handle<Image> + '_ 
 /// The synthetic slot's z, which tells it from a FrameXML one.
 const PROBE_SLOT_Z: u64 = u64::MAX / 2;
 
+/// `WOW_MM_PROBE`'s synthetic slot, which the dev build registers when the variable is set.
+pub(crate) fn probe_widget_systems(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        // Ahead of the draw that reads it.
+        probe_minimap_widget
+            .in_set(crate::game_loop::RenderStep::UiBatches)
+            .after(crate::ui_pass::OverlayClear)
+            .before(draw_minimap),
+    );
+}
+
 /// Under `WOW_MM_PROBE` alone, a synthetic minimap slot for a server-less capture
 /// ([`crate::capture`]), which has no FrameXML to publish one: a top-right square at zoom 3.
 /// It has no layer update either, so it keeps the body's facing as its own slot's facing.
@@ -123,9 +135,6 @@ fn probe_minimap_widget(
     player: Option<Res<Player>>,
     mut in_world: ResMut<MinimapInWorld>,
 ) {
-    if std::env::var("WOW_MM_PROBE").is_err() {
-        return;
-    }
     // No world entry runs server-less; the probe stands in for it (`0x5831c5`).
     in_world.0 = true;
     let facing = player.map_or(0.0, |p| p.facing().rem_euclid(std::f32::consts::TAU));
@@ -1645,11 +1654,6 @@ impl Plugin for MinimapPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    // The headless probe's synthetic widget, ahead of the draw that reads it.
-                    probe_minimap_widget
-                        .in_set(crate::game_loop::RenderStep::UiBatches)
-                        .after(crate::ui_pass::OverlayClear)
-                        .before(draw_minimap),
                     // Not in `LightingConsumeSet` though it reads `WowLighting`: at most one frame
                     // of late tint on a 140 px map, not worth a world API item.
                     // The draw, in the paint phase after the tick: it lends the `World` to its

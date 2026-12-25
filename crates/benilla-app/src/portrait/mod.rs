@@ -946,8 +946,7 @@ impl Plugin for PortraitPlugin {
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .before(bump_model_revision),
             )
-            // The test bake owns the booths when its env is set; the chain orders the shared
-            // camera, booth and image access.
+            // The chain orders the shared camera, booth and image access.
             .add_systems(
                 PostUpdate,
                 (
@@ -955,7 +954,6 @@ impl Plugin for PortraitPlugin {
                     // reference's own latency (an event queued into the reference's per-frame
                     // drain).
                     bump_model_revision,
-                    test_bake::sync_test_portraits,
                     sync_portraits,
                     // After the character pane's facing is read as its model frame renders.
                     sync_paperdoll.after(crate::ui_char::sync_char_booth),
@@ -1028,39 +1026,59 @@ impl Plugin for PortraitPlugin {
                     .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .after(booth::push_booth_pane_emitters),
-            )
-            // `WOW_CREATE_TEST`: the create-screen preview instrument.
-            .add_systems(
-                PostUpdate,
-                // An instrument with no 12340 counterpart that sets the preview as the create
-                // screen's calls do, ahead of the glue pane's read.
+            );
+    }
+}
+
+/// The booths' instruments, none with a 12340 counterpart: each when its variable is set, or
+/// `every` one for the slot census. The dev build alone registers them.
+pub(crate) fn instruments(app: &mut App, every: bool) {
+    let set = |k: &str| every || std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    // `WOW_PORTRAIT_TEST`: the test bake, which owns the booths while its variable is set
+    // ([`test_mode`]).
+    if set("WOW_PORTRAIT_TEST") {
+        app.add_systems(
+            PostUpdate,
+            test_bake::sync_test_portraits
+                .after(bump_model_revision)
+                .before(sync_portraits)
+                .in_set(ModelFrames)
+                .in_set(crate::game_loop::RenderStep::UiRender),
+        );
+    }
+    // `WOW_CREATE_TEST`: the create-screen preview.
+    if set("WOW_CREATE_TEST") {
+        app.add_systems(
+            PostUpdate,
+            (
+                // Sets the preview as the create screen's calls do, ahead of the glue pane's read.
                 glue_booth::drive_create_test
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .before(GluePreviewFeed),
-            )
-            .add_systems(
-                PostUpdate,
-                // The instrument's bake on screen, in the append lane after the drawn appenders and
-                // ahead of the warm quads.
+                // The bake on screen, in the append lane after the drawn appenders and ahead of the
+                // warm quads.
                 glue_booth::show_create_test
                     .after(crate::ui_models::compose_tiles)
                     .before(crate::pipe_warm::warm_ui_quad_lane)
                     .in_set(crate::ui_pass::UiQuadAppend),
-            )
-            // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: write a booth's target to disk.
-            .add_systems(
-                PostUpdate,
-                // An instrument with no 12340 counterpart: it reads the booths' draw.
-                test_bake::dump_booth_target.in_set(crate::game_loop::RenderStep::Read),
-            )
-            // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
-            .add_systems(
-                PostUpdate,
-                // An instrument with no 12340 counterpart: it reads the booths' pose.
-                log_booth_pose
-                    .before(test_bake::dump_booth_target)
-                    .in_set(crate::game_loop::RenderStep::Read),
-            );
+            ),
+        );
+    }
+    // `WOW_BOOTH_DUMP=<token>:<path>:<secs>`: writes a booth's target to disk.
+    if set("WOW_BOOTH_DUMP") {
+        app.add_systems(
+            PostUpdate,
+            test_bake::dump_booth_target.in_set(crate::game_loop::RenderStep::Read),
+        );
+    }
+    // `WOW_BOOTH_LOG=1`: the model half of the framing instrument.
+    if set("WOW_BOOTH_LOG") {
+        app.add_systems(
+            PostUpdate,
+            log_booth_pose
+                .before(test_bake::dump_booth_target)
+                .in_set(crate::game_loop::RenderStep::Read),
+        );
     }
 }
 
@@ -1286,7 +1304,10 @@ fn setup_booths(
 
 /// `true` while the `WOW_PORTRAIT_TEST` debug bake owns the booths (read once).
 fn test_mode(cached: &mut Option<bool>) -> bool {
-    *cached.get_or_insert_with(|| std::env::var("WOW_PORTRAIT_TEST").is_ok_and(|s| !s.is_empty()))
+    *cached.get_or_insert_with(|| {
+        crate::run_mode::dev_affordances()
+            && std::env::var("WOW_PORTRAIT_TEST").is_ok_and(|s| !s.is_empty())
+    })
 }
 
 /// benilla's `UNIT_MODEL_CHANGED` for the producers that are not a change of dress; a body pane

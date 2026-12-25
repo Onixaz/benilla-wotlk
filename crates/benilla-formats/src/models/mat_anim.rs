@@ -1,8 +1,8 @@
 //! The material-alpha bake: each M2 batch's colour-alpha and transparency-weight tracks as loops
 //! the runtime samples per instance, one per sequence. The reference's per-batch alpha is
 //! `instanceAlpha × colors[colorIndex].alpha × transparency[transLookup[idx]].weight`, both tracks
-//! evaluated every frame; `A ≤ 0` skips the batch before its blend mode is read, and an opaque
-//! batch with `0 < A < 1` draws blended.
+//! evaluated every frame; `A < 0.0001` skips the batch before its blend mode is read, and an opaque
+//! batch with `A < 0.99999` draws blended.
 
 use benilla_m2::{M2ScalarTrack, M2Vec3Track};
 
@@ -26,6 +26,15 @@ impl KeyAnim<[f32; 3]> {
     pub fn sample(&self, elapsed: f32) -> [f32; 3] {
         self.sample_or(elapsed, [1.0, 1.0, 1.0])
     }
+}
+
+/// The least alpha a batch draws at: the reference skips one below it before its blend mode is read
+/// (`0x9e8cd0`, tested at `0x821ef0`).
+pub const MIN_BATCH_ALPHA: f32 = 1.0e-4;
+
+/// Whether a batch of whole alpha `alpha` draws at all ([`MIN_BATCH_ALPHA`]).
+pub fn batch_draws(alpha: f32) -> bool {
+    alpha >= MIN_BATCH_ALPHA
 }
 
 /// A batch's two alpha factors in one sequence, multiplied at sample time; an absent factor is 1
@@ -61,15 +70,51 @@ impl AlphaSeq {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlphaAnim {
     per_seq: Vec<AlphaSeq>,
+    /// [`Self::material_alpha`].
+    material: Option<f32>,
 }
 
 impl AlphaAnim {
     /// `None` when no sequence animates either factor, the common case.
     pub fn new(per_seq: Vec<AlphaSeq>) -> Option<Self> {
-        per_seq
-            .iter()
-            .any(|s| !s.is_empty())
-            .then_some(Self { per_seq })
+        per_seq.iter().any(|s| !s.is_empty()).then_some(Self {
+            per_seq,
+            material: None,
+        })
+    }
+
+    /// The same loops, their material holding them where they never change.
+    pub fn in_material(self) -> Self {
+        let value = |s: &AlphaSeq| {
+            let of = |a: &Option<ScalarAnim>| match a {
+                None => Some(1.0),
+                Some(a) if a.period == 0.0 && a.keys.len() == 1 => Some(a.keys[0].1),
+                Some(_) => None,
+            };
+            Some(of(&s.color)? * of(&s.weight)?)
+        };
+        let first = self.per_seq.first().and_then(value);
+        let same = self.per_seq.iter().all(|s| value(s) == first);
+        Self {
+            material: first.filter(|_| same),
+            ..self
+        }
+    }
+
+    /// The one alpha every sequence holds, which the batch's material carries as a float where the
+    /// tag has 64 steps (the reference passes a float, `0x82031f`); `None` leaves it to the tag.
+    pub fn material_alpha(&self) -> Option<f32> {
+        self.material
+    }
+
+    /// What a sampled `alpha` leaves the instance's to be scaled by: 1 for a batch whose material
+    /// holds it.
+    pub fn instance_factor(&self, alpha: f32) -> f32 {
+        if self.material.is_some() {
+            1.0
+        } else {
+            alpha
+        }
     }
 
     /// This batch's factors in slot `seq`, slot 0 when unknown or out of range.
@@ -93,13 +138,13 @@ impl AlphaAnim {
         &self.per_seq
     }
 
-    /// Whether any sequence can drive the alpha to zero, culling the batch.
+    /// Whether any sequence can cull the batch.
     pub fn ever_hides(&self) -> bool {
         self.per_seq.iter().any(|s| {
             [s.color.as_ref(), s.weight.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|a| a.keys.iter().any(|&(_, v)| v <= 0.0))
+                .any(|a| a.keys.iter().any(|&(_, v)| !batch_draws(v)))
         })
     }
 }
@@ -151,6 +196,41 @@ pub(super) fn bake_rgb_seqs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A constant alpha of 1/255 reaches the draw as itself, where the tag's 64 steps round it to
+    /// four times that; one that differs between sequences, or moves, stays the tag's.
+    #[test]
+    fn a_constant_alpha_goes_to_the_material_whole() {
+        let hold = |v: f32| ScalarAnim {
+            period: 0.0,
+            step: true,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, v)],
+        };
+        let seq = |c: f32, w: f32| AlphaSeq {
+            color: Some(hold(c)),
+            weight: Some(hold(w)),
+        };
+        let anim = |seqs: Vec<AlphaSeq>| AlphaAnim::new(seqs).unwrap().in_material();
+        let faint = anim(vec![seq(1.0, 1.0 / 255.0), seq(1.0 / 255.0, 1.0)]);
+        assert_eq!(faint.material_alpha(), Some(1.0 / 255.0));
+        let own = faint.sample(Some(1), 0.0, 0.0);
+        assert_eq!((own, faint.instance_factor(own)), (1.0 / 255.0, 1.0));
+
+        let differs = anim(vec![seq(1.0, 0.5), seq(1.0, 0.25)]);
+        assert_eq!(differs.material_alpha(), None);
+        assert_eq!(differs.instance_factor(0.25), 0.25);
+        let moves = anim(vec![AlphaSeq {
+            color: None,
+            weight: Some(ScalarAnim {
+                period: 1.0,
+                keys: vec![(0.0, 0.5), (0.5, 0.25)],
+                ..hold(0.0)
+            }),
+        }]);
+        assert_eq!(moves.material_alpha(), None);
+    }
 
     /// The Stormwind mage portal's shimmer is transparency weight, 3 of its 4 tracks time-varying.
     #[test]

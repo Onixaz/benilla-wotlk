@@ -62,7 +62,8 @@ fn apply_global_sequences(
 ) {
     let now = time.elapsed_secs_f64();
     drives.par_iter_mut().for_each(|(mut drive, rig, parked)| {
-        let Some(t) = drive_cursor(&mut drive, now, parked) else {
+        let held = parked || rig.as_ref().is_some_and(|r| r.unlinked);
+        let Some(t) = drive_cursor(&mut drive, now, held) else {
             return;
         };
         let Some(mut rig) = rig else { return };

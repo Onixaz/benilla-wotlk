@@ -31,7 +31,8 @@ struct ModelParams {
     // w = 1. Zero elsewhere.
     wmo_unified: vec4<f32>,
     // An M2 batch's pixel combiner (`wow_combine`): x = its shader code + 1, 0 for the one-stage
-    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set.
+    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set; z = 1 less
+    // the batch's constant alpha.
     combiner: vec4<f32>,
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
@@ -54,19 +55,10 @@ struct WowLight {
     light_spec: vec4<f32>,    // terrain's specular (w = its shininess); unread here
     fog_color: vec4<f32>,     // rgb row-7 fog (gamma); w = enable (>0.5)
     fog_params: vec4<f32>,    // x = start, y = end, z = shadow cutoff, w = farclip wall
-    // Rows 6-12: the reference's `Model2.bls` order-2 SH probe of the scene light at intensity 1:
-    // ambient DC in the c10 `.w` lanes, the sun's bands in c10.xyz, c13 and c16.xyz. Every sun band
-    // is linear in the committed colour, so all scale by the intensity (never I²).
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    // xyz = the c16 quadratic band (x²−y²) per channel; w = mode 5.
-    sh_c16: vec4<f32>,
+    _unused: array<vec4<f32>, 6>, // rows 6-11
+    shadow_mode: vec4<f32>,       // row 12: w = shadow mode 5
     _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches, unread here
-    // x = the SIDN night fraction (1 overnight, 0 by day); yzw = the sun's SH DC at intensity 1.
+    // x = the SIDN night fraction (1 overnight, 0 by day).
     grade: vec4<f32>,
     // Rows 18-19: the interior fog, the 4 s camera-in-WMO MFOG crossfade (the scene fog outdoors).
     wmo_fog_color: vec4<f32>,    // rgb interior fog (gamma); w = enable (mirrors fog_color.w)
@@ -75,9 +67,10 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
-    // shader declares this tail; the other shaders bind the same buffer by its prefix.
-    prop_probes: array<vec4<f32>, 57344>,
+    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, the direct
+    // colour and the unit vector toward the light. Only this shader declares this tail; the other
+    // shaders bind the same buffer by its prefix.
+    prop_probes: array<vec4<f32>, 24576>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
     // the rig's own origin.
@@ -179,9 +172,11 @@ fn casts(instance_index: u32) -> bool {
     if ((markers & 8u) == 0u && m.model_flags.y < 0.5) {
         return false;
     }
-    // The tag's fade payload, bits 0-5 (0 untagged, opaque).
+    // The tag's fade payload, bits 0-5 (0 untagged, opaque), times the constant alpha the material
+    // holds.
     let fade_tag = mesh_functions::get_tag(instance_index) & 0x3fu;
-    return fade_tag == 0u || f32(fade_tag) / 63.0 >= CASTER_ALPHA_MIN;
+    let fade = select(f32(fade_tag) / 63.0, 1.0, fade_tag == 0u);
+    return fade * (1.0 - m.combiner.z) >= CASTER_ALPHA_MIN;
 }
 
 @vertex

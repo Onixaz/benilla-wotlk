@@ -627,11 +627,9 @@ impl Plugin for GameLoopPlugin {
         }
         for handler in IdleHandler::ALL {
             let mut schedule = Schedule::new(IdleWork(handler));
-            // The movement's work keeps the parallel width it had in `Update`; every other
-            // handler's is a few systems in a row.
-            if handler != IdleHandler::Movement {
-                schedule.set_executor_kind(ExecutorKind::SingleThreaded);
-            }
+            // One handler's work after another, as 12340 runs it; the systems hold too little each
+            // to pay for handing them to the pool.
+            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
             app.add_schedule(schedule);
         }
         // The in-world gate runs in the handlers that move our player as it does in `Update`.

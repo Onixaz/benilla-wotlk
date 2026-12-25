@@ -82,18 +82,17 @@ pub fn entity_facets(
         if e.flags & SOLID == 0 {
             break;
         }
-        if visited.has(Arc::as_ptr(e)) || e.flags & SKIPPED != 0 {
+        if e.flags & SKIPPED != 0 {
             continue;
         }
         if let Some(c) = layer.collision(e.guid, e.param, flags) {
-            if overlaps(query, &c.bounds) {
+            if overlaps(query, &c.bounds) && visited.meet(Arc::as_ptr(e)) {
                 let start = facets.len();
                 model_facets(&c.model, query, &c.matrix, facets);
                 ids.resize(start, 0);
                 ids.resize(facets.len(), c.id);
             }
         }
-        visited.stamp(Arc::as_ptr(e));
     }
 }
 

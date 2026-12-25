@@ -480,9 +480,13 @@ impl Plugin for PlayerUiPlugin {
                         .after(crate::cinematic::FadeLayer)
                         .in_set(crate::game_loop::RenderStep::Layers),
                 ),
-            )
-            .add_systems(Last, count_material_events);
+            );
     }
+}
+
+/// The dev build's `[ui-mat]` lines, registered when `WOW_UI_COST=1`.
+pub(crate) fn cost_systems(app: &mut App) {
+    app.add_systems(Last, count_material_events);
 }
 
 /// The full-window player-UI camera: the world, then the quads, then the gamma decode.
@@ -658,10 +662,6 @@ fn count_material_events(
     server: Res<AssetServer>,
     mut named: Local<u32>,
 ) {
-    if !crate::ui_script::extract::ui_cost_enabled() {
-        events.clear();
-        return;
-    }
     let (mut added, mut modified, mut unused) = (0usize, 0usize, 0usize);
     for event in events.read() {
         match event {

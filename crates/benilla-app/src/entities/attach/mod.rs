@@ -532,15 +532,14 @@ pub(super) fn attach_entity_visuals(
             };
             let emitters = dm.map(|d| d.emitters.as_slice()).unwrap_or_default();
             let model_lights = dm.map(|d| d.lights.as_slice()).unwrap_or_default();
-            // The model-local interior fold point; the classifier applies the entity scale.
+            // Model-local; the classifier applies the entity scale.
             let bake_center = dm.map(|d| d.bake_center_local).unwrap_or(Vec3::ZERO);
             // One ground-shade state per object (the reference's `[obj+0xe0]`), the same 2.5/0.5
             // MCSH chase for every kind; `insert_if_new` so a rebuild keeps the ramped state.
             commands
                 .entity(entity)
                 .insert_if_new(benilla_world::entity_shade::GroundShade::default());
-            // Held items share the body's interior verdict (the reference aliases the wearer's
-            // collector into each item), so they fold at the body's centre.
+            // A GameObject's attach point ([`benilla_world::interior::ContainmentAttach`]).
             commands
                 .entity(entity)
                 .insert(benilla_world::interior::BodyBakeCenter(bake_center));
@@ -850,7 +849,6 @@ pub(super) fn attach_entity_visuals(
                 inst_slot,
                 rigged: skin.is_some(),
                 anchors: card_anchors,
-                bake_center,
                 idle_aabb,
                 now,
                 // A fresh visual fades in when `0x716650` holds; a rebuild (`Reattached`: a mount

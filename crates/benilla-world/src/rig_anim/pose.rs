@@ -40,10 +40,11 @@ pub struct RigPose {
     /// `locals` changed since the last animate; starts raised so the bind pose is written.
     pub pose_dirty: bool,
     /// The frame the last animate posed the bones from: a moved one re-poses the skin even when
-    /// `pose_dirty` is clear. `None` while no animate reaches the model: made since, or parked.
+    /// `pose_dirty` is clear. `None` while no animate reaches the model: made since, unlinked or parked.
     pub(crate) last_root: Option<Affine3A>,
-    /// The camera's forward, right and up the billboard bones last faced.
-    pub(super) faced: Option<(Vec3, Vec3, Vec3)>,
+    /// Out of the scene's animate list: no frame pass poses it (`0x821a20` walks linked models
+    /// only), whether or not it has parked.
+    pub(crate) unlinked: bool,
 }
 
 impl RigPose {
@@ -74,7 +75,7 @@ impl RigPose {
             anchors: Vec::new(),
             pose_dirty: true,
             last_root: None,
-            faced: None,
+            unlinked: false,
         };
         rig.compose();
         rig
@@ -107,6 +108,17 @@ impl RigPose {
                 ),
                 None => parent,
             } * local;
+        }
+    }
+
+    /// Take the rig off the frame's pose passes, or back on with its pose due.
+    pub fn set_unlinked(rig: &mut Mut<Self>, unlinked: bool) {
+        if rig.unlinked != unlinked {
+            let rig = rig.bypass_change_detection();
+            rig.unlinked = unlinked;
+            rig.pose_dirty |= !unlinked;
+            // No animate reaches it now, so nothing it posed answers for a key (`0x830ddf`).
+            rig.last_root = None;
         }
     }
 
@@ -321,6 +333,9 @@ fn pose_rigs<F: bevy::ecs::query::QueryFilter>(step: Option<f32>, rigs: &mut Que
     // Parallel: a rig reads shared clips and writes only its own pose.
     rigs.par_iter_mut()
         .for_each(|(player, anims, mut rig, key_bones)| {
+            if rig.unlinked {
+                return;
+            }
             pose_one(step, player, anims, &mut rig, key_bones);
         });
 }

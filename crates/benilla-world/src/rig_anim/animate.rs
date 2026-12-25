@@ -5,7 +5,7 @@
 //! (`0x81ce70`, `0x821b21`), and a model's own animate reaches the models attached to it
 //! (`0x82e550` at `0x830956`), once a frame by the scene's stamp (`0x82f10d`). Here every worker of
 //! the pool takes a share, as a model reads no other but the one it hangs on: the trees whose root
-//! moved are placed first, then the due rigs by how many bones their frame hangs from, each
+//! moved are placed first, then the listed rigs by how many bones their frame hangs from, each
 //! step joined before the next, so a parent stands before what hangs on it and no node is written
 //! twice.
 
@@ -183,9 +183,9 @@ impl Pass<'_, '_, '_> {
 
     /// Poses `holder`'s bones on its frame: the chain, the rows, the anchors and what hangs on
     /// them. 12340 animates only the models its culls listed (`0x821b6e`, unlinked at `0x823f5c`)
-    /// and sets a left-out one's place alone (`0x79358a`); a parked one here keeps its pose and
-    /// rows alike, but its anchors follow the frame, since the sounds, picks and names on them read
-    /// where they stand.
+    /// and sets one it does not list only its place (`0x79358a`); a `held` one here keeps its pose
+    /// and rows alike, but its anchors follow the frame, since the sounds, picks and names on them
+    /// read where they stand.
     ///
     /// # Safety
     /// The rig's frame may not be written, and no other task may pose this rig, during the call.
@@ -194,18 +194,11 @@ impl Pass<'_, '_, '_> {
         holder: Entity,
         rig: &mut RigPose,
         skin: Option<&RigSkin>,
-        parked: bool,
+        held: bool,
         lane: &mut Lane,
     ) {
         let frame = self.frame(rig.joints_root);
-        let place = frame.map(|f| f.affine());
-        let posed = rig.pose_dirty && !parked;
-        let turned = rig.has_billboard && rig.faced != self.cam;
-        // A model whose pose, place and view stand is left as it is, where 12340 animates every
-        // listed one (`0x82f0f0` at `0x821b4e`): the result is the one it holds.
-        if !parked && !posed && !turned && rig.last_root == place {
-            return;
-        }
+        let posed = rig.pose_dirty && !held;
         if posed {
             rig.compose();
             rig.pose_dirty = false;
@@ -213,9 +206,8 @@ impl Pass<'_, '_, '_> {
         let Some(frame) = frame else { return };
         let before = lane.work.parts;
         let mut worlds = None;
-        if !parked {
-            rig.last_root = place;
-            rig.faced = self.cam;
+        if !held {
+            rig.last_root = Some(frame.affine());
             if skin.is_some() || rig.has_special {
                 worlds = Some(compose_worlds_from(
                     rig,
@@ -264,7 +256,7 @@ impl Pass<'_, '_, '_> {
                 unsafe { self.tree(children, world, lane) };
             }
         }
-        if parked {
+        if held {
             lane.work.followed += 1;
             lane.work.trailing += lane.work.parts - before;
         } else {
@@ -321,12 +313,11 @@ fn once(list: &mut Vec<Entity>) {
     list.dedup();
 }
 
-/// Poses the scene's models: the trees whose root moved, then every rig whose pose, frame or view
-/// changed, parents first.
+/// Poses the scene's models: the trees whose root moved, then every listed rig (`0x821b6e`),
+/// parents first.
 pub(super) fn animate_models(
     mut scene: Animate,
     mut moved: ResMut<MovedModels>,
-    mut woken: RemovedComponents<AnimParked>,
     ticks: SystemChangeTick,
     mut animated: ResMut<Animated>,
     mut meter: Meter,
@@ -366,7 +357,7 @@ pub(super) fn animate_models(
     });
     rigs.par_iter_mut()
         .for_each(|(holder, mut rig, skin, parked, rider)| {
-            if parked || !(rig.pose_dirty || rig.has_billboard && rig.faced != cam) {
+            if parked || rig.unlinked {
                 return;
             }
             let lane = &mut *lanes.borrow_local_mut();
@@ -376,11 +367,9 @@ pub(super) fn animate_models(
             }
             // SAFETY: the query hands out each rig once, and only nodes under an anchor are
             // written, which no frame of this step is.
-            unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), parked, lane) };
+            unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), false, lane) };
         });
     due.append(&mut moved.rigs);
-    // A rig listed again takes the place and view it missed while parked.
-    due.extend(woken.read());
     for step in 0.. {
         for lane in lanes.iter_mut() {
             due.append(&mut lane.found);
@@ -397,12 +386,15 @@ pub(super) fn animate_models(
             else {
                 return;
             };
+            let held = parked || rig.unlinked;
             match pass.depth(rig.joints_root).cmp(&step) {
                 std::cmp::Ordering::Less => {}
+                // Posed above: once a frame, as by the scene's stamp (`0x82f10d`).
+                std::cmp::Ordering::Equal if step == 0 && !held => {}
                 // SAFETY: this step reads frames under `step` anchors and writes only nodes under
                 // one more.
                 std::cmp::Ordering::Equal => unsafe {
-                    pass.rig(holder, &mut rig, skin.filter(|_| !rider), parked, lane);
+                    pass.rig(holder, &mut rig, skin.filter(|_| !rider), held, lane);
                 },
                 std::cmp::Ordering::Greater => lane.found.push(holder),
             }
@@ -505,8 +497,9 @@ impl PaneAnimate<'_, '_> {
                 {
                     pose_one(None, &player, anims, &mut rig, keys);
                 }
+                let held = parked || rig.unlinked;
                 // SAFETY: as above.
-                unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), parked, lane) };
+                unsafe { pass.rig(holder, &mut rig, skin.filter(|_| !rider), held, lane) };
             }
         }
         write_rows(lane, palettes, |holder| rigs.get(holder).ok()?.2);
@@ -1215,17 +1208,20 @@ mod tests {
             (app, m, behind)
         };
         // The rider's tree: the mount and its part, the saddle and the seat, the hand and the
-        // weapon, the weapon's anchor and the effect.
+        // weapon, the weapon's anchor and the effect. A still one's rigs are posed all the same,
+        // each seating its anchor, and nothing past an anchor that did not move is placed.
         let still = Tally {
             roots: (0, 2),
-            parts: (0, 8),
-            rigs: (0, 3),
+            parts: (3, 8),
+            rigs: (3, 3),
             parked: (0, 1),
             left_out: 0,
             threads: 0,
         };
         let (mut app, ..) = scene();
-        assert_eq!(counted(&mut app, |_| {}), still, "still");
+        let mut got = counted(&mut app, |_| {});
+        got.threads = 0;
+        assert_eq!(got, still, "still");
 
         let (mut app, m, _) = scene();
         let mut got = counted(&mut app, |app| step_x(app, m.rider, 1.0));
@@ -1234,7 +1230,6 @@ mod tests {
         let moved = Tally {
             roots: (1, 2),
             parts: (8, 8),
-            rigs: (3, 3),
             ..still
         };
         assert_eq!(got, moved, "a listed one moved");
@@ -1250,16 +1245,47 @@ mod tests {
         };
         assert_eq!(got, trailed, "a left-out one moved");
 
-        // The hand's bone turns: its anchor, the weapon, the weapon's anchor and the effect.
+        // The hand's bone turns: the three anchors, the weapon and the effect.
         let (mut app, m, _) = scene();
         let mut got = counted(&mut app, |app| turn(app, m.rider, 0, 0.3));
         got.threads = 0;
         let turned = Tally {
-            parts: (4, 8),
-            rigs: (2, 3),
+            parts: (5, 8),
             ..still
         };
         assert_eq!(got, turned, "a bone turned");
+    }
+
+    /// A model the culls left out holds its pose from that frame on (`0x823f10`), ahead of the park
+    /// marker, while what hangs on its bones follows its place; listed again, it takes the pose due.
+    #[test]
+    fn an_unlinked_rig_holds_its_pose_and_its_anchors_follow() {
+        let mut app = app();
+        let sk = skeleton(vec![joint(-1, Vec3::Y), joint(0, Vec3::X)]);
+        let unit = app.world_mut().spawn((SceneMover, at(0.0, 0.0, 0.0))).id();
+        let hand = rig(&mut app, unit, unit, &sk, &[1])[0];
+        app.update();
+        let link = |app: &mut App, unlinked: bool| {
+            let mut entity = app.world_mut().entity_mut(unit);
+            RigPose::set_unlinked(&mut entity.get_mut::<RigPose>().unwrap(), unlinked);
+        };
+        let held = global(&app, hand).translation();
+        link(&mut app, true);
+        turn(&mut app, unit, 0, 0.5);
+        step_x(&mut app, unit, 2.0);
+        app.update();
+        let followed = global(&app, hand).translation();
+        assert!(
+            (followed - held - Vec3::X * 2.0).length() < 1e-4,
+            "the held pose at the new place: {followed}"
+        );
+        let last = |app: &App| app.world().get::<RigPose>(unit).unwrap().last_root;
+        assert!(last(&app).is_none(), "no animate answers for a key");
+        link(&mut app, false);
+        app.update();
+        let posed = global(&app, hand).translation();
+        assert!((posed - followed).length() > 0.1, "the pose due: {posed}");
+        assert!(last(&app).is_some());
     }
 
     /// A rig with nothing hung on its bones and one drawn in its wearer's frame are posed like any

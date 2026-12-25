@@ -631,16 +631,17 @@ pub fn apply_render_fade(
         };
         // The batch's animated factor multiplies in (`A = instanceAlpha × colourAlpha × weight`),
         // or death-only geometry shows through the ramp.
-        let alpha = fade.alpha_at(t) * anim.map_or(1.0, |a| a.current);
+        let ramp = fade.alpha_at(t);
+        let alpha = ramp * anim.map_or(1.0, |a| a.current);
         // `with_alpha` keeps the ground shade and never writes the untagged, opaque `0`.
-        let bits = crate::mesh_tag::with_alpha(tag.0, alpha);
+        let bits = crate::mesh_tag::with_alpha(tag.0, ramp * anim.map_or(1.0, |a| a.factor));
         if tag.0 != bits {
             tag.0 = bits;
         }
         // The cutout ignores `α`; a part without `FadeMaterials` still ramps, never hanging hidden.
         if let Some(fm) = fm {
             let want = crate::model_render::far_resolved(
-                fm.material_for(lit, alpha < 1.0),
+                fm.material_for(lit, crate::model_render::is_partial_alpha(alpha)),
                 far_side,
                 &far_twins,
             );
@@ -803,6 +804,22 @@ pub struct FadeMaterials {
     pub instance_alpha: f32,
 }
 
+/// The materials of a batch no fade writes, whose own alpha can be partial: a spell effect's or a
+/// lit interior prop's, drawn through its blend twin while that alpha is under 0.99999
+/// (`0x821f52`-`0x821f68`). The visibility authority picks; a part with [`FadeMaterials`] or
+/// [`DoodadFade`] picks from those instead.
+#[derive(Component, Clone)]
+// Sparse: a handful of batches carry it, and a column would split their tables.
+#[component(storage = "SparseSet")]
+pub struct AlphaTwin {
+    pub steady: Handle<WowModelMaterial>,
+    pub blend: Handle<WowModelMaterial>,
+    /// The depth-prime twin, as [`FadeMaterials::zfill`].
+    pub zfill: Option<Handle<WowModelMaterial>>,
+    /// As [`FadeMaterials::always_transparent`].
+    pub always_transparent: bool,
+}
+
 impl FadeMaterials {
     /// The law's blend twin while `feathering`, its steady material otherwise; the one place the
     /// two compose, so every fade writer agrees whichever runs last.
@@ -834,8 +851,7 @@ impl FadeMaterials {
 
 /// The materials a spawning batch fades through. `blend: None` means it cannot feather (a
 /// WMO-display batch), the one reason to spawn opaque during the unit's ramp. A multiply batch
-/// (Mod, Mod2x) passes its steady self: its blend reads no alpha, so `wow_model.wgsl` lerps its
-/// colour toward the blend identity by the tag alpha, as the reference's preset 5 does.
+/// (Mod, Mod2x) passes its steady self: neither its blend nor its program reads the alpha.
 pub struct FadeSet<'a> {
     pub steady: &'a Handle<WowModelMaterial>,
     pub blend: Option<&'a Handle<WowModelMaterial>>,
@@ -1313,7 +1329,6 @@ mod tests {
         // Bake-capable but not yet resolved indoors, as a part spawns: the exterior pair.
         let kind = InteriorKind::Bake {
             material: bake.clone(),
-            center: Vec3::ZERO,
         };
         let unresolved = InteriorLit::new(kind.clone(), cutout.clone());
         assert_eq!(*fm.material_for(Some(&unresolved), true), blend);

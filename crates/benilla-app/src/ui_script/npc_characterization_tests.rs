@@ -256,13 +256,24 @@ fn the_instance_boot_fires_from_its_handler_with_the_deadline_set() {
     );
 }
 
+/// Our player logged in, the spirit healer's wave clock held at the login.
+fn spirit_rig() -> Option<Rig> {
+    use benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
+    let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)])?;
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_dialog_verbs::AreaSpiritHealer>()
+        .test_now = Some(rig.injected);
+    Some(rig)
+}
+
 /// `SMSG_AREA_SPIRIT_HEALER_TIME` runs the healer poll first (`0x524b10` -> `0x524010`), so a guide streamed in the same frame is adopted before the time is matched; the held healer's positive time arms the wave and fires `AREA_SPIRIT_HEALER_IN_RANGE` with `GetAreaSpiritHealerTime` reading it (`0x516b90`).
 #[test]
 fn the_spirit_healer_time_polls_first_and_fires_in_range() {
     use benilla_protocol::field::{
         FIELD_PLAYER_FLAGS, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS,
     };
-    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)]) else {
+    let Some(mut rig) = spirit_rig() else {
         return;
     };
     let guide = || {
@@ -294,12 +305,16 @@ fn the_spirit_healer_time_polls_first_and_fires_in_range() {
         pin(&seen, events, verbs),
         ["AREA_SPIRIT_HEALER_IN_RANGE | spirittime=30"]
     );
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_dialog_verbs::AreaSpiritHealer>()
+        .test_now = Some(rig.injected + std::time::Duration::from_millis(501));
     // Alive again: the frame's poll drops the healer, its cancel firing while the wave still
     // reads (`0x523eea` before `0x523efa` zeroes it), and the clock reads 0 after.
     let seen = rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0)])], 2);
     assert_eq!(
         pin(&seen, events, verbs),
-        ["AREA_SPIRIT_HEALER_OUT_OF_RANGE | spirittime=30"]
+        ["AREA_SPIRIT_HEALER_OUT_OF_RANGE | spirittime=29"]
     );
     assert_eq!(rig.live_now().line(verbs), "NOW | spirittime=0");
 }
@@ -309,7 +324,7 @@ fn armed_ghost() -> Option<Rig> {
     use benilla_protocol::field::{
         FIELD_PLAYER_FLAGS, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS,
     };
-    let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)])?;
+    let mut rig = spirit_rig()?;
     let seen = rig.packets(
         vec![
             npc_with(

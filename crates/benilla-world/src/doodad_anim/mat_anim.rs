@@ -5,6 +5,9 @@ use bevy::prelude::*;
 
 use benilla_assets::ModelAnimations;
 
+#[cfg(feature = "dev")]
+pub(crate) mod probe;
+
 /// Per-submesh animated material alpha: the batch's per-sequence colour-alpha and weight loops,
 /// sampled into [`Self::current`]. The visibility authority multiplies that with the instance
 /// alpha into the render-alpha `MeshTag` and skips the batch below the reference's 0.0001 floor
@@ -40,8 +43,14 @@ pub struct MatAnim {
     /// The gseq attach anchor (secs, shared clock), stamped by the first [`sample_mat_anim`] pass:
     /// the reference snapshots the scene clock once per instance at attach (model `+0x68`).
     gseq_attach: Option<f64>,
-    /// The last sampled combined factor (colour-alpha × weight), read by the visibility authority.
+    /// The last sampled combined factor, colour-alpha × weight: the batch's whole own alpha, which
+    /// culls it and picks the pass it draws in.
     pub current: f32,
+    /// What [`Self::current`] scales the instance's alpha by in the `MeshTag`
+    /// ([`benilla_formats::AlphaAnim::instance_factor`]).
+    pub factor: f32,
+    /// The unit lane drew the batch through its blend twin for [`Self::current`] last frame.
+    pub blended: bool,
 }
 
 impl MatAnim {
@@ -53,6 +62,7 @@ impl MatAnim {
         // Seed at both clocks' 0: nothing is armed, and the gseq cursor opens at its anchor.
         let current = anim.sample(None, 0.0, 0.0);
         Self {
+            factor: anim.instance_factor(current),
             anim,
             host: None,
             seq: None,
@@ -63,6 +73,7 @@ impl MatAnim {
             doodad_lane: false,
             gseq_attach: None,
             current,
+            blended: false,
         }
     }
 
@@ -76,8 +87,14 @@ impl MatAnim {
         let mut m = Self::new(anim, now, false);
         m.drives_tag = true;
         m.seq = seq;
-        m.current = m.anim.sample(seq, 0.0, 0.0);
+        m.set(m.anim.sample(seq, 0.0, 0.0));
         m
+    }
+
+    /// Take a new sample.
+    fn set(&mut self, current: f32) {
+        self.current = current;
+        self.factor = self.anim.instance_factor(current);
     }
 
     /// Read the sequence and clock from `host`'s live `AnimationPlayer` each frame, for an effect
@@ -145,11 +162,17 @@ pub fn playing_seq(player: &AnimationPlayer, anims: &ModelAnimations) -> Option<
 }
 
 /// Sample every instance: a hosted one on its host's sequence and clip clock, a pinned one on its
-/// spawn clock; frozen ones keep their t = 0 sample. Hidden instances sample too, as the reference
-/// evaluates the tracks every frame regardless of the cull, or a batch born at weight 0 would stay
-/// hidden. Runs in the scene's animate after the advance and key handlers, before the visibility
-/// authority.
-pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut MatAnim>) {
+/// spawn clock; frozen ones keep their t = 0 sample. The reference samples the tracks of the
+/// models on the scene's animate list alone (`0x821a20` -> `0x82f0f0`), so an instance whose host
+/// the culls left off it keeps its last sample; its first is taken whatever the cull, or a batch
+/// born at weight 0 would stay hidden. Runs in the scene's animate after the culls, the advance and
+/// the key handlers, before the visibility authority, so a host back on the list samples first.
+pub fn sample_mat_anim(
+    time: Res<Time>,
+    hosts: HostClocks,
+    links: Query<&crate::scene_list::SceneAnimLinked>,
+    mut q: Query<&mut MatAnim>,
+) {
     let now = time.elapsed_secs();
     // The scene clock in f64: a long-uptime f32 drifts whole milliseconds.
     let shared = time.elapsed_secs_f64();
@@ -159,9 +182,14 @@ pub fn sample_mat_anim(time: Res<Time>, hosts: HostClocks, mut q: Query<&mut Mat
     q.par_iter_mut()
         .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(SAMPLE_CHUNK))
         .for_each(|mut m| {
-            if !m.frozen {
-                sample_one(&mut m, &hosts, now, shared);
+            if m.frozen {
+                return;
             }
+            let left_out = |h| links.get(h).is_ok_and(|l| !l.0);
+            if m.gseq_attach.is_some() && m.host.is_some_and(left_out) {
+                return;
+            }
+            sample_one(&mut m, &hosts, now, shared);
         });
 }
 
@@ -225,7 +253,7 @@ fn sample_one(m: &mut Mut<MatAnim>, hosts: &HostClocks, now: f32, shared: f64) {
     if m.seq != seq || m.gseq_attach.is_none() || m.current.to_bits() != current.to_bits() {
         m.seq = seq;
         m.gseq_attach = Some(attach);
-        m.current = current;
+        m.set(current);
     }
 }
 
@@ -368,26 +396,6 @@ impl UvAnimEntry {
     /// The spell-effect lane, sampled even in a capture: its clock is its instance's player.
     fn instance_lane(&self) -> bool {
         matches!(self.anim, UvLoop::Instance { .. })
-    }
-
-    /// The loop this entry samples now, resolved as [`Self::delta`] does, for [`matanim_probe`].
-    fn resolved(&self, playing: Option<(usize, f32)>) -> Option<&benilla_formats::UvAnim> {
-        match &self.anim {
-            UvLoop::Shared(a) => a.as_deref(),
-            UvLoop::PerSeq { seqs, .. } => seqs.seq(playing.map(|(seq, _)| seq)),
-            UvLoop::Instance { seqs, single, .. } => seqs
-                .as_ref()
-                .and_then(|s| s.seq(playing.map(|(seq, _)| seq)))
-                .or(single.as_deref()),
-        }
-    }
-
-    /// A phase sweep's `now`: the effect lane counts from attach, the others on the scene clock.
-    fn phase_now(&self, t: f32) -> f32 {
-        match &self.anim {
-            UvLoop::Instance { attached_at, .. } => attached_at + t,
-            UvLoop::Shared(_) | UvLoop::PerSeq { .. } => t,
-        }
     }
 }
 
@@ -952,158 +960,6 @@ pub fn register_tint(
         return;
     };
     reg.0.insert(id, TintAnimEntry { anim, slot, seed });
-}
-
-/// `WOW_MATANIM_PROBE=<secs>`: once, `secs` after boot, log one line per [`AnimMatPart`] with what
-/// decides whether it moves on screen: registered or not, its loop's four quarter-phase samples,
-/// its live table row, and its draw verdict. It samples the loop itself, so it works in a
-/// deterministic capture. A trailing `(unmarked)` block lists the registry entries no marked part
-/// accounts for: the spell-effect lane, and any leak.
-pub(super) fn matanim_probe(
-    time: Res<Time>,
-    uv_reg: Res<UvAnimMaterials>,
-    tint_reg: Res<TintAnimMaterials>,
-    table: Res<crate::mat_anim_table::MatAnimTable>,
-    materials: Res<Assets<benilla_assets::materials::WowModelMaterial>>,
-    twins: Res<crate::model_render::FarSideTwins>,
-    hosts: SeqHosts,
-    parts: Query<ProbeReadout, With<AnimMatPart>>,
-    mut fired: Local<bool>,
-) {
-    let Some(at) = probe_at() else { return };
-    // Not while the world is empty: a capture holds the clock at 0 while the scene builds.
-    if *fired
-        || time.elapsed_secs() < at
-        || (parts.iter().next().is_none() && uv_reg.0.is_empty() && tint_reg.0.is_empty())
-    {
-        return;
-    }
-    *fired = true;
-    let now = time.elapsed_secs();
-    let gseq_now = f64::from(now);
-    let mut rows: Vec<String> = Vec::new();
-    let uv_row = |e: &UvAnimEntry| {
-        let playing = host_seq(&hosts, e.host());
-        // A per-placement entry has a loop per slot, so it prints its play head, not a period.
-        let (lane, period) = match &e.anim {
-            UvLoop::Shared(a) => {
-                // `None`: a rotate- or scale-only transform, whose translation row stays at zero.
-                let p = a.as_ref().map_or(0.0, |a| a.period);
-                (format!("shared period {p:.3}s"), p)
-            }
-            UvLoop::PerSeq { .. } => (format!("per-seq playing {playing:?}"), 0.0),
-            // The effect lane has a resolved loop, so it sweeps its own clip from attach.
-            UvLoop::Instance { attached_at, .. } => (
-                format!(
-                    "per-instance age {:.3}s playing {playing:?}",
-                    now - attached_at
-                ),
-                e.resolved(playing).map_or(0.0, |l| l.period),
-            ),
-        };
-        // Four quarter-phase samples of the loop. The phase moves the clock the entry reads:
-        // `now` on the shared lane, the play head on a hosted one, which ignores `now`.
-        let phases: Vec<String> = (0u8..4)
-            .map(|i| {
-                let t = period * f32::from(i) / 4.0;
-                let head = playing.map(|(seq, _)| (seq, t));
-                let d = e.delta(e.phase_now(t), f64::from(t), head);
-                format!("({:+.4},{:+.4})", d[0], d[1])
-            })
-            .collect();
-        let live = e.delta(now, gseq_now, playing);
-        let affine = e.affine(now, gseq_now, playing).map_or(String::new(), |(slot, want)| {
-            let row = table.row(slot);
-            format!(
-                " · affine slot {slot} row ({:+.4},{:+.4},{:+.4},{:+.4}) live ({:+.4},{:+.4},{:+.4},{:+.4})",
-                row[0], row[1], row[2], row[3], want[0], want[1], want[2], want[3],
-            )
-        });
-        format!(
-            "uv slot {} seed ({:+.4},{:+.4}) row ({:+.4},{:+.4}) live ({:+.4},{:+.4}){affine} {lane} loop {}",
-            e.slot,
-            e.seed[0],
-            e.seed[1],
-            table.row(e.slot)[0],
-            table.row(e.slot)[1],
-            live[0],
-            live[1],
-            phases.join(" "),
-        )
-    };
-    let mut visited: std::collections::HashSet<
-        AssetId<benilla_assets::materials::WowModelMaterial>,
-    > = std::collections::HashSet::new();
-    for (mat, vis, vv, obj) in &parts {
-        // A far part carries its twin's id; the registry is keyed by the near one.
-        let far = twins.near_of(mat.id());
-        let id = far.unwrap_or(mat.id());
-        let label = obj.map_or_else(|| "-".to_string(), |o| format!("{}#{}", o.label, o.id));
-        // Through the parked half, or an undrawn material's slots read zero; `parked` says which.
-        let parked = !materials.contains(id);
-        let slots =
-            crate::model_render::lazy::with_material(&materials, id, |m| m.extension.anim_slots)
-                .unwrap_or_default();
-        visited.insert(id);
-        let uv = uv_reg.0.get(&id).map(&uv_row);
-        let tint = tint_reg.0.get(&id).map(|e| {
-            format!(
-                "tint slot {} row ({:+.4},{:+.4},{:+.4})",
-                e.slot,
-                table.row(e.slot)[0],
-                table.row(e.slot)[1],
-                table.row(e.slot)[2],
-            )
-        });
-        let channels = match (uv, tint) {
-            (None, None) => "UNREGISTERED".to_string(),
-            (a, b) => [a, b].into_iter().flatten().collect::<Vec<_>>().join(" · "),
-        };
-        rows.push(format!(
-            "matanim  {label}  mat {id}{}{}  anim_slots ({}, {}, {})  vis {vis:?} drawn {}  {channels}",
-            if far.is_some() { " FAR" } else { "" },
-            if parked { " PARKED" } else { "" },
-            slots.x as u32,
-            slots.y as u32,
-            slots.z as u32,
-            u8::from(vv.is_some_and(|v| v.get())),
-        ));
-    }
-    // Entries no marked part accounts for: the effect lane, which carries no marker, and any leak.
-    for (id, e) in &uv_reg.0 {
-        if visited.contains(id) {
-            continue;
-        }
-        rows.push(format!("matanim  (unmarked)  mat {id}  {}", uv_row(e)));
-    }
-    rows.sort();
-    bevy::log::info!(
-        "matanim probe at {now:.2}s — {} animated part(s), {} uv / {} tint registry entries",
-        rows.len(),
-        uv_reg.0.len(),
-        tint_reg.0.len(),
-    );
-    for r in rows {
-        bevy::log::info!("{r}");
-    }
-}
-
-/// One animated part as [`matanim_probe`] reads it: its material, both halves of its draw
-/// verdict, and the placement that names it.
-type ProbeReadout = (
-    &'static MeshMaterial3d<benilla_assets::materials::WowModelMaterial>,
-    &'static Visibility,
-    Option<&'static bevy::camera::visibility::ViewVisibility>,
-    Option<&'static crate::interact::WorldObject>,
-);
-
-/// `WOW_MATANIM_PROBE`, read once: unset is off, bare or unparseable fires at 20 s.
-fn probe_at() -> Option<f32> {
-    static AT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| {
-        let v = std::env::var("WOW_MATANIM_PROBE").ok()?;
-        Some(v.trim().parse().unwrap_or(20.0))
-    })
 }
 
 #[cfg(test)]

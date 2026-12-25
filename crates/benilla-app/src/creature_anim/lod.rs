@@ -25,8 +25,8 @@ use benilla_world::scene_list::{DetachedModel, SceneAnimLinked};
 use crate::portrait::StageRig;
 use benilla_world::view::WorldCamera;
 
-/// Time unset before a rig parks, so a camera swing does not churn; waking is instant. Performance
-/// deviation: 12340 unlinks a stopped model at once (`0x823f10`); no rig it sets animating parks.
+/// Time unset before a rig takes the marker, so a camera swing moves no entity between tables. Its
+/// pose stops at once, as 12340 unlinks a stopped model (`0x823f10`): [`RigPose::set_unlinked`].
 const PARK_AFTER_SECS: f32 = 0.5;
 
 /// Park or wake each rig by the scene's answer, before [`bevy::app::AnimationSystems`] so a wake
@@ -36,9 +36,10 @@ const PARK_AFTER_SECS: f32 = 0.5;
 pub(super) fn gate_rig_animation(
     time: Res<Time>,
     cam: Query<(), With<WorldCamera>>,
-    rigs: Query<
+    mut rigs: Query<
         (
             Entity,
+            &mut RigPose,
             Has<AnimParked>,
             Has<Embodied>,
             Option<&MountBody>,
@@ -48,7 +49,6 @@ pub(super) fn gate_rig_animation(
         // Doodads and booth stages are left out: their own gates own their `AnimParked`, and two
         // writers to one marker would fight (a booth stage is outside every world frustum).
         (
-            With<RigPose>,
             Without<benilla_world::doodad_anim::DoodadAnimHost>,
             Without<StageRig>,
             // Attached children are the scene gate's: its park follows the parent's animate
@@ -74,7 +74,7 @@ pub(super) fn gate_rig_animation(
         return;
     }
     let now = time.elapsed_secs();
-    for (entity, parked, is_self, mount, link) in &rigs {
+    for (entity, mut rig, parked, is_self, mount, link) in &mut rigs {
         let exempt =
             disabled || is_self || mount.is_some_and(|m| self_hosts.get(m.host).unwrap_or(false));
         let visible = exempt || !park_all && link.is_none_or(|link| link.0);
@@ -82,6 +82,7 @@ pub(super) fn gate_rig_animation(
             n_rigs += 1;
             n_parked += u32::from(parked);
         }
+        RigPose::set_unlinked(&mut rig, !visible);
         if visible {
             out_since.remove(&entity);
             if parked {
@@ -105,7 +106,7 @@ pub(super) fn gate_rig_animation(
 /// Register [`gate_rig_animation`] before the frame's pose evaluation.
 pub(super) fn plugin(app: &mut App) {
     // The cull's per-model verdict (`0x823f10` at `0x793551`) chooses the animation LOD, ahead of
-    // the units' pre-animate (`0x71fa90` at `0x73dadc`) and the time advance.
+    // the units' pre-animate (`0x73dab0`) and the time advance.
     app.add_systems(
         PostUpdate,
         gate_rig_animation
@@ -126,7 +127,7 @@ mod tests {
         bone_target_id, AnimClip, ModelAnimations, PoseBone, PoseClip, PoseSource, PoseTrack,
         WmoGroupNav, WmoModel,
     };
-    use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance, WmoRoom};
+    use benilla_world::wmo_portal::{RoomView, UnitWmoRoom, WmoPortalInstance, WmoRoom};
     use bevy::camera::primitives::Frustum;
 
     use super::super::{AnimDriver, AnimSoundEvent};
@@ -500,7 +501,11 @@ mod tests {
         let at = doorway.frame.min(doorway.views.len() - 1);
         let view = doorway.views[at];
         for mut room in &mut rooms {
-            room.views = vec![(0, view)];
+            room.views = vec![RoomView {
+                group: 0,
+                root: None,
+                frustum: view,
+            }];
         }
         doorway.frame += 1;
     }
@@ -669,10 +674,13 @@ mod tests {
         {
             let mut instance = app.world_mut().get_mut::<WmoPortalInstance>(room).unwrap();
             instance.visible[0] = true;
-            instance.views = vec![(
-                0,
-                Frustum::from_clip_from_world(&Mat4::perspective_rh(1.2, 1.0, 0.1, 1000.0)),
-            )];
+            instance.views = vec![RoomView {
+                group: 0,
+                root: None,
+                frustum: Frustum::from_clip_from_world(&Mat4::perspective_rh(
+                    1.2, 1.0, 0.1, 1000.0,
+                )),
+            }];
         }
         std::thread::sleep(std::time::Duration::from_secs_f32(DUR * 0.3));
         app.update();
@@ -736,6 +744,20 @@ mod tests {
         let frozen = bone(&app, joint);
         advance(&mut app, DUR * 0.35, 2);
         assert_eq!(frozen, bone(&app, joint), "the parked GO rig's bones hold");
+    }
+
+    /// 12340 unlinks a stopped model at once (`0x823f10`): its bones hold from that frame on,
+    /// ahead of the marker.
+    #[test]
+    fn an_unlinked_rig_holds_its_pose_before_it_parks() {
+        let mut app = scene_app();
+        spawn_placed_camera(&mut app);
+        let (behind, joint) = spawn_rig(&mut app, Vec3::Z * 50.0);
+        advance(&mut app, 0.05, 2);
+        let held = bone(&app, joint);
+        advance(&mut app, DUR * 0.35, 2);
+        assert!(!app.world().entity(behind).contains::<AnimParked>());
+        assert_eq!(held, bone(&app, joint), "the unlinked rig's bones hold");
     }
 
     #[test]
