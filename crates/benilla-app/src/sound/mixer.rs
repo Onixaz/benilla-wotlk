@@ -1766,6 +1766,80 @@ pub(super) mod tests {
         .expect("mock backend")
     }
 
+    /// The reference steps one linear level by `elapsed / fade time` (`0x87a43c` down, `0x87a4d4` up)
+    /// and a new fade writes only its direction (`0x879400`, `0x879410`): a fade turned around midway
+    /// takes the time it ran, and one asked for again keeps its course.
+    #[test]
+    fn a_fade_steps_one_linear_level_at_its_own_rate() {
+        use kira::effect::{Effect, EffectBuilder};
+        use kira::sound::PlaybackState::{Paused, Playing};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Arc;
+
+        /// The mix's last sample.
+        struct Last(Arc<AtomicU32>);
+        impl EffectBuilder for Last {
+            type Handle = ();
+            fn build(self) -> (Box<dyn Effect>, ()) {
+                (Box::new(self), ())
+            }
+        }
+        impl Effect for Last {
+            fn process(&mut self, input: &mut [kira::Frame], _dt: f64, _info: &kira::info::Info) {
+                let last = input.last().map_or(0.0, |f| f.left);
+                self.0.store(last.to_bits(), Ordering::Relaxed);
+            }
+        }
+
+        let last = Arc::new(AtomicU32::new(0));
+        let mut main = kira::track::MainTrackBuilder::new();
+        main.add_effect(Last(last.clone()));
+        let mut manager =
+            AudioManager::<kira::backend::mock::MockBackend>::new(AudioManagerSettings {
+                backend_settings: kira::backend::mock::MockBackendSettings {
+                    sample_rate: 44_100,
+                },
+                main_track_builder: main,
+                ..Default::default()
+            })
+            .expect("mock backend");
+        // Chunks of 128 frames: 344.5 a second.
+        let wav = pcm16_wav(22_050, 2, 4, 22_050, |_| 8_000);
+        let data = sfx_from_bytes(wav).expect("decodes").loop_region(..);
+        let mut h = manager.play(data.fade_in_tween(fade(1000))).expect("plays");
+        let mut run = |chunks: usize| {
+            for _ in 0..chunks {
+                manager.backend_mut().on_start_processing();
+                manager.backend_mut().process();
+            }
+            f32::from_bits(last.load(Ordering::Relaxed))
+        };
+        let at_04 = run(138);
+        h.pause(fade(1000));
+        let mut out = 0;
+        while h.state() != Paused && out < 1000 {
+            run(1);
+            out += 1;
+        }
+        assert!((130..150).contains(&out), "0.4 s out from 40 %: {out}");
+
+        h.resume(fade(1000));
+        run(355);
+        assert_eq!(h.state(), Playing);
+        let full = run(1);
+        assert!((at_04 / full - 0.4).abs() < 0.02, "{at_04} of {full}");
+        h.pause(fade(1000));
+        let half = run(172);
+        assert!((half / full - 0.5).abs() < 0.02, "{half} of {full}");
+        h.pause(fade(1000));
+        let mut out = 0;
+        while h.state() != Paused && out < 1000 {
+            run(1);
+            out += 1;
+        }
+        assert!((165..182).contains(&out), "the fade kept its course: {out}");
+    }
+
     /// A stream that runs out of packets before the length its container reported stops there.
     /// With no Xing header, symphonia 0.6 estimates an MP3's length from its first 17 frames'
     /// mean size; small frames ahead of large ones make it over-count, as it does

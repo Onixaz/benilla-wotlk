@@ -187,45 +187,6 @@ const LUA_MUSIC_STOP_FADE_MS: u64 = 500;
 /// volume); submerge/emerge is instant instead.
 const AMBIENCE_TRANSITION_FADE_MS: u64 = 5000;
 
-/// The linear fade-in of a new ambience bed, driven per frame because the per-frame volume feed
-/// would override a handle-level ramp.
-#[derive(Clone, Copy)]
-struct FadeIn {
-    start: f64,
-    dur: f64,
-}
-
-impl FadeIn {
-    fn new(start: f64, dur_ms: u64) -> Self {
-        Self {
-            start,
-            dur: dur_ms as f64 / 1000.0,
-        }
-    }
-
-    /// Gain in `[0, 1]` at `now`, holding at 1 once complete.
-    fn gain(&self, now: f64) -> f32 {
-        if self.dur <= 0.0 {
-            return 1.0;
-        }
-        (((now - self.start) / self.dur) as f32).clamp(0.0, 1.0)
-    }
-}
-
-/// The active fade-in gain for a slot, clearing the envelope once it reaches full.
-fn fade_in_gain(fade: &mut Option<FadeIn>, now: f64) -> f32 {
-    match fade {
-        Some(f) => {
-            let g = f.gain(now);
-            if g >= 1.0 {
-                *fade = None;
-            }
-            g
-        }
-        None => 1.0,
-    }
-}
-
 /// The finished callback a started music stream carries (`0x4c9b15`-`0x4c9b5c`): the kind that
 /// chose the callback at `0x4c9b19`, the kit it was started with and the silence interval
 /// (`0x4c9b4c` stores the maximum, `0x4c9b59` the minimum; the intro arm stores its minimum at
@@ -314,8 +275,6 @@ pub(super) struct ZoneAudio {
     ambience_next: Option<EndingBed>,
     /// Detached fading beds whose pause has not completed yet.
     ambience_ending: Vec<EndingBed>,
-    /// The incoming leg of an ambience crossfade, while the new bed ramps up.
-    ambience_fade_in: Option<FadeIn>,
     /// The next bed, opening off the main thread; the playing one holds until it lands.
     ambience_opening: Option<OpeningBed>,
     /// The playing bed's starvation meter: it reads from the archive as it plays.
@@ -349,7 +308,6 @@ impl Default for ZoneAudio {
             ambience_fade_out_ms: 0,
             ambience_next: None,
             ambience_ending: Vec::new(),
-            ambience_fade_in: None,
             ambience_opening: None,
             ambience_watch: mixer::StreamWatch::new("ambience"),
             area: None,
@@ -468,10 +426,8 @@ pub(super) fn zone_audio(
     // The loading screen's raise (`0x40ab70`) stops no sound: what plays runs on under it until the
     // drop ([`on_loading_screen_disable`]), and nothing new is selected here.
     if config.world_hold {
-        // A bed selected before the raise: 12340 opened it inside that call (`0x4c73c5`).
-        land_ambience(zone, &mut out, &config, now);
-        run_ended_under_cover(zone, slots, cx);
-        feed_streams(zone, &config, now, f64::from(real.delta_secs()));
+        under_loading_screen(zone, slots, &mut out, &config, cx);
+        feed_streams(zone, &config, f64::from(real.delta_secs()));
         return;
     }
 
@@ -546,20 +502,24 @@ pub(super) fn zone_audio(
             fade_ms,
         );
     }
-    land_ambience(zone, &mut out, &config, now);
+    land_ambience(zone, &mut out, &config);
 
-    feed_streams(zone, &config, now, f64::from(real.delta_secs()));
+    feed_streams(zone, &config, f64::from(real.delta_secs()));
 }
 
-/// The loading screen's own heartbeats (`0x40a958`, `0x40aadb` -> `0x87c4b0`) keep the fades and the
-/// ended channels' finished callbacks (`0x87b390`) running under it, while no zone update
-/// (`0x4c9910`) selects anything. The current track's callback runs once and the pair keeps its kit
-/// and type, as after any natural end.
-fn run_ended_under_cover(
+/// The zone sounds' frame under the loading screen, where no zone update (`0x4c9910`) selects
+/// anything. A bed selected before the raise still lands: 12340 opened it inside that call
+/// (`0x4c73c5`). The screen's own heartbeats (`0x40a958`, `0x40aadb` -> `0x87c4b0`) keep the fades and
+/// the ended channels' finished callbacks (`0x87b390`) running: the current track's runs once and the
+/// pair keeps its kit and type, as after any natural end.
+fn under_loading_screen(
     zone: &mut ZoneAudio,
     slots: &mut ZoneSoundSlots,
+    out: &mut SoundOutput,
+    config: &SoundConfig,
     cx: zone_slots::MusicContext,
 ) {
+    land_ambience(zone, out, config);
     if zone.music.as_ref().is_some_and(|h| ended(h.state())) {
         // The pair no longer plays (`0x4c5d00`), which the callback's own selection reads.
         slots.music_playing = None;
@@ -588,8 +548,8 @@ fn ended(state: kira::sound::PlaybackState) -> bool {
     )
 }
 
-/// The playing streams' frame: the volumes (sliders are live), the bed's fade-in and the watches.
-fn feed_streams(zone: &mut ZoneAudio, config: &SoundConfig, now: f64, real_dt: f64) {
+/// The playing streams' frame: the volumes (sliders are live) and the watches.
+fn feed_streams(zone: &mut ZoneAudio, config: &SoundConfig, real_dt: f64) {
     if let Some(h) = &mut zone.music {
         h.set_volume(
             mixer::amp_to_db(config.category_amp(SoundCategory::Music) * zone.music_kit_vol),
@@ -600,15 +560,9 @@ fn feed_streams(zone: &mut ZoneAudio, config: &SoundConfig, now: f64, real_dt: f
     if let Some(h) = &zone.music {
         zone.music_watch.feed(h, real_dt);
     }
-    // The incoming leg of the ambience crossfade.
-    let ambience_gain = fade_in_gain(&mut zone.ambience_fade_in, now);
     if let Some(h) = &mut zone.ambience {
         h.set_volume(
-            mixer::amp_to_db(
-                config.category_amp(SoundCategory::Ambience)
-                    * zone.ambience_kit_vol
-                    * ambience_gain,
-            ),
+            mixer::amp_to_db(config.category_amp(SoundCategory::Ambience) * zone.ambience_kit_vol),
             mixer::glide(),
         );
     }
@@ -643,7 +597,7 @@ fn transition_music(
             // `0x4c719a`: kind >= 11 stops the current sound, sets the pair's current type and
             // clears its kit; the next slot is untouched.
             if let Some(mut h) = zone.music.take() {
-                fade_out_in_place(&mut h, MUSIC_FADE_OUT_MS);
+                h.pause(mixer::fade(MUSIC_FADE_OUT_MS));
                 if let Some(finished) = zone.music_finished.take() {
                     zone.music_ending.push(EndingMusic {
                         handle: h,
@@ -706,7 +660,7 @@ fn transition_music(
                 // `0x4c73a0`: the outgoing stream fades over its stored 4.0 s while the new one
                 // opens; a stream already fading keeps its fade under way.
                 let outgoing = zone.music.take().map(|mut h| {
-                    fade_out_in_place(&mut h, MUSIC_FADE_OUT_MS);
+                    h.pause(mixer::fade(MUSIC_FADE_OUT_MS));
                     h
                 });
                 zone.music_finished = None;
@@ -751,18 +705,6 @@ fn transition_music(
     }
 }
 
-/// Start a sound's fade-out (`0x879410`), which writes only the fade flags (`+0x30 = 0`,
-/// `+0x31 = 1`): a sound already fading out keeps its fade under way, where a second `pause` would
-/// restart it over the full time.
-fn fade_out_in_place(h: &mut StreamingSoundHandle<FromFileError>, fade_ms: u64) {
-    if matches!(
-        h.state(),
-        kira::sound::PlaybackState::Playing | kira::sound::PlaybackState::Resuming
-    ) {
-        h.pause(mixer::fade(fade_ms));
-    }
-}
-
 /// `0x4c728a`-`0x4c7332`: when the desired kit is the pair's next slot's kit and that sound is
 /// still playing (fading out), fade the current sound out (`0x4c72e3`), fade the old sound back
 /// in (`0x4c731b` with `properties+0x10` from `0x4c72ef`-`0x4c7306`), swap the slots
@@ -790,7 +732,7 @@ fn swap_back_music(zone: &mut ZoneAudio, slots: &mut ZoneSoundSlots, kit: u32) -
         MUSIC_FADE_IN_IDLE_MS
     };
     if let Some(mut h) = zone.music.take() {
-        fade_out_in_place(&mut h, MUSIC_FADE_OUT_MS);
+        h.pause(mixer::fade(MUSIC_FADE_OUT_MS));
         let kit_vol = zone.music_kit_vol;
         if let Some(finished) = zone.music_finished.take() {
             zone.music_next = Some(EndingMusic {
@@ -1273,7 +1215,6 @@ fn stop_zone_ambience(zone: &mut ZoneAudio) {
     zone.ambience_playing_kit = 0;
     zone.ambience_kit_vol = 1.0;
     zone.ambience_fade_out_ms = 0;
-    zone.ambience_fade_in = None;
 }
 
 /// The music and ambience enables' callbacks, inside the set (`0x7668ec`): a write that leaves the
@@ -1430,7 +1371,7 @@ fn stop_bed_over_stored_fade(zone: &mut ZoneAudio) {
         } else {
             // `0x879879`-`0x87987c` only set the fade flags: a bed already fading out keeps its
             // fade under way, otherwise the stored fade starts one.
-            fade_out_in_place(&mut h, stored_ms);
+            h.pause(mixer::fade(stored_ms));
             zone.ambience_ending.push(EndingBed {
                 handle: h,
                 kit: zone.ambience_playing_kit,
@@ -1440,7 +1381,6 @@ fn stop_bed_over_stored_fade(zone: &mut ZoneAudio) {
         }
     }
     zone.ambience_opening = None;
-    zone.ambience_fade_in = None;
     zone.ambience_watch.reset();
     zone.ambience_kit = 0;
     zone.ambience_playing_kit = 0;
@@ -1473,7 +1413,6 @@ fn swap_back_ambience(zone: &mut ZoneAudio, kit_id: u32, fade_ms: u64) -> bool {
     // `0x879400` sets only the fade flags: the sound's stored fade-out time
     // (`0x87861c`, written by `0x4c7091`/`0x4c72ca`/`0x4c7387`) survives the swap back.
     zone.ambience_fade_out_ms = returning.fade_out_ms;
-    zone.ambience_fade_in = None;
     zone.ambience_watch.reset();
     true
 }
@@ -1542,16 +1481,16 @@ fn open_bed(chain: &Mutex<Chain>, path: &str) -> anyhow::Result<StreamingSoundDa
 }
 
 /// The frame the next bed's open lands: the old bed fades out over the swap's `fade_ms` and the new
-/// one starts under the per-frame fade-in envelope, or at full with the old one cut when the swap
+/// one fades in over it, or starts at full with the old one cut when the swap
 /// is instant. When the open failed, the outgoing bed stays the pair's current sound and fades out in
 /// place (`0x4c73cf` -> `0x4c7402`).
-fn land_ambience(zone: &mut ZoneAudio, out: &mut SoundOutput, config: &SoundConfig, now: f64) {
+fn land_ambience(zone: &mut ZoneAudio, out: &mut SoundOutput, config: &SoundConfig) {
     let Some(opened) = poll_bed_open(zone) else {
         return;
     };
     let kit = zone.ambience_kit;
     let ambience_amp = config.category_amp(SoundCategory::Ambience);
-    start_bed(zone, opened, kit, ambience_amp, now, |data| {
+    start_bed(zone, opened, kit, ambience_amp, |data| {
         out.mixer
             .as_mut()
             .context("the audio device closed")?
@@ -1582,11 +1521,10 @@ fn begin_bed_fade(zone: &mut ZoneAudio, fade_ms: u64) {
         if let Some(h) = zone.ambience.as_mut() {
             // A bed already fading out keeps its fade under way (`0x879879`/`0x87987c` only set
             // the flags).
-            fade_out_in_place(h, fade_ms);
+            h.pause(mixer::fade(fade_ms));
             zone.ambience_fade_out_ms = fade_ms;
         }
     }
-    zone.ambience_fade_in = None;
     zone.ambience_watch.reset();
 }
 
@@ -1606,7 +1544,6 @@ fn start_bed(
     opened: OpenedBed,
     kit: u32,
     ambience_amp: f32,
-    now: f64,
     play: impl FnOnce(
         StreamingSoundData<FromFileError>,
     ) -> anyhow::Result<StreamingSoundHandle<FromFileError>>,
@@ -1620,12 +1557,11 @@ fn start_bed(
     let old_playing_kit = zone.ambience_playing_kit;
     let old_kit_vol = zone.ambience_kit_vol;
     begin_bed_fade(zone, fade_ms);
-    let start_amp = if fade_ms > 0 {
-        0.0
-    } else {
-        ambience_amp * kit_vol
-    };
-    match stream.and_then(|data| play(data.volume(mixer::amp_to_db(start_amp)))) {
+    // `0x4c6a40` stores the caller's fade-in on the new bed (`0x4c7064`-`0x4c7077`), which starts it
+    // from silence (`0x8797cc`-`0x8797da`); the immediate arm plays it at full.
+    let fade_in = (fade_ms > 0).then(|| mixer::fade(fade_ms));
+    let start = mixer::amp_to_db(ambience_amp * kit_vol);
+    match stream.and_then(|data| play(data.volume(start).fade_in_tween(fade_in))) {
         Ok(h) => {
             info!("ambience: {path}");
             // `0x4c73fa`/`0x4c73fd`: the slots swap, so the outgoing bed becomes the pair's next
@@ -1643,9 +1579,6 @@ fn start_bed(
             zone.ambience_kit_vol = kit_vol;
             zone.ambience_kit = kit;
             zone.ambience_fade_out_ms = 0;
-            if fade_ms > 0 {
-                zone.ambience_fade_in = Some(FadeIn::new(now, fade_ms));
-            }
         }
         Err(e) => {
             if first_unplayable(zone, &path) {
@@ -1687,7 +1620,6 @@ fn reap_stopped_bed(zone: &mut ZoneAudio) -> bool {
     }
     zone.ambience_playing_kit = 0;
     zone.ambience_fade_out_ms = 0;
-    zone.ambience_fade_in = None;
     zone.ambience_watch.reset();
     if zone.ambience_opening.is_none() {
         zone.ambience_kit = 0;
@@ -1726,7 +1658,7 @@ fn reap_ended_beds(zone: &mut ZoneAudio) {
 /// fade it back in.
 fn fade_out_ambience(zone: &mut ZoneAudio, fade_ms: u64) {
     if let Some(mut h) = zone.ambience.take() {
-        fade_out_in_place(&mut h, fade_ms);
+        h.pause(mixer::fade(fade_ms));
         zone.ambience_next = Some(EndingBed {
             handle: h,
             kit: zone.ambience_playing_kit,
@@ -1968,7 +1900,6 @@ fn stop_world_soundscape(
     zone.ambience_playing_kit = 0;
     zone.ambience_kit_vol = 1.0;
     zone.ambience_fade_out_ms = 0;
-    zone.ambience_fade_in = None;
     zone.area = None;
     slots.music_playing = None;
     slots.music_current_kind = 13;
@@ -2069,7 +2000,6 @@ fn restart_stop_channels(
     zone.ambience_playing_kit = 0;
     zone.ambience_kit_vol = 1.0;
     zone.ambience_fade_out_ms = 0;
-    zone.ambience_fade_in = None;
 }
 
 /// Stop the Lua stream and keep its path, the flag `0xb4aaa4`: the restart writes the flag nowhere
@@ -2672,7 +2602,7 @@ mod tests {
         assert_eq!(zone.ambience_kit, 0);
     }
 
-    /// A landed bed: 5 s in under the envelope, or cut in at full; a failed start returns before
+    /// A landed bed: 5 s in from silence, or cut in at full; a failed start returns before
     /// the swap (`0x4c73cf` -> `0x4c7402`) and leaves the old bed fading in the current slot.
     #[test]
     fn a_landed_bed_fades_in_or_cuts_in() {
@@ -2685,7 +2615,12 @@ mod tests {
             ..Default::default()
         })
         .expect("mock backend");
-        let mut play = |d| manager.play(d).map_err(|e| anyhow::anyhow!("{e}"));
+        let mut started = Vec::new();
+        let mut play = |d: kira::sound::streaming::StreamingSoundData<FromFileError>| {
+            let fade_in = d.settings.fade_in_tween.map(|t| t.duration);
+            started.push((fade_in, d.settings.volume));
+            manager.play(d).map_err(|e| anyhow::anyhow!("{e}"))
+        };
         let opened = |fade_ms, stream| OpenedBed {
             path: "a.wav".into(),
             kit_vol: 0.5,
@@ -2694,21 +2629,17 @@ mod tests {
         };
         let mut zone = ZoneAudio::default();
 
-        start_bed(&mut zone, opened(5000, bed()), 7, 1.0, 10.0, &mut play);
+        start_bed(&mut zone, opened(5000, bed()), 7, 1.0, &mut play);
         assert!(zone.ambience.is_some());
         assert_eq!(zone.ambience_playing_kit, 7);
         assert_eq!(zone.ambience_kit_vol, 0.5);
-        let fade = zone.ambience_fade_in.expect("the in-leg ramps");
-        assert_eq!(fade.gain(10.0), 0.0);
-        assert!((fade.gain(12.5) - 0.5).abs() < 1e-6);
 
-        start_bed(&mut zone, opened(0, bed()), 8, 1.0, 20.0, &mut play);
+        start_bed(&mut zone, opened(0, bed()), 8, 1.0, &mut play);
         assert!(zone.ambience.is_some());
         assert_eq!(zone.ambience_playing_kit, 8);
-        assert!(zone.ambience_fade_in.is_none(), "an instant swap cuts in");
 
         let failed = opened(5000, Err(anyhow::anyhow!("missing")));
-        start_bed(&mut zone, failed, 9, 1.0, 30.0, &mut play);
+        start_bed(&mut zone, failed, 9, 1.0, &mut play);
         assert!(
             zone.ambience.is_some(),
             "the failed start keeps the old bed as the pair's current sound"
@@ -2724,7 +2655,12 @@ mod tests {
             "nothing is left for a swap back"
         );
         assert_eq!(zone.ambience_kit, 8, "the failed kit is retried next tick");
-        assert!(zone.ambience_fade_in.is_none());
+        let volume = kira::Value::Fixed(mixer::amp_to_db(0.5));
+        assert_eq!(
+            started,
+            [(Some(Duration::from_secs(5)), volume), (None, volume)],
+            "the first bed ramps in from silence over 5.0 s and the instant swap cuts in"
+        );
         assert!(
             !first_unplayable(&mut zone, "a.wav"),
             "the per-tick retry has already reported the path"
@@ -2768,7 +2704,7 @@ mod tests {
         let (c, p) = (chain.clone(), beds[0].clone());
         begin_bed_open(&mut zone, p.clone(), 1.0, 0, move || open_bed(&c, &p));
         let landed = wait_landed(&mut zone).expect("lands");
-        start_bed(&mut zone, landed, 1, 1.0, 0.0, |d| {
+        start_bed(&mut zone, landed, 1, 1.0, |d| {
             manager.play(d).map_err(|e| anyhow::anyhow!("{e}"))
         });
         let (mut before, mut after, mut worker) = (Vec::new(), Vec::new(), Vec::new());
@@ -2788,7 +2724,7 @@ mod tests {
             let queue = ms(t);
             let landed = wait_landed(&mut zone).expect("lands");
             let t = Instant::now();
-            start_bed(&mut zone, landed, 1, 1.0, 0.0, |d| {
+            start_bed(&mut zone, landed, 1, 1.0, |d| {
                 manager.play(d).map_err(|e| anyhow::anyhow!("{e}"))
             });
             let start = ms(t);
@@ -4177,7 +4113,7 @@ mod tests {
             fade_ms: super::AMBIENCE_TRANSITION_FADE_MS,
             stream: Err(anyhow::anyhow!("missing")),
         };
-        start_bed(&mut zone, failed, 30, 1.0, 30.0, |d| {
+        start_bed(&mut zone, failed, 30, 1.0, |d| {
             manager.play(d).map_err(|e| anyhow::anyhow!("{e}"))
         });
         assert!(
@@ -4250,7 +4186,11 @@ mod tests {
             fade_ms: 0,
             stream: bed(),
         };
-        start_bed(&mut zone, opened, 30, 1.0, 40.0, |d| {
+        start_bed(&mut zone, opened, 30, 1.0, |d| {
+            assert!(
+                d.settings.fade_in_tween.is_none(),
+                "the immediate arm plays at full volume"
+            );
             manager.play(d).map_err(|e| anyhow::anyhow!("{e}"))
         });
         assert!(
@@ -4262,10 +4202,6 @@ mod tests {
         assert!(
             zone.ambience_ending.is_empty(),
             "the old next stopped at once, not over 5.0 s"
-        );
-        assert!(
-            zone.ambience_fade_in.is_none(),
-            "the immediate arm plays at full volume"
         );
     }
 
@@ -5060,6 +4996,11 @@ mod tests {
     #[test]
     fn a_track_that_ends_under_the_loading_screen_runs_its_callback_there_once() {
         let mut manager = mixer::tests::mock_manager();
+        let mut out = deviceless_output();
+        let config = crate::sound::SoundConfig::default();
+        let mut cover = |zone: &mut ZoneAudio, slots: &mut ZoneSoundSlots, cx| {
+            super::under_loading_screen(zone, slots, &mut out, &config, cx);
+        };
         let finished = |kind, kit| super::MusicFinished {
             kind,
             kit,
@@ -5083,14 +5024,14 @@ mod tests {
         };
         slots.slots[crate::sound::zone_slots::SLOT_AREA].music = [7, 7];
         slots.music_playing = Some(7);
-        super::run_ended_under_cover(&mut zone, &mut slots, zcx(5.0));
+        cover(&mut zone, &mut slots, zcx(5.0));
         assert!(zone.music_finished.is_some(), "both still play");
         assert_eq!(zone.music_ending.len(), 1);
 
         zone.music.as_mut().unwrap().stop(mixer::snap());
         zone.music_ending[0].handle.stop(mixer::snap());
         pump(&mut manager, 4);
-        super::run_ended_under_cover(&mut zone, &mut slots, zcx(10.0));
+        cover(&mut zone, &mut slots, zcx(10.0));
         assert!(zone.music.is_some(), "nothing replaces the ended track");
         assert_eq!(zone.music_kit, 7, "the pair keeps its kit");
         assert!(zone.music_finished.is_none(), "its callback ran");
@@ -5098,12 +5039,99 @@ mod tests {
         let stamped = slots.intro_next_valid.get(&9).copied();
         assert!(stamped.is_some(), "the intro stamped its cooldown");
 
-        super::run_ended_under_cover(&mut zone, &mut slots, zcx(20.0));
+        cover(&mut zone, &mut slots, zcx(20.0));
         super::on_loading_screen_disable(&mut zone, &mut slots, zcx(30.0));
         assert_eq!(slots.next_music_time, 0.0, "the drop zeroes the delay last");
         super::reap_ended_music(&mut zone, &mut slots, true, 31.0, false);
         assert_eq!(slots.next_music_time, 0.0, "no callback is left to arm it");
         assert_eq!(slots.intro_next_valid.get(&9).copied(), stamped);
+    }
+
+    /// The sound output with no device, whose starts all fail.
+    fn deviceless_output() -> crate::sound::SoundOutput {
+        let mut world = bevy::prelude::World::new();
+        crate::sound::glue::test_rig(&mut world);
+        world.remove_non_send_resource().expect("the output")
+    }
+
+    /// A bed picked before the loading screen's raise lands under it, as 12340 opened it inside the
+    /// zone update's own call (`0x4c73c5`): the outgoing bed fades (`0x4c73a0`), and with no device
+    /// the failed start leaves it the current one (`0x4c7402`).
+    #[test]
+    fn a_bed_picked_before_the_loading_screen_lands_under_it() {
+        io_pool();
+        let mut manager = mixer::tests::mock_manager();
+        let mut zone = ZoneAudio {
+            ambience: Some(long_stream(&mut manager)),
+            ambience_kit: 20,
+            ambience_playing_kit: 10,
+            ..Default::default()
+        };
+        begin_bed_open(&mut zone, "b.wav".into(), 0.5, 5000, bed);
+        let mut slots = ZoneSoundSlots::default();
+        let mut out = deviceless_output();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while zone.ambience_opening.is_some() && Instant::now() < deadline {
+            let config = crate::sound::SoundConfig::default();
+            super::under_loading_screen(&mut zone, &mut slots, &mut out, &config, zcx(1.0));
+        }
+        assert!(zone.ambience_opening.is_none(), "the open landed");
+        pump(&mut manager, 1);
+        assert_eq!(
+            zone.ambience.as_ref().map(|h| h.state()),
+            Some(PlaybackState::Pausing),
+            "the outgoing bed fades"
+        );
+    }
+
+    /// The fades step one level at a constant rate (`0x87a43c`, `0x87a4d4`), so a bed replaced
+    /// halfway through its 5.0 s fade-in is silent after 2.5 s, and a pick back to a track 1.0 s into
+    /// its 4.0 s fade-out has it full again 1.0 s later.
+    #[test]
+    fn a_pair_fade_turned_around_midway_takes_the_time_it_ran() {
+        let mut manager = mixer::tests::mock_manager();
+        let mut zone = ZoneAudio::default();
+        let opened = OpenedBed {
+            path: "a.wav".into(),
+            kit_vol: 0.5,
+            fade_ms: 5000,
+            stream: Ok(long_data()),
+        };
+        start_bed(&mut zone, opened, 10, 1.0, |d| {
+            manager.play(d).map_err(|e| anyhow::anyhow!("{e}"))
+        });
+        // 344.5 chunks a second.
+        pump(&mut manager, 861);
+        assert!(super::plan_ambience_swap(&mut zone, 20, 1, 5000, || None).is_none());
+        let out = pump_until_paused(&mut manager, zone.ambience.as_ref().expect("the bed"));
+        assert!((850..880).contains(&out), "2.5 s out, not 5.0 s: {out}");
+
+        let mut slots = ZoneSoundSlots::default();
+        let mut next = long_stream(&mut manager);
+        next.pause(mixer::fade(super::MUSIC_FADE_OUT_MS));
+        pump(&mut manager, 345);
+        zone.music_next = Some(super::EndingMusic {
+            handle: next,
+            finished: super::MusicFinished {
+                kind: 0,
+                kit: 7,
+                silence_min: 0,
+                silence_max: 0,
+            },
+            kit_vol: 1.0,
+        });
+        zone.music = Some(long_stream(&mut manager));
+        assert!(super::swap_back_music(&mut zone, &mut slots, 7));
+        let back = zone.music.as_ref().expect("the returning track");
+        let mut chunks = 0;
+        while back.state() != PlaybackState::Playing && chunks < 2000 {
+            pump(&mut manager, 1);
+            chunks += 1;
+        }
+        assert!(
+            (335..360).contains(&chunks),
+            "1.0 s back in, not 4.0 s: {chunks}"
+        );
     }
 
     /// The drop stops what the screen covered, never a `PlayMusic` of the frame it drops in or later.
