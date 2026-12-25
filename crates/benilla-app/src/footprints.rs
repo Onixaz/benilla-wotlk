@@ -7,10 +7,16 @@
 //!   in a building or on a dock it is the floor's. Aboard a transport no step leaves a print.
 //! - Trigger: the per-foot tags `$xL*`/`$xR*` of [`AnimSoundEvent`], placed at the event's authored
 //!   offset through the live bone; `$FSD` is sound-only.
-//! - Ink and size: `CreatureModelData.FootprintTextureID` to `FootprintTextures.dbc`, Length and
-//!   Width in inches (1/36 yd) times the unit's true scale (`0x71fb60`), a mount's ink times the
-//!   mounted true scale with its display column in; `0xFFFFFFFF` is printless. The texture is a
-//!   left foot; right prints mirror.
+//! - Ink and size: `CreatureModelData.FootprintTextureID` to `FootprintTextures.dbc`, the row's
+//!   size ([`benilla_formats::CreatureCatalog::footprint`]) times the unit's true scale
+//!   (`0x71fb60`, `0x71c0e0`), a mount's ink times the mounted true scale with its display column
+//!   in; `0xFFFFFFFF` is printless.
+//! - Lie: the toe, v = 0, points along the facing (`0x7e2eb0` turns the texture by -90 degrees and
+//!   `0x79f7af` by minus the facing). Its u grows to the unit's left, and `0x79f768` turns it round
+//!   for a right foot: `$xR` passes 0 (`0x732a02`), `$xL` 1 (`0x7326f2`).
+//! - Reach: as far up and down from the foot as the larger side reaches out. The reference takes
+//!   whole triangles of the ground (`0x79fc30`) and lets two textures end the print: the ink, clear
+//!   at its edge, and a ramp over the box's height, clear at both ends (`0x7e3820`).
 //! - Caps: ring pools of 64 for the local player and 512 for everyone else.
 //! - Suppressed by the handler's own gates ([`crate::footfall`]), then by the `showfootprints` CVar
 //!   and the unit's model row (`CreatureModelData.Flags & 0x20`, `0x723b14`), which stop the decal
@@ -18,7 +24,7 @@
 //!
 //! Draw state, as the reference's: src-alpha blend, no depth write, unlit, white vertex RGB with
 //! the fade in alpha; the ink's darkness is the texture's.
-//! Untraced: the forward-axis sign, the uv1 64x8 edge-fade ramp (not modelled) and the order
+//! That ramp's colour goes from white to black, which black ink does not show. Untraced: the order
 //! against the blob shadow (our rung sits below it).
 
 use std::collections::VecDeque;
@@ -32,7 +38,7 @@ use crate::footfall::{FootfallSwitches, Footfalls};
 use crate::net::NetEntity;
 use crate::sound::footsteps::Footsteps;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_formats::FootstepCatalog;
+use benilla_formats::{FootprintParams, FootstepCatalog};
 use benilla_world::decal::{DecalFrame, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::schedule::WorldStage;
@@ -45,10 +51,6 @@ const LIFETIME: f32 = 6.0;
 const OWN_CAP: usize = 64;
 /// Everyone else's ring, the table's tail.
 const SHARED_CAP: usize = 512;
-/// Half-height of the projection slab about the foot: reaches the ground under a lifted foot
-/// bone without painting a terrace below.
-const SLAB_HALF_HEIGHT: f32 = 1.0;
-
 /// One live print; `verts` carry alpha 1.0 and the fade multiplies in at push time.
 struct Print {
     verts: Vec<EffectVertex>,
@@ -139,22 +141,32 @@ fn leaves_prints(
         .is_some_and(|t| steps.terrain_leaves_footprints(t))
 }
 
-/// The box a print projects in, turned with the foot.
-fn print_frame(foot: Vec3, yaw: f32, half_wid: f32, half_len: f32) -> DecalFrame {
-    DecalFrame {
+/// The box of a print of `ink` at `foot`, for a unit of this true scale facing `yaw`; `None` for
+/// one with no size. The frame's -z axis is the facing.
+fn print_frame(ink: &FootprintParams, scale: f32, foot: Vec3, yaw: f32) -> Option<DecalFrame> {
+    let (across, along) = (ink.across * scale * 0.5, ink.along * scale * 0.5);
+    let reach = across.max(along);
+    (across > 0.0 && along > 0.0).then(|| DecalFrame {
         center: foot,
         sin: yaw.sin(),
         cos: yaw.cos(),
-        min_x: -half_wid,
-        max_x: half_wid,
-        min_z: -half_len,
-        max_z: half_len,
-        min_y: -SLAB_HALF_HEIGHT,
-        max_y: SLAB_HALF_HEIGHT,
+        min_x: -across,
+        max_x: across,
+        min_z: -along,
+        max_z: along,
+        min_y: -reach,
+        max_y: reach,
         // The reference gathers a print's faces apart from its other decals (`0x7a5f20`), without a
         // test of the way they point, and copies them all (`0x79fc12`-`0x79fcb1`).
         down_faces: true,
-    }
+    })
+}
+
+/// The ink's texture coordinates at a point of the frame, for a `left` foot or a right one.
+fn print_uv(frame: &DecalFrame, left: bool, x: f32, z: f32) -> [f32; 2] {
+    // The frame's u grows to the unit's right.
+    let [u, v] = frame.rect_uv(x, z);
+    [if left { 1.0 - u } else { u }, v]
 }
 
 /// Spawns and caches a print for each gated per-foot plant.
@@ -208,27 +220,19 @@ fn spawn_footprints(
         if !leaves_prints(&world, &footsteps.0, Subject::Unit(ev.entity), transform) {
             continue;
         }
-        // The facing maps to the frame's -z axis, so v = 0 is the toe; the reference's sign is
-        // untraced, and a backwards print flips one sign here.
         let (world_scale, rotation, _) = transform.to_scale_rotation_translation();
         let yaw = rotation.to_euler(EulerRot::YXZ).0;
         // The event model's world scale is the true scale: the unit's, or a mount's with its column.
-        let scale = world_scale.x.max(0.0);
-        let (half_len, half_wid) = (params.length * scale * 0.5, params.width * scale * 0.5);
-        if half_len <= 0.0 || half_wid <= 0.0 {
+        let Some(frame) = print_frame(&params, world_scale.x, foot, yaw) else {
             continue;
-        }
-        let frame = print_frame(foot, yaw, half_wid, half_len);
-        let mirror = side == b'R';
+        };
+        let left = side == b'L';
         let mut verts = Vec::new();
         let projected = decals.project(
             &mut verts,
             &frame,
             |_| 1.0,
-            |x, z| {
-                let [u, v] = frame.rect_uv(x, z);
-                [if mirror { 1.0 - u } else { u }, v]
-            },
+            |x, z| print_uv(&frame, left, x, z),
         );
         if !projected {
             continue; // no ground under the foot
@@ -345,7 +349,8 @@ mod tests {
         }
     }
 
-    /// A display that prints, and one whose row says it leaves none.
+    /// A display that prints, 1.32 yd across the walk and 0.66 along it, and one whose row says it
+    /// leaves none.
     const PRINTS: u32 = 1;
     const PRINTLESS: u32 = 2;
 
@@ -393,29 +398,9 @@ mod tests {
         (world, unit)
     }
 
-    /// The print of one step of `unit` at the origin, through the system; `None` when it leaves none.
-    fn step(world: &mut World, unit: Entity) -> Option<Vec<EffectVertex>> {
-        use bevy::ecs::message::Messages;
-        use bevy::ecs::system::RunSystemOnce;
-        world.insert_resource(Footprints::default());
-        world.resource_mut::<Messages<AnimSoundEvent>>().clear();
-        world.write_message(AnimSoundEvent {
-            entity: unit,
-            ident: *b"$FL0",
-            data: 0,
-            anim_id: 0,
-            pos: Some(Vec3::ZERO),
-        });
-        world.run_system_once(spawn_footprints).unwrap();
-        let print = world.resource_mut::<Footprints>().shared.pop_front();
-        print.map(|p| p.verts)
-    }
-
-    /// A step on snow prints; one the handler's gates stop, `showfootprints` 0 and the unit's model
-    /// row each leave none.
-    #[test]
-    fn each_gate_of_a_print_stops_it() {
-        let data = benilla_formats::wow_data_or_skip!();
+    /// A unit that prints, on flat snow; `None` without the game's data.
+    fn on_snow() -> Option<(World, Entity)> {
+        let data = benilla_formats::wow_data_or_skip!(None);
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
         let (mut world, unit) = printer(steps, 3);
@@ -423,7 +408,53 @@ mod tests {
             square(9.0, 0.0),
             benilla_world::collision::GroundDecalSurface,
         ));
-        let printed = |world: &mut World| step(world, unit).is_some();
+        Some((world, unit))
+    }
+
+    /// The print that one step of `model` leaves, as its corners' places and texture coordinates.
+    fn step(
+        world: &mut World,
+        model: Entity,
+        ident: [u8; 4],
+        foot: Vec3,
+    ) -> Vec<([f32; 3], [f32; 2])> {
+        use bevy::ecs::message::Messages;
+        use bevy::ecs::system::RunSystemOnce;
+
+        world.insert_resource(Footprints::default());
+        world.resource_mut::<Messages<AnimSoundEvent>>().clear();
+        world.write_message(AnimSoundEvent {
+            entity: model,
+            ident,
+            data: 0,
+            anim_id: 0,
+            pos: Some(foot),
+        });
+        world.run_system_once(spawn_footprints).unwrap();
+        let prints = world.resource::<Footprints>();
+        let verts = prints.shared.iter().flat_map(|p| &p.verts);
+        verts.map(|v| (v.pos, v.uv)).collect()
+    }
+
+    /// The texture coordinates that a print has nearest to a place on the ground.
+    fn uv_at(print: &[([f32; 3], [f32; 2])], x: f32, z: f32) -> [f32; 2] {
+        let far = |p: &[f32; 3]| (p[0] - x).hypot(p[2] - z);
+        let (at, uv) = print
+            .iter()
+            .min_by(|a, b| far(&a.0).total_cmp(&far(&b.0)))
+            .expect("a print");
+        assert!(far(at) < 1e-3, "no corner at {x} {z}: {at:?}");
+        uv.map(|c| c.round())
+    }
+
+    /// A step on snow prints; one the handler's gates stop, `showfootprints` 0 and the unit's model
+    /// row each leave none.
+    #[test]
+    fn each_gate_of_a_print_stops_it() {
+        let Some((mut world, unit)) = on_snow() else {
+            return;
+        };
+        let printed = |world: &mut World| !step(world, unit, *b"$FL0", Vec3::ZERO).is_empty();
         assert!(printed(&mut world), "a plain step");
 
         let ghost =
@@ -438,6 +469,68 @@ mod tests {
 
         world.entity_mut(unit).insert(wear(PRINTLESS));
         assert!(!printed(&mut world), "the model row");
+    }
+
+    /// The row's length lies across the walk and its width along it, the toe points along the
+    /// facing, and the ink's u grows to the left for a left foot and to the right for a right one.
+    #[test]
+    fn a_print_lies_as_its_foot_does() {
+        let Some((mut world, unit)) = on_snow() else {
+            return;
+        };
+        // Facing -z, the left is -x.
+        for (ident, left_u) in [(*b"$FL0", 1.0), (*b"$FR0", 0.0)] {
+            let print = step(&mut world, unit, ident, Vec3::ZERO);
+            assert_eq!(uv_at(&print, -0.66, -0.33), [left_u, 0.0], "left, toe");
+            assert_eq!(
+                uv_at(&print, 0.66, -0.33),
+                [1.0 - left_u, 0.0],
+                "right, toe"
+            );
+            assert_eq!(uv_at(&print, -0.66, 0.33), [left_u, 1.0], "left, heel");
+        }
+        // A quarter turn to the left faces -x, and the left is +z.
+        let turned = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        world.entity_mut(unit).insert(GlobalTransform::from(turned));
+        let print = step(&mut world, unit, *b"$FL0", Vec3::ZERO);
+        assert_eq!(uv_at(&print, -0.33, 0.66), [1.0, 0.0], "left, toe, turned");
+    }
+
+    /// A print grows with its unit, and a mount's with the mount's own column too.
+    #[test]
+    fn a_print_has_the_true_scale_of_what_steps() {
+        let Some((mut world, unit)) = on_snow() else {
+            return;
+        };
+        let sized = |scale: f32| GlobalTransform::from_scale(Vec3::splat(scale));
+        world.entity_mut(unit).insert(sized(2.0));
+        let print = step(&mut world, unit, *b"$FR0", Vec3::ZERO);
+        assert_eq!(
+            uv_at(&print, 1.32, -0.66),
+            [1.0, 0.0],
+            "a unit twice the size"
+        );
+
+        // The rider's own row has no say in the ink's size.
+        let mount = world.spawn((wear(PRINTS), sized(3.0), ChildOf(unit))).id();
+        let print = step(&mut world, mount, *b"$FR0", Vec3::ZERO);
+        assert_eq!(
+            uv_at(&print, 1.98, -0.99),
+            [1.0, 0.0],
+            "a mount of 1.5 under it"
+        );
+    }
+
+    /// A print reaches as far down as its larger side reaches out, 0.66 yd here.
+    #[test]
+    fn a_print_reaches_down_as_far_as_out() {
+        let Some((mut world, unit)) = on_snow() else {
+            return;
+        };
+        for (over, prints) in [(0.6, true), (0.7, false)] {
+            let print = step(&mut world, unit, *b"$FL0", Vec3::Y * over);
+            assert_eq!(!print.is_empty(), prints, "{over} yd over the ground");
+        }
     }
 
     #[test]
@@ -470,7 +563,12 @@ mod tests {
             ),
         ));
         let landed = world.run_system_once(|decals: WorldDecal| {
-            let frame = print_frame(Vec3::ZERO, 0.0, 0.2, 0.4);
+            let ink = FootprintParams {
+                texture_id: 0,
+                across: 0.8,
+                along: 1.6,
+            };
+            let frame = print_frame(&ink, 1.0, Vec3::ZERO, 0.0).unwrap();
             decals.project(&mut Vec::new(), &frame, |_| 1.0, |x, z| frame.rect_uv(x, z))
         });
         assert!(landed.unwrap());
@@ -497,13 +595,41 @@ mod tests {
                     Transform::from_xyz(3.0, 2.0, 0.0),
                 ))
                 .id();
-            let print = step(&mut world, unit);
-            assert_eq!(print.is_some(), takes, "terrain {terrain}");
-            let on_floor = |v: &EffectVertex| v.pos[1].abs() < 1e-4;
-            assert!(print.iter().flatten().all(on_floor), "terrain {terrain}");
+            let print = step(&mut world, unit, *b"$FL0", Vec3::ZERO);
+            assert_eq!(!print.is_empty(), takes, "terrain {terrain}");
+            let on_floor = |(pos, _): &([f32; 3], [f32; 2])| pos[1].abs() < 1e-4;
+            assert!(print.iter().all(on_floor), "terrain {terrain}");
             // The model alone: the floor's material still says that it takes prints.
             world.entity_mut(object).insert(Visibility::Hidden);
-            assert!(step(&mut world, unit).is_none(), "hidden, {terrain}");
+            let hidden = step(&mut world, unit, *b"$FL0", Vec3::ZERO);
+            assert!(hidden.is_empty(), "hidden, {terrain}");
+        }
+    }
+
+    /// On the floor of a turned GameObject whose model is a WMO, a print has the size, the side and
+    /// the reach that it has on the ground, and lies along the unit's facing.
+    #[test]
+    fn a_print_on_a_world_objects_floor_lies_as_on_the_ground() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let (mut world, unit) = printer(steps, 3);
+        world.spawn((
+            benilla_world::decal::PosedDecalSurface(square(5.0, -2.0)),
+            Transform::from_xyz(1.0, 2.0, 0.0).with_rotation(Quat::from_rotation_y(0.5)),
+        ));
+        for (ident, left_u) in [(*b"$FL0", 1.0), (*b"$FR0", 0.0)] {
+            let print = step(&mut world, unit, ident, Vec3::ZERO);
+            assert_eq!(uv_at(&print, -0.66, -0.33), [left_u, 0.0], "left, toe");
+            assert_eq!(
+                uv_at(&print, 0.66, 0.33),
+                [1.0 - left_u, 1.0],
+                "right, heel"
+            );
+        }
+        for (over, prints) in [(0.6, true), (0.7, false)] {
+            let print = step(&mut world, unit, *b"$FL0", Vec3::Y * over);
+            assert_eq!(!print.is_empty(), prints, "{over} yd over the floor");
         }
     }
 }
