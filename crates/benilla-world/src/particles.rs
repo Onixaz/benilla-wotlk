@@ -682,15 +682,12 @@ pub fn spawn_emitter(
     };
     // The reach is model-local and the rung a view-space distance, so it takes the scale.
     let owner_reach = emitter.owner_reach * placement.scale.max_element();
-    // Seed the RNG from the placement position so two campfires don't flicker in lockstep.
-    let t = placement.translation;
-    let rng = (t.x.to_bits() ^ t.y.to_bits().rotate_left(11) ^ t.z.to_bits().rotate_left(22))
-        .wrapping_mul(0x9E37_79B9)
-        | 1;
     // A lit emitter consumes its object's light node as a lit batch does, and is often the only
     // consumer (the Onyxia lava trap's batches are all unlit), so it registers the edge itself.
     let lit_node = frames.light_node.filter(|_| def.lit);
-    let mut spawned = commands.spawn((
+    let mut spawned = commands.spawn_empty();
+    let rng = emitter_seed(spawned.id());
+    spawned.insert((
         // The sim writes the anchor here for the probes; the draw's sort key rides its record.
         Transform::IDENTITY,
         ParticleEmitter {
@@ -746,6 +743,16 @@ pub fn spawn_emitter(
         spawned.insert(crate::interior::EmitterLitBy(node));
     }
     Some(spawned.id())
+}
+
+/// The random seed of an emitter, its own for every instance as 12340's `rand()` pair is
+/// (`0x97f18e`-`0x97f1a8`, `0x981196`-`0x9811b0`): two emitters of one model at one place, or one
+/// effect played twice, don't throw the same particles. Never 0, where xorshift32 stays.
+fn emitter_seed(emitter: Entity) -> u32 {
+    let mut x = emitter.to_bits();
+    x = (x ^ (x >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x = (x ^ (x >> 33)).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    (x >> 32) as u32 | 1
 }
 
 /// An emitter that draws geometry-model instances ([`model::update_model_particles`]), so the
@@ -1313,6 +1320,34 @@ pub(crate) mod tests {
         assert!((acc - 6.0).abs() < 1e-4, "30/s × 0.2 s, no burst latch");
         accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
         assert_eq!(acc, 0.0, "disabled zeroes the owed fraction");
+    }
+
+    /// Emitters attached to a unit all spawn at the identity.
+    #[test]
+    fn emitters_at_one_place_have_seeds_of_their_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        let spawn = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|mut c: Commands| {
+                    spawn_emitter(
+                        &mut c,
+                        &model_emitter(0),
+                        Transform::IDENTITY,
+                        default(),
+                        EmitClock::Pinned,
+                    )
+                })
+                .unwrap()
+                .expect("the emitter spawns")
+        };
+        let seed = |app: &App, e: Entity| app.world().get::<ParticleEmitter>(e).unwrap().rng;
+        let (a, b) = (spawn(&mut app), spawn(&mut app));
+        assert_ne!(seed(&app, a), seed(&app, b), "side by side");
+        let last = seed(&app, b);
+        app.world_mut().despawn(b);
+        let next = spawn(&mut app);
+        assert_ne!(seed(&app, next), last, "one after the other");
     }
 
     /// The follow-delta response: the line through the two authored (speed, fraction) samples,

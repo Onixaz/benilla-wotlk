@@ -3,24 +3,27 @@
 //! building. A transport's def carries the object's guid as its faces' id (`def+0x148`, set by
 //! `0x711a10` for types 11, 15 and 35), so a body that lands on its faces boards it, and moves
 //! with it each frame (`0x7134a0` -> `0x7b67b0`, which recomputes the boxes and re-places the
-//! doodads, `0x7b64f0`).
+//! doodads, `0x7b64f0`). A destructible building holds a def for each of its damage states
+//! (`0x710be0`) and swaps them by two flags alone: hidden (`0x783a60`) and not solid (`0x7801a0`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use benilla_movement::doodad::Doodad;
 use benilla_movement::floor::{DEF_MOVED, DEF_UNDRAWN};
 use benilla_movement::math::{Bounds, Matrix, Vec3};
 use benilla_movement::matrix::{affine_inverse, turned_box};
-use benilla_movement::wmo::{self, PlacedWmo};
+use benilla_movement::wmo::{self, PlacedWmo, DEF_NOT_SOLID};
 use bevy::prelude::*;
 
 use super::{place_props, props_of, FacetMap, FacetModels, Prop};
 
-/// A game object whose model is a WMO, as the app streams it.
+/// A def of a game object whose model is a WMO, as the app streams it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FacetWmoObject {
     pub guid: u64,
+    /// Which of the object's defs it is: 0 but for a destructible building, which has several.
+    pub part: u8,
     /// The WMO its display shows (`GameObjectDisplayInfo`).
     pub model: String,
     /// Model space to world (`def+0x70`): the object's position turned about z by its facing
@@ -30,6 +33,18 @@ pub struct FacetWmoObject {
     pub id: u64,
     /// The client hides it (`0x783a60`).
     pub hidden: bool,
+    /// Queries meet its faces (`0x7801a0`), hidden or not.
+    pub solid: bool,
+    /// It was placed by [`Self::matrix`] after its creation (`0x7b64fc`), so the floor ray meets it
+    /// from inside a group's box alone.
+    pub moved: bool,
+}
+
+impl FacetWmoObject {
+    /// The def's own name: its object's guid and its part.
+    fn key(&self) -> (u64, u8) {
+        (self.guid, self.part)
+    }
 }
 
 /// The WMO game objects the app streams in, in the order they came.
@@ -55,10 +70,10 @@ struct Placing {
     placed: bool,
 }
 
-/// The map's WMO game objects, by guid.
+/// The map's WMO game objects' defs, by guid and part.
 #[derive(Default)]
 pub(super) struct ObjectWmos {
-    held: HashMap<u64, Held>,
+    held: HashMap<(u64, u8), Held>,
     /// The next def's unique id: a def created without one takes the next of a count down
     /// (`0xce04a4`), clear of the map's own.
     next_uid: u32,
@@ -67,11 +82,15 @@ pub(super) struct ObjectWmos {
 /// Where the count down starts, below the map-global WMO's id.
 const FIRST_UID: u32 = super::GLOBAL_WMO_UID - 1;
 
-/// The def's flags that `input` sets. A transport's def takes the object's own matrix from the start
-/// (`0x711cc1`).
+/// The def flags a [`FacetWmoObject`] says.
+const INPUT_FLAGS: u32 = DEF_UNDRAWN | DEF_NOT_SOLID | DEF_MOVED;
+
+/// The def's flags that `input` sets.
 fn flags(input: &FacetWmoObject) -> u32 {
-    let hidden = if input.hidden { DEF_UNDRAWN } else { 0 };
-    hidden | if input.id != 0 { DEF_MOVED } else { 0 }
+    let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+    flag(input.hidden, DEF_UNDRAWN)
+        | flag(!input.solid, DEF_NOT_SOLID)
+        | flag(input.moved, DEF_MOVED)
 }
 
 /// The def of `root` placed by `input` (`0x7bf120`, then `0x7b64f0` once the root is read): the
@@ -107,7 +126,7 @@ fn re_place(
     props: &[Prop],
     doodads: &mut Vec<Placing>,
 ) {
-    def.flags = def.flags & !(DEF_UNDRAWN | DEF_MOVED) | flags(input);
+    def.flags = def.flags & !INPUT_FLAGS | flags(input);
     def.id = input.id;
     def.matrix = input.matrix;
     def.inverse = affine_inverse(&input.matrix);
@@ -155,32 +174,31 @@ fn re_place(
 }
 
 impl FacetMap {
-    /// Takes in the WMO game objects as they stand: one gone leaves the map's list, one new joins
-    /// it at the tail once `models` reads its WMO, one whose placement changed, or that hides or
-    /// shows, is re-placed where it stands in the list.
+    /// Takes in the WMO game objects' defs as they stand: one gone leaves the map's list, one new
+    /// joins it at the tail once `models` reads its WMO, one whose placement or flags changed takes
+    /// them where it stands in the list.
     pub fn set_wmo_objects(&mut self, objects: &[FacetWmoObject], models: &dyn FacetModels) {
-        let gone: Vec<u64> = self
+        let listed: HashSet<(u64, u8)> = objects.iter().map(FacetWmoObject::key).collect();
+        let gone: Vec<(u64, u8)> = self
             .object_wmos
             .held
             .keys()
             .copied()
-            .filter(|g| !objects.iter().any(|o| o.guid == *g))
+            .filter(|k| !listed.contains(k))
             .collect();
-        for guid in gone {
-            if let Some(h) = self.object_wmos.held.remove(&guid) {
+        for key in gone {
+            if let Some(h) = self.object_wmos.held.remove(&key) {
                 self.remove_def(h.uid);
             }
         }
         for o in objects {
-            if let Some(h) = self.object_wmos.held.get(&o.guid) {
+            if let Some(h) = self.object_wmos.held.get(&o.key()) {
                 if h.input.model == o.model {
-                    if h.input != *o {
-                        self.move_wmo_object(o.guid, o.matrix, o.id, o.hidden);
-                    }
+                    self.place_wmo_object(o);
                     continue;
                 }
                 let uid = h.uid;
-                self.object_wmos.held.remove(&o.guid);
+                self.object_wmos.held.remove(&o.key());
                 self.remove_def(uid);
             }
             let Some(m) = models.wmo(&o.model) else {
@@ -201,7 +219,7 @@ impl FacetMap {
             let def = place(o, uid, &root, &props);
             self.push_def(def);
             self.object_wmos.held.insert(
-                o.guid,
+                o.key(),
                 Held {
                     input: o.clone(),
                     uid,
@@ -213,31 +231,73 @@ impl FacetMap {
         }
     }
 
-    /// Moves the WMO game object `guid` to `matrix` (`0x7b67b0`), its boxes and doodads with it,
-    /// in place in the map's list, `hidden` or shown (`0x783a60`); nothing for one the map does not
-    /// hold or that stands as it did.
+    /// Moves the WMO game object `guid`, one with a single def, to `matrix` (`0x7b67b0`), its boxes
+    /// and doodads with it, in place in the map's list, `hidden` or shown (`0x783a60`); nothing for
+    /// one the map does not hold or that stands as it did.
     pub fn move_wmo_object(&mut self, guid: u64, matrix: Matrix, id: u64, hidden: bool) {
-        let Some(h) = self.object_wmos.held.get_mut(&guid) else {
+        let Some(h) = self.object_wmos.held.get_mut(&(guid, 0)) else {
             return;
         };
         if (h.input.matrix, h.input.id, h.input.hidden) == (matrix, id, hidden) {
             return;
         }
+        let turned = h.input.hidden != hidden;
         (h.input.matrix, h.input.id, h.input.hidden) = (matrix, id, hidden);
-        if let Some(slot) = self
+        self.write_def((guid, 0), true, turned);
+    }
+
+    /// Places the def `o` names as `o` says, and shows or hides it (`0x783a60`) and makes it solid
+    /// or not (`0x7801a0`), in place in the map's list; nothing for one the map does not hold, one
+    /// of another model or one that stands as it did.
+    pub fn place_wmo_object(&mut self, o: &FacetWmoObject) {
+        let Some(h) = self.object_wmos.held.get_mut(&o.key()) else {
+            return;
+        };
+        if h.input == *o || h.input.model != o.model {
+            return;
+        }
+        let placed = (h.input.matrix, h.input.id) != (o.matrix, o.id);
+        let turned = h.input.hidden != o.hidden;
+        h.input.clone_from(o);
+        self.write_def(o.key(), placed, turned);
+    }
+
+    /// Writes the held def's flags, and where it was `placed` anew its boxes and doodads too. One
+    /// `turned` hidden or shown links the objects on it afresh (`0x783a60`); the solid flag leaves
+    /// them where they are (`0x7801a0`).
+    fn write_def(&mut self, key: (u64, u8), placed: bool, turned: bool) {
+        let Some(h) = self.object_wmos.held.get_mut(&key) else {
+            return;
+        };
+        let Some(slot) = self
             .def_slots
             .get(&h.uid)
             .and_then(|&at| self.defs.get_mut(at))
-        {
-            match Arc::get_mut(slot) {
-                Some(def) => re_place(def, &h.input, &h.root, &h.props, &mut h.doodads),
-                None => *slot = Arc::new(place(&h.input, h.uid, &h.root, &h.props)),
-            }
+        else {
+            return;
+        };
+        if !placed {
+            let def = Arc::make_mut(slot);
+            def.flags = def.flags & !INPUT_FLAGS | flags(&h.input);
+        } else if let Some(def) = Arc::get_mut(slot) {
+            re_place(def, &h.input, &h.root, &h.props, &mut h.doodads);
+        } else {
+            *slot = Arc::new(place(&h.input, h.uid, &h.root, &h.props));
+        }
+        let uid = h.uid;
+        if turned {
+            self.relink_on(uid);
         }
     }
 
     /// Whether the map holds a def for the WMO game object `guid`.
     pub fn holds_wmo_object(&self, guid: u64) -> bool {
-        self.object_wmos.held.contains_key(&guid)
+        self.object_wmos.held.contains_key(&(guid, 0))
+    }
+
+    /// The box of the model the def `part` of the WMO game object `guid` stands by (`0x780130`), its
+    /// root's, in the model's own space; `None` until the model is read.
+    pub fn wmo_object_box(&self, guid: u64, part: u8) -> Option<Bounds> {
+        Some(self.object_wmos.held.get(&(guid, part))?.root.bounds)
     }
 }
