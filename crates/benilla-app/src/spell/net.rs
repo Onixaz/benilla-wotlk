@@ -2022,10 +2022,14 @@ fn spell_start(
         let mut replaced = false;
         let mut state = casting.get(e).ok().copied();
         match state {
-            // Our sent state is this start's own pending cast, no longer hidden (`0x805344`): it
-            // keeps the state and plays nothing again.
-            Some(held) if held.hidden && held.spell_id == spell_id => state = Some(fresh),
-            // Another sent cast's is cleared, a trajectory cast's start too (`0x80537d`-`0x805392`).
+            // Our sent state is this start's own pending cast by count and spell (`0x8051a9`,
+            // `0x8051ae`), no longer hidden (`0x805344`): it keeps the state and plays nothing again.
+            Some(held)
+                if held.hidden && held.cast_count == cast_count && held.spell_id == spell_id =>
+            {
+                state = Some(fresh)
+            }
+            // Another sent cast's is cleared, one of the same spell and another count (`0x8051a9`) and a trajectory cast's start too (`0x80537d`-`0x805392`).
             Some(held) if held.hidden => {
                 replaced = true;
                 state = None;
@@ -4198,8 +4202,8 @@ mod tests {
         );
     }
 
-    /// The send's hidden state against the server: its own start takes it over with the wire's
-    /// count and plays no precast again (`0x805344`); another cast's start clears it and sets its
+    /// The send's hidden state against the server: its own start, by count and spell (`0x8051a9`),
+    /// takes it over and plays no precast again (`0x805344`); another cast's start clears it and sets its
     /// own, with the precast (`0x805392`); a failure before any start clears it by spell, the
     /// send's count being the writer's (`0x7fed81`). A start that sets no state plays none.
     #[test]
@@ -4317,21 +4321,24 @@ mod tests {
                 .collect()
         };
 
-        // Our own start: the wire's count, no longer hidden, no second precast.
-        hold(&mut app, 133, 0, true);
+        // Our own start: its count, no longer hidden, no second precast.
+        hold(&mut app, 133, 5, true);
         start(&mut app, 5, 133, 2500);
         assert_eq!(held(&app), Some((133, 5, false)));
         assert_eq!(edges(&mut app), [CastEventKind::Start { visuals: false }]);
 
-        // Another cast's start, an instant too, replaces a sent state with its precast.
-        hold(&mut app, 133, 0, true);
-        start(&mut app, 6, 6136, 0);
-        assert_eq!(held(&app), Some((6136, 6, false)));
+        // Another cast's start, an instant too, replaces a sent state with its precast; the same
+        // spell under another count is another cast (`0x8051a9`).
         let replaced = [
             CastEventKind::Replaced,
             CastEventKind::Start { visuals: true },
         ];
-        assert_eq!(edges(&mut app), replaced);
+        for spell in [133, 6136] {
+            hold(&mut app, 133, 0, true);
+            start(&mut app, 6, spell, 0);
+            assert_eq!(held(&app), Some((spell, 6, false)));
+            assert_eq!(edges(&mut app), replaced, "{spell}");
+        }
         // Over a started state the instant sets nothing and plays no precast.
         start(&mut app, 7, 116, 0);
         assert_eq!(held(&app), Some((6136, 6, false)));
@@ -4377,16 +4384,21 @@ mod tests {
             CastEventKind::Start { visuals: true },
         ];
         let keeps = [CastEventKind::Start { visuals: false }];
-        for (held, spell, cast_ms, want) in [
-            (None, OTHER, 2500, &sets[1..]),
-            (Some(true), OTHER, 0, &sets[..]),
-            (Some(true), OTHER, 2500, &sets[..]),
-            (Some(true), RANGED, 500, &sets[..]),
-            (Some(false), OTHER, 2500, &sets[..]),
-            (Some(false), OTHER, 0, &keeps[..]),
-            (Some(false), RANGED, 500, &keeps[..]),
-            (Some(false), HELD, 2500, &keeps[..]),
-            (Some(true), HELD, 2500, &keeps[..]),
+        // The held cast's count is 1.
+        for (held, count, spell, cast_ms, want) in [
+            (None, 2, OTHER, 2500, &sets[1..]),
+            (Some(true), 2, OTHER, 0, &sets[..]),
+            (Some(true), 2, OTHER, 2500, &sets[..]),
+            (Some(true), 2, RANGED, 500, &sets[..]),
+            (Some(false), 2, OTHER, 2500, &sets[..]),
+            (Some(false), 2, OTHER, 0, &keeps[..]),
+            (Some(false), 2, RANGED, 500, &keeps[..]),
+            (Some(false), 2, HELD, 2500, &keeps[..]),
+            // The hidden cast's own start, by count and spell (`0x8051a9`, `0x8051ae`).
+            (Some(true), 1, HELD, 2500, &keeps[..]),
+            (Some(true), 2, HELD, 2500, &sets[..]),
+            (Some(true), 2, HELD, 0, &sets[..]),
+            (Some(true), 1, OTHER, 0, &sets[..]),
         ] {
             let mut app = App::new();
             app.add_message::<CastEvent>()
@@ -4419,7 +4431,7 @@ mod tests {
                           mut ui: ResMut<crate::ui_script::live::UiEvents>| {
                         spell_start(
                             20,
-                            2,
+                            count,
                             spell,
                             0,
                             cast_ms,
@@ -4447,7 +4459,7 @@ mod tests {
                 .drain()
                 .collect();
             let kinds: Vec<CastEventKind> = edges.iter().map(|e| e.kind).collect();
-            let told = format!("{spell} of {cast_ms} ms over {held:?}");
+            let told = format!("{spell} count {count} of {cast_ms} ms over {held:?}");
             assert_eq!(kinds, want, "{told}");
             // The clear reads the new spell's kit (`0x80538c`, `0x805459`).
             assert!(edges.iter().all(|e| (e.spell_id, e.seq) == (spell, 7)));
