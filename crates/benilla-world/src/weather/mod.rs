@@ -173,9 +173,7 @@ impl WeatherState {
                 ..Self::default()
             };
         }
-        if let Some(mut precip) = world.get_resource_mut::<precip::Precip>() {
-            precip.clear();
-        }
+        precip::clear(world);
     }
 
     /// Resolves the frame's published values, as the reference's update driver does.
@@ -351,6 +349,7 @@ mod tests {
         state.apply(WeatherKind::Rain, 1.0, true, 0.0);
         world.insert_resource(state);
         world.insert_resource(precip::Precip::falling_for_test());
+        world.insert_resource(precip::HeightCache::one_cell_for_test());
         world.write_message(WeatherMessage {
             weather_type: 2,
             grade: 0.8,
@@ -360,6 +359,7 @@ mod tests {
         WeatherState::reset_in_world(&mut world);
         assert!(world.resource::<WeatherState>().effect_kind == WeatherKind::Rain);
         assert_eq!(world.resource::<precip::Precip>().in_the_air(), [4, 4, 1]);
+        assert_eq!(world.resource::<precip::HeightCache>().len_for_test(), 1);
 
         world.resource_mut::<DebugState>().weather.force = false;
         WeatherState::reset_in_world(&mut world);
@@ -369,6 +369,7 @@ mod tests {
         assert_eq!((state.intensity_a, state.sky_density), (0.0, 0.0));
         assert_eq!(state.weather_density, 1);
         assert_eq!(world.resource::<precip::Precip>().in_the_air(), [0, 0, 0]);
+        assert_eq!(world.resource::<precip::HeightCache>().len_for_test(), 0);
     }
 
     #[test]

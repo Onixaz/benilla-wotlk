@@ -1889,16 +1889,28 @@ fn stop_lua_stream_keep_flag(zone: &mut ZoneAudio) {
     zone.lua_music_watch.reset();
 }
 
-/// Report this module's live stream voices into the global budget, recounted from the held
-/// handles every frame; a released outgoing ambience bed is not counted.
+/// The stream voices this module mixes: the current ones and every held one still fading.
+fn live_streams(zone: &ZoneAudio) -> usize {
+    let current = [&zone.music, &zone.lua_music, &zone.ambience]
+        .into_iter()
+        .flatten()
+        .filter(|h| h.state() != kira::sound::PlaybackState::Stopped);
+    let music = zone.music_next.iter().chain(&zone.music_ending);
+    let beds = zone.ambience_next.iter().chain(&zone.ambience_ending);
+    let fading = music
+        .map(|e| &e.handle)
+        .chain(beds.map(|e| &e.handle))
+        .chain(&zone.lua_music_ending)
+        .filter(|h| h.state().is_advancing());
+    current.count() + fading.count()
+}
+
+/// Report [`live_streams`] into the global voice budget every frame.
 pub(super) fn report_stream_voices(
     zone: NonSend<ZoneAudio>,
     mut out: NonSendMut<super::SoundOutput>,
 ) {
-    let live = |s: kira::sound::PlaybackState| s != kira::sound::PlaybackState::Stopped;
-    out.zone_streams = usize::from(zone.music.as_ref().is_some_and(|h| live(h.state())))
-        + usize::from(zone.lua_music.as_ref().is_some_and(|h| live(h.state())))
-        + usize::from(zone.ambience.as_ref().is_some_and(|h| live(h.state())));
+    out.zone_streams = live_streams(&zone);
 }
 
 pub(super) fn plugin(app: &mut App) {
@@ -3618,6 +3630,11 @@ mod tests {
             },
             kit_vol: 1.0,
         });
+        assert_eq!(
+            super::live_streams(&zone),
+            3,
+            "the current, next and detached streams each hold a voice"
+        );
         let now = 10.0;
         super::stop_all_music(&mut zone, &mut slots, zcx(now));
         assert_eq!(
@@ -3641,6 +3658,7 @@ mod tests {
         let h = &zone.music_ending[0].handle;
         assert!(pause_fade_ends(&mut manager, h), "its own fade ends later");
         assert_eq!(h.state(), PlaybackState::Paused, "it was not stopped");
+        assert_eq!(super::live_streams(&zone), 0, "a paused stream holds none");
         let later = now + 5.0;
         super::reap_ended_music(&mut zone, &mut slots, true, later, false);
         assert!(zone.music_ending.is_empty());

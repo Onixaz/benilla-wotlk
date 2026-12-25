@@ -157,7 +157,7 @@ impl Pool {
 /// from the spawn plane; cleared when that plane moves a story (the ray start decides which roofs
 /// it sees) or the cache outgrows its bound.
 #[derive(Resource, Default)]
-pub(super) struct HeightCache {
+pub(in crate::weather) struct HeightCache {
     cells: HashMap<(i32, i32), f32>,
     cast_y: f32,
 }
@@ -168,6 +168,19 @@ pub(super) const CELL: f32 = 1.041_666_6;
 const MISS_DEPTH: f32 = 200.0;
 
 impl HeightCache {
+    #[cfg(test)]
+    pub(in crate::weather) fn one_cell_for_test() -> Self {
+        Self {
+            cells: std::iter::once(((0, 0), 1.0)).collect(),
+            cast_y: 0.0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::weather) fn len_for_test(&self) -> usize {
+        self.cells.len()
+    }
+
     pub(super) fn ground_y(
         &mut self,
         x: f32,

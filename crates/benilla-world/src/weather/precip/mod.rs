@@ -22,7 +22,8 @@ mod render;
 mod wind;
 use census::{census, profile};
 use mist::{push_mist, run_mist, Mist};
-use pool::{run_kind, HeightCache, Pool};
+pub(super) use pool::HeightCache;
+use pool::{run_kind, Pool};
 use render::{push_flakes, push_patters, push_streaks, FlakeView};
 pub(crate) use wind::{wow_azimuth_to_bevy, WeatherWind};
 
@@ -156,9 +157,19 @@ pub(super) struct Precip {
     rng: u32,
 }
 
+/// Destroys the effects (`0x78d0b0`) and forgets the old world's cached ground heights.
+pub(super) fn clear(world: &mut World) {
+    if let Some(mut precip) = world.get_resource_mut::<Precip>() {
+        precip.clear();
+    }
+    if let Some(mut heights) = world.get_resource_mut::<HeightCache>() {
+        *heights = HeightCache::default();
+    }
+}
+
 impl Precip {
     /// Destroys the rain and the snow at once (`0x78d0b0`), their packets, splashes and mist too.
-    pub(super) fn clear(&mut self) {
+    fn clear(&mut self) {
         self.rain = Pool::default();
         self.snow = Pool::default();
         self.mist = Mist::default();
