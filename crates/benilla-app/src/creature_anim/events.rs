@@ -65,6 +65,11 @@ pub(crate) fn footfall_culls(a: Vec3, b: Vec3) -> bool {
     footfall_dist2(a, b) > FOOTFALL_RADIUS_SQ
 }
 
+/// The spray's and the splash's own radius, 625 yd² (25 yd), by the same compare (`0x723ba3`).
+pub(crate) fn footfall_spray_culls(a: Vec3, b: Vec3) -> bool {
+    footfall_dist2(a, b) > 625.0
+}
+
 /// The gate's `dist²`, rounded to f32 once.
 fn footfall_dist2(a: Vec3, b: Vec3) -> f32 {
     let d = |p: f32, q: f32| p as f64 - q as f64;

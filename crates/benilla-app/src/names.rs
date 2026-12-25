@@ -57,6 +57,8 @@ pub(crate) mod type_flags {
 
     /// `0x400000`: the unit head-links the map entity list (`0x743760` passes flag 8 to `0x7c0670`,
     /// read through `0x715d90`) and links into every overlapping interior group (`0x7c2f80`).
+    /// The same create flag leaves the unit without a liquid row's flags
+    /// ([`crate::entities::NoLiquidFlags`]).
     pub(crate) const HEADS_MAP_ENTITY_LIST: u32 = 0x40_0000;
 
     /// `0x2000000`: the unit's map entity is made without the blob shadow's flag (`0x715db0`, read

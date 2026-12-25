@@ -74,6 +74,7 @@ mod far_sight;
 mod fishing_line;
 mod footfall;
 mod footprints;
+mod footstep_spray;
 mod fps_limit;
 mod game_loop;
 mod game_plugins;
