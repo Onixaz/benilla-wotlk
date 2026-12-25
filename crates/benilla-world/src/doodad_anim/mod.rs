@@ -547,6 +547,12 @@ impl DoodadAnimHost {
         };
         Some((node, seek))
     }
+
+    /// Whether the armed clip has played past its end once, so its seek has wrapped.
+    pub fn lapped(&self, now: f32) -> bool {
+        self.clip
+            .is_some_and(|(_, duration)| now - self.armed_at >= duration)
+    }
 }
 
 /// The doodad's self-sustaining re-arm: when the armed play-window ends, roll a fresh

@@ -1310,6 +1310,47 @@ mod tests {
         );
     }
 
+    /// A shard whose model comes to stand under an emitter already walked fires its clip's first keys
+    /// on that very frame: the walk's window is the scene's step, whatever it ran over before
+    /// (`0x832288`-`0x83228d`).
+    #[test]
+    fn a_new_shards_first_keys_fire_on_the_frame_its_model_stands() {
+        let (mut app, _, emitter) = shard_app([40.0, 0.0, 0.0]);
+        emit(&mut app, emitter, 1, &[]);
+        let mut model = rig::keyed_model(&[*b"$DSL", *b"$DSL", *b"$DSL", *b"$SND"]);
+        let clip = &mut model.animations.as_mut().unwrap().clips[0];
+        let mut keys = clip.events.to_vec();
+        keys.iter_mut().for_each(|key| key.time = 0.0);
+        clip.events = keys.into();
+        let models = &mut app.world_mut().resource_mut::<SpellFx>().models;
+        models.insert("shard".into(), model);
+        let mut made = app.world_mut().get_mut::<ShardEmitter>(emitter).unwrap();
+        made.accum = 1.0;
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(50),
+        ));
+        app.update();
+        let shard = *app
+            .world()
+            .get::<Children>(emitter)
+            .unwrap()
+            .last()
+            .unwrap();
+        let mut waited = 0;
+        while app.world().get::<AnimationPlayer>(shard).is_none() {
+            assert_eq!(rig::fired(&mut app), [], "no model yet");
+            app.update();
+            waited += 1;
+        }
+        assert!(
+            waited > 0,
+            "the emitter walked while the shard had no model"
+        );
+        assert_eq!(rig::fired(&mut app), [(shard, *b"$SND", 4)]);
+        app.update();
+        assert_eq!(rig::fired(&mut app), [], "once");
+    }
+
     /// The count of the shards' keys (`0x7f9d83`) runs in the walk's order over every emitter's,
     /// the later made and so head-linked one's first, whatever order the culls judged them in.
     #[test]
