@@ -222,7 +222,7 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     ),
     (
         "target/by_name.rs",
-        "arm_follow",
+        "follow_gate",
         "reads the focus and the names a token resolves through off the model",
     ),
     (

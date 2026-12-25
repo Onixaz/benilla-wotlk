@@ -92,8 +92,8 @@ pub(crate) use scan::{
 };
 // The chat layer's by-name asks (`/target`, `/assist`).
 pub(crate) use by_name::{
-    arm_follow, emote_name_match, resolve_interact_unit, AssistRequest, FollowArm, InteractResolve,
-    Match as NameMatch, PlayerLookup, TargetByNameRequest, FOLLOW_TOO_FAR,
+    emote_name_match, follow_gate, resolve_interact_unit, start_follow, AssistRequest, FollowGate,
+    InteractResolve, Match as NameMatch, PlayerLookup, TargetByNameRequest, FOLLOW_TOO_FAR,
 };
 // The one selection-set path, for the loot response's select.
 pub(crate) use by_name::SelectCommit;
