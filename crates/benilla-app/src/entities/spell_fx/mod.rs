@@ -273,8 +273,9 @@ pub(crate) fn attach_effect_visuals(
         .as_ref()
         .and_then(|a| a.preferred_clip(preferred_anim));
     let played_seq = played.map(|c| c.seq_index);
-    // A kit effect's riders follow its player's live sequence; other lanes keep the opening one.
-    let seq_host = (armed && stage.is_some()).then_some(root);
+    // Alpha and emitters follow the player's live sequence, as the animate kernel samples it: any
+    // lane may play a `Decay` after the opening sequence.
+    let seq_host = armed.then_some(root);
     commands.entity(root).with_children(|children| {
         for ((part, material), twin) in parts.iter().zip(&part_materials).zip(&alpha_twins) {
             if part.billboard.is_some() {
@@ -2703,6 +2704,202 @@ mod tests {
             })
             .collect();
         assert_eq!(twins, [Some((steady, blend, Some(prime))), None, None]);
+    }
+
+    /// Whatever plays an effect, its alpha and its emitters follow the sequence its player is on:
+    /// the opening one, then the `Decay` that fades it out (`0x744870`). `Blizzard_Spawn.m2`'s
+    /// ground glow does so, played at a point.
+    #[test]
+    fn every_effects_alpha_and_emitters_follow_its_decay() {
+        use benilla_world::doodad_anim::{sample_mat_anim, MatAnim};
+        use benilla_world::particles::ParticleEmitter;
+        use bevy::ecs::system::RunSystemOnce;
+        const INFLIGHT: u16 = 144;
+        // The sampler runs in parallel, on a pool that an app would set up.
+        bevy::tasks::ComputeTaskPool::get_or_init(Default::default);
+        let loops = |keys: Vec<(f32, f32)>| benilla_formats::AlphaSeq {
+            color: None,
+            weight: Some(benilla_formats::ScalarAnim {
+                period: 1.0,
+                step: false,
+                wrap: false,
+                gseq: false,
+                keys,
+            }),
+        };
+        // `Stand` full, `Decay` fading out over its second, `InFlight` at a half.
+        let alpha = benilla_formats::AlphaAnim::new(vec![
+            loops(vec![(0.0, 1.0)]),
+            loops(vec![(0.0, 1.0), (1.0, 0.0)]),
+            loops(vec![(0.0, 0.5)]),
+        ])
+        .map(std::sync::Arc::new);
+        let clips = [
+            lifecycle_tests::clip(0, 0, false),
+            lifecycle_tests::clip(lifecycle::ANIM_DECAY, 1, false),
+            lifecycle_tests::clip(INFLIGHT, 2, true),
+        ];
+        // The decal takes its texture off a built material, never drawn here.
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let texture: Handle<Image> =
+            bevy::asset::uuid_handle!("a0000000-0000-4000-8000-0000000000d1");
+        let material = WowModelMaterial {
+            base: StandardMaterial {
+                base_color_texture: Some(texture.clone()),
+                ..default()
+            },
+            extension: benilla_assets::materials::WowModelExt {
+                clutter_fade: Vec4::ZERO,
+                model_flags: Vec4::ZERO,
+                sun_scale: Vec4::ZERO,
+                tint: Vec4::ZERO,
+                sidn: Vec4::ZERO,
+                anim_slots: Vec4::ZERO,
+                wmo_unified: Vec4::ZERO,
+                combiner: Vec4::ZERO,
+                stage1: Vec4::ZERO,
+                texture2: None,
+                light_buf: bevy::render::render_resource::Buffer::from(device.create_buffer(
+                    &wgpu::BufferDescriptor {
+                        label: None,
+                        size: 64,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    },
+                )),
+            },
+        };
+        for (stage, preferred, opening) in [
+            // At a point, a dynamic object's, an art kit's, a weapon's glow; then a missile's.
+            (None, None, 1.0),
+            (None, Some(INFLIGHT), 0.5),
+            // On a unit.
+            (Some(FxStage::OneShot), None, 1.0),
+            (Some(FxStage::State), None, 1.0),
+            (Some(FxStage::Relive), None, 1.0),
+        ] {
+            let mut world = World::new();
+            world.init_resource::<Time>();
+            world.init_resource::<Assets<WowModelMaterial>>();
+            world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            world.init_resource::<FxTintAnims>();
+            world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+            world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+            world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            let built = world
+                .resource_mut::<Assets<WowModelMaterial>>()
+                .add(material.clone());
+            // A mesh part, a camera-facing card and a quad on the ground.
+            let part = |billboard: Option<u16>| {
+                let mut p = crate::entities::display_mirror_tests::part(billboard);
+                p.material = built.clone();
+                p.alpha_anim = alpha.clone();
+                p
+            };
+            let mut ground = part(None);
+            ground.ground_quad = Some(benilla_formats::GroundQuad {
+                bone: 0,
+                corners: [
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                ],
+                uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+                tint: [1.0; 3],
+            });
+            let mut dm = crate::entities::display::empty_shell();
+            dm.parts = Some(vec![part(None), part(Some(0)), ground]);
+            dm.skeleton = benilla_assets::ModelSkeleton {
+                joints: vec![benilla_assets::ModelJoint {
+                    parent: -1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                }],
+                head_bone: None,
+                spine_bone: None,
+                wheel_bones: [None; 8],
+            };
+            dm.animations = Some(lifecycle_tests::test_anims(&clips));
+            dm.emitters = vec![benilla_assets::ModelEmitter {
+                def: benilla_world::testing::plain_particle_def(),
+                texture: Some(texture.clone()),
+                bone_pivot: [0.0; 3],
+                billboard: None,
+                recursion: None,
+                geometry: None,
+                owner_reach: 0.0,
+                water_bound: (Vec3::ZERO, 0.0),
+                idle_seq: 0,
+            }];
+            let root = world.spawn(Transform::default()).id();
+            world
+                .run_system_once(
+                    move |mut commands: Commands,
+                          mut store: ResMut<Assets<WowModelMaterial>>,
+                          mut tint: ResMut<FxTintAnims>,
+                          mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                          mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                          ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+                          mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                        assert!(attach_effect_visuals(
+                            &mut commands,
+                            root,
+                            &dm,
+                            0.0,
+                            true,
+                            EffectHost::default(),
+                            stage,
+                            &mut FxMaterials {
+                                store: &mut store,
+                                tint: &mut tint,
+                                uv: &mut uv,
+                                table: &mut table,
+                            },
+                            &ibps,
+                            &mut palettes,
+                            preferred,
+                        ));
+                    },
+                )
+                .expect("the attach runs");
+            let hosts: Vec<_> = world
+                .query::<&ParticleEmitter>()
+                .iter(&world)
+                .map(ParticleEmitter::emit_host)
+                .collect();
+            assert_eq!(hosts, [Some(root)], "{stage:?}: the emitter's clock");
+            let sampled = |world: &mut World| -> Vec<f32> {
+                world
+                    .run_system_once(sample_mat_anim)
+                    .expect("the sampler runs");
+                world
+                    .query::<&MatAnim>()
+                    .iter(world)
+                    .map(|m| m.current)
+                    .collect()
+            };
+            assert_eq!(
+                sampled(&mut world),
+                [opening; 3],
+                "{stage:?} {preferred:?}: mesh, card and ground quad open"
+            );
+            let anims = lifecycle_tests::test_anims(&clips);
+            for (t, want) in [(0.0, 1.0), (0.25, 0.75), (1.0, 0.0)] {
+                let mut player = world.get_mut::<AnimationPlayer>(root).expect("armed");
+                burst_decay(&anims, &mut player).expect("a `Decay`");
+                player
+                    .animation_mut(clips[1].node)
+                    .expect("it plays")
+                    .seek_to(t);
+                assert_eq!(
+                    sampled(&mut world),
+                    [want; 3],
+                    "{stage:?} {preferred:?}: {t} s into the `Decay`"
+                );
+            }
+        }
     }
 
     /// A world plant takes its unit's size, a large model's box in (`0x6f7950`), held to its row's

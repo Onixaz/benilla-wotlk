@@ -838,8 +838,9 @@ pub enum EmitClock {
     /// The loader-idle slot on the spawn-age clock: a placed doodad, a booth, a lane with no rig.
     #[default]
     Pinned,
-    /// A spell effect's armed slot (`None` is the idle) on the spawn-age clock: the instance is
-    /// fresh per play, so its global-sequence loops open at phase 0 with it.
+    /// The opening slot (`None` is the idle) of a spell effect that arms no player, on the
+    /// spawn-age clock: the instance is fresh per play, so its global-sequence loops open at phase
+    /// 0 with it.
     Effect(Option<usize>),
     /// A live `AnimationPlayer` picks the slot and clip time each frame, as the reference's animate
     /// kernel samples the current sequence.
