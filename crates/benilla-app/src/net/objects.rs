@@ -2526,6 +2526,8 @@ enum FieldWatch {
     Attack(bool),
     /// `UNIT_FLAG_SKINNABLE` moved: the flags callback's tooltip update (`0x73c545`).
     Skinnable,
+    /// A change to `0x8000000` queues the unit's unique `UNIT_AURA` (`0x73c567`).
+    Aura,
     /// `UNIT_FLAG_NOT_SELECTABLE` rose: the flags callback's unselectable break (`0x73c5b4`).
     Unselectable,
     /// `UNIT_FIELD_PET_NAME_TIMESTAMP` moved: the name watcher's callback on offset `0x218`.
@@ -2564,7 +2566,7 @@ impl FieldWatch {
             Self::Guild => benilla_protocol::field::FIELD_PLAYER_GUILDID,
             Self::GuildRank => benilla_protocol::field::FIELD_PLAYER_GUILDRANK,
             Self::GuildStamp(_) => benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP,
-            Self::Attack(_) | Self::Skinnable | Self::Unselectable => FIELD_UNIT_FLAGS,
+            Self::Attack(_) | Self::Skinnable | Self::Aura | Self::Unselectable => FIELD_UNIT_FLAGS,
             Self::Renamed => FIELD_UNIT_PET_NAME_TIMESTAMP,
             Self::Number => FIELD_UNIT_PETNUMBER,
             Self::Level => benilla_protocol::field::FIELD_UNIT_LEVEL,
@@ -2780,6 +2782,7 @@ fn run_watches(
                 });
             }
             FieldWatch::Skinnable => crate::ui_tooltip::skinnable_watch(&mut sc.ui, guid),
+            FieldWatch::Aura => sc.signals.unique_unit_signal(guid, "UNIT_AURA"),
             FieldWatch::Unselectable => crate::ui_focus::unselectable_watch(&mut sc.ui, guid),
             FieldWatch::Renamed => crate::ui_pet::pet_renamed(guid, ours, &mut sc.ui),
             FieldWatch::Number => pet_number_watch(sc, guid),
@@ -4173,9 +4176,12 @@ fn merge_fields(
                 if moved & 0x800 != 0 {
                     merged.watches.push(FieldWatch::Attack(e.new & 0x800 != 0));
                 }
-                // Then its tooltip update (`0x73c545`) and its unselectable break (`0x73c5b4`); the `0x8000000` arm's unique `UNIT_AURA` between them (`0x73c567`) is #1676.
+                // Then its tooltip update (`0x73c545`), its `UNIT_AURA` (`0x73c567`) and its unselectable break (`0x73c5b4`).
                 if moved & crate::ui_tooltip::UNIT_FLAG_SKINNABLE != 0 {
                     merged.watches.push(FieldWatch::Skinnable);
+                }
+                if moved & 0x0800_0000 != 0 {
+                    merged.watches.push(FieldWatch::Aura);
                 }
                 if moved & e.new & crate::ui_focus::UNIT_FLAG_NOT_SELECTABLE != 0 {
                     merged.watches.push(FieldWatch::Unselectable);
