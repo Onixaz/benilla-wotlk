@@ -280,6 +280,11 @@ pub(crate) struct UnitEffectClear {
 }
 
 /// How a [`UnitEffectClear`] ends each effect.
+///
+/// Where one frame holds both for one object, the death came first, whichever message did: an
+/// object that is disabled gets no death any more (`0x4d7682` before `0x4d76be`). What the death
+/// ends is off the object's list (`0x6f87c9`), out of the release's reach; the release frees what
+/// the death spared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EffectListClear {
     /// The unit's death, mode 0 (`0x729362`): every effect but a death-persistent spell's goes to
@@ -299,6 +304,21 @@ impl EffectListClear {
             || !spells
                 .and_then(|s| s.catalog.get(spell_id))
                 .is_some_and(|d| d.attributes_ex3 & SPELL_ATTR_EX3_DEATH_PERSISTENT != 0)
+    }
+
+    /// Clears of one object by frame, with whether the effect ends in a death, its particles
+    /// draining, for a spell that does not persist through death. A persistent one's never does.
+    #[cfg(test)]
+    pub(crate) fn death_and_release_for_tests() -> Vec<(Vec<Vec<Self>>, bool)> {
+        use EffectListClear::{Death, Release};
+        vec![
+            (vec![vec![Death, Release]], true),
+            // As one frame's packets write them: the release at once, the death off the fields.
+            (vec![vec![Release, Death]], true),
+            (vec![vec![Death], vec![Release]], true),
+            (vec![vec![Release]], false),
+            (vec![vec![Release], vec![Death]], false),
+        ]
     }
 
     /// A catalog in which `id` alone persists through death, for the owners' tests.

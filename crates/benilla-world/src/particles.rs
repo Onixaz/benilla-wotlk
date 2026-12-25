@@ -471,6 +471,11 @@ impl ParticleEmitter {
         self.on_owner_loss = OwnerLoss::Free;
     }
 
+    /// Whether losing its owner leaves its live particles to finish ([`OwnerLoss::Drain`]).
+    pub fn drains_on_owner_loss(&self) -> bool {
+        self.on_owner_loss == OwnerLoss::Drain
+    }
+
     /// The cloud's live world anchor, the census probe's distance subject.
     pub fn anchor_world(&self) -> Vec3 {
         self.anchor_pos

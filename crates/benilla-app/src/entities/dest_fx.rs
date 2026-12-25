@@ -456,21 +456,18 @@ pub(super) fn attach_ground_fx_models(
     let cleared: Vec<_> = list_clears.read().copied().collect();
     for (entity, mut inst, mut player_at_end) in &mut instances {
         let end = inst.owner.and_then(|(o, spell_id)| {
-            // The unit's destructor releases its list as its disable does (`0x744bae`).
-            if commands.get_entity(o).is_err() {
-                return Some(EffectListClear::Release);
+            let ends = |mode: EffectListClear| {
+                cleared.iter().any(|c| c.entity == o && c.mode == mode)
+                    && mode.ends(spells.as_deref(), spell_id)
+            };
+            // A death moves it off the unit's list, out of reach of a release in the same frame
+            // (`0x6f87c9`).
+            if ends(EffectListClear::Death) {
+                return Some(EffectListClear::Death);
             }
-            let mut modes = cleared
-                .iter()
-                .filter(|c| c.entity == o && c.mode.ends(spells.as_deref(), spell_id))
-                .map(|c| c.mode);
-            // A release in the same frame as a death takes what the death left draining.
-            let first = modes.next()?;
-            Some(if modes.any(|m| m == EffectListClear::Release) {
-                EffectListClear::Release
-            } else {
-                first
-            })
+            // The unit's destructor releases its list as its disable does (`0x744bae`).
+            (commands.get_entity(o).is_err() || ends(EffectListClear::Release))
+                .then_some(EffectListClear::Release)
         });
         match end {
             Some(EffectListClear::Death) => {
@@ -742,6 +739,76 @@ mod tests {
             });
             app.update();
             assert_eq!(held(&mut app), left, "{mode:?}");
+        }
+    }
+
+    /// A unit that dies and goes in one frame leaves its point models' particles to drain, as the
+    /// death took the models off its list first (`0x6f87c9`); a death-persistent spell's stay on it
+    /// and are freed (`0x744b54`, `0x744bae`).
+    #[test]
+    fn a_release_does_not_reach_a_point_model_that_the_death_ended() {
+        use crate::creature_anim::UnitEffectClear;
+        const SOULSTONE: u32 = 20707;
+        // `None`: the unit's entity is gone in the frame of its death.
+        let mut cases: Vec<(Vec<Vec<Option<EffectListClear>>>, bool)> =
+            EffectListClear::death_and_release_for_tests()
+                .into_iter()
+                .map(|(frames, drains)| {
+                    let frames = frames.into_iter();
+                    let frames = frames.map(|f| f.into_iter().map(Some).collect());
+                    (frames.collect(), drains)
+                })
+                .collect();
+        cases.push((vec![vec![Some(EffectListClear::Death), None]], true));
+        cases.push((vec![vec![None]], false));
+        for (frames, drains) in cases {
+            for (spell_id, drains) in [(133, drains), (SOULSTONE, false)] {
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                    .init_asset::<Image>()
+                    .init_asset::<Mesh>()
+                    .init_asset::<benilla_assets::M2Model>()
+                    .init_asset::<benilla_assets::materials::WowModelMaterial>()
+                    .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+                    .init_resource::<SpellFx>()
+                    .init_resource::<super::super::spell_fx::FxTintAnims>()
+                    .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+                    .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                    .init_resource::<benilla_world::rig_palette::RigPalettes>()
+                    .insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE))
+                    .add_message::<UnitEffectClear>()
+                    .add_systems(Update, attach_ground_fx_models);
+                let unit = app.world_mut().spawn_empty().id();
+                let mut ground = GroundFx::new("Spells\\Base.m2".to_string(), true);
+                ground.owner = Some((unit, spell_id));
+                let root = app.world_mut().spawn(ground).id();
+                let emitter = super::super::spell_fx::emitter_for_tests(
+                    app.world_mut(),
+                    root,
+                    benilla_world::particles::OwnerLoss::Drain,
+                );
+                for frame in &frames {
+                    for clear in frame {
+                        match *clear {
+                            Some(mode) => {
+                                app.world_mut()
+                                    .write_message(UnitEffectClear { entity: unit, mode });
+                            }
+                            None => {
+                                app.world_mut().despawn(unit);
+                            }
+                        }
+                    }
+                    app.update();
+                }
+                let case = format!("{frames:?}, spell {spell_id}");
+                assert!(app.world().get_entity(root).is_err(), "it ends: {case}");
+                let emitter = app
+                    .world()
+                    .get::<benilla_world::particles::ParticleEmitter>(emitter)
+                    .expect("no simulation runs");
+                assert_eq!(emitter.drains_on_owner_loss(), drains, "{case}");
+            }
         }
     }
 

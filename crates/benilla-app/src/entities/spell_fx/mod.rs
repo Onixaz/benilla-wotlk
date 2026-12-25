@@ -732,6 +732,40 @@ impl FxAttached {
     }
 }
 
+/// An emitter of the instance `root`, for the tests of how its particles end.
+#[cfg(test)]
+pub(super) fn emitter_for_tests(
+    world: &mut World,
+    root: Entity,
+    on_owner_loss: benilla_world::particles::OwnerLoss,
+) -> Entity {
+    let emitter = benilla_assets::ModelEmitter {
+        def: benilla_world::testing::plain_particle_def(),
+        texture: Some(Handle::default()),
+        bone_pivot: [0.0; 3],
+        billboard: None,
+        recursion: None,
+        geometry: None,
+        owner_reach: 0.0,
+        water_bound: (Vec3::ZERO, 0.0),
+        idle_seq: 0,
+    };
+    let e = particles::spawn_emitter(
+        &mut world.commands(),
+        &emitter,
+        Transform::IDENTITY,
+        particles::EmitterFrames {
+            anchor: Some(root),
+            on_owner_loss,
+            ..default()
+        },
+        particles::EmitClock::Pinned,
+    )
+    .expect("the emitter spawns");
+    world.flush();
+    e
+}
+
 /// A world-planted kit instance root (kit column 14): a free entity planted once at its owner, and
 /// re-planted on displacement for a root-aura spell.
 #[derive(Component)]
@@ -904,12 +938,8 @@ pub(super) fn resolve_spell_fx(
         }
     }
     // A list clear lands after the frame's plays, which reached the wire before it.
-    let mut cleared: EntityHashMap<EffectListClear> = EntityHashMap::default();
-    for c in list_clears.read() {
-        let mode = cleared.entry(c.entity).or_insert(c.mode);
-        if c.mode == EffectListClear::Release {
-            *mode = EffectListClear::Release;
-        }
+    let cleared: Vec<UnitEffectClear> = list_clears.read().copied().collect();
+    for c in &cleared {
         ops.entry(c.entity).or_default();
     }
     for (entity, edges) in ops {
@@ -1046,14 +1076,17 @@ pub(super) fn resolve_spell_fx(
                 }
             }
         }
-        if let Some(&mode) = cleared.get(&entity) {
-            clear_effect_list(
-                &mut instances,
-                mode,
-                spells.as_deref(),
-                &mut commands,
-                &mut emitters,
-            );
+        // The death before the release, which finds only what the death spared (`0x6f87c9`).
+        for mode in [EffectListClear::Death, EffectListClear::Release] {
+            if cleared.iter().any(|c| c.entity == entity && c.mode == mode) {
+                clear_effect_list(
+                    &mut instances,
+                    mode,
+                    spells.as_deref(),
+                    &mut commands,
+                    &mut emitters,
+                );
+            }
         }
         match units.get_mut(entity) {
             Ok(mut att) => att.instances = instances,
@@ -3249,6 +3282,55 @@ mod tests {
             .map(|i| i.spell_id)
             .collect();
         assert_eq!(left, vec![SOULSTONE, LOOT_SPARKLE_KEY, 13033]);
+    }
+
+    /// A unit that dies and goes in one frame leaves its effects' particles to drain, as the death
+    /// took the effects off its list first (`0x6f87c9`); a death-persistent spell's stay on it and
+    /// are freed (`0x744b54`, `0x744bae`).
+    #[test]
+    fn a_release_does_not_reach_an_effect_that_the_death_ended() {
+        for (frames, drains) in EffectListClear::death_and_release_for_tests() {
+            let (mut app, unit) = resolving();
+            app.insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE));
+            let [state, stone, plant] = [(); 3].map(|()| app.world_mut().spawn_empty().id());
+            let emitters = [state, stone, plant]
+                .map(|root| emitter_for_tests(app.world_mut(), root, particles::OwnerLoss::Free));
+            app.world_mut().entity_mut(unit).insert(FxAttached {
+                instances: vec![
+                    instance(state, true),
+                    FxInstance {
+                        spell_id: SOULSTONE,
+                        ..instance(stone, true)
+                    },
+                    FxInstance {
+                        persistent: false,
+                        tag: benilla_formats::WORLD_EFFECT_TAG,
+                        expires: Some(9.0),
+                        ..instance(plant, true)
+                    },
+                ],
+            });
+            for frame in &frames {
+                for &mode in frame {
+                    app.world_mut()
+                        .write_message(UnitEffectClear { entity: unit, mode });
+                }
+                app.update();
+            }
+            // A world plant still timing out runs on when it is released (`0x744ba7`).
+            assert_eq!(
+                alive(&app, &[state, stone, plant]),
+                [false, false, !drains],
+                "{frames:?}"
+            );
+            let drained = emitters.map(|e| {
+                app.world()
+                    .get::<particles::ParticleEmitter>(e)
+                    .expect("no simulation runs")
+                    .drains_on_owner_loss()
+            });
+            assert_eq!(drained, [drains, false, drains], "{frames:?}");
+        }
     }
 
     /// A release ends every effect at once, the death-persistent one too, but a world plant still
