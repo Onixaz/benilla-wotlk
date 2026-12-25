@@ -105,6 +105,8 @@ pub(crate) struct Scene<'w, 's> {
     driven_moves_created: MessageWriter<'w, super::DrivenCreate>,
     /// The unit we drive.
     embodied: Query<'w, 's, (), With<super::Embodied>>,
+    /// The units whose move waits for their vehicle's anim, off a path (`0x6eb741`-`0x6eb75f`).
+    waits: Query<'w, 's, (), (With<crate::vehicle::TransitWait>, Without<Spline>)>,
     /// The transports whose decks a body may ride in their frame.
     decks: Query<'w, 's, (), With<crate::transport::Transport>>,
     self_creates: MessageWriter<'w, super::SelfCreateMover>,
@@ -988,6 +990,12 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         if verb == benilla_protocol::RelayVerb::Value && active {
             return;
         }
+        // Nothing runs on a unit that waits for its vehicle's anim (`0x6ef8b5`), and a status
+        // received then is queued for a time no one sets (`0x6eb768`, `0x6eda4d`;
+        // docs/DEVIATIONS.md).
+        if (sc.index.0.get(&guid)).is_some_and(|&e| sc.waits.contains(e)) {
+            return;
+        }
         if let Some(&e) = sc.index.0.get(&guid).filter(|_| !active) {
             relay_takes_word(e, &sc.remote, &mut sc.modes);
         }
@@ -1028,19 +1036,6 @@ fn relay_takes_word(
     }
     if let Ok(mut word) = modes.get_mut(e) {
         word.0 &= !crate::creature_anim::move_flags::SERVER_AUTHORED;
-    }
-}
-
-/// The flush at a monster move's head (`0x73c90b`), or as it begins to wait (`0x74c08a`), of a
-/// relayed unit: the statuses still queued are dropped (`0x6ed15a`), and one off a path halts
-/// (`0x6ed871`).
-pub(crate) fn flush_relay(world: &mut World, e: Entity) {
-    let walks = world.get::<Spline>(e).is_some();
-    if let Some(mut rm) = world.get_mut::<RemoteMotion>(e) {
-        rm.pending.clear();
-    }
-    if let Some(mut body) = world.get_mut::<super::motion::RemoteBody>(e) {
-        body.flush(walks);
     }
 }
 
@@ -1232,7 +1227,7 @@ fn on_monster_move(In(ev): In<SessionEvent>, world: &mut World) {
     if !crate::vehicle::hold_move(world, e, transport, seat, &ev) {
         // One run at its wait's end flushes nothing (`0x7479bd`).
         crate::player::flush_for_move(world, guid);
-        flush_relay(world, e);
+        super::motion::flush_relay(world, e);
         run_monster_move(world, ev);
     }
 }
@@ -1322,13 +1317,13 @@ fn take_monster_move(
             .as_ref()
             .filter(|_| aside && sc.self_guid.0 == Some(guid) && transport.is_none_or(deck))
             .map(|p| p.body_rooted());
-        // A rooted unit takes no path and keeps its relay state.
+        // A rooted unit takes no path; one with no body keeps its relay state.
         let rooted = root_refuses_path(
             own_root.unwrap_or_else(|| modes_of(guid, &sc.index, &sc.modes).rooted()),
             falling,
             arc.is_some(),
         );
-        if let Some(e) = entity.filter(|_| bodied.is_none() && (!rooted || transport.is_some())) {
+        if let Some(e) = entity.filter(|_| bodied.is_some() || !rooted || transport.is_some()) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
         // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
@@ -2271,22 +2266,12 @@ fn monster_move(
         } else if riders.contains(e) {
             commands.queue(move |world: &mut World| {
                 crate::vehicle::set_ride(world, e, None, true);
-                // Its facing is set off the transport (`0x73d218`, after `0x73c926`).
-                if let (Some(yaw), Some(mut own)) = (faced, world.get_mut::<Transform>(e)) {
-                    own.rotation = Quat::from_rotation_y(yaw);
-                }
             });
         }
-        // The final facing snaps the raw facing and resets the display smoother. A following path
-        // overrides it with the tangent each frame, so it sticks only on a stop. The pathless set is
-        // `0x6ee510`.
-        if let Some(orientation) = faced {
-            if let Ok(mut t) = transforms.get_mut(e) {
-                t.rotation = Quat::from_rotation_y(orientation);
-                commands
-                    .entity(e)
-                    .remove::<crate::net::motion::DisplayFacing>();
-            }
+        // Its final facing, set off the transport (`0x73d218`, after `0x73c926`). A following path
+        // overrides it with the tangent each frame, so it sticks only on a stop.
+        if let Some(yaw) = faced {
+            commands.queue(move |world: &mut World| crate::net::motion::face(world, e, yaw));
         }
         // Every spline move un-nocks and drops the weapon hold here. The handler (opcodes 0xDD,
         // 0x2AE) ends through (clear `0x400`) and (un-nock) on every path but one: a stop within 3

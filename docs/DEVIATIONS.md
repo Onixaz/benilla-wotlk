@@ -658,3 +658,15 @@ means and records the difference here.
   on the cursor.
 - **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
   written. The clear and a held action's drop run as in 12340.
+
+### Vehicle seats: a status relayed while a unit's move waits for its vehicle
+
+- **12340:** While a unit off a path waits with its monster move for its vehicle's seat animation
+  (`0x748073`), a movement status relayed for that unit is not taken. The status update returns at once
+  (`0x6eb75f`-`0x6eb768`), before it writes the skew its callers pass it a slot for, and they queue
+  the status for the receipt time plus that slot (`0x6ed9a8`, `0x6eda3d`-`0x6eda4f`; the same at
+  `0x6ed95a`-`0x6ed97c` and `0x6edb11`-`0x6edb1c`). The slot still holds the pointer to the status,
+  so the status waits for a stack address read as milliseconds. Until then nothing runs it but a
+  flush of the queue, by the unit's next monster move, which first stands the unit where the status
+  has it.
+- **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.

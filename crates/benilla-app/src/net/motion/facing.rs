@@ -128,6 +128,61 @@ impl DisplayFacing {
     pub(crate) fn velocity(&self) -> f32 {
         self.velocity
     }
+
+    /// The unit's transport changes: the facing it shows, `drawn` in the world, turns into the frame
+    /// of the new one, whose yaw is `to`, or back into the world (`0x715270`).
+    fn change_frame(&mut self, drawn: f32, to: Option<f32>) {
+        use std::f32::consts::TAU;
+        let shows = self.shown.filter(|_| self.moving).unwrap_or(drawn);
+        self.moving = false;
+        self.deck = to.map(|frame| (shows - frame).rem_euclid(TAU));
+        self.shown = to.is_none().then_some(shows);
+    }
+}
+
+/// Whether the pump turns `e` as it stands ([`drive_display_facing`]).
+fn governed(world: &World, e: Entity) -> bool {
+    world.get::<DisplayFacing>(e).is_some()
+        && world
+            .get::<NetEntity>(e)
+            .is_some_and(|n| n.kind == EntityKind::Unit)
+        && world.get::<RemoteMotion>(e).is_none()
+        && world.get::<ActiveMover>(e).is_none()
+}
+
+/// `e`, drawn at `drawn`, changes to the transport or seat whose yaw is `to`, or to none
+/// (`0x6ec5b4`, `0x6ec6bf`). The yaw it shows from here, for one the pump turns; one that walks
+/// goes on showing its path's on a deck.
+pub(crate) fn turn_into_frame(
+    world: &mut World,
+    e: Entity,
+    drawn: f32,
+    to: Option<f32>,
+    seat: bool,
+) -> Option<f32> {
+    if !governed(world, e) {
+        return None;
+    }
+    let mut state = world.get_mut::<DisplayFacing>(e)?;
+    if state.moving && to.is_some() && !seat {
+        return None;
+    }
+    state.change_frame(drawn, to);
+    state.deck.zip(to).map(|(d, t)| d + t).or(state.shown)
+}
+
+/// A pathless move's final facing off any transport (`0x6ee510`): the movement facing alone, which
+/// a unit the pump turns then turns to; any other shows it at once.
+pub(in crate::net) fn face(world: &mut World, e: Entity, yaw: f32) {
+    if governed(world, e) {
+        if let Some(mut state) = world.get_mut::<DisplayFacing>(e) {
+            state.wire = yaw.rem_euclid(std::f32::consts::TAU);
+            state.moving = false;
+        }
+    } else if let Some(mut t) = world.get_mut::<Transform>(e) {
+        t.rotation = Quat::from_rotation_y(yaw);
+        world.entity_mut(e).remove::<DisplayFacing>();
+    }
 }
 
 /// The signed yaw the facing pump applied this frame (positive turns left), the client's shuffle

@@ -481,8 +481,13 @@ pub(in crate::net) fn apply_move(
         .zip(rider)
         .is_some_and(|(to, r)| r.transport_guid == to.transport_guid && r.seat == to.seat);
     if !stays {
+        let at = ev.position;
         commands.queue(move |world: &mut World| {
             crate::vehicle::set_ride(world, e, ride, true);
+            // Off its transport it stands where the status puts it, written after (`0x6ea9f0`).
+            if ride.is_none() && world.get::<Spline>(e).is_none() {
+                place_body(world, e, at);
+            }
         });
     }
     let now_falling = ev.flags.intersects(FALLING);
@@ -505,6 +510,84 @@ pub(in crate::net) fn apply_move(
     }
     rm.last_apply_ms = now_ms;
     rm.last_apply_pos = ev.position;
+}
+
+/// A relayed unit's place off a transport, its body's, or `at` for one its first move seeds.
+fn place_body(world: &mut World, e: Entity, at: [f32; 3]) {
+    let body = world.get::<RemoteBody>(e).map(|b| b.block);
+    let to = match body {
+        Some(b) if b.transport != 0 => return,
+        Some(b) => [b.position.x, b.position.y, b.position.z],
+        None => at,
+    };
+    let to = wow_to_bevy(to);
+    if let Some(mut t) = world.get_mut::<Transform>(e) {
+        t.translation = to;
+    }
+    if let Some(mut b) = world.get_mut::<RemoteBody>(e) {
+        b.wrote = Some(to);
+    }
+}
+
+/// The flush of a relayed unit's queue (`0x6ed7e0`): each status still queued is written in turn,
+/// its transport first (`0x6ed718`), over what its verb did (`0x6ed160`) and with no jump of its
+/// own (`0x6ed15a`); then nothing is left to blend toward, and off a path the unit halts
+/// (`0x6ed871`).
+pub(crate) fn flush_relay(world: &mut World, e: Entity) {
+    // Each in its own call, so its transport's change is made before the next one is written.
+    while world
+        .run_system_cached_with(flush_status, e)
+        .unwrap_or(false)
+    {}
+    let walks = world.get::<Spline>(e).is_some();
+    if let Some(mut body) = world.get_mut::<RemoteBody>(e) {
+        body.flush(walks);
+    }
+}
+
+/// The head of `e`'s queue written (`0x6ed0f0`). Whether one was queued.
+fn flush_status(
+    In(e): In<Entity>,
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+    mut units: Query<(
+        &mut RemoteMotion,
+        &mut RemoteBody,
+        &mut Transform,
+        Option<&mut crate::transport::TransportRider>,
+        Has<Spline>,
+    )>,
+) -> bool {
+    let Ok((mut rm, mut body, mut t, mut rider, walks)) = units.get_mut(e) else {
+        return false;
+    };
+    let Some(p) = rm.pending.pop_front() else {
+        return false;
+    };
+    let s = status_of(&p.mv, fire_of(&p));
+    if body.block.transport != s.transport {
+        body.block.transport = s.transport;
+        body.lists = FacetLists::default();
+    }
+    body.block.write_status(&s);
+    if body.block.flags & mf::FALLING == 0 {
+        rm.fall = None;
+    }
+    // It stands there at once: the tail of the ride it keeps, or its transform.
+    let now_ms = time.elapsed_secs_f64() * 1000.0;
+    apply_move(e, &p.mv, &mut rm, now_ms, &mut commands, rider.as_deref());
+    match (&p.mv.transport, rider.as_deref_mut()) {
+        (Some(to), Some(r)) if r.transport_guid == to.guid => {
+            r.local_pos = [to.pos.x, to.pos.y, to.pos.z];
+            r.local_orientation = to.orientation;
+        }
+        (None, None) if !walks => {
+            t.translation = wow_to_bevy(p.mv.position);
+            body.wrote = Some(t.translation);
+        }
+        _ => {}
+    }
+    true
 }
 
 /// A streamed transport: its guid, its matrix and its facing.

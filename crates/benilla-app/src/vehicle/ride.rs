@@ -347,7 +347,8 @@ struct Footing {
 }
 
 impl Footing {
-    /// The unit we drive (`driven`) faces as its mover does ([`unit_facing`]).
+    /// The unit we drive (`driven`) stands and faces as its mover does ([`unit_facing`]), which a
+    /// packet moves ahead of its transform.
     fn of(
         own: &Transform,
         seat: Option<&Passenger>,
@@ -355,10 +356,12 @@ impl Footing {
         driven: bool,
         player: Option<&Player>,
     ) -> Self {
+        let player = player.filter(|p| !p.reseat);
+        let at = player.filter(|p| driven && p.active).map(|p| p.pos);
         Self {
             own: (
-                own.translation,
-                unit_facing(own, driven, player.filter(|p| !p.reseat)),
+                at.unwrap_or(own.translation),
+                unit_facing(own, driven, player),
             ),
             ride: seat
                 .zip(rider)

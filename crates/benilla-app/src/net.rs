@@ -27,7 +27,8 @@ mod motion;
 mod objects;
 mod parked;
 pub(crate) mod wire_audit;
-pub(crate) use objects::{flush_relay, run_monster_move, tear_down};
+pub(crate) use motion::flush_relay;
+pub(crate) use objects::{run_monster_move, tear_down};
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;
@@ -43,8 +44,8 @@ use motion::{
 };
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
 pub(crate) use motion::{
-    apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
-    WalkEndFacing,
+    apply_walk_end_facing, drive_display_facing, facing_bearing, turn_into_frame, DisplayFacing,
+    FacingHold, WalkEndFacing,
 };
 pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{

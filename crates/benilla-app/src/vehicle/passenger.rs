@@ -153,7 +153,12 @@ impl TransitStart {
         // the facing it had turned to (`0x748ba3`).
         let yaw = match world.get::<Transit>(unit) {
             Some(t) => t.facing,
-            None => super::ride::world_frame(world, unit)?.1,
+            None => {
+                let (_, yaw) = super::ride::world_frame(world, unit)?;
+                shown_there(world, unit)
+                    .zip(world.get::<TransportRider>(unit))
+                    .map_or(yaw, |(shown, r)| yaw - r.local_orientation + shown)
+            }
         };
         Some(Self {
             at,
@@ -396,12 +401,16 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
     let place = |r: &TransportRider| (r.transport_guid, r.seat);
     let held = world.get::<TransportRider>(unit).map(place);
     let to = ride.as_ref().map(place);
-    let mut stood = super::ride::world_frame(world, unit);
+    let drawn = |world: &World| {
+        let t = world.get::<Transform>(unit)?;
+        Some(super::camera::yaw_of(t))
+    };
+    let (mut stood, mut shown) = (super::ride::world_frame(world, unit), drawn(world));
     change(world, unit, to, cue);
     // The held move the change ran first may have moved it since (`0x6ec514`).
     let now = world.get::<TransportRider>(unit).map(place);
     if now != held {
-        stood = super::ride::world_frame(world, unit);
+        (stood, shown) = (super::ride::world_frame(world, unit), drawn(world));
     }
     let mut e = world.entity_mut(unit);
     match ride {
@@ -412,11 +421,20 @@ pub(crate) fn set_ride(world: &mut World, unit: Entity, ride: Option<TransportRi
         // That move made the change: told again, but placed no more (`0x6ec524`, `0x6ec796`).
         tell_seat(world, unit, stood, cue);
     } else if held != to {
+        // What it shows turns with it (`0x6ec5b4`, `0x6ec6bf`).
+        let frame = to.and_then(|(guid, _)| {
+            let t = world.get::<Transform>(held_unit(world, guid)?)?;
+            Some(super::camera::yaw_of(t))
+        });
+        let seat = to.is_some_and(|(guid, _)| is_vehicle_transport(guid));
+        let shows = shown
+            .filter(|_| to.is_none() || frame.is_some())
+            .and_then(|drawn| crate::net::turn_into_frame(world, unit, drawn, frame, seat));
         // Off its vehicle it stands where that carried it, faced as it was (`0x6ec56c`).
         if let (Some((at, yaw)), None) = (stood, to) {
             if let Some(mut own) = world.get_mut::<Transform>(unit) {
                 own.translation = at;
-                own.rotation = Quat::from_rotation_y(yaw);
+                own.rotation = Quat::from_rotation_y(shows.unwrap_or(yaw));
             }
         }
         carry_seat(world, unit, stood, cue);
@@ -512,9 +530,8 @@ fn change(world: &mut World, unit: Entity, to: Option<(u64, i8)>, cue: bool) {
 }
 
 /// `0x74cf30`, `0x74b200`: the passenger's change to the seat `to` names on a held vehicle, or to
-/// none. A held monster move runs first (`0x749aa8`).
+/// none.
 fn update_transport(world: &mut World, unit: Entity, to: Option<(u64, i8)>, cue: bool) {
-    end_wait(world, unit);
     let ride = world.get::<TransportRider>(unit).copied();
     // A ride its create block brought is seated already (`0x7498e0`).
     if world.get::<Passenger>(unit).is_none() {
@@ -600,9 +617,11 @@ fn record_of(world: &World, unit: Entity) -> Option<SeatRecord> {
 }
 
 /// `0x749aa0`: the change begins, animated where `allowed` and the seat row's flag and speed say
-/// so. `to` is the transport changed to, a boat's included, whose change has no seat row and so
-/// no motion and no event facts (`0x74b266`).
+/// so. A monster move held for the vehicle's anim runs first (`0x749aa8`), and the change then
+/// begins from the state that left. `to` is the transport changed to, a boat's included, whose
+/// change has no seat row and so no motion and no event facts (`0x74b266`).
 fn begin(world: &mut World, unit: Entity, seat: Option<Boarded>, to: Option<u64>, allowed: bool) {
+    end_wait(world, unit);
     let held = world.get::<Passenger>(unit).copied();
     let mut record = record_of(world, unit).unwrap_or(SeatRecord {
         vehicle: 0,
@@ -649,6 +668,13 @@ fn begin(world: &mut World, unit: Entity, seat: Option<Boarded>, to: Option<u64>
         }),
     };
     set_state(world, unit, next, record, to);
+}
+
+/// The facing `unit` shows on its seat, where it turns there (`+0xaa0`).
+fn shown_there(world: &World, unit: Entity) -> Option<f32> {
+    world
+        .get::<crate::net::DisplayFacing>(unit)
+        .and_then(crate::net::DisplayFacing::deck)
 }
 
 fn now_s(world: &World) -> f64 {
@@ -699,7 +725,10 @@ fn set_state(
             from,
             facing: from.map_or(0.0, |f| f.yaw),
             // `0x748b8f`, or from a change under way the facing it had turned to (`0x748ba3`).
-            seat_facing: turned.or(ride.map(|r| r.local_orientation)).unwrap_or(0.0),
+            seat_facing: turned
+                .or_else(|| shown_there(world, unit))
+                .or(ride.map(|r| r.local_orientation))
+                .unwrap_or(0.0),
             ..Transit::at(now)
         }
     });

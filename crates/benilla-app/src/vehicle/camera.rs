@@ -484,7 +484,7 @@ fn seat_change(
 }
 
 /// A transform's yaw.
-fn yaw_of(t: &Transform) -> f32 {
+pub(super) fn yaw_of(t: &Transform) -> f32 {
     t.rotation.to_euler(EulerRot::YXZ).0
 }
 
