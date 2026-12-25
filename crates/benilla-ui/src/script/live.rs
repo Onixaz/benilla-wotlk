@@ -4378,6 +4378,16 @@ impl LiveState for TestView {
             .or_else(|| super::spellbook::stand_in_slot(spell_id).and_then(|s| s.cooldown))
     }
 
+    fn item_spell_cooldown(
+        &self,
+        spell_id: u32,
+        _item_id: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        Some(self.cooldowns.get(&spell_id).copied())
+    }
+
     fn spell_selected(&self, spell_id: u32) -> bool {
         super::spellbook::stand_in_slot(spell_id).is_some_and(|s| s.current)
     }
