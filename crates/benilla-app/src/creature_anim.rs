@@ -1630,7 +1630,8 @@ impl AnimDriver {
         let Some(clip) = self.torso_clip(tr, anims) else {
             return SwapReplay::default();
         };
-        let progress = player.animation(clip.node).map_or(1.0, |a| {
+        let node = self.overlay.map_or(clip.node, |ov| ov.node);
+        let progress = player.animation(node).map_or(1.0, |a| {
             if clip.duration > 0.0 {
                 a.seek_time().rem_euclid(clip.duration) / clip.duration
             } else {
@@ -1654,7 +1655,10 @@ impl AnimDriver {
             .overlay
             .map(|o| o.node)
             .or_else(|| tr.get_main_animation())?;
-        anims.clips.iter().find(|c| c.node == node)
+        anims
+            .clips
+            .iter()
+            .find(|c| c.node == node || c.upper_node == Some(node))
     }
 
     /// The unit's current torso anim id (`0x717260`); `None` with no clip on either.
@@ -1705,6 +1709,8 @@ impl AnimDriver {
                 looping: false,
                 passes: 1,
                 picked: false,
+                kit: false,
+                lifted: false,
             }),
             ..Self::default()
         }
@@ -1730,6 +1736,10 @@ struct Overlay {
     passes: u32,
     /// The chooser's own pick over a seat's lower anim, which any other pick replaces.
     picked: bool,
+    /// The anim-kit effect's anim, laid over a live torso's (`0x71e528`) or at one's end (`0x737ead`).
+    kit: bool,
+    /// Lifted off the base for a pick that is still to come, which found the torso free (`0x71e52c`).
+    lifted: bool,
 }
 
 /// A key-bone cross-fade: `out` holds the outgoing pose, `None` over the base; `left`/`total` span

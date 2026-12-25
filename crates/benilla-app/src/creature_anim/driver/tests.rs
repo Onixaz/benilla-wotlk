@@ -10166,10 +10166,10 @@ fn a_swing_that_first_arms_a_looping_override_loops_it() {
     );
 }
 
-/// A masked key-bone one-shot takes the override's anim too (`0x737bd0`): EmoteEat's request
-/// plays Stun (14) on the torso, its SpineLow node, over the base.
+/// A masked one-shot has a free torso (`0x71e52c`) and the override's anim takes a live one
+/// (`0x71e528`-`0x71e58c`): EmoteEat's request, then the next one's Stun (14) on its SpineLow node.
 #[test]
-fn a_live_override_takes_a_masked_torso_overlay() {
+fn a_live_override_takes_a_live_torso() {
     let mut app = app();
     let (unit, _) = spawn_anim_probe(&mut app, 0);
     app.world_mut()
@@ -10177,14 +10177,17 @@ fn a_live_override_takes_a_masked_torso_overlay() {
         .insert((state_kit(14, 0), crate::net::FacingStep(0.3)));
     app.update();
     assert_eq!(gait_of(&app, unit), Some(14));
-    app.world_mut().write_message(EmoteAnim {
-        entity: unit,
-        anim_id: 61,
-        seq: 2,
-        via_player: false,
-        play: Default::default(),
-    });
-    app.update();
+    for (seq, want) in [(2, 61), (3, 14)] {
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: 61,
+            seq,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        assert_eq!(driver(&app, unit).overlay.map(|ov| ov.id), Some(want));
+    }
     let overlay = app
         .world()
         .entity(unit)
@@ -10192,24 +10195,13 @@ fn a_live_override_takes_a_masked_torso_overlay() {
         .unwrap()
         .overlay
         .expect("a masked key-bone play");
-    assert_eq!(overlay.id, 14, "the override replaces EmoteEat (61)");
     assert_eq!(
         overlay.node,
         AnimationNodeIndex::new(20),
         "Stun's SpineLow node, not EmoteEat's"
     );
-    let active = app
-        .world()
-        .entity(unit)
-        .get::<AnimationPlayer>()
-        .unwrap()
-        .animation(AnimationNodeIndex::new(20))
-        .expect("the masked override plays");
-    assert_eq!(
-        active.repeat_mode(),
-        bevy::animation::RepeatAnimation::Forever,
-        "the looping kit anim keeps its own loop on the spine"
-    );
+    let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+    assert!(player.is_playing_animation(overlay.node));
 }
 
 /// A mount aura's state-kit `AnimID` becomes the mounted rider's animation: 91 by default

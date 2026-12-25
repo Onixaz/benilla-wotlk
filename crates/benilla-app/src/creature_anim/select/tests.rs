@@ -1895,3 +1895,48 @@ fn our_arc_on_a_path_takes_the_jump_or_the_fall() {
     assert_eq!(on(Some(FallStart::Knockback(1)), true), Some(Special::Fall));
     assert_eq!(on(None, false), None);
 }
+
+/// The base's clip goes up over a live torso's (`0x738ff0`-`0x739017`) unless the play splits
+/// (`0x723e30`): a jump over a melee or a Ready idle (`0x723fac`-`0x723fba`), a mover's precast
+/// (`0x723fe0`); never a landing (`0x723ff0`) nor a fighter's or caster's turn (`0x724014`-`0x724046`).
+#[test]
+fn a_locomotion_play_splits_over_a_melee_jump_or_a_moving_precast() {
+    use move_flags as f;
+    let still = SplitState::default();
+    let casts = SplitState {
+        flags: f::FORWARD,
+        cast_anim: true,
+        ..still
+    };
+    let turns = SplitState {
+        flags: f::FORWARD | f::LEFT,
+        ..casts
+    };
+    let channels = SplitState {
+        channeling: true,
+        ..casts
+    };
+    let fights = SplitState {
+        flags: f::LEFT,
+        attacking: true,
+        ..still
+    };
+    for (request, playing, state, want) in [
+        (RUN, 17, still, false),
+        (RUN, 54, casts, true),
+        (RUN, 54, turns, false),
+        (RUN, 54, channels, false),
+        (37, 17, still, true),
+        (37, 25, still, true),
+        (37, 54, still, false),
+        (37, 17, fights, false),
+        (39, 17, still, false),
+        (187, 17, casts, false),
+    ] {
+        assert_eq!(
+            lift_splits(request, playing, &state),
+            want,
+            "{request} over {playing}"
+        );
+    }
+}

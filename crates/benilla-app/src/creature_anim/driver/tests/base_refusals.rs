@@ -2776,6 +2776,165 @@ fn a_stop_under_a_parked_swing_leaves_the_run_to_its_end() {
     assert_eq!(rig.drv().deferred, None);
 }
 
+/// A gait over a cast or swing on the base takes it up over a live torso's anim (`0x738ff7`-`0x739017`,
+/// `0x738c77`), where a precast's split leaves the torso alone (`0x738c71`).
+#[test]
+fn a_run_lifts_the_bases_clip_over_a_live_torso() {
+    for (old, new, precasts, want) in [
+        (CAST, MELEE, false, MELEE),
+        (WAVE, CAST, false, CAST),
+        (CAST, WAVE, false, CAST),
+        (CAST, MELEE, true, CAST),
+    ] {
+        let told = format!("{new} over {old}, precast {precasts}");
+        let mut rig = Rig::new();
+        rig.moves(move_flags::FORWARD);
+        rig.play(old);
+        rig.moves(MoveFlags::empty());
+        rig.app.update();
+        rig.play(new);
+        assert_eq!((rig.base(), rig.torso()), (Some(new), Some(old)), "{told}");
+        if precasts {
+            rig.app.world_mut().entity_mut(rig.unit).insert(hold(HOLD));
+        }
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(want)), "{told}");
+    }
+}
+
+/// So does a channel's cast anim, which splits nothing (`0x739010`).
+#[test]
+fn a_channels_cast_anim_goes_up_over_a_live_torso() {
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.play(WAVE);
+    rig.moves(MoveFlags::empty());
+    rig.insert((
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL, 20793),
+        ])),
+        hold(RELEASE),
+    ));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(RELEASE), Some(WAVE)));
+    rig.moves(move_flags::FORWARD);
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(RELEASE)));
+}
+
+/// A base play compares its id with the base's slot alone (`0x739561`-`0x739572`, `0x738000`): one that
+/// only the torso plays is armed.
+#[test]
+fn a_base_play_of_the_torsos_anim_is_armed() {
+    let mut rig = Rig::new();
+    rig.moves(move_flags::FORWARD);
+    rig.play(WAVE);
+    rig.moves(MoveFlags::empty());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(STAND), Some(WAVE)));
+    rig.play(WAVE);
+    assert_eq!((rig.base(), rig.torso()), (Some(WAVE), Some(WAVE)));
+}
+
+/// The anims of state kits that could go down as a precast or a Ready idle does, and a Stun.
+const KITS: [(u16, f32, bool); 3] = [(14, 1.0, true), (READY, 1.0, true), (52, 1.0, true)];
+
+/// Under a state kit's anim a stop takes nothing down (`0x738db0`): the kit's anim has the base
+/// (`0x71e4c7`-`0x71e514`) and a live torso's slot (`0x71e528`-`0x71e58c`), whatever its id, over a
+/// cast, a swing and a hold; the effect arriving with the stop or ahead of it.
+#[test]
+fn a_state_kits_anim_lets_nothing_down_at_a_stop() {
+    for (kit, ..) in KITS {
+        for torso in [CAST, MELEE, HOLD] {
+            for ahead in [false, true] {
+                let told = format!("kit {kit} over {torso}, ahead {ahead}");
+                let mut rig = Rig::with_clips(&KITS);
+                rig.moves(move_flags::FORWARD);
+                if ahead {
+                    rig.insert(state_kit(kit, 0));
+                    assert_eq!(rig.base(), Some(kit), "{told}");
+                }
+                if torso == HOLD {
+                    rig.casts(hold(HOLD));
+                } else {
+                    rig.play(torso);
+                }
+                // A free torso takes the request (`0x71e52c`).
+                assert_eq!(rig.torso(), Some(torso), "{told}");
+                rig.app
+                    .world_mut()
+                    .entity_mut(rig.unit)
+                    .insert(state_kit(kit, 0));
+                rig.moves(MoveFlags::empty());
+                rig.app.update();
+                rig.app.update();
+                assert_eq!((rig.base(), rig.torso()), (Some(kit), Some(kit)), "{told}");
+            }
+        }
+    }
+}
+
+/// A one-shot's play under a state kit's anim takes nothing down either (`0x738db0`), and a second one
+/// for the torso finds the kit's there (`0x71e52c`).
+#[test]
+fn a_play_under_a_state_kit_lays_the_kits_anim_on_a_live_torso() {
+    for (kit, ..) in KITS {
+        for request in [STAND, READY, HOLD, WAVE] {
+            let mut rig = Rig::with_clips(&KITS);
+            rig.moves(move_flags::FORWARD);
+            rig.insert(state_kit(kit, 0));
+            rig.play(CAST);
+            assert_eq!((rig.base(), rig.torso()), (Some(kit), Some(CAST)));
+            rig.play(request);
+            let told = format!("{request} under {kit}");
+            assert_eq!((rig.base(), rig.torso()), (Some(kit), Some(kit)), "{told}");
+        }
+    }
+}
+
+/// A torso's end under a state kit plays the kit's anim there (`0x737d62`-`0x737ead`), again at its own
+/// end while the effect lasts, and leaves the torso free after it (`0x737dbf`).
+#[test]
+fn a_torsos_end_under_a_state_kit_plays_the_kits_anim() {
+    let mut rig = Rig::with_clips(&KITS);
+    rig.moves(move_flags::FORWARD);
+    rig.insert(state_kit(14, 0));
+    rig.play(CAST);
+    for _ in 0..3 {
+        rig.end_torso();
+        assert_eq!((rig.base(), rig.torso()), (Some(14), Some(14)));
+    }
+    rig.moves(MoveFlags::empty());
+    rig.remove::<AnimKitEffects>();
+    rig.app.update();
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(STAND), Some(14)));
+    rig.end_torso();
+    assert_eq!((rig.base(), rig.torso()), (Some(STAND), None));
+}
+
+/// The pick a state kit's arrival asks for lifts the base's cast to a free torso and has its own anim on
+/// the base alone (`0x71e52c`); the next one finds that torso live.
+#[test]
+fn a_state_kit_over_a_lifted_cast_waits_for_the_next_pick() {
+    let mut rig = Rig::with_clips(&KITS);
+    rig.play(CAST);
+    rig.app
+        .world_mut()
+        .entity_mut(rig.unit)
+        .insert(state_kit(14, 0));
+    rig.moves(move_flags::FORWARD);
+    rig.app.update();
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(CAST)));
+    rig.packet(ALWAYS, ());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(14), Some(14)));
+}
+
 /// A channel's kit only re-picks (`0x73b34b`): the movement and the fall are ahead of its hold
 /// (`0x7245a5`, `0x7245b9`), so a runner's torso gets none and a channeler that runs off drops it, a
 /// cast anim aside (`0x739010`); a swimmer at rest is offered it on its torso.

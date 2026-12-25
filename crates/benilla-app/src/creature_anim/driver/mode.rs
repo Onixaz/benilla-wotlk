@@ -855,7 +855,11 @@ pub(super) fn run(
                     _ => false,
                 };
                 if incoming_locomotion {
-                    transplant_up(drv, player, tr, anims, entity, id);
+                    let request = match special {
+                        Some(next) => next.enter(),
+                        None => select::jump_land_pick(&landing, walk).unwrap_or(select::RUN),
+                    };
+                    transplant_up(drv, player, tr, anims, entity, id, request, &split);
                 }
                 drv.mode = if let Some(sp) = under {
                     leave_special(
@@ -936,7 +940,7 @@ pub(super) fn run(
                     }
                     if !falls && select::gait_is_locomotion(&picked, walk) && !casting_over_movement
                     {
-                        transplant_up(drv, player, tr, anims, entity, id);
+                        transplant_up(drv, player, tr, anims, entity, id, select::RUN, &split);
                     }
                 }
                 drv.mode = Mode::Gait;
@@ -1343,8 +1347,10 @@ pub(super) fn run(
                     None => cands,
                 };
                 let target = cands[0];
-                // Where the pick is the base's (`0x723e30`), a torso's anim may go down in its place.
+                // Where the pick is the base's (`0x723e30`), a torso's anim may go down in its place; an
+                // anim-kit effect's then replaces both slots (`0x738db0`, `0x71e4c7`-`0x71e58c`).
                 let unsplit = !mounted
+                    && kit.is_none()
                     && !split.seated_lower
                     && !drv.arm.whole_body()
                     && !drv.arm.refuses(raw, catalog)

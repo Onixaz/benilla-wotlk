@@ -11,6 +11,8 @@ pub(crate) const DEFAULT_WALK_SPEED: f32 = 2.5;
 
 /// At or above this speed (yd/s) a unit plays Sprint (143) over Run.
 const FAST_RUN_SPEED: f32 = 11.0;
+/// Run, which stands for any gait to the split test.
+pub(super) const RUN: u16 = 5;
 
 /// Below this ground speed (yd/s) a streamed mover counts as standing still.
 const MOVING_EPSILON: f32 = 0.1;
@@ -1232,6 +1234,16 @@ pub(super) struct SplitState {
     pub(super) seated_lower: bool,
 }
 
+impl SplitState {
+    /// A fight or cast turning with neither strafe bit plays full body (`0x724014`-`0x724046`).
+    fn turns_full_body(&self) -> bool {
+        use move_flags as f;
+        (self.cast_anim || self.channeling || self.attacking)
+            && (self.turn_latch || self.flags.intersects(f::LEFT | f::RIGHT))
+            && !self.flags.intersects(f::STRAFE_LEFT | f::STRAFE_RIGHT)
+    }
+}
+
 /// The torso split test (`0x723e30`). Its first test splits every one-shot of a seated passenger
 /// whose seat has a ride lower anim, so a vehicle rider's swing never stands him up in the saddle.
 /// Its vehicle-host arms are the seat pose's; its jump arm reads a jump request over a melee clip,
@@ -1249,12 +1261,17 @@ fn split_torso(behavior: u16, s: &SplitState) -> bool {
     let is_land = matches!(behavior, 39 | 187);
     // Fishing keeps the split only in a standing or seated state (`0x715880`).
     let fishing_clear = matches!(behavior, 133 | 134) && !matches!(s.stand_state, 0 | 1 | 4..=6);
-    // A fight or cast turning with neither strafe bit plays full body (`0x724014`-`0x724046`).
-    let turning = s.turn_latch || s.flags.intersects(f::LEFT | f::RIGHT);
-    let turn_clear = (casting || s.channeling || s.attacking)
-        && turning
-        && !s.flags.intersects(f::STRAFE_LEFT | f::STRAFE_RIGHT);
-    (upper || melee_airborne || moving_cast) && !is_land && !fishing_clear && !turn_clear
+    (upper || melee_airborne || moving_cast) && !is_land && !fishing_clear && !s.turns_full_body()
+}
+
+/// Whether the base play of the locomotion or jump `request` splits (`0x723e30`), `playing` the torso's
+/// live anim: split, it leaves a live torso alone (`0x738c71`); unsplit, a cast or melee clip on the
+/// base goes up over it (`0x738ff0`-`0x739017`).
+pub(super) fn lift_splits(request: u16, playing: u16, s: &SplitState) -> bool {
+    let fights = is_combat_anim(playing) || is_ready_anim(playing);
+    // A jump over a melee (`0x723fac`-`0x723fba`), a landing's anim aside (`0x723ff0`).
+    let jumps = matches!(request, 37 | 38) && fights && !s.turns_full_body();
+    jumps || split_torso(request, s)
 }
 
 /// Route an unmounted one-shot by live state, `id` the resolved id and `behavior` its BehaviorID:
