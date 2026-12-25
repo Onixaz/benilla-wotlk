@@ -2644,6 +2644,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
                 ranged: Some((2, 0x2)),
                 main_sheath: 3,
                 off_sheath: 4,
+                off_inv: 0,
                 ranged_sheath: 1,
                 ranged_inv: 0x0f,
                 materials: [1, 6, 2],
@@ -9922,4 +9923,155 @@ fn a_kits_stand_leaves_a_seated_passenger_seated() {
     kit_anim(&mut app, unit, 0, 0);
     assert_eq!(base_clip(&app, unit).0, 69);
     assert!(driver(&app, unit).overlay.is_none());
+}
+
+/// The setter refuses state 2 for a player of a class flagged `0x8` (`0x736d75`-`0x736dc2`), the
+/// server byte's call included (`0x737b05`): a paladin keeps state 1 and sends nothing, a warrior
+/// takes it.
+#[test]
+fn a_relic_class_never_takes_the_ranged_state() {
+    const PALADIN: u32 = 2;
+    const WARRIOR: u32 = 1;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let classes = benilla_formats::load_chr_classes(&mut chain).expect("ChrClasses");
+    let store = |class: u32, sheath: u32| {
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_0, class << 8),
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
+        ]))
+    };
+    for (class, ranged) in [(PALADIN, 1u8), (WARRIOR, 2)] {
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(NetCommands(tx));
+        app.insert_resource(crate::chr_classes::ChrClassTable(classes.clone()));
+        let (unit, _) = spawn_on_clips(&mut app, catalog(), &[(0, true)]);
+        app.world_mut()
+            .entity_mut(unit)
+            .insert((crate::net::SelfPlayer, store(class, 1)));
+        app.update();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+        app.world_mut().write_message(SheathRequest {
+            entity: unit,
+            state: 2,
+        });
+        app.update();
+        assert_eq!(sheath(&app), Some(ranged), "class {class}: the request");
+        let sent: Vec<u32> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::SetSheathed { state } => Some(state),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, if ranged == 2 { vec![2] } else { vec![] });
+        // The byte changes away and back to 2.
+        for byte in [1, 2] {
+            app.world_mut().entity_mut(unit).insert(store(class, byte));
+            app.update();
+        }
+        assert_eq!(sheath(&app), Some(ranged), "class {class}: the server byte");
+    }
+}
+
+/// While the base plays an unarmed anim the setter resolves a stow of a held weapon back to melee
+/// (`0x736d39`-`0x736d6f`), so the request changes nothing.
+#[test]
+fn an_unarmed_anim_keeps_the_weapon_drawn_through_a_stow() {
+    let row = |behavior: u16| AnimEntry {
+        weapon_flags: 0,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    // AttackUnarmed, or Attack1H, which is not an unarmed anim with the main hand full.
+    for (anim, want) in [(16u16, 1u8), (17, 0)] {
+        let mut app = app();
+        let catalog = AnimData(AnimDataCatalog::from_rows([(0, row(0)), (anim, row(anim))]));
+        let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (anim, false)]);
+        app.world_mut().entity_mut(unit).insert((
+            Wielded {
+                main: Some((2, 7)),
+                ..Default::default()
+            },
+            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
+            ])),
+        ));
+        app.update();
+        app.world_mut().write_message(EmoteAnim {
+            entity: unit,
+            anim_id: anim,
+            seq: 1,
+            via_player: false,
+            play: Default::default(),
+        });
+        app.update();
+        app.world_mut().write_message(SheathRequest {
+            entity: unit,
+            state: 0,
+        });
+        app.update();
+        let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
+        assert_eq!(drv.sheath_anim(), Some(anim), "the clip is still playing");
+        assert_eq!(drv.sheath_state(), Some(want), "anim {anim}");
+    }
+}
+
+/// The reconcile's calls reach the setter for the state already held (`0x7383cf`): AttackUnarmed's
+/// `0x10` stow of a sheathed sword is rewritten to melee there and draws it.
+#[test]
+fn an_unarmed_anims_stow_draws_a_sheathed_weapon() {
+    let row = |behavior: u16, weapon_flags: u32| AnimEntry {
+        weapon_flags,
+        fallback: 0,
+        flags: 0,
+        behavior,
+        tier: 0,
+    };
+    let mut app = app();
+    let catalog = AnimData(AnimDataCatalog::from_rows([
+        (0, row(0, 0)),
+        (16, row(16, 0x10)),
+    ]));
+    let (unit, _) = spawn_on_clips(&mut app, catalog, &[(0, true), (16, false)]);
+    app.world_mut().entity_mut(unit).insert((
+        Wielded {
+            main: Some((2, 7)),
+            ..Default::default()
+        },
+        crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_HEALTH,
+            100,
+        )])),
+    ));
+    app.update();
+    let sheath = |app: &App| {
+        app.world()
+            .entity(unit)
+            .get::<AnimDriver>()
+            .unwrap()
+            .sheath_state()
+    };
+    assert_eq!(sheath(&app), Some(0), "stowed on Stand");
+    app.world_mut().write_message(EmoteAnim {
+        entity: unit,
+        anim_id: 16,
+        seq: 1,
+        via_player: false,
+        play: Default::default(),
+    });
+    app.update();
+    assert_eq!(sheath(&app), Some(1));
 }
