@@ -187,6 +187,7 @@ impl M2BatchMaterials<'_> {
                 false, // …and never skips the test
                 sub.fog_policy,
                 sub.env_map,
+                sub.shadow,
                 ShadeSel::Lit, // unread: every shipped sky batch is UNLIT (0x01)
                 order,
                 None, // the lane writes stage 0's transform via MatAnimTable
@@ -408,6 +409,7 @@ impl M2BatchMaterials<'_> {
                 benilla_formats::FogPolicy::Scene,
                 // No env map: ArmorReflect reaches a character through its held items' batches.
                 false,
+                benilla_formats::ShadowRule::default(), // body and hair carry no shadow flag
                 shade,
                 0,     // a composite is one sheet, not a batch in an authored order
                 None,  // …with no texture transform
@@ -503,6 +505,7 @@ impl M2BatchMaterials<'_> {
             sub.no_depth_test,
             sub.fog_policy,
             sub.env_map,
+            sub.geometry.shadow,
             shade,
             order,
             play_uv.then_some(sub.uv_anim.as_ref()).flatten(),

@@ -244,6 +244,7 @@ pub fn spawn_model_entities(
             sub.no_depth_test,
             sub.fog_policy,
             sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
+            sub.geometry.shadow,
             shade,
             batch_order,
             sub.uv_anim.as_ref(),
@@ -281,6 +282,7 @@ pub fn spawn_model_entities(
                 sub.no_depth_test,
                 sub.fog_policy,
                 sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
+                sub.geometry.shadow,
                 shade,
                 batch_order,
                 sub.uv_anim.as_ref(),
@@ -484,6 +486,8 @@ pub fn spawn_model_entities(
             if crate::terrain_stream::merge::merge_enabled()
                 && !shared_geometry[batch_idx]
                 && class.merges()
+                // A blob is still scenery to the shadow maps (`ext_shadow::Scenery`).
+                && !sub.geometry.shadow.moves
                 // Faders merge only under `WOW_MERGE_FADERS=1`: a fader blob's depth write hides
                 // the per-entity faders behind its translucent pixels.
                 && (class.never_fade

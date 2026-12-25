@@ -414,6 +414,23 @@ fn a_position_create_on_a_transport_rides_the_deck() {
     );
 }
 
+/// A ship's model counts as moved from its create on; a destructible building's does not.
+#[test]
+fn a_created_ship_is_a_moved_object_and_a_building_is_not() {
+    use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
+    use benilla_world::world_unit::MovedObject;
+    let mut app = world();
+    let w = app.world_mut();
+    let object = |guid, type_id: u32| {
+        let fields = [(FIELD_GAMEOBJECT_BYTES_1, (type_id << 8) | 1)];
+        create(guid, EntityKind::GameObject, [0.0; 3], &fields)
+    };
+    dispatch(w, vec![object(SHIP, 15), object(TRAP, 33)]);
+    let moved = |guid| w.get::<MovedObject>(entity(w, guid).unwrap()).is_some();
+    assert!(moved(SHIP));
+    assert!(!moved(TRAP));
+}
+
 /// The health type handler reddens the unit's plate when the new health is below the old, ahead
 /// of its death leg (`0x73f3ac`-`0x73f3bb`); a rise leaves it.
 #[test]

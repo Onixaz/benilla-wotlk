@@ -10,6 +10,7 @@ use benilla_movement::math::{Matrix, Vec3 as MVec3};
 use benilla_movement::object::object_matrix;
 use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
+use benilla_world::world_unit::MovedObject;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -96,6 +97,15 @@ fn is_wmo(path: &str) -> bool {
 /// lift, a ship or a trapdoor, whose def follows the object's own matrix (`0x77fdd0`).
 pub(crate) fn moves_world_object(go_type: u32) -> bool {
     matches!(go_type, TRANSPORT | MO_TRANSPORT | TRAPDOOR)
+}
+
+/// Marks an object whose type places its model again as it is made ([`moves_world_object`]): a lift
+/// (`0x70b5c0`), a ship (`0x711b50`) and a trapdoor (`0x70d980`) from their create on, whether they
+/// ever move or not.
+pub(crate) fn tag_moved(entity: &mut EntityCommands, kind: EntityKind, type_id: i32) {
+    if kind == EntityKind::GameObject && u32::try_from(type_id).is_ok_and(moves_world_object) {
+        entity.insert(MovedObject);
+    }
 }
 
 /// A moving world object's matrix (`0x7b67b0`): the object's pose as drawn, its position and its
@@ -576,6 +586,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The types whose object places its model as it is made; a destructible building's does not.
+    #[test]
+    fn a_lift_a_ship_and_a_trapdoor_are_moved_from_their_create() {
+        let mut world = World::new();
+        let mut moved = |kind, type_id| {
+            let e = world.spawn_empty().id();
+            tag_moved(&mut world.commands().entity(e), kind, type_id);
+            world.flush();
+            world.get::<MovedObject>(e).is_some()
+        };
+        let types: Vec<i32> = (-1..=35)
+            .filter(|&t| moved(EntityKind::GameObject, t))
+            .collect();
+        assert_eq!(types, [11, 15, 35]);
+        assert!(!moved(EntityKind::Unit, 11));
     }
 
     #[test]
