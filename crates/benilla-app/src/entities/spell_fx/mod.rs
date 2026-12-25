@@ -838,19 +838,11 @@ pub(super) fn spell_forces_projection(
         .is_some_and(|d| d.attributes_ex5 & SPELL_ATTR_EX5_FORCE_PROJECTION != 0)
 }
 
-/// A world plant its unit released while it still timed out: unlinked, it runs out on its own
-/// clock (`0x744ba7`).
-#[derive(Component)]
-pub(super) struct FxOrphan {
-    until: f32,
-}
-
 /// Despawn a plant whose owner is gone, and re-plant a `follow` one whose owner moved past
-/// [`REPLANT_EPS_SQ`] (per frame); an orphan stands where it is until its time is up.
+/// [`REPLANT_EPS_SQ`] (per frame).
 pub(super) fn tend_world_plants(
     mut commands: Commands,
-    time: Res<Time>,
-    mut plants: Query<(Entity, &WorldPlantFx, &mut Transform, Option<&FxOrphan>)>,
+    mut plants: Query<(Entity, &WorldPlantFx, &mut Transform)>,
     owners: Query<(
         &GlobalTransform,
         Option<&crate::net::NetEntity>,
@@ -858,13 +850,7 @@ pub(super) fn tend_world_plants(
     )>,
     sizes: crate::entities::effect_size::EffectSizes,
 ) {
-    for (root, plant, mut t, orphan) in &mut plants {
-        if let Some(o) = orphan {
-            if time.elapsed_secs() >= o.until {
-                commands.entity(root).despawn();
-            }
-            continue;
-        }
+    for (root, plant, mut t) in &mut plants {
         let Ok((owner, net, store)) = owners.get(plant.owner) else {
             commands.entity(root).despawn();
             continue;
@@ -1146,8 +1132,9 @@ const LOOT_SPARKLE_KEY: u32 = u32::MAX;
 
 /// The effect-list clear (`0x744ac0`) over a unit's instances. A death sends each to the destroy
 /// list, decaying ones too: the meshes go and the particles drain (`0x6f87c0`); the held missile
-/// model is no effect and stays (`0x735542` deletes it on disable alone). A release ends each at
-/// once, but a world plant still timing out is orphaned to run out (`0x744ba7`).
+/// model is no effect and stays (`0x735542` deletes it on disable alone). A release frees each at
+/// once with its particles, a world plant too (`0x744bae`): the list that outlives a unit takes only
+/// an effect with an end time (`+0xcc`, `0x744b9c`), and everything that plays a kit leaves that 0.
 fn clear_effect_list(
     instances: &mut Vec<FxInstance>,
     mode: EffectListClear,
@@ -1167,16 +1154,9 @@ fn clear_effect_list(
         let Some(root) = i.root else {
             return false;
         };
-        match (mode, i.expires) {
-            (EffectListClear::Death, _) => end_root(commands, emitters, root),
-            (EffectListClear::Release, Some(until))
-                if i.tag == benilla_formats::WORLD_EFFECT_TAG =>
-            {
-                commands.entity(root).try_insert(FxOrphan { until });
-            }
-            (EffectListClear::Release, _) => {
-                commands.entity(root).despawn();
-            }
+        match mode {
+            EffectListClear::Death => end_root(commands, emitters, root),
+            EffectListClear::Release => commands.entity(root).despawn(),
         }
         false
     });
@@ -3317,10 +3297,9 @@ mod tests {
                 }
                 app.update();
             }
-            // A world plant still timing out runs on when it is released (`0x744ba7`).
             assert_eq!(
                 alive(&app, &[state, stone, plant]),
-                [false, false, !drains],
+                [false; 3],
                 "{frames:?}"
             );
             let drained = emitters.map(|e| {
@@ -3333,16 +3312,19 @@ mod tests {
         }
     }
 
-    /// A release ends every effect at once, the death-persistent one too, but a world plant still
-    /// timing out is orphaned and runs out where it stands (`0x744ba7`).
+    /// A release ends every effect at once: the death-persistent one, and a world plant with time
+    /// left too (`0x744bae`).
     #[test]
-    fn a_release_ends_every_effect_and_orphans_a_timed_world_plant() {
+    fn a_release_ends_every_effect_a_timed_world_plant_too() {
         let (mut app, unit) = resolving();
         app.insert_resource(EffectListClear::death_persistent_for_tests(SOULSTONE));
         app.add_systems(Update, tend_world_plants.after(resolve_spell_fx));
+        // A plant whose owner has no place goes by itself, whatever the release does.
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(GlobalTransform::default());
         let roots = wearing(&mut app, unit);
-        let plant = roots[6];
-        app.world_mut().entity_mut(plant).insert((
+        app.world_mut().entity_mut(roots[6]).insert((
             Transform::default(),
             WorldPlantFx {
                 owner: unit,
@@ -3351,11 +3333,10 @@ mod tests {
                 attach: None,
             },
         ));
+        app.update();
+        assert_eq!(alive(&app, &roots), vec![true; 7], "all of them until then");
         clear(&mut app, unit, EffectListClear::Release);
-        assert_eq!(
-            alive(&app, &roots),
-            vec![false, false, false, false, false, false, true]
-        );
+        assert_eq!(alive(&app, &roots), vec![false; 7]);
         assert!(app
             .world()
             .entity(unit)
@@ -3363,23 +3344,6 @@ mod tests {
             .unwrap()
             .instances
             .is_empty());
-        // The owner goes as its fade ends; the orphan stands until its own time.
-        app.world_mut().entity_mut(unit).despawn();
-        app.update();
-        assert!(
-            app.world().get_entity(plant).is_ok(),
-            "an orphan outlives its unit"
-        );
-        app.world_mut()
-            .entity_mut(plant)
-            .get_mut::<FxOrphan>()
-            .unwrap()
-            .until = 0.0;
-        app.update();
-        assert!(
-            app.world().get_entity(plant).is_err(),
-            "and runs out on its own clock"
-        );
     }
 
     /// An armed effect model poses through `RigPose` and moves its bone anchors even when Bevy's
