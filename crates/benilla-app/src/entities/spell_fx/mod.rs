@@ -1081,7 +1081,7 @@ fn drain_instance_emitters(
 
 /// The same-slot replace: destroy each live node with the same `SpellVisualEffectName` record at
 /// the same tag, without a decay, which keeps the effect count flat in the number of attackers. The
-/// world-plant tag (-1) is exempt; a decaying instance is out of reach. A node placed by a
+/// world-plant tag (-1) is exempt; a reaped instance is out of reach. A node placed by a
 /// `SpellVisualKitModelAttach` row matches only that row (`0x6f8a60`).
 fn replace_same_slot(
     instances: &mut Vec<FxInstance>,
@@ -1094,7 +1094,8 @@ fn replace_same_slot(
     }
     instances.retain(|i| {
         let row_matches = i.attach.is_none_or(|a| Some(a.id) == attach_row);
-        if i.decaying || i.effect != effect || i.tag != tag || !row_matches {
+        let reaped = i.persistent && i.decaying;
+        if reaped || i.effect != effect || i.tag != tag || !row_matches {
             return true;
         }
         if let Some(root) = i.root {
@@ -1237,6 +1238,19 @@ pub(super) fn attach_spell_fx(
             // Self-termination (the cast-release flash ran its span).
             if let Some(expires) = inst.expires {
                 if now >= expires {
+                    // The pass's completion plays the model's `Decay` out first (`0x744870`).
+                    let decay = decay_span(
+                        fx.models
+                            .get(&inst.path)
+                            .and_then(|dm| dm.animations.as_ref()),
+                    );
+                    if let (false, Some(root), Some(span)) = (inst.decaying, inst.root, decay) {
+                        commands.entity(root).try_insert(FxDecay);
+                        inst.decaying = true;
+                        inst.expires = Some(now + span);
+                        lifecycle::trace_leg("decay", root, lifecycle::ANIM_DECAY);
+                        return true;
+                    }
                     if let Some(root) = inst.root {
                         // The teardown: the particles outlive the flash.
                         drain_instance_emitters(&mut emitters, root);
@@ -2172,6 +2186,54 @@ mod tests {
         assert!(fired(&mut app).is_empty(), "and only once");
     }
 
+    /// A one-pass model on a unit ends as one at a point does (`0x744870`): with its pass, or with
+    /// one pass of `Decay` after it.
+    #[test]
+    fn a_one_pass_model_on_a_unit_ends_with_its_pass_or_with_one_decay() {
+        const PATH: &str = "Spells\\Impact.m2";
+        for (anims, want) in [
+            (
+                lifecycle_tests::test_anims(&[lifecycle_tests::clip(0, 0, false)]),
+                (4, false),
+            ),
+            (lifecycle::decaying_anims(), (8, true)),
+        ] {
+            let (mut app, unit, _) = standing(&[]);
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(250),
+            ));
+            app.world_mut().resource_mut::<SpellFx>().models.insert(
+                PATH.into(),
+                DisplayModel {
+                    parts: Some(Vec::new()),
+                    first_seq_span: Some(1.0),
+                    animations: Some(anims),
+                    ..crate::entities::display::empty_shell()
+                },
+            );
+            app.world_mut().entity_mut(unit).insert(FxAttached {
+                instances: vec![FxInstance {
+                    stage: FxStage::OneShot,
+                    tag: benilla_formats::WORLD_EFFECT_TAG,
+                    path: PATH.into(),
+                    root: None,
+                    ..instance(Entity::PLACEHOLDER, false)
+                }],
+            });
+            app.update();
+            let root = instances_of(&app, unit)[0].1.expect("it spawned");
+            let (mut steps, mut decayed) = (0, false);
+            while !instances_of(&app, unit).is_empty() {
+                app.update();
+                steps += 1;
+                assert!(steps < 40, "it never ends");
+                decayed |= app.world().get::<FxDecay>(root).is_some();
+            }
+            assert_eq!((steps, decayed), want);
+            assert!(app.world().get_entity(root).is_err(), "its model goes too");
+        }
+    }
+
     /// The reference's rebuild drains every effect node and re-creates what persists.
     #[test]
     fn a_persistent_instance_whose_root_died_as_collateral_is_re_armed() {
@@ -2604,6 +2666,21 @@ mod tests {
             slots_of(&app, unit),
             vec![(SPURT, FRONT), (SPURT + 1, FRONT)]
         );
+    }
+
+    /// The walk reads no state (`0x6f8a80`-`0x6f8ac8`): a one-pass model in its `Decay` gives way
+    /// too, so a stream of hits stacks none.
+    #[test]
+    fn a_replay_replaces_a_one_pass_model_in_its_decay() {
+        let (mut app, unit) = resolving();
+        send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
+        app.world_mut()
+            .get_mut::<FxAttached>(unit)
+            .expect("it plays")
+            .instances[0]
+            .decaying = true;
+        send(&mut app, begin(unit, SPURT, FRONT, "Particles\\Spurt.mdx"));
+        assert_eq!(slots_of(&app, unit), vec![(SPURT, FRONT)]);
     }
 
     /// The walk skips tag -1: a second Thunder Clap ring does not eat the first.

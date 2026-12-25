@@ -2,10 +2,10 @@
 //!
 //! The model-load bootstrap arms `AnimationData.dbc` id 0 `Stand`, not the file-order-first
 //! sequence. At each span's end the scene tick runs the model's completion callback with the
-//! completed id, picked per [`FxStage`] by the kit player: stages 0/1 destroy, which the span clock
-//! in [`super::attach_spell_fx`] models; stage 2 hands over to `Hold` if the model authors it, else
-//! stays on the birth; stages 3/4 re-arm the completed id forever. The reap plays `Decay` out; the
-//! destructor plays nothing.
+//! completed id, picked per [`FxStage`] by the kit player: stages 0/1 play `Decay` out if the model
+//! authors it, then destroy, which the span clock in [`super::attach_spell_fx`] models; stage 2
+//! hands over to `Hold` if the model authors it, else stays on the birth; stages 3/4 re-arm the
+//! completed id forever. The reap plays `Decay` out; the destructor plays nothing.
 //!
 //! A re-arm plays the id's first clip; the reference passes variation -1 and picks one by weight
 //! (`0x826e60`): #1986.
@@ -63,7 +63,8 @@ impl FxAnimLife {
 #[derive(Component)]
 pub(crate) struct FxRelive;
 
-/// Marks a reaped instance that plays its `Decay` out; its expiry is already set to the decay span.
+/// Marks an instance that plays its `Decay` out, reaped or past its one pass; its expiry is already
+/// set to the decay span.
 #[derive(Component)]
 pub(crate) struct FxDecay;
 

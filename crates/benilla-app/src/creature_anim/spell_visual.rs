@@ -153,7 +153,7 @@ impl FxClass {
 /// completion callback. Independent of [`FxClass`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FxStage {
-    /// Stages 0 and 1: destroyed at the first completion.
+    /// Stages 0 and 1: one pass, then `Decay` (159) if the model has one.
     OneShot,
     /// Stage 2: after birth, loop `Hold` (158) if the model has one, `Decay` (159) on reap; a model
     /// with no `Hold` stays parked on its birth.
