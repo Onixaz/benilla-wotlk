@@ -6,11 +6,8 @@
 //! nibble gates this block. They ship together: without the floor, a surface swimmer's pivot sits
 //! 11 mm under the plane the trace makes solid, and the boom straddles it.
 //!
-//! Not built: the reference's catch-up pair, one for the pivot height and one for the distance,
-//! which hard-store a live channel more than 1/9 above the solved `H` to `H + 1/9 + 2⁻²⁰` and ease
-//! it for 2.0 s toward the untouched target. They are one mechanism (the shared duration is loaded
-//! once, in the distance block), neither is gated on this CVar, and both run after the eye is
-//! stored, so here only the corridor's upper edge would move.
+//! The live height a corridor or a ceiling holds down comes back over two seconds
+//! ([`super::camera::PivotGlide::hold_down`]).
 //!
 //! Untraced: whether the followed unit's z is swept or pinned entering the submerge band (the
 //! mover's liquid update); ours is pinned.
@@ -110,15 +107,34 @@ pub(super) fn corridor_off(live: f32) -> Corridor {
     }
 }
 
-/// The pivot height the boom's origin is built from, `floor + max(max(target, live) − floor, 1/9) ×
-/// headroom`, then capped. `headroom` is the head-room probe's hit fraction, 1.0 when clear. The
-/// cap applies last, so it wins on a crossed corridor (arm A with the live pivot under the
-/// waterline), landing the pivot at `surface + 2/9`. On NaN the reference's compares leave the
-/// seeds standing, as Rust's `max`/`min` (returning the other operand) do, so a NaN `d` yields the
-/// resting corridor.
-pub(super) fn pivot_height(c: &Corridor, target: f32, live: f32, headroom: f32) -> f32 {
-    let reach = (target.max(live) - c.floor).max(MIN_HEADROOM) * headroom;
-    (c.floor + reach).min(c.cap)
+/// How far over the corridor's floor the pivot asks to be, and the head-room ray's length
+/// (`0x605ea4`-`0x605ec5`).
+pub(super) fn reach(c: &Corridor, target: f32, live: f32) -> f32 {
+    (target.max(live) - c.floor).max(MIN_HEADROOM)
+}
+
+/// The least pivot height under a ceiling, as a part of the followed unit's collision height
+/// (`0x605fc4`).
+const LEAST_OF_BODY: f32 = 0.75;
+
+/// The height the camera turns around and its arm starts from (`0x605f05`-`0x60600f`): the floor
+/// plus the `reach`, cut by a head-room hit (`headroom`, the open part of the reach) to 1/9 short
+/// of the ceiling and never to less than 1/9, but not under 3/4 of a unit's collision height
+/// (`body`). The cap applies last, so it wins on a crossed corridor (arm A with the live pivot
+/// under the waterline), landing the pivot at `surface + 2/9`. On NaN the reference's compares
+/// leave the seeds standing, as Rust's `max`/`min` (returning the other operand) do, so a NaN `d`
+/// yields the resting corridor.
+pub(super) fn pivot_height(
+    c: &Corridor,
+    reach: f32,
+    headroom: Option<f32>,
+    body: Option<f32>,
+) -> f32 {
+    let reach = headroom.map_or(reach, |open| {
+        (reach * open - MIN_HEADROOM).max(MIN_HEADROOM)
+    });
+    let least = body.map_or(c.floor, |h| h * LEAST_OF_BODY);
+    (c.floor + reach).max(least).max(c.floor).min(c.cap)
 }
 
 #[cfg(test)]
@@ -135,7 +151,7 @@ mod tests {
     fn pivot_over_surface(d: f32, target: f32, live: f32) -> f32 {
         let (band, dd) = classify(Some(d), 0.0, target);
         let c = corridor(band, dd, live);
-        pivot_height(&c, target, live, 1.0) - d
+        pivot_height(&c, reach(&c, target, live), None, Some(2.031)) - d
     }
 
     #[test]
@@ -240,13 +256,34 @@ mod tests {
         assert_eq!(off.floor, REST);
     }
 
+    /// Under a ceiling the pivot stops 1/9 short of it, but not under 3/4 of the unit's height, nor
+    /// over the live one: a human male on foot, a gnome, and a far-sight effect, which has no body.
+    #[test]
+    fn a_ceiling_lowers_the_pivot_to_three_quarters_of_the_body() {
+        for (live, body, ceiling, want) in [
+            (1.8643, Some(2.031), None, 1.8643),
+            (1.8643, Some(2.031), Some(1.8), 1.8 - 1.0 / 9.0),
+            (1.8643, Some(2.031), Some(1.4), 0.75 * 2.031),
+            (0.8768, Some(1.2144), Some(0.86), 0.8768),
+            (1.8643, None, Some(1.4), 1.4 - 1.0 / 9.0),
+            (1.8643, None, Some(0.9), REST + 1.0 / 9.0),
+        ] {
+            let c = corridor_off(live);
+            let r = reach(&c, live, live);
+            let open = ceiling.map(|y: f32| (y - c.floor) / r);
+            let got = pivot_height(&c, r, open, body);
+            assert!((got - want).abs() < 1e-5, "{live}, {ceiling:?}: {got}");
+        }
+    }
+
     /// No liquid is the band test's null return, `+0.0` with both bits clear.
     #[test]
     fn a_missing_surface_is_clear_and_a_nan_depth_does_not_poison_the_pivot() {
         assert_eq!(classify(None, 0.0, SWIM_PIVOT), (WaterBand::Clear, 0.0));
         let (band, d) = classify(Some(f32::NAN), 0.0, SWIM_PIVOT);
         assert_eq!(band, WaterBand::Clear, "NaN clears both bits");
-        let h = pivot_height(&corridor(band, d, SWIM_PIVOT), SWIM_PIVOT, SWIM_PIVOT, 1.0);
+        let c = corridor(band, d, SWIM_PIVOT);
+        let h = pivot_height(&c, reach(&c, SWIM_PIVOT, SWIM_PIVOT), None, Some(2.031));
         assert!(h.is_finite(), "the pivot stays finite, got {h}");
     }
 }

@@ -15,7 +15,7 @@ use super::Creatures;
 /// whose template lacks the model-collision type flag takes the default box (`0x725fb8`).
 ///
 /// The display is the native one (`UNIT_FIELD_NATIVEDISPLAYID`), so a transform keeps the unit's
-/// own depth lines. Not the movement capsule, [`crate::player::CAPSULE_HEIGHT`].
+/// own depth lines.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[component(storage = "SparseSet")]
 pub(crate) struct CollisionHeight(pub(crate) f32);
