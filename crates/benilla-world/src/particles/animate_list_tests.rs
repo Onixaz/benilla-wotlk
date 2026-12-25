@@ -386,6 +386,42 @@ fn a_child_emitter_bursts_no_more_than_its_pool() {
     assert_eq!(c.children[0].particles.len(), 86);
 }
 
+/// An emitter of 2 a second and its recursion model's of 2 a second for each particle of it: each
+/// starts 250 ms in, half its interval.
+#[test]
+fn a_pour_and_a_childs_pour_start_half_an_interval_in() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    let mut def = crate::testing::plain_particle_def();
+    def.timing = benilla_formats::EmitTiming::constant(2.0);
+    def.params = benilla_formats::EmitParams::constant(ParamsNow {
+        lifespan: 9.0,
+        ..crate::testing::particle_params_now()
+    });
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = def.timing.clone();
+        c.def.params = def.params.clone();
+        c.children = vec![ChildEmitter::bare(def)];
+    }
+    let mut born = None;
+    let mut child_born = None;
+    for _ in 0..12 {
+        app.update();
+        let at = app.world().resource::<Time>().elapsed().as_millis();
+        let c = cloud(&app, e);
+        if c.live() > 0 {
+            born.get_or_insert(at);
+        }
+        if !c.children[0].particles.is_empty() {
+            child_born.get_or_insert(at);
+        }
+    }
+    assert_eq!(born, Some(300), "the step that passes 250 ms");
+    assert_eq!(child_born, Some(500), "250 ms of its parent's particle");
+}
+
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
 fn attachment_track(shown: bool) -> crate::scene_list::AttachmentVisibility {
     let anim = benilla_formats::KeyAnim {

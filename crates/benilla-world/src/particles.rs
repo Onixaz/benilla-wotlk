@@ -875,8 +875,9 @@ pub enum EmitClock {
 
 /// Load `accumulator` with this frame's owed births (the reference's emitter pass and spawn
 /// driver), gated on `emitting && rate > 0`. A continuous emitter (file flag `0x8000` clear) pours
-/// `rate · scale · dt`; a burst loads `ftol(rate · scale)` once on the gate's rising edge and
-/// re-arms when it falls. Returns the burst, for the `fx` trace.
+/// `rate · scale · dt`, and keeps what it owes while the gate is shut (`0x97d9d6`); a burst loads
+/// `ftol(rate · scale)` once on the gate's rising edge and re-arms when it falls. Returns the burst,
+/// for the `fx` trace.
 fn accumulate_emission(
     is_burst: bool,
     rate: f32,
@@ -886,9 +887,6 @@ fn accumulate_emission(
     accumulator: &mut f32,
     gate_prev: &mut bool,
 ) -> f32 {
-    if !emitting {
-        *accumulator = 0.0;
-    }
     let rate = if emitting { rate.max(0.0) } else { 0.0 };
     let gate = rate > 0.0;
     let mut burst = 0.0;
@@ -914,9 +912,21 @@ fn pool_slots(lifespan: f32, lifespan_vary: f32, rate: f32, rate_vary: f32) -> u
 
 /// This frame's births out of `accumulator`, no more than the pool's `free` slots. A burst's
 /// particles past them are lost (`0x97d98c`-`0x97d9be`); a pour goes on owing them
-/// (`0x97db07`-`0x97db5b`).
-fn take_births(is_burst: bool, accumulator: &mut f32, free: usize) -> usize {
-    let births = (accumulator.max(0.0) as usize).min(free);
+/// (`0x97db07`-`0x97db5b`). A pour rounds what it owes (`0x97daf5`, and `0x97da3a` with file flag
+/// `0x800`), so its first birth comes after half an interval and leaves it up to half a particle
+/// ahead.
+/// A shut gate bears nothing.
+fn take_births(is_burst: bool, emitting: bool, accumulator: &mut f32, free: usize) -> usize {
+    if !emitting {
+        return 0;
+    }
+    let owed = if is_burst {
+        *accumulator
+    } else {
+        *accumulator + 0.5
+    };
+    // The cast floors a negative count at 0.
+    let births = (owed as usize).min(free);
     *accumulator = if is_burst {
         0.0
     } else {
@@ -1418,16 +1428,41 @@ pub(crate) mod tests {
     #[test]
     fn a_burst_loses_what_finds_no_slot_and_a_pour_goes_on_owing_it() {
         let mut owed = 250.0;
-        assert_eq!(take_births(true, &mut owed, 86), 86);
+        assert_eq!(take_births(true, true, &mut owed, 86), 86);
         assert_eq!(owed, 0.0, "the rest of the burst is lost");
         owed = 250.0;
-        assert_eq!(take_births(true, &mut owed, 0), 0);
+        assert_eq!(take_births(true, true, &mut owed, 0), 0);
         assert_eq!(owed, 0.0, "all of it in a full pool");
-        owed = 5.5;
-        assert_eq!(take_births(false, &mut owed, 2), 2);
-        assert_eq!(owed, 3.5, "a pour keeps the rest");
-        assert_eq!(take_births(false, &mut owed, 9), 3);
-        assert_eq!(owed, 0.5, "and its fraction");
+        owed = 5.25;
+        assert_eq!(take_births(false, true, &mut owed, 2), 2);
+        assert_eq!(owed, 3.25, "a pour keeps the rest");
+        assert_eq!(take_births(false, true, &mut owed, 9), 3);
+        assert_eq!(owed, 0.25, "and its fraction");
+        owed = 30.75;
+        assert_eq!(take_births(true, true, &mut owed, 86), 30, "never rounded");
+    }
+
+    /// Trample's wave pours 8 a second: its first particle is due after 63 ms, not after 125.
+    #[test]
+    fn a_pour_starts_half_an_interval_in_and_then_keeps_its_rate() {
+        let (mut acc, mut prev) = (0.0, false);
+        let born: Vec<u32> = (1..=1000)
+            .filter(|_| {
+                accumulate_emission(false, 8.0, true, 1.0, 0.001, &mut acc, &mut prev);
+                match take_births(false, true, &mut acc, 9) {
+                    0 => false,
+                    n => {
+                        assert_eq!(n, 1);
+                        true
+                    }
+                }
+            })
+            .collect();
+        assert_eq!(born.len(), 8, "{born:?}");
+        for (i, ms) in born.iter().enumerate() {
+            let due = 62.5 + 125.0 * i as f32;
+            assert!((*ms as f32 - due).abs() <= 1.5, "birth {i} at {ms} ms");
+        }
     }
 
     #[test]
@@ -1444,7 +1479,7 @@ pub(crate) mod tests {
         assert_eq!(child.pool, 0x1000);
     }
 
-    /// A continuous emitter drops its owed fraction while disabled.
+    /// A continuous emitter keeps what it owes while disabled, ahead or behind, and bears none of it.
     #[test]
     fn continuous_emitter_pours_rate_dt() {
         let (mut acc, mut prev) = (0.0, false);
@@ -1452,7 +1487,13 @@ pub(crate) mod tests {
         accumulate_emission(false, 30.0, true, 1.0, 0.1, &mut acc, &mut prev);
         assert!((acc - 6.0).abs() < 1e-4, "30/s × 0.2 s, no burst latch");
         accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
-        assert_eq!(acc, 0.0, "disabled zeroes the owed fraction");
+        assert!((acc - 6.0).abs() < 1e-4, "disabled adds nothing: {acc}");
+        assert_eq!(take_births(false, false, &mut acc, 9), 0);
+        assert!((acc - 6.0).abs() < 1e-4, "and bears nothing: {acc}");
+        acc = 0.75;
+        assert_eq!(take_births(false, true, &mut acc, 9), 1);
+        accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
+        assert_eq!(acc, -0.25, "a particle ahead stays ahead");
     }
 
     /// Emitters attached to a unit all spawn at the identity.
