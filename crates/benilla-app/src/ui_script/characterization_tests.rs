@@ -6138,7 +6138,8 @@ fn rune_rates() -> Vec<(u16, u32)> {
 }
 
 /// The rune packets apply in their handlers and fire there, in wire order: the resync's six
-/// `RUNE_POWER_UPDATE`s each read the whole resync applied (`0x5ee440`), the convert's
+/// `RUNE_POWER_UPDATE`s each fire before the next rune is written (`0x5ee440`), so the first reads
+/// rune 2 still ready, its last-used time zero (`0x613020`), the convert's
 /// `RUNE_TYPE_UPDATE` the new kind (`0x5ee020`), and the power add's `ACTIONBAR_UPDATE_COOLDOWN`
 /// comes last (`0x5ee520`). The cooldown's duration is the player's rate read at the call
 /// (`0x613098`).
@@ -6167,7 +6168,7 @@ fn rune_packets_fire_from_their_handlers_in_wire_order() {
     assert_eq!(
         pin(&seen, events, verbs),
         vec![
-            "RUNE_POWER_UPDATE 1 false | rune2=1 rune2dur=10 rune2ready=false",
+            "RUNE_POWER_UPDATE 1 false | rune2=1 rune2dur=10 rune2ready=true",
             "RUNE_POWER_UPDATE 2 false | rune2=1 rune2dur=10 rune2ready=false",
             "RUNE_POWER_UPDATE 3 false | rune2=1 rune2dur=10 rune2ready=false",
             "RUNE_POWER_UPDATE 4 false | rune2=1 rune2dur=10 rune2ready=false",
