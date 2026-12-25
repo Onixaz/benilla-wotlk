@@ -996,6 +996,9 @@ impl AnimPlayFlags {
     /// Not a play flag: a passenger's enter or exit anim on its vehicle, played past the base play
     /// (`0x756fd7`).
     pub(crate) const SEAT: u8 = 0x40;
+    /// Not a play flag: a play of the kit player, which ends the precast start's turn (`0x73b406`) and
+    /// lays a wound id as a flinch (`0x73b367`).
+    pub(crate) const KIT: u8 = 0x1;
     /// Not a play flag: kit flag `0x40`, which the hold's pick reads at the base anim's end
     /// (`0x7243d4`).
     pub(crate) const HOLD_REPICK: u8 = 0x80;
@@ -1045,6 +1048,11 @@ impl AnimPlayFlags {
     /// The play is a seat's.
     pub(crate) fn seat(self) -> bool {
         self.0 & Self::SEAT != 0
+    }
+
+    /// The play is the kit player's.
+    pub(crate) fn kit(self) -> bool {
+        self.0 & Self::KIT != 0
     }
 
     /// The play latches its anim as the unit's special idle.
@@ -1278,12 +1286,15 @@ fn flourish_to_anim(
     }
 }
 
-/// A spell-side wound flinch, the reference's wound play from the kit player, the instant-hit loop
-/// (harmful only) and the missile impact: CombatWound (9) or StandWound (8) by engagement, in the
-/// secondary-blend slot.
+/// A spell hit's wound flinch, severity 0: CombatWound (9) or StandWound (8) by engagement, in the
+/// secondary-blend slot. A kit's own wound id comes as its [`EmoteAnim`] or [`PrecastAnim`].
 #[derive(Message, Clone, Copy)]
 pub(crate) struct WoundAnim {
     pub(crate) entity: Entity,
+    /// `PlaySeq` stamp, the hit's.
+    pub(crate) seq: u64,
+    /// Laid behind the hit's kit, an instant's (`0x73b41d`), not ahead of it, a missile's (`0x702de9`).
+    pub(crate) after_kit: bool,
 }
 
 /// One `SMSG_SPELL_GO`'s target lists: impacts inline for `Spell.dbc` Speed 0, else missiles.
@@ -1541,6 +1552,11 @@ pub(crate) struct AnimDriver {
     base_dir: Option<(bevy::animation::graph::AnimationNodeIndex, u16, u16)>,
     /// The [`CastHold::seq`] whose start anim has played out, the cleared start latch.
     start_spent: Option<u64>,
+    /// The [`CastHold::seq`] whose start latch a later kit play cleared (`0x73b406`): its start plays on
+    /// where it runs and no pick offers it.
+    start_over: Option<u64>,
+    /// The [`CastHold::seq`] of the last pass, behind which any play of this pass comes.
+    hold_seen: Option<u64>,
     /// The seat anims last offered, whose change clears the start flags below (`0x7489c0`).
     seat: Option<crate::vehicle::SeatPose>,
     /// The stand state the last pick ran from (`[unit+0x9f8]`, stored at `0x73acf1`): the submerge
@@ -1768,6 +1784,8 @@ impl Default for AnimDriver {
             rate_clip: None,
             base_dir: None,
             start_spent: None,
+            start_over: None,
+            hold_seen: None,
             seat: None,
             anim_stand_state: 0,
             anim_stand_seen: false,

@@ -1274,6 +1274,8 @@ struct KitPlay {
     /// The play's fade stamp (`[play+0x30]`, the effect's `[+0xa0]` at `0x6f8033`): a targeting kit's
     /// flight stamp (`0x70292c`), 0 for every other play.
     fade: u32,
+    /// The play lays the hit's own severity-0 flinch behind its anim (`0x73b413`-`0x73b41d`).
+    flinch: bool,
 }
 
 impl KitPlay {
@@ -1288,6 +1290,7 @@ impl KitPlay {
         class: FxClass::Hold,
         latches: false,
         fade: 0,
+        flinch: false,
     };
 
     /// What holds the play's looping sound: a cast or impact kit's plays once (`0x7453f2`).
@@ -1368,26 +1371,26 @@ fn play_kit(
                 });
             }
         } else {
-            if (8..=10).contains(&anim_id) {
-                // A CombatWound id (8 to 10) lays a severity-0 wound in the blend slot, not the
-                // kit's own id.
-                out.wounds.write(WoundAnim { entity });
-            }
             let mut play_flags = kit_anim_play(out.spells, visuals, spell_id, kit);
+            play_flags.0 |= AnimPlayFlags::KIT;
             if play.latches {
                 play_flags.0 |= AnimPlayFlags::LATCHES;
             }
-            // A latching wound's message carries the latch alone (`0x73b380`).
-            if play.latches || !(8..=10).contains(&anim_id) {
-                out.oneshots.write(EmoteAnim {
-                    entity,
-                    anim_id,
-                    seq,
-                    via_player: false,
-                    play: play_flags,
-                });
-            }
+            out.oneshots.write(EmoteAnim {
+                entity,
+                anim_id,
+                seq,
+                via_player: false,
+                play: play_flags,
+            });
         }
+    }
+    if play.flinch {
+        out.wounds.write(WoundAnim {
+            entity,
+            seq,
+            after_kit: true,
+        });
     }
     if let Some(kit_sound) = kit.sound.filter(|_| play.sound) {
         out.sounds.write(SpellKitSound::Play {
@@ -2198,7 +2201,8 @@ fn impact_kit<'a>(
 
 /// The unit-impact hand-off: the impact kit (stage 1), then for a missile the state kit's anim,
 /// sound and beams when [`MissileHit::plays_state`], its models owned by [`arm_aura_state_fx`].
-/// The flinch comes after the kit for a harmful instant hit, before it for every missile target.
+/// A harmful instant hit's flinch is its kit play's own, behind the anim (`0x73b41d`), and there is
+/// none without a kit (`0x801ff7`); a missile's comes ahead of the kit whatever it plays (`0x702de9`).
 fn play_impact(
     entity: Entity,
     impact: ImpactPlay,
@@ -2216,14 +2220,19 @@ fn play_impact(
         flinch,
         seq,
     } = impact;
-    if flinch {
-        out.wounds.write(WoundAnim { entity });
+    if flinch && missile.is_some() {
+        out.wounds.write(WoundAnim {
+            entity,
+            seq,
+            after_kit: false,
+        });
     }
     let Some(stages) = resolve_stages(spells, visuals, spell_id, || weapon_visual) else {
         return;
     };
     let discrete = KitPlay {
         caster: missile.map(|m| m.caster),
+        flinch: flinch && missile.is_none(),
         ..KitPlay::DISCRETE
     };
     if let Some(kit) = impact_kit(visuals, &stages, on_caster) {
@@ -2428,12 +2437,7 @@ fn play_precast_anim(
     };
     let cast_kit = cast_kit_anim(out.spells, visuals, spell_id);
     let holds = cast_kit.is_some() && cast_kit == (out.torso_anim)(entity);
-    if !(8..=10).contains(&anim_id) {
-        anim(anim_id, PrecastKind::Hold { cast_kit });
-    } else if !holds {
-        // A wound id lays a severity-0 wound (`0x73b37b`).
-        out.wounds.write(WoundAnim { entity });
-    }
+    anim(anim_id, PrecastKind::Hold { cast_kit });
     // Over the cast kit's own anim the kit's goes to the effect list (`0x73b3fa`).
     if let Some((anim, anim_effects)) = super::KitAnim::of(kit)
         .filter(|_| holds)

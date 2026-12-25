@@ -965,6 +965,11 @@ pub(super) fn takes_head(
     !relaxed && (id == 0 || (25..=29).contains(&behavior_of(id, catalog)))
 }
 
+/// The anims a kit lays as a flinch (`0x71d510`), by BehaviorID: 8 to 10.
+pub(super) fn is_wound_anim(id: u16, catalog: Option<&benilla_formats::AnimDataCatalog>) -> bool {
+    matches!(behavior_of(id, catalog), 8..=10)
+}
+
 /// The wound flinch (`0x736640`): crit CombatCritical, engaged CombatWound, else StandWound.
 pub(super) fn wound_anim(hit_info: u32, engaged: bool) -> u16 {
     if hit_info & benilla_protocol::messages::hit_info::CRIT != 0 {

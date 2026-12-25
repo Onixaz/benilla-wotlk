@@ -7,11 +7,23 @@ use bevy::prelude::*;
 use super::super::{find_resolved, AnimDriver, MovementState, Wound};
 use super::select::{self, STAND};
 
-/// A wound trigger: a melee hit, severity its crit bit, or a spell, severity 0.
+/// A wound trigger: a melee hit, severity its crit bit, or a spell's.
 #[derive(Clone, Copy)]
 pub(super) enum WoundEdge {
     Melee(u32),
-    Spell,
+    Spell { crit: bool },
+}
+
+/// A flinch's turn in the frame: its `PlaySeq` stamp, then ahead of the kit's own, the kit's, behind it.
+pub(super) type WoundTurn = (u64, u8);
+
+impl WoundEdge {
+    /// A kit's wound id: CombatCritical alone is severe (`0x73b370`-`0x73b37b`).
+    pub(super) fn kit(anim_id: u16) -> Self {
+        Self::Spell {
+            crit: anim_id == 10,
+        }
+    }
 }
 
 /// Decays the wound every frame, above the death override: the kernel advances every armed

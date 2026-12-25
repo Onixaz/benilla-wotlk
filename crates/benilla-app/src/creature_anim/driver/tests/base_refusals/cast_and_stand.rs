@@ -31,6 +31,9 @@ const ZERO_START: u32 = 109;
 const TIMED_INDEX: u32 = 5;
 const INSTANT_INDEX: u32 = 1;
 
+/// An anim whose row alone says it is a wound's.
+const WOUND_BY_BEHAVIOR: u16 = 300;
+
 /// The start: a cast is set on the unit and its visuals play.
 const START: CastEventKind = CastEventKind::Start { visuals: true };
 /// The go that ends the unit's cast.
@@ -94,6 +97,11 @@ fn caster(more: &[(u16, f32, bool)]) -> Rig {
             kit(20, Some(CHEER), Some(HOLD)),
             kit(30, None, Some(8)),
             kit(40, Some(0), Some(HOLD)),
+            kit(50, None, Some(WAVE)),
+            kit(51, None, Some(9)),
+            kit(52, None, Some(10)),
+            kit(53, None, Some(WOUND_BY_BEHAVIOR)),
+            kit(54, None, None),
         ]),
     )));
     let spell = |id: u32, visual: u32, casting_time_index: u32| {
@@ -156,6 +164,24 @@ impl Rig {
     fn edge(&mut self, spell_id: u32, kind: CastEventKind) {
         self.queue_edge(spell_id, kind);
         self.app.update();
+    }
+
+    /// A kit pushed onto the unit as an impact (`0x8006c0`), in the next frame.
+    fn queue_kit(&mut self, kit_id: u32) {
+        self.seq += 1;
+        self.app.world_mut().write_message(spell_visual::KitPush {
+            entity: self.unit,
+            kit_id,
+            seq: self.seq,
+            stage: 1,
+        });
+    }
+
+    /// The anim of the flinch over the body, whole or on the torso's node.
+    fn flinch(&self) -> Option<u16> {
+        let at = self.drv().wound?.node.index();
+        let id = |n: &AnimationNodeIndex| n.index() == at || n.index() + 60 == at;
+        self.nodes.iter().find(|n| id(n.1)).map(|n| *n.0)
     }
 
     fn kit_effects(&self) -> Vec<AnimKitEffect> {
@@ -532,5 +558,132 @@ fn a_cast_started_from_a_sit_shows_no_way_up() {
         rig.packet(ALWAYS, ());
         rig.app.update();
         assert_eq!(rig.base(), Some(STAND));
+    }
+}
+
+/// Another kit's play over a running start anim ends the start's turn (`0x73b406`), a flinch's too,
+/// under which it plays on: the pick behind it is the kit's own anim (`0x722594`).
+#[test]
+fn a_kit_over_a_start_anim_ends_its_turn() {
+    for (kit, over) in [(50, WAVE), (51, CHEER)] {
+        for one_frame in [false, true] {
+            let mut rig = caster(&[(9, 0.5, false)]);
+            rig.queue_edge(TIMED_START, START);
+            if !one_frame {
+                rig.app.update();
+                rig.run(200);
+                assert_eq!(rig.base(), Some(CHEER));
+            }
+            rig.queue_kit(kit);
+            rig.app.update();
+            assert_eq!(rig.base(), Some(over), "kit {kit}");
+            rig.run(1200);
+            for _ in 0..30 {
+                assert_eq!(rig.base(), Some(HOLD), "kit {kit}, not the start again");
+                advance(&mut rig.app, 100);
+            }
+        }
+    }
+}
+
+/// A flinch leaves the start anim running, and a re-pick ahead of its end finds the turn over
+/// (`0x722581`); with no kit's anim between, one of a kit without included (`0x73b21a`), it offers the
+/// start anim again (`0x722592`).
+#[test]
+fn a_re_pick_offers_the_start_anim_until_a_kit_plays() {
+    for (kit, want) in [(None, CHEER), (Some(54), CHEER), (Some(51), HOLD)] {
+        let mut rig = caster(&[(9, 0.5, false)]);
+        rig.edge(TIMED_START, START);
+        rig.run(200);
+        if let Some(kit) = kit {
+            rig.queue_kit(kit);
+            rig.app.update();
+            assert_eq!(rig.base(), Some(CHEER));
+        }
+        rig.packet(ALWAYS, ());
+        rig.app.update();
+        assert_eq!(rig.base(), Some(want), "after {kit:?}");
+    }
+}
+
+/// A state kit re-picks (`0x73b34b`) ahead of its clear (`0x73b406`): the pick of its own play still
+/// offers the start anim, and the next one does not.
+#[test]
+fn a_state_kit_ends_the_start_anims_turn_behind_its_own_pick() {
+    let mut rig = caster(&[]);
+    rig.edge(TIMED_START, START);
+    rig.run(200);
+    let entity = rig.unit;
+    rig.app
+        .world_mut()
+        .write_message(crate::creature_anim::BaseAnimRecompute {
+            entity,
+            anim_id: EAT,
+            play: Default::default(),
+        });
+    rig.app.update();
+    assert_eq!(rig.base(), Some(CHEER));
+    rig.packet(ALWAYS, ());
+    rig.app.update();
+    assert_eq!(rig.base(), Some(HOLD));
+}
+
+/// A kit's wound anim is told by its row's BehaviorID (`0x71d531`) and lays CombatCritical for id 10
+/// (`0x73b370`, `0x7366ab`), else the plain flinch by engagement (`0x736735`, `0x73673f`), never its
+/// own id.
+#[test]
+fn a_kits_wound_anim_lays_the_flinch_its_severity_names() {
+    let clips = [
+        (9, 0.5, false),
+        (10, 0.5, false),
+        (WOUND_BY_BEHAVIOR, 0.5, false),
+    ];
+    for (kit, engaged, want) in [
+        (51, false, 8),
+        (51, true, 9),
+        (52, false, 10),
+        (52, true, 10),
+        (53, false, 8),
+        (53, true, 9),
+    ] {
+        let mut rig = caster(&clips);
+        let ids = CLIPS.iter().map(|c| (c.0, c.0)).chain([(9, 9), (10, 10)]);
+        let rows = ids.chain([(WOUND_BY_BEHAVIOR, 9)]).map(|(id, behavior)| {
+            let entry = AnimEntry {
+                weapon_flags: 0,
+                fallback: 0,
+                flags: 0,
+                behavior,
+                tier: 0,
+            };
+            (id, entry)
+        });
+        rig.app
+            .insert_resource(AnimData(AnimDataCatalog::from_rows(rows)));
+        if engaged {
+            rig.insert(Engaged(0));
+        }
+        rig.queue_kit(kit);
+        rig.app.update();
+        assert_eq!(rig.flinch(), Some(want), "kit {kit}, engaged {engaged}");
+        assert_eq!(rig.base(), Some(STAND));
+    }
+}
+
+/// An instant's own flinch is behind its kit's (`0x73b37b`, `0x73b41d`) and a missile's ahead
+/// (`0x702de9`), so the later one is what shows.
+#[test]
+fn a_hits_own_flinch_is_behind_an_instants_kit_and_ahead_of_a_missiles() {
+    for (after_kit, want) in [(true, 8), (false, 10)] {
+        let mut rig = caster(&[(10, 0.5, false)]);
+        rig.queue_kit(52);
+        let (entity, seq) = (rig.unit, rig.seq);
+        rig.app.world_mut().write_message(WoundAnim {
+            entity,
+            seq,
+            after_kit,
+        });
+        rig.app.update();
+        assert_eq!(rig.flinch(), Some(want), "behind its kit: {after_kit}");
     }
 }

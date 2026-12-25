@@ -52,7 +52,7 @@ use play::{
     apply_direction, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished, play_clip,
     roll_loop, roll_oneshot, Bone,
 };
-use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge};
+use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge, WoundTurn};
 
 /// The masked overlay's weight over the base clip on the SpineLow subtree, where the unmasked base
 /// still blends: the overlay dominates about 8:1, the sheath ceremony overlay's value too.
@@ -73,6 +73,8 @@ enum OneShotReq {
     Latch(u16),
     /// A cast start's anim ([`PrecastAnim`]).
     Precast(u16, AnimPlayFlags, PrecastKind),
+    /// A kit's play is over, its anim laid (`0x73b406`).
+    KitDone,
 }
 
 /// One step of a unit's frame of one-shot calls, in call order.
@@ -89,6 +91,8 @@ enum Arm {
     Precast(u16, u16, bool, PrecastKind),
     /// The base re-picked by a [`super::RepickCue`], our melee enter (`0x6e286d`) when set.
     Repick(bool),
+    /// A kit's play ends the turn of the precast start ahead of it (`0x73b406`).
+    KitDone,
 }
 
 /// The live one-shot the combat fast path tests: the key bone's clip, else bone 0's.
@@ -500,7 +504,10 @@ pub(super) fn drive_animations(
         Local<bevy::utils::Parallel<Vec<SheathSwapMessage>>>,
         // The displays' model rows, for the whole-body flag.
         Option<Res<crate::entities::Creatures>>,
-        MessageReader<PrecastAnim>,
+        (
+            MessageReader<PrecastAnim>,
+            MessageReader<super::AnimKitEffectAdd>,
+        ),
         // A vehicle's record, for its flag `0x10000`.
         Option<Res<crate::vehicle::VehicleTables>>,
         // The models whose clock is stopped.
@@ -530,7 +537,7 @@ pub(super) fn drive_animations(
         interact,
         mut swaps,
         creatures,
-        mut precasts,
+        (mut precasts, mut effect_adds),
         vehicle_tables,
         stopped,
         loading,
@@ -540,9 +547,15 @@ pub(super) fn drive_animations(
     // stamps): a later call overwrites an earlier, and the combat fast path keys on what is playing
     // when each call runs.
     let mut pending: bevy::ecs::entity::EntityHashMap<Vec<(OneShotReq, u64)>> = default();
-    // Wound flinches by victim, melee (`HitInfo & 0x2`) or spell (severity 0); the last wins, as a
-    // re-trigger re-seeds the same secondary slot.
-    let mut pending_wound: bevy::ecs::entity::EntityHashMap<WoundEdge> = default();
+    // Wound flinches by victim, melee (`HitInfo & 0x2`) or spell; the last wins, as a re-trigger
+    // re-seeds the same secondary slot. A hit's own flinch is ahead of its kit's or behind it.
+    let mut pending_wound: bevy::ecs::entity::EntityHashMap<(WoundTurn, WoundEdge)> = default();
+    let mut lay = |unit: Entity, turn: WoundTurn, edge: WoundEdge| {
+        let last = pending_wound.entry(unit).or_insert((turn, edge));
+        if last.0 <= turn {
+            *last = (turn, edge);
+        }
+    };
     for s in swings.read() {
         // `NO_ANIMATION` suppresses the swing animation only (`0x755130`).
         if s.hit_info & benilla_protocol::messages::hit_info::NO_ANIMATION == 0 {
@@ -561,12 +574,13 @@ pub(super) fn drive_animations(
     {
         if !text_only && s.hit_info & 0x2 != 0 {
             if let Some(victim) = s.victim {
-                pending_wound.insert(victim, WoundEdge::Melee(s.hit_info));
+                lay(victim, (0, 0), WoundEdge::Melee(s.hit_info));
             }
         }
     }
     for w in spell_wounds.read() {
-        pending_wound.insert(w.entity, WoundEdge::Spell);
+        let turn = (w.seq, if w.after_kit { 2 } else { 0 });
+        lay(w.entity, turn, WoundEdge::Spell { crit: false });
     }
     // Defense reactions (`$CPP`) by victim, last wins; resolved per unit, as the parry keys the
     // victim's own mainhand.
@@ -583,15 +597,22 @@ pub(super) fn drive_animations(
         let req = OneShotReq::Precast(p.anim_id, p.play, p.kind);
         pending.entry(p.entity).or_default().push((req, p.seq));
     }
+    // `None` until `AnimationData.dbc` loads; every lookup then resolves to itself.
+    let catalog = anim_data.as_deref().map(|d| &d.0);
     for e in emotes.read() {
         let reqs = pending.entry(e.entity).or_default();
-        // A latching wound id's play is the flinch, which its kit asked for apart (`0x73b37b`).
-        if !e.play.latches() || !matches!(e.anim_id, 8..=10) {
+        // A kit's wound id lays the flinch and plays nothing on the base (`0x73b36e`-`0x73b37b`).
+        if e.play.kit() && select::is_wound_anim(e.anim_id, catalog) {
+            lay(e.entity, (e.seq, 1), WoundEdge::kit(e.anim_id));
+        } else {
             reqs.push((OneShotReq::Emote(e.anim_id, e.via_player, e.play), e.seq));
         }
         // The latch follows its own play (`0x73b38e`), before the next kit's.
         if e.play.latches() {
             reqs.push((OneShotReq::Latch(e.anim_id), e.seq));
+        }
+        if e.play.kit() {
+            reqs.push((OneShotReq::KitDone, e.seq));
         }
     }
     // A play on a unit whose model still loads is kept, the last one, for its first pick (`0x738637`).
@@ -621,7 +642,7 @@ pub(super) fn drive_animations(
             }
             OneShotReq::Emote(_, _, play) if play.seat() => None,
             OneShotReq::Emote(id, ..) | OneShotReq::Precast(id, ..) => Some((seq, id)),
-            OneShotReq::Latch(_) => None,
+            OneShotReq::Latch(_) | OneShotReq::KitDone => None,
         });
         if let Some((_, id)) = kept.max_by_key(|k| k.0) {
             par_commands.command_scope(|mut c| {
@@ -629,8 +650,6 @@ pub(super) fn drive_animations(
             });
         }
     }
-    // `None` until `AnimationData.dbc` loads; every lookup then resolves to itself.
-    let catalog = anim_data.as_deref().map(|d| &d.0);
     // A mounted rider's full-set emotes go to the mount model; the rider keeps the request for its
     // own upper set and nowhere routes. The emote player's armed test runs once, on the rider,
     // ahead of that routing, so the forwarded copy carries none.
@@ -685,6 +704,11 @@ pub(super) fn drive_animations(
     for r in recomputes.read() {
         pending_recompute.insert(r.entity, (r.anim_id, r.play));
     }
+    // The units a kit's play reached without a base play of its own: a state kit's, whose effect every
+    // one adds, a channel's Stand and a precast's hold cast (`0x73b39d`, `0x73b406`).
+    let mut kits_done: bevy::ecs::entity::EntityHashSet =
+        pending_recompute.keys().copied().collect();
+    kits_done.extend(effect_adds.read().map(|a| a.entity));
     // Sheath requests by unit; the last sheath-state set wins.
     let mut pending_sheath: bevy::ecs::entity::EntityHashMap<SheathRequest> = default();
     for r in sheath_requests.read() {
@@ -701,6 +725,7 @@ pub(super) fn drive_animations(
         pending_defense: &pending_defense,
         pending_slow: &pending_slow,
         pending_recompute: &pending_recompute,
+        kits_done: &kits_done,
         pending_sheath: &pending_sheath,
         creatures: creatures.as_deref(),
         vehicle_tables: vehicle_tables.as_deref(),
@@ -740,10 +765,11 @@ struct UnitCx<'a, 'w, 's> {
     stopped: &'a Query<'w, 's, (), With<AnimRateFreeze>>,
     mount_hosts: &'a Query<'w, 's, HostData>,
     pending: &'a EntityHashMap<Vec<(OneShotReq, u64)>>,
-    pending_wound: &'a EntityHashMap<WoundEdge>,
+    pending_wound: &'a EntityHashMap<(WoundTurn, WoundEdge)>,
     pending_defense: &'a EntityHashMap<u32>,
     pending_slow: &'a EntityHashSet,
     pending_recompute: &'a EntityHashMap<(u16, AnimPlayFlags)>,
+    kits_done: &'a EntityHashSet,
     pending_sheath: &'a EntityHashMap<SheathRequest>,
     creatures: Option<&'a crate::entities::Creatures>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
@@ -785,6 +811,7 @@ fn drive_unit(
         pending_defense,
         pending_slow,
         pending_recompute,
+        kits_done,
         pending_sheath,
         creatures,
         vehicle_tables,
@@ -1792,6 +1819,7 @@ fn drive_unit(
                         let keeps = play.keep_weapons();
                         (Arm::Precast(armed_as(id, play), id, keeps, kind), seq)
                     }
+                    OneShotReq::KitDone => (Arm::KitDone, seq),
                 })
                 .collect()
         })
@@ -1806,7 +1834,7 @@ fn drive_unit(
     // The deferred cache (`+0xd60`): once no one-shot is live, the parked combat clip plays. Fresh
     // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
     // play clears it.
-    if requests.is_empty()
+    if requests.iter().all(|(req, _)| matches!(req, Arm::KitDone))
         && drv.deferred.is_some()
         && !falls
         && live_oneshot(&drv, &player, &tr, anims, catalog).is_none()
@@ -1842,6 +1870,9 @@ fn drive_unit(
     let mut oneshot_keeps = false;
     // Whether a re-pick came since the base's last arm, so the hold it plays is cut.
     let mut cut = false;
+    // The hold whose start latch the last re-pick of the pass read as cleared (`0x722581`).
+    let mut over_at_pick = drv.start_over;
+    let mut wound = pending_wound.get(&entity).copied();
     for (req, seq) in requests {
         let (id, raw, armed_test, keeps, precast_kind) = match req {
             Arm::Play(id, raw, armed_test, keeps) => (id, raw, armed_test, keeps, None),
@@ -1853,10 +1884,24 @@ fn drive_unit(
                 {
                     continue;
                 }
+                // The kit's wound id is a flinch, its start anim a base play whatever it is
+                // (`0x73b202`, `0x73b367`-`0x73b37b`).
+                if matches!(kind, PrecastKind::Hold { .. }) && select::is_wound_anim(raw, catalog) {
+                    if wound.is_none_or(|(turn, _)| turn <= (seq, 1)) {
+                        wound = Some(((seq, 1), WoundEdge::kit(raw)));
+                    }
+                    continue;
+                }
                 (id, raw, false, keeps, Some(kind))
             }
             Arm::Latch(id) => {
                 drv.arm.set_latch(id);
+                continue;
+            }
+            Arm::KitDone => {
+                if let Some(h) = cast_hold.filter(|h| h.seq < seq || drv.hold_seen == Some(h.seq)) {
+                    drv.start_over = Some(h.seq);
+                }
                 continue;
             }
             Arm::Seat(id) => {
@@ -1900,6 +1945,7 @@ fn drive_unit(
                 kit_seq = None;
                 base_seq = None;
                 cut = true;
+                over_at_pick = drv.start_over;
                 // Standing, a torso's cast or melee anim went down to the base at the stop
                 // (`0x73902b`-`0x739096`), and this pick cuts it.
                 let stands = mv.stand_state == 0 && !mounted && !split.seated_lower;
@@ -2220,7 +2266,7 @@ fn drive_unit(
     let kit_hold = cast_hold.filter(|_| drv.arm.latch().is_none());
     // The precast start latch: its anim is offered until its one pass ends (`0x73bc77`), then the
     // base re-picks the hold.
-    let mut cast_start = kit_hold.and_then(|h| {
+    let mut start_anim = kit_hold.and_then(|h| {
         h.start_anim
             .filter(|_| drv.start_spent != Some(h.seq))
             .map(|a| (h.seq, h.play.special(a, wielded)))
@@ -2234,7 +2280,7 @@ fn drive_unit(
         (_, Some(h)) => h.play.special(id, wielded),
         _ => id,
     };
-    if let Some((seq, start)) = cast_start {
+    if let Some((seq, start)) = start_anim {
         let base = drv.gait == Some(hold_armed(start))
             && oneshot_finished(&player, anims, hold_armed(start), catalog);
         let torso = drv.overlay.is_some_and(|ov| {
@@ -2242,14 +2288,22 @@ fn drive_unit(
         });
         if base || torso {
             drv.start_spent = Some(seq);
-            cast_start = None;
+            start_anim = None;
         }
         if base {
             drv.gait = None;
         }
     }
+    // The start a pick offers: none once a kit has played over it (`0x73b406`, `0x722581`).
+    let over = if cut { over_at_pick } else { drv.start_over };
+    let cast_start = start_anim.filter(|&(seq, _)| over != Some(seq));
     // A kit with no anim offers nothing after its start (`0x722597`).
-    let kit_hold = kit_hold.filter(|h| h.anim_id != 0 || cast_start.is_some());
+    let kit_hold = kit_hold.filter(|h| h.anim_id != 0 || start_anim.is_some());
+    // A state kit re-picks ahead of its clear (`0x73b34b`, `0x73b406`), so the next pick reads it.
+    drv.hold_seen = cast_hold.map(|h| h.seq);
+    if kits_done.contains(&entity) {
+        drv.start_over = drv.hold_seen;
+    }
     // What the base plays of the hold ahead of this pass's re-pick.
     let base_hold = drv.gait.filter(|_| drv.mode == Mode::Gait);
 
@@ -2803,7 +2857,7 @@ fn drive_unit(
             .filter(|&id| splits && moving && !falls && drv.overlay.is_none() && !on_base(&drv, id))
             .map(turn)
             .filter(|&(id, holds)| {
-                holds || cast_start.is_some_and(|(_, start)| id == hold_armed(start))
+                holds || start_anim.is_some_and(|(_, start)| id == hold_armed(start))
             })
             .filter(|&(id, _)| {
                 precast && channel_spell == 0
@@ -2906,11 +2960,15 @@ fn drive_unit(
     let base_played = base_played || (changed && (drv.arm.armed || !drv.arm.locked()));
     wound_evict(entity, &mut drv, &mut player, masked_played, base_played);
 
-    if let Some(&edge) = pending_wound.get(&entity) {
-        // The id by severity and engagement; a spell edge is severity 0.
+    if let Some((_, edge)) = wound {
+        use benilla_protocol::messages::hit_info;
+        // The id by severity and engagement (`0x7366a3`, `0x736727`).
         let id = match edge {
-            WoundEdge::Melee(hit_info) => select::wound_anim(hit_info, engaged),
-            WoundEdge::Spell => select::wound_anim(0, engaged),
+            WoundEdge::Melee(info) => select::wound_anim(info, engaged),
+            WoundEdge::Spell { crit } => {
+                let crit = if crit { hit_info::CRIT } else { 0 };
+                select::wound_anim(crit, engaged)
+            }
         };
         // The reference's entry gates in order: `DO_NOT_PLAY_WOUND_ANIM`, which gates the animation
         // only (the blood spurt still plays); then any CharProc-11 rate node, by presence, not

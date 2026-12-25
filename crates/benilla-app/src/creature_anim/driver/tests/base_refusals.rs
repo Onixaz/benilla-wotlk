@@ -752,7 +752,7 @@ fn a_flinch_shows_over_a_knockdown() {
     let mut rig = Rig::new();
     rig.play(KNOCKDOWN);
     let entity = rig.unit;
-    rig.app.world_mut().write_message(WoundAnim { entity });
+    rig.app.world_mut().write_message(flinch(entity));
     rig.app.update();
     assert!(rig.drv().wound.is_some());
     assert_eq!(rig.base(), Some(KNOCKDOWN));
@@ -2609,7 +2609,11 @@ fn a_start_anim_plays_at_once_then_the_hold() {
             rig.run(800);
             assert_eq!(rig.base(), Some(KICK), "to its end");
             rig.run(500);
-            assert_eq!(rig.base(), Some(after), "over {live}");
+            // Past every end of the hold's loop: the spent start is never offered again.
+            for _ in 0..30 {
+                assert_eq!(rig.base(), Some(after), "over {live}");
+                advance(&mut rig.app, 100);
+            }
         }
     }
 }
@@ -2736,6 +2740,13 @@ fn a_unit_that_stands_up_plays_the_way_up_once_then_stands() {
             assert_eq!(rig.base(), Some(held), "own {own}");
             pose(&mut rig, 0, own);
             assert_eq!(rig.base(), Some(up), "own {own}");
+            let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
+            let clip = player.animation(rig.nodes[&up]).unwrap();
+            assert_eq!(
+                clip.repeat_mode(),
+                bevy::animation::RepeatAnimation::Never,
+                "one pass"
+            );
             for _ in 0..8 {
                 advance(&mut rig.app, 100);
                 assert_eq!(rig.base(), Some(up), "own {own}, to its end");

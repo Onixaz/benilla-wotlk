@@ -50,6 +50,15 @@ fn clip(anim_id: u16, node: u32, looping: bool) -> AnimClip {
     }
 }
 
+/// A spell hit's flinch with no kit.
+fn flinch(entity: Entity) -> WoundAnim {
+    WoundAnim {
+        entity,
+        seq: 0,
+        after_kit: false,
+    }
+}
+
 /// A staff caster: Stand, Run, the staff Ready idle and the precast hold, with a masked variant.
 fn caster_model() -> ModelAnimations {
     let mut hold = clip(51, 3, true); // ReadySpellDirected, the precast hold
@@ -181,6 +190,7 @@ fn app() -> App {
         .add_message::<EmoteAnim>()
         .add_message::<super::super::BaseAnimRecompute>()
         .add_message::<super::super::PrecastAnim>()
+        .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<WoundAnim>()
         .add_message::<SheathRequest>()
         .add_message::<SheathSwapMessage>();
@@ -667,7 +677,7 @@ fn spell_impact_wound_rides_the_secondary_slot() {
     assert!(drv(&app, unit).wound.is_none());
     let gait_before = drv(&app, unit).gait;
 
-    app.world_mut().write_message(WoundAnim { entity: unit });
+    app.world_mut().write_message(flinch(unit));
     app.update();
     assert!(
         drv(&app, unit).wound.is_some(),
@@ -721,8 +731,8 @@ fn spell_flinch_picks_the_wound_by_engagement() {
         ))
         .id();
     app.update(); // settle both bases
-    app.world_mut().write_message(WoundAnim { entity: engaged });
-    app.world_mut().write_message(WoundAnim { entity: idle });
+    app.world_mut().write_message(flinch(engaged));
+    app.world_mut().write_message(flinch(idle));
     app.update();
     let node = |e: Entity| {
         app.world()
@@ -814,7 +824,7 @@ fn the_attachment_byte_ignores_the_wound_nodes_masked_secondary_sequence() {
         |app: &App| app.world().entity(child).get::<Visibility>() == Some(&Visibility::Hidden);
     app.update();
     assert!(!parked(&app) && !hidden(&app), "the base sequence shows");
-    app.world_mut().write_message(WoundAnim { entity: unit });
+    app.world_mut().write_message(flinch(unit));
     app.update();
     assert_eq!(
         app.world()
@@ -874,7 +884,7 @@ fn a_rate_override_node_refuses_the_wound() {
     let free = spawn(&mut app, None);
     app.update();
     for e in [frozen, held_at_one, free] {
-        app.world_mut().write_message(WoundAnim { entity: e });
+        app.world_mut().write_message(flinch(e));
     }
     app.update();
     let wounded = |e: Entity| {
@@ -4770,7 +4780,7 @@ fn a_no_wound_creature_takes_no_flinch() {
     app.update(); // settle every base on Stand
 
     for e in [skeleton, wolf, unqueried] {
-        app.world_mut().write_message(WoundAnim { entity: e });
+        app.world_mut().write_message(flinch(e));
     }
     app.update();
 
@@ -5386,7 +5396,7 @@ mod base_anim_lock {
         app.update();
         oneshot(&mut app, unit, 121);
         recompute(&mut app, unit, 14);
-        app.world_mut().write_message(WoundAnim { entity: unit });
+        app.world_mut().write_message(flinch(unit));
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags: move_flags::FORWARD,
             speed: 2.5,

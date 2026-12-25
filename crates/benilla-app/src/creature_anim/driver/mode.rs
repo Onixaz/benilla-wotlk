@@ -1183,8 +1183,9 @@ pub(super) fn run(
                 let hold_cands;
                 let cands: &[u16] = match cast_hold {
                     Some(h)
-                        if !mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)
-                            || casting_over_movement =>
+                        if (h.anim_id != 0 || cast_start.is_some())
+                            && (!mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)
+                                || casting_over_movement) =>
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);
