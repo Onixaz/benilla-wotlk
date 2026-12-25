@@ -4346,6 +4346,114 @@ mod tests {
         assert_eq!(held(&app), None);
     }
 
+    /// A start clears the held cast's state ahead of its own precast in two cases: over a hidden state
+    /// of another cast, whatever its own time (`0x805384`-`0x805392`), and over any other spell's when
+    /// it is timed and shows a bar (`0x805409`-`0x80545c`); a ranged slot shows none (`0x80541c`).
+    #[test]
+    fn a_start_clears_the_held_cast_before_its_own_visuals() {
+        use crate::creature_anim::{CastEventKind, Casting};
+        use bevy::ecs::system::RunSystemOnce;
+        const HELD: u32 = 133;
+        const OTHER: u32 = 116;
+        const RANGED: u32 = 75;
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let display = |attributes| benilla_formats::SpellDisplay {
+            attributes,
+            ..Default::default()
+        };
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (HELD, display(0)),
+                (OTHER, display(0)),
+                (RANGED, display(2)),
+            ]
+            .into(),
+        );
+        let sets = [
+            CastEventKind::Replaced,
+            CastEventKind::Start { visuals: true },
+        ];
+        let keeps = [CastEventKind::Start { visuals: false }];
+        for (held, spell, cast_ms, want) in [
+            (None, OTHER, 2500, &sets[1..]),
+            (Some(true), OTHER, 0, &sets[..]),
+            (Some(true), OTHER, 2500, &sets[..]),
+            (Some(true), RANGED, 500, &sets[..]),
+            (Some(false), OTHER, 2500, &sets[..]),
+            (Some(false), OTHER, 0, &keeps[..]),
+            (Some(false), RANGED, 500, &keeps[..]),
+            (Some(false), HELD, 2500, &keeps[..]),
+            (Some(true), HELD, 2500, &keeps[..]),
+        ] {
+            let mut app = App::new();
+            app.add_message::<CastEvent>()
+                .init_resource::<GuidIndex>()
+                .insert_resource(SelfGuid(Some(20)))
+                .init_resource::<crate::ui_script::live::UiEvents>()
+                .insert_resource(spells.clone());
+            let caster = app.world_mut().spawn(crate::net::Guid(20)).id();
+            app.world_mut()
+                .resource_mut::<GuidIndex>()
+                .0
+                .insert(20, caster);
+            if let Some(hidden) = held {
+                app.world_mut().entity_mut(caster).insert(Casting {
+                    spell_id: HELD,
+                    cast_count: 1,
+                    until: None,
+                    listed: true,
+                    hidden,
+                });
+            }
+            app.world_mut()
+                .run_system_once(
+                    move |mut commands: Commands,
+                          index: Res<GuidIndex>,
+                          casting: Query<&Casting>,
+                          mut cast_events: MessageWriter<CastEvent>,
+                          self_guid: Res<SelfGuid>,
+                          spells: Res<crate::ui_action::Spells>,
+                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        spell_start(
+                            20,
+                            2,
+                            spell,
+                            0,
+                            cast_ms,
+                            None,
+                            0,
+                            None,
+                            None,
+                            &mut commands,
+                            &index,
+                            &casting,
+                            &mut cast_events,
+                            &self_guid,
+                            false,
+                            &mut ui,
+                            Some(&spells),
+                            None,
+                            7,
+                        );
+                    },
+                )
+                .unwrap();
+            let edges: Vec<CastEvent> = app
+                .world_mut()
+                .resource_mut::<Messages<CastEvent>>()
+                .drain()
+                .collect();
+            let kinds: Vec<CastEventKind> = edges.iter().map(|e| e.kind).collect();
+            let told = format!("{spell} of {cast_ms} ms over {held:?}");
+            assert_eq!(kinds, want, "{told}");
+            // The clear reads the new spell's kit (`0x80538c`, `0x805459`).
+            assert!(edges.iter().all(|e| (e.spell_id, e.seq) == (spell, 7)));
+            let now = app.world().get::<Casting>(caster).map(|c| c.spell_id);
+            let set = want.last() == Some(&CastEventKind::Start { visuals: true });
+            assert_eq!(now, Some(if set { spell } else { HELD }), "{told}");
+        }
+    }
+
     /// Our channel's start and its server end (`MSG_CHANNEL_UPDATE(0)`) arm and close
     /// [`ActiveChannel`] and reach the unit-cast feed with our guid; another caster's channel
     /// reaches the feed and leaves our mirror alone.

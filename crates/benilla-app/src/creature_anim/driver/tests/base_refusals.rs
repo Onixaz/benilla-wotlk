@@ -6,6 +6,8 @@ use super::super::super::{
 use super::*;
 use crate::vehicle::SeatPose;
 
+mod cast_and_stand;
+
 const STAND: u16 = 0;
 const DEATH: u16 = 1;
 const DEAD: u16 = 6;
