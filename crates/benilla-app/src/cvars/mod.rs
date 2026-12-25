@@ -1420,6 +1420,10 @@ mod tests {
             d["projectedTextures"] != 0.0,
             benilla_world::view::ProjectedTextures::default().0
         );
+        assert_eq!(
+            d["showfootprints"] != 0.0,
+            crate::footfall::FootfallSwitches::default().prints
+        );
         let terrain = benilla_world::terrain_stream::TerrainOptions::default();
         assert_eq!(d["specular"] != 0.0, terrain.specular);
         assert_eq!(d["shadowLevel"] != 0.0, terrain.low_mip);
@@ -1702,6 +1706,10 @@ mod tests {
         assert!(res::<benilla_world::view::ProjectedTextures>(&app).0);
         apply(&mut app, "projectedTextures", "0");
         assert!(!res::<benilla_world::view::ProjectedTextures>(&app).0);
+        apply(&mut app, "showfootprints", "0");
+        assert!(!res::<crate::footfall::FootfallSwitches>(&app).prints);
+        apply(&mut app, "showfootprints", "1");
+        assert!(res::<crate::footfall::FootfallSwitches>(&app).prints);
         apply(&mut app, "componentTextureLevel", "9");
         assert_eq!(res::<crate::video::ComponentTextureLevel>(&app).level, 9);
         apply(&mut app, "componentCompress", "0");
@@ -2071,6 +2079,7 @@ mod tests {
             })
             .init_resource::<benilla_world::terrain_stream::TerrainOptions>()
             .init_resource::<benilla_world::view::ProjectedTextures>()
+            .init_resource::<crate::footfall::FootfallSwitches>()
             .init_resource::<crate::video::ComponentTextureLevel>()
             .init_resource::<crate::ui_gamma::GammaRows>()
             // A real-shaped device menu: `GetCurrentMultisampleFormat` needs rows to find.
