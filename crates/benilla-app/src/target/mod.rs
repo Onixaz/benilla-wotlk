@@ -106,6 +106,9 @@ pub(crate) use ring::{
     duel_rung, party_of, reaction_from_player, ring_reaction, Factions, GroupMembers, RingVariant,
 };
 
+#[cfg(test)]
+pub(crate) use highlight::UnitHighlights;
+
 pub use click::Interact;
 pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
 pub(crate) use script::clear_target_in_world;
@@ -408,17 +411,19 @@ pub(crate) struct AssistAttack(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct StopAttackOnTargetChange(pub(crate) bool);
 
-/// The targeting rows' change callback: three flags.
+/// The targeting rows' change callback: four flags.
 pub(crate) fn on_cvar(
     ev: On<crate::cvars::CvarChanged>,
     mut click: ResMut<ClickConfig>,
     mut assist: ResMut<AssistAttack>,
     mut stop: ResMut<StopAttackOnTargetChange>,
+    mut highlights: ResMut<highlight::UnitHighlights>,
 ) {
     match ev.key().as_str() {
         "deselectonclick" => click.deselect_on_click = ev.flag(),
         "assistattack" => assist.0 = ev.flag(),
         "stopautoattackontargetchange" => stop.0 = ev.flag(),
+        "unithighlights" => highlights.0 = ev.flag(),
         _ => {}
     }
 }
@@ -453,6 +458,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<ClickConfig>()
             .init_resource::<AssistAttack>()
             .init_resource::<StopAttackOnTargetChange>()
+            .init_resource::<highlight::UnitHighlights>()
             .init_resource::<SetterRestHold>()
             .init_resource::<Hovered>()
             .init_resource::<FocusFrameUnit>()

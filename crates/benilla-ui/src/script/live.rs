@@ -448,6 +448,9 @@ pub trait LiveState {
     /// the call ahead of the server's answer (`0x6e0e49`, `0x6dd10e`).
     fn dress_worn(&mut self, _cloak: bool, _show: bool) {}
 
+    /// Store `SetUIVisibility`'s flag (`0x517c3b`).
+    fn set_world_ui(&mut self, _shown: bool) {}
+
     /// Send `CMSG_SET_TAXI_BENCHMARK_MODE`, as `SetTaxiBenchmarkMode` does inside its call
     /// (`0x517b50`).
     fn taxi_benchmark_send(&mut self, _on: bool) {}

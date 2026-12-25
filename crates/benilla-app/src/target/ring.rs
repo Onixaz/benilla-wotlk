@@ -449,6 +449,7 @@ pub(super) fn push_ring(
     assets: Option<Res<RingAssets>>,
     state: Option<Res<RingState>>,
     move_ring: Option<Res<MoveRingState>>,
+    world_ui: Res<crate::ui_script::WorldUiShown>,
     cam: Query<Entity, With<WorldCamera>>,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
 ) {
@@ -473,7 +474,8 @@ pub(super) fn push_ring(
         }));
         batch.tris();
     };
-    if state.shown && !state.verts.is_empty() {
+    // The unit's ring alone goes with the hidden UI (`0x725989`); the walk's tests no flag.
+    if world_ui.0 && state.shown && !state.verts.is_empty() {
         let tint = state.color.to_linear();
         push(
             &state.verts,
@@ -1864,5 +1866,45 @@ mod tests {
                 .collect();
             assert_eq!(answering, [fresh], "one object answers to the guid");
         }
+    }
+
+    /// The target's ring goes with the hidden UI (`0x725989`); the walk's ring reads no flag
+    /// (`0x7275c0`).
+    #[test]
+    fn a_hidden_ui_takes_the_targets_ring_and_leaves_the_walks() {
+        use super::{MoveRingState, RingAssets, RingState};
+        use benilla_world::particles::buffer::{EffectQuads, EffectVertex};
+        use bevy::prelude::*;
+
+        let corner = EffectVertex {
+            pos: [0.0; 3],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        };
+        let drawn = |shown: bool, target: bool, walk: bool| {
+            let mut app = App::new();
+            app.init_resource::<EffectQuads>()
+                .insert_resource(crate::ui_script::WorldUiShown(shown))
+                .insert_resource(RingAssets {
+                    texture: Handle::default(),
+                })
+                .insert_resource(RingState {
+                    verts: vec![corner; 3],
+                    shown: target,
+                    ..default()
+                })
+                .insert_resource(MoveRingState {
+                    verts: vec![corner; 3],
+                    shown: walk,
+                    ..default()
+                })
+                .add_systems(Update, super::push_ring);
+            app.world_mut().spawn(benilla_world::view::WorldCamera);
+            app.update();
+            app.world().resource::<EffectQuads>().verts.len()
+        };
+        assert_eq!(drawn(true, true, false), 3);
+        assert_eq!(drawn(false, true, false), 0);
+        assert_eq!(drawn(false, false, true), 3);
     }
 }
