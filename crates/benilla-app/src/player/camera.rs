@@ -502,17 +502,10 @@ pub(super) const CAM_PIVOT_CEIL: f32 = 15.0;
 pub(super) const CAM_PIVOT_FALLBACK: f32 = 1.8;
 
 /// A modeled unit's world framing-pivot height: [`CameraPivot`] × `scale`, clamped to
-/// `[CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL]`. `swimming` picks the preset per frame as the reference's
-/// pivot pick does (MOVEFLAG_SWIMMING): the swim drop gives the reference's `cam+0x124`. Its third
-/// preset is not built: `cam+0x11c`/`cam+0x120`, split on `cam+0x198 < 1.8315`, are both 1.9002692
-/// on a scale-1 human, and what sets them apart is untraced.
-pub(super) fn model_pivot_height(pivot: &CameraPivot, scale: f32, swimming: bool) -> f32 {
-    let local = if swimming {
-        pivot.height_local - pivot.swim_drop_local
-    } else {
-        pivot.height_local
-    };
-    (local * scale).clamp(CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL)
+/// `[CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL]`. A unit the camera follows has its own rule
+/// ([`super::view_subject::FollowedUnit::pivot_height`]).
+fn model_pivot_height(pivot: &CameraPivot, scale: f32) -> f32 {
+    (pivot.height_local * scale).clamp(CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL)
 }
 
 /// The ceiling on a camera target's pivot height (`0x718080`, read at `0x605287`): the unit's
@@ -520,7 +513,7 @@ pub(super) fn model_pivot_height(pivot: &CameraPivot, scale: f32, swimming: bool
 /// such as the Demolisher frames like a man-sized unit. A ceiling at or under 0 is the 15 yd
 /// default. The collision height is the native display's, so a morphed player keeps the ceiling of
 /// its own body, and a mounted one's rides the mount.
-pub(crate) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
+pub(super) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
     const UNIT_CAP: f32 = 2.027_777_7;
     const MARGIN: f32 = 1.0 / 6.0;
     let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
@@ -537,7 +530,7 @@ pub(crate) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 
 }
 
 /// A pivot height under `0x604e00`'s clamp: the 5/6 yd floor first, then the ceiling.
-pub(crate) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
+pub(super) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
     if height < CAM_PIVOT_FLOOR {
         CAM_PIVOT_FLOOR
     } else if height >= ceiling {
@@ -548,12 +541,12 @@ pub(crate) fn clamp_pivot(height: f32, ceiling: f32) -> f32 {
 }
 
 /// World head height above a unit's feet: the standing preset, or [`CAM_PIVOT_FALLBACK`] with no
-/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`) and a far-sight subject, whose
-/// movement flags we do not carry. A camera pivot passes the raw `OBJECT_FIELD_SCALE_X`, as the
+/// model. For the 3D-audio listener (`Sound_ListenerAtCharacter=1`) and a far-sight subject that is
+/// no unit. A camera pivot passes the raw `OBJECT_FIELD_SCALE_X`, as the
 /// reference reads it, not the 2 s-eased render scale only a selection ring uses; the listener
 /// passes the rendered scale.
 pub(crate) fn head_height(pivot: Option<&CameraPivot>, scale: f32) -> f32 {
-    pivot.map_or(CAM_PIVOT_FALLBACK, |p| model_pivot_height(p, scale, false))
+    pivot.map_or(CAM_PIVOT_FALLBACK, |p| model_pivot_height(p, scale))
 }
 
 /// A return in flight: the length it started from and the seconds since.
@@ -797,6 +790,12 @@ impl CameraControl {
     #[cfg(test)]
     pub(crate) fn target_distance_for_test(&self) -> f32 {
         self.target_distance
+    }
+
+    /// Whether the zoom asked for is a first-person one, which picks the pivot height a seated or
+    /// lying unit lowers (`[cam+0x1e8]` under 1.8315 at `0x6046b1`).
+    pub(super) fn wants_first_person(&self) -> bool {
+        self.target_distance < FIRST_PERSON_DISTANCE
     }
 
     /// In first person (`0x5fe3a0`): the live distance (`[cam+0x118]`) is under 1.8315 yd. That is
@@ -1438,9 +1437,10 @@ impl FlyCam {
 
 /// A model's framing-pivot height in model-local yards before scale, the reference's camera-target
 /// height: `attach17.z + 0.0972` from M2 attachment 17 where the model has one, else `0.9 ×` the
-/// vertex box's Z extent; `0.0` for a display with no bounds. Stamped on every modeled unit at
-/// attach; [`model_pivot_height`] makes it the world pivot.
-#[derive(Component, Clone, Copy)]
+/// collision box's Z extent; `0.0` for a display with no bounds. Stamped on every modeled unit at
+/// attach, a mount's child included, with what lowers it and what a mount raises it by. The drops
+/// are [`benilla_formats::M2Bounds`]'s, and may be under zero.
+#[derive(Component, Clone, Copy, Debug, Default)]
 #[component(storage = "SparseSet")]
 pub(crate) struct CameraPivot {
     pub height_local: f32,
@@ -1448,6 +1448,14 @@ pub(crate) struct CameraPivot {
     /// ([`benilla_formats::M2Bounds::swim_pivot_drop`], `StandSeq.max.z − SwimSeq.max.z`); `0.0`
     /// with no Swim sequence, where the two presets coincide.
     pub swim_drop_local: f32,
+    /// How far it drops in first person, by stand state.
+    pub stand_state_drops_local: [f32; 9],
+    /// How far it drops for a rider.
+    pub mount_drop_local: f32,
+    /// On a mount: the seat's height, `None` without one.
+    pub seat_local: Option<f32>,
+    /// On a mount: how far the seat drops in a taxi flight.
+    pub fly_seat_drop_local: f32,
 }
 
 /// The mouse-look session at the movement idle: cursor focus, then the hand-off between the
@@ -1701,13 +1709,14 @@ fn sync_look_focus(
 /// names (Mind Vision, Sentry Totem, Mind Control), substituting the orbit centre and the pivot's
 /// target before [`seat_camera`]. Both of the controller's seat paths call it, as far sight
 /// outlives a spline or a possession (Sentry Totem has no interrupt flags). `body` is the followed
-/// unit's collision height, `None` for what is no unit.
+/// unit's collision height, `None` for what is no unit; `pivot` its pivot height, `None` until its
+/// model is there, which holds the channel.
 pub(super) fn seat_on_subject(
     dt: f32,
     turn_delta: f32,
     feet: Vec3,
     body: Option<f32>,
-    body_pivot: Option<f32>,
+    pivot: Option<f32>,
     view: &super::view_subject::ViewSubject,
     rig: &mut CameraControl,
     cam: &mut FlyCam,
@@ -1719,9 +1728,7 @@ pub(super) fn seat_on_subject(
     let orbit_pos = view.remote.map_or(feet, |v| v.feet);
     // The framing height is the channel's, easing to the target over `|Δh| / 1.2` s; a far-sight
     // subject feeds the same channel.
-    let live_pivot = rig
-        .pivot
-        .advance(view.remote.map(|v| v.pivot_height).or(body_pivot), dt);
+    let live_pivot = rig.pivot.advance(pivot, dt);
     // `cameraWaterCollision`'s pivot corridor (`super::camera_water`), classified against the
     // channel's target (`[cam+0x1c8]`), as the reference does.
     let (_, pivot_target) = rig.pivot.probe();
@@ -2706,6 +2713,11 @@ mod tests {
         assert!(rig.in_first_person(), "a wall holds the camera at 1 yd");
         rig.collision_arm.step(6.0, 6.0, CAM_RETURN_SECS);
         assert!(!rig.in_first_person(), "clear of it, back at the zoom");
+
+        // The pivot's height goes by the zoom asked for, whatever the arm (`0x6046b1`).
+        assert!(rig.wants_first_person());
+        rig.target_distance = FIRST_PERSON_DISTANCE;
+        assert!(!rig.wants_first_person());
     }
 
     /// Stepping in frames lands where the one long step does: the span is seconds, not frames.
@@ -2829,11 +2841,11 @@ mod tests {
     fn the_pivot_target_is_clamped_to_the_references_band() {
         let p = CameraPivot {
             height_local: 2.0,
-            swim_drop_local: 0.0,
+            ..default()
         };
-        assert_eq!(model_pivot_height(&p, 1.0, false), 2.0);
-        assert_eq!(model_pivot_height(&p, 0.01, false), CAM_PIVOT_FLOOR);
-        assert_eq!(model_pivot_height(&p, 100.0, false), CAM_PIVOT_CEIL);
+        assert_eq!(model_pivot_height(&p, 1.0), 2.0);
+        assert_eq!(model_pivot_height(&p, 0.01), CAM_PIVOT_FLOOR);
+        assert_eq!(model_pivot_height(&p, 100.0), CAM_PIVOT_CEIL);
     }
 
     /// A creature's pivot stops at `2.0278 − 1/6` yd whatever its height, a short one's at its own
@@ -2861,41 +2873,6 @@ mod tests {
         }
         assert_eq!(pivot_ceiling(Some(0.1), false), CAM_PIVOT_CEIL);
         assert_eq!(clamp_pivot(0.2, 0.5), CAM_PIVOT_FLOOR);
-    }
-
-    /// The swim preset, `cam+0x124`: the standing height less `StandSeq.max.z − SwimSeq.max.z`. The
-    /// Human Male figures are computed from its shipped model with the reference's formula:
-    /// standing 1.9002692, swimming 1.5120120.
-    #[test]
-    fn swimming_takes_the_lower_pivot_preset() {
-        let human = CameraPivot {
-            height_local: 1.9002692,
-            swim_drop_local: 0.3882572,
-        };
-        assert!((model_pivot_height(&human, 1.0, false) - 1.9002692).abs() < 1e-5);
-        assert!((model_pivot_height(&human, 1.0, true) - 1.512_012).abs() < 1e-5);
-        // The preset scales, then clamps: the reference clamps all three presets alike.
-        assert!(
-            (model_pivot_height(&human, 2.0, true) - 2.0 * 1.512_012).abs() < 1e-5,
-            "the swim preset scales like its sibling"
-        );
-        assert_eq!(model_pivot_height(&human, 0.01, true), CAM_PIVOT_FLOOR);
-        assert_eq!(model_pivot_height(&human, 100.0, true), CAM_PIVOT_CEIL);
-    }
-
-    /// A model with no Swim sequence (the reference needs both ids 0 and 0x2a) has a drop of 0.0,
-    /// so its swim preset is the standing one.
-    #[test]
-    fn a_model_that_cannot_swim_keeps_the_standing_preset() {
-        let chicken = CameraPivot {
-            height_local: 1.2,
-            swim_drop_local: 0.0,
-        };
-        assert_eq!(
-            model_pivot_height(&chicken, 1.0, true),
-            model_pivot_height(&chicken, 1.0, false),
-        );
-        assert_eq!(model_pivot_height(&chicken, 1.0, true), 1.2);
     }
 
     /// A press that has travelled `yaw`/`pitch` degrees of camera rotation.

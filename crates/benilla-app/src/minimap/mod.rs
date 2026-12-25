@@ -2253,7 +2253,6 @@ mod mask_tests {
             remote: Some(crate::player::RemoteView {
                 entity: dummy,
                 feet: Vec3::new(50.0, 60.0, 70.0),
-                pivot_height: 1.5,
                 facing: 4.0,
             }),
             unheld_subject: false,
@@ -2315,7 +2314,6 @@ mod mask_tests {
             Some(crate::player::RemoteView {
                 entity: remote_entity,
                 feet: Vec3::ZERO,
-                pivot_height: 1.5,
                 facing: 4.0,
             }),
             false,

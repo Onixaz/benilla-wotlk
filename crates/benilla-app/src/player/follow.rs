@@ -423,7 +423,6 @@ mod tests {
                 remote: remote.then_some(super::super::view_subject::RemoteView {
                     entity: subject,
                     feet: Vec3::ZERO,
-                    pivot_height: 2.0,
                     facing: 0.0,
                 }),
                 ..Default::default()

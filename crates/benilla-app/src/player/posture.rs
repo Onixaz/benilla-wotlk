@@ -26,7 +26,7 @@ pub(super) fn update(
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| {
+        .and_then(|(.., store, _, _, _, _, _)| {
             // The stand-state setter's first guards, health ≤ 0 or `UNIT_DYNAMIC_FLAGS & 0x20`
             // (feigning), without `unit_reads_dead`'s stand state 7.
             store.map(|s| {
@@ -109,7 +109,7 @@ pub(crate) fn toggle_sheath(world: &mut World) {
 /// makes no call.
 fn toggle_sheath_pick(player: Option<Res<Player>>, body: BodyQuery) -> Option<(Entity, u8)> {
     let player = player?;
-    let Ok((e, _, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
+    let Ok((e, _, _, Some(drv), store, engaged, _, _, wielded, _)) = body.single() else {
         return None;
     };
     let stand_now = player.committed_stand_state(store.map_or(0, |s| s.0.unit_stand_state()));
@@ -208,7 +208,7 @@ fn set_stand_now(
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| {
+        .and_then(|(.., store, _, _, _, _, _)| {
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
@@ -255,7 +255,7 @@ fn apply_locally(
 /// A stand state but 0 or 2 stows a drawn weapon.
 fn stow(s: u8, body: &BodyQuery, sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>) {
     if s != 0 && s != 2 {
-        if let Ok((e, _, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
+        if let Ok((e, _, _, drv, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
                 sheath.write(crate::creature_anim::SheathRequest {
                     entity: e,

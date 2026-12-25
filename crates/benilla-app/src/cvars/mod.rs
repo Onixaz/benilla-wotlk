@@ -1369,6 +1369,10 @@ mod tests {
             camera_opts.pivot && camera_opts.water_collision,
             "the binary registers cameraPivot and cameraWaterCollision both \"1\""
         );
+        assert_eq!(
+            d["cameraHeightIgnoreStandState"] != 0.0,
+            camera_opts.ignore_stand_state
+        );
         assert_eq!(d["cameraTerrainTilt"] != 0.0, camera_opts.terrain_tilt);
         assert!(
             !camera_opts.terrain_tilt,

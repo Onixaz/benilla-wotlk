@@ -31,15 +31,23 @@ pub struct M2Bounds {
     /// `out+0x20 − out+0x14`. The overhead name instead uses the live posed attachment, which bobs.
     /// The header box's Z for a model with no sequences.
     pub stand_box_z: f32,
-    /// How far the camera pivot drops while swimming: Stand's box `max.z` less Swim's, floored at
-    /// zero, and `0.0` without a Swim sequence. The reference adds the neck height
-    /// (`attach17.z + 0.0972222`) to three presets, `cam+0x11c`/`+0x120`/`+0x124`, then lowers only
-    /// the swim one by `S · (box0.max.z − box42.max.z)`, and only when the model has sequences 0
-    /// and 42; the camera picks a preset per frame, then the `[5/6, 15.0]` clamp. `HumanMale.m2`
-    /// drops `0.3882572` at scale 1. The reference also picks zoomed-in `+0x11c` or zoomed-out
-    /// `+0x120` on `cam+0x198 < 1.8315`; benilla has one standing preset, and what sets those two
-    /// apart is untraced.
+    /// How far the camera pivot drops while swimming: Stand's box `max.z` less Swim's, under zero for
+    /// a model that swims higher than it stands (an orc male), and `0.0` without a Swim sequence. The
+    /// reference adds the neck height (`attach17.z + 0.0972222`) to three presets,
+    /// `[cam+0x14c]`/`+0x150`/`+0x154`, then lowers the swim one by this times the scale
+    /// (`0x605146`). `HumanMale.m2` drops `0.3882572` at scale 1.
     pub swim_pivot_drop: f32,
+    /// How far the pivot drops in first person by the unit's stand state, 0 to 8, over the box of
+    /// that state's animation (`0x604ec6`-`0x60516f`). Low, medium and high chairs are 4 to 6.
+    pub stand_state_pivot_drops: [f32; 9],
+    /// The same for a rider, over the box of Mount (`0x605177`).
+    pub mount_pivot_drop: f32,
+    /// Model-space Z of attachment 0, the seat a mount's rider and its camera pivot are raised by
+    /// (`0x6051b5`).
+    pub seat_z: Option<f32>,
+    /// How far a mount's seat drops in a taxi flight, over the box of Fly; `0.0` without that
+    /// sequence (`0x6051d6`-`0x605255`).
+    pub fly_seat_drop: f32,
 }
 
 /// Read an M2's bounds from the chain, by model or doodad (`.mdx`/`.mdl`) path.
@@ -76,8 +84,35 @@ fn swim_pivot_drop(model: &M2Model) -> f32 {
     let (Some(stand), Some(swim)) = (stand(model), sequence(model, SWIM_ANIM_ID)) else {
         return 0.0;
     };
-    (stand.bounds_max[2] - swim.bounds_max[2]).max(0.0)
+    stand.bounds_max[2] - swim.bounds_max[2]
 }
+
+/// How far the box of `ids`' first authored sequence ends under Stand's; `0.0` with none, where the
+/// reference's walk (`0x826350`) ends at Stand. `ids` is an animation and its fallbacks.
+fn pose_drop(model: &M2Model, ids: &[u16]) -> f32 {
+    let pose = ids.iter().find_map(|&id| sequence(model, id));
+    let (Some(stand), Some(pose)) = (stand(model), pose) else {
+        return 0.0;
+    };
+    stand.bounds_max[2] - pose.bounds_max[2]
+}
+
+/// The animations of the stand states 0 to 8 (the table at `0x6053ac`), each with its
+/// `AnimationData` fallbacks but Stand. States 0 and 2 take Stand itself.
+const STAND_STATE_ANIMS: [&[u16]; 9] = [
+    &[],
+    &[97, 96],
+    &[],
+    &[100, 99],
+    &[102],
+    &[103],
+    &[104],
+    &[6, 1],
+    &[115, 114],
+];
+/// `AnimationData` ids 91, Mount, and 135, Fly.
+const MOUNT_ANIM_ID: u16 = 91;
+const FLY_ANIM_ID: u16 = 135;
 
 /// A parsed M2's bounds, for the Bevy `AssetLoader`.
 pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
@@ -102,5 +137,9 @@ pub fn parse_m2_bounds(model: &M2Model) -> M2Bounds {
         pivot_z: model.pivot_attach_z,
         stand_box_z: stand_z.max(0.0),
         swim_pivot_drop: swim_pivot_drop(model),
+        stand_state_pivot_drops: STAND_STATE_ANIMS.map(|ids| pose_drop(model, ids)),
+        mount_pivot_drop: pose_drop(model, &[MOUNT_ANIM_ID]),
+        seat_z: model.attachment(0).map(|a| a.position[2]),
+        fly_seat_drop: pose_drop(model, &[FLY_ANIM_ID]),
     }
 }

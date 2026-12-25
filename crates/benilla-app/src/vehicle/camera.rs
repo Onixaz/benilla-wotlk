@@ -36,8 +36,8 @@ use crate::player::camera::FlyCam;
 use crate::player::camera_zoom::{
     set_vehicle_zoom, VehicleSeatZoom, VehicleZoom, ZoomLimit, CAM_DIST_MIN,
 };
-use crate::player::{head_height, CameraPivot, RemoteView, VehicleFocus};
 use crate::player::{CameraControl, VehicleChase};
+use crate::player::{RemoteView, VehicleFocus};
 
 use super::{Passenger, Vehicle, VehicleTables};
 
@@ -623,21 +623,12 @@ pub(super) fn feed_vehicle_camera(
             Entity,
             &Transform,
             Option<&Passenger>,
-            Option<&CameraPivot>,
-            Option<&NetEntity>,
             Option<&super::passenger::Transit>,
-            Option<&crate::entities::CollisionHeight>,
             Has<crate::net::Embodied>,
         ),
         With<SelfPlayer>,
     >,
-    units: Query<(
-        &Transform,
-        Option<&CameraPivot>,
-        Option<&NetEntity>,
-        Option<&crate::entities::CollisionHeight>,
-        Has<crate::net::Embodied>,
-    )>,
+    units: Query<(&Transform, Has<crate::net::Embodied>)>,
     vehicles: Query<&Vehicle>,
     chain: Query<ChainUnit>,
     movers: Query<(&Transform, Has<Vehicle>), With<crate::net::Embodied>>,
@@ -659,9 +650,7 @@ pub(super) fn feed_vehicle_camera(
     let (Some(limit), Some(mut zoom), Some(mut focus)) = (limit, zoom, focus) else {
         return;
     };
-    let Ok((own, own_tf, passenger, own_pivot, own_net, transit, own_height, own_embodied)) =
-        me.single()
-    else {
+    let Ok((own, own_tf, passenger, transit, own_embodied)) = me.single() else {
         return;
     };
     let now = time.elapsed_secs_f64();
@@ -851,22 +840,14 @@ pub(super) fn feed_vehicle_camera(
     focus.0 = centre
         .filter(|&(_, at)| at != mover_at)
         .and_then(|(entity, feet)| {
-            let (tf, pivot, net, ceiling, embodied) = if entity == own {
-                let ceiling = crate::player::pivot_ceiling(own_height.map(|h| h.0), true);
-                (own_tf, own_pivot, own_net, ceiling, own_embodied)
+            let (tf, embodied) = if entity == own {
+                (own_tf, own_embodied)
             } else {
-                let (tf, pivot, net, height, embodied) = units.get(entity).ok()?;
-                // A vehicle is a camera target under its unit ceiling (`0x718080`).
-                let ceiling = crate::player::pivot_ceiling(height.map(|h| h.0), false);
-                (tf, pivot, net, ceiling, embodied)
+                units.get(entity).ok()?
             };
             Some(RemoteView {
                 entity,
                 feet,
-                pivot_height: crate::player::clamp_pivot(
-                    head_height(pivot, net.map_or(1.0, |n| n.scale)),
-                    ceiling,
-                ),
                 facing: unit_facing(tf, embodied, player),
             })
         });
