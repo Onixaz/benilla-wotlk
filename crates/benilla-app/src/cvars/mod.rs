@@ -1373,6 +1373,15 @@ mod tests {
             d["cameraHeightIgnoreStandState"] != 0.0,
             camera_opts.ignore_stand_state
         );
+        assert_eq!(
+            d["cameraSurfaceFinalPitch"],
+            camera_opts.surface_final_pitch
+        );
+        assert_eq!(
+            d["cameraSubmergeFinalPitch"],
+            camera_opts.submerge_final_pitch
+        );
+        assert_eq!(d["cameraPitchSmoothSpeed"], camera_opts.pitch_smooth_speed);
         assert_eq!(d["cameraTerrainTilt"] != 0.0, camera_opts.terrain_tilt);
         assert!(
             !camera_opts.terrain_tilt,

@@ -609,6 +609,12 @@ impl Player {
         Some(self.received_at.swap_remove(i).1)
     }
 
+    /// Whether the driven body is being put somewhere it did not move to: a teleport, the settle hold
+    /// until its place is there (which a cinematic holds too), or the wait for a new mover's pose.
+    pub(super) fn put_elsewhere(&self) -> bool {
+        self.teleported || self.settling || self.reseat
+    }
+
     /// Take the queued knockbacks, oldest first, each launched and acked by the executor
     /// (`0x6f027e`). Deviation: the settle hold, benilla's own wait for the ground with
     /// no reference counterpart, keeps them queued until it ends, where the reference would launch
@@ -1047,6 +1053,21 @@ mod knockback_tests {
         let taken: Vec<u32> = player.take_knockbacks().iter().map(|k| k.counter).collect();
         assert_eq!(taken, vec![8, 9]);
         assert!(player.knockback.is_empty());
+    }
+
+    /// A teleport, the settle hold and a new mover's wait each put the driven body somewhere else.
+    #[test]
+    fn a_body_is_put_elsewhere_until_it_stands_there() {
+        assert!(!Player::default().put_elsewhere());
+        for mark in 0..3 {
+            let player = Player {
+                teleported: mark == 0,
+                settling: mark == 1,
+                reseat: mark == 2,
+                ..Default::default()
+            };
+            assert!(player.put_elsewhere(), "mark {mark}");
+        }
     }
 
     /// The teleport's fall from rest waits out the settle hold, so no ack sent during it carries
