@@ -65,6 +65,14 @@ pub(crate) fn now(world: &World) -> u32 {
     )
 }
 
+/// The frame's clock (`[0xcd76ac]`), read at its start, from an exclusive step.
+pub(crate) fn frame_now(world: &World) -> u32 {
+    if let Some(real) = world.get_resource::<Time<Real>>() {
+        return on_clock(real, Duration::ZERO);
+    }
+    now(world)
+}
+
 /// The wall clock's elapsed at the frame's read plus the wall time since; a manual time strategy
 /// steps the clock by hand and has no wall time between its steps. Without a wall clock (a bare
 /// test world) the frame's clock stands in.

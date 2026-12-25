@@ -185,6 +185,207 @@ fn pushed(app: &App) -> usize {
     q.verts.len() + q.particles.len()
 }
 
+/// The numbers of the stock water splash: 250 particles at once that live 0.3 s, whose next edge
+/// comes while they live, and one after that when they are gone.
+#[test]
+fn a_burst_fills_its_pool_and_adds_nothing_until_a_slot_is_free() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.flags |= 0x8000;
+        c.def.timing = benilla_formats::EmitTiming::constant(250.0);
+        c.def.params = benilla_formats::EmitParams::constant(ParamsNow {
+            lifespan: 0.3,
+            ..crate::testing::particle_params_now()
+        });
+    }
+    // The first update has no time to emit in.
+    app.update();
+    app.update();
+    let (live, first) = pool(&app, e);
+    assert_eq!(live, 86, "0.3 s x 250 x 1.15");
+    let rise = |app: &mut App| {
+        app.world_mut()
+            .get_mut::<ParticleEmitter>(e)
+            .unwrap()
+            .gate_prev = false;
+        app.update();
+    };
+    rise(&mut app);
+    let (live, second) = pool(&app, e);
+    assert_eq!(live, 86, "a second edge finds the pool full");
+    assert!(second > first, "and the same particles in it");
+    for _ in 0..4 {
+        app.update();
+    }
+    assert_eq!(pool(&app, e).0, 0, "the lost ones are not owed");
+    rise(&mut app);
+    assert_eq!(pool(&app, e).0, 86, "with free slots it bursts again");
+    app.world_mut()
+        .get_mut::<ParticleEmitter>(e)
+        .unwrap()
+        .def
+        .timing = benilla_formats::EmitTiming::constant(500.0);
+    app.update();
+    assert_eq!(cloud(&app, e).pool, 86, "it grows with a burst alone");
+    rise(&mut app);
+    assert_eq!(cloud(&app, e).pool, 172);
+}
+
+/// A pour that keeps more than 1024 particles alive.
+#[test]
+fn a_pours_pool_is_as_large_as_its_rate_needs() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = benilla_formats::EmitTiming::constant(3000.0);
+        c.def.params = benilla_formats::EmitParams::constant(ParamsNow {
+            lifespan: 1.0,
+            ..crate::testing::particle_params_now()
+        });
+    }
+    for _ in 0..15 {
+        app.update();
+    }
+    let live = pool(&app, e).0;
+    assert!(
+        (2400..=3300).contains(&live),
+        "about a second's worth, {live}"
+    );
+    app.world_mut()
+        .get_mut::<ParticleEmitter>(e)
+        .unwrap()
+        .def
+        .timing = benilla_formats::EmitTiming::constant(10.0);
+    app.update();
+    assert_eq!(
+        cloud(&app, e).pool,
+        3449,
+        "a lower rate takes no slots away"
+    );
+}
+
+/// The cap is on the draw: the particles past it live on.
+#[test]
+fn an_emitter_draws_the_first_4096_of_its_particles() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    app.world_mut()
+        .get_mut::<ParticleEmitter>(e)
+        .unwrap()
+        .def
+        .timing = benilla_formats::EmitTiming::constant(6000.0);
+    for _ in 0..12 {
+        app.update();
+    }
+    let before = pushed(&app);
+    app.update();
+    let live = pool(&app, e).0;
+    assert!(live > 4500, "{live} live");
+    assert_eq!(pushed(&app) - before, 4096);
+}
+
+/// Of a depth-sorted emitter's particles the nearest stay undrawn, in the world's frame and in its
+/// model's.
+#[test]
+fn a_depth_sorted_emitter_draws_its_farthest_particles() {
+    for model_space in [false, true] {
+        let mut app = sim_app();
+        let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+        let e = spawn_on_host(&mut app, host);
+        {
+            let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+            c.def.flags |= 0x2;
+            if model_space {
+                c.def.flags |= 0x10;
+            }
+            assert_eq!(c.def.model_space(), model_space);
+            c.def.timing = benilla_formats::EmitTiming::constant(6000.0);
+        }
+        for _ in 0..12 {
+            app.update();
+        }
+        let c = cloud(&app, e);
+        // The camera looks along WoW's +X, Bevy's -Z.
+        let depth = |p: &Particle| {
+            if model_space {
+                p.pos.x
+            } else {
+                -p.pos.z
+            }
+        };
+        let (drawn, left) = c.particles.split_at(4096);
+        assert!(left.len() > 400, "{} undrawn", left.len());
+        let nearest = drawn.iter().map(depth).fold(f32::MAX, f32::min);
+        let farthest = left.iter().map(depth).fold(f32::MIN, f32::max);
+        assert!(nearest >= farthest, "{nearest} drawn, {farthest} not");
+    }
+}
+
+/// A child with a head and a tail quad draws half as many.
+#[test]
+fn a_child_emitter_draws_under_the_same_cap() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        let mut def = crate::testing::plain_particle_def();
+        def.flags |= 0x8000 | 0x40000;
+        def.timing = benilla_formats::EmitTiming::constant(4096.0);
+        let mut child = ChildEmitter::bare(def);
+        child.texture = c.texture.clone();
+        c.accumulator = 1.0;
+        c.children = vec![child];
+    }
+    app.update();
+    let before = pushed(&app);
+    app.update();
+    let c = cloud(&app, e);
+    let kids = c.children[0].particles.len();
+    assert!(kids > 2048, "{kids} live");
+    assert_eq!(pushed(&app) - before, c.live() + 2048);
+}
+
+/// A recursion model's emitter takes its pool from its parent's.
+#[test]
+fn a_child_emitter_bursts_no_more_than_its_pool() {
+    let mut app = sim_app();
+    let host = spawn_host(&mut app, [10.0, 0.0, 0.0], true);
+    let e = spawn_on_host(&mut app, host);
+    let mut def = crate::testing::plain_particle_def();
+    def.flags |= 0x8000;
+    def.timing = benilla_formats::EmitTiming::constant(250.0);
+    def.params = benilla_formats::EmitParams::constant(ParamsNow {
+        lifespan: 0.3,
+        ..crate::testing::particle_params_now()
+    });
+    let mut child = ChildEmitter::bare(def);
+    child.pool = 0;
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        // One slot: 0.9 x 1 x 1.15, truncated.
+        c.def.timing = benilla_formats::EmitTiming::constant(1.0);
+        c.def.params = benilla_formats::EmitParams::constant(ParamsNow {
+            lifespan: 0.9,
+            ..crate::testing::particle_params_now()
+        });
+        c.accumulator = 1.0;
+        c.children = vec![child];
+    }
+    app.update();
+    app.update();
+    let c = cloud(&app, e);
+    assert_eq!((c.pool, c.live()), (1, 1), "the parent's one particle");
+    assert_eq!(c.children[0].pool, 86);
+    assert_eq!(c.children[0].particles.len(), 86);
+}
+
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
 fn attachment_track(shown: bool) -> crate::scene_list::AttachmentVisibility {
     let anim = benilla_formats::KeyAnim {

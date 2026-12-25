@@ -69,7 +69,7 @@ pub fn twin_of(base: &WowModelMaterial) -> WowModelMaterial {
 
 /// The twin's `clutter_fade.z` word: [`NO_FAR_WALL_MARKER`] added, every other marker kept.
 fn twin_word(z: f32) -> f32 {
-    f32::from(z as u16 | NO_FAR_WALL_MARKER)
+    crate::model_render::marker_word(z as u32 | u32::from(NO_FAR_WALL_MARKER))
 }
 
 /// One visible part's row for [`swap_far_wall_twins`].
@@ -247,10 +247,10 @@ mod tests {
 
     #[test]
     fn a_twin_keeps_every_marker_and_adds_its_own() {
-        let src = crate::model_render::SKY_DEPTH_MARKER | 0x3f;
-        let z = twin_word(f32::from(src));
-        assert_eq!(z as u16, src | NO_FAR_WALL_MARKER);
-        // f32-exact with the top marker set.
-        assert_eq!(f32::from(z as u16), z);
+        use crate::model_render::{marker_word, SKY_DEPTH_MARKER, UNSHADED_MARKER};
+        // Past 16 bits too: a word cut to them would saturate, setting every marker.
+        let src = u32::from(SKY_DEPTH_MARKER) | 0x3f | UNSHADED_MARKER;
+        let z = twin_word(marker_word(src));
+        assert_eq!(z as u32, src | u32::from(NO_FAR_WALL_MARKER));
     }
 }

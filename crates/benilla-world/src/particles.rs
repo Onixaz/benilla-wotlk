@@ -27,8 +27,11 @@ use sim::simulate_particles;
 // The water-plane classification, shared with the ribbon sim.
 pub(crate) use sim::{far_side_of_water, model_far_side, water_height, WaterInterleave};
 
-/// A backstop cap on one emitter's live particles; a campfire's steady state is about 30 + 24.
-const MAX_PARTICLES: usize = 1024;
+/// The largest pool of a child emitter (`0x97ee91`); a parent's has no bound of its own.
+const MAX_CHILD_POOL: usize = 0x1000;
+
+/// The vertices one emitter draws at most (`0xaa2ca4`), a child as well as its parent.
+const MAX_DRAWN_VERTS: usize = 0x4000;
 
 /// The emission scalar, the particle manager's global scale, which only the `particleDensity`
 /// callback (`0x78d860`) writes, through its setter (`0x980f70`).
@@ -217,6 +220,8 @@ pub struct ParticleEmitter {
     /// `None`), invalidated whenever `WaterIndex` changes or the eye crosses the water surface.
     water_cache: Option<(bool, bool)>,
     accumulator: f32,
+    /// The slots of the pool ([`pool_slots`]), which only grow.
+    pool: usize,
     /// The emitter origin's world position last frame, the reference's `rt+0x248`: the delta behind
     /// follow-delta and velocity inherit.
     emitter_prev: Option<Vec3>,
@@ -293,6 +298,8 @@ struct ChildEmitter {
     texture: Handle<Image>,
     particles: Vec<Particle>,
     accumulator: f32,
+    /// As [`ParticleEmitter`]'s, times the slots its parent asks for ([`Self::grow_pool`]).
+    pool: usize,
     gate_prev: bool,
     /// The values the emitter was built with (`0x833c02`-`0x833cdd`, `0x833bf3`-`0x833c00`); its
     /// recursion model never animates, so they never change.
@@ -321,6 +328,21 @@ pub(crate) type EffectWrite = (
     Without<ChildDraw>,
 );
 
+impl ChildEmitter {
+    /// Grow the pool with the parent's: the child's own slots once per slot the parent asks for
+    /// (`0x97ee50`-`0x97eea0`).
+    fn grow_pool(&mut self, parent_slots: usize) {
+        let own = pool_slots(
+            self.built_params.lifespan,
+            self.def.lifespan_vary,
+            self.built_rate,
+            self.def.rate_vary,
+        );
+        let slots = own.saturating_mul(parent_slots).min(MAX_CHILD_POOL);
+        self.pool = self.pool.max(slots);
+    }
+}
+
 #[cfg(test)]
 impl ChildEmitter {
     fn bare(def: ParticleEmitterDef) -> Self {
@@ -331,6 +353,7 @@ impl ChildEmitter {
             texture: Handle::default(),
             particles: Vec::new(),
             accumulator: 0.0,
+            pool: MAX_CHILD_POOL,
             gate_prev: false,
             built_params,
             built_rate,
@@ -682,15 +705,12 @@ pub fn spawn_emitter(
     };
     // The reach is model-local and the rung a view-space distance, so it takes the scale.
     let owner_reach = emitter.owner_reach * placement.scale.max_element();
-    // Seed the RNG from the placement position so two campfires don't flicker in lockstep.
-    let t = placement.translation;
-    let rng = (t.x.to_bits() ^ t.y.to_bits().rotate_left(11) ^ t.z.to_bits().rotate_left(22))
-        .wrapping_mul(0x9E37_79B9)
-        | 1;
     // A lit emitter consumes its object's light node as a lit batch does, and is often the only
     // consumer (the Onyxia lava trap's batches are all unlit), so it registers the edge itself.
     let lit_node = frames.light_node.filter(|_| def.lit);
-    let mut spawned = commands.spawn((
+    let mut spawned = commands.spawn_empty();
+    let rng = emitter_seed(spawned.id());
+    spawned.insert((
         // The sim writes the anchor here for the probes; the draw's sort key rides its record.
         Transform::IDENTITY,
         ParticleEmitter {
@@ -710,6 +730,7 @@ pub fn spawn_emitter(
             tumble: Vec::new(),
             water_cache: None,
             accumulator: 0.0,
+            pool: 0,
             emitter_prev: None,
             inherit_accum: 0.0,
             inherit_vel: Vec3::ZERO,
@@ -746,6 +767,16 @@ pub fn spawn_emitter(
         spawned.insert(crate::interior::EmitterLitBy(node));
     }
     Some(spawned.id())
+}
+
+/// The random seed of an emitter, its own for every instance as 12340's `rand()` pair is
+/// (`0x97f18e`-`0x97f1a8`, `0x981196`-`0x9811b0`): two emitters of one model at one place, or one
+/// effect played twice, don't throw the same particles. Never 0, where xorshift32 stays.
+fn emitter_seed(emitter: Entity) -> u32 {
+    let mut x = emitter.to_bits();
+    x = (x ^ (x >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    x = (x ^ (x >> 33)).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    (x >> 32) as u32 | 1
 }
 
 /// An emitter that draws geometry-model instances ([`model::update_model_particles`]), so the
@@ -801,6 +832,7 @@ pub(crate) fn wire_child_emitters(
                     texture,
                     particles: Vec::new(),
                     accumulator: 0.0,
+                    pool: 0,
                     gate_prev: false,
                     built_params,
                     built_rate,
@@ -870,6 +902,49 @@ fn accumulate_emission(
     }
     *gate_prev = gate;
     burst
+}
+
+/// The slots an emitter's pool has at these values (`0x97edf0`): room for 1.15 times the particles
+/// that its rate keeps alive, both at their widest variance, truncated.
+fn pool_slots(lifespan: f32, lifespan_vary: f32, rate: f32, rate_vary: f32) -> usize {
+    let life = f64::from(lifespan) + f64::from(lifespan_vary);
+    let rate = f64::from(rate) + f64::from(rate_vary);
+    (life * rate * f64::from(1.15_f32)) as usize
+}
+
+/// This frame's births out of `accumulator`, no more than the pool's `free` slots. A burst's
+/// particles past them are lost (`0x97d98c`-`0x97d9be`); a pour goes on owing them
+/// (`0x97db07`-`0x97db5b`).
+fn take_births(is_burst: bool, accumulator: &mut f32, free: usize) -> usize {
+    let births = (accumulator.max(0.0) as usize).min(free);
+    *accumulator = if is_burst {
+        0.0
+    } else {
+        *accumulator - births as f32
+    };
+    births
+}
+
+/// How many of an emitter's `live` particles are drawn, the first in its list (`0x97e7d3`-`0x97e7ec`):
+/// 4096 with a head or a tail quad, 2048 with both. Those past them live on unseen.
+fn drawn_count(def: &ParticleEmitterDef, live: usize) -> usize {
+    let verts = 4 * (usize::from(def.draws_head()) + usize::from(def.draws_tail()));
+    MAX_DRAWN_VERTS
+        .checked_div(verts)
+        .map_or(live, |most| live.min(most))
+}
+
+/// Moves the particles a depth-sorted emitter draws to the front of its list when it has more than
+/// [`drawn_count`]: the farthest ones, by `depth` of the stored position (`0x97e5a0`-`0x97e642`).
+fn farthest_first(
+    def: &ParticleEmitterDef,
+    particles: &mut [Particle],
+    depth: impl Fn(Vec3) -> f32,
+) {
+    let drawn = drawn_count(def, particles.len());
+    if def.depth_sorted() && drawn < particles.len() {
+        particles.select_nth_unstable_by(drawn, |a, b| depth(b.pos).total_cmp(&depth(a.pos)));
+    }
 }
 
 /// Registers the effect lane and the particle systems; emitters come from [`spawn_emitter`].
@@ -1307,6 +1382,68 @@ pub(crate) mod tests {
         );
     }
 
+    /// The stock emitters named here, with their file's lifespan and rate.
+    #[test]
+    fn a_pool_holds_what_the_rate_keeps_alive_and_no_more() {
+        assert_eq!(pool_slots(0.3, 0.0, 250.0, 0.0), 86, "FootstepSprayWater");
+        assert_eq!(pool_slots(3.0, 2.0, 3000.0, 0.0), 17249, "past 1024");
+        assert_eq!(pool_slots(3.0, 0.0, 0.15, 0.0), 0, "less than one slot");
+        assert_eq!(
+            pool_slots(1.0, 1.0, 10.0, 10.0),
+            45,
+            "both variances widen it"
+        );
+        assert_eq!(
+            pool_slots(1.0, 0.0, 20.0, 0.0),
+            22,
+            "1.15 is stored as a float just under it"
+        );
+    }
+
+    #[test]
+    fn an_emitter_draws_4096_particles_or_half_as_many_with_two_quads() {
+        let drawn = |flags, live| {
+            let def = ParticleEmitterDef {
+                flags,
+                ..plain_def()
+            };
+            drawn_count(&def, live)
+        };
+        assert_eq!(drawn(0x20000, 5000), 4096, "the head");
+        assert_eq!(drawn(0x40000, 5000), 4096, "the tail");
+        assert_eq!(drawn(0x60000, 5000), 2048, "both");
+        assert_eq!(drawn(0x20000, 4000), 4000);
+    }
+
+    #[test]
+    fn a_burst_loses_what_finds_no_slot_and_a_pour_goes_on_owing_it() {
+        let mut owed = 250.0;
+        assert_eq!(take_births(true, &mut owed, 86), 86);
+        assert_eq!(owed, 0.0, "the rest of the burst is lost");
+        owed = 250.0;
+        assert_eq!(take_births(true, &mut owed, 0), 0);
+        assert_eq!(owed, 0.0, "all of it in a full pool");
+        owed = 5.5;
+        assert_eq!(take_births(false, &mut owed, 2), 2);
+        assert_eq!(owed, 3.5, "a pour keeps the rest");
+        assert_eq!(take_births(false, &mut owed, 9), 3);
+        assert_eq!(owed, 0.5, "and its fraction");
+    }
+
+    #[test]
+    fn a_childs_pool_is_its_own_slots_per_slot_of_its_parent_and_bounded() {
+        let mut child = ChildEmitter::bare(plain_def());
+        child.pool = 0;
+        child.built_params.lifespan = 1.0;
+        child.built_rate = 10.0;
+        child.grow_pool(5);
+        assert_eq!(child.pool, 55, "11 slots per parent slot");
+        child.grow_pool(2);
+        assert_eq!(child.pool, 55, "it never shrinks");
+        child.grow_pool(100_000);
+        assert_eq!(child.pool, 0x1000);
+    }
+
     /// A continuous emitter drops its owed fraction while disabled.
     #[test]
     fn continuous_emitter_pours_rate_dt() {
@@ -1316,6 +1453,34 @@ pub(crate) mod tests {
         assert!((acc - 6.0).abs() < 1e-4, "30/s × 0.2 s, no burst latch");
         accumulate_emission(false, 30.0, false, 1.0, 0.1, &mut acc, &mut prev);
         assert_eq!(acc, 0.0, "disabled zeroes the owed fraction");
+    }
+
+    /// Emitters attached to a unit all spawn at the identity.
+    #[test]
+    fn emitters_at_one_place_have_seeds_of_their_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        let spawn = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|mut c: Commands| {
+                    spawn_emitter(
+                        &mut c,
+                        &model_emitter(0),
+                        Transform::IDENTITY,
+                        default(),
+                        EmitClock::Pinned,
+                    )
+                })
+                .unwrap()
+                .expect("the emitter spawns")
+        };
+        let seed = |app: &App, e: Entity| app.world().get::<ParticleEmitter>(e).unwrap().rng;
+        let (a, b) = (spawn(&mut app), spawn(&mut app));
+        assert_ne!(seed(&app, a), seed(&app, b), "side by side");
+        let last = seed(&app, b);
+        app.world_mut().despawn(b);
+        let next = spawn(&mut app);
+        assert_ne!(seed(&app, next), last, "one after the other");
     }
 
     /// The follow-delta response: the line through the two authored (speed, fraction) samples,

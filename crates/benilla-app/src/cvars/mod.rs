@@ -1420,6 +1420,10 @@ mod tests {
             d["projectedTextures"] != 0.0,
             benilla_world::view::ProjectedTextures::default().0
         );
+        assert_eq!(
+            d["showfootprints"] != 0.0,
+            crate::footfall::FootfallSwitches::default().prints
+        );
         let terrain = benilla_world::terrain_stream::TerrainOptions::default();
         assert_eq!(d["specular"] != 0.0, terrain.specular);
         assert_eq!(d["shadowLevel"] != 0.0, terrain.low_mip);
@@ -1430,6 +1434,7 @@ mod tests {
         assert_eq!(d["ChatBubbles"] != 0.0, bubbles.all);
         assert_eq!(d["ChatBubblesParty"] != 0.0, bubbles.party);
         assert!(bubbles.all && bubbles.party, "the binary's own pair");
+        assert!(d["ObjectSelectionCircle"] != 0.0 && crate::target::SelectionCircle::default().0);
         let zoom = MinimapZoom::default();
         assert_eq!(d["minimapZoom"], f32::from(zoom.outdoor));
         assert_eq!(d["minimapInsideZoom"], f32::from(zoom.inside));
@@ -1660,6 +1665,10 @@ mod tests {
         assert!(!res::<NameConfig>(&app).has(name_bit::PLAYER_PVP_TITLE));
         apply(&mut app, "UnitNameFriendlyGuardianName", "1");
         assert!(res::<NameConfig>(&app).has(name_bit::FRIENDLY_GUARDIAN));
+        apply(&mut app, "unitHighlights", "0");
+        assert!(!res::<crate::target::UnitHighlights>(&app).0);
+        apply(&mut app, "ObjectSelectionCircle", "0");
+        assert!(!res::<crate::target::SelectionCircle>(&app).0);
         apply(&mut app, "ChatBubbles", "0");
         assert!(!res::<BubbleConfig>(&app).all);
         apply(&mut app, "chatbubblesparty", "0");
@@ -1702,6 +1711,10 @@ mod tests {
         assert!(res::<benilla_world::view::ProjectedTextures>(&app).0);
         apply(&mut app, "projectedTextures", "0");
         assert!(!res::<benilla_world::view::ProjectedTextures>(&app).0);
+        apply(&mut app, "showfootprints", "0");
+        assert!(!res::<crate::footfall::FootfallSwitches>(&app).prints);
+        apply(&mut app, "showfootprints", "1");
+        assert!(res::<crate::footfall::FootfallSwitches>(&app).prints);
         apply(&mut app, "componentTextureLevel", "9");
         assert_eq!(res::<crate::video::ComponentTextureLevel>(&app).level, 9);
         apply(&mut app, "componentCompress", "0");
@@ -2071,6 +2084,7 @@ mod tests {
             })
             .init_resource::<benilla_world::terrain_stream::TerrainOptions>()
             .init_resource::<benilla_world::view::ProjectedTextures>()
+            .init_resource::<crate::footfall::FootfallSwitches>()
             .init_resource::<crate::video::ComponentTextureLevel>()
             .init_resource::<crate::ui_gamma::GammaRows>()
             // A real-shaped device menu: `GetCurrentMultisampleFormat` needs rows to find.
@@ -2087,6 +2101,8 @@ mod tests {
             .init_resource::<ClickConfig>()
             .init_resource::<crate::target::AssistAttack>()
             .init_resource::<crate::target::StopAttackOnTargetChange>()
+            .init_resource::<crate::target::UnitHighlights>()
+            .init_resource::<crate::target::SelectionCircle>()
             .init_resource::<LootConfig>()
             .init_resource::<NameConfig>()
             .init_resource::<ClutterConfig>()

@@ -6,7 +6,6 @@ use std::io::{self, Read};
 use crate::wire::{read_packed_guid, read_u32_le, read_u64_le, read_u8, Vector3d};
 
 use super::client::packed;
-use super::MovementInfo;
 
 /// `SMSG_PLAYER_VEHICLE_DATA`: packed unit guid, `u32` vehicle id, 0 to take its vehicle away.
 pub(super) fn read_player_vehicle_data(r: &mut impl Read) -> io::Result<(u64, u32)> {
@@ -32,27 +31,12 @@ pub fn vehicle_guid(guid: u64) -> Vec<u8> {
     guid.to_le_bytes().to_vec()
 }
 
-/// `CMSG_DISMISS_CONTROLLED_VEHICLE`: the mover's packed guid and its `MovementInfo`
-/// (`0x71ef80`; no counter, as it is not an ack).
-pub fn dismiss_controlled_vehicle(mover: u64, info: &MovementInfo) -> Vec<u8> {
-    let mut body = packed(mover);
-    info.write_body(&mut body);
-    body
-}
-
-/// `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE`: the dismiss body, then the packed guid of the
-/// vehicle holding the wanted seat and the seat (`0x71f0c0`); a guid of 0 with seat `0xff` or 1
-/// asks for the previous or next seat.
-pub fn change_seats_on_controlled_vehicle(
-    mover: u64,
-    info: &MovementInfo,
-    vehicle: u64,
-    seat: u8,
-) -> Vec<u8> {
-    let mut body = dismiss_controlled_vehicle(mover, info);
+/// What `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE` carries past the mover's status (`0x71f16a`): the
+/// packed guid of the vehicle holding the wanted seat and the seat; a guid of 0 with seat `0xff` or
+/// 1 asks for the previous or next seat.
+pub fn seat_tail(body: &mut Vec<u8>, vehicle: u64, seat: u8) {
     body.extend(packed(vehicle));
     body.push(seat);
-    body
 }
 
 /// `CMSG_UPDATE_PROJECTILE_POSITION` (`0x703640`): `u64` caster, `u32` spell, `u8` cast id, the
@@ -82,7 +66,6 @@ fn xyz(b: &[u8]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messages::move_flags as mf;
 
     #[test]
     fn vehicle_data_and_projectile_position_read_their_layouts() {
@@ -107,30 +90,9 @@ mod tests {
     fn the_seat_requests_write_their_layouts() {
         assert_eq!(request_vehicle_switch_seat(0x2a, 3), vec![0x01, 0x2a, 3]);
         assert_eq!(vehicle_guid(0x2a), 0x2au64.to_le_bytes().to_vec());
-        let info = MovementInfo {
-            flags: mf::NONE,
-            timestamp: 1,
-            position: Vector3d {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-            },
-            orientation: 0.0,
-            transport: None,
-            pitch: 0.0,
-            fall_time: 0,
-            jump: None,
-            flags2: 0,
-            spline_elevation: 0.0,
-        };
-        let dismiss = dismiss_controlled_vehicle(0x2a, &info);
-        let change = change_seats_on_controlled_vehicle(0x2a, &info, 0, 0xff);
-        assert_eq!(&change[..dismiss.len()], dismiss.as_slice());
-        assert_eq!(
-            &change[dismiss.len()..],
-            &[0x00, 0xff],
-            "a zero guid packs to its mask"
-        );
+        let mut change = vec![7];
+        seat_tail(&mut change, 0, 0xff);
+        assert_eq!(change, [7, 0x00, 0xff], "a zero guid packs to its mask");
         let p = update_projectile_position(
             0x2a,
             100,

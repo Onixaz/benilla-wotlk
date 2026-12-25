@@ -382,7 +382,7 @@ fn combat_sounds(
         );
     }
 
-    // `$CSS`: the miss whoosh on bus 0, or `WeaponSwingSounds2` on bus 6 (cap 2).
+    // `$CSS`: the miss whoosh on bus 0, or `WeaponSwingSounds2` on bus 10 (cap 2).
     for ev in events.read() {
         if ev.ident != *b"$CSS" {
             continue;
@@ -621,7 +621,7 @@ fn combat_sounds(
                     .and_then(|d| voices.0.for_display(d))
                     .map(|v| v.injury[if crushing { 2 } else { usize::from(crit) }])
                     .unwrap_or(0);
-                // Your own wounds take bus 8 (cap 1), everyone else's bus 7 (cap 2).
+                // Your own wounds take bus 12 (cap 1), everyone else's bus 11 (cap 2).
                 let bus = if victim_is_you {
                     Bus::SELF_INJURY
                 } else {

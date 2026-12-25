@@ -10,6 +10,7 @@ use crate::liquid::{self, GroupLiquid, LIQUID};
 use crate::math::{Bounds, Facet, Matrix, Plane, Vec3};
 use crate::matrix::{self, IDENTITY};
 use crate::object::{self, Entity, ObjectLayer, OBJECTS};
+use crate::portal::Portals;
 use crate::sse::rsqrtss;
 use crate::visited::Visited;
 use crate::x87::store;
@@ -24,8 +25,9 @@ const DEG_TO_RAD: f32 = f32::from_bits(0x3c8e_fa35);
 const PI: f32 = f32::from_bits(0x4049_0fdb);
 /// `0.5` (`0x9e2ec4`).
 const HALF: f32 = 0.5;
-/// A def flag: the placement answers no query (`def+0xc`).
-const DEF_HIDDEN: u32 = 0x100;
+/// A def flag: not solid, so the def answers no query (`def+0xc`, set by `0x7801a0`). It is another
+/// flag than hidden ([`crate::floor::DEF_UNDRAWN`]).
+pub const DEF_NOT_SOLID: u32 = 0x100;
 /// A def flag: the root is read and the groups are linked (`0x7b5d00`).
 const DEF_PREPARED: u32 = 0x80;
 /// A group flag (`group+0x30`, the MOGP flags) whose group the face query skips.
@@ -35,9 +37,9 @@ const FACE_MET: u8 = 0x80;
 /// The most faces one group query tests (`0xd2dbf8` against `0x2000`).
 const MAX_TESTED: usize = 0x2000;
 /// A BSP node's leaf flag.
-const LEAF: u16 = 4;
+pub(crate) const LEAF: u16 = 4;
 /// A BSP child slot without a child.
-const NO_CHILD: u16 = 0xffff;
+pub(crate) const NO_CHILD: u16 = 0xffff;
 /// The most faces a node may hold for its cached digest (`0x79aed4`).
 const DIGEST_FACES: usize = 300;
 /// The most distinct vertices a digest may hold (`0x79af5d`).
@@ -76,10 +78,15 @@ pub struct Group {
     pub indices: Vec<u16>,
     /// The MOPY flags, one a face (`group+0xdc`).
     pub face_flags: Vec<u8>,
+    /// The MOPY materials, one a face (its second byte).
+    pub face_materials: Vec<u8>,
     /// MOBN.
     pub nodes: Vec<BspNode>,
     /// MOBR, the leaves' face lists.
     pub refs: Vec<u16>,
+    /// The group's run of the root's portal references, first and count (`group+0x50`, `+0x54` of
+    /// `0x7af520`).
+    pub portal_refs: (u16, u16),
     /// MLIQ, as the group's read keeps it; `None` for a group without one.
     pub liquid: Option<GroupLiquid>,
 }
@@ -93,6 +100,10 @@ pub struct Model {
     pub group_bounds: Vec<Bounds>,
     /// The MOGI flags, one a group, which the object links read (`0x7ae7b0`).
     pub group_flags: Vec<u32>,
+    /// The MOMT ground types, one a material: a `TerrainType` id (`mapObj+0x160`, `+0x20`).
+    pub ground_types: Vec<u32>,
+    /// The portals between the groups.
+    pub portals: Portals,
     /// The root is read (`mapObj+0x1e0`).
     pub loaded: bool,
     /// Each group's file, `None` while it is not read (`mapObj+0x1f8`, bit 0 of `group+0x198`).
@@ -309,7 +320,7 @@ pub fn map_object_facets(
         }
     }
     for def in defs {
-        if def.flags & DEF_HIDDEN != 0 {
+        if def.flags & DEF_NOT_SOLID != 0 {
             continue;
         }
         let Some(model) = &def.model else { continue };
@@ -846,6 +857,7 @@ mod tests {
             ],
             indices: vec![0, 1, 2, 0, 2, 3],
             face_flags: vec![0, 0],
+            face_materials: vec![0, 0],
             nodes: vec![BspNode {
                 flags: LEAF,
                 neg: NO_CHILD,
@@ -855,7 +867,7 @@ mod tests {
                 dist: 0.0,
             }],
             refs: vec![0, 1],
-            liquid: None,
+            ..Group::default()
         }
     }
 
@@ -891,6 +903,8 @@ mod tests {
             bounds: b,
             group_bounds: vec![b],
             group_flags: vec![0],
+            ground_types: Vec::new(),
+            portals: Portals::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };
@@ -1021,6 +1035,8 @@ mod tests {
             bounds: g.bounds,
             group_bounds: vec![g.bounds],
             group_flags: vec![0],
+            ground_types: Vec::new(),
+            portals: Portals::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };
@@ -1150,6 +1166,8 @@ mod tests {
             bounds: Bounds::new(Vec3::default(), Vec3::new(1.0, 1.0, 1.0)),
             group_bounds: vec![Bounds::new(Vec3::default(), Vec3::new(1.0, 1.0, 1.0))],
             group_flags: vec![0],
+            ground_types: Vec::new(),
+            portals: Portals::default(),
             loaded: true,
             groups: vec![None],
         }));

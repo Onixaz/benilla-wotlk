@@ -1,0 +1,634 @@
+//! What a unit stands on, by the ray its link casts down (`0x7c2a70`): the `TerrainType` id of the
+//! WMO face under it, or that the ground answers. A unit keeps the answer at `+0xa40`, which its
+//! footprints (`0x723b61`), footstep spray (`0x723ce6`), footstep sound (`0x7472e8`) and death thud
+//! (`0x74666f`) read.
+//!
+//! The ray meets every WMO of the map's list (`0x7c27b7`), a game object's too, by the faces of its
+//! render and detail geometry, and the portals of a room (`0x7af520`): an opening is as near as the
+//! ground has to come under a unit, whatever floor lies beyond it.
+
+use std::sync::Arc;
+
+use crate::math::{Bounds, Vec3};
+use crate::matrix;
+use crate::portal::{self, Portals};
+use crate::wmo::{BspNode, Group, Model, PlacedWmo, LEAF, NO_CHILD};
+
+/// How far over the unit's link point the ray starts (`0x9e3004`).
+const LIFT: f32 = 0.1;
+/// How far the ray reaches under that point, and over it when nothing is under it (`0x9ea080`).
+const REACH: f32 = 1000.0;
+/// The share of the ray's length at which a face still counts (`0xa40314`).
+const LONGEST: f32 = 1.05;
+/// A def flag: hidden, which no ray meets (`def+0xc`, `0x7c27d1`) and nothing links into (`0x7c2c25`).
+pub const DEF_UNDRAWN: u32 = 0x20;
+/// A def flag: placed by a matrix, as a transport's is (`0x7b64fc`).
+pub const DEF_MOVED: u32 = 0x400;
+/// How far past the nearest face a portal still takes its place, as a share of the ray
+/// (`0x9e8cd0`).
+const PORTAL_TIE: f32 = 1.0e-4;
+/// The MOGI flags of a group the ray passes (`0x7c2664`).
+const GROUP_PASSED: u32 = 0x41_0080;
+/// The MOGI flag of an outdoor group (`0x7c268c`).
+const GROUP_OUTDOOR: u32 = 0x8;
+/// The MOPY flags of a face the ray passes, besides one it has met (`0x7c78ca`).
+const FACE_PASSED: u8 = 0x02;
+/// The MOPY flag of a face that is drawn (`0x7c667c`).
+const FACE_RENDERED: u8 = 0x20;
+/// The MOPY flag of a face that only collides, read where that one is clear (`0x7c66b8`).
+const FACE_COLLIDES: u8 = 0x08;
+/// The MOPY flag of a detail face, read where both are clear (`0x7c66e4`).
+const FACE_DETAIL: u8 = 0x04;
+
+/// What is under a unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Floor {
+    /// No WMO, or the ground over it: the chunk's terrain type answers (`0x7a0530`).
+    Ground,
+    /// A WMO: the `TerrainType` id of the face's material (`0x7b39b0`), or `None`, the reference's
+    /// -1, where only a collision face is under the unit.
+    Wmo(Option<u32>),
+}
+
+/// The nearest faces in one kind of def, as shares of the ray.
+#[derive(Clone, Copy)]
+struct Nearest {
+    /// The nearest face of any kind or portal, which is compared with the ground.
+    any: Option<f32>,
+    /// The nearest face that has a material, and that material's terrain type.
+    drawn: Option<(f32, Option<u32>)>,
+}
+
+impl Nearest {
+    /// What is compared with the ground: a detail face where nothing else is met (`0x7c2817`).
+    fn near(&self) -> Option<f32> {
+        self.any.or(self.drawn.map(|(t, _)| t))
+    }
+}
+
+const NOTHING: Nearest = Nearest {
+    any: None,
+    drawn: None,
+};
+
+/// What is under a unit whose link point is `at`, with the ground at `ground` below or above it.
+pub fn under(defs: &[Arc<PlacedWmo>], at: Vec3, ground: Option<f32>) -> Floor {
+    let from = Vec3::new(at.x, at.y, at.z + LIFT);
+    // Ground over the ray's start is none (`0x7c2953`).
+    let ground = ground.map(|z| (from.z - z) / REACH).filter(|t| *t >= 0.0);
+    let mut hits = cast(defs, from, Vec3::new(at.x, at.y, at.z - REACH));
+    if ground.is_none() && hits.iter().all(|h| h.near().is_none()) {
+        // `0x7c29a0`: the point itself, upward.
+        hits = cast(defs, at, Vec3::new(at.x, at.y, at.z + REACH));
+    }
+    // A moved def answers before a placed one, whichever is nearer (`0x7c2a44`).
+    for h in hits {
+        if h.near().is_some_and(|t| ground.is_none_or(|g| g >= t)) {
+            return Floor::Wmo(h.drawn.and_then(|(_, kind)| kind));
+        }
+    }
+    Floor::Ground
+}
+
+/// The nearest faces on the way from `from` to `to` (`0x7c2700`), of the moved defs, then of the
+/// others.
+fn cast(defs: &[Arc<PlacedWmo>], from: Vec3, to: Vec3) -> [Nearest; 2] {
+    let mut hits = [NOTHING; 2];
+    for def in defs {
+        let Some(model) = def.model.as_deref() else {
+            continue;
+        };
+        if def.flags & DEF_UNDRAWN != 0 || !crosses(&def.bounds, from, to) {
+            continue;
+        }
+        let moved = def.flags & DEF_MOVED != 0;
+        let ray = Ray::new(
+            matrix::transform(from, &def.inverse),
+            matrix::transform(to, &def.inverse),
+        );
+        let hit = &mut hits[usize::from(!moved)];
+        for (i, group) in model.groups.iter().enumerate() {
+            let (Some(group), Some(bounds)) = (group, model.group_bounds.get(i)) else {
+                continue;
+            };
+            let flags = model.group_flags.get(i).copied().unwrap_or(0);
+            if flags & GROUP_PASSED != 0 || !crosses(bounds, ray.from, ray.to) {
+                continue;
+            }
+            // An interior, and any group of a moved def, answers only from inside its box.
+            if (moved || flags & GROUP_OUTDOOR == 0) && !holds(bounds, ray.from) {
+                continue;
+            }
+            ray.meet(model, group, 0, hit);
+            if flags & GROUP_OUTDOOR == 0 {
+                ray.meet_portals(model, group, hit);
+            }
+        }
+    }
+    hits
+}
+
+/// A ray in a def's space.
+struct Ray {
+    from: Vec3,
+    to: Vec3,
+}
+
+impl Ray {
+    fn new(from: Vec3, to: Vec3) -> Self {
+        Self { from, to }
+    }
+
+    /// The faces of `group` under the BSP node `node` (`0x7ca600`), the side the ray starts on
+    /// first, as a later face wins a tie.
+    fn meet(&self, model: &Model, group: &Group, node: usize, hit: &mut Nearest) {
+        let Some(n) = group.nodes.get(node) else {
+            return;
+        };
+        if n.flags & LEAF != 0 {
+            let start = n.start as usize;
+            for &face in group.refs.iter().skip(start).take(usize::from(n.count)) {
+                self.meet_face(model, group, usize::from(face), hit);
+            }
+            return;
+        }
+        let (a, b) = (axis(self.from, n), axis(self.to, n));
+        // As the reference's, wide enough for a face that lies in the plane.
+        const SLACK: f32 = 0.01;
+        let above = (n.pos, a.max(b) >= n.dist - SLACK);
+        let below = (n.neg, a.min(b) <= n.dist + SLACK);
+        let order = if a >= n.dist {
+            [above, below]
+        } else {
+            [below, above]
+        };
+        for (child, reached) in order {
+            // A child always follows its parent in the file, so a bad file cannot loop.
+            if reached && child != NO_CHILD && usize::from(child) > node {
+                self.meet(model, group, usize::from(child), hit);
+            }
+        }
+    }
+
+    /// One face (`0x7c6600`): either side of it stops the ray.
+    fn meet_face(&self, model: &Model, group: &Group, face: usize, hit: &mut Nearest) {
+        let Some(&flags) = group.face_flags.get(face) else {
+            return;
+        };
+        if flags & FACE_PASSED != 0 || flags & (FACE_RENDERED | FACE_COLLIDES | FACE_DETAIL) == 0 {
+            return;
+        }
+        let corner = |i: usize| {
+            let v = *group.indices.get(face * 3 + i)?;
+            group.vertices.get(usize::from(v)).copied()
+        };
+        let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) else {
+            return;
+        };
+        let Some(t) = self.crossing([a, b, c]) else {
+            return;
+        };
+        // A detail face alone is no floor of its own to compare with the ground (`0x7c66e4`).
+        if flags & (FACE_RENDERED | FACE_COLLIDES) != 0 && hit.any.is_none_or(|n| t <= n) {
+            hit.any = Some(t);
+        }
+        // A collision face gives no material, one flagged detail as well included (`0x7c66b8`).
+        let has_material =
+            flags & FACE_RENDERED != 0 || flags & (FACE_COLLIDES | FACE_DETAIL) == FACE_DETAIL;
+        if has_material && hit.drawn.is_none_or(|(n, _)| t <= n) {
+            let kind = group
+                .face_materials
+                .get(face)
+                .and_then(|m| model.ground_types.get(usize::from(*m)));
+            hit.drawn = Some((t, kind.copied()));
+        }
+    }
+
+    /// The portals of a room (`0x7c1e8a`): the nearest crossed takes the nearest face's place, unless
+    /// it lies past it by [`PORTAL_TIE`]. The floor's material stays (`0x7c1ef0`), so an opening with
+    /// a floor beyond it answers with that floor, and one without with no material.
+    fn meet_portals(&self, model: &Model, group: &Group, hit: &mut Nearest) {
+        let Portals { all, refs } = &model.portals;
+        let (start, count) = group.portal_refs;
+        let dir = sub(self.to, self.from);
+        let length = dot(dir, dir).sqrt();
+        let dir = [dir.x / length, dir.y / length, dir.z / length];
+        let from = [self.from.x, self.from.y, self.from.z];
+        let nearest = refs
+            .iter()
+            .skip(usize::from(start))
+            .take(usize::from(count))
+            // Its other side has to be read (`0x7af613`).
+            .filter(|r| matches!(model.groups.get(usize::from(r.group)), Some(Some(_))))
+            .filter_map(|r| all.get(usize::from(r.portal)))
+            .filter_map(|p| portal::crossing(p.plane, &p.corners, from, dir, portal::SNAP))
+            .map(|yards| yards / length)
+            .filter(|t| *t <= LONGEST)
+            .min_by(f32::total_cmp);
+        if let Some(t) = nearest {
+            if t - hit.any.unwrap_or(LONGEST) < PORTAL_TIE {
+                hit.any = Some(t);
+            }
+        }
+    }
+
+    /// Where the ray crosses a triangle, as a share of its length (`0x983490`).
+    fn crossing(&self, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+        /// The slack at a triangle's edges (`0xa32f78`, passed at `0x7c6670` and `0x7c6b56`).
+        const EDGE: f32 = 0.002;
+        let (dir, e1, e2) = (sub(self.to, self.from), sub(b, a), sub(c, a));
+        let p = cross(dir, e2);
+        let det = dot(e1, p);
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let s = sub(self.from, a);
+        let u = dot(s, p) / det;
+        let q = cross(s, e1);
+        let v = dot(dir, q) / det;
+        let t = dot(e2, q) / det;
+        (u >= -EDGE && v >= -EDGE && u + v <= 1.0 + EDGE && (0.0..=LONGEST).contains(&t))
+            .then_some(t)
+    }
+}
+
+fn axis(p: Vec3, n: &BspNode) -> f32 {
+    [p.x, p.y, p.z][usize::from(n.flags & 3).min(2)]
+}
+
+fn sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+fn dot(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
+}
+
+fn sides(b: &Bounds, p: Vec3) -> [(f32, f32, f32); 3] {
+    [
+        (b.min.x, b.max.x, p.x),
+        (b.min.y, b.max.y, p.y),
+        (b.min.z, b.max.z, p.z),
+    ]
+}
+
+/// Whether a box holds a point (`0x75b5b0`).
+fn holds(b: &Bounds, p: Vec3) -> bool {
+    sides(b, p).iter().all(|(lo, hi, p)| lo <= p && p <= hi)
+}
+
+/// Whether the way from `from` to `to` meets a box (`0x7f9480`).
+fn crosses(b: &Bounds, from: Vec3, to: Vec3) -> bool {
+    let (mut near, mut far) = (0.0f32, 1.0f32);
+    for ((lo, hi, a), (_, _, z)) in sides(b, from).into_iter().zip(sides(b, to)) {
+        let d = z - a;
+        if d == 0.0 {
+            if a < lo || a > hi {
+                return false;
+            }
+            continue;
+        }
+        let (s, e) = ((lo - a) / d, (hi - a) / d);
+        near = near.max(s.min(e));
+        far = far.min(s.max(e));
+    }
+    near <= far
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::portal::{Portal, PortalRef};
+    use crate::wmo::Placement;
+
+    /// The flags of a face that is drawn and stood on.
+    const SOLID: u8 = 0x20;
+    const OUTDOOR: u32 = GROUP_OUTDOOR;
+
+    /// A square floor of `flags` faces, 10 yards each way at `z`, whose material is `material`.
+    fn floor(z: f32, flags: u8, material: u8) -> Group {
+        let corner = |x, y| Vec3::new(x, y, z);
+        Group {
+            vertices: vec![
+                corner(-10.0, -10.0),
+                corner(10.0, -10.0),
+                corner(10.0, 10.0),
+                corner(-10.0, 10.0),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            face_flags: vec![flags; 2],
+            face_materials: vec![material; 2],
+            nodes: vec![BspNode {
+                flags: LEAF,
+                neg: NO_CHILD,
+                pos: NO_CHILD,
+                count: 2,
+                start: 0,
+                dist: 0.0,
+            }],
+            refs: vec![0, 1],
+            ..Group::default()
+        }
+    }
+
+    /// A WMO of the groups with their MOGI flags, whose materials 0 and 1 are of terrain types 7
+    /// and 9; each group's box reaches 5 yards over its floor.
+    fn wmo(groups: Vec<(u32, Group)>) -> PlacedWmo {
+        let reach =
+            |lo: f32, hi: f32| Bounds::new(Vec3::new(-10.0, -10.0, lo), Vec3::new(10.0, 10.0, hi));
+        let model = Model {
+            bounds: reach(-500.0, 500.0),
+            group_bounds: groups
+                .iter()
+                .map(|(_, g)| reach(g.vertices[0].z, g.vertices[0].z + 5.0))
+                .collect(),
+            group_flags: groups.iter().map(|(f, _)| *f).collect(),
+            ground_types: vec![7, 9],
+            portals: Portals::default(),
+            loaded: true,
+            groups: groups.into_iter().map(|(_, g)| Some(Arc::new(g))).collect(),
+        };
+        let mut def = PlacedWmo::new(&Placement::default(), Vec3::default());
+        def.prepare(Arc::new(model));
+        def
+    }
+
+    /// What is under a unit linked at `z`, over ground at `ground`.
+    fn at(defs: Vec<PlacedWmo>, z: f32, ground: Option<f32>) -> Floor {
+        let defs: Vec<_> = defs.into_iter().map(Arc::new).collect();
+        under(&defs, Vec3::new(1.0, 2.0, z), ground)
+    }
+
+    #[test]
+    fn a_floor_answers_with_its_faces_material() {
+        for group in [0, OUTDOOR] {
+            for (material, kind) in [(0, Some(7)), (1, Some(9)), (0xff, None)] {
+                let def = wmo(vec![(group, floor(0.0, SOLID, material))]);
+                assert_eq!(at(vec![def], 1.0, Some(-3.0)), Floor::Wmo(kind));
+            }
+        }
+        assert_eq!(at(vec![], 1.0, Some(-3.0)), Floor::Ground);
+    }
+
+    #[test]
+    fn the_nearer_of_floor_and_ground_answers() {
+        let def = || vec![wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))])];
+        assert_eq!(at(def(), 1.0, Some(0.5)), Floor::Ground);
+        assert_eq!(at(def(), 1.0, Some(-0.5)), Floor::Wmo(Some(7)));
+        // Ground over the unit is none, as in a cellar.
+        assert_eq!(at(def(), 1.0, Some(30.0)), Floor::Wmo(Some(7)));
+        // Two floors: the upper one.
+        let two = wmo(vec![
+            (OUTDOOR, floor(-2.0, SOLID, 0)),
+            (OUTDOOR, floor(0.0, SOLID, 1)),
+        ]);
+        assert_eq!(at(vec![two], 1.0, None), Floor::Wmo(Some(9)));
+    }
+
+    #[test]
+    fn a_passed_group_and_a_hidden_def_answer_nothing() {
+        for flag in [0x80, 0x1_0000, 0x40_0000] {
+            let def = wmo(vec![(OUTDOOR | flag, floor(0.0, SOLID, 0))]);
+            assert_eq!(at(vec![def], 1.0, Some(-3.0)), Floor::Ground, "{flag:#x}");
+        }
+        let mut def = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+        def.flags |= DEF_UNDRAWN;
+        assert_eq!(at(vec![def], 1.0, Some(-3.0)), Floor::Ground);
+    }
+
+    #[test]
+    fn a_room_answers_only_a_unit_in_its_box() {
+        // The group's box ends 5 yards over its floor.
+        for (group, moved, answers) in [
+            (OUTDOOR, false, true),
+            (0, false, false),
+            (OUTDOOR, true, false),
+        ] {
+            let mut def = wmo(vec![(group, floor(0.0, SOLID, 0))]);
+            def.flags |= if moved { DEF_MOVED } else { 0 };
+            let floor = at(vec![def], 8.0, Some(-3.0));
+            assert_eq!(floor == Floor::Wmo(Some(7)), answers, "{group} {moved}");
+        }
+    }
+
+    #[test]
+    fn a_ship_answers_before_the_building_under_or_over_its_deck() {
+        for building in [-1.0, 0.5] {
+            let mut ship = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+            ship.flags |= DEF_MOVED;
+            let placed = wmo(vec![(OUTDOOR, floor(building, SOLID, 1))]);
+            assert_eq!(at(vec![placed, ship], 1.0, None), Floor::Wmo(Some(7)));
+        }
+    }
+
+    #[test]
+    fn a_face_answers_by_its_flags() {
+        let on = |flags| {
+            at(
+                vec![wmo(vec![(OUTDOOR, floor(0.0, flags, 0))])],
+                1.0,
+                Some(-3.0),
+            )
+        };
+        assert_eq!(on(SOLID), Floor::Wmo(Some(7)));
+        assert_eq!(on(0x04), Floor::Wmo(Some(7)), "detail");
+        assert_eq!(on(FACE_COLLIDES), Floor::Wmo(None), "collision alone");
+        assert_eq!(on(SOLID | FACE_PASSED), Floor::Ground);
+        assert_eq!(on(0), Floor::Ground);
+    }
+
+    #[test]
+    fn a_collision_face_flagged_detail_gives_no_material() {
+        let both = FACE_COLLIDES | FACE_DETAIL;
+        let over = |z: f32, flags| {
+            wmo(vec![
+                (OUTDOOR, floor(z, flags, 0)),
+                (OUTDOOR, floor(z - 0.1, SOLID, 1)),
+            ])
+        };
+        // It is the nearest face, and the floor under it has the material.
+        assert_eq!(
+            at(vec![over(0.0, both)], 1.0, Some(-0.05)),
+            Floor::Wmo(Some(9))
+        );
+        let alone = wmo(vec![(OUTDOOR, floor(0.0, both, 0))]);
+        assert_eq!(at(vec![alone], 1.0, Some(-3.0)), Floor::Wmo(None));
+        // Without the collision flag, or with the drawn one, which is read first, it answers.
+        for flags in [FACE_DETAIL, SOLID | both] {
+            assert_eq!(
+                at(vec![over(0.0, flags)], 1.0, None),
+                Floor::Wmo(Some(7)),
+                "{flags:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_floor_reaches_a_little_past_its_edge() {
+        // Wider boxes than the 20 yard floor, so only the faces' edges decide.
+        let wide = || {
+            let mut def = wmo(vec![(OUTDOOR, floor(0.0, SOLID, 0))]);
+            let mut model = Model::clone(def.model.as_deref().unwrap());
+            for b in model.group_bounds.iter_mut().chain([&mut model.bounds]) {
+                (b.min.x, b.min.y, b.max.x, b.max.y) = (-12.0, -12.0, 12.0, 12.0);
+            }
+            def.prepare(Arc::new(model));
+            Arc::new(def)
+        };
+        for (past, answers) in [(0.01, Floor::Wmo(Some(7))), (0.2, Floor::Ground)] {
+            let far = 10.0 + past;
+            for (x, y) in [(far, 2.0), (-far, 2.0), (2.0, far), (2.0, -far)] {
+                let floor = under(&[wide()], Vec3::new(x, y, 1.0), Some(-3.0));
+                assert_eq!(floor, answers, "{x} {y}");
+            }
+        }
+    }
+
+    /// A room whose floor of `flags` faces is at 0, with a second room behind the portal.
+    fn room_with(group: u32, flags: u8, plane: [f32; 4], corners: Vec<[f32; 3]>) -> PlacedWmo {
+        let mut room = floor(0.0, flags, 0);
+        room.portal_refs = (1, 1);
+        let mut def = wmo(vec![(group, room), (OUTDOOR | 0x80, floor(0.0, SOLID, 1))]);
+        let mut model = Model::clone(def.model.as_deref().unwrap());
+        model.portals = Portals {
+            all: vec![Portal { plane, corners }],
+            // The first is another group's.
+            refs: vec![
+                PortalRef {
+                    portal: 9,
+                    group: 0,
+                },
+                PortalRef {
+                    portal: 0,
+                    group: 1,
+                },
+            ],
+        };
+        def.model = Some(Arc::new(model));
+        def
+    }
+
+    /// That room with a level opening at `z`, 5 yards each way.
+    fn opening(group: u32, flags: u8, z: f32) -> PlacedWmo {
+        let corners = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
+        let corners = corners.map(|(x, y)| [x, y, z]).to_vec();
+        room_with(group, flags, [0.0, 0.0, 1.0, -z], corners)
+    }
+
+    #[test]
+    fn an_opening_over_the_ground_answers_with_the_floor_beyond_it() {
+        // The ground lies between the opening and the floor.
+        let (z, ground) = (3.0, Some(1.0));
+        assert_eq!(
+            at(vec![opening(0, SOLID, 2.0)], z, ground),
+            Floor::Wmo(Some(7))
+        );
+        assert_eq!(
+            at(vec![opening(0, 0, 2.0)], z, ground),
+            Floor::Wmo(None),
+            "no floor"
+        );
+        assert_eq!(
+            at(vec![opening(0, SOLID, 0.5)], z, ground),
+            Floor::Ground,
+            "under it"
+        );
+        assert_eq!(
+            at(vec![opening(0, SOLID, 4.0)], z, ground),
+            Floor::Ground,
+            "over the unit"
+        );
+        assert_eq!(
+            at(vec![opening(OUTDOOR, SOLID, 2.0)], z, ground),
+            Floor::Ground,
+            "outdoors"
+        );
+        // Beside the opening, and with the room behind it not read.
+        let beside = under(
+            &[Arc::new(opening(0, SOLID, 2.0))],
+            Vec3::new(7.0, 2.0, z),
+            ground,
+        );
+        assert_eq!(beside, Floor::Ground);
+        let mut unread = opening(0, SOLID, 2.0);
+        let mut model = Model::clone(unread.model.as_deref().unwrap());
+        model.groups[1] = None;
+        unread.model = Some(Arc::new(model));
+        assert_eq!(at(vec![unread], z, ground), Floor::Ground);
+    }
+
+    #[test]
+    fn an_opening_just_past_a_floor_takes_its_place() {
+        // A tenth of a yard is the window; the ground lies between the floor and the opening.
+        for (z, answers) in [(-0.05, Floor::Ground), (-0.2, Floor::Wmo(Some(7)))] {
+            assert_eq!(
+                at(vec![opening(0, SOLID, z)], 1.0, Some(-0.02)),
+                answers,
+                "{z}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_unit_in_a_doorway_stands_on_the_rooms_floor() {
+        // The ground covers the room's floor at the door, whose plane is `off` yards from the unit
+        // in the def's space, half a turn from the map's (`0x7bf460`).
+        let def = wmo(vec![(0, floor(0.0, SOLID, 0))]);
+        let unit = matrix::transform(Vec3::new(1.0, 2.0, 1.0), &def.inverse);
+        assert!((unit.x + 1.0).abs() < 1e-5 && (unit.y + 2.0).abs() < 1e-5);
+        let door = |off: f32| {
+            let x = unit.x + off;
+            let corners = [(-5.0, 0.0), (5.0, 0.0), (5.0, 4.0), (-5.0, 4.0)];
+            room_with(
+                0,
+                SOLID,
+                [1.0, 0.0, 0.0, -x],
+                corners.map(|(y, z)| [x, y, z]).to_vec(),
+            )
+        };
+        for (off, answers) in [
+            (0.05, Floor::Wmo(Some(7))),
+            (-0.05, Floor::Wmo(Some(7))),
+            (0.2, Floor::Ground),
+            (-0.2, Floor::Ground),
+        ] {
+            assert_eq!(at(vec![door(off)], 1.0, Some(0.2)), answers, "{off}");
+        }
+        // A level opening this close over the ray's start, 0.1 yards over the unit, too.
+        for (z, answers) in [(1.15, Floor::Wmo(Some(7))), (1.3, Floor::Ground)] {
+            assert_eq!(
+                at(vec![opening(0, SOLID, z)], 1.0, Some(0.2)),
+                answers,
+                "{z}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_detail_face_under_a_unit_keeps_the_ray_from_turning_up() {
+        let two = wmo(vec![
+            (OUTDOOR, floor(0.0, 0x04, 0)),
+            (OUTDOOR, floor(4.0, SOLID, 1)),
+        ]);
+        assert_eq!(at(vec![two], 1.0, None), Floor::Wmo(Some(7)));
+    }
+
+    #[test]
+    fn a_unit_with_nothing_under_it_answers_with_what_is_over_it() {
+        // Its box reaches 5 yards over its floor, so an outdoor group.
+        let def = || vec![wmo(vec![(OUTDOOR, floor(4.0, SOLID, 0))])];
+        assert_eq!(at(def(), 1.0, None), Floor::Wmo(Some(7)));
+        assert_eq!(at(def(), 1.0, Some(-3.0)), Floor::Ground);
+        // Further than the ray reaches either way.
+        assert_eq!(at(def(), 1060.0, None), Floor::Ground);
+        assert_eq!(at(def(), -1060.0, None), Floor::Ground);
+    }
+}

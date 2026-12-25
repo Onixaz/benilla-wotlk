@@ -1821,6 +1821,7 @@ fn a_server_path_stops_a_held_key_and_its_done_starts_it_again() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 7,
             path: vec![start, end],
@@ -1880,6 +1881,7 @@ fn a_server_path_runs_at_the_idles_clock_read() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 7,
             path: vec![start, end],
@@ -1948,6 +1950,7 @@ fn a_path_in_the_setters_poll_skips_the_hand_over() {
                     guid: ME,
                     transport,
                     seat: if transport.is_some() { 0 } else { -1 },
+                    exit_voluntary: false,
                     start,
                     spline_id: 9,
                     path: vec![start, end],
@@ -2273,15 +2276,21 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
         cam_yaw(world),
         world.resource::<crate::player::Player>().facing(),
     );
-    let now = crate::async_clock::now(world);
+    // The wobble reads the running clock itself, so its read lies between these two.
+    let before = crate::async_clock::now(world);
     crate::script_calls::in_call_step(world, crate::player::wobble_mover);
+    let after = crate::async_clock::now(world);
     let p = world.resource::<crate::player::Player>();
     let pitch = p.mover_pitch();
     let [(t0, MoveEvent::Facing(facing)), (t1, MoveEvent::Pitch(set))] = p.driven.queue.timed()[..]
     else {
         panic!("a facing then a pitch: {:?}", p.driven.queue.timed());
     };
-    assert_eq!((t0, t1, set), (now, now, pitch));
+    assert_eq!((t0, set), (t1, pitch), "both sets carry the one read");
+    assert!(
+        (before..=after).contains(&t0),
+        "the read is the wobble's own: {t0} in {before}..={after}"
+    );
     assert_ne!(facing, facing_before, "the wobble veers");
     assert_eq!(
         p.facing(),
@@ -2301,7 +2310,7 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
     let p = rig.app.world().resource::<crate::player::Player>();
     let left: Vec<_> = p.driven.queue.timed();
     assert!(
-        left.iter().all(|(t, _)| *t != now),
+        left.iter().all(|(t, _)| *t != t0),
         "the movement idle ran both: {left:?}"
     );
     assert!(veer.abs() > 1e-6, "the set turned the body");
@@ -2508,6 +2517,7 @@ fn a_look_turn_under_a_server_path_leaves_the_body_alone() {
             guid: ME,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: 7,
             path: vec![start, end],

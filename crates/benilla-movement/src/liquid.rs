@@ -706,6 +706,8 @@ mod tests {
             bounds: b,
             group_bounds: vec![b],
             group_flags: vec![0],
+            ground_types: Vec::new(),
+            portals: Default::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
         };

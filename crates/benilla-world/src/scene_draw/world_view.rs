@@ -137,7 +137,7 @@ pub(super) fn fill_world_views(
         let mut mask = judged.views;
         if judged.building {
             if let (Some(frame), Ok(of)) = (&frame, buildings.get(entity)) {
-                match judge.verdict(&mut groups, frame, of) {
+                match judge.verdict(&mut groups, frame, of.instance, &of.groups) {
                     Some(true) => mask = frusta.all(),
                     Some(false) => mask = 0,
                     None => {}

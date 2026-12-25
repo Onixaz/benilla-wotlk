@@ -198,6 +198,33 @@ fn a_queued_move_stamps_at_its_fire_as_its_event_says() {
     assert!(taken(RelayVerb::Heartbeat, -5.0, 100), "a due heartbeat");
 }
 
+/// A flush of the queue (`0x6ed7e0`) tells each verb's own event (`0x6ed70a`), a pose none
+/// (`0x6ed15a`), then the halt's stops (`0x6ed871`).
+#[test]
+fn a_flushed_queue_stamps_its_events_and_its_halt() {
+    use move_flags::{FORWARD, STRAFE_LEFT};
+    for (flags, verb, stamps) in [
+        (FORWARD, RelayVerb::Pose, false),
+        (FORWARD, RelayVerb::RunMode, false),
+        (FORWARD, RelayVerb::Teleport, true),
+        (FORWARD, RelayVerb::Value(Some(SpeedKind::Run)), true),
+        (STRAFE_LEFT, RelayVerb::Pose, true),
+    ] {
+        let (mut app, _, mob) = world();
+        let world = app.world_mut();
+        for verb in [RelayVerb::Pose, verb] {
+            let mut ev = relay(MOB, verb);
+            if let SessionEvent::UnitMove { flags: f, .. } = &mut ev {
+                *f = flags;
+            }
+            crate::net::handlers::dispatch(world, vec![ev]);
+        }
+        let before = cue(world, mob);
+        crate::net::flush_relay(world, mob, false);
+        assert_eq!(cue(world, mob) != before, stamps, "{verb:?} {flags:?}");
+    }
+}
+
 /// The update mirrors the speed a watched unit's flags move it at (`0x987570`) beside its current
 /// one.
 #[test]
@@ -316,6 +343,7 @@ fn a_monster_move_stamps_the_repick_cue_and_an_unknown_guid_does_not() {
             guid,
             transport: None,
             seat: -1,
+            exit_voluntary: false,
             start,
             spline_id: id,
             path: if stop { Vec::new() } else { vec![start, end] },

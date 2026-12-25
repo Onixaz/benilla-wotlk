@@ -187,6 +187,7 @@ fn model_cross_material(
         v.no_depth_test,
         FogPolicy::Scene,
         false,
+        benilla_formats::ShadowRule::default(),
         shade,
         0,
         None,
@@ -295,6 +296,7 @@ pub(super) fn spawn_menagerie(
                             false, // depth-test on
                             FogPolicy::Off,
                             false,
+                            benilla_formats::ShadowRule::default(),
                             ShadeSel::Lit,
                             skybox_order(rung, 0),
                             None,
@@ -335,6 +337,7 @@ pub(super) fn spawn_menagerie(
                 FogPolicy::Scene,
                 // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                 false,
+                benilla_formats::ShadowRule::default(),
                 ShadeSel::Lit,
                 0,
                 None,
@@ -385,6 +388,7 @@ pub(super) fn spawn_menagerie(
                         FogPolicy::Scene,
                         // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                         false,
+                        benilla_formats::ShadowRule::default(),
                         ShadeSel::Lit,
                         0,
                         None,
@@ -1028,6 +1032,7 @@ fn warm_quad(colors: bool, skinned: bool, uv2: bool) -> RenderSubmesh {
         hit_test: false,
         hit_skip: false,
         always_transparent: false,
+        shadow: benilla_formats::ShadowRule::default(),
     }
 }
 

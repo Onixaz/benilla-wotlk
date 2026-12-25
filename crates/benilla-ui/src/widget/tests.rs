@@ -497,3 +497,20 @@ fn the_tooltip_registry_tracks_live_gametooltips() {
     a.destroy(loose);
     assert!(a.tooltip_kinds().is_empty());
 }
+
+#[test]
+fn enable_keyboard_registers_keys_then_chars_once_while_visible() {
+    let mut a = arena();
+    let h = a.create(FrameKind::Frame, None, None);
+    let first = a.next_mouse;
+    a.set_keyboard_enabled(h, true);
+    a.set_keyboard_enabled(h, true);
+    assert_eq!(a.frame(h).unwrap().key_seq, first);
+    assert_eq!(a.next_mouse, first + 2);
+
+    a.set_shown(h, false);
+    a.set_keyboard_enabled(h, false);
+    a.set_keyboard_enabled(h, true);
+    assert!(a.is_keyboard_enabled(h));
+    assert_eq!(a.next_mouse, first + 2);
+}

@@ -6,6 +6,7 @@
 //! or powers (`0x800`) and which may move, else bare, then the angle (`VEHICLE_ANGLE_UPDATE`,
 //! `0x5fa910`). Each raises at its step, with the `World` lent.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_formats::VehicleRec;
@@ -15,7 +16,10 @@ use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::player::Player;
 use crate::ui_script::safe_world::raise;
 
+use crate::transport::TransportRider;
+
 use super::aim::VehicleAim;
+use super::passenger::is_vehicle_transport;
 use super::{Passenger, SeatStop, Vehicle, VehicleTables, SEATED};
 
 /// The active mover (`[0xca1238]`), 0 for none: what the mover setter and the active player's
@@ -58,6 +62,62 @@ pub(super) fn movement_prevented(
     }
     // `0x74bae1`-`0x74bb03`: `UNIT_FLAG_POSSESSED` (`0x1000000`) or our own body.
     store.0.unit_flags() & 0x100_0000 == 0 && mover != me
+}
+
+/// What a vehicle refuses of its mover's input.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct VehicleGates {
+    /// A change of seats or a stopped seat holds it (`0x74ba40` at `0x5fa0b8`).
+    pub(crate) held: bool,
+    /// It rides a vehicle, which moves it (`0x74b8b0` at `0x5facce`).
+    pub(crate) carried: bool,
+    /// Its seat stops it turning (`0x74b900` at `0x5fa0fc`).
+    pub(crate) fixed: bool,
+}
+
+/// What the mover's vehicle gates read, at the call that asks.
+#[derive(SystemParam)]
+pub(crate) struct MoverHold<'w, 's> {
+    pub(super) index: Option<Res<'w, GuidIndex>>,
+    pub(super) self_guid: Option<Res<'w, SelfGuid>>,
+    stop: Option<Res<'w, SeatStop>>,
+    stores: Query<'w, 's, &'static ObjectStore>,
+    passengers: Query<'w, 's, &'static Passenger>,
+    riders: Query<'w, 's, &'static TransportRider>,
+    waits: Query<'w, 's, (), With<super::TransitWait>>,
+}
+
+impl MoverHold<'_, '_> {
+    fn entity(&self, guid: u64) -> Option<Entity> {
+        self.index.as_deref()?.0.get(&guid).copied()
+    }
+
+    /// [`movement_prevented`] for the mover `guid`, which a unit not in view is not.
+    pub(super) fn holds(&self, guid: u64) -> bool {
+        let store = |g: u64| self.stores.get(self.entity(g)?).ok();
+        store(guid).is_some_and(|own| {
+            movement_prevented(
+                guid,
+                own,
+                |g| self.passengers.get(self.entity(g)?).ok().copied(),
+                |g| self.entity(g).is_some_and(|e| self.waits.contains(e)),
+                |g| store(g).is_some_and(ObjectStore::is_unit),
+                self.self_guid.as_deref().and_then(|g| g.0).unwrap_or(0),
+                self.stop.as_deref().is_some_and(|s| s.at.is_some()),
+            )
+        })
+    }
+
+    /// The gates of the unit `player` drives.
+    pub(crate) fn gates(&self, player: &Player) -> VehicleGates {
+        let mover = player.mover(self.self_guid.as_deref().and_then(|g| g.0));
+        let rider = mover.and_then(|g| self.riders.get(self.entity(g)?).ok());
+        VehicleGates {
+            held: mover.is_some_and(|g| self.holds(g)),
+            carried: rider.is_some_and(|r| is_vehicle_transport(r.transport_guid)),
+            fixed: player.seat_fixed(),
+        }
+    }
 }
 
 /// `0x5fa910`: the aim pitch normalised over the record's limits (`flags & 0x40`), else over
@@ -220,45 +280,19 @@ fn set_mover_tail(world: &mut World, guid: u64) {
 fn slider_facts(
     In(unit): In<Option<u64>>,
     index: Res<GuidIndex>,
-    units: Query<(&ObjectStore, Option<&Vehicle>)>,
-    passengers: Query<&Passenger>,
-    waits: Query<(), With<super::TransitWait>>,
-    self_guid: Res<SelfGuid>,
+    vehicles: Query<&Vehicle, With<ObjectStore>>,
+    hold: MoverHold,
     mover: Option<Res<MoverGlobal>>,
     tables: Res<VehicleTables>,
-    stop: Res<SeatStop>,
     player: Option<Res<Player>>,
 ) -> (bool, bool, Option<[f32; 2]>) {
-    let entity = |g: u64| index.0.get(&g).copied();
-    let passenger_of = |g: u64| entity(g).and_then(|e| passengers.get(e).ok()).copied();
-    let waiting = |g: u64| entity(g).is_some_and(|e| waits.contains(e));
-    let held_unit = |g: u64| {
-        entity(g)
-            .and_then(|e| units.get(e).ok())
-            .is_some_and(|(store, _)| store.is_unit())
-    };
-    let record_of = |g: u64| {
-        let (_, v) = units.get(entity(g)?).ok()?;
-        tables.vehicle(v?.id)
-    };
+    let record_of = |g: u64| tables.vehicle(vehicles.get(*index.0.get(&g)?).ok()?.id);
     let Some(unit) = unit else {
         return (false, false, None);
     };
     let rec = record_of(unit);
-    let enable = entity(unit)
-        .and_then(|e| units.get(e).ok())
-        .is_some_and(|(store, _)| {
-            !movement_prevented(
-                unit,
-                store,
-                passenger_of,
-                waiting,
-                held_unit,
-                self_guid.0.unwrap_or(0),
-                stop.at.is_some(),
-            )
-        });
-    let shown = |flag: u32| enable && rec.is_some_and(|r| r.flags & flag != 0);
+    let free = !hold.holds(unit);
+    let shown = |flag: u32| free && rec.is_some_and(|r| r.flags & flag != 0);
     // `0x5fa910` reads the active mover's own record, with the mover's pitch
     // (`0x74c62b`-`0x74c640`).
     let pitch = player.as_deref().map_or(0.0, |p| p.driven.block.pitch);
@@ -392,6 +426,73 @@ mod tests {
         assert!(
             !movement_prevented(CART, &possessed, |_| None, no_wait, unheld, ME, false),
             "an unheld charmer falls to the possessed mover"
+        );
+    }
+
+    /// The driver boarding or its seat stopped holds the vehicle it drives; a passenger moves with
+    /// its vehicle alone (`0x74b8b0`).
+    #[test]
+    fn the_gates_read_the_driver_and_the_ride() {
+        use bevy::ecs::system::RunSystemOnce;
+        const ME: u64 = 0x10;
+        const CART: u64 = 0xF150_0000_0000_0001;
+        let store = |charmer: u64| {
+            ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                    (
+                        benilla_protocol::field::FIELD_UNIT_CHARMEDBY,
+                        charmer as u32,
+                    ),
+                ])
+                .into_created(benilla_protocol::messages::ObjectType::Unit),
+            )
+        };
+        let gates = |state: u8, stopped: bool, driving: bool| {
+            let mut w = World::new();
+            let rider = TransportRider {
+                transport_guid: CART,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat: 0,
+            };
+            let seat = Passenger {
+                vehicle: CART,
+                seat: 0,
+                state,
+            };
+            let me = w.spawn((store(0), rider, seat)).id();
+            let cart = w.spawn(store(ME)).id();
+            w.insert_resource(GuidIndex([(ME, me), (CART, cart)].into_iter().collect()));
+            w.insert_resource(SelfGuid(Some(ME)));
+            w.insert_resource(SeatStop {
+                at: stopped.then_some(0.0),
+            });
+            w.init_resource::<Player>();
+            w.resource_mut::<Player>().foreign_mover = driving.then_some(CART);
+            w.run_system_once(|hold: MoverHold, player: Res<Player>| {
+                let g = hold.gates(&player);
+                (g.held, g.carried)
+            })
+            .unwrap()
+        };
+        for (state, held) in [(1, true), (2, true), (SEATED, false), (4, true), (5, true)] {
+            assert_eq!(
+                gates(state, false, true),
+                (held, false),
+                "driver in {state}"
+            );
+            assert_eq!(
+                gates(state, false, false),
+                (held, true),
+                "passenger in {state}"
+            );
+        }
+        assert_eq!(gates(SEATED, true, true), (true, false), "its seat stopped");
+        assert_eq!(
+            gates(SEATED, true, false),
+            (false, true),
+            "a stop is the driver's"
         );
     }
 }

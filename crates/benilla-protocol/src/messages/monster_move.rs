@@ -61,7 +61,7 @@ mod wotlk_spline {
 
 /// 3.3.5a's monster move (AzerothCore `MoveSplineInit::Launch`, `PacketBuilder::WriteMonsterMove`):
 /// the mover; for `_TRANSPORT` the transport's packed guid and the `i8` seat; a `u8` 1.12.1 does
-/// not have; then 1.12.1's start, spline id and facing. The spline block adds an animation id and
+/// not have, the unit's voluntary-exit flag (`0x73f590` -> `0x74b9b0`); then 1.12.1's start, spline id and facing. The spline block adds an animation id and
 /// start time under `ANIMATION` and a vertical acceleration and start time under `PARABOLIC`; its
 /// flags are 3.3.5a's, `Flying | Catmullrom` the smooth path and `Walkmode` the walk.
 pub(super) fn read_monster_move_wotlk(
@@ -74,7 +74,7 @@ pub(super) fn read_monster_move_wotlk(
     } else {
         (None, -1)
     };
-    let _unk = read_u8(r)?;
+    let exit_voluntary = read_u8(r)? != 0;
     let start = Vector3d::read(r)?;
     let spline_id = read_u32_le(r)?;
     let move_type = read_u8(r)?;
@@ -92,6 +92,7 @@ pub(super) fn read_monster_move_wotlk(
             guid,
             transport,
             seat,
+            exit_voluntary,
             start,
             spline_id,
             path: Vec::new(),
@@ -166,6 +167,7 @@ pub(super) fn read_monster_move_wotlk(
         guid,
         transport,
         seat,
+        exit_voluntary,
         start,
         spline_id,
         path,
@@ -288,6 +290,33 @@ mod tests {
         );
         assert_eq!(duration_ms, 3_000);
         assert!(!flying && run_mode && transport.is_none());
+    }
+
+    /// The byte after the mover, and after the transport and seat, is the voluntary-exit flag
+    /// (`0x73f590`).
+    #[test]
+    fn the_byte_ahead_of_the_start_is_the_voluntary_exit_flag() {
+        for transport in [None, Some(0xF150_0000_0000_0005)] {
+            for (byte, want) in [(0u8, false), (1, true)] {
+                let mut b = head_wotlk(0x55, transport, [1.0, 2.0, 3.0], MONSTER_MOVE_STOP);
+                // Ahead of the start's three floats, the spline id and the move type.
+                let at = b.len() - 18;
+                b[at] = byte;
+                let op = match transport {
+                    Some(_) => opcode::SMSG_MONSTER_MOVE_TRANSPORT,
+                    None => opcode::SMSG_MONSTER_MOVE,
+                };
+                let ServerPacket::MonsterMove {
+                    exit_voluntary,
+                    start,
+                    ..
+                } = parse_wotlk(op, &b)
+                else {
+                    panic!("expected MonsterMove")
+                };
+                assert_eq!((exit_voluntary, start.x), (want, 1.0));
+            }
+        }
     }
 
     #[test]

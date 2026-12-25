@@ -130,6 +130,8 @@ pub(super) struct FollowInput<'w, 's> {
     mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
     /// The active player's mode word, for the far-sight term.
     mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+    /// What the mover's vehicle refuses it.
+    hold: crate::vehicle::MoverHold<'w, 's>,
 }
 
 impl FollowInput<'_, '_> {
@@ -145,27 +147,30 @@ impl FollowInput<'_, '_> {
             self.rig.world_mouse.turn(),
             // The teardown leg, or the body handed to a server spline; the ride term is not one of
             // the reference's conjuncts, and its reference side is untraced.
-            self.input_torn_down(player.modes.rooted, player.foreign_mover.is_none())
-                || player.server_riding(),
+            self.input_torn_down(player) || player.server_riding(),
         )
     }
 
     /// The input tick's teardown leg ([`super::state::MoverInput::torn_down`]), which the reference
-    /// takes only with both predicates down: death, far sight, or root and stun together end a
-    /// follow, a root alone does not.
-    fn input_torn_down(&self, rooted: bool, driving_own_body: bool) -> bool {
+    /// takes only with both predicates down: death, far sight, a change of seats, or a root with a
+    /// stun or a seat that stops turning end a follow, a root alone does not.
+    fn input_torn_down(&self, player: &Player) -> bool {
         self.mover.single().is_ok_and(|s| {
             super::state::MoverInput {
                 dead: s.0.unit_is_dead(),
                 // The active player's far-sight bit (`0x5fa0ad`).
                 view_is_out: super::state::view_is_out(
-                    driving_own_body,
+                    player.foreign_mover.is_none(),
                     self.mode
                         .as_ref()
                         .is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
                 ),
+                vehicle: self.hold.gates(player),
             }
-            .torn_down(rooted, s.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0)
+            .torn_down(
+                player.modes.rooted,
+                s.0.unit_flags() & super::UNIT_FLAG_STUNNED != 0,
+            )
         })
     }
 }

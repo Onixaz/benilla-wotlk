@@ -579,6 +579,7 @@ pub(crate) fn target_plate_cast(
 #[allow(clippy::type_complexity)] // one bundled system param
 pub(crate) struct PlateDrive<'w, 's> {
     mode: Res<'w, VPlateMode>,
+    world_ui: Res<'w, crate::ui_script::WorldUiShown>,
     plates: ResMut<'w, VPlates>,
     world: PlateWorld<'w, 's>,
     names: Res<'w, NameCache>,
@@ -714,6 +715,7 @@ fn gate_plates(
 ) -> PlateStep {
     let PlateDrive {
         mode,
+        world_ui,
         mut plates,
         world,
         names,
@@ -745,7 +747,7 @@ fn gate_plates(
         return PlateStep::Nothing;
     };
     // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
-    if !script.world_ui_visible() {
+    if !world_ui.0 {
         stored_pos.clear();
         return refuse_all(&world, Some(&*script), walk);
     }

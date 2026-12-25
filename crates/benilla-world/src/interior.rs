@@ -178,9 +178,57 @@ pub struct InteriorAnchor {
     generation: u32,
     /// Resolved from a bake-capable part; a bake part joining a matte-resolved anchor re-resolves.
     kind_bake: bool,
+    /// The last floor under it is a doorway's ([`on_doorway`]).
+    doorway: bool,
+}
+
+/// Whether a body stands on a doorway's floor, a face with MOPY `0x1` whatever its share of the
+/// outdoors (`[node+0x7c]` bit 12: `0x7a0ea2`, `0x7a0eb8`; a unit's `0x7c1d92`, `0x7c1da8`). A ray
+/// that found no floor leaves it as it was.
+fn on_doorway(verdict: &IndoorVerdict, before: bool) -> bool {
+    match verdict {
+        IndoorVerdict::Baked { outdoor, .. } => outdoor.is_some(),
+        _ => before,
+    }
+}
+
+/// Where a body stands to the shadow maps (`0x7bbae0`), from its lighting class (`[node+0xc]`) and
+/// the footprint ray.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Standing {
+    Outdoors,
+    /// Indoors on a floor lit from outdoors (MOPY `0x1`, `[node+0x7c]` bit 12).
+    Doorway,
+    Indoors,
 }
 
 impl InteriorAnchor {
+    /// Where the shadow maps have this body.
+    pub(crate) fn standing(&self) -> Standing {
+        match self.law {
+            AppliedLaw::Exterior => Standing::Outdoors,
+            AppliedLaw::Matte | AppliedLaw::Bake(_) if self.doorway => Standing::Doorway,
+            AppliedLaw::Matte | AppliedLaw::Bake(_) => Standing::Indoors,
+        }
+    }
+
+    /// Test-only: a settled anchor of that standing.
+    #[cfg(test)]
+    pub(crate) fn for_test(standing: Standing) -> Self {
+        Self {
+            law: match standing {
+                Standing::Outdoors => AppliedLaw::Exterior,
+                Standing::Doorway | Standing::Indoors => AppliedLaw::Bake(0),
+            },
+            room: None,
+            fog: false,
+            last_pos: Vec3::ZERO,
+            generation: 0,
+            kind_bake: true,
+            doorway: standing == Standing::Doorway,
+        }
+    }
+
     /// This anchor's law, for the inspect card's light readout (`crate::interact`).
     pub fn law_label(&self) -> String {
         match self.law {
@@ -616,6 +664,7 @@ pub fn classify_entity_interior(
                 attach,
             )
         });
+        let doorway = on_doorway(&verdict.0, state.as_deref().is_some_and(|s| s.doorway));
         let (law, room) = resolve_anchor_law(
             &mut commands,
             &mut probes,
@@ -638,6 +687,7 @@ pub fn classify_entity_interior(
                 state.last_pos = pos;
                 state.generation = residency.generation;
                 state.kind_bake = kind_bake;
+                state.doorway = doorway;
                 changed
             }
             None => {
@@ -649,6 +699,7 @@ pub fn classify_entity_interior(
                     last_pos: pos,
                     generation: residency.generation,
                     kind_bake,
+                    doorway,
                 });
                 true
             }
@@ -924,7 +975,8 @@ fn resolve_anchor_law(
                 // scene ambient on entry (the reference's `[+0x9c]` carries across the leg
                 // flip); the diffuse is the floor's × the ramped intensity.
                 let out = Outdoors::of(lighting);
-                let floor = floor_light(mocv, outdoor, &out);
+                let share = outdoor.unwrap_or(0);
+                let floor = floor_light(mocv, share, &out);
                 let (ambient, intensity) = match nodes.get_mut(anchor) {
                     Ok(mut node) => {
                         let target = floor.ambient;
@@ -960,7 +1012,7 @@ fn resolve_anchor_law(
                         commands.entity(anchor).try_insert((
                             BakeState {
                                 mocv,
-                                share: outdoor,
+                                share,
                                 out,
                                 word: floor.diffuse,
                                 to_light: floor.to_light,
@@ -1085,6 +1137,36 @@ mod tests {
         near(threshold.to_light, -out.sun_dir);
     }
 
+    /// The shadow maps tell a doorway's floor from the room's by the face, not by its light: a share of
+    /// 0 is a doorway too, and a ray that found no floor keeps the last answer.
+    #[test]
+    fn a_body_stands_in_a_doorway_by_the_floors_flag() {
+        let floor = |outdoor| IndoorVerdict::Baked {
+            mocv: [60; 3],
+            outdoor,
+        };
+        for before in [false, true] {
+            assert!(on_doorway(&floor(Some(255)), before));
+            assert!(on_doorway(&floor(Some(0)), before));
+            assert!(!on_doorway(&floor(None), before));
+            assert_eq!(on_doorway(&IndoorVerdict::DayNight, before), before);
+        }
+        for (law, doorway, standing) in [
+            (AppliedLaw::Bake(3), true, Standing::Doorway),
+            (AppliedLaw::Bake(3), false, Standing::Indoors),
+            (AppliedLaw::Matte, true, Standing::Doorway),
+            (AppliedLaw::Matte, false, Standing::Indoors),
+            (AppliedLaw::Exterior, true, Standing::Outdoors),
+        ] {
+            let anchor = InteriorAnchor {
+                law,
+                doorway,
+                ..InteriorAnchor::for_test(Standing::Indoors)
+            };
+            assert_eq!(anchor.standing(), standing, "{law:?} {doorway}");
+        }
+    }
+
     /// The outdoors move with the clock: a unit standing still on a doorway's floor follows them,
     /// and one deeper in the room does not.
     #[test]
@@ -1114,6 +1196,7 @@ mod tests {
                         last_pos: Vec3::ZERO,
                         generation,
                         kind_bake: true,
+                        doorway: false,
                     },
                     node,
                     BakeState {
@@ -1172,6 +1255,7 @@ mod tests {
                     last_pos: Vec3::ZERO, // matches the transform: settled, no movement
                     generation,
                     kind_bake: true,
+                    doorway: false,
                 },
             ))
             .id();
@@ -1316,6 +1400,7 @@ mod tests {
                     last_pos: Vec3::ZERO,
                     generation,
                     kind_bake: false,
+                    doorway: false,
                 },
             ))
             .id();
@@ -1358,6 +1443,7 @@ mod tests {
                     last_pos: Vec3::ZERO, // settled: the walk never re-rays this anchor
                     generation,
                     kind_bake: false,
+                    doorway: false,
                 },
             ))
             .id();
@@ -1431,6 +1517,7 @@ mod tests {
                     last_pos: Vec3::ZERO,
                     generation,
                     kind_bake: true,
+                    doorway: false,
                 },
             ))
             .id();
@@ -1499,6 +1586,7 @@ mod tests {
                     last_pos: Vec3::ZERO,
                     generation,
                     kind_bake: false,
+                    doorway: false,
                 },
             ))
             .id();
@@ -1579,6 +1667,7 @@ mod tests {
                     last_pos: Vec3::ZERO, // settled: no ray, the drain does the work
                     generation,
                     kind_bake: true,
+                    doorway: false,
                 },
             ))
             .id();

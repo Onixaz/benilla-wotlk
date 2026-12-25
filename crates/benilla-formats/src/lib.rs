@@ -53,7 +53,7 @@ pub use cinematics::{
     CinematicSequence, CinematicView, SEQUENCE_CAMERAS,
 };
 pub use creatures::{
-    compose_unit_model_scale, load_creature_catalog, CreatureCatalog, CreatureModel,
+    compose_unit_model_scale, load_creature_catalog, ring_radius, CreatureCatalog, CreatureModel,
     FootprintParams, MissileCollision, NpcAppearance,
 };
 pub use macro_icons::{load_macro_icons, load_macro_item_icons};
@@ -348,6 +348,7 @@ mod value_track;
 pub use value_track::{TrackValue, ValueTrack};
 mod models;
 pub use models::{parse_m2_light_anims, LightAnim, LightSample};
+pub use models::{ShadowCast, ShadowRule};
 
 pub use models::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
@@ -378,8 +379,8 @@ pub use models::{
     ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim,
     UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader,
     WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals,
-    WmoRoot, ALPHA_KEY_REF, DEGENERATE_RING_FOOTPRINT, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID,
-    OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES, VERSION_264,
+    WmoRoot, ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
+    SHIPPED_GLUE_SCENES, VERSION_264,
 };
 pub use models::{batch_draws, MIN_BATCH_ALPHA};
 mod terrain;

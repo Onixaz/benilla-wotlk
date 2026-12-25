@@ -17,7 +17,7 @@
 //! 2. If armed, play the annoyed kit at explicit variation `n` (`0, 1, 2, …`; the ordinary line
 //!    uses `-1`, the weighted pool), then advance; if the kit is exhausted or the play refused,
 //!    disarm.
-//! 3. Then attempt the ordinary line anyway: the reference falls through. The bus-1 cap of 1
+//! 3. Then attempt the ordinary line anyway: the reference falls through. The bus-7 cap of 1
 //!    ([`kit::Bus::ERROR_SPEECH`]) refuses it while the annoyed line sounds, which is why
 //!    [`kit::play_kit_ext`] returns whether it played.
 //! 4. An ordinary line that played counts; four in a row of one line arm the escalation.
@@ -127,7 +127,7 @@ impl VocalSpeech {
         self.race
     }
 
-    /// `(sex, line)`, the cycle. `play` returns whether a channel opened; its bus-1 cap silences
+    /// `(sex, line)`, the cycle. `play` returns whether a channel opened; its bus cap silences
     /// step 3 while step 2 sounds.
     fn speak(&mut self, sex: u32, line: u8, play: &mut dyn FnMut(u32, Option<usize>) -> bool) {
         // Anything but male or female leaves at once.
@@ -270,7 +270,7 @@ pub(super) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
 
-    /// A stand-in kit player with the bus-1 cap of 1: at most one play per `speak` call.
+    /// A stand-in kit player with the bus-7 cap of 1: at most one play per `speak` call.
     #[derive(Default)]
     struct Rec {
         plays: Vec<(u32, Option<usize>)>,
@@ -280,7 +280,7 @@ mod tests {
     impl Rec {
         fn play(&mut self, kit: u32, variant: Option<usize>) -> bool {
             if self.this_call > 0 {
-                return false; // bus 1, cap 1: the slot is taken
+                return false; // bus 7, cap 1: the slot is taken
             }
             self.this_call += 1;
             self.plays.push((kit, variant));

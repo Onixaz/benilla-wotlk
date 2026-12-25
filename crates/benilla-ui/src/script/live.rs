@@ -448,6 +448,9 @@ pub trait LiveState {
     /// the call ahead of the server's answer (`0x6e0e49`, `0x6dd10e`).
     fn dress_worn(&mut self, _cloak: bool, _show: bool) {}
 
+    /// Store `SetUIVisibility`'s flag (`0x517c3b`).
+    fn set_world_ui(&mut self, _shown: bool) {}
+
     /// Send `CMSG_SET_TAXI_BENCHMARK_MODE`, as `SetTaxiBenchmarkMode` does inside its call
     /// (`0x517b50`).
     fn taxi_benchmark_send(&mut self, _on: bool) {}
@@ -4376,6 +4379,16 @@ impl LiveState for TestView {
             .get(&spell_id)
             .copied()
             .or_else(|| super::spellbook::stand_in_slot(spell_id).and_then(|s| s.cooldown))
+    }
+
+    fn item_spell_cooldown(
+        &self,
+        spell_id: u32,
+        _item_id: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<(i64, u32, bool)>> {
+        Some(self.cooldowns.get(&spell_id).copied())
     }
 
     fn spell_selected(&self, spell_id: u32) -> bool {

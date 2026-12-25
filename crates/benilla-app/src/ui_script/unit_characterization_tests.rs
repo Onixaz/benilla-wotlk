@@ -1453,6 +1453,37 @@ fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
     );
 }
 
+/// A flags change (`0x73c567`) shares one queued `UNIT_AURA` with an aura update (`0x72fde8`).
+#[test]
+fn flags_queue_one_unit_aura_at_the_flush() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    for flags in [0x0800_0000, 0] {
+        let world = rig.app.world_mut();
+        crate::net::handlers::dispatch(world, vec![values(MOB, &[(FIELD_UNIT_FLAGS, flags)])]);
+        assert!(world
+            .non_send_resource::<super::live::UniqueSignals>()
+            .queued()
+            .contains(&(MOB, "UNIT_AURA")));
+        if flags == 0 {
+            crate::net::handlers::dispatch(
+                world,
+                vec![SessionEvent::AuraUpdate(
+                    benilla_protocol::messages::AuraUpdate {
+                        unit: MOB,
+                        all: true,
+                        slots: vec![],
+                    },
+                )],
+            );
+        }
+        rig.run(1);
+        let seen = pin(&rig.take(), &["UNIT_AURA"], &[]);
+        assert_eq!(seen, ["UNIT_AURA target", "UNIT_AURA focus"]);
+    }
+}
+
 /// Our flags field's step (`0x73c330`): the own flags arm's regen edge first (`0x73c36f` ->
 /// `0x728fc5`), then the reaction update's `UNIT_FACTION` (`0x73c4fe`), then the script watch's
 /// `UNIT_FLAGS`.
@@ -2295,4 +2326,20 @@ fn a_logout_zeroes_a_group_members_target_silently() {
         .try_iter()
         .any(|c| matches!(c, ClientCommand::SetSelection { .. })));
     assert!(!shutdown_log(&rig).contains("PLAYER_TARGET_CHANGED"));
+}
+
+/// The hidden UI retires every plate (`0x72b0a0`), and shows them again with the flag.
+#[test]
+fn a_hidden_ui_retires_the_plates() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    aim_plate_camera(world);
+    for shown in [true, false, true] {
+        world.resource_mut::<super::WorldUiShown>().0 = shown;
+        drive_plates(world);
+        let live = super::live::with_live_world(world, |s| s.nameplates_live()).expect("a VM");
+        assert_eq!(live, shown);
+    }
 }

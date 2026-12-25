@@ -61,6 +61,8 @@ const WORD_WINDOW: u32 = 1 << 26;
 const WORD_HAS_VC: u32 = 1 << 27;
 // `ShadeSel::Matte`, fixed 1.0: a map doodad never reaches the 2.5 site.
 const WORD_MATTE: u32 = 1 << 28;
+// Lit, but takes no shadow map ([`benilla_formats::ShadowRule::unshaded`]).
+const WORD_UNSHADED: u32 = 1 << 29;
 // An interior M2 prop is WORD_INTERIOR with WORD_WMO clear, the entity shader's `interior_prop =
 // flags.z && !flags.x`: probe light from its record slot, interior fog.
 
@@ -1116,6 +1118,48 @@ mod tests {
         assert!(gx.cells.is_empty() && gx.world.cells.is_empty());
     }
 
+    /// Every caster lane tests its alpha key at 128/255 (`0x82da8f`), not at the drawing's 224/255,
+    /// and reads the texture mipped.
+    #[test]
+    fn a_leaf_casts_from_half_alpha() {
+        for (src, pass) in [
+            (
+                include_str!("../shaders/static_gx.wgsl"),
+                "fn fragment_shadow(",
+            ),
+            (
+                include_str!("../../../benilla-assets/src/shaders/wow_model_shadow.wgsl"),
+                "fn alpha_test(",
+            ),
+        ] {
+            let key: f32 = src
+                .split_once("const CASTER_ALPHA_KEY: f32 = ")
+                .and_then(|(_, rest)| rest.split_once(';'))
+                .expect("the casters' key")
+                .0
+                .parse()
+                .unwrap();
+            assert!((key - 128.0 / 255.0).abs() < 1e-6, "{pass} {key}");
+            let body = &src[src.find(pass).expect(pass)..];
+            let body = &body[..body.find("\n}").expect("closed")];
+            assert!(body.contains("a < CASTER_ALPHA_KEY"), "{pass}");
+            assert!(!body.contains("SampleLevel"), "{pass} reads one mip");
+        }
+    }
+
+    /// Both lanes ease a shadow by the interpolated normal as it comes: normalised again, a face
+    /// whose corners share smoothed normals would darken more than 12340's.
+    #[test]
+    fn the_shadow_eases_by_the_interpolated_normal() {
+        for src in [
+            include_str!("../shaders/static_gx.wgsl"),
+            include_str!("../../../benilla-assets/src/shaders/wow_model.wgsl"),
+        ] {
+            assert_eq!(src.matches("receive_scale(").count(), 2);
+            assert_eq!(src.matches(", in.world_normal);").count(), 2);
+        }
+    }
+
     /// The static lane's unified TRANS item fogs its two passes as `wow_model.wgsl` does
     /// (`benilla_assets`' `a_unified_trans_batch_fogs_each_pass_with_its_own_fog`).
     #[test]
@@ -1126,6 +1170,6 @@ mod tests {
             "the fog is weighted by MOCV.a again"
         );
         assert!(src.contains("mix(fog_color.xyz, pass_amb * shade_k, factor)"));
-        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_k, lit_factor)"));
+        assert!(src.contains("mix(wow_light.fog_color.xyz, pass_lit * shade_lit, lit_factor)"));
     }
 }

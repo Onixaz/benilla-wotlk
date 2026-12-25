@@ -204,6 +204,22 @@ pub(super) fn render_by_id(lua: &Lua, this: &Table, item_id: u32, sell: Sell) ->
     render_item(lua, this, item_id, flags, None)
 }
 
+/// An action slot's item (`0x631000`): the found copy's price, and `cooldown_ms` left of its
+/// cooldown, 0 for none.
+pub(super) fn render_action_item(
+    lua: &Lua,
+    this: &Table,
+    item_id: u32,
+    cooldown_ms: u32,
+) -> mlua::Result<()> {
+    let flags = BuilderFlags {
+        sell: carried_sell(lua, item_id),
+        cooldown_ms,
+        ..Default::default()
+    };
+    render_item(lua, this, item_id, flags, None)
+}
+
 /// Clear, build `item_id` from its template and `inst`, or the retrieving line, then show.
 fn render_item(
     lua: &Lua,
@@ -312,7 +328,7 @@ fn render_reward(lua: &Lua, this: &Table, item_id: u32, count: u32) -> mlua::Res
 /// An action-bar item's money source: the copy `SetAction` (`0x631000`) finds through the
 /// reference's item-of-type lookup: a worn copy of equipment, else the first carried stack, else
 /// the template.
-pub(super) fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
+fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
@@ -1032,12 +1048,24 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 } else {
                     Sell::ONE
                 };
+                // Our own item object's cooldown (`0x62e294`-`0x62e2ce`); the compare setters pass
+                // none (`0x6319bf`, `0x631b0c`).
+                let cooldown = if unit.eq_ignore_ascii_case("player") && !currently_equipped {
+                    let model = crate::script::model_mut_of(lua);
+                    super::item_search::use_spell(&model, item_id)
+                        .or_else(|| super::item_search::first_use_enchant(&inst.enchants))
+                        .and_then(|spell| super::item_verbs::item_cooldown(&model, spell, item_id))
+                } else {
+                    None
+                };
+                let cooldown_ms = super::action::cooldown_left_ms(lua, cooldown);
                 let flags = BuilderFlags {
                     currently_equipped,
                     name_only,
                     sell,
                     minimum_level: false,
                     requester: Requester::Object,
+                    cooldown_ms,
                 };
                 {
                     let mut model = crate::script::model_mut_of(lua);
@@ -1051,14 +1079,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 show_or_hide_empty(lua, h);
                 Ok(MultiValue::from_vec(vec![
                     Value::Integer(1),
-                    // hasCooldown is the builder's `[ebp-0x38]`, set by four lines:
-                    // LOCKED_WITH_ITEM, the temporary-enchant countdown, the item's duration and
-                    // ITEM_COOLDOWN_TIME. Only the duration is answered here.
-                    if inst.duration_ms.is_some() {
-                        Value::Boolean(true)
-                    } else {
-                        Value::Nil
-                    },
+                    // hasCooldown is the builder's `[ebp-0x24]`, set by five lines:
+                    // LOCKED_WITH_ITEM, the temporary-enchant countdown, the item's duration,
+                    // ITEM_COOLDOWN_TIME and COOLDOWN_ON_LEAVE_COMBAT. Only the item's duration and
+                    // ITEM_COOLDOWN_TIME are answered here.
+                    super::binding_abi::flag(cooldown_ms > 0 || inst.duration_ms.is_some()),
                     Value::Integer(i64::from(repair_cost)),
                 ]))
             },
@@ -1084,7 +1109,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetBagItem",
         lua.create_function(|lua, (this, bag, slot): (Table, i64, u32)| {
             let h = frame_handle_of(lua, &this)?;
-            let (item_id, count, has_cd, inst, repair_cost) = {
+            let (item_id, count, cooldown, inst, repair_cost) = {
                 let model = crate::script::model_mut_of(lua);
                 let cost = Some(crate::script::merchant::repair_cost(
                     &model,
@@ -1094,25 +1119,28 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 match crate::script::container::index_slot(&model, bag, slot)
                     .filter(|s| s.item_id != 0)
                 {
-                    // The reference takes the p6=1 leg iff the cooldown query reports enable, start
-                    // and duration all non-zero; that one boolean is both the `hasCooldown` return
-                    // and the inverse of the openable gate.
-                    Some(s) => {
-                        let has_cd = s
-                            .cooldown
-                            .is_some_and(|(start, dur, en)| en && start > 0 && dur > 0);
-                        (
-                            s.item_id,
-                            s.count.max(1),
-                            has_cd,
-                            // p6 = 0 iff no cooldown runs; mid-cooldown the reference shows
-                            // ITEM_COOLDOWN_TIME instead, which is not built.
-                            slot_instance(&s, !has_cd),
-                            cost.unwrap_or(0),
-                        )
-                    }
+                    Some(s) => (
+                        s.item_id,
+                        s.count.max(1),
+                        s.cooldown.map(|(start_ms, duration_ms, enabled)| {
+                            (
+                                start_ms as f64 / 1000.0,
+                                f64::from(duration_ms) / 1000.0,
+                                enabled,
+                            )
+                        }),
+                        slot_instance(&s, true),
+                        cost.unwrap_or(0),
+                    ),
                     None => return Ok(MultiValue::from_vec(vec![Value::Nil])),
                 }
+            };
+            // The reference takes the p6=1 leg iff a cooldown runs (`0x62f597`-`0x62f5f1`): the
+            // cooldown line then shows and the open line does not.
+            let cooldown_ms = super::action::cooldown_left_ms(lua, cooldown);
+            let inst = render::ItemInstance {
+                openable_source: cooldown_ms == 0,
+                ..inst
             };
             {
                 let mut model = crate::script::model_mut_of(lua);
@@ -1127,6 +1155,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                             repair_cost,
                             worn: false,
                         },
+                        cooldown_ms,
                         ..Default::default()
                     };
                     render_view(lua, &this, &v, flags, Some(&inst))?;
@@ -1135,8 +1164,8 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             }
             show_or_hide_empty(lua, h);
             Ok(MultiValue::from_vec(vec![
-                // The builder's `[ebp-0x38]`: a running cooldown or the item's duration line.
-                Value::Boolean(has_cd || inst.duration_ms.is_some()),
+                // The builder's `[ebp-0x24]`: a running cooldown or the item's duration line.
+                super::binding_abi::flag(cooldown_ms > 0 || inst.duration_ms.is_some()),
                 Value::Integer(i64::from(repair_cost)),
             ]))
         })?,

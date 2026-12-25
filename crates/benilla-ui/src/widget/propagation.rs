@@ -2,7 +2,7 @@
 
 use crate::order::Strata;
 
-use super::{FrameHandle, RegionHandle, WidgetArena, SCALE_EPS};
+use super::{FrameHandle, KeyboardChannel, RegionHandle, WidgetArena, SCALE_EPS};
 
 impl WidgetArena {
     // ── Visibility ───────────────────────────────────────────────────────────────────────────────
@@ -457,24 +457,39 @@ impl WidgetArena {
         }
     }
 
-    /// `EnableKeyboard` (`0x4a0ec0`, its turn-on arm at `0x4a0f27`): turning it on for a shown frame registers it at the tail of
-    /// its level in its strata's char and key lists (`0x48f6d0`), a new [`super::Frame::key_seq`].
+    /// `EnableKeyboard` changes keys before chars (`0x4a0f2b`, `0x4a0f36`, `0x4a0f43`, `0x4a0f4c`).
     pub fn set_keyboard_enabled(&mut self, h: FrameHandle, enabled: bool) {
+        self.set_keyboard_channel(h, KeyboardChannel::KeyDown, enabled);
+        self.set_keyboard_channel(h, KeyboardChannel::Char, enabled);
+    }
+
+    /// Only a newly enabled event on a visible frame joins its level's tail (`0x48f6b1`–`0x48f6d5`).
+    pub(crate) fn set_keyboard_channel(
+        &mut self,
+        h: FrameHandle,
+        channel: KeyboardChannel,
+        enabled: bool,
+    ) {
         let stamp = self.next_mouse;
         let Some(f) = self.frame_mut(h) else {
             return;
         };
-        let joins = enabled && !f.keyboard_enabled && f.effective_visible;
-        f.keyboard_enabled = enabled;
+        let (bit, seq) = match channel {
+            KeyboardChannel::Char => (&mut f.char_enabled, &mut f.char_seq),
+            KeyboardChannel::KeyDown => (&mut f.key_enabled, &mut f.key_seq),
+        };
+        let joins = enabled && !*bit && f.effective_visible;
+        *bit = enabled;
         if joins {
-            f.key_seq = stamp;
+            *seq = stamp;
             self.next_mouse += 1;
         }
     }
 
-    /// `IsKeyboardEnabled`.
+    /// `IsKeyboardEnabled` accepts either bit (`0x4a0f93`, `0x4a0f98`).
     pub fn is_keyboard_enabled(&self, h: FrameHandle) -> bool {
-        self.frame(h).is_some_and(|f| f.keyboard_enabled)
+        self.frame(h)
+            .is_some_and(|f| f.key_enabled || f.char_enabled)
     }
 
     /// `EnableMouseWheel`, the wheel's own bit and list, separate from the mouse's: turning it on

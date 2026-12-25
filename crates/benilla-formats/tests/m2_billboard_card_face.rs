@@ -125,6 +125,7 @@ fn the_shape_ignores_edge_on_correct_and_degenerate_batches() {
         hit_test: false,
         hit_skip: false,
         always_transparent: false,
+        shadow: benilla_formats::ShadowRule::default(),
     };
 
     assert!(

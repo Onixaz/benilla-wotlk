@@ -484,7 +484,7 @@ fn seat_change(
 }
 
 /// A transform's yaw.
-fn yaw_of(t: &Transform) -> f32 {
+pub(super) fn yaw_of(t: &Transform) -> f32 {
     t.rotation.to_euler(EulerRot::YXZ).0
 }
 
@@ -492,7 +492,11 @@ fn yaw_of(t: &Transform) -> f32 {
 /// reading `[unit+0xaa0]`; and `0x6e6f40` for the camera subject's facing): the active mover's
 /// movement facing rather than its `Transform` yaw, which holds the lagged render facing
 /// (`[unit+0xa94]`) while turning in place on a model whose keybone 4 twists.
-fn unit_facing(t: &Transform, embodied: bool, player: Option<&crate::player::Player>) -> f32 {
+pub(super) fn unit_facing(
+    t: &Transform,
+    embodied: bool,
+    player: Option<&crate::player::Player>,
+) -> f32 {
     if embodied {
         if let Some(p) = player.filter(|p| p.active) {
             return p.facing();
@@ -999,11 +1003,8 @@ mod tests {
 
     fn transit(start_s: f64, end_s: Option<f64>) -> super::super::passenger::Transit {
         super::super::passenger::Transit {
-            start_s,
             end_s,
-            from: None,
-            gravity: 0.0,
-            arc_scale: 1.0,
+            ..super::super::passenger::Transit::at(start_s)
         }
     }
 

@@ -641,8 +641,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // EnableKeyboard / IsKeyboardEnabled: the flag key delivery gates on (`script::keyboard`),
-    // separate from having a handler.
+    // EnableKeyboard sets both bits (`0x4a0f2b`, `0x4a0f36`), IsKeyboardEnabled accepts either (`0x4a0f93`).
     m.set(
         "EnableKeyboard",
         lua.create_function(|lua, (this, enable): (Table, bool)| {

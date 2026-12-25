@@ -52,6 +52,13 @@ type PartRow = (
     ),
 );
 
+/// Whether the camera, the windows and the rooms judge the batch: a doodad's, a building's or one of
+/// the exterior scene. A body's turns with its own cull, or is named as it changes.
+fn placed(row: &bevy::ecs::query::QueryItem<'_, '_, PartRow>) -> bool {
+    let (_, part, .., group_vis, _, _, exterior, _, _, _) = row;
+    matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo) || group_vis.is_some() || *exterior
+}
+
 /// How many walks a left-out doodad's batch waits for its turn to be judged for its parking, which
 /// waits half a second itself. A performance deviation: 12340 reaches no batch of a model its culls
 /// left out (`0x821a20` walks the linked ones).
@@ -421,35 +428,33 @@ pub(super) fn apply_model_visibility(
         || inputs.windows.is_changed()
         || inputs.claim.is_changed()
         || !changed_instances.is_empty();
+    // What changed on a body's batch is told once, so it is taken up whatever the camera did.
+    let mut named = owed;
+    named.extend(&moved_parked);
+    named.extend(&changed_fade_parts);
+    named.extend(&changed_base_model);
+    named.extend(removed_render_fade.read());
+    named.extend(removed_pending_appear.read());
     if static_dirty {
         *last_static_key = Some(static_key);
         parked_static
             .par_iter_mut()
             .for_each_init(share, |queue, row| {
-                // The camera, the windows and the rooms judge placed batches only; a body's
-                // batches turn with its own cull, which names them.
-                let (_, part, .., group_vis, _, _, exterior, _, _, _) = &row;
-                let placed = matches!(part.kind, ModelKind::Doodad | ModelKind::Wmo)
-                    || group_vis.is_some()
-                    || *exterior;
-                if toggled || placed {
+                if toggled || placed(&row) {
                     walk(queue, row);
                 }
             });
-    } else {
+    }
+    if !toggled {
         // Each once, whatever named it: a batch handed over twice draws twice.
-        let mut named = owed;
-        named.extend(&moved_parked);
-        named.extend(&changed_fade_parts);
-        named.extend(&changed_base_model);
-        named.extend(removed_render_fade.read());
-        named.extend(removed_pending_appear.read());
         named.sort_unstable();
         named.dedup();
         let queue = &mut *shown.queue();
         for e in named {
             if let Ok(row) = parked_static.get_mut(e) {
-                walk(queue, row);
+                if !(static_dirty && placed(&row)) {
+                    walk(queue, row);
+                }
             }
         }
     }
@@ -1620,5 +1625,210 @@ mod tests {
             .left();
         assert_eq!(left.len(), doodads.len(), "each, once");
         assert!(left.iter().all(|&(d, kept)| !kept && meshed(&app, d)));
+    }
+
+    /// Releases of a batch held undrawn until it parked, each as its writer leaves it.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Release {
+        /// `FadeMaterials::instance_alpha` rises: an aura's alpha.
+        Alpha,
+        /// `BaseModelPart::hidden` clears.
+        Flag,
+        /// A `RenderFade` held at 0 is dropped.
+        RampGone,
+        /// A `PendingAppearFade` is dropped.
+        PendingGone,
+        /// The alpha rises and the writer shows the batch itself, as the self fade does.
+        AlphaAndShown,
+    }
+
+    const RELEASES: [Release; 5] = [
+        Release::Alpha,
+        Release::Flag,
+        Release::RampGone,
+        Release::PendingGone,
+        Release::AlphaAndShown,
+    ];
+
+    /// A body with one batch that `how` holds, parked under a still camera.
+    fn parked_until(app: &mut App, how: Release) -> (Entity, Entity) {
+        let held = match how {
+            Release::Flag => Held::Flag,
+            _ => Held::Instance,
+        };
+        let (root, batch) = parked_batch(app, held);
+        let mut e = app.world_mut().entity_mut(batch);
+        match how {
+            Release::RampGone => {
+                e.insert(RenderFade {
+                    started: 0.0,
+                    duration: 1.0e6,
+                    from: 0.0,
+                    to: 0.0,
+                    curve: crate::model_fade::FadeCurve::Linear,
+                });
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+            }
+            Release::PendingGone => {
+                e.insert(PendingAppearFade {
+                    since: 0.0,
+                    arrived: 0.0,
+                });
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+            }
+            _ => {}
+        }
+        for _ in 0..40 {
+            app.update();
+        }
+        assert!(!meshed(app, batch), "{how:?}: still parked");
+        (root, batch)
+    }
+
+    fn let_go(app: &mut App, batch: Entity, how: Release) {
+        let mut e = app.world_mut().entity_mut(batch);
+        match how {
+            Release::Alpha | Release::AlphaAndShown => {
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+                if how == Release::AlphaAndShown {
+                    *e.get_mut::<Visibility>().unwrap() = Visibility::Inherited;
+                }
+            }
+            Release::Flag => e.get_mut::<BaseModelPart>().unwrap().hidden = false,
+            Release::RampGone => {
+                e.remove::<RenderFade>();
+            }
+            Release::PendingGone => {
+                e.remove::<PendingAppearFade>();
+            }
+        }
+    }
+
+    fn step(app: &mut App, moving: bool) {
+        if moving {
+            let world = app.world_mut();
+            let mut cameras = world.query_filtered::<&mut GlobalTransform, With<WorldCamera>>();
+            let mut camera = cameras.single_mut(world).unwrap();
+            let to = camera.translation() + Vec3::X * 0.1;
+            *camera = GlobalTransform::from_translation(to);
+        }
+        app.update();
+    }
+
+    /// The frame, from the release's own as 0, on which `batch` has its mesh and goes to the draws:
+    /// the camera moves on the first `moving` of them and then stands; `None` for never in 100.
+    fn drawn_on(app: &mut App, batch: Entity, moving: u32) -> Option<u32> {
+        (0..100).find(|&frame| {
+            step(app, frame < moving);
+            let mut parts = app
+                .world_mut()
+                .resource_mut::<crate::scene_draw::ShownParts>();
+            parts.left() == [(batch, true)] && meshed(app, batch)
+        })
+    }
+
+    /// A parked batch released on a frame the camera moves on draws that frame, as under a still one.
+    #[test]
+    fn a_parked_batch_released_as_the_camera_moves_draws_that_frame() {
+        let mut late = Vec::new();
+        for how in RELEASES {
+            for moving in [0, 1, 5] {
+                let mut app = parking_app();
+                let (_, batch) = parked_until(&mut app, how);
+                let_go(&mut app, batch, how);
+                let on = drawn_on(&mut app, batch, moving);
+                if on != Some(0) {
+                    late.push((how, moving, on));
+                }
+            }
+        }
+        assert!(late.is_empty(), "late or never: {late:?}");
+    }
+
+    /// One released while the culls left its body out draws on the frame the camera turns to it: the
+    /// park owes it to the walk of that frame. The rule alone: no player case of it is known.
+    #[test]
+    fn a_batch_released_out_of_view_draws_as_the_camera_turns_to_it() {
+        let mut late = Vec::new();
+        for how in RELEASES {
+            for moving in [0, 1, 5] {
+                let mut app = parking_app();
+                let (root, batch) = parked_until(&mut app, how);
+                turn(&mut app, root, Away::LeftOut, false);
+                step(&mut app, false);
+                let_go(&mut app, batch, how);
+                for _ in 0..3 {
+                    step(&mut app, false);
+                }
+                turn(&mut app, root, Away::LeftOut, true);
+                let on = drawn_on(&mut app, batch, moving);
+                if on != Some(0) {
+                    late.push((how, moving, on));
+                }
+            }
+        }
+        assert!(late.is_empty(), "late or never: {late:?}");
+    }
+
+    /// An aura's alpha back from 0 over a second (Dispersion's, 47585) while the camera moves on every
+    /// frame: the body draws from the first step on, our own that the camera follows and another's
+    /// that stands.
+    #[test]
+    fn a_body_back_from_an_alpha_of_zero_draws_while_the_camera_moves() {
+        for follows in [true, false] {
+            let mut app = parking_app();
+            let (_, batch) = parked_batch(&mut app, Held::Instance);
+            for frame in 1..=60 {
+                let mut e = app.world_mut().entity_mut(batch);
+                e.get_mut::<FadeMaterials>().unwrap().instance_alpha = frame as f32 / 60.0;
+                if follows {
+                    let at = GlobalTransform::from_xyz(frame as f32 * 0.1, 0.0, 0.0);
+                    *e.get_mut::<GlobalTransform>().unwrap() = at;
+                }
+                step(&mut app, true);
+                assert!(meshed(&app, batch), "follows {follows}, frame {frame}");
+            }
+            assert_eq!(drawn_on(&mut app, batch, 0), Some(0), "follows {follows}");
+        }
+    }
+
+    /// A moving camera walks the placed batches and the body batches that changed, each once, and
+    /// passes over the other parked ones.
+    #[test]
+    fn a_moving_camera_walks_no_parked_body_batch_that_stands_still() {
+        const BODIES: usize = 50;
+        let mut app = parking_app();
+        let still: Vec<Entity> = (0..BODIES)
+            .map(|_| parked_batch(&mut app, Held::Instance).1)
+            .collect();
+        let doodad = ModelPart {
+            kind: ModelKind::Doodad,
+            blend: ModelBlend::Opaque,
+        };
+        let held = (
+            Visibility::Hidden,
+            super::super::park::ParkedMesh(Handle::default()),
+        );
+        let ahead = GlobalTransform::from_xyz(0.0, 0.0, -10.0);
+        let doodad = app.world_mut().spawn((doodad, held, ahead)).id();
+        let walked = |app: &mut App| {
+            step(app, true);
+            let mut parts = app
+                .world_mut()
+                .resource_mut::<crate::scene_draw::ShownParts>();
+            (parts.counts().walked, parts.left())
+        };
+        // Named as well as placed: it is new.
+        let (count, left) = walked(&mut app);
+        assert_eq!((count, left), (1, vec![(doodad, true)]), "the doodad, once");
+        // Named twice: it moved and its alpha rose.
+        let mut one = app.world_mut().entity_mut(still[0]);
+        one.get_mut::<FadeMaterials>().unwrap().instance_alpha = 1.0;
+        *one.get_mut::<GlobalTransform>().unwrap() = ahead;
+        let (count, mut left) = walked(&mut app);
+        left.sort_unstable();
+        let mut want = vec![(doodad, true), (still[0], true)];
+        want.sort_unstable();
+        assert_eq!((count, left), (2, want), "and the changed one, once");
     }
 }

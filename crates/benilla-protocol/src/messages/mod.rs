@@ -371,8 +371,7 @@ pub use update_object::{
     PLAYER_QUEST_LOG_SLOTS, PLAYER_SKILL_SLOTS, QUEST_LOG_SLOT_FIELDS,
 };
 pub use vehicle::{
-    change_seats_on_controlled_vehicle, dismiss_controlled_vehicle, request_vehicle_switch_seat,
-    update_projectile_position, vehicle_guid,
+    request_vehicle_switch_seat, seat_tail, update_projectile_position, vehicle_guid,
 };
 pub use vendor::{
     buy_item, buy_item_in_slot, buy_result, buyback_item, list_inventory, repair_item, sell_item,

@@ -200,6 +200,22 @@ impl FacetMap {
         }
     }
 
+    /// Links afresh the objects linked into the def `uid`, as showing or hiding one does
+    /// (`0x783ac0`-`0x783ade`): off a def now hidden, and into what else they reach.
+    pub(super) fn relink_on(&mut self, uid: u32) {
+        let on = |l: &Linked| {
+            let into = |k: &Link| matches!(k, Link::Group(u, _) if *u == uid);
+            l.links.iter().any(into)
+        };
+        let linked: Vec<usize> = (0..self.objects.list.len())
+            .filter(|&i| on(&self.objects.list[i]))
+            .collect();
+        for i in linked {
+            self.unlink(self.objects.list[i].input.guid);
+            self.link(i);
+        }
+    }
+
     fn reindex(&mut self) {
         self.objects.by_guid = self
             .objects

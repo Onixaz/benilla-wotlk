@@ -244,6 +244,17 @@ pub(super) fn cooldown(lua: &Lua, action: u32) -> (f64, f64, i32) {
     }
 }
 
+/// The milliseconds a tooltip setter reads as left of a `(start, duration, enabled)` cooldown, 0
+/// for one that is not running or on hold (`0x63122b`-`0x631250`). A start before this process's
+/// clock, a cooldown the login brought, is negative and runs.
+pub(super) fn cooldown_left_ms(lua: &Lua, cooldown: Option<(f64, f64, bool)>) -> u32 {
+    let Some((start, duration, true)) = cooldown.filter(|c| c.1 > 0.0) else {
+        return 0;
+    };
+    let left = start + duration - crate::script::clock::now(lua);
+    (left * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 

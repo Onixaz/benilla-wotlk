@@ -42,6 +42,12 @@ pub(crate) fn queued_relay_repicks(verb: RelayVerb, flags: u32) -> bool {
     }
 }
 
+/// Whether a relay's move flushed off the queue re-picks (`0x6ed7e0`): as one taken in its turn, but
+/// a pose (`0x6ed15a`) and a run or walk mode (`0x6ed1ad`, `0x6ed1bb`) send no event.
+pub(crate) fn flushed_relay_repicks(verb: RelayVerb, flags: u32) -> bool {
+    !matches!(verb, RelayVerb::Pose | RelayVerb::RunMode) && queued_relay_repicks(verb, flags)
+}
+
 /// Whether a quiet landing that took the word `old` to `now` re-picks by its moves: `0x40f` differs
 /// (`0x73d33f`-`0x73d34d`). A far fall's (`0x73d329`), or a `jumped` one's (`0x73d320`), plays its
 /// own anim.
@@ -299,6 +305,19 @@ mod tests {
             run_speed: 7.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_flushed_pose_or_run_mode_sends_no_event() {
+        for verb in [RelayVerb::Pose, RelayVerb::RunMode] {
+            assert!(queued_relay_repicks(verb, FORWARD));
+            assert!(!flushed_relay_repicks(verb, FORWARD), "{verb:?}");
+        }
+        let speed = RelayVerb::Value(Some(SpeedKind::Run));
+        for verb in [speed, RelayVerb::Teleport, RelayVerb::Root(true)] {
+            assert!(flushed_relay_repicks(verb, FORWARD), "{verb:?}");
+        }
+        assert!(!flushed_relay_repicks(speed, 0));
     }
 
     /// The last landing decides what the pick is over, and the last event which one it is.

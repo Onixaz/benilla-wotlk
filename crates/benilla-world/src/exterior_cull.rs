@@ -61,20 +61,8 @@ pub(crate) fn narrowed_to_portal(
     clip_from_world: &Mat4,
     sort: &crate::wmo_portal::SortPortalView,
 ) -> Option<Frustum> {
-    if !(sort.inside && sort.cull_runs()) {
-        return None;
-    }
-    let [x0, y0, x1, y1] = sort.rect;
-    if !(x1 > x0 && y1 > y0) {
-        return None;
-    }
-    let ndc = [
-        x0 * 2.0 - 1.0,
-        y0 * 2.0 - 1.0,
-        x1 * 2.0 - 1.0,
-        y1 * 2.0 - 1.0,
-    ];
-    Some(window_frustum(ndc, clip_from_world))
+    sort.narrowed()
+        .map(|rect| window_frustum(rect, clip_from_world))
 }
 
 /// The exterior rect from inside a building: the union of the outdoor windows, as the reference's

@@ -275,15 +275,10 @@ pub(crate) struct LiveAim<'w, 's> {
         ),
         With<crate::net::ActiveMover>,
     >,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
     vehicles: Query<'w, 's, &'static super::Vehicle>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     tables: Option<Res<'w, super::VehicleTables>>,
     aim: Option<ResMut<'w, VehicleAim>>,
-    passengers: Query<'w, 's, &'static super::Passenger>,
-    waits: Query<'w, 's, (), With<super::TransitWait>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
-    seat_stop: Option<Res<'w, super::SeatStop>>,
+    pub(crate) hold: super::MoverHold<'w, 's>,
     far_sight: Option<Res<'w, crate::far_sight::FarSightCamera>>,
 }
 
@@ -314,7 +309,7 @@ impl LiveAim<'_, '_> {
             && super::targeting::may_sync_facing(
                 store,
                 seat,
-                self.index.as_deref(),
+                self.hold.index.as_deref(),
                 &self.vehicles,
                 tables,
             );
@@ -324,29 +319,12 @@ impl LiveAim<'_, '_> {
                 && s.0.unit_flags() & super::targeting::UNIT_FLAG_STUNNED == 0
                 && s.0.unit_stand_state() == 0
         });
-        let me = self.self_guid.as_deref().and_then(|g| g.0).unwrap_or(0);
-        let stopped = self.seat_stop.as_deref().is_some_and(|s| s.at.is_some());
-        let prevented = store.is_some_and(|s| {
-            let entity = |g: u64| self.index.as_deref().and_then(|i| i.0.get(&g).copied());
-            super::control::movement_prevented(
-                guid.map_or(0, |g| g.0),
-                s,
-                |g| entity(g).and_then(|e| self.passengers.get(e).ok()).copied(),
-                |g| entity(g).is_some_and(|e| self.waits.contains(e)),
-                |g| {
-                    entity(g)
-                        .and_then(|e| self.stores.get(e).ok())
-                        .is_some_and(|store| store.is_unit())
-                },
-                me,
-                stopped,
-            )
-        });
+        let prevented = guid.is_some_and(|g| self.hold.holds(g.0));
         let camera_target = self
             .far_sight
             .as_deref()
             .and_then(|c| c.0)
-            .or_else(|| self.self_guid.as_deref().and_then(|g| g.0));
+            .or_else(|| self.hold.self_guid.as_deref().and_then(|g| g.0));
         let follows_mover = guid.is_some_and(|g| camera_target == Some(g.0));
         let facts = AimFacts {
             row: AimRow::of(rec),

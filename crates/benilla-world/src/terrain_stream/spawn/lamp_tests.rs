@@ -74,7 +74,6 @@ fn campfire(trail: bool) -> M2Model {
             collision_box_min: [0.0; 3],
             collision_box_max: [0.0; 3],
             vert_max_from_origin: 1.0,
-            ring_footprint: 1.0,
             pivot_z: None,
             stand_box_z: 2.0,
             swim_pivot_drop: 0.0,

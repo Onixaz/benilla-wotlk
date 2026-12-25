@@ -97,6 +97,8 @@ struct QuestMarkerRoot {
     no_anchor: bool,
     /// The armed bob: raised (anim 190), low (anim 0), or `None`, not yet posed.
     raised: Option<bool>,
+    /// Whether the marker and its seat are drawn; they spawn so.
+    drawn: bool,
 }
 
 /// The attach seat under the unit's overhead joint, at the attachment offset. It carries the
@@ -203,6 +205,7 @@ fn sync_markers(
                     slot: None,
                     no_anchor: false,
                     raised: None,
+                    drawn: true,
                 },
                 Transform::IDENTITY,
                 Visibility::default(),
@@ -462,6 +465,34 @@ fn pose_markers(
     }
 }
 
+/// Draws the markers only while the UI is not hidden, a new one included (`0x745e4a`), and moves
+/// them as the flag does (`0x517c03`). The root holds the billboard cards, the seat the rest.
+fn show_markers(
+    mut commands: Commands,
+    world_ui: Res<crate::ui_script::WorldUiShown>,
+    mut roots: Query<(Entity, &mut QuestMarkerRoot)>,
+) {
+    for (root, mut marker) in &mut roots {
+        let Some(seat) = marker.seat else {
+            continue; // nothing built to draw
+        };
+        if marker.drawn == world_ui.0 {
+            continue;
+        }
+        marker.drawn = world_ui.0;
+        let visibility = if world_ui.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for entity in [root, seat] {
+            if let Ok(mut e) = commands.get_entity(entity) {
+                e.insert(visibility);
+            }
+        }
+    }
+}
+
 /// Bakes each new seat's `1/L` once, as the reference does at attach, skipped at exactly 1.0 (the
 /// reference's identity guard).
 ///
@@ -531,7 +562,13 @@ impl Plugin for QuestMarkersPlugin {
                     .before(crate::ui_unit::UnitFeed),
                 // After the UI's calls land, as the booths: the markers draw what the tick read, in
                 // the objects' display (`0x4d4b30` at `0x4faa74`).
-                (sync_markers, build_markers, pose_markers, bake_seat_scale)
+                (
+                    sync_markers,
+                    build_markers,
+                    show_markers,
+                    pose_markers,
+                    bake_seat_scale,
+                )
                     .chain()
                     .in_set(crate::game_loop::WorldStep::Objects)
                     // On the unit's display as its walk left it: its body, rig and pose, the
@@ -564,6 +601,7 @@ mod tests {
             slot,
             no_anchor: false,
             raised: None,
+            drawn: true,
         }
     }
 
@@ -674,5 +712,30 @@ mod tests {
                 .unwrap()
                 .scaled
         );
+    }
+
+    /// The flag hides a built marker's cards and its seat, and brings them back (`0x745140`).
+    #[test]
+    fn a_hidden_ui_hides_the_markers() {
+        let mut app = App::new();
+        app.init_resource::<crate::ui_script::WorldUiShown>()
+            .add_systems(Update, show_markers);
+        let seat = app.world_mut().spawn(Visibility::default()).id();
+        let marker = app
+            .world_mut()
+            .spawn((root(Some(seat), Some(18)), Visibility::default()))
+            .id();
+        for shown in [true, false, true] {
+            app.world_mut()
+                .resource_mut::<crate::ui_script::WorldUiShown>()
+                .0 = shown;
+            app.update();
+            for entity in [marker, seat] {
+                assert_eq!(
+                    app.world().get::<Visibility>(entity) != Some(&Visibility::Hidden),
+                    shown
+                );
+            }
+        }
     }
 }

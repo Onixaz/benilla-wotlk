@@ -44,6 +44,7 @@ pub struct WorldPoint<'w, 's> {
     player_room: Res<'w, PlayerWmoRoom>,
     eye_room: Res<'w, CameraInteriorClaim>,
     unit_rooms: Query<'w, 's, &'static UnitWmoRoom>,
+    units: Query<'w, 's, &'static crate::world_unit::WorldUnit>,
     underwater: Res<'w, Underwater>,
     surface: SurfaceUnderfoot<'w, 's>,
     /// Where the player is, as three answers that disagree on purpose: the finest MCNK area (the
@@ -70,6 +71,7 @@ pub fn init_world_point_resources(world: &mut bevy::prelude::World) {
     world.init_resource::<CurrentWmoInterior>();
     world.init_resource::<CurrentAreaInterior>();
     world.init_resource::<CurrentWmoGroup>();
+    world.init_resource::<crate::terrain_stream::FacetMap>();
 }
 
 /// The liquid whose loop plays ([`WorldPoint::nearest_liquid`]).
@@ -134,31 +136,22 @@ impl WorldPoint<'_, '_> {
         self.underwater.0
     }
 
-    /// The `TerrainType` id under a subject's feet, read by the `$FSD` sound, the footprint decal
-    /// and the spray alike; the reference caches one per unit (unit `+0xc60`). `pos` is Bevy
-    /// space. `None` is the client's `-1`: silent, no print, no fallback to the other leg.
+    /// The `TerrainType` id under a subject placed by `placed`, read by the `$FSD` sound, the death
+    /// thud and the footprint decal alike; the reference keeps one per unit (unit `+0xa40`). `None`
+    /// is the client's `-1`: silent, no print, and never the ground under a floor.
     pub fn terrain_type(
         &self,
         catalog: &benilla_formats::FootstepCatalog,
         who: Subject,
-        pos: Vec3,
+        placed: &GlobalTransform,
     ) -> Option<u32> {
-        self.surface.terrain_type(catalog, self.unit_room(who), pos)
-    }
-
-    /// Which WMO group a subject stands in; `None` in the open world.
-    pub fn room_group(&self, who: Subject) -> Option<u16> {
-        self.unit_room(who)
-            .and_then(UnitWmoRoom::room)
-            .map(|r| r.group)
-    }
-
-    /// Only a `Unit` subject has a room component; the player's and the eye's are resources.
-    fn unit_room(&self, who: Subject) -> Option<&UnitWmoRoom> {
-        match who {
-            Subject::Unit(e) => self.unit_rooms.get(e).ok(),
-            _ => None,
-        }
+        // A unit's map link is half its collision height up its model (`0x7370d0`).
+        let height = match who {
+            Subject::Unit(e) => self.units.get(e).map_or(0.0, |unit| unit.height),
+            _ => 0.0,
+        };
+        let at = placed.transform_point(Vec3::Y * (height * 0.5));
+        self.surface.terrain_type(catalog, at)
     }
 
     /// The finest area the player stands in, the client's area lookup with the WMO-interior claim;
@@ -282,39 +275,5 @@ impl WorldPoint<'_, '_> {
             }
         }
         best
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wmo_portal::WmoRoom;
-    use bevy::ecs::system::RunSystemOnce;
-
-    #[test]
-    fn a_unit_subject_resolves_to_that_units_own_room() {
-        let mut world = World::new();
-        super::init_world_point_resources(&mut world);
-
-        let placement = world.spawn_empty().id();
-        let indoors = world
-            .spawn(UnitWmoRoom::claimed(WmoRoom {
-                instance: placement,
-                group: 7,
-            }))
-            .id();
-        let outdoors = world.spawn(UnitWmoRoom::default()).id();
-        let untracked = world.spawn_empty().id();
-
-        world
-            .run_system_once(move |point: WorldPoint| {
-                assert_eq!(point.room_group(Subject::Unit(indoors)), Some(7));
-                assert_eq!(point.room_group(Subject::Unit(outdoors)), None);
-                assert_eq!(point.room_group(Subject::Unit(untracked)), None);
-                // The player's and the eye's rooms are resources, never a unit's component.
-                assert_eq!(point.room_group(Subject::Player), None);
-                assert_eq!(point.room_group(Subject::Eye), None);
-            })
-            .unwrap();
     }
 }

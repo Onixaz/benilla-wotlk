@@ -125,8 +125,6 @@ pub struct WmoModel {
     /// Per-group footprint faces (render faces, MOCV, MOPY flags); `None` for exterior groups and
     /// groups without MOCV. A GameObject M2 down-rays them for its MOCV lighting.
     pub group_footprints: Vec<Option<FootprintTris>>,
-    /// Root MOMT `ground_type` per material: the `TerrainType.dbc` id of a face's MOPY material.
-    pub material_ground_type: Vec<u32>,
     /// Root MOMT `diffColor` per material, RGB 0..1: an interior MLIQ pool's colour, by material.
     pub material_diff_color: Vec<[f32; 3]>,
     /// Per-group AABB of the faces [`Self::group_footprints`] uses: the footprint broad phase.
@@ -845,6 +843,8 @@ impl AssetLoader for WmoModelLoader {
         let movement = Arc::new(crate::movement::wmo_model(
             &bytes,
             root.group_infos(),
+            root.material_ground_types(),
+            root.portals(),
             group_movement,
         ));
         Ok(WmoModel {
@@ -882,7 +882,6 @@ impl AssetLoader for WmoModelLoader {
             doodad_groups,
             doodad_modr,
             group_footprints,
-            material_ground_type: root.material_ground_types(),
             material_diff_color: root.material_diff_colors(),
             group_footprint_bounds,
             group_footprint_grids,

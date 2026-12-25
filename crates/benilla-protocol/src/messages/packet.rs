@@ -239,6 +239,9 @@ pub enum ServerPacket {
         transport: Option<u64>,
         /// That transport's seat for a vehicle passenger, else `-1`.
         seat: i8,
+        /// Whether a vehicle exit is the unit's own (extra movement flag `0x40`), sent with every
+        /// move (`0x73f590`).
+        exit_voluntary: bool,
         start: Vector3d,
         /// Echoed in `CMSG_MOVE_SPLINE_DONE` when the spline moves our own player.
         spline_id: u32,

@@ -37,6 +37,19 @@ fn item_arg(lua: &Lua, model: &Model, v: &Value) -> mlua::Result<u32> {
     })
 }
 
+/// The player's running cooldown of `spell` as item `id` uses it (`0x807980`), `(start, duration,
+/// enabled)` in `GetTime` seconds.
+pub(super) fn item_cooldown(model: &Model, spell: u32, id: u32) -> Option<(f64, f64, bool)> {
+    let (anchor, ui_now) = (model.clock_wall.get(), model.now);
+    let (start_ms, duration_ms, enabled) =
+        super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now)).flatten()??;
+    Some((
+        start_ms as f64 / 1000.0,
+        f64::from(duration_ms) / 1000.0,
+        enabled,
+    ))
+}
+
 /// A template by argument, read with no callback: a miss answers nothing and asks nothing
 /// (`0x67ca5d`).
 fn template_of(lua: &Lua, v: &Value) -> mlua::Result<Option<ItemTemplateView>> {
@@ -274,17 +287,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(spell) = spell else {
                     return Ok((0.0, 0.0, 0));
                 };
-                let (anchor, ui_now) = (model.clock_wall.get(), model.now);
-                let running =
-                    super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now))
-                        .flatten()
-                        .flatten();
-                return Ok(match running {
-                    Some((start_ms, duration_ms, enabled)) => (
-                        start_ms as f64 / 1000.0,
-                        f64::from(duration_ms) / 1000.0,
-                        i32::from(enabled),
-                    ),
+                return Ok(match item_cooldown(&model, spell, id) {
+                    Some((start, duration, enabled)) => (start, duration, i32::from(enabled)),
                     None => (0.0, 0.0, 1),
                 });
             }

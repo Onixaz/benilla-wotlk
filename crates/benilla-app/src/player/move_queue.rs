@@ -48,6 +48,9 @@ pub(crate) enum MoveEvent {
     /// event 9): the executor tries a fall (`0x98b710` at `0x6efc7a`) and, once one starts, sends
     /// a heartbeat (`0x71f0c0` at `0x6efcbc`).
     FallTry,
+    /// Our leave of the vehicle we drive (`0x6ef540`, event `0x34`), or for the seat `to`, a vehicle
+    /// and its slot (`0x6ef5a0`, event `0x37`).
+    LeaveVehicle { to: Option<(u64, u8)> },
     /// A server's movement event, queued at its handler's time (`0x7307ab`, `0x6edb30`) and
     /// applied and acked as the executor runs it (`0x6ef860`).
     Server(super::movement_net::OwedAck),
@@ -80,12 +83,16 @@ impl MoveEvent {
             Self::Facing(_) => MoveKind::SetFacing,
             Self::Pitch(_) => MoveKind::SetPitch,
             Self::Fly { .. } => MoveKind::SetFly,
+            Self::LeaveVehicle { to: None } => MoveKind::DismissVehicle,
+            Self::LeaveVehicle {
+                to: Some((vehicle, seat)),
+            } => MoveKind::ChangeSeats { vehicle, seat },
             Self::FallTry | Self::Server(_) => return None,
         })
     }
 
     /// Whether its event re-picks the base over the word `flags` its case left (`0x73ed10`): the
-    /// moves', strafes', turns' and ascents' do; the facing, the pitch and the tried fall do not
+    /// moves', strafes', turns' and ascents' do; the facing, the pitch, the tried fall and a seat's leave do not
     /// (`0x73ef11`); the jump plays its own anim (`0x73ed7f`). The flight's plays are #1863.
     pub(super) fn repicks(self, flags: u32) -> bool {
         match self {
@@ -106,7 +113,8 @@ impl MoveEvent {
             | Self::Jump
             | Self::Facing(_)
             | Self::Pitch(_)
-            | Self::FallTry => false,
+            | Self::FallTry
+            | Self::LeaveVehicle { .. } => false,
             Self::Server(ack) => ack.repicks(flags),
         }
     }

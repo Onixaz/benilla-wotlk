@@ -48,6 +48,27 @@ pub(crate) use surface::{
     spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, LiquidSurface,
 };
 
+/// Lay a still 20 yd square of `kind` round the WoW origin at height `z`, outdoors, in a world seeded
+/// by [`crate::world_point::init_world_point_resources`].
+pub fn lay_square_for_tests(
+    world: &mut bevy::prelude::World,
+    kind: benilla_formats::LiquidKind,
+    z: f32,
+) {
+    use bevy::ecs::system::RunSystemOnce;
+    let corners = [[-10.0, -10.0], [10.0, -10.0], [-10.0, 10.0], [10.0, 10.0]];
+    world.spawn(WaterChunkInfo::new(
+        LiquidSource::AdtChunk,
+        kind,
+        [2, 2],
+        corners.map(|[x, y]| [x, y, z]).to_vec(),
+        vec![true],
+    ));
+    world
+        .run_system_once(maintain_water_index)
+        .expect("the index is maintained");
+}
+
 /// Spawn a flat wet 10 yd square centred on raw WoW `wow` with `liquid_type`, an ADT-chunk
 /// surface carrying the sound source the water sounds read: a headless rig's stand-in for a
 /// streamed liquid surface, for dependent-crate tests.

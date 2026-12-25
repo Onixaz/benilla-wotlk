@@ -675,17 +675,24 @@ fn tick_transports(
 
 /// Move each transport's WMO def to where the tick put it, as the transport's movement update
 /// does before the mover runs (`0x7134a0` -> `0x77fdd0` -> `0x7b67b0`), so a body on its deck
-/// meets the faces where they are drawn this frame.
+/// meets the faces where they are drawn this frame, and hide or show it with the ship
+/// (`0x783a60`), so none links to one that is gone.
 #[allow(clippy::type_complexity)] // one moved-transport filter
 fn move_world_object_defs(
     map: Option<ResMut<benilla_world::terrain_stream::FacetMap>>,
-    transports: Query<(&Guid, &Transform), (With<Transport>, Changed<Transform>)>,
+    transports: Query<
+        (&Guid, &Transform, &Visibility),
+        (
+            With<Transport>,
+            Or<(Changed<Transform>, Changed<Visibility>)>,
+        ),
+    >,
 ) {
     let Some(mut map) = map else { return };
-    for (guid, transform) in &transports {
+    for (guid, transform, shown) in &transports {
         if map.holds_wmo_object(guid.0) {
             let m = crate::facet_objects::world_object_matrix(transform);
-            map.move_wmo_object(guid.0, m, guid.0);
+            map.move_wmo_object(guid.0, m, guid.0, *shown == Visibility::Hidden);
         }
     }
 }
@@ -1400,6 +1407,197 @@ mod tests {
             drive: Drive::Taxi(Arc::new(tt), None),
             was_moving: false,
         }
+    }
+
+    /// A ship under a unit that stands still: the floor it gives the unit leaves in the frame the
+    /// ship hides or sails (`0x783a60`, `0x7134a0` -> `0x7b67b0`), ahead of our mover, comes back in
+    /// the frame it shows, and a ship at its dock publishes nothing.
+    ///
+    /// The frame is the client's own as far as the ship goes: the loop with its idle walk
+    /// ([`crate::game_loop::GameLoopPlugin`]), all of [`TransportPlugin`] in the movement idle, and
+    /// [`publish_facet_objects`](crate::facet_objects) ahead of the stream stage. Two systems stand
+    /// in where the client's need a GPU or streamed files, each in the sets of the one it stands for:
+    /// a feed that hands a changed list to `FacetMap::set_wmo_objects` as the map's own does, with
+    /// a level deck for the ship's model, and `mover`, which asks for the floor, for our control.
+    #[test]
+    fn a_ship_gives_a_standing_unit_its_floor_in_the_frame_it_shows_hides_or_moves() {
+        use crate::char_select::{ClientState, InWorldGated};
+        use crate::game_loop::{IdleHandler, IdleWork};
+        use crate::sound::footsteps::{tests::hull, Footsteps};
+        use benilla_world::schedule::WorldStage;
+        use benilla_world::terrain_stream::{FacetMap, FacetWmoObjects};
+        use benilla_world::world_point::{Subject, WorldPoint};
+        const SHIP: u64 = 0x1fc0_0000_0000_0014;
+        // Transport_Pirate_ship.wmo.
+        const DISPLAY: u32 = 7570;
+        const WOOD: u32 = 4;
+        /// Where the unit stands, and the floor's type there: as our mover finds it, and once the
+        /// frame is over.
+        #[derive(Resource, Default)]
+        struct Stand {
+            at: Vec3,
+            mover: Option<u32>,
+            after: Option<u32>,
+        }
+        #[derive(Resource, Default)]
+        struct Published(u32);
+        #[derive(Component)]
+        struct Standing;
+        fn floor(world: &WorldPoint, steps: &Footsteps, unit: Entity, at: Vec3) -> Option<u32> {
+            let at = GlobalTransform::from_translation(at);
+            world.terrain_type(&steps.0, Subject::Unit(unit), &at)
+        }
+        fn mover(
+            world: WorldPoint,
+            steps: Res<Footsteps>,
+            unit: Single<Entity, With<Standing>>,
+            mut stand: ResMut<Stand>,
+        ) {
+            stand.mover = floor(&world, &steps, *unit, stand.at);
+        }
+        fn end(
+            world: WorldPoint,
+            steps: Res<Footsteps>,
+            unit: Single<Entity, With<Standing>>,
+            list: Res<FacetWmoObjects>,
+            mut stand: ResMut<Stand>,
+            mut published: ResMut<Published>,
+        ) {
+            stand.after = floor(&world, &steps, *unit, stand.at);
+            published.0 += u32::from(list.is_changed());
+        }
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let ferry = ferry_241(&mut chain);
+        // Moments of its cycle: at the dock, a while on its way from it, and on the other continent.
+        let period = ferry.period_ms();
+        let find = |want: &dyn Fn(&TransportSample) -> bool| {
+            (0..period)
+                .step_by(500)
+                .find(|&ms| want(&ferry.sample(ms, 0)))
+                .expect("the ferry has the moment")
+        };
+        let docked = find(&|s| s.map == 0 && !s.moving) + 1000;
+        let dock = Vec3::from(ferry.sample(docked, 0).pos);
+        let away = find(&|s| s.map == 0 && Vec3::from(s.pos).distance(dock) > 300.0);
+        let elsewhere = find(&|s| s.map == 1);
+
+        let displays = benilla_formats::load_gameobject_catalog(&mut chain).expect("displays");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footsteps");
+        let hull = hull(WOOD);
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::state::app::StatesPlugin,
+            crate::game_loop::GameLoopPlugin,
+            TransportPlugin,
+            crate::facet_objects::FacetObjectsPlugin,
+        ))
+        .insert_state(ClientState::InWorld)
+        .insert_resource(CurrentMap(0))
+        .insert_resource(crate::entities::GameObjects::of(displays))
+        .insert_resource(Footsteps(steps))
+        .init_resource::<Time>()
+        .init_resource::<GameObjectTemplates>()
+        .init_resource::<crate::player::Player>()
+        .init_resource::<crate::net::GuidIndex>()
+        // What the colliders' refit and the riders' ground cast read, with no collider in the world.
+        .init_resource::<avian3d::prelude::NarrowPhaseConfig>()
+        .init_resource::<avian3d::prelude::PhysicsLengthUnit>()
+        .init_resource::<avian3d::collider_tree::ColliderTrees>()
+        .init_resource::<avian3d::collider_tree::MovedProxies>()
+        .init_resource::<benilla_world::collision::MoverTraceExclusions>()
+        .init_resource::<Stand>()
+        .init_resource::<Published>()
+        .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::WorldportMessage>()
+        .add_systems(
+            Update,
+            (move |mut map: ResMut<FacetMap>, list: Res<FacetWmoObjects>| {
+                if list.is_changed() {
+                    map.set_wmo_objects(&list.0, &hull);
+                }
+            })
+            .in_set(WorldStage::Stream),
+        )
+        .add_systems(
+            IdleWork(IdleHandler::Movement),
+            mover
+                .in_set(crate::player::PlayerControlSet)
+                .in_set(WorldStage::Input)
+                .in_set(InWorldGated),
+        )
+        .add_systems(Last, end);
+        benilla_world::world_point::init_world_point_resources(app.world_mut());
+        crate::game_loop::register_idle(app.world_mut(), IdleHandler::Movement);
+        let anchor = |progress_ms| TransportAnchor {
+            progress_ms,
+            at: Instant::now(),
+        };
+        let bytes = [(
+            benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+            15 << 8, // MO_TRANSPORT
+        )];
+        let ship = app
+            .world_mut()
+            .spawn((
+                Guid(SHIP),
+                crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::GameObject,
+                    display_id: Some(DISPLAY),
+                    scale: 1.0,
+                },
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&bytes)),
+                Transform::default(),
+                Visibility::Hidden,
+                crate::facet_objects::WirePosition::next([0.0; 3], 0.0),
+                ferry,
+                anchor(docked),
+            ))
+            .id();
+        app.world_mut()
+            .spawn((Standing, GlobalTransform::default()));
+
+        // One frame with the ship at `ms` of its cycle: the floor the mover found and the one the
+        // frame left, and how often the list was published.
+        let frame = |app: &mut App, ms: u32| {
+            app.world_mut().entity_mut(ship).insert(anchor(ms));
+            app.world_mut().resource_mut::<Published>().0 = 0;
+            app.update();
+            let world = app.world();
+            let stand = world.resource::<Stand>();
+            ([stand.mover, stand.after], world.resource::<Published>().0)
+        };
+        let pose = |app: &App| *app.world().get::<Transform>(ship).unwrap();
+        frame(&mut app, docked);
+        // On its deck, a hand over the floor.
+        let deck = Vec3::Y * 0.05;
+        let stands = pose(&app) * deck;
+        app.world_mut().resource_mut::<Stand>().at = stands;
+        let (wood, none) = ([Some(WOOD); 2], [None; 2]);
+        assert_eq!(frame(&mut app, docked).0, wood, "at its dock");
+        assert_eq!(frame(&mut app, docked), (wood, 0), "published once");
+
+        assert_eq!(frame(&mut app, elsewhere), (none, 1), "hidden");
+        let hidden = app.world().get::<Visibility>(ship);
+        assert_eq!(hidden, Some(&Visibility::Hidden));
+        assert_eq!(frame(&mut app, docked), (wood, 1), "shown again");
+
+        // Hidden and shown with no move at all.
+        for (shown, floor) in [(Visibility::Hidden, none), (Visibility::Inherited, wood)] {
+            // The step writes what the ship's cycle says, so the ship is off its cycle here.
+            let taken = app.world_mut().entity_mut(ship).take::<TransportAnchor>();
+            let at = pose(&app);
+            *app.world_mut().get_mut::<Visibility>(ship).unwrap() = shown;
+            app.update();
+            assert_eq!(pose(&app), at);
+            let stand = app.world().resource::<Stand>();
+            assert_eq!([stand.mover, stand.after], floor, "{shown:?}, no move");
+            app.world_mut().entity_mut(ship).insert(taken.unwrap());
+        }
+
+        assert_eq!(frame(&mut app, away), (none, 1), "sailed from under it");
+        app.world_mut().resource_mut::<Stand>().at = pose(&app) * deck;
+        assert_eq!(frame(&mut app, away).0, wood, "and its deck with it");
     }
 
     /// Path 241's Kalimdor legs are the first frames of the cycle, so crossing to Kalimdor is the
