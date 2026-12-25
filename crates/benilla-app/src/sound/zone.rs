@@ -8,10 +8,11 @@
 //! and night (`0x4c9910`).
 //!
 //! Music: slots 0, 1 and 2 keep a track's silence interval (`0x4c87d0`, `0x4c8ab0`); the other
-//! slots have no delay. A zone-music change arms the start at once, so the incoming track opens
-//! that tick at full volume: no fade-in primitive is called on a music slot. A start that plays
-//! nothing (no kit, a file missing from the archive, a failed open) is retried every tick with a
-//! fresh weighted pick: a missing file costs a tick, not the zone.
+//! slots have no delay. A zone-music change arms the start at once: the incoming track opens that
+//! tick from silence (`0x8797cc`-`0x8797da`) and fades in over 4.0 s while the pair plays, else over
+//! 0.01 s (`0x4c9a94`-`0x4c9aac`, stored at `0x4c7077`). A start that plays nothing (no kit, a file
+//! missing from the archive, a failed open) is retried every tick with a fresh weighted pick: a
+//! missing file costs a tick, not the zone.
 //!
 //! Server-pushed music (`SMSG_PLAY_MUSIC`) writes slot 3 (`0x5267fc` -> `0x4c92b0`) and outranks
 //! the zone slots until its track finishes, when `0x4c90c0` clears it. The server re-pushes an
@@ -254,6 +255,8 @@ pub(super) struct ZoneAudio {
     /// `SetLoopCount(-1)`, where this slot restarts it.
     lua_music_path: Option<String>,
     lua_music_watch: mixer::StreamWatch,
+    /// Stopped Lua streams still fading over their 0.5 s (`0x4c8693`).
+    lua_music_ending: Vec<StreamingSoundHandle<FromFileError>>,
     /// Music paths already warned about, so a retry every frame reports a bad file once.
     unplayable: std::collections::HashSet<String>,
     /// The camera shot last stopped for, as [`SoundConfig::cinematic_shot`]; a new one runs
@@ -299,6 +302,7 @@ impl Default for ZoneAudio {
             lua_music: None,
             lua_music_path: None,
             lua_music_watch: mixer::StreamWatch::new("Lua music"),
+            lua_music_ending: Vec::new(),
             unplayable: std::collections::HashSet::new(),
             cinematic_shot: None,
             ambience_kit: 0,
@@ -548,23 +552,35 @@ fn ended(state: kira::sound::PlaybackState) -> bool {
     )
 }
 
-/// The playing streams' frame: the volumes (sliders are live) and the watches.
+/// The streams' frame: the volumes and the watches. The sliders and the enables are live on every
+/// stream with a channel, a fading one included (`0x87a402`-`0x87a41e`): the group's volume and mute
+/// multiply each sound's own (`0x878fd0`).
 fn feed_streams(zone: &mut ZoneAudio, config: &SoundConfig, real_dt: f64) {
-    if let Some(h) = &mut zone.music {
-        h.set_volume(
-            mixer::amp_to_db(config.category_amp(SoundCategory::Music) * zone.music_kit_vol),
-            mixer::glide(),
+    let music = config.category_amp(SoundCategory::Music);
+    let ambience = config.category_amp(SoundCategory::Ambience);
+    let tracks = zone.music_next.iter_mut().chain(&mut zone.music_ending);
+    let beds = zone
+        .ambience_next
+        .iter_mut()
+        .chain(&mut zone.ambience_ending);
+    let fading = tracks
+        .map(|e| (&mut e.handle, music * e.kit_vol))
+        .chain(beds.map(|e| (&mut e.handle, ambience * e.kit_vol)));
+    let playing = zone
+        .music
+        .iter_mut()
+        .map(|h| (h, music * zone.music_kit_vol))
+        .chain(
+            zone.ambience
+                .iter_mut()
+                .map(|h| (h, ambience * zone.ambience_kit_vol)),
         );
+    for (h, amp) in playing.chain(fading) {
+        h.set_volume(mixer::amp_to_db(amp), mixer::glide());
     }
     // A track fading out on a dropped handle is not watched.
     if let Some(h) = &zone.music {
         zone.music_watch.feed(h, real_dt);
-    }
-    if let Some(h) = &mut zone.ambience {
-        h.set_volume(
-            mixer::amp_to_db(config.category_amp(SoundCategory::Ambience) * zone.ambience_kit_vol),
-            mixer::glide(),
-        );
     }
     if let Some(h) = &zone.ambience {
         zone.ambience_watch.feed(h, real_dt);
@@ -1067,6 +1083,7 @@ fn stop_zone_pair_under_lua(zone: &mut ZoneAudio, slots: Option<&mut ZoneSoundSl
 fn stop_lua_music(zone: &mut ZoneAudio) {
     if let Some(mut h) = zone.lua_music.take() {
         h.stop(mixer::fade(LUA_MUSIC_STOP_FADE_MS));
+        zone.lua_music_ending.push(h);
         info!("Lua music: stopped");
     }
     zone.lua_music_path = None;
@@ -1734,15 +1751,19 @@ fn lua_music(
         }
     }
 
-    // The Music slider is live here too (the MusicVolume re-apply walker).
-    if let Some(h) = zone.lua_music.as_mut() {
-        h.set_volume(
-            mixer::amp_to_db(config.category_amp(SoundCategory::Music) * LUA_MUSIC_VOLUME),
-            mixer::glide(),
-        );
-    }
+    feed_lua_streams(zone, &config);
     if let Some(h) = zone.lua_music.as_ref() {
         zone.lua_music_watch.feed(h, f64::from(real.delta_secs()));
+    }
+}
+
+/// The music slider and the enable on the Lua streams, the fading ones included (`0x87a402`-
+/// `0x87a41e`); one whose fade is over is let go.
+fn feed_lua_streams(zone: &mut ZoneAudio, config: &SoundConfig) {
+    zone.lua_music_ending.retain(|h| !ended(h.state()));
+    let amp = mixer::amp_to_db(config.category_amp(SoundCategory::Music) * LUA_MUSIC_VOLUME);
+    for h in zone.lua_music.iter_mut().chain(&mut zone.lua_music_ending) {
+        h.set_volume(amp, mixer::glide());
     }
 }
 
@@ -2024,6 +2045,9 @@ fn stop_lua_stream_keep_flag(zone: &mut ZoneAudio) {
     if let Some(mut h) = zone.lua_music.take() {
         h.stop(mixer::declick());
         info!("Lua music: stopped by a sound restart, the zone music stays off");
+    }
+    for mut h in zone.lua_music_ending.drain(..) {
+        h.stop(mixer::declick());
     }
     zone.lua_music_watch.reset();
 }
@@ -5055,6 +5079,94 @@ mod tests {
         assert_eq!(slots.intro_next_valid.get(&9).copied(), stamped);
     }
 
+    /// The fade beat pushes the group's volume to every sound with a channel, a fading one included
+    /// (`0x87a402`-`0x87a41e`, `0x878fd0`): a slider moved mid-fade is heard at once on the pair's
+    /// next slots, the detached streams and a stopped Lua track, and an enable turned off
+    /// (`0x4d15d7`, `0x4d1577`) silences them while their fade still runs.
+    #[test]
+    fn a_fading_stream_follows_the_sliders_and_the_enables() {
+        use std::sync::atomic::Ordering;
+        type Put = fn(&mut ZoneAudio, StreamingSoundHandle<FromFileError>);
+        fn track(mut handle: StreamingSoundHandle<FromFileError>) -> super::EndingMusic {
+            handle.pause(mixer::fade(60_000));
+            super::EndingMusic {
+                handle,
+                finished: super::MusicFinished {
+                    kind: 0,
+                    kit: 7,
+                    silence_min: 0,
+                    silence_max: 0,
+                },
+                kit_vol: 0.5,
+            }
+        }
+        fn old_bed(mut handle: StreamingSoundHandle<FromFileError>) -> super::EndingBed {
+            handle.pause(mixer::fade(60_000));
+            super::EndingBed {
+                handle,
+                kit: 7,
+                kit_vol: 0.5,
+                fade_out_ms: 60_000,
+            }
+        }
+        let slots: [(&str, f32, Put); 5] = [
+            ("music next", 0.5, |z, h| z.music_next = Some(track(h))),
+            ("music ending", 0.5, |z, h| z.music_ending.push(track(h))),
+            ("ambience next", 0.5, |z, h| {
+                z.ambience_next = Some(old_bed(h))
+            }),
+            ("ambience ending", 0.5, |z, h| {
+                z.ambience_ending.push(old_bed(h))
+            }),
+            ("Lua ending", 1.0, |z, mut h| {
+                h.stop(mixer::fade(60_000));
+                z.lua_music_ending.push(h);
+            }),
+        ];
+        for (name, kit_vol, put) in slots {
+            let (mut manager, last) = mixer::tests::metered_manager();
+            let wav = mixer::tests::pcm16_wav(22_050, 1, 2, 22_050, |_| 8_000);
+            let data = mixer::stream_from_bytes(wav)
+                .expect("opens")
+                .loop_region(..);
+            let mut zone = ZoneAudio::default();
+            put(&mut zone, manager.play(data).expect("plays"));
+            let mut level = |zone: &mut ZoneAudio, config: &crate::sound::SoundConfig| {
+                super::feed_streams(zone, config, 0.0);
+                super::feed_lua_streams(zone, config);
+                for _ in 0..12 {
+                    // 35 ms, past the 15 ms glide; the wait lets the decoder keep ahead.
+                    pump(&mut manager, 1);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                f32::from_bits(last.load(Ordering::Relaxed)) / (8_000.0 / 32_768.0)
+            };
+            let mut config = crate::sound::SoundConfig {
+                music: 1.0,
+                ambience: 1.0,
+                ..Default::default()
+            };
+            let mut heard = 0.0;
+            for _ in 0..200 {
+                heard = level(&mut zone, &config);
+                if heard > 0.0 {
+                    break;
+                }
+            }
+            heard = heard.max(level(&mut zone, &config));
+            assert!(
+                (heard / kit_vol - 1.0).abs() < 0.1,
+                "{name}: {heard} at full"
+            );
+            (config.music, config.ambience) = (0.25, 0.25);
+            let quarter = level(&mut zone, &config);
+            assert!((quarter / heard - 0.25).abs() < 0.03, "{name}: {quarter}");
+            (config.music_enabled, config.ambience_enabled) = (false, false);
+            let off = level(&mut zone, &config);
+            assert!(off.abs() < 1e-3, "{name}: {off} with its group off");
+        }
+    }
+
     /// A new world's load zeroes slot 10 behind the zone update (`0x403bb7`), so the update forgets
     /// the effect it wrote: a ghost that ports has its effect's row written again.
     #[test]
@@ -5066,6 +5178,27 @@ mod tests {
         });
         super::clear_for_new_world(&mut world);
         assert_eq!(world.non_send_resource::<ZoneAudio>().screen_effect, None);
+    }
+
+    /// A stopped Lua track is kept for its 0.5 s fade (`0x4c8693`) and let go at its end.
+    #[test]
+    fn a_stopped_lua_track_is_held_until_its_fade_ends() {
+        let mut manager = mixer::tests::mock_manager();
+        let config = crate::sound::SoundConfig::default();
+        let mut zone = ZoneAudio {
+            lua_music: Some(long_stream(&mut manager)),
+            lua_music_path: Some("a.mp3".into()),
+            ..Default::default()
+        };
+        stop_lua_music(&mut zone);
+        assert!(zone.lua_music.is_none() && !zone.lua_slot_live());
+        // 344.5 chunks a second.
+        pump(&mut manager, 140);
+        super::feed_lua_streams(&mut zone, &config);
+        assert_eq!(zone.lua_music_ending.len(), 1);
+        pump(&mut manager, 50);
+        super::feed_lua_streams(&mut zone, &config);
+        assert!(zone.lua_music_ending.is_empty());
     }
 
     /// The sound output with no device, whose starts all fail.

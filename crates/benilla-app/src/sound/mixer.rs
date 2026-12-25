@@ -1766,17 +1766,15 @@ pub(super) mod tests {
         .expect("mock backend")
     }
 
-    /// The reference steps one linear level by `elapsed / fade time` (`0x87a43c` down, `0x87a4d4` up)
-    /// and a new fade writes only its direction (`0x879400`, `0x879410`): a fade turned around midway
-    /// takes the time it ran, and one asked for again keeps its course.
-    #[test]
-    fn a_fade_steps_one_linear_level_at_its_own_rate() {
+    /// [`mock_manager`] with a meter: the bits of the mix's last left sample.
+    pub(in crate::sound) fn metered_manager() -> (
+        AudioManager<kira::backend::mock::MockBackend>,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) {
         use kira::effect::{Effect, EffectBuilder};
-        use kira::sound::PlaybackState::{Paused, Playing};
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::Arc;
 
-        /// The mix's last sample.
         struct Last(Arc<AtomicU32>);
         impl EffectBuilder for Last {
             type Handle = ();
@@ -1794,15 +1792,26 @@ pub(super) mod tests {
         let last = Arc::new(AtomicU32::new(0));
         let mut main = kira::track::MainTrackBuilder::new();
         main.add_effect(Last(last.clone()));
-        let mut manager =
-            AudioManager::<kira::backend::mock::MockBackend>::new(AudioManagerSettings {
-                backend_settings: kira::backend::mock::MockBackendSettings {
-                    sample_rate: 44_100,
-                },
-                main_track_builder: main,
-                ..Default::default()
-            })
-            .expect("mock backend");
+        let manager = AudioManager::new(AudioManagerSettings {
+            backend_settings: kira::backend::mock::MockBackendSettings {
+                sample_rate: 44_100,
+            },
+            main_track_builder: main,
+            ..Default::default()
+        })
+        .expect("mock backend");
+        (manager, last)
+    }
+
+    /// The reference steps one linear level by `elapsed / fade time` (`0x87a43c` down, `0x87a4d4` up)
+    /// and a new fade writes only its direction (`0x879400`, `0x879410`): a fade turned around midway
+    /// takes the time it ran, and one asked for again keeps its course.
+    #[test]
+    fn a_fade_steps_one_linear_level_at_its_own_rate() {
+        use kira::sound::PlaybackState::{Paused, Playing};
+        use std::sync::atomic::Ordering;
+
+        let (mut manager, last) = metered_manager();
         // Chunks of 128 frames: 344.5 a second.
         let wav = pcm16_wav(22_050, 2, 4, 22_050, |_| 8_000);
         let data = sfx_from_bytes(wav).expect("decodes").loop_region(..);
