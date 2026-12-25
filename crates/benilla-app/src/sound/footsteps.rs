@@ -194,7 +194,7 @@ fn footstep_sounds(
                     KitRef::Id(kit),
                     Some(at),
                     SoundCategory::Sfx,
-                    PlayExtras::default(), // bus 0, uncapped, volume 1.0, as in the reference
+                    PlayExtras { own, ..default() }, // bus 0, uncapped, as in the reference
                 ) {
                     warn!("foley (kit {kit}): {e:#}");
                 }
@@ -226,6 +226,7 @@ fn footstep_sounds(
             SoundCategory::Sfx,
             PlayExtras {
                 bus: Bus::step(own),
+                own,
                 ..default()
             },
         ) {
@@ -559,5 +560,71 @@ pub(crate) mod tests {
             kits.push(on);
         }
         assert_ne!(kits[0], kits[1]);
+    }
+
+    /// Our character's step and its armour have no position (`0x4cf200`, `0x4cfc89`). Neither asks for
+    /// the active mover, so a creature we move steps like any other.
+    #[test]
+    fn our_own_step_and_foley_have_no_position() {
+        use bevy::ecs::system::RunSystemOnce;
+        /// A display of footstep class 7.
+        const GNOLL: u32 = 123;
+        const CHEST: (u64, u32) = (0x99, 77);
+        /// `Material.dbc`'s plate.
+        const PLATE: u32 = 6;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, ..) in super::super::OWN_CASES {
+            let [you, _, at_character] = case;
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("steps");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let materials = benilla_formats::load_material_catalog(&mut chain).expect("materials");
+            let (step, _) = steps.resolve_terrain(7, 4).expect("a step on wood");
+            let foley = materials.foley_kit(PLATE).expect("plate rustles");
+            let (mut world, unit, _) = on_deck(4, 0);
+            super::super::deviceless_rig(&mut world, chain);
+            world.insert_resource(Footsteps(steps));
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(super::super::Materials(materials));
+            world.init_resource::<crate::net::GuidIndex>();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(NetCommands(tx));
+            let mut items = Items::default();
+            let mut plate = crate::items::test_template("plate");
+            plate.material = PLATE;
+            items.insert_template(CHEST.1, Some(plate));
+            world.insert_resource(items);
+            let item = benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_OBJECT_ENTRY,
+                CHEST.1,
+            )]);
+            crate::items::test_spawn_item(&mut world, CHEST.0, item, false);
+            // The chest is equipment slot 4, a guid of two words.
+            let worn = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 4;
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (worn, CHEST.0 as u32),
+                (worn + 1, 0),
+            ]));
+            let net = NetEntity {
+                kind,
+                display_id: Some(GNOLL),
+                scale: 1.0,
+            };
+            world.entity_mut(unit).insert((net, store));
+            super::super::stand_off(&mut world, unit, case);
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            world.write_message(AnimSoundEvent {
+                entity: unit,
+                ident: *b"$FSD",
+                data: 0,
+                anim_id: 0,
+                pos: None,
+                effect: None,
+            });
+            world.run_system_once(footstep_sounds).unwrap();
+            let kits = world.resource::<SoundKits>();
+            let got = [step, foley].map(|kit| kits.opened(kit));
+            assert_eq!(got, [you && at_character; 2], "{kind:?} {case:?}");
+        }
     }
 }

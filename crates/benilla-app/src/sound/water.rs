@@ -21,8 +21,8 @@ use crate::creature_anim::select::unify;
 use crate::creature_anim::{move_flags, MovementState};
 use crate::entities::CollisionHeight;
 use crate::net::{
-    CreatureSwimming, Embodied, NetEntity, ObjectStore, RemoteMotion, Spline, UnitBody,
-    UnitMoveModes,
+    ActiveMover, CreatureSwimming, Embodied, NetEntity, ObjectStore, RemoteMotion, Spline,
+    UnitBody, UnitMoveModes,
 };
 use crate::player::{Player, SKIPS_SWIM_DECISION};
 use benilla_assets::WorldAssets;
@@ -71,6 +71,7 @@ type SplashQuery = (
     Option<&'static UnitBody>,
     Has<Embodied>,
     Option<&'static ObjectStore>,
+    Has<ActiveMover>,
 );
 
 /// Units whose depth or movement flags can have changed: depth is a function of pose and collision
@@ -164,6 +165,7 @@ fn water_splashes(
         body,
         embodied,
         store,
+        own,
     ) in &units
     {
         // Only a unit has the race byte: a corpse keeps an item there.
@@ -238,6 +240,7 @@ fn water_splashes(
                 SoundCategory::Sfx,
                 PlayExtras {
                     source: Some(entity),
+                    own,
                     ..default()
                 },
             ) {
@@ -641,6 +644,24 @@ mod tests {
             let got = sinks(&mut world, unit, splashes);
             let want = Vec::from_iter(want.then_some(MEDIUM));
             assert_eq!(got, want, "own {own:?}, others {others:?}");
+        }
+    }
+
+    /// The active mover's splash is our own unit's, which has no position with the listener on the
+    /// character (`0x746763`).
+    #[test]
+    fn the_active_movers_splash_has_no_position() {
+        for (kind, case, own, _) in super::super::OWN_CASES {
+            let Some((mut world, unit, splashes)) = liquids(Still, kind, HUMAN, 3.0) else {
+                return;
+            };
+            super::super::stand_off(&mut world, unit, case);
+            let got = sinks(&mut world, unit, splashes);
+            assert_eq!(
+                got,
+                Vec::from_iter(own.then_some(MEDIUM)),
+                "{kind:?} {case:?}"
+            );
         }
     }
 }

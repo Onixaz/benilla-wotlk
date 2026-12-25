@@ -752,6 +752,21 @@ fn play_point_targeting_kit(
     }
 }
 
+/// Whether a kit's one-shot sound may be a sound of our own unit (`0x6f9bad`-`0x6f9bc5`): one of the
+/// kit's effect models plays it, not the unit (`0x73b463`), and the spell's first visual has no flag
+/// 0x10 (`0x7453a3`).
+pub(crate) fn kit_sound_can_be_own(
+    spells: Option<&crate::ui_action::Spells>,
+    visuals: &SpellVisualCatalog,
+    spell_id: u32,
+    kit_id: u32,
+) -> bool {
+    !spells.is_some_and(|s| sound_stays(s, visuals, spell_id))
+        && visuals
+            .kit(kit_id)
+            .is_some_and(|kit| !resolve_kit_effects(visuals, kit).is_empty())
+}
+
 /// A kit's effect models on a unit: its slots, its weapon effects (`0x73a6c0`) and its
 /// `SpellVisualKitModelAttach` rows (`0x745a7e`); one naming no model path is skipped.
 fn resolve_kit_effects(visuals: &SpellVisualCatalog, kit: &VisualKit) -> Vec<FxSlot> {

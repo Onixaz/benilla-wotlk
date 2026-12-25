@@ -16,7 +16,7 @@ use benilla_protocol::EntityKind;
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::mount::{MountBody, MountChild};
 use crate::entities::DisplaySwapped;
-use crate::net::{FieldChanged, NetEntity, ObjectStore, SelfPlayer};
+use crate::net::{ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
@@ -78,6 +78,13 @@ const fn pet_bark_muted(pet_sounds: bool, pet: bool, state: u8) -> bool {
     !pet_sounds && pet && state <= BARK_PET_ATTACK
 }
 
+/// Whether a unit's class vocal is our own ([`super::kit::PlayExtras::own`]): our character's, or
+/// the active mover's when that is a creature (`0x747310`). A player asks for our character alone
+/// (`0x7631a0`), so one we control through a spell is not.
+pub(super) fn own_vocal(kind: EntityKind, is_you: bool, moved: bool) -> bool {
+    is_you || moved && kind != EntityKind::Player
+}
+
 /// The creature bark dispatcher `(unit, state)`: 0 the hostile aggro flare, 1 and 2 the pet's order
 /// and attack barks, 4 the death cry. Its order is the reference's:
 ///
@@ -89,7 +96,8 @@ const fn pet_bark_muted(pet_sounds: bool, pet: bool, state: u8) -> bool {
 ///    (the AI-reaction handler `0x7474b0`, `UNIT_FIELD_PETNUMBER` nonzero); the death cry is not
 ///    gated.
 /// 5. Stop the old bark and latch the new, before the column is read.
-/// 6. Resolve the column and play: a zero column still silences step 5's victim.
+/// 6. Resolve the column and play: a zero column still silences step 5's victim. `own` is the
+///    active mover's.
 fn play_bark(
     kits: &mut SoundKits,
     assets: &WorldAssets,
@@ -101,6 +109,7 @@ fn play_bark(
     voice: &benilla_formats::CreatureVoice,
     state: u8,
     pet: bool,
+    own: bool,
     voice_filter: Option<super::dsp::VoiceFilter>,
 ) {
     if object_sound_playing(out, unit) {
@@ -129,6 +138,7 @@ fn play_bark(
         PlayExtras {
             source: Some(unit),
             latch: Latch::Voice(state),
+            own,
             voice_filter,
             ..default()
         },
@@ -150,7 +160,7 @@ fn died(e: &FieldChanged) -> bool {
 /// streams in dead cries nothing: create edges are suppressed.
 fn death_vocals(
     mut edges: MessageReader<FieldChanged>,
-    units: Query<(&NetEntity, &Transform)>,
+    units: Query<(&NetEntity, &Transform, Has<ActiveMover>)>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -167,7 +177,7 @@ fn death_vocals(
             continue;
         }
         super::kit::stop_emote_voice(&mut out, e.entity);
-        let Ok((net, transform)) = units.get(e.entity) else {
+        let Ok((net, transform, moved)) = units.get(e.entity) else {
             continue;
         };
         let Some(voice) = net.display_id.and_then(|d| voices.0.for_display(d)) else {
@@ -184,6 +194,7 @@ fn death_vocals(
             voice,
             BARK_DEATH,
             false,
+            moved,
             None,
         );
     }
@@ -196,6 +207,7 @@ type ReactionUnit = (
     Option<&'static MountChild>,
     Option<&'static ObjectStore>,
     Has<SelfPlayer>,
+    Has<ActiveMover>,
 );
 
 /// `SMSG_AI_REACTION` vocals, audio only (the reference plays no animation). HOSTILE is the aggro
@@ -226,7 +238,7 @@ fn ai_reaction_vocals(
     };
     let listener = listener.pos;
     for r in reactions.read() {
-        let Ok((net, transform, mount_child, store, is_you)) = units.get(r.unit) else {
+        let Ok((net, transform, mount_child, store, is_you, moved)) = units.get(r.unit) else {
             continue;
         };
         // ALERT reads the mount-preferred row (`+0xb44 ?: +0xb40`), so a mounted unit alerts in
@@ -259,6 +271,7 @@ fn ai_reaction_vocals(
                 voice,
                 BARK_AGGRO,
                 store.is_some_and(|s| s.0.unit_pet_number() != 0),
+                moved,
                 voice_filter,
             );
             continue;
@@ -286,6 +299,7 @@ fn ai_reaction_vocals(
             Some(transform.translation),
             SoundCategory::Sfx,
             PlayExtras {
+                own: own_vocal(net.kind, is_you, moved),
                 voice_filter,
                 ..default()
             },
@@ -301,7 +315,12 @@ fn ai_reaction_vocals(
 /// (`Unit.cpp:8960`, `PetHandler.cpp:522`, `PetAI.cpp:335`).
 fn pet_talk_vocals(
     mut talks: MessageReader<crate::net::PetTalkMessage>,
-    units: Query<(&NetEntity, &Transform, Option<&ObjectStore>)>,
+    units: Query<(
+        &NetEntity,
+        &Transform,
+        Option<&ObjectStore>,
+        Has<ActiveMover>,
+    )>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -322,7 +341,7 @@ fn pet_talk_vocals(
             benilla_protocol::messages::PET_TALK_ATTACK => BARK_PET_ATTACK,
             _ => continue,
         };
-        let Ok((net, transform, store)) = units.get(t.unit) else {
+        let Ok((net, transform, store, moved)) = units.get(t.unit) else {
             continue;
         };
         // The reference resolves the guid with the `TYPEMASK_UNIT` test, which a player passes.
@@ -344,6 +363,7 @@ fn pet_talk_vocals(
             voice,
             state,
             store.is_some_and(|s| s.0.unit_pet_number() != 0),
+            moved,
             None,
         );
     }
@@ -568,7 +588,13 @@ fn creature_body_loops(
 fn creature_anim_vocals(
     mut events: MessageReader<AnimSoundEvent>,
     // GlobalTransform: the mount child's local Transform is seat-relative.
-    units: Query<(&NetEntity, &GlobalTransform, Has<SelfPlayer>)>,
+    units: Query<(
+        &NetEntity,
+        &GlobalTransform,
+        Has<SelfPlayer>,
+        Has<ActiveMover>,
+    )>,
+    mounts: Query<&MountBody>,
     // The class-5 window: one timestamp for the whole world, as in the reference.
     mut stand_window: Local<Option<std::time::Duration>>,
     time: Res<Time>,
@@ -588,7 +614,7 @@ fn creature_anim_vocals(
     let listener = listener.pos;
     let now = time.elapsed();
     for ev in events.read() {
-        let Ok((net, transform, is_self)) = units.get(ev.entity) else {
+        let Ok((net, transform, is_self, _)) = units.get(ev.entity) else {
             continue;
         };
         let Some(voice) = net.display_id.and_then(|d| voices.0.for_display(d)) else {
@@ -621,7 +647,15 @@ fn creature_anim_vocals(
         if kit == 0 {
             continue;
         }
-        if let Err(e) = play_kit(
+        // The class vocals ask whose they are, a mount's keys for the rider; a fidget never does
+        // (`0x7462e0`).
+        let class_vocal = matches!(&ev.ident, b"$FDX" | b"$WNG" | b"$WGG");
+        let unit = mounts.get(ev.entity).map_or(ev.entity, |m| m.host);
+        let own = class_vocal
+            && units
+                .get(unit)
+                .is_ok_and(|(net, _, is_you, moved)| own_vocal(net.kind, is_you, moved));
+        if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
             &mut out,
@@ -630,6 +664,7 @@ fn creature_anim_vocals(
             KitRef::Id(kit),
             Some(transform.translation()),
             SoundCategory::Sfx,
+            PlayExtras { own, ..default() },
         ) {
             warn!("creature vocal (kit {kit}): {e:#}");
         }
@@ -642,7 +677,7 @@ fn creature_anim_vocals(
 /// [`crate::creature_anim::HardLanding`], which the landing decides ([`crate::creature_anim::lands_hard`]).
 fn fall_landing_vocals(
     mut landings: MessageReader<crate::creature_anim::HardLanding>,
-    units: Query<(&NetEntity, &Transform)>,
+    units: Query<(&NetEntity, &Transform, Has<SelfPlayer>, Has<ActiveMover>)>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -661,7 +696,7 @@ fn fall_landing_vocals(
         if !l.voiced {
             continue;
         }
-        let Ok((net, transform)) = units.get(l.entity) else {
+        let Ok((net, transform, is_you, moved)) = units.get(l.entity) else {
             continue;
         };
         let kit = net
@@ -672,7 +707,7 @@ fn fall_landing_vocals(
         if kit == 0 {
             continue;
         }
-        if let Err(e) = play_kit(
+        if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
             &mut out,
@@ -681,6 +716,10 @@ fn fall_landing_vocals(
             KitRef::Id(kit),
             Some(transform.translation),
             SoundCategory::Sfx,
+            PlayExtras {
+                own: own_vocal(net.kind, is_you, moved),
+                ..default()
+            },
         ) {
             warn!("fall-landing vocal (kit {kit}): {e:#}");
         }
@@ -976,5 +1015,140 @@ mod tests {
         assert_eq!(after_run(&mut world, &mut schedule, kit), (false, false));
         change_display(&mut world, unit, 69);
         assert_eq!(after_run(&mut world, &mut schedule, kit), (false, false));
+    }
+
+    /// `GryphonWound`'s creature: a voice for every play here but the stand and the pet barks.
+    const GRYPHON: u32 = 935;
+
+    /// Runs the vocal systems over what `send` writes for a unit of `kind` and `display`, one of
+    /// [`super::super::OWN_CASES`], and says whether `kit` was played without a position.
+    fn heard(
+        data: &std::path::Path,
+        (kind, case): (EntityKind, [bool; 3]),
+        display: u32,
+        kit: u32,
+        send: impl Fn(&mut World, Entity),
+    ) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut chain = benilla_formats::open_chain(data).expect("open chain");
+        let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+        let mut world = World::new();
+        super::super::deviceless_rig(&mut world, chain);
+        world.insert_resource(CreatureVoices(voices));
+        world.insert_resource(Time::<()>::default());
+        world.init_resource::<Messages<FieldChanged>>();
+        world.init_resource::<Messages<AnimSoundEvent>>();
+        world.init_resource::<Messages<crate::net::AiReactionMessage>>();
+        world.init_resource::<Messages<crate::net::PetTalkMessage>>();
+        world.init_resource::<Messages<crate::creature_anim::HardLanding>>();
+        let net = NetEntity {
+            kind,
+            display_id: Some(display),
+            scale: 1.0,
+        };
+        let unit = world
+            .spawn((net, Transform::default(), GlobalTransform::default()))
+            .id();
+        super::super::stand_off(&mut world, unit, case);
+        send(&mut world, unit);
+        world.run_system_once(death_vocals).unwrap();
+        world.run_system_once(creature_anim_vocals).unwrap();
+        world.run_system_once(ai_reaction_vocals).unwrap();
+        world.run_system_once(pet_talk_vocals).unwrap();
+        world.run_system_once(fall_landing_vocals).unwrap();
+        world.resource::<SoundKits>().opened(kit)
+    }
+
+    fn key(entity: Entity, ident: &[u8; 4]) -> AnimSoundEvent {
+        AnimSoundEvent {
+            entity,
+            ident: *ident,
+            data: 0,
+            anim_id: 0,
+            pos: None,
+            effect: None,
+        }
+    }
+
+    /// The active mover's barks are our own unit's (`0x7474b0`).
+    #[test]
+    fn the_active_movers_barks_have_no_position() {
+        use benilla_protocol::messages::{ObjectType, PET_TALK_ORDER};
+        const IMP: u32 = 268;
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, own, _) in super::super::OWN_CASES {
+            let death = heard(&data, (kind, case), GRYPHON, 1376, |world, entity| {
+                world.write_message(FieldChanged {
+                    entity,
+                    guid: 7,
+                    kind: ObjectType::Unit,
+                    index: benilla_protocol::field::FIELD_UNIT_HEALTH,
+                    old: 10,
+                    new: 0,
+                });
+            });
+            let aggro = heard(&data, (kind, case), GRYPHON, 1378, |world, unit| {
+                world.write_message(crate::net::AiReactionMessage {
+                    unit,
+                    hostile: true,
+                });
+            });
+            let order = heard(&data, (kind, case), IMP, 9098, |world, unit| {
+                world.write_message(crate::net::PetTalkMessage {
+                    unit,
+                    talk: PET_TALK_ORDER,
+                });
+            });
+            assert_eq!([death, aggro, order], [own; 3], "{kind:?} {case:?}");
+        }
+    }
+
+    /// The class vocals are our own unit's for our character and for a creature we move, not for a
+    /// player we move (`0x747310`, `0x7631a0`). The fidgets always have a position (`0x7462e0`).
+    #[test]
+    fn our_own_class_vocals_have_no_position() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, _, own) in super::super::OWN_CASES {
+            let alert = heard(&data, (kind, case), GRYPHON, 1377, |world, unit| {
+                world.write_message(crate::net::AiReactionMessage {
+                    unit,
+                    hostile: false,
+                });
+            });
+            let landing = heard(&data, (kind, case), GRYPHON, 1374, |world, entity| {
+                world.write_message(crate::creature_anim::HardLanding {
+                    entity,
+                    descent: 20.0,
+                    voiced: true,
+                });
+            });
+            let keys = [(b"$WNG", 1103), (b"$WGG", 1274), (b"$FD1", 10083)].map(|(ident, kit)| {
+                heard(&data, (kind, case), GRYPHON, kit, |world, unit| {
+                    world.write_message(key(unit, ident));
+                })
+            });
+            assert_eq!([alert, landing], [own; 2], "{kind:?} {case:?}");
+            assert_eq!(keys, [own, own, false], "{kind:?} {case:?}");
+        }
+    }
+
+    /// A mount's wing beat is the rider's vocal, whose unit it is in the reference.
+    #[test]
+    fn our_own_mounts_wing_beat_has_no_position() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for (kind, case, _, own) in super::super::OWN_CASES {
+            let got = heard(&data, (kind, case), 1, 1103, |world, host| {
+                let net = NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: Some(GRYPHON),
+                    scale: 1.0,
+                };
+                let mount = world
+                    .spawn((net, GlobalTransform::default(), MountBody { host }))
+                    .id();
+                world.write_message(key(mount, b"$WNG"));
+            });
+            assert_eq!(got, own, "{kind:?} {case:?}");
+        }
     }
 }
