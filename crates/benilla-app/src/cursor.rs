@@ -192,12 +192,13 @@ impl CursorLive<'_, '_> {
     /// A cursor verb's write: the mode set (`0x616800`: `SetCursor` at `0x510901`, the sell and
     /// inspect cursors) or, with no mode, the reset to the base (`0x616920`: `ResetCursor`
     /// `0x510920`, `SetCursor(nil)` `0x51086c`); the device cursor is rebuilt in the same call
-    /// (`0x616818`, `0x616937` -> `0x6162c0`). `targeting`: a spell awaits its click.
+    /// (`0x616818`, `0x616937` -> `0x6162c0`). `targeting`: a spell awaits its click. Answers
+    /// whether the mode moved (`0x616811`, `0x616930`), `None` with no cell.
     pub(crate) fn write(
         &mut self,
         write: benilla_ui::script::CursorWrite,
         targeting: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         use crate::target::{CursorKind, WorldCursor};
         use benilla_ui::script::UiCursorMode;
         let base = base_mode(write.repair, targeting || write.wrap);
@@ -211,15 +212,14 @@ impl CursorLive<'_, '_> {
             Some(UiCursorMode::Point) => WorldCursor::default(),
             None => base,
         };
-        {
-            let (Some(displayed), Some(restore)) =
-                (self.displayed.as_deref_mut(), self.restore.as_deref_mut())
-            else {
-                return false;
-            };
-            displayed.0 = shown;
-            restore.base = Some(base);
-        }
+        let (Some(displayed), Some(restore)) =
+            (self.displayed.as_deref_mut(), self.restore.as_deref_mut())
+        else {
+            return None;
+        };
+        let moved = displayed.0 != shown;
+        displayed.0 = shown;
+        restore.base = Some(base);
         #[cfg(not(target_os = "macos"))]
         {
             let icon = write.payload_icon;
@@ -229,7 +229,7 @@ impl CursorLive<'_, '_> {
         }
         #[cfg(target_os = "macos")]
         let _ = write.payload_icon;
-        true
+        Some(moved)
     }
 
     /// The held payload changed inside its call: the device cursor is rebuilt from the mode cell
@@ -258,8 +258,25 @@ impl CursorLive<'_, '_> {
 /// `0x4f8363`). Over any other frame it writes nothing (`0x4fa270`), and the cell keeps what a
 /// cursor verb wrote. The crossing's reset is the exit's own (`0x4f5c62`, in the focus change);
 /// the one restore kept here is a derived base moving over the UI, and an exit run with no
-/// `World` lent, both interim until the base is a held cell with its own writers (#1757).
-pub(crate) fn write_world_cursor(
+/// `World` lent, both interim until the base is a held cell with its own writers (#1757). A write
+/// that moves the mode fires `CURSOR_UPDATE` (`0x616824`, `0x616909`, `0x616943`).
+pub(crate) fn write_world_cursor(world: &mut World) {
+    let shown = |world: &World| world.get_resource::<DisplayedCursor>().map(|d| d.0);
+    let before = shown(world);
+    world
+        .run_system_cached(write_world_cursor_cell)
+        .expect("the world frame's cursor write runs");
+    // Under the cover the park holds the arrow, so a write there is no change of mode.
+    let covered = world
+        .get_resource::<crate::loading_screen::LoadingScreen>()
+        .is_some_and(|s| s.covering());
+    if !covered && shown(world) != before {
+        crate::ui_script::safe_world::raise(world, "CURSOR_UPDATE", Vec::new());
+    }
+}
+
+/// [`write_world_cursor`]'s write of the cell.
+fn write_world_cursor_cell(
     world: Res<crate::target::WorldCursor>,
     over_ui: Res<crate::ui_script::PointerOverUi>,
     focus: Option<Res<crate::target::FocusFrameUnit>>,
@@ -1601,6 +1618,97 @@ mod tests {
             frame(lit, SWORD, true, "SetCursor(\"CAST_ERROR_CURSOR\")"),
             CAST_GREY
         );
+    }
+
+    /// Each cursor verb and the world frame's hover signal `CURSOR_UPDATE` in their own step when
+    /// the mode moves and not when it stands (`0x616824`, `0x616943`); a listener's own reset
+    /// there applies nested.
+    #[test]
+    fn a_mode_change_fires_cursor_update_and_the_same_mode_does_not() {
+        let mut app = App::new();
+        app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        app.init_resource::<DisplayedCursor>();
+        app.init_resource::<CursorRestore>();
+        app.init_resource::<crate::spell::SpellTargeting>();
+        app.insert_resource(crate::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_script::PointerOverUi(false));
+        app.insert_resource(WorldCursor::default());
+        fn run(app: &mut App, lua: &str) {
+            crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(lua))
+                .expect("a VM")
+                .unwrap();
+        }
+        run(
+            &mut app,
+            "Updates, Back = 0, false
+             local f = CreateFrame('Frame') f:RegisterEvent('CURSOR_UPDATE')
+             f:SetScript('OnEvent', function()
+                 Updates = Updates + 1
+                 if Back then Back = false ResetCursor() end
+             end)",
+        );
+        run(
+            &mut app,
+            "SetCursor('POINT_CURSOR') ResetCursor() assert(Updates == 0, Updates)
+             SetCursor('BUY_CURSOR') assert(Updates == 1, Updates)
+             SetCursor('BUY_CURSOR') assert(Updates == 1, Updates)
+             ResetCursor() assert(Updates == 2, Updates)
+             ResetCursor() assert(Updates == 2, Updates)",
+        );
+
+        app.insert_resource(SWORD);
+        for _ in 0..2 {
+            app.world_mut()
+                .run_system_once(write_world_cursor)
+                .expect("the world frame writes");
+            run(&mut app, "assert(Updates == 3, Updates)");
+        }
+
+        run(
+            &mut app,
+            "Back = true SetCursor('BUY_CURSOR') assert(Updates == 5, Updates)",
+        );
+        assert_eq!(
+            app.world().resource::<DisplayedCursor>().0,
+            WorldCursor::default()
+        );
+    }
+
+    /// Arming a gift wrap locks the paper (`0x6d67fb`), then sets the cast cursor (`0x6d6809`).
+    #[test]
+    fn a_gift_wrap_arm_signals_the_lock_before_the_cursor() {
+        let mut app = App::new();
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        let paper = benilla_ui::script::ContainerSlot {
+            item_id: 5042,
+            guid: 1,
+            ..default()
+        };
+        script.set_container(
+            0,
+            Some(benilla_ui::script::ContainerState {
+                bag_family: 0,
+                name: None,
+                num_slots: 16,
+                slots: std::collections::HashMap::from([(1, paper)]),
+            }),
+        );
+        app.insert_non_send_resource(script);
+        app.init_resource::<DisplayedCursor>();
+        app.init_resource::<CursorRestore>();
+        let fired = crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.run(
+                "Fired = '' local f = CreateFrame('Frame')
+                 f:RegisterEvent('CURSOR_UPDATE') f:RegisterEvent('ITEM_LOCK_CHANGED')
+                 f:RegisterEvent('ITEM_LOCKED')
+                 f:SetScript('OnEvent', function(_, event) Fired = Fired .. event .. ' ' end)",
+            )
+            .unwrap();
+            s.arm_gift_wrap(0, 1);
+            s.eval::<String>("return Fired").unwrap()
+        })
+        .expect("a VM");
+        assert_eq!(fired, "ITEM_LOCK_CHANGED ITEM_LOCKED CURSOR_UPDATE ");
     }
 
     /// `ShowContainerSellCursor` bails on the spell-targeting test first, so an armed spell keeps

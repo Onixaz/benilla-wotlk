@@ -881,7 +881,7 @@ impl LiveState for LiveView<'_, '_> {
         self.notices.console_print(text);
     }
 
-    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> bool {
+    fn cursor_write(&mut self, write: benilla_ui::script::CursorWrite) -> Option<bool> {
         let targeting = self.cast.targeting.as_deref().is_some_and(|t| t.active());
         self.cursor.write(write, targeting)
     }
