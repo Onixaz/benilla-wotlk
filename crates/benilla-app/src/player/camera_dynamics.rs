@@ -58,6 +58,9 @@ pub(crate) struct CameraOptions {
     /// floor and cap block ([`super::camera_water`]). Neither works alone: that block lifts the
     /// sweep origin to `surface + 2/9`, clear of the solid waterline.
     pub(crate) water_collision: bool,
+    /// `cameraHeightIgnoreStandState`: sitting or lying down doesn't lower a first-person camera
+    /// (`0x604f1b`).
+    pub(crate) ignore_stand_state: bool,
 }
 
 /// Applies a camera option CVar change. The numeric rows take any value, where the reference's
@@ -67,6 +70,7 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<Camera
     match ev.key().as_str() {
         "camerapivot" => opts.pivot = v != 0.0,
         "camerawatercollision" => opts.water_collision = v != 0.0,
+        "cameraheightignorestandstate" => opts.ignore_stand_state = v != 0.0,
         "camerapivotdxmax" => opts.pivot_dx_max = v,
         "camerapivotdymin" => opts.pivot_dy_min = v,
         "cameratargetsmoothspeed" => opts.target_smooth_speed = v,
@@ -83,11 +87,20 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<Camera
     }
 }
 
+impl CameraOptions {
+    /// Whether the followed unit's stand state lowers the camera's pivot (`0x604f1b`), by whether the
+    /// zoom asked for is a first-person one.
+    pub(super) fn stoops(&self, first_person: bool) -> bool {
+        first_person && !self.ignore_stand_state
+    }
+}
+
 impl Default for CameraOptions {
     fn default() -> Self {
         Self {
             pivot: true,
             water_collision: true,
+            ignore_stand_state: false,
             pivot_dx_max: PIVOT_DX_MAX_DEFAULT,
             pivot_dy_min: PIVOT_DY_MIN_DEFAULT,
             target_smooth_speed: TARGET_SMOOTH_SPEED_DEFAULT,
@@ -580,6 +593,27 @@ mod tests {
             },
             ..SubjectState::default()
         }
+    }
+
+    /// `cameraHeightIgnoreStandState` keeps a sitting unit's first-person camera up; third person
+    /// knows no stand state.
+    #[test]
+    fn a_stand_state_lowers_only_first_person_and_not_under_its_cvar() {
+        let mut app = App::new();
+        app.init_resource::<CameraOptions>().add_observer(on_cvar);
+        let mut set = |value: &str| {
+            app.world_mut().trigger(crate::cvars::CvarChanged {
+                name: "cameraHeightIgnoreStandState".into(),
+                old: String::new(),
+                new: value.into(),
+                from_vm: false,
+            });
+            let options = app.world().resource::<CameraOptions>();
+            (options.stoops(true), options.stoops(false))
+        };
+        assert_eq!(set("0"), (true, false));
+        assert_eq!(set("1"), (false, false));
+        assert_eq!(set("0"), (true, false));
     }
 
     /// The gate: each conjunct removed alone from a case that pivots.

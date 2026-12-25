@@ -550,7 +550,7 @@ fn control_body(
             taxi: body
                 .single()
                 .ok()
-                .and_then(|(_, _, _, _, _, store, ..)| store)
+                .and_then(|(_, _, _, _, store, ..)| store)
                 .is_some_and(|s| s.0.unit_flags() & 0x0010_0000 != 0),
             track: player.server_riding || player.auto_forward || player.auto_turning,
             fear: player.control_lost,
@@ -558,13 +558,13 @@ fn control_body(
             mounted: body
                 .single()
                 .ok()
-                .and_then(|(_, _, _, _, _, store, ..)| store)
+                .and_then(|(_, _, _, _, store, ..)| store)
                 .is_some_and(|s| s.0.unit_mount_display_id() > 0),
             // The current speed off the mover's speeds and last frame's word.
             speed: body
                 .single()
                 .ok()
-                .and_then(|(_, _, _, _, _, _, _, speeds, ..)| speeds)
+                .and_then(|(_, _, _, _, _, _, speeds, ..)| speeds)
                 .map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags)),
             command: follow_command,
             scoped: scoped.active(),
@@ -581,7 +581,7 @@ fn control_body(
     let dead = body
         .single()
         .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
+        .and_then(|(.., store, _, _, _, _, _)| store.map(|s| s.0.unit_is_dead()))
         .unwrap_or(false);
     let focused = window.focused;
     let was_looking = rig.look.is_some();
@@ -730,21 +730,10 @@ fn control_body(
             seat.0 = Some(SeatInput {
                 dt,
                 turn_delta: 0.0,
-                body_pivot: body
-                    .single()
-                    .ok()
-                    .and_then(|(_, _, _, pivot, .., net, height)| {
-                        // The pivot preset follows the body's own SWIMMING, here the last streamed
-                        // word, which `wire_in` merges from the server's poses.
-                        body_pose::pivot_target(
-                            pivot,
-                            net,
-                            height,
-                            player
-                                .move_flags()
-                                .intersects(crate::creature_anim::move_flags::SWIMMING),
-                        )
-                    }),
+                // The last streamed word, which `wire_in` merges from the server's poses.
+                swimming: player
+                    .move_flags()
+                    .intersects(crate::creature_anim::move_flags::SWIMMING),
                 face_yaw: player.face_yaw,
                 follow_command,
                 subject: dynamics.subject,
@@ -779,7 +768,7 @@ fn control_body(
         input::log_unmapped_buttons(&buttons);
         // The driven unit's own speeds: the reference's input path never reads ours for another
         // mover, so a possessed creature moves and turns at its own.
-        let mover_speeds = body.single().ok().and_then(|q| q.7).map(|s| s.0);
+        let mover_speeds = body.single().ok().and_then(|q| q.6).map(|s| s.0);
         // Zero is the ctor state, not a rate: a unit whose create block has not landed falls back.
         let turn_rate = mover_speeds
             .map(|s| s.turn_rate)
@@ -848,7 +837,7 @@ fn control_body(
         let unit_flags = body
             .single()
             .ok()
-            .and_then(|q| q.5)
+            .and_then(|q| q.4)
             .map_or(0x8, |s| s.0.unit_flags());
         let swimming = swim::decide(
             &mut player,
@@ -872,12 +861,9 @@ fn control_body(
         // still swimmer's press in deep water, and queues the jump (`0x6ecc20`); the core reads the
         // block's own bits.
         let (block_moving, block_turning) = vertical::block_moves(&player.driven.block);
-        let mount_display = body
-            .single()
-            .ok()
-            .map_or(0, |(.., store, _, _, _, _, _, _)| {
-                store.map_or(0, |s| s.0.unit_mount_display_id())
-            });
+        let mount_display = body.single().ok().map_or(0, |(.., store, _, _, _, _, _)| {
+            store.map_or(0, |s| s.0.unit_mount_display_id())
+        });
         let press = vertical::jump_press(vertical::JumpInputs {
             mount_display,
             mount_jumps_when_still: pointer
@@ -923,8 +909,8 @@ fn control_body(
         let (radius, scale, ghost, hover_height) = {
             let r = world_q.2.single().map_or(1.0 / 3.0, |r| r.0);
             let q = body.single().ok();
-            let scale = q.and_then(|q| q.10).map_or(1.0, |n| n.scale.max(1.0));
-            let store = q.and_then(|q| q.5);
+            let scale = q.and_then(|q| q.9).map_or(1.0, |n| n.scale.max(1.0));
+            let store = q.and_then(|q| q.4);
             let ghost = store.is_some_and(|s| s.0.player_flags() & 0x10 != 0);
             // The hover height is the descriptor's `UNIT_FIELD_HOVERHEIGHT` as is (`0x71ca3f`).
             let hover = store.map_or(0.0, |s| s.0.unit_hover_height());
@@ -1170,7 +1156,7 @@ fn control_after(
         let flags = body
             .single()
             .ok()
-            .and_then(|q| q.5)
+            .and_then(|q| q.4)
             .map_or(0, |s| s.0.player_flags());
         // A ghost reads by `PLAYER_FLAGS` `0x10`.
         let dead_or_ghost = dead || flags & 0x10 != 0;
@@ -1190,7 +1176,7 @@ fn control_after(
     let pose_flags = move_flags_now;
     // `0x73dab0` runs the facing chase only for a living model with a twist bone, outside
     // swimming/flying (`afloat`), a passenger's motion (states 2/5), and a fixed-facing vehicle.
-    let twists = body.single().is_ok_and(|q| q.8.is_some());
+    let twists = body.single().is_ok_and(|q| q.7.is_some());
     let anim_flags = gait::drive_body_heading(
         &mut player,
         pose_flags,
@@ -1218,12 +1204,11 @@ fn control_after(
         // With no forward or back the pitch targets level, so off level is still easing.
         player.swim_body_pitch != 0.0,
     );
-    let cam_pivot_target = body_pose::drive(
+    body_pose::drive(
         &player,
         &mut body,
         &mut landing,
         afloat,
-        move_flags_now,
         anim_flags,
         hard_landing_at,
         stand_now,
@@ -1264,7 +1249,8 @@ fn control_after(
     seat.0 = Some(SeatInput {
         dt,
         turn_delta,
-        body_pivot: cam_pivot_target,
+        // From the pitch's word, so the two agree on the frame the water starts.
+        swimming: move_flags_now.intersects(move_flags::SWIMMING),
         face_yaw: player.face_yaw,
         follow_command,
         subject: d.subject,
@@ -1309,7 +1295,7 @@ fn control_after(
     Sends::Stream(job)
 }
 
-/// What the movement idle hands the camera update: its own step's clock, turn, pivot, facing,
+/// What the movement idle hands the camera update: its own step's clock, turn, swim bit, facing,
 /// input word and subject state. The camera's settings (`cameraSmoothStyle`, its options,
 /// `nearclip`) and the subject's position are read at the camera update itself (`0x607b00`, at
 /// `0x4fa7bc`), after the frame's layer update.
@@ -1318,7 +1304,8 @@ pub(super) struct SeatInput {
     dt: f32,
     /// This frame's own turn, which carries the camera rigidly.
     turn_delta: f32,
-    body_pivot: Option<f32>,
+    /// The driven body's own SWIMMING bit, which picks its pivot height (`0x60469d`).
+    swimming: bool,
     face_yaw: f32,
     follow_command: u32,
     subject: camera_dynamics::SubjectState,
@@ -1374,12 +1361,13 @@ pub(super) fn seat(
     let Ok((mut cam_t, mut cam)) = cameras.single_mut() else {
         return;
     };
+    let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
     camera::seat_on_subject(
         s.dt,
         s.turn_delta,
         player.pos,
         followed.collision_height(&view),
-        s.body_pivot,
+        pivot,
         &view,
         &mut rig,
         &mut cam,
