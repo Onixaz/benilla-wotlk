@@ -896,6 +896,20 @@ fn calls(body: &str, name: &str) -> bool {
     })
 }
 
+/// Whether `text` imports `safe_world::raise` itself, alone or in a list.
+fn imports_the_raise(text: &str) -> bool {
+    text.match_indices("safe_world::").any(|(at, path)| {
+        let rest = &text[at + path.len()..];
+        match rest.strip_prefix('{') {
+            Some(list) => list
+                .split('}')
+                .next()
+                .is_some_and(|l| l.split(',').any(|item| item.trim() == "raise")),
+            None => rest.starts_with("raise;"),
+        }
+    })
+}
+
 /// No scheduled system raises through a command: one that queues a raise, the handler queue's fire
 /// or a queue of its own on its `Commands` (directly or through a function that does) fires its raises
 /// when the schedule next applies commands, after whatever ran in between, where 12340 runs the
@@ -904,11 +918,21 @@ fn calls(body: &str, name: &str) -> bool {
 /// builds no handler queue of its own either: the only handler queue is the `World`'s.
 #[test]
 fn no_scheduled_system_raises_through_a_command() {
+    let bare: Vec<String> = production_sources()
+        .into_iter()
+        .filter(|(_, text)| imports_the_raise(text))
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    assert!(
+        bare.is_empty(),
+        "these files import the raise by its bare name, which this census cannot read at a call: import `safe_world` and call `safe_world::raise`:
+{bare:#?}"
+    );
     let fns = production_fns();
     // The raises themselves, and what the queued closure may call to reach one.
     let direct = fns
         .iter()
-        .filter(|(_, body)| calls(body, "safe_world::raise"))
+        .filter(|(_, body)| calls(body, "safe_world::raise") || body.contains(".fire_event("))
         .map(|(name, _)| name.as_str())
         .chain(["fire_handler_events"]);
     let raisers = with_callers(&fns, direct);
