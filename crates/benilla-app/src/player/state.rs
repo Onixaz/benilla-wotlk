@@ -359,6 +359,10 @@ pub(crate) struct Player {
     /// The last movement packet sent said we fall (`[+0xa30] & 0x80`, `0x71f030`), so the next
     /// landing is reported whatever its drop (`0x73d4b8`).
     pub(super) told_falling: bool,
+    /// The fall the settle hold defers counts as told once it starts: a login's, whose told bit
+    /// 12340 keeps through its own hold (`0x71f01f`), and a same-map teleport's, whose ack says it
+    /// (`0x71f030`). A cinematic's hold sets none.
+    pub(super) tells_fall: bool,
     /// A full-speed pitcher's deferred pitch report (`0x721ac0`).
     pub(super) deferred_pitch: super::movement_net::DeferredStart,
     /// A full-speed turner's deferred turn report (`0x7219f0`).
@@ -781,7 +785,10 @@ impl Player {
         if self.settling || self.awaits_create {
             return;
         }
-        self.driven.block.start_falling_unless_free();
+        if self.driven.block.start_falling_unless_free() {
+            // The ack, sent after the fall, says it (`0x71f030`).
+            self.told_falling = true;
+        }
         self.driven.deadline = now_ms.wrapping_add(super::driven::HEARTBEAT_MS);
     }
 
@@ -1111,6 +1118,7 @@ mod knockback_tests {
             let got = (p.driven.block.flags & mf::FALLING != 0, p.driven.deadline);
             let want = (falls, if falls { 9500 } else { 7 });
             assert_eq!(got, want, "settling {settling}, awaits {awaits_create}");
+            assert_eq!(p.told_falling, falls, "told, as the ack says it");
         }
     }
 }

@@ -1173,6 +1173,7 @@ pub(super) fn apply_server_moves(
             }
             if first {
                 player.settling = true; // settle once the initial ground loads
+                player.tells_fall = true;
                 player.settle_since = time.elapsed_secs();
                 player.settle_deadline = time.elapsed_secs() + SETTLE_TIMEOUT;
                 player.world_stale = true;
@@ -1682,6 +1683,7 @@ fn snap_near_teleport(player: &mut Player, cam_yaw: &mut f32, t: &TeleportMessag
     player.move_flags = MoveFlags::empty();
     player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
     player.settling = true; // hold (gravity off) until the destination loads
+    player.tells_fall = true;
     player.settle_since = now;
     player.settle_deadline = now + SETTLE_TIMEOUT;
     // The destination's ground may not have streamed yet.
@@ -1712,6 +1714,9 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     player.driven.block.pitch = c.pitch;
     player.driven.block.update_anchors(false);
     player.create_deck = c.transport;
+    // Our own create counts as a fall told (`0x73c2d6`), so the first landing is reported at any
+    // drop (`0x73d4b8`).
+    player.told_falling = true;
     // The fall of a body the server put down at rest. The create queues one (`0x6f16a7`), which the
     // executor drops under the hold our own init sets (`0x6e7f5f`); the server's time sync behind
     // the create ends the hold, starts it (`0x6f05d2`-`0x6f05e6`) and sets the heartbeat's deadline
@@ -2211,6 +2216,27 @@ mod self_move_tests {
         assert_eq!(created(false, MoveFlags::empty()), 9500);
         assert_eq!(created(false, f::SWIMMING), 9500);
         assert_eq!(created(true, MoveFlags::empty()), 7, "settling");
+    }
+
+    /// Our create counts as a fall told (`0x73c2d6`), so the landing after a map change is reported
+    /// at any drop (`0x73d4b8`).
+    #[test]
+    fn our_create_counts_as_a_fall_told() {
+        let mut p = super::Player {
+            active: true,
+            ..Default::default()
+        };
+        super::apply_self_create(
+            &mut p,
+            &crate::net::SelfCreateMover {
+                transport: None,
+                flags: MoveFlags::empty(),
+                flags2: 0,
+                pitch: 0.0,
+            },
+            0,
+        );
+        assert!(p.told_falling);
     }
 }
 
@@ -4047,6 +4073,82 @@ mod handover_tests {
             let p = app.world().resource::<Player>();
             assert!(!p.awaits_create && p.swimming, "needs_ack {needs_ack}");
         }
+    }
+
+    /// The settle hold's release over resident ground: whether the body falls, and as one told.
+    fn released(app: &mut App) -> (bool, bool) {
+        use benilla_world::terrain_stream::WorldLoadProgress;
+        use bevy::ecs::system::RunSystemOnce;
+        let at = bevy_to_wow(app.world().resource::<Player>().pos);
+        let (tx, ty) = benilla_formats::world_to_tile(at[0], at[1]);
+        app.insert_resource(WorldLoadProgress {
+            focus_tile: Some((tx as i32, ty as i32)),
+            total: 1,
+            focus_resident: true,
+            scene_ready: true,
+            ..Default::default()
+        });
+        app.world_mut()
+            .run_system_once(crate::player::world_focus::release_post_snap_hold)
+            .unwrap();
+        let p = app.world().resource::<Player>();
+        assert!(!p.settling);
+        let falling = p.driven.block.flags & benilla_movement::flags::FALLING != 0;
+        (falling, p.told_falling)
+    }
+
+    /// A login's landing is told at any drop, though an ack under the hold said no fall: the server
+    /// revokes flight behind our create, and 12340 keeps the create's bit under its own hold
+    /// (`0x71f015`-`0x71f01f`).
+    #[test]
+    fn a_login_s_fall_is_told_over_an_ack_under_the_hold() {
+        let (mut app, _, _, rx) = harness();
+        app.world_mut().write_message(SelfCreateMover {
+            transport: None,
+            flags: MoveFlags::empty(),
+            flags2: 0,
+            pitch: 0.0,
+        });
+        app.update();
+        assert!(app.world().resource::<Player>().told_falling, "the create");
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 1,
+            mode: MoveMode::CanFly,
+            apply: false,
+            arrival: 0,
+        });
+        app.update();
+        assert_eq!(mode_acks(&rx).len(), 1, "acked under the hold");
+        let p = app.world().resource::<Player>();
+        assert!(p.settling && !p.told_falling, "the ack said no fall");
+        assert_eq!(released(&mut app), (true, true));
+    }
+
+    /// A same-map teleport's landing is told at any drop: 12340 starts the fall (`0x6ed06c`) ahead
+    /// of the ack, which records it (`0x71f030`).
+    #[test]
+    fn a_same_map_teleport_s_fall_is_told() {
+        let (mut app, ..) = harness();
+        // The login's hold is over.
+        released(&mut app);
+        {
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.told_falling = false;
+            p.driven.block.stop_falling();
+        }
+        app.world_mut().write_message(TeleportMessage {
+            guid: ME,
+            counter: 1,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: None,
+            arrival: 0,
+        });
+        app.update();
+        let p = app.world().resource::<Player>();
+        assert!(p.settling && !p.told_falling, "held");
+        assert_eq!(released(&mut app), (true, true));
     }
 
     /// The heartbeats on the wire as `(flags, pos)`.

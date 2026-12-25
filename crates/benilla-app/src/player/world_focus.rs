@@ -154,6 +154,12 @@ pub(super) fn release_post_snap_hold(
     // (`0x51d7c0`).
     if !player.settling {
         player.driven.deadline = clock.now().wrapping_add(super::driven::HEARTBEAT_MS);
+        // An ack sent under the hold said no fall; 12340's left the bit alone, or said the fall.
+        if std::mem::take(&mut player.tells_fall)
+            && player.driven.block.flags & benilla_movement::flags::FALLING != 0
+        {
+            player.told_falling = true;
+        }
     }
     // The worldport ack, the reference's post-load `0xDC`, goes at either end of the hold: the
     // server keeps an unacked transfer out of world until logout.
@@ -336,6 +342,63 @@ mod tests {
             let deadline = app.world().resource::<Player>().driven.deadline;
             assert_eq!(deadline, now + 500, "resident {resident}");
         }
+    }
+
+    /// The release counts its fall as told where the hold asked for it (`0x71f01f`, `0x71f030`),
+    /// once, and only a fall that started: a swimmer has none.
+    #[test]
+    fn the_release_tells_only_the_fall_its_hold_owes() {
+        use benilla_movement::flags as mf;
+        for (tells, flags, want) in [
+            (true, 0, true),
+            (false, 0, false),
+            (true, mf::SWIMMING, false),
+        ] {
+            let mut app = app();
+            {
+                let mut p = app.world_mut().resource_mut::<Player>();
+                p.world_stale = false;
+                p.tells_fall = tells;
+                p.driven.block.flags = flags;
+            }
+            step(&mut app, 1.0, |p| {
+                p.total = 1;
+                p.focus_resident = true;
+                p.scene_ready = true;
+            });
+            assert!(!settling(&mut app));
+            let p = app.world().resource::<Player>();
+            assert_eq!(p.told_falling, want, "tells {tells}, flags {flags:#x}");
+            assert!(!p.tells_fall, "once");
+        }
+    }
+
+    /// The fall after a cinematic's hold is ours alone, so its landing takes a drop to be reported.
+    #[test]
+    fn the_fall_after_a_cinematic_is_not_told() {
+        let mut app = app();
+        app.insert_resource(ViewFocus::default())
+            .insert_resource(Player {
+                active: true,
+                ..Player::default()
+            })
+            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .add_systems(Update, publish_view_focus.before(release_post_snap_hold));
+        step(&mut app, 1.0, |_| {});
+        assert!(settling(&mut app), "the cinematic holds the body");
+        step(&mut app, 1.0, |p| {
+            p.total = 1;
+            p.focus_resident = true;
+            p.scene_ready = true;
+        });
+        assert!(!settling(&mut app));
+        let p = app.world().resource::<Player>();
+        assert_ne!(
+            p.driven.block.flags & benilla_movement::flags::FALLING,
+            0,
+            "it falls"
+        );
+        assert!(!p.told_falling, "and tells none");
     }
 
     #[test]
