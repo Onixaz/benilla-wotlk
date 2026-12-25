@@ -1,14 +1,14 @@
 //! The weapon swing trail: `SpellVisualKit` CharProc type 8, the ribbon a melee ability smears
 //! behind its blade, and the whole visual of 16 of the 27 trail kits a live spell reaches.
 //!
-//! The proc latches two words on the unit and the unit's next animation fires them:
+//! The proc writes two words on the unit and its own kit play fires them, whatever the kit's anim:
 //!
 //! ```text
-//! the type-8 dispatcher arm        unit+0xd1c = ftol(ParamZero) | (ftol(ParamThree) << 24)
-//!                                  unit+0xd20 = ftol(ParamTwo)          -- ms
-//! the unit's animation play, the   if (unit+0xd20 != 0) fan_out(&colour, duration)
-//!   fields' only reader            unit+0xd20 = 0                       -- one-shot
-//! fan out to unit+0xd34[0..1]      one WTOBJECT per weapon hand
+//! the type-8 dispatcher arm        unit+0xb34 = ftol(ParamZero) | (ftol(ParamThree) << 24)
+//!   (0x72661d-0x72667e)            unit+0xb38 = ftol(ParamTwo)          -- ms
+//! the kit play right behind it     if (unit+0xb38 != 0) fan_out(&colour, duration)
+//!   (0x73b43b-0x73b459)            unit+0xb38 = 0
+//! fan out to unit+0xb50[0..1]      one WTOBJECT per weapon hand, melee weapons drawn (0x715ba3)
 //! arm a SWING on that object       re-arming a live one resets its ring, never stacks
 //! the weapon model's per-frame cb  sample $WTB/$WTT
 //! append / fade / draw / die       the arithmetic transcribed in [`Swing::step`]
@@ -30,9 +30,8 @@
 //! CPU.
 //!
 //! The reference has no transport ride frame for a trail (its sampler stores world positions, so a
-//! swing on a moving deck smears), no sheath gate and no handedness test; creatures trail too.
+//! swing on a moving deck smears) and no handedness test; creatures trail too.
 
-use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 use benilla_formats::TrailProc;
@@ -51,19 +50,14 @@ const READ_MODULUS: u32 = 0x7f;
 /// `0x3b5a740e`, the nearest f32 to 1/300, the per-millisecond fade coefficient.
 const FADE_PER_MS: f32 = 0.0033333334;
 
-/// The type-8 dispatcher arming a unit (it writes `unit+0xd1c`/`unit+0xd20`), at every stage of
-/// every kit play carrying the proc.
+/// The type-8 dispatcher arming a unit (`0x72665a`, `0x72667e`), at every stage of every kit play
+/// carrying the proc.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct TrailArm {
     /// The unit the kit played on: the wielder, never the target.
     pub(crate) entity: Entity,
     pub(crate) trail: TrailProc,
 }
-
-/// The per-unit pending arm, `unit+0xd1c`/`unit+0xd20`: one slot, so a second proc before the first
-/// fires overwrites it; cleared by the unit's next animation.
-#[derive(Resource, Default)]
-pub(crate) struct TrailLatch(EntityHashMap<TrailProc>);
 
 /// A weapon prop whose model authors both `$WTB` and `$WTT`: the reference's `WTOBJECT`, one per
 /// hand. A model missing either marker gets none.
@@ -230,33 +224,23 @@ fn fade_step(dt_ms: u32, alpha: u8) -> u32 {
     }
 }
 
-/// Absorb this frame's arms into the latch, then fire it on every unit that started an animation:
-/// the reference's read in the animation play, its fan-out to both hands, and its clear.
-///
-/// The drain comes first so a kit with both the proc and an anim fires in the frame it plays, as in
-/// the reference's kit play, where the dispatcher runs before the animation; a kit with anim `-1`
-/// (Charge's kit 44) waits for whatever the unit plays next. A combat clip re-timing itself returns
-/// before the latch read, and the driver raises no started edge there either. Nothing recomputes
-/// per frame, so an arm can wait for the next event, even a footstep.
+/// Fire each kit play's trail on its unit's weapon hands, behind the kit's anim, whose own play may
+/// draw the weapons first (`0x73b389`, `0x73b43b`-`0x73b459`). A kit with no anim (Charge's 44) fires
+/// with it. Only with the melee weapons drawn (`0x715ba3`); an arm that finds them stowed is spent.
 pub(crate) fn fire_weapon_trails(
     time: Res<Time>,
     mut arms: MessageReader<TrailArm>,
-    mut latch: ResMut<TrailLatch>,
-    units: Query<(Entity, &crate::creature_anim::AnimDriver, &HeldAttached)>,
+    units: Query<(&crate::creature_anim::AnimDriver, &HeldAttached)>,
     mut trails: Query<&mut WeaponTrail>,
 ) {
-    for arm in arms.read() {
-        // One slot: a second arm before the first fires replaces it.
-        latch.0.insert(arm.entity, arm.trail);
-    }
     let now_ms = time.elapsed().as_millis() as u32;
-    for (entity, drv, held) in &units {
-        if !drv.started_anim() {
-            continue;
-        }
-        // Gated on a nonzero duration, which `TrailProc` only decodes for; the clear is
-        // unconditional.
-        let Some(trail) = latch.0.remove(&entity) else {
+    // `TrailProc` decodes only for a nonzero duration (`0x73b446`).
+    for &TrailArm { entity, trail } in arms.read() {
+        let Some((_, held)) = units
+            .get(entity)
+            .ok()
+            .filter(|(drv, _)| drv.sheath_state() == Some(1))
+        else {
             continue;
         };
         // The reference's fan-out walks two slots, skipping a null one: ours are the main- and
@@ -267,8 +251,6 @@ pub(crate) fn fire_weapon_trails(
             }
         }
     }
-    // Entries die with the unit.
-    latch.0.retain(|e, _| units.contains(*e));
 }
 
 /// Step every live swing and write its strip into the shared effect stream, after propagation so
@@ -372,10 +354,8 @@ pub(crate) struct WeaponTrailPlugin;
 
 impl Plugin for WeaponTrailPlugin {
     fn build(&self, app: &mut App) {
-        // `fire_weapon_trails` runs in `creature_anim`'s chain, right after the driver that sets
-        // the edge it reads.
+        // `fire_weapon_trails` runs in `creature_anim`'s chain, behind the driver.
         app.add_message::<TrailArm>()
-            .init_resource::<TrailLatch>()
             .add_systems(Startup, init_trail_white)
             .add_systems(
                 PostUpdate,

@@ -4890,67 +4890,11 @@ fn the_no_wound_flag_takes_the_parry_but_not_the_dodge() {
     );
 }
 
-/// Locomotion reaches the one entry point too, so a gait change raises the trail edge; Charge's kit
-/// has anim id −1 and waits on it. With no per-frame recompute, a steady unit raises nothing.
+/// A combat play over a live combat anim parks and leaves that anim on the base.
 #[test]
-fn a_gait_change_raises_the_anim_edge_and_a_steady_frame_does_not() {
-    let mut app = app();
-    let unit = app
-        .world_mut()
-        .spawn((
-            caster_model(),
-            AnimationPlayer::default(),
-            AnimationTransitions::new(),
-            AnimDriver::default(),
-            MovementState::default(),
-        ))
-        .id();
-    let edge = |app: &App| {
-        app.world()
-            .entity(unit)
-            .get::<AnimDriver>()
-            .unwrap()
-            .started_anim()
-    };
-    app.update(); // settle: Stand, itself a play
-    app.update();
-    assert!(!edge(&app), "a settled, motionless unit plays nothing");
-    app.world_mut().entity_mut(unit).insert(MovementState {
-        flags: move_flags::FORWARD,
-        speed: 7.0,
-        ..Default::default()
-    });
-    app.update();
-    assert!(edge(&app), "starting to run IS an animation play");
-    app.update();
-    assert!(
-        !edge(&app),
-        "…and holding that run is not — the reference has no per-frame recompute"
-    );
-    app.world_mut().write_message(EmoteAnim {
-        entity: unit,
-        anim_id: 57,
-        seq: 1,
-        via_player: false,
-        play: Default::default(),
-    });
-    app.update();
-    assert!(edge(&app), "and so does a one-shot");
-}
-
-/// The combat fast path returns before the trail latch's only read, so a pending trail arm (one
-/// slot) survives it: no anim edge rises.
-#[test]
-fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
+fn a_combat_over_combat_fast_path_parks_and_plays_nothing() {
     let mut app = app();
     let unit = jumper(&mut app);
-    let edge = |app: &App| {
-        app.world()
-            .entity(unit)
-            .get::<AnimDriver>()
-            .unwrap()
-            .started_anim()
-    };
     let parked = |app: &App| {
         app.world()
             .entity(unit)
@@ -4968,7 +4912,7 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
         play: Default::default(),
     });
     app.update();
-    assert!(edge(&app), "the first combat play arms normally");
+    let kit = base_anim_lock::main_node(&app, unit);
     // A second combat request, AttackUnarmed(16), while the first runs.
     app.world_mut().write_message(SwingMessage {
         attacker: unit,
@@ -4986,10 +4930,10 @@ fn a_combat_over_combat_fast_path_does_not_raise_the_anim_edge() {
         Some(16),
         "the swing parks behind the kit clip — the fast path fired"
     );
-    assert!(
-        !edge(&app),
-        "…and it re-times rather than plays, so the play call returns before the latch read and a \
-         pending trail arm survives"
+    assert_eq!(
+        base_anim_lock::main_node(&app, unit),
+        kit,
+        "the kit clip runs on"
     );
 }
 
@@ -5032,7 +4976,7 @@ mod base_anim_lock {
             .id()
     }
 
-    fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
+    pub(super) fn main_node(app: &App, unit: Entity) -> Option<AnimationNodeIndex> {
         app.world()
             .entity(unit)
             .get::<AnimationTransitions>()
@@ -5181,15 +5125,6 @@ mod base_anim_lock {
             fall: Some(FallStart::Jump(1)),
             ..Default::default()
         });
-        advance(&mut app, 16);
-        assert!(
-            !app.world()
-                .entity(unit)
-                .get::<AnimDriver>()
-                .unwrap()
-                .started_anim,
-            "the bracket's play was declined: nothing started for the flinch or the trail to read"
-        );
         advance(&mut app, 16);
         assert_eq!(
             main_node(&app, unit),

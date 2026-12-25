@@ -1415,8 +1415,7 @@ fn play_kit(
         });
     }
     play_body_procs(out.body, entity, spell_id, kit);
-    // The trail arm, on the same terms; the reference dispatches it before the kit's anim, so a kit
-    // with both fires its trail on its own swing.
+    // The trail, drawn by its own play whatever the kit's anim (`0x73b440`).
     if let Some(trail) = kit.trail_proc() {
         out.trails
             .write(crate::weapon_trail::TrailArm { entity, trail });

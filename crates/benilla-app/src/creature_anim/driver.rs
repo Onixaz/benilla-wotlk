@@ -1054,7 +1054,6 @@ fn drive_unit(
         overlay_fade_upkeep(&mut drv, &mut player, dt);
         drv.repick_cue = repick_cue;
         drv.pick_key = None;
-        drv.started_anim = false;
         return;
     }
     let path = body.and_then(crate::net::path_gait);
@@ -2905,9 +2904,6 @@ fn drive_unit(
     // lock, where the machine walks its brackets with every play refused.
     let changed = (drv.mode, drv.gait) != pre_state;
     let base_played = base_played || (changed && (drv.arm.armed || !drv.arm.locked()));
-    // The weapon-trail latch's edge: the reference's play call is the single animation entry point,
-    // so any start counts. Written every pass, so it is this frame's alone.
-    drv.started_anim = masked_played || base_played;
     wound_evict(entity, &mut drv, &mut player, masked_played, base_played);
 
     if let Some(&edge) = pending_wound.get(&entity) {

@@ -1493,10 +1493,6 @@ pub(crate) struct AnimDriver {
     /// The state the manual toggle left, committed in its call, whose draw/stow the next display
     /// update plays (the setter's animate, `0x736b60`).
     sheath_animate_from: Option<u8>,
-    /// Whether any animation started this frame, for the weapon-trail latch: the reference reads
-    /// `unit+0xd1c` in the animation play call, its single entry point, locomotion included, so
-    /// starting to run starts Charge's trail.
-    started_anim: bool,
     /// A masked upper-body one-shot on the SpineLow overlay while the base drives the legs; a
     /// full-body one lives in `Mode::Swing` until locomotion transplants it here.
     overlay: Option<Overlay>,
@@ -1755,7 +1751,6 @@ impl Default for AnimDriver {
             sheath_byte: None,
             sheath_swap: None,
             sheath_animate_from: None,
-            started_anim: false,
             overlay: None,
             overlay_fade: None,
             wound: None,
@@ -1843,15 +1838,13 @@ impl AnimDriver {
         self.sheath_prev = self.sheath_cur.unwrap_or(self.sheath_prev);
     }
 
-    /// Whether this unit started an animation this frame.
-    pub(crate) fn started_anim(&self) -> bool {
-        self.started_anim
-    }
-
-    /// Stands in for the driver's write in a consumer's test.
+    /// Stands in for the driver's sheath state in a consumer's test.
     #[cfg(test)]
-    pub(crate) fn set_started_anim(&mut self, played: bool) {
-        self.started_anim = played;
+    pub(crate) fn sheathed_as(state: u8) -> Self {
+        Self {
+            sheath_cur: Some(state),
+            ..Self::default()
+        }
     }
 
     /// A draw/stow ceremony is in flight, or set by a toggle and not yet played: the toggle's
@@ -2015,7 +2008,7 @@ impl Plugin for CreatureAnimPlugin {
                     // The move's tier and its ToFly/ToGround one-shot, before the driver reads them.
                     (spline_tier::apply_spline_tiers, flourish_to_anim).chain(),
                     drive_animations,
-                    // Right after the driver, which rewrites `AnimDriver::started_anim` each pass.
+                    // Behind the driver, whose plays set the sheath state it tests (`0x715ba3`).
                     crate::weapon_trail::fire_weapon_trails,
                     drive_hand_grip,
                 )
