@@ -45,7 +45,7 @@ struct AppliedPreset(Option<u32>);
 
 /// The reverb selector (`0x4c8590`): the selected `SoundProviderPreferences` id, 0 when none.
 fn selected_provider(slots: Option<&ZoneSoundSlots>, underwater: bool) -> i32 {
-    slots.map_or(0, |s| s.desired_reverb(underwater))
+    slots.map_or(0, |s| s.pick_reverb(underwater))
 }
 
 /// Resolve the preset for the selected reverb slot, and hand the row to the mixer.
@@ -146,7 +146,7 @@ mod tests {
             5,
             "slot 8 outranks slot 1"
         );
-        slots.set_player_inside(true);
+        slots.set_indoors(true);
         assert_eq!(
             selected_provider(Some(&slots), false),
             84,

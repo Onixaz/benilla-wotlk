@@ -224,7 +224,7 @@ fn feed_world_hold(
                     Some(&*config),
                     movie.as_deref(),
                 );
-                crate::sound::zone::on_loading_screen_disable(&mut zone, &mut slots, cx);
+                crate::sound::zone::on_screen_drop(&mut zone, &mut slots, cx);
             }
         }
     }

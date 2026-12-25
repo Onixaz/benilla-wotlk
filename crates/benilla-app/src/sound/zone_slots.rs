@@ -27,7 +27,7 @@ pub(crate) const SLOT_AREA: usize = 0;
 pub(crate) const SLOT_WORLD_STATE: usize = 1;
 /// Slot 3: `SMSG_PLAY_MUSIC`'s pushed kit (`0x4c92b0`/`0x4c92f0`, cleared by `0x4c90c0` and
 /// `0x4c93b0`).
-pub(crate) const SLOT_AI_MUSIC: usize = 3;
+pub(crate) const SLOT_SERVER_MUSIC: usize = 3;
 /// Slot 5: the area's intro music (`0x78e9a0`/`0x78eeb0` pass 5).
 pub(crate) const SLOT_AREA_INTRO: usize = 5;
 /// Slot 6: the world-state override's intro music (`0x4cbe70` passes 6).
@@ -138,7 +138,7 @@ pub(crate) struct ZoneSoundSlots {
     pub(crate) slots: [ZoneSoundSlot; SLOT_COUNT],
     /// `0xb4aa94`, written by `0x4c8600`; hides slots 8 (weather) in the ambience and reverb
     /// selectors.
-    pub(crate) player_inside: bool,
+    pub(crate) indoors: bool,
     /// `0xac3878`, written each idle by `0x4c9910` before selecting: `DAY` or `NIGHT`.
     pub(crate) time_of_day: usize,
     /// The music pair's playing SoundEntries kit (`0x4c6410`), `None` when its sound is not
@@ -161,7 +161,7 @@ impl Default for ZoneSoundSlots {
     fn default() -> Self {
         Self {
             slots: [ZoneSoundSlot::default(); SLOT_COUNT],
-            player_inside: false,
+            indoors: false,
             time_of_day: NIGHT,
             music_playing: None,
             music_current_kind: 13,
@@ -212,7 +212,7 @@ pub(crate) struct WorldStateSoundIds {
 
 impl ZoneSoundSlots {
     /// `0x4c86b0`: write a slot's `SoundProviderPreferences` id; the reverb apply
-    /// (`0x4d2050`) is the reverb system's read of [`Self::desired_reverb`].
+    /// (`0x4d2050`) is the reverb system's read of [`Self::pick_reverb`].
     pub(crate) fn set_reverb(&mut self, kind: usize, reverb: i32) {
         self.slots[kind].reverb = reverb;
     }
@@ -223,8 +223,8 @@ impl ZoneSoundSlots {
     }
 
     /// `0x4c8600`: store the inside flag the ambience and reverb selectors read.
-    pub(crate) fn set_player_inside(&mut self, inside: bool) {
-        self.player_inside = inside;
+    pub(crate) fn set_indoors(&mut self, inside: bool) {
+        self.indoors = inside;
     }
 
     /// `0x4c8610`: write the weather ambience kit into slot 8 (both phases).
@@ -234,7 +234,7 @@ impl ZoneSoundSlots {
 
     /// `0x4c8630`: store the underwater flag, write slot 9's underwater bed and report whether it
     /// changed: the flag `0x4c865c` stores at `0xb4aa9c` is the one the ambience transition reads.
-    pub(crate) fn set_underwater_status(&mut self, underwater: bool) -> bool {
+    pub(crate) fn set_submerged(&mut self, underwater: bool) -> bool {
         let changed = underwater != self.camera_underwater;
         self.camera_underwater = underwater;
         let kit = if underwater { UNDERWATER_BED } else { -1 };
@@ -318,7 +318,7 @@ impl ZoneSoundSlots {
             slot.silence_min = [row.silence_min[0] as i32, row.silence_min[1] as i32];
             slot.silence_max = [row.silence_max[0] as i32, row.silence_max[1] as i32];
         }
-        let desired = self.desired_music_kit(cx.music_on, cx.now, cx.no_delay);
+        let desired = self.pick_music(cx.music_on, cx.now, cx.no_delay);
         let playing = self.playing_kit();
         if desired.kit_id() != playing && (kind > 2 || desired.kit_id() != -1111) {
             self.next_music_time = 0.0;
@@ -326,7 +326,7 @@ impl ZoneSoundSlots {
     }
 
     /// `0x4c8fa0`: write the screen effect's ambience and music ids into slot 10.
-    pub(crate) fn set_override_zone_sounds(
+    pub(crate) fn set_screen_effect_sounds(
         &mut self,
         areas: Option<&AreaSoundCatalog>,
         ambience_id: i32,
@@ -339,8 +339,8 @@ impl ZoneSoundSlots {
 
     /// `0x4c92b0`: `SMSG_PLAY_MUSIC`'s play writes the pushed kit into slot 3 (both phases),
     /// clearing its intervals, ambience and reverb.
-    pub(crate) fn play_ai_music(&mut self, kit: i32) {
-        let slot = &mut self.slots[SLOT_AI_MUSIC];
+    pub(crate) fn push_server_music(&mut self, kit: i32) {
+        let slot = &mut self.slots[SLOT_SERVER_MUSIC];
         slot.music = [kit, kit];
         slot.silence_min = [0, 0];
         slot.silence_max = [0, 0];
@@ -348,20 +348,15 @@ impl ZoneSoundSlots {
         slot.reverb = -1;
     }
 
-    /// `0x4c92f0`: clear slot 3's music, intervals, ambience and reverb.
-    pub(crate) fn stop_ai_music(&mut self) {
-        let slot = &mut self.slots[SLOT_AI_MUSIC];
+    /// `0x4c92f0`, `0x4c90c0` (slot 3's finished callback) and `0x4c93b0`: clear slot 3's music,
+    /// intervals, ambience and reverb.
+    pub(crate) fn drop_server_music(&mut self) {
+        let slot = &mut self.slots[SLOT_SERVER_MUSIC];
         slot.music = [-1, -1];
         slot.silence_min = [0, 0];
         slot.silence_max = [0, 0];
         slot.ambience = [-1, -1];
         slot.reverb = -1;
-    }
-
-    /// `0x4c90c0` (slot 3's finished callback) and `0x4c93b0`: clear slot 3's music, intervals,
-    /// ambience and reverb.
-    pub(crate) fn clear_ai_music(&mut self) {
-        self.stop_ai_music();
     }
 
     /// The playing kit (`0x4c6410`), 0 when no sound plays.
@@ -371,7 +366,7 @@ impl ZoneSoundSlots {
 
     /// `0x4c87d0`: slots 0, 1 and 2 answer to the silence delay; every other slot is always
     /// elapsed.
-    fn zone_music_delay_elapsed(&self, kind: usize, now: f64, no_delay: bool) -> bool {
+    fn silence_is_over(&self, kind: usize, now: f64, no_delay: bool) -> bool {
         if !matches!(kind, 0..=2) {
             return true;
         }
@@ -380,7 +375,7 @@ impl ZoneSoundSlots {
 
     /// `0x4c8830`: an intro slot (5, 6, 7) plays only when the kit is not the playing one, the
     /// pair is not already on an intro, the kit is in range and its delay has run out.
-    fn intro_music_ok_to_play(&self, kit: u32, kind: usize, now: f64) -> bool {
+    fn intro_may_start(&self, kit: u32, kind: usize, now: f64) -> bool {
         if kit as i32 == self.playing_kit() || !matches!(kind, 5..=7) {
             return true;
         }
@@ -397,12 +392,7 @@ impl ZoneSoundSlots {
     /// `0x4c88b0`: walk slots 10 down to 0 for the day's music. While a music slot plays an intro
     /// (5, 6, 7) the playing kit holds; slots 0-2 wait out the silence delay (`-1111`); intro slots
     /// test their cooldown.
-    pub(crate) fn desired_music_kit(
-        &self,
-        music_on: bool,
-        now: f64,
-        no_delay: bool,
-    ) -> DesiredMusic {
+    pub(crate) fn pick_music(&self, music_on: bool, now: f64, no_delay: bool) -> DesiredMusic {
         if !music_on {
             return DesiredMusic::Off;
         }
@@ -413,7 +403,7 @@ impl ZoneSoundSlots {
                 && matches!(self.music_current_kind, 5..=7)
             {
                 // `0x4c89aa` tests `i == 8` here, unreachable for i in {5, 6, 7}.
-                if i == 8 && self.player_inside {
+                if i == 8 && self.indoors {
                     continue;
                 }
                 return DesiredMusic::Kit {
@@ -428,10 +418,10 @@ impl ZoneSoundSlots {
             if kit < 0 {
                 continue;
             }
-            if !self.zone_music_delay_elapsed(i, now, no_delay) {
+            if !self.silence_is_over(i, now, no_delay) {
                 return DesiredMusic::Delay;
             }
-            if !self.intro_music_ok_to_play(kit as u32, i, now) {
+            if !self.intro_may_start(kit as u32, i, now) {
                 continue;
             }
             return DesiredMusic::Kit {
@@ -446,7 +436,7 @@ impl ZoneSoundSlots {
 
     /// `0x4c86f0`: walk slots 10 down to 0 for the day's ambience; slot 8 is skipped while
     /// inside; an unset (`-1`) slot is skipped, kit 0 is silence.
-    pub(crate) fn desired_ambience_kit(&self, enabled: bool) -> DesiredAmbience {
+    pub(crate) fn pick_ambience(&self, enabled: bool) -> DesiredAmbience {
         if !enabled {
             return DesiredAmbience {
                 kit: 0,
@@ -456,7 +446,7 @@ impl ZoneSoundSlots {
         let tod = self.time_of_day;
         for i in (0..SLOT_COUNT).rev() {
             let kit = self.slots[i].ambience[tod];
-            if kit < 0 || (i == 8 && self.player_inside) {
+            if kit < 0 || (i == 8 && self.indoors) {
                 continue;
             }
             return DesiredAmbience { kit, kind: Some(i) };
@@ -466,7 +456,7 @@ impl ZoneSoundSlots {
 
     /// `0x4c8590`: walk slots 10 down to 0 for the highest set reverb; slot 9 counts only
     /// underwater and slot 8 only outdoors; 0 when none is set.
-    pub(crate) fn desired_reverb(&self, underwater: bool) -> i32 {
+    pub(crate) fn pick_reverb(&self, underwater: bool) -> i32 {
         for i in (0..SLOT_COUNT).rev() {
             let reverb = self.slots[i].reverb;
             if reverb < 0 {
@@ -475,7 +465,7 @@ impl ZoneSoundSlots {
             if i == SLOT_UNDERWATER && !underwater {
                 continue;
             }
-            if i == SLOT_WEATHER && self.player_inside {
+            if i == SLOT_WEATHER && self.indoors {
                 continue;
             }
             return reverb;
@@ -486,7 +476,7 @@ impl ZoneSoundSlots {
     /// `0x4c9330`: set the intro cooldown array's length to `len` (`SoundEntries` max id + 1) and
     /// zero every per-kit entry (`0xb4acd8` at `0x4c9396`); the game init (`0x4055ec` from
     /// `0x405540`) calls it at every world entry, so cooldowns never survive a relog.
-    pub(crate) fn init_zone_intros(&mut self, len: u32) {
+    pub(crate) fn reset_intro_cooldowns(&mut self, len: u32) {
         self.intro_table_len = len;
         self.intro_next_valid.clear();
     }
@@ -512,7 +502,7 @@ impl ZoneSoundSlots {
     ) {
         match kind {
             0..=2 => {
-                let desired = self.desired_music_kit(music_on, now, no_delay);
+                let desired = self.pick_music(music_on, now, no_delay);
                 if desired.kit_id() == ended_kit as i32 {
                     let ms = if silence_max > silence_min {
                         let r = rnd();
@@ -526,7 +516,7 @@ impl ZoneSoundSlots {
                     self.next_music_time = 0.0;
                 }
             }
-            3 => self.clear_ai_music(),
+            3 => self.drop_server_music(),
             5..=7 if ended_kit < self.intro_table_len => {
                 self.intro_next_valid
                     .insert(ended_kit, now + 60.0 * f64::from(silence_min));
@@ -541,7 +531,7 @@ impl ZoneSoundSlots {
     /// id is set, ranked group 0, area 2, zone 3, the first row of the best rank winning (rank 0
     /// returns at once); without WMO ids a row matching the zone or area id writes (an area match
     /// returns at once). No match clears slots 1 and 6 to `-1`.
-    pub(crate) fn update_for_world_state(
+    pub(crate) fn apply_world_state_override(
         &mut self,
         overrides: &[WorldStateZoneSoundRow],
         world_states: Option<&WorldStates>,
@@ -666,7 +656,7 @@ pub(crate) fn zone_sound_field(
 /// reverb, slot 9's underwater reverb, slot 0's ambience, slot 5's intro, slot 0's music and the
 /// inside flag, in that order.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn area_list_update_sounds(
+pub(crate) fn apply_area_sounds_with_wmo(
     slots: &mut ZoneSoundSlots,
     areas: Option<&AreaSoundCatalog>,
     overrides: &[WorldStateZoneSoundRow],
@@ -692,20 +682,20 @@ pub(crate) fn area_list_update_sounds(
         wmo_area: root.map_or(0, |r| r.id as i32),
         wmo_group_area: group.map_or(0, |r| r.id as i32),
     };
-    slots.update_for_world_state(overrides, world_states, areas, ids, inside, cx);
+    slots.apply_world_state_override(overrides, world_states, areas, ids, inside, cx);
     slots.set_reverb(SLOT_AREA, reverb);
     slots.set_underwater_reverb(underwater);
     slots.set_ambience_id(areas, SLOT_AREA, ambience);
     slots.set_intro_music_id(areas, SLOT_AREA_INTRO, intro_sound);
     slots.set_music_id(areas, SLOT_AREA, zone_music, cx);
-    slots.set_player_inside(inside);
+    slots.set_indoors(inside);
 }
 
 /// `0x78eeb0` after its field selection: apply the world-state override with no WMO ids or inside
 /// flag, then write slot 0's reverb, slot 9's underwater reverb, slot 0's ambience, slot 5's
 /// intro, slot 0's music and the forced outdoors flag.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn area_list_update_reverb_for_location(
+pub(crate) fn apply_area_sounds_without_wmo(
     slots: &mut ZoneSoundSlots,
     areas: Option<&AreaSoundCatalog>,
     overrides: &[WorldStateZoneSoundRow],
@@ -765,13 +755,13 @@ pub(crate) fn area_list_update_reverb_for_location(
         wmo_area: 0,
         wmo_group_area: 0,
     };
-    slots.update_for_world_state(overrides, world_states, areas, ids, false, cx);
+    slots.apply_world_state_override(overrides, world_states, areas, ids, false, cx);
     slots.set_reverb(SLOT_AREA, reverb);
     slots.set_underwater_reverb(underwater);
     slots.set_ambience_id(areas, SLOT_AREA, ambience);
     slots.set_intro_music_id(areas, SLOT_AREA_INTRO, intro_sound);
     slots.set_music_id(areas, SLOT_AREA, zone_music, cx);
-    slots.set_player_inside(false);
+    slots.set_indoors(false);
 }
 
 #[cfg(test)]
@@ -950,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn init_zone_intros_zeroes_every_per_kit_cooldown() {
+    fn reset_intro_cooldowns_zeroes_every_per_kit_cooldown() {
         // `0x4c9330` (`0x4055ec` from `0x405540`): the world entry sizes the cooldown array to
         // `SoundEntries` max id + 1 and zeroes every entry (`0xb4acd8` at `0x4c9396`).
         let mut slots = ZoneSoundSlots {
@@ -958,17 +948,17 @@ mod tests {
             intro_table_len: 1000,
             ..Default::default()
         };
-        assert!(!slots.intro_music_ok_to_play(310, 5, 399.0));
-        slots.init_zone_intros(12942);
+        assert!(!slots.intro_may_start(310, 5, 399.0));
+        slots.reset_intro_cooldowns(12942);
         assert_eq!(slots.intro_table_len, 12942);
         assert!(slots.intro_next_valid.is_empty());
         assert!(
-            slots.intro_music_ok_to_play(310, 5, 0.0),
+            slots.intro_may_start(310, 5, 0.0),
             "a zeroed cooldown lets the intro play at once"
         );
-        slots.init_zone_intros(310);
+        slots.reset_intro_cooldowns(310);
         assert!(
-            !slots.intro_music_ok_to_play(310, 5, 500.0),
+            !slots.intro_may_start(310, 5, 500.0),
             "a kit at or above the array length never plays (`0x4c8891`)"
         );
     }
@@ -977,16 +967,10 @@ mod tests {
     fn music_selector_order_phase_delay_and_intro() {
         let cat = catalog();
         let mut slots = ZoneSoundSlots::default();
-        assert_eq!(
-            slots.desired_music_kit(true, 0.0, false),
-            DesiredMusic::None
-        );
+        assert_eq!(slots.pick_music(true, 0.0, false), DesiredMusic::None);
         slots.set_music_id(Some(&cat), SLOT_AREA, 21, cx(0.0));
-        assert_eq!(
-            slots.desired_music_kit(false, 0.0, false),
-            DesiredMusic::Off
-        );
-        let kit = |s: &ZoneSoundSlots, now, no_delay| s.desired_music_kit(true, now, no_delay);
+        assert_eq!(slots.pick_music(false, 0.0, false), DesiredMusic::Off);
+        let kit = |s: &ZoneSoundSlots, now, no_delay| s.pick_music(true, now, no_delay);
         // Night is index 1.
         assert_eq!(
             kit(&slots, 0.0, false),
@@ -1087,7 +1071,7 @@ mod tests {
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA].ambience = [4000, 4100];
         assert_eq!(
-            slots.desired_ambience_kit(true),
+            slots.pick_ambience(true),
             DesiredAmbience {
                 kit: 4100,
                 kind: Some(0)
@@ -1095,44 +1079,44 @@ mod tests {
             "slot 0 at night"
         );
         slots.time_of_day = DAY;
-        assert_eq!(slots.desired_ambience_kit(true).kit, 4000);
+        assert_eq!(slots.pick_ambience(true).kit, 4000);
         slots.slots[SLOT_AREA].ambience = [-1, -1];
-        assert_eq!(slots.desired_ambience_kit(true).kit, 0, "no slot");
+        assert_eq!(slots.pick_ambience(true).kit, 0, "no slot");
         slots.set_weather_kit(4200);
         assert_eq!(
-            slots.desired_ambience_kit(true),
+            slots.pick_ambience(true),
             DesiredAmbience {
                 kit: 4200,
                 kind: Some(8)
             }
         );
-        slots.set_player_inside(true);
-        assert_eq!(slots.desired_ambience_kit(true).kit, 0, "slot 8 hidden");
+        slots.set_indoors(true);
+        assert_eq!(slots.pick_ambience(true).kit, 0, "slot 8 hidden");
         // Slot 1 (the world-state override) sits above slot 0 and below weather (8) and
         // underwater (9).
         slots.slots[SLOT_AREA].ambience = [4300, 4310];
         slots.slots[SLOT_WORLD_STATE].ambience = [4000, 4100];
-        slots.set_player_inside(false);
+        slots.set_indoors(false);
         assert_eq!(
-            slots.desired_ambience_kit(true),
+            slots.pick_ambience(true),
             DesiredAmbience {
                 kit: 4200,
                 kind: Some(8)
             },
             "slot 8 outranks slot 1"
         );
-        slots.set_player_inside(true);
+        slots.set_indoors(true);
         assert_eq!(
-            slots.desired_ambience_kit(true),
+            slots.pick_ambience(true),
             DesiredAmbience {
                 kit: 4000,
                 kind: Some(1)
             },
             "slot 1 outranks slot 0 and weather is hidden indoors"
         );
-        slots.set_underwater_status(true);
+        slots.set_submerged(true);
         assert_eq!(
-            slots.desired_ambience_kit(true),
+            slots.pick_ambience(true),
             DesiredAmbience {
                 kit: UNDERWATER_BED,
                 kind: Some(9)
@@ -1142,7 +1126,7 @@ mod tests {
         slots.slots[SLOT_WORLD_STATE].ambience = [-1, -1];
         slots.slots[SLOT_SCREEN_EFFECT].ambience = [0, 0];
         assert_eq!(
-            slots.desired_ambience_kit(true),
+            slots.pick_ambience(true),
             DesiredAmbience {
                 kit: 0,
                 kind: Some(10)
@@ -1150,7 +1134,7 @@ mod tests {
             "slot 10 kit 0 is silence"
         );
         assert_eq!(
-            slots.desired_ambience_kit(false),
+            slots.pick_ambience(false),
             DesiredAmbience {
                 kit: 0,
                 kind: Some(14)
@@ -1171,7 +1155,7 @@ mod tests {
 
         // Indoors a group match writes and returns at once, even with a later matching row.
         let mut s = base.clone();
-        let applied = s.update_for_world_state(
+        let applied = s.apply_world_state_override(
             &overrides,
             Some(&ws),
             Some(&cat),
@@ -1193,7 +1177,7 @@ mod tests {
 
         // A root match alone applies every matching row in order: the last wins.
         let mut s = base.clone();
-        let applied = s.update_for_world_state(
+        let applied = s.apply_world_state_override(
             &overrides,
             Some(&ws),
             Some(&cat),
@@ -1220,7 +1204,7 @@ mod tests {
         let ws_other = states(&[(10, 0), (11, 0)]);
         let mut s = base.clone();
         s.slots[SLOT_WORLD_STATE].reverb = 99;
-        let applied = s.update_for_world_state(
+        let applied = s.apply_world_state_override(
             &overrides,
             Some(&ws_other),
             Some(&cat),
@@ -1242,7 +1226,7 @@ mod tests {
         // A missing world state reads 0, so a row of value 0 matches.
         let zero = vec![row(12, 0, 0, 500, 0, 22, 12, 86)];
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &zero,
             Some(&states(&[])),
             Some(&cat),
@@ -1259,7 +1243,7 @@ mod tests {
 
         // Indoors with no WMO ids matches nothing.
         let mut s = base.clone();
-        assert!(!s.update_for_world_state(
+        assert!(!s.apply_world_state_override(
             &overrides,
             Some(&ws),
             Some(&cat),
@@ -1286,7 +1270,7 @@ mod tests {
 
         // Group 0 beats area 2 and zone 3, and returns at once: a later area row never lands.
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &[zone_row, area_row, group_row, area_row],
             Some(&ws),
             Some(&cat),
@@ -1299,7 +1283,7 @@ mod tests {
 
         // Area 2 beats zone 3.
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &[zone_row, area_row],
             Some(&ws),
             Some(&cat),
@@ -1313,7 +1297,7 @@ mod tests {
         // The first row of an equal rank wins (`rank < best`).
         let zone_row_b = row(10, 1, 200, 0, 0, 23, 13, 84);
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &[zone_row, zone_row_b],
             Some(&ws),
             Some(&cat),
@@ -1326,7 +1310,7 @@ mod tests {
         // Ranking applies only while a WMO id is set: without them the unranked branch matches
         // the zone or the leaf area and returns at once on an area match.
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &[zone_row, area_row],
             Some(&ws),
             Some(&cat),
@@ -1337,7 +1321,7 @@ mod tests {
         assert_eq!(s.slots[SLOT_WORLD_STATE].reverb, 82);
         // An area row ends the unranked walk at once: a later matching zone row never lands.
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &[area_row, zone_row],
             Some(&ws),
             Some(&cat),
@@ -1351,7 +1335,7 @@ mod tests {
         );
         assert_eq!(s.slots[SLOT_WORLD_STATE].music, [220, 221]);
         let mut s = base.clone();
-        assert!(s.update_for_world_state(
+        assert!(s.apply_world_state_override(
             &[zone_row],
             Some(&ws),
             Some(&cat),
@@ -1364,7 +1348,7 @@ mod tests {
         // No match clears.
         let mut s = base.clone();
         s.slots[SLOT_WORLD_STATE].reverb = 5;
-        assert!(!s.update_for_world_state(
+        assert!(!s.apply_world_state_override(
             &[zone_row],
             Some(&ws),
             Some(&cat),
@@ -1384,7 +1368,7 @@ mod tests {
         let zone = area(200, 12, 22, 0, 0, 0);
         // No overrides: slot 0 fields come from the fallback chain.
         let mut slots = ZoneSoundSlots::default();
-        area_list_update_sounds(
+        apply_area_sounds_with_wmo(
             &mut slots,
             Some(&cat),
             &[],
@@ -1396,7 +1380,7 @@ mod tests {
             false,
             cx(0.0),
         );
-        assert!(!slots.player_inside);
+        assert!(!slots.indoors);
         assert_eq!(slots.slots[SLOT_AREA].reverb, 71, "group zero -> root");
         assert_eq!(slots.slots[SLOT_UNDERWATER].reverb, 72);
         assert_eq!(slots.slots[SLOT_AREA].ambience, [130, 131]);
@@ -1410,7 +1394,7 @@ mod tests {
         // Group nonzero beats the root.
         let group_full = wmo(601, 61, 62, 11, 21, 0);
         let mut slots = ZoneSoundSlots::default();
-        area_list_update_sounds(
+        apply_area_sounds_with_wmo(
             &mut slots,
             Some(&cat),
             &[],
@@ -1422,14 +1406,14 @@ mod tests {
             true,
             cx(0.0),
         );
-        assert!(slots.player_inside);
+        assert!(slots.indoors);
         assert_eq!(slots.slots[SLOT_AREA].reverb, 61);
         assert_eq!(slots.slots[SLOT_AREA].ambience, [110, 111]);
         assert_eq!(slots.slots[SLOT_AREA].music, [210, 211]);
 
         // Inside with zero WMO rows is silence, not the area.
         let mut slots = ZoneSoundSlots::default();
-        area_list_update_sounds(
+        apply_area_sounds_with_wmo(
             &mut slots,
             Some(&cat),
             &[],
@@ -1449,7 +1433,7 @@ mod tests {
 
         // Outdoors with no WMO rows falls to the leaf area, then the zone.
         let mut slots = ZoneSoundSlots::default();
-        area_list_update_reverb_for_location(
+        apply_area_sounds_without_wmo(
             &mut slots,
             Some(&cat),
             &[],
@@ -1458,7 +1442,7 @@ mod tests {
             Some(&leaf),
             cx(0.0),
         );
-        assert!(!slots.player_inside);
+        assert!(!slots.indoors);
         assert_eq!(slots.slots[SLOT_AREA].reverb, 41);
         assert_eq!(slots.slots[SLOT_UNDERWATER].reverb, 42);
         assert_eq!(slots.slots[SLOT_AREA].ambience, [110, 111]);
@@ -1469,7 +1453,7 @@ mod tests {
         let area_override = [row(20, 2, 100, 0, 0, 22, 12, 90)];
         let ws = states(&[(20, 2)]);
         let mut slots = ZoneSoundSlots::default();
-        area_list_update_reverb_for_location(
+        apply_area_sounds_without_wmo(
             &mut slots,
             Some(&cat),
             &area_override,
@@ -1547,7 +1531,7 @@ mod tests {
         slots.music_finished(5, 310, 5, 0, true, 10.0, false, || 0);
         assert_eq!(slots.intro_next_valid.get(&310), Some(&310.0));
         // Slot 3's fields clear (`0x4c90c0` / `0x4c93b0`).
-        slots.slots[SLOT_AI_MUSIC] = ZoneSoundSlot {
+        slots.slots[SLOT_SERVER_MUSIC] = ZoneSoundSlot {
             music: [1, 2],
             silence_min: [3, 4],
             silence_max: [5, 6],
@@ -1555,7 +1539,7 @@ mod tests {
             reverb: 9,
         };
         slots.music_finished(3, 0, 0, 0, true, 0.0, false, || 0);
-        assert_eq!(slots.slots[SLOT_AI_MUSIC], ZoneSoundSlot::default());
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC], ZoneSoundSlot::default());
         // Other slots (10) write nothing.
         slots.next_music_time = 42.0;
         slots.music_finished(10, 220, 1, 2, true, 10.0, false, || 0);
@@ -1567,14 +1551,14 @@ mod tests {
         let cat = catalog();
         let mut slots = ZoneSoundSlots::default();
         slots.set_music_id(Some(&cat), SLOT_AREA, 21, cx(0.0));
-        slots.play_ai_music(8440);
-        assert_eq!(slots.slots[SLOT_AI_MUSIC].music, [8440, 8440]);
-        assert_eq!(slots.slots[SLOT_AI_MUSIC].silence_min, [0, 0]);
-        assert_eq!(slots.slots[SLOT_AI_MUSIC].silence_max, [0, 0]);
-        assert_eq!(slots.slots[SLOT_AI_MUSIC].ambience, [-1, -1]);
-        assert_eq!(slots.slots[SLOT_AI_MUSIC].reverb, -1);
+        slots.push_server_music(8440);
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC].music, [8440, 8440]);
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC].silence_min, [0, 0]);
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC].silence_max, [0, 0]);
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC].ambience, [-1, -1]);
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC].reverb, -1);
         assert_eq!(
-            slots.desired_music_kit(true, 0.0, false),
+            slots.pick_music(true, 0.0, false),
             DesiredMusic::Kit {
                 kit: 8440,
                 kind: 3,
@@ -1586,26 +1570,26 @@ mod tests {
         slots.music_playing = Some(8440);
         slots.music_current_kind = 3;
         assert_eq!(
-            slots.desired_music_kit(true, 0.0, false).kind(),
+            slots.pick_music(true, 0.0, false).kind(),
             3,
             "a repeated push keeps the playing kit"
         );
         slots.music_playing = None;
         slots.music_finished(3, 8440, 0, 0, true, 0.0, false, || 0);
         assert_eq!(
-            slots.slots[SLOT_AI_MUSIC],
+            slots.slots[SLOT_SERVER_MUSIC],
             ZoneSoundSlot::default(),
             "0x4c90c0 clears slot 3"
         );
         slots.music_current_kind = 13;
         assert_eq!(
-            slots.desired_music_kit(true, 0.0, false).kind(),
+            slots.pick_music(true, 0.0, false).kind(),
             0,
             "the zone track follows"
         );
-        slots.play_ai_music(8440);
-        slots.stop_ai_music();
-        assert_eq!(slots.slots[SLOT_AI_MUSIC], ZoneSoundSlot::default());
+        slots.push_server_music(8440);
+        slots.drop_server_music();
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC], ZoneSoundSlot::default());
     }
 
     #[test]
@@ -1725,7 +1709,7 @@ mod override_through_the_area_steps {
         inside: bool,
     ) {
         let cat = catalog();
-        area_list_update_sounds(
+        apply_area_sounds_with_wmo(
             slots,
             Some(&cat),
             rows,
@@ -1840,7 +1824,7 @@ mod override_through_the_area_steps {
         let cat = catalog();
         let ws = holding(1);
         let step = |slots: &mut ZoneSoundSlots, rows: &[WorldStateZoneSoundRow]| {
-            area_list_update_reverb_for_location(
+            apply_area_sounds_without_wmo(
                 slots,
                 Some(&cat),
                 rows,
@@ -1884,7 +1868,7 @@ mod override_through_the_area_steps {
         let mut r = row(1, ZONE, 0, 0);
         r.zone_intro_music_id = 31;
         let mut slots = ZoneSoundSlots::default();
-        area_list_update_reverb_for_location(
+        apply_area_sounds_without_wmo(
             &mut slots,
             Some(&cat),
             &[r],
@@ -1895,7 +1879,7 @@ mod override_through_the_area_steps {
         );
         assert_eq!(slots.slots[SLOT_AREA_INTRO].music, [300, 300]);
         assert_eq!(slots.slots[SLOT_WORLD_STATE_INTRO].music, [310, 310]);
-        assert_eq!(slots.desired_music_kit(true, 0.0, false).kit_id(), 310);
+        assert_eq!(slots.pick_music(true, 0.0, false).kit_id(), 310);
     }
 
     /// `0x4cc143`-`0x4cc162`: a step whose rows no longer hold clears slot 1's reverb, ambience
@@ -1909,16 +1893,16 @@ mod override_through_the_area_steps {
         let rows = [r];
         let mut slots = ZoneSoundSlots::default();
         wmo_step(&mut slots, &rows, &holding(1), None, None, false);
-        assert_eq!(slots.desired_music_kit(true, 0.0, false).kit_id(), 310);
-        assert_eq!(slots.desired_ambience_kit(true).kit, 211);
-        assert_eq!(slots.desired_reverb(false), 84);
+        assert_eq!(slots.pick_music(true, 0.0, false).kit_id(), 310);
+        assert_eq!(slots.pick_ambience(true).kit, 211);
+        assert_eq!(slots.pick_reverb(false), 84);
         wmo_step(&mut slots, &rows, &holding(0), None, None, false);
         assert_eq!(slots.slots[SLOT_WORLD_STATE].music, [-1, -1]);
         assert_eq!(slots.slots[SLOT_WORLD_STATE].ambience, [-1, -1]);
         assert_eq!(slots.slots[SLOT_WORLD_STATE].reverb, -1);
         assert_eq!(slots.slots[SLOT_WORLD_STATE_INTRO].music, [-1, -1]);
-        assert_eq!(slots.desired_music_kit(true, 0.0, false).kit_id(), 101);
-        assert_eq!(slots.desired_ambience_kit(true).kit, 201);
-        assert_eq!(slots.desired_reverb(false), 7);
+        assert_eq!(slots.pick_music(true, 0.0, false).kit_id(), 101);
+        assert_eq!(slots.pick_ambience(true).kit, 201);
+        assert_eq!(slots.pick_reverb(false), 7);
     }
 }

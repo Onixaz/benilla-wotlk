@@ -2056,7 +2056,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
     let elwynn = sounds.area(12).expect("Elwynn audio row");
     assert_ne!(elwynn.zone_music, 0, "Elwynn has zone music");
     let outdoor_slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
-    assert!(!outdoor_slots.player_inside);
+    assert!(!outdoor_slots.indoors);
     assert_eq!(
         outdoor_slots.slots[SLOT_AREA].reverb, elwynn.sound_provider as i32,
         "outdoors the step keys on the leaf AreaTable row"
@@ -2121,7 +2121,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         .0 = 9;
     rig.run(1);
     let chapel_slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
-    assert!(chapel_slots.player_inside);
+    assert!(chapel_slots.indoors);
     assert_eq!(
         chapel_slots.slots[SLOT_AREA].reverb, chapel.sound_provider[0] as i32,
         "inside: the step's inside verdict and exact group and -1 rows"
@@ -2210,7 +2210,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         .0 = 9;
     rig.run(1);
     let bare = rig.app.world().resource::<ZoneSoundSlots>();
-    assert!(bare.player_inside);
+    assert!(bare.indoors);
     assert_eq!(
         bare.slots[SLOT_AREA].reverb, 0,
         "no name-set-0 fallback and no area fallback inside"
@@ -2340,7 +2340,7 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
     assert_eq!(slots.slots[SLOT_WORLD_STATE].music, [-1, -1]);
     assert_eq!(slots.slots[SLOT_WORLD_STATE].ambience, [-1, -1]);
     assert_eq!(slots.slots[SLOT_WORLD_STATE].reverb, -1);
-    assert_eq!(slots.desired_reverb(false), 0);
+    assert_eq!(slots.pick_reverb(false), 0);
     assert_eq!(
         crate::sound::zone::zone_sound_mix(rig.app.world()),
         Some(area_mix)
@@ -3533,7 +3533,7 @@ fn an_indoor_group_row_picks_the_music_at_the_wmo_step_and_on_an_update() {
         .0 = 9;
     rig.run(1);
     let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
-    assert!(slots.player_inside, "the interior group claims the player");
+    assert!(slots.indoors, "the interior group claims the player");
     assert_eq!(
         rig.app.world().resource::<crate::area::ZoneIds>().wmo_group,
         22066
@@ -3548,7 +3548,7 @@ fn an_indoor_group_row_picks_the_music_at_the_wmo_step_and_on_an_update() {
     });
     rig.run(2);
     let slots = rig.app.world().resource::<ZoneSoundSlots>().clone();
-    assert!(slots.player_inside);
+    assert!(slots.indoors);
     assert_eq!(
         slots.slots[SLOT_WORLD_STATE].music, m1,
         "the update re-picks indoors"

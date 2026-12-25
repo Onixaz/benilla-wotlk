@@ -424,7 +424,7 @@ pub(super) fn zone_audio(
     apply_cinematic_shot(zone, slots, config.cinematic_shot, cx);
 
     // The loading screen's raise (`0x40ab70`) stops no sound: what plays runs on under it until the
-    // drop ([`on_loading_screen_disable`]), and nothing new is selected here.
+    // drop ([`on_screen_drop`]), and nothing new is selected here.
     if config.world_hold {
         under_loading_screen(zone, slots, &mut out, &config, cx);
         feed_streams(zone, &config, f64::from(real.delta_secs()));
@@ -449,18 +449,18 @@ pub(super) fn zone_audio(
         zone.screen_effect = Some(effect_id);
         let (ambience_id, music_id) =
             screen_effect_sound_ids(screen_effect.effects.as_deref().map(|e| &e.0), effect_id);
-        slots.set_override_zone_sounds(Some(&areas.0), ambience_id, music_id, cx);
+        slots.set_screen_effect_sounds(Some(&areas.0), ambience_id, music_id, cx);
     }
 
     // `0x5fe7c4` -> `0x4c8630`: the camera's underwater status writes slot 9's bed.
     let underwater = world.submersion().is_water();
-    let underwater_changed = slots.set_underwater_status(underwater);
+    let underwater_changed = slots.set_submerged(underwater);
 
     // ---- music: run the ended channels' finished callbacks (`0x87b390` -> `0x4c8ab0`/
     // `0x4c9080`/`0x4c90c0`), then the selector's pick and the zone update's transition
     // (`0x4c9910`) ----
     reap_ended_music(zone, slots, music_on, cx.now, cx.no_delay);
-    let desired = slots.desired_music_kit(music_on, now, config.zone_music_no_delay);
+    let desired = slots.pick_music(music_on, now, config.zone_music_no_delay);
     zone.zone_music = match desired {
         DesiredMusic::Kit { kit, .. } => kit,
         _ => 0,
@@ -479,7 +479,7 @@ pub(super) fn zone_audio(
     // indoors; a non-submersion swap crossfades over 5.0 s ----
     reap_stopped_bed(zone);
     reap_ended_beds(zone);
-    let desired_bed = slots.desired_ambience_kit(ambience_on);
+    let desired_bed = slots.pick_ambience(ambience_on);
     let desired = u32::try_from(desired_bed.kit).unwrap_or(0);
     zone.zone_ambience = desired;
     if desired != zone.ambience_kit {
@@ -1166,14 +1166,14 @@ fn stop_all_music(zone: &mut ZoneAudio, slots: &mut ZoneSoundSlots, cx: zone_slo
         );
     }
     slots.next_music_time = 0.0;
-    slots.clear_ai_music();
+    slots.drop_server_music();
     stop_lua_music(zone);
 }
 
 /// `0x409605` and `0x40960a` in `0x409550`: every loading screen's end runs stop-all-music
 /// (`0x4c93b0`: slot 3's clear, the music delay zeroed, the Lua track stopped and its flag
 /// cleared at `0x4c93dc`) and stops the zone ambience (`0x4c85f0`).
-pub(super) fn on_loading_screen_disable(
+pub(super) fn on_screen_drop(
     zone: &mut ZoneAudio,
     slots: &mut ZoneSoundSlots,
     cx: zone_slots::MusicContext,
@@ -1190,11 +1190,11 @@ pub(super) fn on_loading_screen_disable(
 /// `0x4c9330` from the game init (`0x405540` at `0x4055ec`): every world entry sets the intro
 /// cooldown array's length to `SoundEntries` max id + 1 and zeroes each per-kit entry (`0xb4acd8`
 /// at `0x4c9396`).
-fn init_zone_intros(mut slots: ResMut<ZoneSoundSlots>, kits: Option<Res<SoundKits>>) {
+fn reset_intro_cooldowns(mut slots: ResMut<ZoneSoundSlots>, kits: Option<Res<SoundKits>>) {
     let len = kits.map_or(slots.intro_table_len, |k| {
         k.catalog().max_id().saturating_add(1)
     });
-    slots.init_zone_intros(len);
+    slots.reset_intro_cooldowns(len);
 }
 
 /// The ambience stop (`0x4c85f0`), reached from the ambience enable (`0x4d1584`) and the loading
@@ -1255,7 +1255,7 @@ pub(super) fn on_enable_cvar(
         };
         stop_all_music(&mut zone, slots, cx);
         // `0x4d15e9` follows stop-all-music with the slot-3 clear (`0x4c92f0`).
-        slots.stop_ai_music();
+        slots.drop_server_music();
     } else {
         stop_zone_ambience(&mut zone);
     }
@@ -1778,7 +1778,7 @@ fn server_sounds(
                 // selector picks ahead of the zone slots until the track ends
                 // (`0x4c90c0` clears it). A repeated push writes the same slot and the selector
                 // sees the kit already playing (`0x4c9a37`, `0x4c9a3e`), so it is a no-op.
-                slots.play_ai_music(m.sound_id as i32);
+                slots.push_server_music(m.sound_id as i32);
             }
             ServerSoundKind::Sound2d | ServerSoundKind::ObjectSound => {
                 // At the source entity when it is streamed to us; otherwise flat. Our own
@@ -1847,7 +1847,7 @@ fn leave_world(
     // The Lua slot only here: a loading cover stops it at its end (`0x409605` -> `0x4c93b0`).
     drop_lua_music(&mut zone);
     // `0x403bb7` and `0x403be9` (world load): the screen effect and the weather kit clear.
-    slots.set_override_zone_sounds(None, 0, 0, zone_slots::music_context(0.0, None, None));
+    slots.set_screen_effect_sounds(None, 0, 0, zone_slots::music_context(0.0, None, None));
     slots.set_weather_kit(-1);
 }
 
@@ -2052,7 +2052,7 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             OnEnter(crate::char_select::ClientState::InWorld),
-            init_zone_intros,
+            reset_intro_cooldowns,
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
@@ -2330,46 +2330,42 @@ mod tests {
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA].ambience = [4100, 4100];
         slots.set_weather_kit(4120);
+        assert_eq!(slots.pick_ambience(true).kit, 4120, "weather over zone");
+        slots.set_submerged(true);
         assert_eq!(
-            slots.desired_ambience_kit(true).kit,
-            4120,
-            "weather over zone"
-        );
-        slots.set_underwater_status(true);
-        assert_eq!(
-            slots.desired_ambience_kit(true).kit,
+            slots.pick_ambience(true).kit,
             4209,
             "slot 9 water over slot 8 weather"
         );
-        slots.set_player_inside(true);
+        slots.set_indoors(true);
         assert_eq!(
-            slots.desired_ambience_kit(true).kit,
+            slots.pick_ambience(true).kit,
             4209,
             "water with weather hidden"
         );
-        slots.set_underwater_status(false);
+        slots.set_submerged(false);
         assert_eq!(
-            slots.desired_ambience_kit(true).kit,
+            slots.pick_ambience(true).kit,
             4100,
             "slot 8 skipped indoors, slot 0 follows"
         );
-        slots.set_player_inside(false);
-        assert_eq!(slots.desired_ambience_kit(true).kit, 4120);
+        slots.set_indoors(false);
+        assert_eq!(slots.pick_ambience(true).kit, 4120);
         slots.slots[SLOT_SCREEN_EFFECT].ambience = [4160, 4160];
         assert_eq!(
-            slots.desired_ambience_kit(true).kit,
+            slots.pick_ambience(true).kit,
             4160,
             "slot 10 outranks water"
         );
-        slots.set_underwater_status(true);
+        slots.set_submerged(true);
         assert_eq!(
-            slots.desired_ambience_kit(true).kit,
+            slots.pick_ambience(true).kit,
             4160,
             "slot 10 outranks water"
         );
         slots.slots[SLOT_SCREEN_EFFECT].ambience = [0, 0];
         assert_eq!(
-            slots.desired_ambience_kit(true).kit,
+            slots.pick_ambience(true).kit,
             0,
             "slot 10 silence is not a fall-through"
         );
@@ -2460,23 +2456,23 @@ mod tests {
         assert_ne!(ghost_amb_id, 0);
         assert_ne!(ghost_zm_id, 0, "ghost ScreenEffect overrides zone music");
         let mut slots = ZoneSoundSlots::default();
-        slots.set_override_zone_sounds(
+        slots.set_screen_effect_sounds(
             Some(&areas),
             ghost_amb_id,
             ghost_zm_id,
             crate::sound::zone_slots::music_context(0.0, None, None),
         );
-        assert_eq!(slots.desired_ambience_kit(true).kit, 4160);
-        let music = slots.desired_music_kit(true, 0.0, false);
+        assert_eq!(slots.pick_ambience(true).kit, 4160);
+        let music = slots.pick_music(true, 0.0, false);
         assert!(matches!(music, DesiredMusic::Kit { kind: 10, .. }));
-        slots.set_underwater_status(true);
-        slots.set_override_zone_sounds(
+        slots.set_submerged(true);
+        slots.set_screen_effect_sounds(
             Some(&areas),
             0,
             0,
             crate::sound::zone_slots::music_context(0.0, None, None),
         );
-        assert_eq!(slots.desired_ambience_kit(true).kit, 4209);
+        assert_eq!(slots.pick_ambience(true).kit, 4209);
 
         for (kit, file) in [(4160, "GhostState.wav"), (4209, "UndwaterLoop.wav")] {
             let (path, _) = kits.pick_stream(kit).expect("the kit has a bed");
@@ -2924,7 +2920,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [522, 522];
         slots.slots[SLOT_AREA].silence_min = [100, 200];
         slots.slots[SLOT_AREA].silence_max = [300, 400];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(
             desired,
             DesiredMusic::Kit {
@@ -2952,7 +2948,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [527, 527];
         slots.slots[SLOT_AREA].silence_min = [1000, 2000];
         slots.slots[SLOT_AREA].silence_max = [3000, 4000];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 527);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             opened.push(kit);
@@ -2965,7 +2961,7 @@ mod tests {
 
         // 4096 = 0 inside the 4.0 s fade: the returning 522 is still playing in the next slot.
         slots.slots[SLOT_AREA].music = [522, 522];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 522);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             opened.push(kit);
@@ -3019,11 +3015,11 @@ mod tests {
         slots.slots[SLOT_AREA].music = [7, 7];
         slots.slots[SLOT_AREA].silence_min = [1000, 2000];
         slots.slots[SLOT_AREA].silence_max = [3000, 4000];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |_, _, _| false);
         assert_eq!(zone.music_kit, 0, "the failed start leaves the slot empty");
         assert_eq!(slots.music_playing, None);
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
             true
@@ -3035,7 +3031,7 @@ mod tests {
         assert_eq!(finished.silence_min, 2000, "night is index 1");
         assert_eq!(finished.silence_max, 4000);
         let mut retried = false;
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |_, _, _| {
             retried = true;
             false
@@ -3077,7 +3073,7 @@ mod tests {
         );
         assert_eq!(slots.next_music_time, 0.0);
         assert_eq!(slots.slots[SLOT_AREA].music, [210, 211]);
-        let desired = slots.desired_music_kit(true, 1.0, false);
+        let desired = slots.pick_music(true, 1.0, false);
         assert_eq!(
             desired,
             DesiredMusic::Kit {
@@ -3090,7 +3086,7 @@ mod tests {
         super::transition_music(&mut zone, &mut slots, desired, true, |_, _, _| false);
         assert_eq!(zone.music_kit, 0);
         assert_eq!(slots.music_playing, None);
-        let desired = slots.desired_music_kit(true, 2.0, false);
+        let desired = slots.pick_music(true, 2.0, false);
         assert_eq!(desired.kit_id(), 211, "the next tick picks the kit again");
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
@@ -3116,7 +3112,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [9, 0];
         assert_eq!(slots.time_of_day, 1, "night");
         for _ in 0..3 {
-            let desired = slots.desired_music_kit(true, 0.0, false);
+            let desired = slots.pick_music(true, 0.0, false);
             assert_eq!(desired.kit_id(), 0, "kit 0 is the night's only entry");
             super::transition_music(&mut zone, &mut slots, desired, true, |_, kit, _| {
                 assert_eq!(kit, 0, "kit 0 opens nothing");
@@ -3126,7 +3122,7 @@ mod tests {
             assert_eq!(slots.music_playing, None);
         }
         slots.time_of_day = DAY;
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 9);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
@@ -3217,7 +3213,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [9, 9];
         slots.slots[SLOT_AREA_INTRO].music = [11, 11];
         slots.slots[SLOT_AREA_INTRO].silence_min = [5, 5];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(
             desired,
             DesiredMusic::Kit {
@@ -3236,7 +3232,7 @@ mod tests {
             slots.intro_next_valid.is_empty(),
             "a failed intro is not stamped"
         );
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(
             desired.kit_id(),
             11,
@@ -3256,7 +3252,7 @@ mod tests {
     /// ambience.
     #[test]
     fn the_loading_cover_drop_runs_stop_all_music() {
-        use crate::sound::zone_slots::{ZoneSoundSlot, SLOT_AI_MUSIC};
+        use crate::sound::zone_slots::{ZoneSoundSlot, SLOT_SERVER_MUSIC};
         let (_device, mut app) = enable_rig();
         {
             let world = app.world_mut();
@@ -3264,7 +3260,7 @@ mod tests {
             slots.next_music_time = 50.0;
             slots.music_playing = Some(7);
             slots.music_current_kind = 3;
-            slots.slots[SLOT_AI_MUSIC] = ZoneSoundSlot {
+            slots.slots[SLOT_SERVER_MUSIC] = ZoneSoundSlot {
                 music: [1, 2],
                 silence_min: [3, 4],
                 silence_max: [5, 6],
@@ -3287,7 +3283,7 @@ mod tests {
         );
         assert!(zone(&app).lua_music.is_some());
         assert_ne!(
-            app.world().resource::<ZoneSoundSlots>().slots[SLOT_AI_MUSIC],
+            app.world().resource::<ZoneSoundSlots>().slots[SLOT_SERVER_MUSIC],
             ZoneSoundSlot::default()
         );
 
@@ -3307,7 +3303,7 @@ mod tests {
         assert!(z.lua_music.is_none(), "the Lua track stopped");
         assert!(!z.lua_slot_live(), "the Lua flag cleared");
         let slots = app.world().resource::<ZoneSoundSlots>();
-        assert_eq!(slots.slots[SLOT_AI_MUSIC], ZoneSoundSlot::default());
+        assert_eq!(slots.slots[SLOT_SERVER_MUSIC], ZoneSoundSlot::default());
         assert_eq!(slots.next_music_time, 0.0, "the music delay zeroed");
         assert_eq!(slots.music_playing, None);
         assert_eq!(slots.music_current_kind, 13);
@@ -3328,7 +3324,7 @@ mod tests {
             ..Default::default()
         });
         app.world_mut()
-            .run_system_cached(super::init_zone_intros)
+            .run_system_cached(super::reset_intro_cooldowns)
             .expect("runs");
         let slots = app.world().resource::<ZoneSoundSlots>();
         assert_eq!(slots.intro_table_len, 6);
@@ -3517,7 +3513,7 @@ mod tests {
         slots.slots[SLOT_AREA].silence_min = [2000, 2000];
         slots.slots[SLOT_AREA].silence_max = [2000, 2000];
         let mut zone = ZoneAudio::default();
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
             true
@@ -3534,7 +3530,7 @@ mod tests {
         slots.slots[SLOT_AREA].silence_min = [1000, 1000];
         slots.slots[SLOT_AREA].silence_max = [3000, 3000];
         let mut zone = ZoneAudio::default();
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
             true
@@ -3637,7 +3633,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [7, 7];
         slots.slots[SLOT_AREA].silence_min = [2000, 2000];
         slots.slots[SLOT_AREA].silence_max = [2000, 2000];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(
             desired,
             DesiredMusic::Kit {
@@ -3690,12 +3686,12 @@ mod tests {
             "0x4c8ab0 armed the installed track's interval"
         );
         assert_eq!(
-            slots.desired_music_kit(true, now + 1.0, false),
+            slots.pick_music(true, now + 1.0, false),
             DesiredMusic::Delay,
             "with the Lua flag cleared the selector holds the zone track"
         );
         assert_eq!(
-            slots.desired_music_kit(true, now + 3.0, false).kit_id(),
+            slots.pick_music(true, now + 3.0, false).kit_id(),
             7,
             "the zone track returns once the interval elapses"
         );
@@ -3712,7 +3708,7 @@ mod tests {
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA_INTRO].music = [11, 11];
         slots.slots[SLOT_AREA_INTRO].silence_min = [5, 5];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(
             desired,
             DesiredMusic::Kit {
@@ -3753,7 +3749,7 @@ mod tests {
         };
         slots.slots[SLOT_AREA_INTRO].music = [11, 11];
         slots.slots[SLOT_AREA_INTRO].silence_min = [5, 5];
-        let intro = slots.desired_music_kit(true, 0.0, false);
+        let intro = slots.pick_music(true, 0.0, false);
         assert_eq!(intro.kind(), 5);
         super::transition_music(&mut zone, &mut slots, intro, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
@@ -3829,7 +3825,7 @@ mod tests {
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA_INTRO].music = [11, 11];
         slots.slots[SLOT_AREA_INTRO].silence_min = [5, 5];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
             true
@@ -3873,7 +3869,7 @@ mod tests {
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA_INTRO].music = [11, 11];
         slots.slots[SLOT_AREA_INTRO].silence_min = [5, 5];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
             true
@@ -3934,7 +3930,7 @@ mod tests {
         let mut zone = ZoneAudio::default();
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA].music = [7, 7];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 7);
         let mut fades = Vec::new();
         super::transition_music(
@@ -3975,7 +3971,7 @@ mod tests {
         );
 
         slots.slots[SLOT_AREA].music = [8, 8];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 8);
         super::transition_music(
             &mut zone,
@@ -4021,7 +4017,7 @@ mod tests {
         let mut zone = ZoneAudio::default();
         let mut slots = ZoneSoundSlots::default();
         slots.slots[SLOT_AREA].music = [527, 527];
-        let playing = slots.desired_music_kit(true, 0.0, false);
+        let playing = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, playing, true, |zone, kit, _| {
             play_stream(&mut manager, zone, kit);
             true
@@ -4362,7 +4358,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [7, 7];
         slots.slots[SLOT_AREA].silence_min = [2000, 2000];
         slots.slots[SLOT_AREA].silence_max = [2000, 2000];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             zone.music = Some(long_stream(&mut manager));
             zone.music_kit = kit;
@@ -4475,7 +4471,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [7, 7];
         slots.slots[SLOT_AREA].silence_min = [1000, 1000];
         slots.slots[SLOT_AREA].silence_max = [1000, 1000];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             zone.music = Some(long_stream(&mut manager));
             zone.music_kit = kit;
@@ -4487,7 +4483,7 @@ mod tests {
 
         // The pick moves to kit 8, whose start fails.
         slots.slots[SLOT_AREA].music = [8, 8];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 8);
         super::transition_music(&mut zone, &mut slots, desired, true, |_, kit, _| {
             assert_eq!(kit, 8);
@@ -4530,7 +4526,7 @@ mod tests {
 
         // The pick reverts to 7 while it still fades: the caller's same-kit skip leaves it alone.
         slots.slots[SLOT_AREA].music = [7, 7];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 7);
         let mut restarted = Vec::new();
         super::transition_music(&mut zone, &mut slots, desired, true, |_, kit, _| {
@@ -4562,12 +4558,9 @@ mod tests {
         assert_eq!(slots.next_music_time, 11.0);
 
         // The selector waits out the interval, then the same track starts fresh.
-        assert_eq!(
-            slots.desired_music_kit(true, 10.5, false),
-            DesiredMusic::Delay
-        );
+        assert_eq!(slots.pick_music(true, 10.5, false), DesiredMusic::Delay);
         slots.slots[SLOT_AREA].silence_max = [3000, 3000];
-        let desired = slots.desired_music_kit(true, 12.0, false);
+        let desired = slots.pick_music(true, 12.0, false);
         assert_eq!(desired.kit_id(), 7);
         let mut opened = Vec::new();
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
@@ -4590,7 +4583,7 @@ mod tests {
         // A failed start then leaves the track as the fading current; stop-all-music cuts it,
         // runs its callback (a random-offset draw) and zeroes the delay after.
         slots.slots[SLOT_AREA].music = [8, 8];
-        let desired = slots.desired_music_kit(true, 12.0, false);
+        let desired = slots.pick_music(true, 12.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |_, _, _| false);
         assert!(zone.music.is_some(), "the track is the fading current");
         slots.slots[SLOT_AREA].music = [7, 7];
@@ -4726,7 +4719,7 @@ mod tests {
         slots.slots[SLOT_AREA].music = [7, 7];
         slots.slots[SLOT_AREA].silence_min = [1000, 1000];
         slots.slots[SLOT_AREA].silence_max = [1000, 1000];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         super::transition_music(&mut zone, &mut slots, desired, true, |zone, kit, _| {
             zone.music = Some(long_stream(&mut manager));
             zone.music_kit = kit;
@@ -4736,7 +4729,7 @@ mod tests {
 
         // The pick moves to kit 8, whose start fails every tick.
         slots.slots[SLOT_AREA].music = [8, 8];
-        let desired = slots.desired_music_kit(true, 0.0, false);
+        let desired = slots.pick_music(true, 0.0, false);
         assert_eq!(desired.kit_id(), 8);
         super::transition_music(&mut zone, &mut slots, desired, true, |_, kit, _| {
             assert_eq!(kit, 8);
@@ -5040,7 +5033,7 @@ mod tests {
         assert!(stamped.is_some(), "the intro stamped its cooldown");
 
         cover(&mut zone, &mut slots, zcx(20.0));
-        super::on_loading_screen_disable(&mut zone, &mut slots, zcx(30.0));
+        super::on_screen_drop(&mut zone, &mut slots, zcx(30.0));
         assert_eq!(slots.next_music_time, 0.0, "the drop zeroes the delay last");
         super::reap_ended_music(&mut zone, &mut slots, true, 31.0, false);
         assert_eq!(slots.next_music_time, 0.0, "no callback is left to arm it");

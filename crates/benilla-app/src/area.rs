@@ -534,7 +534,7 @@ fn resolve_zone(
         .map_or(&[][..], |o| o.0.as_slice());
     let world_states = sound.world_states.as_deref();
     if wmo_step {
-        crate::sound::zone_slots::area_list_update_sounds(
+        crate::sound::zone_slots::apply_area_sounds_with_wmo(
             &mut sound.slots,
             catalog,
             overrides,
@@ -547,7 +547,7 @@ fn resolve_zone(
             cx,
         );
     } else {
-        crate::sound::zone_slots::area_list_update_reverb_for_location(
+        crate::sound::zone_slots::apply_area_sounds_without_wmo(
             &mut sound.slots,
             catalog,
             overrides,
@@ -1032,7 +1032,7 @@ impl ForceZoneSounds<'_, '_> {
             .overrides
             .as_deref()
             .map_or(&[][..], |o| o.0.as_slice());
-        crate::sound::zone_slots::area_list_update_sounds(
+        crate::sound::zone_slots::apply_area_sounds_with_wmo(
             slots,
             catalog,
             overrides,
