@@ -324,6 +324,8 @@ pub(super) fn cull_cells(
     windows: Res<crate::wmo_portal::ExteriorWindows>,
     claim: Res<crate::wmo_portal::CameraInteriorClaim>,
     instances: Query<&crate::wmo_portal::WmoPortalInstance>,
+    judge: crate::scene_draw::groups::GroupJudge,
+    mut group_culls: ResMut<crate::scene_list::GroupCulls>,
 ) {
     let _t = super::gx_perf_guard(1);
     for e in gx.pending_despawn.drain(..) {
@@ -433,6 +435,14 @@ pub(super) fn cull_cells(
         );
     }
 
+    // A group no walk lists draws nothing, nor do its props (`0x7964a0` over `0xcdb080`): the
+    // scene cull's own answers, made ahead of this pass.
+    let judged = judge.frame().filter(|_| m.portal_cull);
+    let mut unlisted = |instance: Entity, groups: &[u16]| {
+        judged.as_ref().is_some_and(|frame| {
+            judge.verdict(&mut group_culls, frame, instance, groups) == Some(false)
+        })
+    };
     // The building the camera is in is not exterior to itself, for WMO groups and prop sets.
     let own = claim.0.map(|c| c.room.instance);
     // The dev doodad kind toggle hides every cell at once; the blend-layer toggles do not reach
@@ -516,6 +526,9 @@ pub(super) fn cull_cells(
                 {
                     continue;
                 }
+                if unlisted(entity, rooms) {
+                    continue;
+                }
                 sel.drawn[usize::from(*set)] = true;
                 any = true;
             }
@@ -579,6 +592,9 @@ pub(super) fn cull_cells(
                 if Some(entity) != own
                     && !gate.admits(&GlobalTransform::from_translation(draw.origin), Some(aabb))
                 {
+                    continue;
+                }
+                if unlisted(entity, &[*group]) {
                     continue;
                 }
                 sel.drawn[usize::from(*group)] = true;
@@ -725,6 +741,91 @@ mod tests {
         assert!(!set_admitted(&vis, &[0, 2]));
         assert!(set_admitted(&vis, &[7]), "a missing bit fails open");
         assert!(set_admitted(&vis, &[]), "an unnamed prop is never culled");
+    }
+
+    /// A room only a cut exterior group's walk reached is in no list, so the pass draws neither
+    /// its batches nor its props (`0x7964a0` over `0xcdb080`); once the cull keeps the group, both
+    /// draw, and the portal-cull toggle draws them either way.
+    #[test]
+    fn a_room_no_kept_group_reaches_is_not_drawn() {
+        use super::super::render::GxCellDraw;
+        use crate::wmo_portal::{RoomView, WmoPortalInstance};
+        use bevy::camera::primitives::{Aabb, Frustum};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<Assets<benilla_assets::WmoModel>>();
+        world.init_resource::<crate::dev_state::DebugState>();
+        world.init_resource::<crate::view::ViewDistance>();
+        world.init_resource::<crate::wmo_portal::ExteriorWindows>();
+        world.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
+        world.init_resource::<crate::wmo_portal::SortPortalView>();
+        world.init_resource::<crate::occlusion::OcclusionQueries>();
+        world.init_resource::<crate::scene_list::GroupCulls>();
+        let (camera, frustum, _) = crate::scene_list::tests::camera_at([0.0, 0.0, 0.0]);
+        world.spawn((
+            crate::view::WorldCamera,
+            camera,
+            frustum,
+            Projection::Perspective(PerspectiveProjection {
+                fov: std::f32::consts::FRAC_PI_2,
+                aspect_ratio: 1.0,
+                ..default()
+            }),
+        ));
+        let mut drawn = |porch_x: f32, portal_cull: bool| {
+            let nav = |flags: u32, x: f32| {
+                crate::scene_list::tests::nav(flags, [x, -5.0, -5.0], [x + 5.0, 5.0, 5.0])
+            };
+            let handle = world
+                .resource_mut::<Assets<benilla_assets::WmoModel>>()
+                .add(benilla_assets::WmoModel {
+                    group_nav: vec![nav(0x8, porch_x), nav(0, 20.0)],
+                    ..Default::default()
+                });
+            let house = world
+                .spawn(WmoPortalInstance {
+                    handle,
+                    world_from_local: bevy::math::Affine3A::IDENTITY,
+                    name_set: 0,
+                    visible: vec![true, true],
+                    interior_fog: vec![false, false],
+                    liquid_visited: vec![false, false],
+                    views: vec![RoomView {
+                        group: 1,
+                        root: Some(0),
+                        frustum: Frustum::default(),
+                    }],
+                    flooded: vec![None, None],
+                })
+                .id();
+            let room = Aabb::from_min_max(Vec3::splat(-2.0), Vec3::splat(2.0));
+            let region = |key: u16, sets: Vec<std::sync::Arc<[u16]>>| GxCellDraw {
+                mesh: Handle::default(),
+                origin: benilla_assets::coords::wow_to_bevy([22.0, 0.0, 0.0]),
+                aabb: room,
+                draws: Vec::new(),
+                killed: Vec::new(),
+                killed_rev: 0,
+                groups: vec![(key, room)],
+                sets,
+            };
+            let mut gx = StaticGx::default();
+            gx.world.wmos.insert(house, region(1, Vec::new()).into());
+            gx.world
+                .props
+                .insert(house, region(0, vec![std::sync::Arc::from([1u16])]).into());
+            world.insert_resource(gx);
+            world
+                .resource_mut::<crate::dev_state::DebugState>()
+                .models
+                .portal_cull = portal_cull;
+            world.run_system_once(cull_cells).expect("the walk runs");
+            let gx = world.resource::<StaticGx>();
+            (gx.world.visible_wmos.len(), gx.world.visible.len())
+        };
+        assert_eq!(drawn(-40.0, true), (0, 0), "the porch is behind the eye");
+        assert_eq!(drawn(14.0, true), (1, 1));
+        assert_eq!(drawn(-40.0, false), (1, 1));
     }
 
     /// A prop fader past its band near edge exiles as an entity on its rooms, its retained item

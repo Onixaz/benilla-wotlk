@@ -286,6 +286,8 @@ pub struct RenderSubmesh {
     pub layer_blend: Vec<f32>,
     /// The M2 batch's transparent sort key ([`BatchSort`]); `None` on WMO.
     pub sort: Option<BatchSort>,
+    /// The batch's part in the shadow maps; the default on WMO.
+    pub shadow: ShadowRule,
     /// The mouse trace's doodad test takes this batch (`0x81daf0`, mode 1): material layer 0, batch
     /// flag `0x08` clear, and an opaque material or one flagged `0x20`. M2 only.
     pub hit_test: bool,
@@ -297,6 +299,33 @@ pub struct RenderSubmesh {
     /// pass at every alpha when the material its layer count below its own (`0x821f32`-`0x821f47`)
     /// blends above AlphaKey (`0x821f4c`-`0x821f68`).
     pub always_transparent: bool,
+}
+
+/// Whether a batch enters the shadow maps (`0x834660`), given an alpha of at least 0.55.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShadowCast {
+    /// An opaque or alpha-key batch casts and any other does not.
+    #[default]
+    ByBlend,
+    /// It casts nothing: M2 render flag `0x40`, a material layer above 0, or a projected batch
+    /// (batch flag `0x4`).
+    Never,
+    /// It casts whatever its blend, a blended one cut out like an alpha-key one: M2 render flag
+    /// `0x80`.
+    Always,
+}
+
+/// How a batch meets the world's shadow maps.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ShadowRule {
+    pub cast: ShadowCast,
+    /// Takes none, though lit: M2 render flag `0x100` (`0x81f28f`), on fog sheets and clouds.
+    pub unshaded: bool,
+    /// The model has an animated bone, whether this batch hangs on one or not: a bone that turns to
+    /// the camera or holds a track (bone flags `0x2f8`, counted at load, `0x83ced0`).
+    pub moves: bool,
+    /// The model's authored bounding-sphere radius, before the placement's scale.
+    pub radius: f32,
 }
 
 /// An M2 batch's place in the transparent order. The scene animate (`0x821a20`) fills each
@@ -323,6 +352,10 @@ pub struct BatchSort {
     pub material_layer: u16,
     /// The skin batch index, the last key.
     pub index: u16,
+    /// The batch's base material is opaque or alpha-key, [`RenderSubmesh::always_transparent`]
+    /// clear: at full alpha the batch draws in the opaque list, whatever its own blend
+    /// (`0x821f32`-`0x821f68`).
+    pub over_solid: bool,
     /// Batch flag `0x4`, a projected batch: drawn through the scene's projection callback, which
     /// `projectedTextures` gates (element type 1 in the scene animate, `0x821a20`).
     pub projected: bool,
@@ -523,6 +556,7 @@ impl Default for RenderSubmesh {
             uvs2: Vec::new(),
             layer_blend: Vec::new(),
             sort: None,
+            shadow: ShadowRule::default(),
             hit_test: false,
             hit_skip: false,
             always_transparent: false,

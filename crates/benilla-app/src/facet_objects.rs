@@ -10,6 +10,7 @@ use benilla_movement::math::{Matrix, Vec3 as MVec3};
 use benilla_movement::object::object_matrix;
 use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
+use benilla_world::world_unit::MovedObject;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -98,6 +99,15 @@ pub(crate) fn moves_world_object(go_type: u32) -> bool {
     matches!(go_type, TRANSPORT | MO_TRANSPORT | TRAPDOOR)
 }
 
+/// Marks an object whose type places its model again as it is made ([`moves_world_object`]): a lift
+/// (`0x70b5c0`), a ship (`0x711b50`) and a trapdoor (`0x70d980`) from their create on, whether they
+/// ever move or not.
+pub(crate) fn tag_moved(entity: &mut EntityCommands, kind: EntityKind, type_id: i32) {
+    if kind == EntityKind::GameObject && u32::try_from(type_id).is_ok_and(moves_world_object) {
+        entity.insert(MovedObject);
+    }
+}
+
 /// A moving world object's matrix (`0x7b67b0`): the object's pose as drawn, its position and its
 /// rotation, with no scale.
 pub(crate) fn world_object_matrix(t: &Transform) -> Matrix {
@@ -140,6 +150,7 @@ struct SeenWmo<'a> {
     model: &'a str,
     matrix: Matrix,
     id: u64,
+    hidden: bool,
 }
 
 /// What a streamed object is read by.
@@ -151,6 +162,7 @@ type StreamedObject = (
     &'static WirePosition,
     Option<&'static DeckPassenger>,
     Option<&'static UnitWmoRoom>,
+    Option<&'static Visibility>,
 );
 
 /// What the published objects are read from, as it changed since the last run. Every streamed
@@ -172,7 +184,7 @@ struct Published<'w, 's> {
             )>,
         ),
     >,
-    /// The ones that only moved, or whose link did.
+    /// The ones that only moved, whose link did, or that only hid or showed.
     #[allow(clippy::type_complexity)]
     moved: Query<
         'w,
@@ -180,7 +192,11 @@ struct Published<'w, 's> {
         StreamedObject,
         (
             With<WirePosition>,
-            Or<(Changed<Transform>, Changed<UnitWmoRoom>)>,
+            Or<(
+                Changed<Transform>,
+                Changed<UnitWmoRoom>,
+                Changed<Visibility>,
+            )>,
         ),
     >,
     gone: RemovedComponents<'w, 's, WirePosition>,
@@ -194,6 +210,11 @@ impl Published<'_, '_> {
         let gone = self.gone.read().count() + self.off_deck.read().count();
         gone != 0 || !self.changed.is_empty()
     }
+}
+
+/// Whether the client hides an object, which its def says (`0x783a60`).
+fn hides(shown: Option<&Visibility>) -> bool {
+    shown == Some(&Visibility::Hidden)
 }
 
 /// The group an object's link cast hit (`0x7c28f0`), by its placement's unique id.
@@ -211,9 +232,10 @@ fn stands_at(go_type: u32, transform: &Transform, wire: &WirePosition) -> [f32; 
     }
 }
 
-/// The game objects as they stand, in the order they came, when one of them came, went, moved or
-/// changed: the map links an object then (`0x780240` -> `0x7a1bc0`), and one that stands costs
-/// nothing. Both lists are written in place, and a frame where some only moved writes theirs alone.
+/// The game objects as they stand, in the order they came, when one of them came, went, moved, hid,
+/// showed or changed: the map links an object then (`0x780240` -> `0x7a1bc0`), and one that stands
+/// costs nothing. Both lists are written in place, and a frame where some only moved, hid or showed
+/// writes theirs alone.
 #[allow(clippy::too_many_arguments)]
 fn publish_facet_objects(
     mut out: ResMut<FacetObjects>,
@@ -230,7 +252,7 @@ fn publish_facet_objects(
 ) {
     let Some(gos) = gos else { return };
     if !published.changed() && !gos.is_added() {
-        for (guid, _, store, transform, wire, deck, room) in &published.moved {
+        for (guid, _, store, transform, wire, deck, room, shown) in &published.moved {
             if deck.is_some() {
                 continue;
             }
@@ -246,12 +268,19 @@ fn publish_facet_objects(
                     (o.position, o.room) = now;
                     out.moved(at);
                 }
-            } else if moves_world_object(store.0.gameobject_type_id() as u32) {
-                let matrix = world_object_matrix(transform);
+            } else {
                 let list = &mut out_wmos.bypass_change_detection().0;
-                let held = list.iter_mut().find(|o| o.guid == guid.0);
-                if let Some(o) = held.filter(|o| o.matrix != matrix) {
-                    o.matrix = matrix;
+                let Some(o) = list.iter_mut().find(|o| o.guid == guid.0) else {
+                    continue;
+                };
+                let matrix = if moves_world_object(store.0.gameobject_type_id() as u32) {
+                    world_object_matrix(transform)
+                } else {
+                    o.matrix
+                };
+                let now = (matrix, hides(shown));
+                if (o.matrix, o.hidden) != now {
+                    (o.matrix, o.hidden) = now;
                     out_wmos.set_changed();
                 }
             }
@@ -260,7 +289,7 @@ fn publish_facet_objects(
     }
     let mut now: Vec<Seen> = Vec::new();
     let mut wmos: Vec<SeenWmo> = Vec::new();
-    for (guid, net, store, transform, wire, deck, room) in &objects {
+    for (guid, net, store, transform, wire, deck, room, shown) in &objects {
         if net.kind != EntityKind::GameObject || deck.is_some() {
             continue;
         }
@@ -278,6 +307,7 @@ fn publish_facet_objects(
                     model,
                     matrix,
                     id,
+                    hidden: hides(shown),
                 });
             }
             continue;
@@ -307,21 +337,26 @@ fn publish_facet_objects(
         place.clear();
         place.extend(out.list.iter().enumerate().map(|(i, o)| (o.guid, i)));
     }
-    // The defs join the map's list in the order the objects came (`0x7bf120` links each to the
-    // tail).
-    wmos.sort_by_key(|s| s.order);
-    let list = &mut out_wmos.bypass_change_detection().0;
-    let mut changed = list.len() != wmos.len();
-    list.truncate(wmos.len());
-    for (k, s) in wmos.iter().enumerate() {
+    if write_wmos(&mut out_wmos.bypass_change_detection().0, &mut wmos) {
+        out_wmos.set_changed();
+    }
+}
+
+/// Writes this frame's WMO objects into `list` in place, in the order they came, as their defs join
+/// the map's list (`0x7bf120` links each to the tail). Whether anything in the list changed.
+fn write_wmos(list: &mut Vec<FacetWmoObject>, now: &mut [SeenWmo]) -> bool {
+    now.sort_by_key(|s| s.order);
+    let mut changed = list.len() != now.len();
+    list.truncate(now.len());
+    for (k, s) in now.iter().enumerate() {
         let Some(o) = list.get_mut(k) else {
             list.push(FacetWmoObject {
                 guid: s.guid,
                 model: s.model.to_owned(),
                 matrix: s.matrix,
                 id: s.id,
+                hidden: s.hidden,
             });
-            changed = true;
             continue;
         };
         if o.model != s.model {
@@ -329,14 +364,12 @@ fn publish_facet_objects(
             o.model.push_str(s.model);
             changed = true;
         }
-        if (o.guid, o.matrix, o.id) != (s.guid, s.matrix, s.id) {
-            (o.guid, o.matrix, o.id) = (s.guid, s.matrix, s.id);
+        if (o.guid, o.matrix, o.id, o.hidden) != (s.guid, s.matrix, s.id, s.hidden) {
+            (o.guid, o.matrix, o.id, o.hidden) = (s.guid, s.matrix, s.id, s.hidden);
             changed = true;
         }
     }
-    if changed {
-        out_wmos.set_changed();
-    }
+    changed
 }
 
 /// Writes this frame's M2 objects into `list` in place, in the order they came: those held keep
@@ -487,6 +520,89 @@ mod tests {
             &mut list,
             &mut [seen(2, 20, "d.m2", 5.0), seen(0, 30, "c.m2", 0.0)]
         ));
+    }
+
+    /// A map object reaches the map's list as the client shows it (`0x783a60`), a ship and one that
+    /// never moves alike, and a change of that alone is a change of the list, in the frame it
+    /// comes; a frame without one is none.
+    #[test]
+    fn a_map_object_the_client_hides_is_hidden_in_the_list() {
+        // The gunship of Orgrim's Hammer.
+        const DISPLAY: u32 = 8253;
+        const GENERIC: u32 = 5;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        #[derive(Resource, Default)]
+        struct Changes(u32);
+        for go_type in [MO_TRANSPORT, GENERIC] {
+            let catalog = benilla_formats::load_gameobject_catalog(&mut chain).expect("displays");
+            let gos = GameObjects::of(catalog);
+            assert!(is_wmo(gos.model_path(DISPLAY).expect("the ship's display")));
+            let mut app = App::new();
+            app.add_plugins(FacetObjectsPlugin)
+                .init_resource::<Changes>()
+                .insert_resource(gos)
+                .add_systems(
+                    PostUpdate,
+                    |list: Res<FacetWmoObjects>, mut seen: ResMut<Changes>| {
+                        seen.0 += u32::from(list.is_changed());
+                    },
+                );
+            let bytes = [(
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                go_type << 8,
+            )];
+            let object = app
+                .world_mut()
+                .spawn((
+                    Guid(5),
+                    NetEntity {
+                        kind: EntityKind::GameObject,
+                        display_id: Some(DISPLAY),
+                        scale: 1.0,
+                    },
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&bytes)),
+                    Transform::default(),
+                    Visibility::Inherited,
+                    WirePosition::next([0.0; 3], 0.0),
+                ))
+                .id();
+            app.update();
+            for (shown, hidden) in [
+                (Visibility::Hidden, true),
+                (Visibility::Inherited, false),
+                (Visibility::Hidden, true),
+                (Visibility::Visible, false),
+            ] {
+                *app.world_mut().get_mut::<Visibility>(object).unwrap() = shown;
+                for changes in [1, 0] {
+                    app.world_mut().resource_mut::<Changes>().0 = 0;
+                    app.update();
+                    let world = app.world();
+                    let list = &world.resource::<FacetWmoObjects>().0;
+                    assert_eq!(list.len(), 1);
+                    let got = (list[0].guid, list[0].hidden, world.resource::<Changes>().0);
+                    assert_eq!(got, (5, hidden, changes), "type {go_type}, {shown:?}");
+                }
+            }
+        }
+    }
+
+    /// The types whose object places its model as it is made; a destructible building's does not.
+    #[test]
+    fn a_lift_a_ship_and_a_trapdoor_are_moved_from_their_create() {
+        let mut world = World::new();
+        let mut moved = |kind, type_id| {
+            let e = world.spawn_empty().id();
+            tag_moved(&mut world.commands().entity(e), kind, type_id);
+            world.flush();
+            world.get::<MovedObject>(e).is_some()
+        };
+        let types: Vec<i32> = (-1..=35)
+            .filter(|&t| moved(EntityKind::GameObject, t))
+            .collect();
+        assert_eq!(types, [11, 15, 35]);
+        assert!(!moved(EntityKind::Unit, 11));
     }
 
     #[test]

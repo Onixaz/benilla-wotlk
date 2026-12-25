@@ -2296,3 +2296,19 @@ fn a_logout_zeroes_a_group_members_target_silently() {
         .any(|c| matches!(c, ClientCommand::SetSelection { .. })));
     assert!(!shutdown_log(&rig).contains("PLAYER_TARGET_CHANGED"));
 }
+
+/// The hidden UI retires every plate (`0x72b0a0`), and shows them again with the flag.
+#[test]
+fn a_hidden_ui_retires_the_plates() {
+    let Some(mut rig) = focused() else {
+        return;
+    };
+    let world = rig.app.world_mut();
+    aim_plate_camera(world);
+    for shown in [true, false, true] {
+        world.resource_mut::<super::WorldUiShown>().0 = shown;
+        drive_plates(world);
+        let live = super::live::with_live_world(world, |s| s.nameplates_live()).expect("a VM");
+        assert_eq!(live, shown);
+    }
+}

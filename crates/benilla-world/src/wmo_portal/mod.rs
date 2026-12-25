@@ -28,9 +28,7 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
-pub(crate) use interior::{
-    column_in_collision_bounds, surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT,
-};
+pub(crate) use interior::{column_in_collision_bounds, WmoAreas, POSITION_PROBE_LIFT};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
@@ -46,7 +44,6 @@ pub use objects::WmoObject;
 pub(crate) use objects::{place_wmo_objects, pool_wmo_objects};
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
-use seed::dominant_axes;
 pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
 use seed::{viewer_hit, ViewerHit};
@@ -55,6 +52,7 @@ use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::view::WorldCamera;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoGroupNav, WmoModel, WmoPortalInfo};
+use benilla_movement::portal::holds as outline_holds;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::Projection;
 use bevy::math::{Affine3A, Vec4};
@@ -83,12 +81,6 @@ const W_CLAMP_BAND: f32 = 0.001;
 const W_CLAMP_SUB: f32 = 1.0e-5;
 /// Minimum NDC extent of a narrowed rect (`0.001`); a collapse kills the branch.
 const RECT_EPS: f32 = 0.001;
-/// Near-parallel threshold on the ray-plane denominator (`0.0001`): below it the down-ray crosses a
-/// portal only through the snap.
-const PORTAL_NEAR_PARALLEL: f32 = 1.0e-4;
-/// The snap window (yd) for a near-parallel portal (the `0.1` pushed): a vertical doorway counts as
-/// crossed only while the eye is this close to its plane.
-const PORTAL_PLANE_SNAP: f32 = 0.1;
 /// Nearest-crossing accept eps for the portal leg, in yards: a portal crossing this close below
 /// the nearest face hit still wins, so a floor-hole portal flips the room. The room search
 /// (`0x7d59b0`) compares hit fractions of the 1760 yd ray (`portal - face < 0.0001`), so the
@@ -264,7 +256,8 @@ pub struct WmoPlacementOrder(pub u32);
 /// A WMO placement a transform update has placed (def flag `0x400`, set by `0x7b64f0` from
 /// `0x7b66e0` and `0x7b67b0`): a lift, a ship or a trapdoor, never a map placement. The viewer's
 /// locate keeps it a slot of its own (`0x7d59b0`), and its exterior groups wait on a list of their
-/// own for the render to bucket or cull (`0x792ad0`, `0x792bd0`, `0x799f80`).
+/// own for the render to bucket or cull (`0x792ad0`, `0x792bd0`, `0x799f80`). Touched when the
+/// placement moves.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WmoMovedPlacement;
 
@@ -376,7 +369,7 @@ pub fn floods(model: &WmoModel) -> bool {
 /// The placements the eye stands in, by the viewer's locate (`0x7d59b0`): each with its portal
 /// walk's seeds.
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(crate) struct ViewerPlacements {
+struct ViewerPlacements {
     /// The viewer's placement (`0xcd87a4`), a moved one when no map placement holds the eye.
     viewer: Option<(Entity, DownRaySeeds)>,
     /// The moved placement beside it (`0xcd87a0`).
@@ -415,6 +408,26 @@ impl ViewerPlacements {
     }
 }
 
+/// The viewer's locate's inputs and hits, kept across frames for their storage.
+#[derive(Default)]
+pub(crate) struct Locate {
+    placements: Vec<Located>,
+    hits: Vec<(Entity, bool, ViewerHit)>,
+    /// The last walks' viewer placements and portal view, which every other walk is run under.
+    last: (ViewerPlacements, Option<SortPortalView>),
+}
+
+/// One placement as the locate reads it.
+struct Located {
+    entity: Entity,
+    order: u32,
+    moved: bool,
+    /// The eye in model space (WoW axes): the down-ray origin and the front-side test point.
+    eye: [f32; 3],
+    /// The terrain height under the eye, in model space.
+    terrain: Option<f32>,
+}
+
 /// What a placement's exterior groups' walks carry in.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ExteriorRoots {
@@ -446,8 +459,7 @@ pub(crate) fn compute_wmo_pvs(
     mut sort_portal: ResMut<SortPortalView>,
     mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
     mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize, usize)>>,
-    // The last walks' viewer placements and portal view, which every other walk is run under.
-    mut last_within: Local<(ViewerPlacements, Option<SortPortalView>)>,
+    mut locate: Local<Locate>,
 ) {
     // No world camera yet: keep last frame's sets, all visible.
     let Some((cam_t, proj)) = cam.iter().next() else {
@@ -504,34 +516,39 @@ pub(crate) fn compute_wmo_pvs(
     });
 
     // The viewer's locate, over every placement in the defs' order (`0x7d59b0`).
-    let into_model = |inst: &WmoPortalInstance| {
+    let Locate {
+        placements,
+        hits,
+        last: last_within,
+    } = &mut *locate;
+    placements.clear();
+    hits.clear();
+    placements.extend(instances.iter().map(|(entity, inst, order, moved)| {
         let local_from_world = inst.world_from_local.inverse();
-        (
-            // The eye in model space (WoW axes): the down-ray origin and the front-side test point.
-            bevy_to_wow(local_from_world.transform_point3(eye_world)),
-            terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z)),
-        )
-    };
-    let mut hits = Vec::new();
-    let mut placements: Vec<Entity> = Vec::new();
-    for (entity, inst, order, moved) in &instances {
-        placements.push(entity);
-        let Some(model) = wmos.get(&inst.handle) else {
-            continue;
-        };
-        let (eye_local, terrain_local) = into_model(inst);
-        if let Some(hit) = viewer_hit(model, eye_local, terrain_local) {
-            hits.push((order.map_or(0, |o| o.0), (entity, moved.is_some(), hit)));
+        Located {
+            entity,
+            order: order.map_or(0, |o| o.0),
+            moved: moved.is_some(),
+            eye: bevy_to_wow(local_from_world.transform_point3(eye_world)),
+            terrain: terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z)),
+        }
+    }));
+    placements.sort_by_key(|at| at.order);
+    for at in placements.iter() {
+        let model = instances
+            .get(at.entity)
+            .ok()
+            .and_then(|(_, inst, ..)| wmos.get(&inst.handle));
+        if let Some(hit) = model.and_then(|model| viewer_hit(model, at.eye, at.terrain)) {
+            hits.push((at.entity, at.moved, hit));
         }
     }
-    hits.sort_by_key(|(order, _)| *order);
-    let hits: Vec<_> = hits.into_iter().map(|(_, hit)| hit).collect();
-    let within = ViewerPlacements::of(&hits);
+    let within = ViewerPlacements::of(hits);
     let same_viewer = still && last_within.0 == within;
     let viewer = within.viewer.map(|(entity, _)| entity);
     // The viewer's walk runs first: its portal view is the rect the others' exterior groups are
     // culled in (`0x79aa56`).
-    placements.sort_by_key(|&entity| Some(entity) != viewer);
+    placements.sort_by_key(|at| Some(at.entity) != viewer);
 
     // The fog target and the claim are the viewer's placement's.
     let mut fog_target: Option<WmoFogTarget> = None;
@@ -542,7 +559,8 @@ pub(crate) fn compute_wmo_pvs(
     // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
     let mut walks = 0;
-    for entity in placements {
+    for at in placements.iter() {
+        let entity = at.entity;
         // The viewer's walk came first and published what the others are run under.
         if same_viewer
             && Some(entity) != viewer
@@ -551,7 +569,7 @@ pub(crate) fn compute_wmo_pvs(
         {
             continue;
         }
-        let Ok((_, mut inst, _, moved)) = instances.get_mut(entity) else {
+        let Ok((_, mut inst, ..)) = instances.get_mut(entity) else {
             continue;
         };
         let Some(model) = wmos.get(&inst.handle) else {
@@ -580,9 +598,9 @@ pub(crate) fn compute_wmo_pvs(
             continue;
         }
         let world_from_local = inst.world_from_local;
-        let (eye_local, terrain_local) = into_model(&inst);
+        let (eye_local, terrain_local) = (at.eye, at.terrain);
         let seeds = within.seeds(entity);
-        let roots = if moved.is_some() {
+        let roots = if at.moved {
             ExteriorRoots::Rect(FULL_SCREEN)
         } else if Some(entity) == viewer {
             ExteriorRoots::Windows
@@ -1249,26 +1267,7 @@ fn eye_on_portal(portal_vertices: &[[f32; 3]], info: &WmoPortalInfo, eye: [f32; 
     let Some(verts) = portal_poly(portal_vertices, info) else {
         return false;
     };
-    // The eye is on the plane, so projecting out the dominant axis keeps it in place.
-    let (u, v) = dominant_axes(info.plane);
-    point_in_poly_2d(verts.iter().map(|p| (p[u], p[v])), (eye[u], eye[v]))
-}
-
-/// Even-odd point-in-polygon on 2-D projected vertices.
-fn point_in_poly_2d(pts: impl Iterator<Item = (f32, f32)> + Clone, p: (f32, f32)) -> bool {
-    let mut inside = false;
-    let mut prev = pts.clone().last();
-    for cur in pts {
-        if let Some(pr) = prev {
-            if (cur.1 > p.1) != (pr.1 > p.1)
-                && p.0 < (pr.0 - cur.0) * (p.1 - cur.1) / (pr.1 - cur.1) + cur.0
-            {
-                inside = !inside;
-            }
-        }
-        prev = Some(cur);
-    }
-    inside
+    outline_holds(verts, info.plane, eye)
 }
 
 /// A portal polygon's NDC bounding rect, as the client builds it: to clip space, clipped against
@@ -1550,15 +1549,6 @@ mod tests {
         assert!(!eye_on_portal(&verts, &info, [0.0, 0.0, 5.0]));
         // Within the door's span but off the plane.
         assert!(!eye_on_portal(&verts, &info, [0.5, 0.0, 2.0]));
-    }
-
-    #[test]
-    fn point_in_poly_2d_hits_inside_and_misses_outside() {
-        let sq = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-        assert!(point_in_poly_2d(sq.iter().copied(), (0.0, 0.0)));
-        assert!(point_in_poly_2d(sq.iter().copied(), (-0.9, 0.9)));
-        assert!(!point_in_poly_2d(sq.iter().copied(), (1.5, 0.0)));
-        assert!(!point_in_poly_2d(sq.iter().copied(), (0.0, -1.5)));
     }
 
     #[test]
@@ -2576,7 +2566,6 @@ mod tests {
             doodad_sets: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
-            material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),

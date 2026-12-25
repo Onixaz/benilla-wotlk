@@ -311,6 +311,7 @@ pub(super) fn arm_ground_effects(
                     entity: anchor,
                     kit_sound,
                     spell_id,
+                    kit_id: kit.id,
                     hold: Some(LoopHold::State),
                 });
             }

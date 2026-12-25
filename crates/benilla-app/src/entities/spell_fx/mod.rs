@@ -21,7 +21,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::spell_visual::FxSlot;
 use crate::creature_anim::{
-    AnimSoundEvent, EffectListClear, FxClass, FxStage, SpellKitFx, UnitEffectClear,
+    AnimSoundEvent, EffectListClear, FxClass, FxStage, KitEffectClear, SpellKitFx, UnitEffectClear,
 };
 use benilla_assets::m2_url;
 use benilla_assets::materials::WowModelMaterial;
@@ -103,21 +103,23 @@ pub(crate) struct FxMaterials<'a> {
 }
 
 /// One part's material for a new instance: the shared handle, or a per-instance clone when its RGB
-/// or texture transform animates. The UV lane reads `host`'s player.
+/// or texture transform animates. `shared` is the part's steady material or its blend twin. The UV
+/// lane reads `host`'s player.
 fn fx_part_material(
     part: &EntityPart,
+    shared: &Handle<WowModelMaterial>,
     now: f32,
     host: Entity,
     mats: &mut FxMaterials,
 ) -> Handle<WowModelMaterial> {
     let loops = part.uv_loops();
     if part.rgb_anim.is_none() && !loops.any() {
-        return part.material.clone();
+        return shared.clone();
     }
     // The shared material may still be parked (`model_render::lazy`).
-    benilla_world::model_render::lazy::realize(mats.store, part.material.id());
-    let Some(mut mat) = mats.store.get(part.material.id()).cloned() else {
-        return part.material.clone(); // not built yet, though the parts were checked ready
+    benilla_world::model_render::lazy::realize(mats.store, shared.id());
+    let Some(mut mat) = mats.store.get(shared.id()).cloned() else {
+        return shared.clone(); // not built yet, though the parts were checked ready
     };
     if let Some(anim) = &part.rgb_anim {
         let t0 = anim.sample(0.0);
@@ -223,8 +225,26 @@ pub(crate) fn attach_effect_visuals(
             if is_ground_decal(p) {
                 p.material.clone()
             } else {
-                fx_part_material(p, now, root, mats)
+                fx_part_material(p, &p.material, now, root, mats)
             }
+        })
+        .collect();
+    // A solid batch with an alpha of its own draws blended while that is under 0.99999.
+    let alpha_twins: Vec<Option<benilla_world::model_fade::AlphaTwin>> = parts
+        .iter()
+        .zip(&part_materials)
+        .map(|(p, steady)| {
+            let always_transparent = p.geometry.always_transparent;
+            if is_ground_decal(p) || p.alpha_anim.is_none() && !always_transparent {
+                return None;
+            }
+            let blend = p.fade_blend.as_ref().filter(|b| **b != p.material)?;
+            Some(benilla_world::model_fade::AlphaTwin {
+                steady: steady.clone(),
+                blend: fx_part_material(p, blend, now, root, mats),
+                zfill: p.zfill.clone(),
+                always_transparent,
+            })
         })
         .collect();
     let (mut pose, armed) = arm_effect_rig(commands, root, dm, preferred_anim, stage);
@@ -254,7 +274,7 @@ pub(crate) fn attach_effect_visuals(
     // A kit effect's riders follow its player's live sequence; other lanes keep the opening one.
     let seq_host = (armed && stage.is_some()).then_some(root);
     commands.entity(root).with_children(|children| {
-        for (part, material) in parts.iter().zip(&part_materials) {
+        for ((part, material), twin) in parts.iter().zip(&part_materials).zip(&alpha_twins) {
             if part.billboard.is_some() {
                 continue; // spawned as a following card below
             }
@@ -302,14 +322,17 @@ pub(crate) fn attach_effect_visuals(
                 child.insert((
                     bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(
                         tag_slot,
-                        mat_anim.current,
+                        mat_anim.factor,
                     )),
                     mat_anim,
                 ));
             }
+            if let Some(twin) = twin {
+                child.insert(twin.clone());
+            }
         }
     });
-    for (part, material) in parts.iter().zip(&part_materials) {
+    for ((part, material), twin) in parts.iter().zip(&part_materials).zip(&alpha_twins) {
         let Some(info) = &part.billboard else {
             continue;
         };
@@ -350,9 +373,12 @@ pub(crate) fn attach_effect_visuals(
                 benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), now, played_seq)
                     .following_host(seq_host);
             spawned.insert((
-                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, mat_anim.current)),
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, mat_anim.factor)),
                 mat_anim,
             ));
+        }
+        if let Some(twin) = twin {
+            spawned.insert(twin.clone());
         }
     }
     // Ground quads as projected decals on their joints: texture, blend, fog policy and RGB loop
@@ -536,6 +562,8 @@ struct FxInstance {
     attach: Option<benilla_formats::ModelAttach>,
     /// The model's particles and ribbons keep their own alpha ([`FxSlot::own_alpha`]).
     own_alpha: bool,
+    /// The kit it was played by, 0 for none ([`FxSlot::kit_id`]).
+    kit_id: u32,
     /// Its kit's anim ([`FxSlot::kit_anim`]).
     kit_anim: Option<crate::creature_anim::KitAnim>,
     root: Option<Entity>,
@@ -646,6 +674,7 @@ impl FxAttached {
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
                 root,
                 expires: None,
@@ -798,6 +827,7 @@ pub(super) fn tend_world_plants(
 pub(super) fn resolve_spell_fx(
     mut commands: Commands,
     mut events: MessageReader<SpellKitFx>,
+    mut kit_clears: MessageReader<KitEffectClear>,
     mut units: Query<&mut FxAttached>,
     fx: Option<ResMut<SpellFx>>,
     time: Res<Time>,
@@ -810,6 +840,7 @@ pub(super) fn resolve_spell_fx(
     ),
 ) {
     let Some(mut fx) = fx else {
+        kit_clears.clear();
         list_clears.clear();
         return;
     };
@@ -822,6 +853,26 @@ pub(super) fn resolve_spell_fx(
             | SpellKitFx::Hold { entity, .. } => *entity,
         };
         ops.entry(entity).or_default().push(ev);
+    }
+    // A kit clear ends the kit's models at once, before the frame's plays (`0x744ca0`-`0x744cd0`),
+    // one playing its `Decay` too: a spell clear leaves that on the unit's list (`0x743250`).
+    for clear in kit_clears.read() {
+        if let Ok(mut attached) = units.get_mut(clear.entity) {
+            attached.instances.retain(|i| {
+                if i.kit_id != clear.kit_id
+                    || clear.spell_id.is_some_and(|id| id != i.spell_id)
+                    || clear
+                        .fade
+                        .is_some_and(|fade| i.class != FxClass::Targeting(fade))
+                {
+                    return true;
+                }
+                if let Some(root) = i.root {
+                    end_root(&mut commands, &mut emitters, root);
+                }
+                false
+            });
+        }
     }
     // A list clear lands after the frame's plays, which reached the wire before it.
     let mut cleared: EntityHashMap<EffectListClear> = EntityHashMap::default();
@@ -872,6 +923,7 @@ pub(super) fn resolve_spell_fx(
                         scale,
                         attach,
                         own_alpha,
+                        kit_id,
                         kit_anim,
                     } in effects
                     {
@@ -894,6 +946,7 @@ pub(super) fn resolve_spell_fx(
                             scale: *scale,
                             attach: *attach,
                             own_alpha: *own_alpha,
+                            kit_id: *kit_id,
                             kit_anim: *kit_anim,
                             root: None,
                             expires: None,
@@ -950,6 +1003,7 @@ pub(super) fn resolve_spell_fx(
                         scale: slot.scale,
                         attach: None,
                         own_alpha: slot.own_alpha,
+                        kit_id: slot.kit_id,
                         kit_anim: slot.kit_anim,
                         root: None,
                         expires: None,
@@ -1880,6 +1934,7 @@ mod tests {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
             root: Some(root),
             expires: None,
@@ -2165,6 +2220,7 @@ mod tests {
             .init_resource::<SpellFx>()
             .add_message::<SpellKitFx>()
             .add_message::<UnitEffectClear>()
+            .add_message::<KitEffectClear>()
             .add_systems(Update, resolve_spell_fx);
         let unit = app.world_mut().spawn_empty().id();
         (app, unit)
@@ -2185,6 +2241,7 @@ mod tests {
                 scale: 1.0,
                 attach: None,
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         }
@@ -2203,6 +2260,105 @@ mod tests {
             .get::<FxAttached>()
             .map(|a| a.instances.iter().map(|i| (i.effect, i.tag)).collect())
             .unwrap_or_default()
+    }
+
+    /// A kit clear ends the kit's model at once, whether its own spell's reap comes in the same frame,
+    /// came before and left it playing its `Decay`, or never comes (`0x743250`, `0x744ca0`).
+    #[test]
+    fn a_kit_clear_ends_a_decaying_model_too() {
+        const PATH: &str = "decay.m2";
+        const KIT: u32 = 9;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Reap {
+            None,
+            SameFrame,
+            Before,
+        }
+        for reap in [Reap::None, Reap::SameFrame, Reap::Before] {
+            let (mut app, unit) = resolving();
+            app.world_mut().resource_mut::<SpellFx>().models.insert(
+                PATH.into(),
+                DisplayModel {
+                    animations: Some(lifecycle::decaying_anims()),
+                    ..crate::entities::display::empty_shell()
+                },
+            );
+            let mut play = begin(unit, 5, 1, PATH);
+            let SpellKitFx::Begin {
+                persistent,
+                effects,
+                ..
+            } = &mut play
+            else {
+                unreachable!()
+            };
+            *persistent = true;
+            effects[0].kit_id = KIT;
+            send(&mut app, play);
+            let root = app.world_mut().spawn_empty().id();
+            app.world_mut()
+                .get_mut::<FxAttached>(unit)
+                .unwrap()
+                .instances[0]
+                .root = Some(root);
+            if reap != Reap::None {
+                app.world_mut().write_message(SpellKitFx::Reap {
+                    entity: unit,
+                    spell_id: 0,
+                    class: FxClass::Hold,
+                });
+            }
+            if reap == Reap::Before {
+                app.update();
+                let decaying = &app.world().get::<FxAttached>(unit).unwrap().instances;
+                assert!(matches!(&decaying[..], [i] if i.decaying), "it decays");
+            }
+            app.world_mut().write_message(KitEffectClear {
+                entity: unit,
+                kit_id: KIT,
+                spell_id: None,
+                fade: None,
+            });
+            app.update();
+            let left = &app.world().get::<FxAttached>(unit).unwrap().instances;
+            assert!(left.is_empty(), "{reap:?}");
+            assert!(app.world().get_entity(root).is_err(), "{reap:?}");
+        }
+    }
+
+    /// A kit's clear on the old channel object takes that kit's models there, no other kit's and none
+    /// on the new object (`0x744ca0`).
+    #[test]
+    fn channel_object_change_drops_the_old_targets_model_in_one_update() {
+        let (mut app, old) = resolving();
+        let new = app.world_mut().spawn_empty().id();
+        for entity in [old, new] {
+            for id in [5, 7] {
+                let mut play = begin(entity, id, 1, "test.m2");
+                let SpellKitFx::Begin { effects, .. } = &mut play else {
+                    unreachable!()
+                };
+                effects[0].kit_id = 100 + id;
+                app.world_mut().write_message(play);
+            }
+        }
+        app.update();
+        let root = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .get_mut::<FxAttached>(old)
+            .unwrap()
+            .instances[0]
+            .root = Some(root);
+        app.world_mut().write_message(KitEffectClear {
+            entity: old,
+            kit_id: 105,
+            spell_id: None,
+            fade: None,
+        });
+        app.update();
+        assert_eq!(slots_of(&app, old), [(7, 1)]);
+        assert!(app.world().get_entity(root).is_err());
+        assert_eq!(slots_of(&app, new), [(5, 1), (7, 1)]);
     }
 
     /// A second play of the same record at the same tag destroys the first.
@@ -2251,6 +2407,7 @@ mod tests {
             scale: 1.0,
             attach: None,
             own_alpha: false,
+            kit_id: 0,
             kit_anim: None,
         }
     }
@@ -2424,6 +2581,96 @@ mod tests {
         assert_eq!(slots_of(&app, unit), vec![(SPURT, tag), (SPURT, tag)]);
     }
 
+    /// An effect's solid batch with loops of its own alpha carries its blend twin and depth prime,
+    /// and one at full alpha, or its own twin already, carries none.
+    #[test]
+    fn an_effects_solid_batch_with_its_own_alpha_carries_a_blend_twin() {
+        use benilla_world::model_fade::AlphaTwin;
+        use bevy::ecs::system::RunSystemOnce;
+        let steady: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000c1");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b0000000-0000-4000-8000-0000000000c2");
+        let prime: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("d0000000-0000-4000-8000-0000000000c3");
+        let alpha = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+            color: Some(benilla_formats::ScalarAnim {
+                period: 0.0,
+                step: true,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, 0.5)],
+            }),
+            weight: None,
+        }])
+        .map(std::sync::Arc::new);
+        let part = |alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+                    twin: &Handle<WowModelMaterial>| {
+            let mut p = crate::entities::display_mirror_tests::part(None);
+            p.material = steady.clone();
+            p.fade_blend = Some(twin.clone());
+            p.zfill = Some(prime.clone());
+            p.alpha_anim = alpha_anim;
+            p
+        };
+        let mut dm = crate::entities::display::empty_shell();
+        dm.parts = Some(vec![
+            part(alpha.clone(), &blend),
+            part(None, &blend),
+            part(alpha, &steady),
+        ]);
+
+        let mut world = World::new();
+        world.init_resource::<Assets<WowModelMaterial>>();
+        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        world.init_resource::<FxTintAnims>();
+        world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+        world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+        world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        let root = world.spawn(Transform::default()).id();
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut store: ResMut<Assets<WowModelMaterial>>,
+                      mut tint: ResMut<FxTintAnims>,
+                      mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                      mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                      ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+                      mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                    assert!(attach_effect_visuals(
+                        &mut commands,
+                        root,
+                        &dm,
+                        0.0,
+                        false,
+                        EffectHost::default(),
+                        None,
+                        &mut FxMaterials {
+                            store: &mut store,
+                            tint: &mut tint,
+                            uv: &mut uv,
+                            table: &mut table,
+                        },
+                        &ibps,
+                        &mut palettes,
+                        None,
+                    ));
+                },
+            )
+            .expect("the attach runs");
+        let twins: Vec<_> = world
+            .get::<Children>(root)
+            .expect("three parts")
+            .iter()
+            .map(|c| {
+                world
+                    .get::<AlphaTwin>(c)
+                    .map(|t| (t.steady.clone(), t.blend.clone(), t.zfill.clone()))
+            })
+            .collect();
+        assert_eq!(twins, [Some((steady, blend, Some(prime))), None, None]);
+    }
+
     /// A map change clears the cache: the spawn pass rebuilds the entry and keeps the instance.
     #[test]
     fn an_evicted_cache_entry_is_rebuilt_by_the_spawn_pass() {
@@ -2461,6 +2708,7 @@ mod tests {
                         scale: 1.0,
                         attach: None,
                         own_alpha: false,
+                        kit_id: 0,
                         kit_anim: None,
                         root: None,
                         expires: None,
@@ -2540,6 +2788,7 @@ mod tests {
                 scale: 1.0,
                 attach: Some(at(row)),
                 own_alpha: false,
+                kit_id: 0,
                 kit_anim: None,
             }],
         };

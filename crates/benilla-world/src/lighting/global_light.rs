@@ -297,8 +297,9 @@ fn build_light_data(
     let cam_pos = cam.single().map(|t| t.translation()).unwrap_or(Vec3::ZERO);
     let value = shadow_value(quality.map_or(0, |q| q.0));
     fresh.rows[12][3] = f32::from(value == 3);
-    if value == 1 {
+    if value > 0 {
         // The cutoff plane's height: 2 yd above the camera's target, else the camera (`0x79abbf`).
+        // The outdoor maps read it at modes 1 and 2, the indoor map at every mode.
         fresh.rows[5][2] = viewer.and_then(|v| v.at).map_or(cam_pos.y, |at| at.y + 2.0);
     }
     let mut pts: Vec<(f32, Vec3, f32, [f32; 3])> = lights_q

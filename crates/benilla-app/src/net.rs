@@ -27,7 +27,8 @@ mod motion;
 mod objects;
 mod parked;
 pub(crate) mod wire_audit;
-pub(crate) use objects::tear_down;
+pub(crate) use motion::{flush_relay, leave_transport};
+pub(crate) use objects::{run_monster_move, tear_down};
 pub(crate) use parked::ParkedObjects;
 mod session;
 mod world;
@@ -43,7 +44,8 @@ use motion::{
 };
 // `pub(crate)`: `creature_anim` reads the shuffle latch it produces, and a test runs both.
 pub(crate) use motion::{
-    apply_walk_end_facing, drive_display_facing, facing_bearing, DisplayFacing, FacingHold,
+    apply_walk_end_facing, drive_display_facing, facing_bearing, turn_into_frame, DisplayFacing,
+    FacingHold, WalkEndFacing,
 };
 pub(crate) use motion::{body_monster_move, created_path, path_gait, PathGait, UnitBody};
 pub(crate) use motion::{
@@ -983,6 +985,14 @@ pub(crate) enum MoveKind {
     FallReset,
     /// The transport changed under the mover (`0x6eb0b0`).
     ChangeTransport,
+    /// We leave the vehicle we drive (`0x6f06c6`).
+    DismissVehicle,
+    /// We leave its seat for the slot `seat` of `vehicle`, or with 0 for the one before (`0xff`) or
+    /// after (1) ours (`0x6f06fa`).
+    ChangeSeats {
+        vehicle: u64,
+        seat: u8,
+    },
 }
 
 impl MoveKind {
@@ -1016,6 +1026,8 @@ impl MoveKind {
             MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
             MoveKind::FallReset => op::CMSG_MOVE_FALL_RESET,
             MoveKind::ChangeTransport => op::CMSG_MOVE_CHNG_TRANSPORT,
+            MoveKind::DismissVehicle => op::CMSG_DISMISS_CONTROLLED_VEHICLE,
+            MoveKind::ChangeSeats { .. } => op::CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE,
         }
     }
 }
@@ -1162,17 +1174,6 @@ pub(crate) enum VehicleCommand {
         orientation: f32,
         pitch: f32,
     },
-    /// `CMSG_DISMISS_CONTROLLED_VEHICLE` with the mover's pose, or with `seat`
-    /// `CMSG_CHANGE_SEATS_ON_CONTROLLED_VEHICLE`.
-    Controlled {
-        mover: u64,
-        flags: MoveFlags,
-        flags2: u16,
-        pos: [f32; 3],
-        pitch: f32,
-        orientation: f32,
-        seat: Option<(u64, u8)>,
-    },
     /// `CMSG_UPDATE_PROJECTILE_POSITION`: our trajectory missile's local hit, raw WoW.
     ProjectileHit {
         caster: u64,
@@ -1264,6 +1265,8 @@ pub(crate) enum ClientCommand {
         orientation: f32,
         pitch: f32,
         fall_time: u32,
+        jump: Option<benilla_protocol::JumpInfo>,
+        transport: Option<benilla_protocol::TransportPose>,
     },
     /// `CMSG_FAR_SIGHT`: `true` on attach, `false` on release; neither names an object.
     FarSight {

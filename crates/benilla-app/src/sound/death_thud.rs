@@ -8,8 +8,8 @@
 //!        DeathThudLookups[sizeClass][terrainSound] → SoundEntries (land | water)
 //! ```
 //!
-//! The terrain is the footstep's ([`super::footsteps`]): one cached terrain dword per unit
-//! (unit `+0xc60`), read by `$DTH` and by `$FSD`. `None` (the reference's -1) is silence.
+//! The terrain is the footstep's ([`super::footsteps`]): one terrain dword per unit
+//! (unit `+0xa40`), read by `$DTH` (`0x74666f`) and by `$FSD`. `None` (the reference's -1) is silence.
 //!
 //! Most indoor floors are silent in the reference too: a WMO surface with no material is
 //! `TerrainType 10 "None"`, `SoundID` 0, which `FootstepTerrainLookup` has a row for and
@@ -40,6 +40,7 @@ use crate::entities::Creatures;
 use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
+use benilla_world::world_point::{Subject, WorldPoint};
 
 use super::footsteps::Footsteps;
 use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
@@ -63,6 +64,23 @@ fn pick_kit(
     }
     let terrain_sound = steps.sound_class_of(terrain)?; // gate 3a: no TerrainType row
     thuds.kit(size_class, terrain_sound, depth.is_some()) // gate 3b: no row, or a kit of 0
+}
+
+/// The thud's kit for a body placed by `at`: [`pick_kit`] by the surface under it. `None` is silent.
+fn thud_kit(
+    world: &WorldPoint,
+    thuds: &DeathThudCatalog,
+    steps: &FootstepCatalog,
+    size_class: u32,
+    who: Subject,
+    at: &GlobalTransform,
+    depth: Option<f32>,
+) -> Option<u32> {
+    // Gate 3's input; `None` is the reference's -1: silent, never the ground beneath a floor.
+    let terrain = world.terrain_type(steps, who, at)?;
+    let kit = pick_kit(thuds, steps, size_class, terrain, depth)?;
+    debug!("death thud: terrain {terrain} size {size_class} kit {kit}");
+    Some(kit)
 }
 
 /// `DeathThudLookups.dbc` + the `TerrainTypeSounds.dbc` domain, loaded once.
@@ -92,7 +110,7 @@ fn death_thud_sounds(
     // The terrain catalog; `sound_class_of` is the `TerrainType.SoundID` step.
     footsteps: Option<Res<Footsteps>>,
     creatures: Option<Res<Creatures>>,
-    world: benilla_world::world_point::WorldPoint,
+    world: WorldPoint,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -122,27 +140,16 @@ fn death_thud_sounds(
         };
         // Gate 1's input, on the unit's own room claim, so a corpse on an indoor floor under an
         // ADT lake is not in water.
-        let who = benilla_world::world_point::Subject::Unit(ev.entity);
+        let who = Subject::Unit(ev.entity);
         let wow = bevy_to_wow(transform.translation());
         let depth = world
             .water_surface_at(who, wow)
             .map(|s| s - wow[2])
             .filter(|d| *d > 0.0);
-        // Gate 3's input; `None` is the reference's -1: silent, never the ground beneath a floor.
-        let Some(terrain) = world.terrain_type(&footsteps.0, who, transform.translation()) else {
+        let (thuds, steps) = (&thuds.0, &footsteps.0);
+        let Some(kit) = thud_kit(&world, thuds, steps, size_class, who, transform, depth) else {
             continue;
         };
-        let Some(kit) = pick_kit(&thuds.0, &footsteps.0, size_class, terrain, depth) else {
-            continue;
-        };
-        // Which surface answered, as the footstep logs it.
-        debug!(
-            "death thud: {} terrain {terrain} size {size_class}{} kit {kit}",
-            world
-                .room_group(who)
-                .map_or_else(|| "adt".to_string(), |g| format!("wmo g{g}")),
-            if depth.is_some() { " in water" } else { "" },
-        );
         if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
@@ -214,6 +221,43 @@ mod tests {
         // A terrain id off the table entirely, and a size class past Colossal.
         assert_eq!(pick(4, 99, None), None);
         assert_eq!(pick(5, 5, None), None);
+    }
+
+    /// A body on a ship's deck thuds on the deck, and on a hidden ship's not at all.
+    #[test]
+    fn a_body_on_a_deck_thuds_on_the_deck() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let thuds = benilla_formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let tables = std::sync::Arc::new((thuds, steps));
+        // Wood under a Giant, then a floor without a material.
+        for (terrain, kit) in [(4, Some(926)), (10, None)] {
+            let (mut world, unit, show) = super::super::footsteps::tests::on_deck(terrain, 1);
+            for (shown, kit) in [(true, kit), (false, None)] {
+                show(&mut world, shown);
+                let tables = tables.clone();
+                let thud = move |point: WorldPoint| {
+                    let (thuds, steps) = &*tables;
+                    let who = Subject::Unit(unit);
+                    thud_kit(
+                        &point,
+                        thuds,
+                        steps,
+                        3,
+                        who,
+                        &GlobalTransform::default(),
+                        None,
+                    )
+                };
+                assert_eq!(
+                    world.run_system_once(thud).unwrap(),
+                    kit,
+                    "{terrain} {shown}"
+                );
+            }
+        }
     }
 
     /// A floor with no material (`TerrainType 10`) takes a footstep but never a thud; a real

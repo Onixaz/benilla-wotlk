@@ -296,6 +296,7 @@ pub(crate) struct MainState<'w> {
     pub(crate) chat: Option<ResMut<'w, crate::ui_chat::ChatWindows>>,
     /// The combat log file `LoggingCombat` opens inside its call (`0x4fbcb1`).
     pub(crate) combat_log_file: Option<ResMut<'w, crate::ui_chat::logging::CombatLogFile>>,
+    pub(crate) world_ui: Option<ResMut<'w, super::WorldUiShown>>,
     /// Our body's helm and cloak as `ShowHelm` and `ShowCloak` dress it in their call.
     pub(crate) worn: Option<ResMut<'w, crate::entities::LocalWornDisplay>>,
 }
@@ -985,6 +986,12 @@ impl LiveState for LiveView<'_, '_> {
             });
         }
         true
+    }
+
+    fn set_world_ui(&mut self, shown: bool) {
+        if let Some(flag) = self.lent.world_ui.as_mut() {
+            flag.0 = shown;
+        }
     }
 
     /// Kept against our `PLAYER_FLAGS` bit at the call, which the server's answer moves.

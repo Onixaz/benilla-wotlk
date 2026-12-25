@@ -412,7 +412,8 @@ pub(crate) fn spawn_liquids<'a>(
                 .entity(*entities.last().expect("just pushed"))
                 .insert(FoamPatch);
         }
-        // The waterline for the camera sweep under `cameraWaterCollision`; nothing else queries it.
+        // The waterline for the camera sweep under `cameraWaterCollision`, and what the blob shadow
+        // lands on (`LiquidDecal`).
         // Built off-thread like the terrain's own trimesh: a tile carries up to 256 layers.
         if let Some((verts, tris)) = liquid_collider_data(lq) {
             commands

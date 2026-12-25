@@ -23,7 +23,8 @@ struct WowFragOut {
 
 // Per-material uniforms at binding 100, in `WowModelExt`'s field order (materials.rs).
 //   clutter_fade: x = plateau-end view depth (yd, 0.75·far), y = ramp-zero view depth (the ~70 yd
-//     detail-doodad horizon), z = the batch marker bits, w = clutter
+//     detail-doodad horizon), z = the batch marker bits, w = clutter; off clutter, x and y are the
+//     waterline word of a batch with no rig slot, its near side and height, or 0
 //   model_flags: x = WMO, y = fade blend twin, z = interior (a WMO interior group, or an interior
 //     M2 lit by its light probe), w = unlit fullbright (M2 UNLIT 0x01 or Mod/Mod2x, or WMO UNLIT on
 //     an exterior-group batch; the interior drawer ignores it)
@@ -45,7 +46,8 @@ struct ModelParams {
     // w = 1. Zero elsewhere.
     wmo_unified: vec4<f32>,
     // An M2 batch's pixel combiner (`wow_combine`): x = its shader code + 1, 0 for the one-stage
-    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set.
+    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set; z = 1 less
+    // the batch's constant alpha.
     combiner: vec4<f32>,
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
@@ -110,6 +112,8 @@ struct WowLight {
 
 // The M2 cutout alpha-test reference, 224/255; in sync with `materials::VANILLA_ALPHA_KEY_REF`.
 const VANILLA_ALPHA_KEY: f32 = 0.8784314;
+// The alpha test of a see-through M2 batch, 1/255 (`0xa45564`), less a rounding margin.
+const MULTIPLY_ALPHA_REF: f32 = 0.0039;
 
 // The detail-doodad pass's stage-0 `D3DSAMP_MIPMAPLODBIAS = +0.25`.
 const DETAIL_DOODAD_LOD_BIAS: f32 = 0.25;
@@ -785,7 +789,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The straddle split: a translucent model crossing its water plane draws on each side of the
     // water pass (the far copy has `clutter_fade.z` bit 11) and each copy keeps its half, the
     // reference's `M2UseClipPlanes` plane at the waterline. In sync with `straddle::keeps`.
-    let water_clip = wow_light.water_clip[(mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu];
+    // A batch with no rig slot holds its word in the material, off the clutter lane.
+    let clip_slot = (mesh_functions::get_tag(in.instance_index) >> 19u) & 0x7ffu;
+    let own_clip = select(m.clutter_fade.yx, vec2<f32>(0.0), m.clutter_fade.w > 0.5);
+    let water_clip = select(wow_light.water_clip[clip_slot], own_clip, clip_slot == 0u);
     if (water_clip.y != 0.0) {
         let far_copy = (u32(m.clutter_fade.z) & 2048u) != 0u;
         let keep_side = select(water_clip.y, -water_clip.y, far_copy);
@@ -839,7 +846,9 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     let interior_fogged = (raw_tag & 0x40000000u) != 0u;
     let fade_tag = raw_tag & 0x3fffffffu;
     let alpha6 = f32(fade_tag & 0x3fu) / 63.0;
-    var obj_fade = select(alpha6, 1.0, fade_tag == 0u);
+    // The batch's constant alpha is the material's, a float as in the reference (`0x82031f`): six
+    // bits would round 1/255 up fourfold.
+    var obj_fade = select(alpha6, 1.0, fade_tag == 0u) * (1.0 - m.combiner.z);
 #ifdef WOW_MERGED_FADE
     // A merged blob's per-vertex fade composes where the tag fade does, so it feathers the same.
     obj_fade = obj_fade * in.merged_fade;
@@ -948,8 +957,10 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     var pass_lit = vec3<f32>(0.0);
     var pass_amb = vec3<f32>(0.0);
     var trans_w = 1.0;
-    // The shadow-map scale the receive applied to `rgb`, re-applied to each pass.
+    // The shadow-map scale the receive applied to `rgb`, re-applied to each pass, and a TRANS
+    // batch's lit pass's own.
     var shade_k = 1.0;
+    var shade_lit = 1.0;
     let highlight = select(vec3<f32>(0.0), wow_light.light_ambient.rgb, highlighted);
     let anim_tint = m.tint.rgb + wow_light.matanim[u32(m.anim_slots.y)].xyz;
 #ifdef WOW_UNLIT_M2
@@ -978,11 +989,14 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     // The pixel combiner: `tex × P`, P the clamped primary colour. The WMO branch divides Bevy's
     // MOCV fold back out of the texel, guarded; a dim channel's product is ~0 either way.
     var lit_rgb = albedo * in.lit_primary;
+    // The baked pass's part of a TRANS batch's `lit_rgb`.
+    var baked = vec3<f32>(0.0);
 #ifdef VERTEX_COLORS
     if (is_wmo) {
         let vc = in.color.rgb;
         let tex_rgb = base.rgb / max(vc, vec3<f32>(1.0 / 255.0));
         lit_rgb = tex_rgb * m.tint.rgb * in.lit_primary;
+        baked = tex_rgb * m.tint.rgb * vc * (1.0 - trans_a);
         if (is_interior && m.tint.w > 0.5 && m.tint.w < 1.5) {
             // INT: the reference's interior pixel shader, `tex·MOCV.rgb·(1 + 4·MOCV.a)` with only
             // the framebuffer's final clamp.
@@ -1047,23 +1061,37 @@ fn fragment(in: WowVsOut) -> WowFragOut {
             rgb = clamp(2.0 * tex_u * v, vec3<f32>(0.0), vec3<f32>(1.0));
         }
     }
-    // The shadow receive's edge-on ease reads the pixel's normal.
-    let n_lit = wow_normalize(in.world_normal);
-    // The shadow maps on a lit batch, an M2's only where it does not add (the map-object program is
-    // picked by light and shadow alone, whatever the blend: `0x7a84d0`): the diffuse colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The
-    // rig lane is off-world (glue scenes, `<Model>` panes) and the reference's shadow cache is the
+    // The shadow maps on every lit batch but one flagged `0x100` (`clutter_fade.z` bit 16), an
+    // additive one too (`0x81f282`-`0x81f2b5`; a map object's whatever its blend, `0x7a84d0`): the
+    // primary colour scaled by 0.7 + 0.3·shadow, the shadow eased off edge-on to the sun. The rig
+    // lane is off-world (glue scenes, `<Model>` panes) and the reference's shadow cache is the
     // world's, so its pipeline compiles the receive out: dead code that still costs registers.
 #ifndef WOW_RIG_LANE
-    if (!is_emissive && (is_wmo || (u32(m.clutter_fade.z) & 4u) == 0u)) {
+    if (!is_emissive && (u32(m.clutter_fade.z) & 65536u) == 0u) {
         // Detail doodads bind the empty plane `0xd431ac` (`0x874760`).
+        let cutoff = select(wow_light.fog_params.z, 1e9, m.clutter_fade.w > 0.5);
+        let cascaded = wow_light.shadow_mode.w > 0.5;
+        // A TRANS batch, by a doorway, draws two passes: the lit one takes the outdoor maps, the
+        // baked one the indoor map (`0x7a9613`, `0x7a9706`, `0x7acc73`, `0x7acddf`).
+        let trans = is_wmo && m.tint.w > 1.5;
         let shadow = wow_shadow::model_term(
             in.world_position.xyz,
-            is_interior,
-            wow_light.shadow_mode.w > 0.5,
-            select(wow_light.fog_params.z, 1e9, m.clutter_fade.w > 0.5),
+            is_interior || trans,
+            cascaded,
+            cutoff,
         );
         if (shadow < 1.0) {
-            shade_k = wow_shadow::shadow_scale(wow_shadow::grazing_fade(shadow, n_lit));
+            shade_k = wow_shadow::receive_scale(shadow, in.world_normal);
+        }
+        shade_lit = shade_k;
+        if (trans) {
+            let outdoors =
+                wow_shadow::model_term(in.world_position.xyz, false, cascaded, cutoff);
+            shade_lit = wow_shadow::receive_scale(outdoors, in.world_normal);
+        }
+        if (shade_lit != shade_k) {
+            rgb = baked * shade_k + (rgb - baked) * shade_lit;
+        } else if (shade_k < 1.0) {
             rgb = rgb * shade_k;
         }
     }
@@ -1071,8 +1099,8 @@ fn fragment(in: WowVsOut) -> WowFragOut {
 #endif // WOW_UNLIT_M2
     // An M2 Mod or Mod2x batch draws its texel times the blend identity: the reference zeroes its
     // tint·M2Color term and sets the primary colour to 1.0 (mode 5, `0x8202cb`) or 0.5 (mode 6,
-    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it. Its alpha still
-    // does, through the lerp below.
+    // `0x8202b8`), so neither the animated M2Color nor the body tint reaches it, and its program
+    // leaves the alpha out of the colour (below).
     let is_mod = (u32(m.clutter_fade.z) & 128u) != 0u;
     let is_mod2x = (u32(m.clutter_fade.z) & 256u) != 0u;
     if ((is_mod || is_mod2x) && !is_wmo) {
@@ -1091,7 +1119,7 @@ fn fragment(in: WowVsOut) -> WowFragOut {
         // colour with the effect's added term.
         let add = select(vec3<f32>(0.0), combine_add, combined);
         pass_amb = clamp(pass_amb * shade_k + add, vec3<f32>(0.0), vec3<f32>(1.0));
-        pass_lit = clamp(pass_lit * shade_k + add, vec3<f32>(0.0), vec3<f32>(1.0));
+        pass_lit = clamp(pass_lit * shade_lit + add, vec3<f32>(0.0), vec3<f32>(1.0));
         rgb = mix(pass_amb, pass_lit, trans_w);
     } else if (combined) {
         rgb = clamp(rgb + combine_add, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -1137,13 +1165,13 @@ fn fragment(in: WowVsOut) -> WowFragOut {
     if (is_additive) {
         out_rgb = out_rgb * faded_alpha;
     }
-    // Mod (bit 7) and Mod2x (bit 8) read no source alpha, so the fade rides the colour as in the
-    // reference: texenv preset 5, `mix(prev.rgb, tex.rgb, prev.a)`, with the primary colour forced
-    // to the blend identity (white, or 0.5 grey for Mod2x) and prev.a the instance alpha. The fog
-    // above commutes with this because its white and grey are that identity.
-    if (is_mod || is_mod2x) {
-        let identity = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
-        out_rgb = mix(identity, out_rgb, obj_fade);
+    // Mod (bit 7) and Mod2x (bit 8) read no source alpha, and `Combiners_Mod` leaves alpha out of
+    // the colour, so a fading batch keeps its whole strength until the cull at 0.0001 (`0x821ef0`),
+    // the Visibility authority's. The alpha test every see-through M2 batch has, at 1/255
+    // (`0xa45564`, set at `0x81ff88`), drops a wing sheet's clear texels, whose colour would
+    // multiply here: they draw as the blend's identity, white or 0.5 grey.
+    if ((is_mod || is_mod2x) && !is_wmo && faded_alpha < MULTIPLY_ALPHA_REF) {
+        out_rgb = select(vec3<f32>(1.0), vec3<f32>(0.5), is_mod2x);
     }
     // Raw gamma out: blending happens in gamma like the reference's byte framebuffer; the frame
     // decodes once, in the FFXGlow combine.

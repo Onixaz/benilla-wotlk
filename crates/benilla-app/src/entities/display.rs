@@ -173,9 +173,6 @@ pub(crate) struct DisplayModel {
     /// standing height less `StandSeq.max.z − SwimSeq.max.z`, picked on `MOVEFLAG_SWIMMING`; `0.0`
     /// without a Swim sequence, the reference's own guard.
     pub(super) swim_pivot_drop_local: f32,
-    /// The selection ring's radius in model-local yards before scale, the Stand footprint
-    /// `sqrt(0.5 · sqrt(dx² + dy²))`, scaled by `OBJECT_FIELD_SCALE_X`.
-    pub(super) ground_radius_local: f32,
     /// The authored portrait camera the portrait booth frames through.
     pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
     /// The portrait camera is listed but the loader rejected it.
@@ -316,7 +313,6 @@ pub(crate) fn empty_shell() -> DisplayModel {
         idle_seq_bounds: None,
         pivot_height_local: 0.0,
         swim_pivot_drop_local: 0.0,
-        ground_radius_local: 0.0,
         portrait_camera: None,
         portrait_camera_rejected: false,
         pane_camera: None,
@@ -377,7 +373,6 @@ pub(super) fn build_parts(
     let mut idle_seq_bounds = None;
     let mut pivot_height_local = 0.0;
     let mut swim_pivot_drop_local = 0.0;
-    let mut ground_radius_local = 0.0;
     let mut portrait_camera = None;
     let mut portrait_camera_rejected = false;
     let mut pane_camera = None;
@@ -417,8 +412,6 @@ pub(super) fn build_parts(
                 .filter(|s| matches!(s.ground_tilt, 2 | 4 | 8))
                 .map(|s| (s.seq_index, s.ground_tilt))
                 .collect();
-            // Not the render sphere (`0xCC`), which sizes the corpse decal.
-            ground_radius_local = model.bounds.map_or(0.0, |b| b.ring_footprint);
             // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
             // the collision box's Z extent (`0x60505d`-`0x60509b` read the header's +0xbc box).
             pivot_height_local = model.bounds.map_or(0.0, |b| {
@@ -430,7 +423,6 @@ pub(super) fn build_parts(
             bbox_z_local = model
                 .bounds
                 .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
-            // The same Stand box the ring's footprint reads.
             stand_box_z_local = model.bounds.map_or(0.0, |b| b.stand_box_z);
             bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
                 let (a, c) = (
@@ -612,7 +604,6 @@ pub(super) fn build_parts(
     dm.idle_seq_bounds = idle_seq_bounds;
     dm.pivot_height_local = pivot_height_local;
     dm.swim_pivot_drop_local = swim_pivot_drop_local;
-    dm.ground_radius_local = ground_radius_local;
     dm.portrait_camera = portrait_camera;
     dm.portrait_camera_rejected = portrait_camera_rejected;
     dm.pane_camera = pane_camera;

@@ -124,7 +124,9 @@ fn forge_floor_lane_map() {
                 match verdict {
                     None => 'X',
                     Some(_) => match footprint_sample(model, probe) {
-                        Some((fg, _, 0)) => char::from_digit((fg % 10) as u32, 10).unwrap(),
+                        Some((fg, _, None | Some(0))) => {
+                            char::from_digit((fg % 10) as u32, 10).unwrap()
+                        }
                         Some(_) => 'D',
                         None => 'd',
                     },
@@ -291,7 +293,7 @@ fn inn_corridor_light_probe() {
             let lane = if verdict.is_some() {
                 match footprint_sample(model, probe) {
                     Some((fg, mocv, outdoor)) => {
-                        format!("BAKE g{fg:02} mocv {mocv:?} outdoor {outdoor}")
+                        format!("BAKE g{fg:02} mocv {mocv:?} outdoor {outdoor:?}")
                     }
                     None => "DAYNIGHT (footprint miss)".to_string(),
                 }
@@ -482,7 +484,7 @@ fn world_point_light_probe() {
             Some(c) => match footprint_sample(model, probe_local) {
                 Some((fg, mocv, outdoor)) => {
                     format!(
-                        "BAKE g{fg:02} depth {:.1} mocv {mocv:?} outdoor {outdoor}",
+                        "BAKE g{fg:02} depth {:.1} mocv {mocv:?} outdoor {outdoor:?}",
                         c.depth
                     )
                 }

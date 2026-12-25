@@ -610,6 +610,11 @@ impl FacetMap {
         self.push_def(def);
     }
 
+    /// The map's WMOs in list order (`0xd25440`), the game objects' among them.
+    pub(crate) fn wmo_defs(&self) -> &[Arc<PlacedWmo>] {
+        &self.defs
+    }
+
     /// Links a def at the list's tail (`0x7bf1a5`).
     fn push_def(&mut self, def: PlacedWmo) {
         self.def_slots.insert(def.unique_id, self.defs.len());

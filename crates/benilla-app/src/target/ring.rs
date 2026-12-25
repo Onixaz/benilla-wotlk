@@ -1,5 +1,5 @@
 //! The ground selection ring under the current target: the reference's `UnitSelectTexture.blp`
-//! projected onto the terrain and WMO faces in its box, never doodads or GameObjects (flags
+//! projected onto the terrain and WMO faces in its box, a GameObject's WMO too, never doodads (flags
 //! `0x200122`), additive, steady and at full brightness from the instant of selection, its bright
 //! arc toward the camera. The vertical fade on wall and ledge pieces is matched to captures: the
 //! reference's edge-fade ramp is untraced.
@@ -11,11 +11,11 @@ use bevy::prelude::*;
 use crate::net::{Guid, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use crate::ui_party::GroupState;
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_world::decal::{DecalFrame, WorldDecal};
+use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 
 use super::click::{clear, deselect};
-use super::{CombatFlash, Selection, SelectionRadius};
+use super::{CombatFlash, Selection};
 use crate::creature_anim::Engaged;
 use benilla_world::view::WorldCamera;
 
@@ -35,7 +35,8 @@ struct RingKey {
     feet: Vec3,
     radius: f32,
     fade_angle: f32,
-    surfaces: usize,
+    /// A deck can pass under a target that stands still.
+    receivers: ReceiverStamp,
 }
 
 /// The destination ring of a ground or melee walk: its projection, rebuilt each frame it pulses.
@@ -60,8 +61,6 @@ const MOVE_RING_MIN: f32 = 0.5;
 const MOVE_RING_MAX: f32 = 0.75;
 /// The destination ring's diffuse, `0xFFFFFF7F` (`0x727724`-`0x72773e`).
 const MOVE_RING_COLOR: [f32; 3] = [1.0, 1.0, 0.498];
-/// Ring radius for a unit with no model: the reference's degenerate-box answer, 1.2.
-const RING_FALLBACK_RADIUS: f32 = benilla_formats::DEGENERATE_RING_FOOTPRINT;
 /// The highlight resolver's palette (`0x521bf0` with its third argument 1), not the nameplate's,
 /// written as each decal vertex's diffuse: the reaction entries (`0xbd0c94`) red, orange
 /// `0xFFFF8000`, yellow and green, dead grey `0xFF7F7F7F`, the soft blue `0xFF6060FF`
@@ -162,9 +161,9 @@ pub(super) fn load_factions(mut commands: Commands, world_assets: Option<Res<Wor
     }
 }
 
-/// Place, size and colour the ring under the current target, or hide it: radius the model's ring
-/// footprint ([`SelectionRadius`]) times its scale, colour resolved every frame as faction can
-/// change live. Its clears are setter steps.
+/// Place, size and colour the ring under the current target, or hide it: radius by
+/// [`unit_ring_radius`], colour resolved every frame as faction can change live. Its clears are
+/// setter steps.
 pub(crate) fn update_ring(world: &mut World) {
     super::setter_step(world, |world| {
         crate::script_calls::step_ran(world.run_system_cached(ring_step));
@@ -194,20 +193,18 @@ fn ring_step(
     ),
     // Net entities are roots, so `Transform` is this frame's world position. `.0` filters on
     // `Guid`, which a torn-down unit sheds at the teardown while its model fades on. `.1` gives a
-    // mounted target the mount model's footprint at its rendered scale, as the reference's ring
-    // cache (`+0xcf0`) recomputes from the mount.
+    // mounted target the mount's scale.
     targets: (
         Query<
             (
                 &Transform,
-                Option<&SelectionRadius>,
                 Option<&ObjectStore>,
                 Option<&NetEntity>,
                 Option<&crate::entities::mount::MountChild>,
             ),
             With<Guid>,
         >,
-        Query<(&NetEntity, Option<&SelectionRadius>), With<crate::entities::mount::MountBody>>,
+        Query<&NetEntity, With<crate::entities::mount::MountBody>>,
         // The group roster: the reaction's party rung and the highlight's party colour.
         Res<crate::ui_party::GroupState>,
         // The friend list: the highlight's friend colour.
@@ -216,6 +213,7 @@ fn ring_step(
         crate::ui_arena::ArenaInstance,
         // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
         crate::far_sight::Viewer,
+        Option<Res<crate::entities::Creatures>>,
     ),
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     // Our auto-attack; both clear paths end it, as the reference's death and teardown edges do.
@@ -252,21 +250,26 @@ fn ring_step(
             true
         }
         Some(target) => match targets.0.get(target) {
-            Ok((unit, sel_radius, store, net, mount_child)) => {
-                // The footprint has no floor, as in the reference: a zero-bounds model already
-                // measures the degenerate-box 1.2.
-                let (local, mount_scale) = match mount_child.and_then(|mc| targets.1.get(mc.0).ok())
-                {
-                    Some((mnet, msel)) => (msel.map_or(RING_FALLBACK_RADIUS, |r| r.0), mnet.scale),
-                    None => (sel_radius.map_or(RING_FALLBACK_RADIUS, |r| r.0), 1.0),
-                };
-                let radius = local * (unit.scale.x * mount_scale).max(0.01);
+            Ok((unit, store, net, mount_child)) => {
+                let mount_scale = mount_child
+                    .and_then(|mc| targets.1.get(mc.0).ok())
+                    .map_or(1.0, |mount| mount.scale);
+                let radius = unit_ring_radius(
+                    targets.6.as_deref(),
+                    net.and_then(|n| n.display_id),
+                    store,
+                    unit.scale.x * mount_scale,
+                );
                 *fade_angle = ring_fade_angle(&camera).unwrap_or(*fade_angle);
                 let key = RingKey {
                     feet: unit.translation,
                     radius,
                     fade_angle: *fade_angle,
-                    surfaces: decals.receiver_count(),
+                    receivers: decals.receivers().stamp(&ring_frame(
+                        unit.translation,
+                        radius,
+                        *fade_angle,
+                    )),
                 };
                 let projected = if state.shown && key == state.key {
                     !state.verts.is_empty()
@@ -352,6 +355,20 @@ fn ring_step(
     }
 }
 
+/// The ring's radius under a unit (`0x720330`): by the box of its display, joined with its mount's
+/// by `UNIT_FIELD_MOUNTDISPLAYID` (`0x71eddc`), and by its true scale, which carries the mount's
+/// (`0x71c0e0`).
+fn unit_ring_radius(
+    creatures: Option<&crate::entities::Creatures>,
+    display: Option<u32>,
+    store: Option<&ObjectStore>,
+    scale: f32,
+) -> f32 {
+    let mount = store.map(|s| s.0.unit_mount_display_id());
+    let unit_box = creatures.map_or([[0.0; 3]; 2], |c| c.unit_box(display, mount));
+    benilla_formats::ring_radius(unit_box, scale.max(0.01))
+}
+
 /// The destination ring's radius at a clock in milliseconds (`0x7275c0`).
 fn move_ring_radius(ms: u128) -> f32 {
     let phase = (ms % MOVE_RING_PERIOD_MS) as f32 / MOVE_RING_PERIOD_MS as f32;
@@ -400,19 +417,11 @@ fn ring_fade_angle(camera: &Query<&GlobalTransform, With<WorldCamera>>) -> Optio
     Some(-std::f32::consts::FRAC_PI_2 - flat.z.atan2(flat.x))
 }
 
-/// Project the ring through the reference's decal projector: the box is the texture square, yawed
-/// by the fade angle, reaching two radii up and down. Vertex alpha is full within half a radius of
-/// the feet and falls to 0 at the box's top and bottom. False when nothing is gathered.
-fn project_ring(
-    out: &mut Vec<EffectVertex>,
-    decals: &WorldDecal<'_, '_>,
-    feet: Vec3,
-    radius: f32,
-    fade_angle: f32,
-) -> bool {
+/// The ring's box: the texture square, yawed by the fade angle, reaching two radii up and down.
+fn ring_frame(feet: Vec3, radius: f32, fade_angle: f32) -> DecalFrame {
     let (sin, cos) = fade_angle.sin_cos();
     let vert = 2.0 * radius;
-    let frame = DecalFrame {
+    DecalFrame {
         center: feet,
         sin,
         cos,
@@ -422,7 +431,23 @@ fn project_ring(
         max_z: radius,
         min_y: -vert,
         max_y: vert,
-    };
+        // Mode 1 for the selection and the click-to-move ring (`0x725a6d`, `0x727716`).
+        down_faces: false,
+    }
+}
+
+/// Project the ring's box ([`ring_frame`]) through the reference's decal projector. Vertex alpha is
+/// full within half a radius of the feet and falls to 0 at the box's top and bottom. False when
+/// nothing is gathered.
+fn project_ring(
+    out: &mut Vec<EffectVertex>,
+    decals: &WorldDecal<'_, '_>,
+    feet: Vec3,
+    radius: f32,
+    fade_angle: f32,
+) -> bool {
+    let frame = ring_frame(feet, radius, fade_angle);
+    let vert = frame.max_y;
     decals.project(
         out,
         &frame,
@@ -436,6 +461,14 @@ pub(super) fn push_ring(
     assets: Option<Res<RingAssets>>,
     state: Option<Res<RingState>>,
     move_ring: Option<Res<MoveRingState>>,
+    world_ui: Res<crate::ui_script::WorldUiShown>,
+    (circle, selection, me): (
+        Res<super::SelectionCircle>,
+        Res<Selection>,
+        Res<crate::net::SelfGuid>,
+    ),
+    mover: Query<Entity, With<crate::net::ActiveMover>>,
+    scene: benilla_world::scene_draw::SceneShown,
     cam: Query<Entity, With<WorldCamera>>,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
 ) {
@@ -460,7 +493,11 @@ pub(super) fn push_ring(
         }));
         batch.tris();
     };
-    if state.shown && !state.verts.is_empty() {
+    // The unit's ring goes with the hidden UI (`0x725989`) and with `ObjectSelectionCircle` at 0
+    // (`0x743ef9`), and our own character as the target wears none (`0x743edf`). The walk's reads
+    // none of the three.
+    let target_ring = world_ui.0 && circle.0 && selection.guid != me.0;
+    if target_ring && state.shown && !state.verts.is_empty() {
         let tint = state.color.to_linear();
         push(
             &state.verts,
@@ -468,7 +505,10 @@ pub(super) fn push_ring(
             [tint.red, tint.green, tint.blue],
         );
     }
-    if let Some(ring) = move_ring.filter(|r| r.shown && !r.verts.is_empty()) {
+    // The walk's ring is a step of drawing the body it moves (`0x793ac5`), so it goes with a body
+    // the culls leave out.
+    let walker_kept = mover.iter().any(|e| scene.kept(e));
+    if let Some(ring) = move_ring.filter(|r| walker_kept && r.shown && !r.verts.is_empty()) {
         push(&ring.verts, ring.center, MOVE_RING_COLOR);
     }
 }
@@ -1103,6 +1143,150 @@ mod tests {
         assert!((super::move_ring_radius(500) - 0.625).abs() < 1e-5);
     }
 
+    /// The rings pass mode 1 (`0x725a6d`, `0x727716`), without the bit that keeps the faces that
+    /// point down: a ceiling in the box takes none.
+    #[test]
+    fn a_ring_leaves_out_a_face_that_points_down() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+        let landed = |face: [u32; 3]| {
+            let mut world = World::new();
+            world.spawn((
+                benilla_world::collision::GroundDecalSurface,
+                avian3d::prelude::Collider::trimesh(
+                    vec![
+                        Vec3::new(-9.0, 0.5, -9.0),
+                        Vec3::new(9.0, 0.5, -9.0),
+                        Vec3::new(0.0, 0.5, 9.0),
+                    ],
+                    vec![face],
+                ),
+            ));
+            world
+                .run_system_once(|decals: super::WorldDecal| {
+                    super::project_ring(&mut Vec::new(), &decals, Vec3::ZERO, 1.0, 0.0)
+                })
+                .unwrap()
+        };
+        assert!(landed([0, 2, 1]), "a floor");
+        assert!(!landed([0, 1, 2]), "a ceiling");
+    }
+
+    /// Both rings land on a GameObject's world model (`0x7a6997`), not on a hidden one
+    /// (`0x7a6a11`), and are gathered again at every draw (`0x7e35f0`): under a target that stands
+    /// still the selection ring follows a deck that arrives, moves, hides, shows and leaves, and a
+    /// ship that sails elsewhere leaves its projection as it is.
+    #[test]
+    fn the_rings_follow_a_deck_under_a_still_target() {
+        use avian3d::prelude::Collider;
+        use benilla_world::decal::PosedDecalSurface;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+
+        let (mut app, mob, _rx) = teardown::client_with_selected_mob();
+        let world = app.world_mut();
+        let feet = world.get::<Transform>(mob).unwrap().translation;
+        world.init_resource::<crate::player::Player>();
+        world.resource_mut::<crate::player::Approach>().enabled = true;
+        assert!(world
+            .run_system_once(
+                move |mut auto: crate::player::AutoMove| auto.walk_to_ground(feet + Vec3::X)
+            )
+            .unwrap());
+        // The heights above the feet that the selection and the destination ring lie at.
+        let heights = |world: &mut World| {
+            super::update_ring(world);
+            let at = |verts: &[super::EffectVertex]| {
+                let mut at: Vec<i32> = verts
+                    .iter()
+                    .map(|v| ((v.pos[1] - feet.y) * 100.0).round() as i32)
+                    .collect();
+                at.dedup();
+                at
+            };
+            let (ring, walk) = (
+                world.resource::<super::RingState>(),
+                world.resource::<super::MoveRingState>(),
+            );
+            assert_eq!(ring.shown, !ring.verts.is_empty());
+            [at(&ring.verts), at(&walk.verts)]
+        };
+        let none: [Vec<i32>; 2] = Default::default();
+        let both = |y: i32| [vec![y], vec![y]];
+        assert_eq!(heights(world), none, "no ground");
+        let faces = Collider::trimesh(
+            vec![
+                Vec3::new(-20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, 20.0),
+                Vec3::new(-20.0, 0.0, 20.0),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        );
+        let pose = |x: f32, y: f32| Transform::from_translation(feet + Vec3::new(x, y, 0.0));
+        let ship = world
+            .spawn((
+                PosedDecalSurface(faces.clone()),
+                pose(0.0, 0.5),
+                Visibility::Inherited,
+            ))
+            .id();
+        assert_eq!(heights(world), both(50), "arrived");
+        *world.get_mut::<Transform>(ship).unwrap() = pose(0.0, 0.25);
+        assert_eq!(heights(world), both(25), "moved");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        assert_eq!(heights(world), none, "hidden");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        assert_eq!(heights(world), both(25), "shown again");
+
+        // A mark in the cached triangles, which a new projection takes away.
+        let other = world
+            .spawn((PosedDecalSurface(faces), pose(300.0, 0.0)))
+            .id();
+        world.resource_mut::<super::RingState>().verts[0].uv = [9.0; 2];
+        let marked = |world: &mut World| {
+            super::update_ring(world);
+            world.resource::<super::RingState>().verts[0].uv == [9.0; 2]
+        };
+        for x in [280.0, 100.0] {
+            *world.get_mut::<Transform>(other).unwrap() = pose(x, 0.0);
+            assert!(marked(world), "a ship {x} yards off");
+        }
+        *world.get_mut::<Transform>(other).unwrap() = pose(15.0, 0.0);
+        assert!(!marked(world), "the ship under the target");
+        world.despawn(other);
+        world.despawn(ship);
+        assert_eq!(heights(world), none, "left");
+    }
+
+    /// A rider's ring is by its box and its mount's together (`0x71eddc`), and a unit's with no
+    /// rows by the empty box.
+    #[test]
+    fn a_mounted_units_ring_is_by_both_boxes() {
+        use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+        const RIDER: u32 = 7;
+        const MOUNT: u32 = 9;
+        let creatures = crate::entities::Creatures::from_catalog(
+            benilla_formats::CreatureCatalog::from_geo_boxes([
+                (RIDER, 0.0, [[-0.4, -2.0, 0.0], [0.4, 2.0, 2.0]]),
+                (MOUNT, 1.5, [[-2.0, -0.5, 0.0], [1.0, 0.5, 1.8]]),
+            ]),
+        );
+        let store = |mount: u32| {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_UNIT_MOUNTDISPLAYID,
+                mount,
+            )]))
+        };
+        let ring = |mount: u32| {
+            super::unit_ring_radius(Some(&creatures), Some(RIDER), Some(&store(mount)), 1.5)
+        };
+        // Joined: 3 by 4.
+        assert!((ring(MOUNT) - 3.75_f32.sqrt()).abs() < 1e-4);
+        assert!((ring(0) - (0.75 * 0.8_f32.hypot(4.0)).sqrt()).abs() < 1e-4);
+        assert_eq!(super::unit_ring_radius(None, Some(RIDER), None, 1.5), 1.2);
+    }
+
     #[test]
     fn a_forced_reaction_answers_ahead_of_the_comparator() {
         use crate::net::{ObjectStore, Reputations};
@@ -1610,7 +1794,7 @@ mod tests {
         }
 
         /// The built client with our avatar and one selected live mob, the write channel captured.
-        fn client_with_selected_mob() -> (App, Entity, Receiver<ClientCommand>) {
+        pub(super) fn client_with_selected_mob() -> (App, Entity, Receiver<ClientCommand>) {
             let mut app = crate::game_plugins::schedule_tests::headless_client();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(NetCommands(tx));
@@ -1735,5 +1919,125 @@ mod tests {
                 .collect();
             assert_eq!(answering, [fresh], "one object answers to the guid");
         }
+    }
+
+    /// What `push_ring` draws of a target's ring and a walk's, as `set` leaves the world.
+    fn rings_drawn(target: bool, walk: bool, set: impl FnOnce(&mut bevy::prelude::World)) -> usize {
+        use super::{MoveRingState, RingAssets, RingState};
+        use benilla_world::particles::buffer::{EffectQuads, EffectVertex};
+        use bevy::prelude::*;
+
+        let corner = EffectVertex {
+            pos: [0.0; 3],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        };
+        let mut app = App::new();
+        app.init_resource::<EffectQuads>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<super::super::SelectionCircle>()
+            .insert_resource(crate::net::SelfGuid(Some(1)))
+            .insert_resource(super::Selection {
+                guid: Some(2),
+                ..default()
+            })
+            .insert_resource(RingAssets {
+                texture: Handle::default(),
+            })
+            .insert_resource(RingState {
+                verts: vec![corner; 3],
+                shown: target,
+                ..default()
+            })
+            .insert_resource(MoveRingState {
+                verts: vec![corner; 3],
+                shown: walk,
+                ..default()
+            })
+            .add_systems(Update, super::push_ring);
+        app.world_mut().spawn(benilla_world::view::WorldCamera);
+        set(app.world_mut());
+        app.update();
+        app.world().resource::<EffectQuads>().verts.len()
+    }
+
+    /// The mover's body in the frame's kept set, which a walk's ring needs.
+    fn kept_mover(world: &mut bevy::prelude::World) {
+        world.spawn((
+            crate::net::ActiveMover,
+            benilla_world::scene_list::SceneKept(true),
+        ));
+    }
+
+    /// The target's ring goes with the hidden UI (`0x725989`); the walk's ring reads no flag
+    /// (`0x7275c0`).
+    #[test]
+    fn a_hidden_ui_takes_the_targets_ring_and_leaves_the_walks() {
+        let drawn = |shown: bool, target: bool, walk: bool| {
+            rings_drawn(target, walk, |world| {
+                kept_mover(world);
+                world.insert_resource(crate::ui_script::WorldUiShown(shown));
+            })
+        };
+        assert_eq!(drawn(true, true, false), 3);
+        assert_eq!(drawn(false, true, false), 0);
+        assert_eq!(drawn(false, false, true), 3);
+    }
+
+    /// Any one of the three gates takes the target's ring, and all of them together leave the walk's.
+    #[test]
+    fn the_targets_ring_passes_every_gate_and_the_walks_none() {
+        for gates in 0..8_u8 {
+            let [ui, circle, other] = [1, 2, 4].map(|bit| gates & bit != 0);
+            let drawn = |target: bool, walk: bool| {
+                rings_drawn(target, walk, |world| {
+                    kept_mover(world);
+                    world.insert_resource(crate::ui_script::WorldUiShown(ui));
+                    world.insert_resource(super::super::SelectionCircle(circle));
+                    let guid = if other { 2 } else { 1 };
+                    world.resource_mut::<super::Selection>().guid = Some(guid);
+                })
+            };
+            let case = format!("UI {ui}, ObjectSelectionCircle {circle}, another unit {other}");
+            let ring = if ui && circle && other { 3 } else { 0 };
+            assert_eq!(drawn(true, false), ring, "{case}");
+            assert_eq!(drawn(false, true), 3, "the walk's: {case}");
+        }
+    }
+
+    /// Our own character as the target wears no ring (`0x743edf`).
+    #[test]
+    fn our_own_character_wears_no_ring() {
+        assert_eq!(rings_drawn(true, false, |_| {}), 3, "another unit");
+        let own = rings_drawn(true, false, |world| {
+            world.resource_mut::<super::Selection>().guid = Some(1);
+        });
+        assert_eq!(own, 0);
+    }
+
+    /// `ObjectSelectionCircle` at 0 draws no target ring (`0x743ef9`).
+    #[test]
+    fn object_selection_circle_turns_the_targets_ring_off() {
+        let off = rings_drawn(true, false, |world| {
+            world.resource_mut::<super::super::SelectionCircle>().0 = false;
+        });
+        assert_eq!(off, 0);
+    }
+
+    /// The walk's ring goes with the body it moves (`0x793ac5`): a kept one draws it hidden too, as
+    /// ours is in first person, and no other unit's does.
+    #[test]
+    fn the_walks_ring_goes_with_a_culled_mover() {
+        use benilla_world::scene_list::SceneKept;
+        use bevy::prelude::Visibility;
+        let walk = |kept: bool, body: Visibility| {
+            rings_drawn(false, true, |world| {
+                world.spawn((crate::net::ActiveMover, body, SceneKept(kept)));
+                world.spawn((Visibility::Inherited, SceneKept(true)));
+            })
+        };
+        assert_eq!(walk(true, Visibility::Inherited), 3);
+        assert_eq!(walk(true, Visibility::Hidden), 3, "hidden, not culled");
+        assert_eq!(walk(false, Visibility::Inherited), 0);
     }
 }

@@ -272,10 +272,6 @@ pub struct FootprintTris {
     /// Per-triangle MOPY flags; `0x1` on the hit face lets the sample's alpha blend the light toward
     /// the outdoors ([`Self::sample_light`]).
     pub mopy_flags: Vec<u8>,
-    /// Per-triangle MOPY material id, an index into the root's MOMT; the reference's footstep ray
-    /// reads it off the hit face. The on-disk `0xFF` non-index occurs only on faces
-    /// [`FOOTPRINT_REJECT`] drops; consumers still bounds-check.
-    pub mopy_material: Vec<u8>,
     /// The MOHD ambient the sampler adds under MOHD `0x2`, else black.
     pub sample_ambient: [u8; 3],
 }
@@ -307,7 +303,6 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
     let mocv = live_colors(&group, group_bytes, root)?;
     let mut indices = Vec::new();
     let mut mopy_flags = Vec::new();
-    let mut mopy_material = Vec::new();
     for (ti, tri) in group.vertex_indices.as_chunks::<3>().0.iter().enumerate() {
         let flags = group.material_info.get(ti).map_or(0, |m| m.flags);
         if flags & FOOTPRINT_REJECT != 0 {
@@ -315,7 +310,6 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
         }
         indices.extend_from_slice(tri);
         mopy_flags.push(flags);
-        mopy_material.push(group.material_info.get(ti).map_or(0xFF, |m| m.material_id));
     }
     Some(FootprintTris {
         positions: group
@@ -326,7 +320,6 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8], root: &WmoRoot) -> Option<Fo
         indices,
         mocv: mocv.iter().map(|c| [c.r, c.g, c.b, c.a]).collect(),
         mopy_flags,
-        mopy_material,
         sample_ambient: root.light_law().unified.unwrap_or([0; 3]),
     })
 }
@@ -1209,7 +1202,6 @@ mod tests {
             indices: Vec::new(),
             mocv: Vec::new(),
             mopy_flags: Vec::new(),
-            mopy_material: Vec::new(),
             sample_ambient: [94, 112, 119],
         };
         assert_eq!(fp.sample_light([13, 0, 100]), [120, 112, 255]);

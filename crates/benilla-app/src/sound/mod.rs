@@ -295,7 +295,7 @@ pub(crate) struct SoundOutput {
     /// live was quieter.
     pub(crate) voices_stolen: u64,
     pub(crate) voices_denied: u64,
-    /// Same-kit copies dropped by [`kit::SAME_KIT_MAX`].
+    /// Same-kit copies stopped for a newer one by [`kit::SAME_KIT_MAX`].
     pub(crate) copies_dropped: u64,
     /// What the engine was initialised with ([`engine`]): the voice ceiling and the software
     /// HRTF apply from here.
@@ -305,9 +305,11 @@ pub(crate) struct SoundOutput {
 }
 
 impl SoundOutput {
-    /// Everything the device is mixing, the number [`engine::EngineSettings::voices`] bounds.
+    /// Everything the device is mixing, the number [`engine::EngineSettings::voices`] bounds. A
+    /// loop its kit's louder copies silence is not counted: the reference's engine gives a silent
+    /// channel the last place for its voices (`0x8e067e`).
     pub(crate) fn live_voices(&self) -> usize {
-        self.channels.len()
+        self.channels.iter().filter(|c| !c.crowded_silent()).count()
             + self.zone_streams
             + self.glue_streams
             + self.cinematic_streams

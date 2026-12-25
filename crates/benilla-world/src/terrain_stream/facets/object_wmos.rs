@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use benilla_movement::doodad::Doodad;
+use benilla_movement::floor::{DEF_MOVED, DEF_UNDRAWN};
 use benilla_movement::math::{Bounds, Matrix, Vec3};
 use benilla_movement::matrix::{affine_inverse, turned_box};
 use benilla_movement::wmo::{self, PlacedWmo};
@@ -27,6 +28,8 @@ pub struct FacetWmoObject {
     pub matrix: Matrix,
     /// The id its faces carry (`def+0x148`): the object's guid for a transport or trapdoor, else 0.
     pub id: u64,
+    /// The client hides it (`0x783a60`).
+    pub hidden: bool,
 }
 
 /// The WMO game objects the app streams in, in the order they came.
@@ -64,6 +67,13 @@ pub(super) struct ObjectWmos {
 /// Where the count down starts, below the map-global WMO's id.
 const FIRST_UID: u32 = super::GLOBAL_WMO_UID - 1;
 
+/// The def's flags that `input` sets. A transport's def takes the object's own matrix from the start
+/// (`0x711cc1`).
+fn flags(input: &FacetWmoObject) -> u32 {
+    let hidden = if input.hidden { DEF_UNDRAWN } else { 0 };
+    hidden | if input.id != 0 { DEF_MOVED } else { 0 }
+}
+
 /// The def of `root` placed by `input` (`0x7bf120`, then `0x7b64f0` once the root is read): the
 /// boxes through its matrix, its groups linked and its set-0 doodads placed. A game object's def
 /// takes no doodad set of its own (`0x711a10` passes none).
@@ -75,7 +85,7 @@ fn place(input: &FacetWmoObject, uid: u32, root: &Arc<wmo::Model>, props: &[Prop
     );
     let mut def = PlacedWmo {
         unique_id: uid,
-        flags: 0,
+        flags: flags(input),
         id: input.id,
         matrix: input.matrix,
         inverse: affine_inverse(&input.matrix),
@@ -97,6 +107,7 @@ fn re_place(
     props: &[Prop],
     doodads: &mut Vec<Placing>,
 ) {
+    def.flags = def.flags & !(DEF_UNDRAWN | DEF_MOVED) | flags(input);
     def.id = input.id;
     def.matrix = input.matrix;
     def.inverse = affine_inverse(&input.matrix);
@@ -145,8 +156,8 @@ fn re_place(
 
 impl FacetMap {
     /// Takes in the WMO game objects as they stand: one gone leaves the map's list, one new joins
-    /// it at the tail once `models` reads its WMO, one whose placement changed is re-placed where
-    /// it stands in the list.
+    /// it at the tail once `models` reads its WMO, one whose placement changed, or that hides or
+    /// shows, is re-placed where it stands in the list.
     pub fn set_wmo_objects(&mut self, objects: &[FacetWmoObject], models: &dyn FacetModels) {
         let gone: Vec<u64> = self
             .object_wmos
@@ -164,7 +175,7 @@ impl FacetMap {
             if let Some(h) = self.object_wmos.held.get(&o.guid) {
                 if h.input.model == o.model {
                     if h.input != *o {
-                        self.move_wmo_object(o.guid, o.matrix, o.id);
+                        self.move_wmo_object(o.guid, o.matrix, o.id, o.hidden);
                     }
                     continue;
                 }
@@ -203,16 +214,16 @@ impl FacetMap {
     }
 
     /// Moves the WMO game object `guid` to `matrix` (`0x7b67b0`), its boxes and doodads with it,
-    /// in place in the map's list; nothing for one the map does not hold or that has not moved.
-    pub fn move_wmo_object(&mut self, guid: u64, matrix: Matrix, id: u64) {
+    /// in place in the map's list, `hidden` or shown (`0x783a60`); nothing for one the map does not
+    /// hold or that stands as it did.
+    pub fn move_wmo_object(&mut self, guid: u64, matrix: Matrix, id: u64, hidden: bool) {
         let Some(h) = self.object_wmos.held.get_mut(&guid) else {
             return;
         };
-        if h.input.matrix == matrix && h.input.id == id {
+        if (h.input.matrix, h.input.id, h.input.hidden) == (matrix, id, hidden) {
             return;
         }
-        h.input.matrix = matrix;
-        h.input.id = id;
+        (h.input.matrix, h.input.id, h.input.hidden) = (matrix, id, hidden);
         if let Some(slot) = self
             .def_slots
             .get(&h.uid)

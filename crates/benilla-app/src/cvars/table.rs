@@ -386,6 +386,10 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
         "the first-run projected-textures pass (`0x78ddf0`) writes \"1\" on any pixel-shader \
          target past 2 when `videoOptionsVersion` is below 2, which a fresh install's is",
     ),
+    // `showfootprints` ("1", registered at `0x78e68b`, callback `0x78d8f0`: bit `0x400` of the
+    // world's enable word), which gates a step's print and nothing else of it (`0x723b02`). The
+    // knob is `crate::footfall::FootfallSwitches::prints`.
+    same("showfootprints", "1"),
     // `textureFilteringMode` (`0x4047e0`, "1", callback `0x4023c0`: refused outside [0, 5]), read
     // once at engine start into the filter and the anisotropy (`0xab6128`, `0xab6140`). The
     // first-run pass writes "1" from the hardware row's trilinear bit, which every fallback row
@@ -557,8 +561,7 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     same("accountName", "").hidden(),
     // The rest of the game UI's CVar registration (`0x51d9b0`), `0x51da34`-`0x51f41b` in site
     // order, each at its registered string; flags 0x20 are per character. The stock interface reads
-    // and writes them; the engine reader of `unitHighlights` has no
-    // counterpart here.
+    // and writes them.
     same("autoStand", "1").per_account(),
     same("autoDismount", "1").per_account(),
     same("autoUnshift", "1").per_account(),
@@ -984,6 +987,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // Enhanced Tooltips (`UIOptionsFrame.lua:15`), registered "1"; read only by the stock
     // interface.
     same("UberTooltips", "1").per_account(),
+    // The target's ring (`0x7460d9`, flags 0), read at each draw (`0x743ef9`).
+    same("ObjectSelectionCircle", "1"),
     // `chatBubbles` (`0x51e16a`) and `chatBubblesParty` (`0x51e192`), both "1".
     same("ChatBubbles", "1").per_account(),
     same("ChatBubblesParty", "1").per_account(),

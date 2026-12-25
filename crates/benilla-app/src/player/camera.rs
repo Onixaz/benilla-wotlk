@@ -781,6 +781,11 @@ pub(crate) struct CameraControl {
 }
 
 impl CameraControl {
+    /// A mouse look is held, whose yaw no facing turns (`0x6019b0`).
+    pub(crate) fn look_held(&self) -> bool {
+        self.look.is_some()
+    }
+
     /// The target orbit distance, for a test reading a restored view.
     #[cfg(test)]
     pub(crate) fn target_distance_for_test(&self) -> f32 {
@@ -1395,6 +1400,11 @@ impl FlyCam {
     pub(crate) fn park(&mut self, yaw: f32, pitch: f32) {
         self.yaw = yaw;
         self.pitch = pitch;
+    }
+
+    /// Turn the rig by `by`, with the facing it is relative to.
+    pub(crate) fn turn(&mut self, by: f32) {
+        self.yaw = wrap_pi(self.yaw + by);
     }
 
     /// The rig's yaw (`[cam+0x11c]` in WoW convention, matching `player.facing()`).
@@ -2057,8 +2067,8 @@ pub(crate) fn apply_self_model_fade(
         }
         // From the card's authored factor (`MatAnim::current`, written first by
         // `entities::apply_unit_mat_alpha`), not the tag, so the animation survives the fade.
-        let authored = anim.map_or(1.0, |a| a.current);
-        let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored * alpha);
+        let (authored, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
+        let bits = benilla_world::mesh_tag::with_alpha(tag.0, factor * alpha);
         if tag.0 != bits {
             tag.0 = bits;
         }
@@ -2070,7 +2080,10 @@ pub(crate) fn apply_self_model_fade(
             }
             if let Some(mut mat) = mat {
                 let want = benilla_world::model_render::far_resolved(
-                    fm.material_for(lit, alpha < 1.0),
+                    fm.material_for(
+                        lit,
+                        benilla_world::model_render::is_partial_alpha(authored * alpha),
+                    ),
                     far_side,
                     &far_twins,
                 );
@@ -2115,7 +2128,7 @@ fn apply_self_fade_to_descendants(
     if let Ok((mut fm, mut tag, mut mat, mut vis, lit, far_side, anim)) = parts.get_mut(entity) {
         // The batch's colour-alpha × weight factor multiplies in, as in the reference's product
         // `A = fade × colourAlpha × weight` (`0x821ea3`-`0x821efd`).
-        let authored = anim.map_or(1.0, |a| a.current);
+        let (authored, factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
         if alpha >= 1.0 {
             // The release edge: un-hide, restore the alpha and hand the material back. The alpha
             // restore is ours: the classifier's writes carry the tag's alpha through.
@@ -2125,12 +2138,12 @@ fn apply_self_fade_to_descendants(
             if *vis != Visibility::Inherited {
                 *vis = Visibility::Inherited;
             }
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, authored);
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, factor);
             if tag.0 != bits {
                 tag.0 = bits;
             }
             let want = benilla_world::model_render::far_resolved(
-                fm.material_for(lit, false),
+                fm.material_for(lit, benilla_world::model_render::is_partial_alpha(authored)),
                 far_side,
                 far_twins,
             );
@@ -2159,7 +2172,7 @@ fn apply_self_fade_to_descendants(
             }
             // Feathering: the blend twin, with the alpha in the tag's alpha field (`with_alpha`
             // keeps the ground-shade byte, so a shadowed avatar does not flash lit).
-            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * authored);
+            let bits = benilla_world::mesh_tag::with_alpha(tag.0, alpha * factor);
             if tag.0 != bits {
                 tag.0 = bits;
             }
