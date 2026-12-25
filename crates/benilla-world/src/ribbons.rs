@@ -359,8 +359,12 @@ pub(crate) fn simulate_ribbons(
         let head = owner.and_then(|o| transforms.get(o).ok()).map(|owner_gt| {
             let node = owner_gt.transform_point(*local_offset);
             // The cross-section axis is the live bone's local +Y: the reference captures the basis
-            // each frame, and the strip spans `±heightAbove/Below` along that row alone.
-            let axis = (owner_gt.rotation() * wow_to_bevy([0.0, 1.0, 0.0])).normalize_or(Vec3::Y);
+            // each frame, and the strip spans `±heightAbove/Below` along that row alone, as long as the
+            // scales of the model and its bones make it (`0x97fa98`-`0x97faba`; below
+            // `0x97f777`-`0x97f799`, above `0x97f827`-`0x97f83d`).
+            let axis = owner_gt
+                .affine()
+                .transform_vector3(wow_to_bevy([0.0, 1.0, 0.0]));
             (node, axis)
         });
         if head.is_none() && (owner_loss != Some(&OwnerLoss::Drain) || edges.is_empty()) {
