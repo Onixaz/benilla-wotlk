@@ -403,6 +403,9 @@ pub(crate) struct Player {
     /// blocking load returns, and vmangos has no load timeout. A riding crossing never settles and
     /// acks at once.
     pub(crate) owes_worldport_ack: bool,
+    /// Between a worldport and our create, which the server sends once it has the ack: 12340 has no
+    /// body then (`0x403ba7`), so none falls ([`Self::end_settle`], [`Self::teleport_fall`]).
+    pub(super) awaits_create: bool,
     /// `Time::elapsed_secs` when we last sent a heartbeat.
     pub(super) last_heartbeat: f32,
     /// The movement tail this frame's stream built, sent or not, which an off-schedule heartbeat
@@ -761,10 +764,25 @@ impl Player {
     /// false when [`SETTLE_TIMEOUT`] fired first, which the `sett` trace records.
     pub(crate) fn end_settle(&mut self, resident: bool, now: f32) {
         self.settling = false;
-        // The teleport's fall from rest the hold deferred (`0x6ed06c`).
-        self.driven.block.start_falling_unless_free();
+        // The teleport's fall from rest the hold deferred (`0x6ed06c`). After a worldport we have no
+        // body until the server has our ack and sends our create, which starts the fall.
+        if !self.awaits_create {
+            self.driven.block.start_falling_unless_free();
+        }
         let waited = now - self.settle_since;
         super::move_trace::settle(resident, waited, self.pos);
+    }
+
+    /// The fall from rest of a teleport with no settle hold, aboard a deck, and the first heartbeat
+    /// 500 ms past it: 12340 runs the fall (`0x6ed06c`) and the ack that sets the deadline
+    /// (`0x71f1d7`) as one event (`0x6f0682`, `0x6f069f`), so no heartbeat goes ahead of the ack. A
+    /// map change aboard leaves both to our create, as [`Self::end_settle`] does.
+    pub(super) fn teleport_fall(&mut self, now_ms: u32) {
+        if self.settling || self.awaits_create {
+            return;
+        }
+        self.driven.block.start_falling_unless_free();
+        self.driven.deadline = now_ms.wrapping_add(super::driven::HEARTBEAT_MS);
     }
 
     /// The movement flags as last streamed; the water foam tests `& 0xf` (translating) and `& 0x30`
@@ -1071,6 +1089,29 @@ mod knockback_tests {
         player.end_settle(true, 1.0);
         assert!(!player.settling);
         assert_ne!(player.driven.block.flags & mf::FALLING, 0);
+    }
+
+    /// A teleport with no hold falls at once, its first heartbeat 500 ms off (`0x6ed06c`,
+    /// `0x71f1d7`). Under the hold, or ahead of our create, it leaves both alone.
+    #[test]
+    fn a_teleport_with_no_hold_falls_at_once() {
+        use benilla_movement::flags as mf;
+        for (settling, awaits_create, falls) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut p = Player {
+                settling,
+                awaits_create,
+                ..Default::default()
+            };
+            p.driven.deadline = 7;
+            p.teleport_fall(9000);
+            let got = (p.driven.block.flags & mf::FALLING != 0, p.driven.deadline);
+            let want = (falls, if falls { 9500 } else { 7 });
+            assert_eq!(got, want, "settling {settling}, awaits {awaits_create}");
+        }
     }
 }
 

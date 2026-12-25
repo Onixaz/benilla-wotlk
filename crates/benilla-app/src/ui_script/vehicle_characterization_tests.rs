@@ -1956,3 +1956,60 @@ fn a_gated_mouse_move_sets_no_vehicle_pitch() {
         "a camera following another unit refuses the pitch"
     );
 }
+
+/// Our creates around a change of map, as the poll hands them on. The port runs behind its batch
+/// (`0x6334f0`), so our create in that batch is of the map we leave and ends no wait for a body
+/// (`0x403ba7`). The next map's does, though a control update behind it in the poll already drives
+/// a vehicle: a teleport's fall is held no longer.
+#[test]
+fn the_new_map_s_create_ends_the_wait_for_our_body_under_any_mover() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let port = |map_id| SessionEvent::Worldport {
+        map_id,
+        position: [1629.36, -4373.39, 31.2564],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let create = || {
+        let mut create = super::characterization_tests::self_create(&[OBJECT_TYPE_PLAYER]);
+        if let SessionEvent::ObjectCreate { mover, .. } = &mut create {
+            *mover = Some(benilla_protocol::MoverState {
+                flags: crate::creature_anim::move_flags::MoveFlags::empty(),
+                pitch: 0.0,
+                flags2: 0,
+            });
+        }
+        create
+    };
+    // Whether the end of the settle hold starts a fall, which it leaves to an awaited create.
+    let falls = |rig: &mut Rig| {
+        let mut p = rig.app.world_mut().resource_mut::<crate::player::Player>();
+        p.driven.block.stop_falling();
+        p.end_settle(true, 0.0);
+        p.driven.block.flags & benilla_movement::flags::FALLING != 0
+    };
+    rig.packets(vec![port(1)], 2);
+    assert!(!falls(&mut rig), "no body yet");
+    rig.packets(vec![create(), port(0)], 2);
+    assert!(!falls(&mut rig), "the create was of the map we left");
+    rig.packets(
+        vec![
+            create(),
+            vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME),
+            charm(DEMOLISHER),
+            control(DEMOLISHER),
+            farsight(DEMOLISHER),
+        ],
+        1,
+    );
+    assert_eq!(
+        rig.app
+            .world()
+            .resource::<crate::player::Player>()
+            .foreign_mover,
+        Some(DEMOLISHER)
+    );
+    assert!(falls(&mut rig), "our body is there again");
+}
