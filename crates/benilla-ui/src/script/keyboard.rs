@@ -2,8 +2,7 @@
 //! [`walk_order`] until one consumes. Consumption is the existence of a script slot, not what the
 //! handler does: a key-down consumes on `OnKeyDown` or `OnKeyUp` and fires only `OnKeyDown`, so a
 //! frame with only `OnKeyUp` swallows key-downs and runs nothing; a char consumes on `OnChar`.
-//! Membership is the keyboard-enabled flag, never a script: XML `enableKeyboard` and an XML
-//! `<Scripts>` handler set it, Lua `SetScript` does not.
+//! Each walk tests its own bit (`0x48f6b1`), which Lua `SetScript` leaves alone (`0x49ed6a`).
 //!
 //! The focused EditBox is a frame in the same walk, consuming through its own vtable, so a
 //! keyboard frame in a higher stratum pre-empts it and one in a lower stratum does not. A key no
@@ -15,40 +14,37 @@
 use mlua::Lua;
 
 use super::{event, Model};
-use crate::widget::{FrameHandle, FrameKind};
-
-/// The two walks the reference registers separately.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Channel {
-    /// Kind-0 buckets, vtable `+0x5c`, fires `OnChar` with the literal character.
-    Char,
-    /// Kind-1 buckets, vtable `+0x60`, fires `OnKeyDown` with the key name.
-    KeyDown,
-}
+use crate::widget::{FrameHandle, FrameKind, KeyboardChannel as Channel};
 
 /// The walk order: keyboard-enabled, effectively-visible frames, strata TOOLTIP down to WORLD, then
-/// level descending, ties in the key list's registration order (`0x495670` puts each new frame
+/// level descending, ties in each list's registration order (`0x495670` puts each new frame
 /// after its level's others), which a turn-on while shown moves to the tail.
-fn walk_order(model: &Model) -> Vec<FrameHandle> {
+fn walk_order(model: &Model, channel: Channel) -> Vec<FrameHandle> {
     let mut candidates: Vec<(FrameHandle, u8, u16, u64)> = model
         .arena
         .iter_frames()
-        .filter(|(_, f)| f.effective_visible && f.keyboard_enabled)
-        .map(|(h, f)| (h, f.strata as u8, f.level, f.key_seq))
+        .filter(|(_, f)| f.effective_visible)
+        .filter_map(|(h, f)| {
+            let (enabled, seq) = match channel {
+                Channel::Char => (f.char_enabled, f.char_seq),
+                Channel::KeyDown => (f.key_enabled, f.key_seq),
+            };
+            enabled.then_some((h, f.strata as u8, f.level, seq))
+        })
         .collect();
     candidates.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)));
     candidates.into_iter().map(|(h, ..)| h).collect()
 }
 
-/// The gate's existence test on slots `+0x180`/`+0x188`/`+0x190`, kept in the script registry.
+/// The gate's existence test on slots `+0x19c`/`+0x1a4`/`+0x1ac`, kept in the script registry.
 fn has_script(lua: &Lua, id: u32, name: &str) -> bool {
     event::has_widget_handler(lua, id, name)
 }
 
 /// Whether `h` is an `EditBox`, which the walk asks about focus, never a script slot: its
-/// constructor puts it in both buckets, and its vtable replaces the input slots (`+0x5c` and
-/// `+0x60`) without chaining to the base, consuming when focused and otherwise declining unless it
-/// takes a free focus as `autoFocus`. So an unfocused box's `OnChar` (`+0x180`) never runs and
+/// constructor puts it in both buckets, and its vtable replaces the input slots (`+0xa0` and
+/// `+0xa4`) without chaining to the base, consuming when focused and otherwise declining unless it
+/// takes a free focus as `autoFocus`. So an unfocused box's `OnChar` (`+0x19c`) never runs and
 /// never eats a neighbour's keys.
 fn is_editbox(lua: &Lua, h: FrameHandle) -> bool {
     let model = lua
@@ -67,7 +63,7 @@ fn walk(lua: &Lua, channel: Channel, arg: &str) -> bool {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        walk_order(&model)
+        walk_order(&model, channel)
     };
     for h in order {
         // The focused box answers through its own vtable, at its walk position.
@@ -194,7 +190,7 @@ pub(super) fn frame_key_input(lua: &Lua, key: &str) -> bool {
         let model = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        walk_order(&model)
+        walk_order(&model, Channel::KeyDown)
     };
     for h in order {
         {
@@ -205,7 +201,7 @@ pub(super) fn frame_key_input(lua: &Lua, key: &str) -> bool {
                 return false; // the box's chord path owns this key
             }
         }
-        // An unfocused box declines rather than gating on `+0x188`/`+0x190`.
+        // An unfocused box declines rather than gating on `+0x1a4`/`+0x1ac`.
         if is_editbox(lua, h) {
             continue;
         }
