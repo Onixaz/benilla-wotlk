@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use crate::doodad_anim::DoodadAnimHost;
 use crate::frame_marks::FrameMarks;
 use crate::occlusion::OcclusionQueries;
-use crate::scene_list::{GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
+use crate::scene_list::{CullFrame, GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
 
 /// What lists a resident doodad.
 enum Lane {
@@ -218,17 +218,22 @@ impl SceneDoodads {
                 visit(list);
             }
         }
+        let frame = CullFrame {
+            view,
+            cull,
+            occlusion,
+        };
         for (&instance, lists) in buildings.iter() {
             for (group, list) in lists.iter().enumerate() {
                 let group = group as u16;
                 if list.is_empty() {
                     continue;
                 }
-                let walked = match groups_culled.verdict(instance, group, || {
-                    rooms.group_cull(instance, group, view, cull, occlusion)
-                }) {
-                    GroupCull::Kept(_) | GroupCull::Unread => true,
-                    GroupCull::Interior => rooms.visited(instance, group),
+                let walked = match rooms.verdict(instance, group, frame, groups_culled) {
+                    GroupCull::Kept(_) | GroupCull::Late | GroupCull::Unread => true,
+                    GroupCull::Interior => rooms
+                        .room_visit(instance, group, None, frame, groups_culled)
+                        .is_some(),
                     GroupCull::Cut => false,
                 };
                 if walked {

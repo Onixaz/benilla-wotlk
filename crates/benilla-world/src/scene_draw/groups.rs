@@ -4,13 +4,13 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::occlusion::OcclusionQueries;
-use crate::scene_list::{GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
+use crate::scene_list::{CullFrame, GroupCull, GroupCulls, SceneCull, SceneRooms, SortView};
 use crate::view::{ViewDistance, WorldCamera};
-use crate::wmo_portal::{CameraInteriorClaim, SortPortalView, WmoGroupVis};
+use crate::wmo_portal::{CameraInteriorClaim, SortPortalView};
 
 /// The scene cull's inputs a building group no doodad asked about is judged from.
 #[derive(SystemParam)]
-pub(super) struct GroupJudge<'w, 's> {
+pub(crate) struct GroupJudge<'w, 's> {
     camera: Query<'w, 's, (&'static GlobalTransform, &'static Projection), With<WorldCamera>>,
     rooms: SceneRooms<'w, 's>,
     pub occlusion: Res<'w, OcclusionQueries>,
@@ -28,26 +28,40 @@ impl GroupJudge<'_, '_> {
         Some((SortView::of_camera(camera), cull))
     }
 
-    /// Whether the scene draws a building batch: `None` leaves it to its box, for an interior
-    /// group, which the portal walk alone lists (`0x79a260`), and for the viewer's own building,
-    /// whose groups it walks from the inside.
+    /// Whether the scene draws a building batch of `of`'s groups, 12340 drawing the listed groups
+    /// alone (`0x7964a0` over `0xcdb080`): `None` leaves it to its box, for an interior group a
+    /// walk lists (`0x799366`), one from the viewer's groups or from an exterior group the cull
+    /// kept, for the viewer's own building, whose groups it walks from the inside, and for a batch
+    /// that names no group.
     pub fn verdict(
         &self,
         groups: &mut GroupCulls,
         frame: &(SortView, SceneCull),
-        of: &WmoGroupVis,
+        instance: Entity,
+        of: &[u16],
     ) -> Option<bool> {
-        if self.claim.0.is_some_and(|c| c.room.instance == of.instance) {
+        if of.is_empty() || self.claim.0.is_some_and(|c| c.room.instance == instance) {
             return None;
         }
         let mut any = Some(false);
-        for &g in of.groups.iter() {
-            match groups.verdict(of.instance, g, || {
-                self.rooms
-                    .group_cull(of.instance, g, &frame.0, &frame.1, &self.occlusion)
-            }) {
-                GroupCull::Kept(_) => return Some(true),
-                GroupCull::Interior | GroupCull::Unread => any = None,
+        let frame = CullFrame {
+            view: &frame.0,
+            cull: &frame.1,
+            occlusion: &self.occlusion,
+        };
+        for &g in of {
+            match self.rooms.verdict(instance, g, frame, groups) {
+                GroupCull::Kept(_) | GroupCull::Late => return Some(true),
+                GroupCull::Interior => {
+                    if self
+                        .rooms
+                        .room_visit(instance, g, None, frame, groups)
+                        .is_some()
+                    {
+                        any = None;
+                    }
+                }
+                GroupCull::Unread => any = None,
                 GroupCull::Cut => {}
             }
         }

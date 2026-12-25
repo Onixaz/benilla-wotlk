@@ -24,18 +24,18 @@
 //! doodads by cull bucket, the map object defs' prepare order (`0x7b6110` at `0x7b6412`), group
 //! (`0x7bde50`) and MODR order (`0x7bf740`); each portal walk's visited groups tail-link into the
 //! room walk's list in visit order (`0x799310`, tail-linked at `0x799366`), the second containing
-//! placement (`0xcd87a0`, when set) walked at `0x79a99e` ahead of the viewer's (`0xcd87a4`) at
-//! `0x79aa2c`, both before the sort-table cull (`0x79aa56`). Each group's MODR list and its entity
-//! link list (`0x7c1ff0` head-links GameObjects and tail-links units, refilled on a move past
-//! `0x780240` at `0x7c2f80`) order the room lanes; other placements' groups enter the room walk by
-//! the exterior-group cull (`0x79a160` -> `0x7b3a10`), ordered here by prepare order (#1957). The
-//! sorted-models pass walks in its culled list order (`0x793450`), interior-linked objects in map
-//! entity list order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order
-//! (`0x793205`). The chunk lane sets a map doodad from the first chunk in the walk that lists it
-//! in its MCRF (`0x799d40` -> `0x799980`), whose 4×4 block rect overlaps the frustum corners'
-//! chunk rect (`0x7d6ccc` -> `0x7d6690`), ordered by the areas' distance order (`0x7b5950`), the
-//! chunk's place in its area's walk (`0x7d6bf0`), which `0x792d80` tail-links into the bucket
-//! list (`0x6ded60`), then its MCRF index (`0x7c6150` tail-links).
+//! placement (`0xcd87a0`, a moved one) walked at `0x79a99e` ahead of the viewer's (`0xcd87a4`) at
+//! `0x79aa2c`, both before the sort-table cull (`0x79aa56`), which walks on from each exterior
+//! group it keeps (`0x79a160` -> `0x7b3a10`): those rooms take that group's bucket and place. Each
+//! group's MODR list and its entity link list (`0x7c1ff0` head-links GameObjects and tail-links
+//! units, refilled on a move past `0x780240` at `0x7c2f80`) order the room lanes. The sorted-models
+//! pass walks in its culled list order (`0x793450`), interior-linked objects in map entity list
+//! order (`0x792ee1`) and rejected ones per bucket in reverse map entity list order (`0x793205`).
+//! The chunk lane sets a map doodad from the first chunk in the walk that lists it in its MCRF
+//! (`0x799d40` -> `0x799980`), whose 4×4 block rect overlaps the frustum corners' chunk rect
+//! (`0x7d6ccc` -> `0x7d6690`), ordered by the areas' distance order (`0x7b5950`), the chunk's place
+//! in its area's walk (`0x7d6bf0`), which `0x792d80` tail-links into the bucket list (`0x6ded60`),
+//! then its MCRF index (`0x7c6150` tail-links).
 //!
 //! A transport's model is a world object too, its keys the doodad callback's (`0x7bd5a0`): a
 //! tram's `$DSL`/`$DSO` and the ship keys (`$EWT`, `$EAC`, `$EMV`, `$EDC`) its object effects
@@ -331,8 +331,17 @@ pub(crate) fn cull_scene_anim_list(
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
-        let step =
-            scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms, &occlusion);
+        let step = scene_list::object_step(
+            &view,
+            &cull,
+            &at,
+            link,
+            room,
+            hidden,
+            &rooms,
+            &occlusion,
+            &mut groups,
+        );
         let linked_now = if let Some(step) = step.set() {
             list.linked.push((step, entity, Model::Object));
             true
@@ -355,8 +364,17 @@ pub(crate) fn cull_scene_anim_list(
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
         // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
-        let step =
-            scene_list::object_step(&view, &cull, &at, link, room, false, &rooms, &occlusion);
+        let step = scene_list::object_step(
+            &view,
+            &cull,
+            &at,
+            link,
+            room,
+            false,
+            &rooms,
+            &occlusion,
+            &mut groups,
+        );
         let linked_now = if let Some(step) = step.set() {
             list.linked.push((step, entity, Model::Unit));
             true
@@ -378,8 +396,17 @@ pub(crate) fn cull_scene_anim_list(
         let world = placed.global(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = link.copied().unwrap_or_default();
-        let step =
-            scene_list::object_step(&view, &cull, &at, link, room, hidden, &rooms, &occlusion);
+        let step = scene_list::object_step(
+            &view,
+            &cull,
+            &at,
+            link,
+            room,
+            hidden,
+            &rooms,
+            &occlusion,
+            &mut groups,
+        );
         write_link(entity, step.set().is_some());
         keep(
             entity,
@@ -754,8 +781,8 @@ mod tests {
     use super::*;
     use benilla_world::rig_anim::AnimParked;
     use benilla_world::scene_list::{
-        GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace, RoomTie, SortLane,
-        SortTie,
+        ExteriorRoot, GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace,
+        RoomTie, SortLane, SortTie,
     };
 
     fn e(n: u32) -> Entity {
@@ -862,7 +889,7 @@ mod tests {
         );
         let prop = (
             SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Other(ExteriorRoot::default()),
                 4,
                 4,
                 RoomLane::Doodad,
@@ -873,7 +900,7 @@ mod tests {
         );
         let chest = (
             SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Other(ExteriorRoot::default()),
                 4,
                 4,
                 RoomLane::Object,
@@ -907,7 +934,7 @@ mod tests {
         );
         let roomed = (
             SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Other(ExteriorRoot::default()),
                 2,
                 2,
                 RoomLane::Object,
@@ -974,7 +1001,7 @@ mod tests {
         );
         let prop = (
             SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Other(ExteriorRoot::default()),
                 4,
                 4,
                 RoomLane::Doodad,
@@ -1016,7 +1043,7 @@ mod tests {
         // The first visit is group 1, the later one group 0: the reverse of group index order.
         let first_visit = (
             SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Other(ExteriorRoot::default()),
                 0,
                 1,
                 RoomLane::Doodad,
@@ -1027,7 +1054,7 @@ mod tests {
         );
         let later_visit = (
             SetStep::Room(
-                RoomPlace::Other(0),
+                RoomPlace::Other(ExteriorRoot::default()),
                 4,
                 0,
                 RoomLane::Doodad,
