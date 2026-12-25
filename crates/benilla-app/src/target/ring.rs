@@ -15,7 +15,7 @@ use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 
 use super::click::{clear, deselect};
-use super::{CombatFlash, Selection, SelectionRadius};
+use super::{CombatFlash, Selection};
 use crate::creature_anim::Engaged;
 use benilla_world::view::WorldCamera;
 
@@ -61,8 +61,6 @@ const MOVE_RING_MIN: f32 = 0.5;
 const MOVE_RING_MAX: f32 = 0.75;
 /// The destination ring's diffuse, `0xFFFFFF7F` (`0x727724`-`0x72773e`).
 const MOVE_RING_COLOR: [f32; 3] = [1.0, 1.0, 0.498];
-/// Ring radius for a unit with no model: the reference's degenerate-box answer, 1.2.
-const RING_FALLBACK_RADIUS: f32 = benilla_formats::DEGENERATE_RING_FOOTPRINT;
 /// The highlight resolver's palette (`0x521bf0` with its third argument 1), not the nameplate's,
 /// written as each decal vertex's diffuse: the reaction entries (`0xbd0c94`) red, orange
 /// `0xFFFF8000`, yellow and green, dead grey `0xFF7F7F7F`, the soft blue `0xFF6060FF`
@@ -163,9 +161,9 @@ pub(super) fn load_factions(mut commands: Commands, world_assets: Option<Res<Wor
     }
 }
 
-/// Place, size and colour the ring under the current target, or hide it: radius the model's ring
-/// footprint ([`SelectionRadius`]) times its scale, colour resolved every frame as faction can
-/// change live. Its clears are setter steps.
+/// Place, size and colour the ring under the current target, or hide it: radius by
+/// [`unit_ring_radius`], colour resolved every frame as faction can change live. Its clears are
+/// setter steps.
 pub(crate) fn update_ring(world: &mut World) {
     super::setter_step(world, |world| {
         crate::script_calls::step_ran(world.run_system_cached(ring_step));
@@ -195,20 +193,18 @@ fn ring_step(
     ),
     // Net entities are roots, so `Transform` is this frame's world position. `.0` filters on
     // `Guid`, which a torn-down unit sheds at the teardown while its model fades on. `.1` gives a
-    // mounted target the mount model's footprint at its rendered scale, as the reference's ring
-    // cache (`+0xcf0`) recomputes from the mount.
+    // mounted target the mount's scale.
     targets: (
         Query<
             (
                 &Transform,
-                Option<&SelectionRadius>,
                 Option<&ObjectStore>,
                 Option<&NetEntity>,
                 Option<&crate::entities::mount::MountChild>,
             ),
             With<Guid>,
         >,
-        Query<(&NetEntity, Option<&SelectionRadius>), With<crate::entities::mount::MountBody>>,
+        Query<&NetEntity, With<crate::entities::mount::MountBody>>,
         // The group roster: the reaction's party rung and the highlight's party colour.
         Res<crate::ui_party::GroupState>,
         // The friend list: the highlight's friend colour.
@@ -217,6 +213,7 @@ fn ring_step(
         crate::ui_arena::ArenaInstance,
         // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
         crate::far_sight::Viewer,
+        Option<Res<crate::entities::Creatures>>,
     ),
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     // Our auto-attack; both clear paths end it, as the reference's death and teardown edges do.
@@ -253,15 +250,16 @@ fn ring_step(
             true
         }
         Some(target) => match targets.0.get(target) {
-            Ok((unit, sel_radius, store, net, mount_child)) => {
-                // The footprint has no floor, as in the reference: a zero-bounds model already
-                // measures the degenerate-box 1.2.
-                let (local, mount_scale) = match mount_child.and_then(|mc| targets.1.get(mc.0).ok())
-                {
-                    Some((mnet, msel)) => (msel.map_or(RING_FALLBACK_RADIUS, |r| r.0), mnet.scale),
-                    None => (sel_radius.map_or(RING_FALLBACK_RADIUS, |r| r.0), 1.0),
-                };
-                let radius = local * (unit.scale.x * mount_scale).max(0.01);
+            Ok((unit, store, net, mount_child)) => {
+                let mount_scale = mount_child
+                    .and_then(|mc| targets.1.get(mc.0).ok())
+                    .map_or(1.0, |mount| mount.scale);
+                let radius = unit_ring_radius(
+                    targets.6.as_deref(),
+                    net.and_then(|n| n.display_id),
+                    store,
+                    unit.scale.x * mount_scale,
+                );
                 *fade_angle = ring_fade_angle(&camera).unwrap_or(*fade_angle);
                 let key = RingKey {
                     feet: unit.translation,
@@ -355,6 +353,20 @@ fn ring_step(
     if hide {
         state.verts.clear();
     }
+}
+
+/// The ring's radius under a unit (`0x720330`): by the box of its display, joined with its mount's
+/// by `UNIT_FIELD_MOUNTDISPLAYID` (`0x71eddc`), and by its true scale, which carries the mount's
+/// (`0x71c0e0`).
+fn unit_ring_radius(
+    creatures: Option<&crate::entities::Creatures>,
+    display: Option<u32>,
+    store: Option<&ObjectStore>,
+    scale: f32,
+) -> f32 {
+    let mount = store.map(|s| s.0.unit_mount_display_id());
+    let unit_box = creatures.map_or([[0.0; 3]; 2], |c| c.unit_box(display, mount));
+    benilla_formats::ring_radius(unit_box, scale.max(0.01))
 }
 
 /// The destination ring's radius at a clock in milliseconds (`0x7275c0`).
@@ -1232,6 +1244,34 @@ mod tests {
         world.despawn(other);
         world.despawn(ship);
         assert_eq!(heights(world), none, "left");
+    }
+
+    /// A rider's ring is by its box and its mount's together (`0x71eddc`), and a unit's with no
+    /// rows by the empty box.
+    #[test]
+    fn a_mounted_units_ring_is_by_both_boxes() {
+        use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+        const RIDER: u32 = 7;
+        const MOUNT: u32 = 9;
+        let creatures = crate::entities::Creatures::from_catalog(
+            benilla_formats::CreatureCatalog::from_geo_boxes([
+                (RIDER, 0.0, [[-0.4, -2.0, 0.0], [0.4, 2.0, 2.0]]),
+                (MOUNT, 1.5, [[-2.0, -0.5, 0.0], [1.0, 0.5, 1.8]]),
+            ]),
+        );
+        let store = |mount: u32| {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_UNIT_MOUNTDISPLAYID,
+                mount,
+            )]))
+        };
+        let ring = |mount: u32| {
+            super::unit_ring_radius(Some(&creatures), Some(RIDER), Some(&store(mount)), 1.5)
+        };
+        // Joined: 3 by 4.
+        assert!((ring(MOUNT) - 3.75_f32.sqrt()).abs() < 1e-4);
+        assert!((ring(0) - (0.75 * 0.8_f32.hypot(4.0)).sqrt()).abs() < 1e-4);
+        assert_eq!(super::unit_ring_radius(None, Some(RIDER), None, 1.5), 1.2);
     }
 
     #[test]
