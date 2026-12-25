@@ -574,6 +574,59 @@ fn the_duration_ladder_ceils_every_arm_but_seconds() {
     );
 }
 
+/// The item builder's time text (`0x61abf0`): the largest two units that are not zero, each rounded
+/// down, a tail under a second reading 0 seconds.
+#[test]
+fn the_item_cooldown_text_joins_the_largest_two_units() {
+    let table = |key: &str| -> Option<String> {
+        Some(
+            match key {
+                "LEFT" => "<%s>",
+                "DAYS_ABBR" => "%d d",
+                "HOURS_ABBR" => "%d h",
+                "MINUTES_ABBR" => "%d m",
+                "SECONDS_ABBR" => "%d s",
+                "TIME_UNIT_DELIMITER" => ", ",
+                _ => return None,
+            }
+            .to_string(),
+        )
+    };
+    const SEC: u32 = 1_000;
+    const MIN: u32 = 60 * SEC;
+    const HOUR: u32 = 60 * MIN;
+    const DAY: u32 = 24 * HOUR;
+    for (ms, want) in [
+        // One unit.
+        (DAY, "<1 d>"),
+        (HOUR, "<1 h>"),
+        (30 * MIN, "<30 m>"),
+        (45 * SEC, "<45 s>"),
+        (45 * SEC + 999, "<45 s>"),
+        // Two, the rest dropped.
+        (29 * MIN + 59 * SEC, "<29 m, 59 s>"),
+        (HOUR - 1, "<59 m, 59 s>"),
+        (2 * DAY + 3 * HOUR + 4 * MIN + 5 * SEC, "<2 d, 3 h>"),
+        // A zero unit between is skipped, not counted.
+        (HOUR + 5 * SEC, "<1 h, 5 s>"),
+        (DAY + 5 * MIN + 6 * SEC, "<1 d, 5 m>"),
+        // Under a second.
+        (400, "<0 s>"),
+        (MIN + 400, "<1 m, 0 s>"),
+    ] {
+        assert_eq!(
+            crate::script::tooltip::two_unit_text(ms, "LEFT", &table).as_deref(),
+            Some(want),
+            "{ms} ms"
+        );
+    }
+    // A key the string table lacks yields no line.
+    assert_eq!(
+        crate::script::tooltip::two_unit_text(SEC, "NOPE", &table),
+        None
+    );
+}
+
 /// The solver keeps a line's last measured box, unkeyed, while a re-measure is in flight, and an
 /// empty line is never measured, so a pooled cell that goes empty must drop its old box: the item
 /// tooltip's set block puts blank spacers on cells that held text.

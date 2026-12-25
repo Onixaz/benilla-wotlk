@@ -781,6 +781,24 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
     );
 }
 
+/// Seats the resources a sound system asks for over the install's files, with no device: a play
+/// ends at its decode, which [`SoundKits::opened`] tells.
+#[cfg(test)]
+fn deviceless_rig(world: &mut World, mut chain: benilla_formats::Chain) {
+    glue::test_rig(world);
+    world.init_resource::<AudioListener>();
+    let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
+    world.insert_resource(SoundKits::new(catalog));
+    let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let light = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    world.insert_resource(benilla_assets::WorldAssets::open(chain, light.into()));
+}
+
 #[cfg(test)]
 mod silence_tests {
     /// A test build opens no audio device, whatever the environment says.

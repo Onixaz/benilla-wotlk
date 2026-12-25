@@ -807,6 +807,7 @@ pub(crate) mod tests {
         const ROW: u32 = 31;
         crate::entities::attach::tests::init_build(world);
         world.init_resource::<Assets<benilla_assets::WmoModel>>();
+        world.init_resource::<benilla_world::rig_anim::MovedModels>();
         let row = DestructibleModel {
             wmo: [0, 2, 3, 0],
             heal_effect: 4,

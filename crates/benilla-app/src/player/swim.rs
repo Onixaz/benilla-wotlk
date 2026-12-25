@@ -31,7 +31,7 @@ pub(crate) fn may_swim(unit_flags: u32) -> bool {
 }
 
 /// The second flags word's bit that skips the swim decision outright (`0x730d1f`).
-const SKIPS_SWIM_DECISION: u16 = 0x4;
+pub(crate) const SKIPS_SWIM_DECISION: u16 = 0x4;
 
 /// The depth over the feet (yd) past which a unit swims: 0.75 × its own collision height
 /// ([`crate::entities::CollisionHeight`]), about 1.52 yd for a human male and 0.86 for a gnome

@@ -1656,6 +1656,7 @@ mod tests {
             .init_resource::<crate::wmo_portal::CameraInteriorClaim>();
         crate::scene_draw::plugin(app);
         crate::scene_draw::drop_bevy_passes(app);
+        crate::rig_anim::place_plugin(app);
     }
 
     /// The draw's light prepare unwraps a shadow light's cascades and frusta for every active
