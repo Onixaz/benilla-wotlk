@@ -22,6 +22,7 @@ use crate::go_templates::GoTemplate;
 use crate::net::{Guid, NetEntity, ObjectStore};
 
 use benilla_world::terrain_stream::PendingCollider;
+use benilla_world::world_unit::MovedObject;
 
 use super::VisualAttached;
 
@@ -221,6 +222,9 @@ pub(crate) struct BuildingState {
     flags: u32,
     /// Whether its row was known when its visual was built: the template can land after it.
     has_row: bool,
+    /// The states whose model a rebuild has moved ([`MovedObject`]): each has a building of its own
+    /// (`0x710be0`), which keeps the mark while another state shows.
+    moved: [bool; DESTRUCTIBLE_STATES],
 }
 
 /// A state change waiting on the rebuilt visual: the state left and the model it showed.
@@ -379,6 +383,7 @@ pub(super) fn track_building_states(
                 state,
                 flags,
                 has_row,
+                moved: [false; DESTRUCTIBLE_STATES],
             });
             continue;
         };
@@ -421,6 +426,16 @@ pub(super) fn track_building_states(
             if let Some(old) = swaps.get(entity).ok().and_then(|s| s.ghost) {
                 commands.entity(old).despawn();
             }
+            let rise = sets
+                .row(guid.0, &store)
+                .and_then(|row| Rise::plan(row, state, net.display_id));
+            let from = seen.state;
+            let old_moved = raise(&mut seen.moved, from, state, rise.as_ref());
+            if seen.moved[state] {
+                commands.entity(entity).insert(MovedObject);
+            } else {
+                commands.entity(entity).remove::<MovedObject>();
+            }
             let ghost = parts.get(entity).ok().map(|(children, gt)| {
                 let shown: Vec<Entity> = children.iter().filter(|&c| !solid.contains(c)).collect();
                 let ghost = commands
@@ -431,11 +446,11 @@ pub(super) fn track_building_states(
                     ))
                     .add_children(&shown)
                     .id();
+                if old_moved {
+                    commands.entity(ghost).insert(MovedObject);
+                }
                 ghost
             });
-            let rise = sets
-                .row(guid.0, &store)
-                .and_then(|row| Rise::plan(row, state, net.display_id));
             match ghost {
                 Some(ghost) => {
                     commands.entity(entity).insert(BuildingSwap {
@@ -454,6 +469,7 @@ pub(super) fn track_building_states(
             state,
             flags,
             has_row,
+            moved: seen.moved,
         };
     }
 }
@@ -569,10 +585,32 @@ impl Rise {
         }
     }
 
+    /// Whether the old model sinks through the rise.
+    fn sinks_old(&self) -> bool {
+        matches!(self.effect, 0 | 2)
+    }
+
     /// Whether the old model stays up through the rise.
     fn keeps_old(&self) -> bool {
         self.effect != 3
     }
+}
+
+/// Marks the states a change from `from` to `to` moves, and returns whether the old model shows as
+/// moved until it goes. A rise moves the new one as it starts (`0x70e50e`) and the old one by its
+/// end (`0x70ebe5`), or as it sinks (`0x70e9f9`); any other change moves neither.
+fn raise(
+    moved: &mut [bool; DESTRUCTIBLE_STATES],
+    from: usize,
+    to: usize,
+    rise: Option<&Rise>,
+) -> bool {
+    let old = moved[from] || rise.is_some_and(Rise::sinks_old);
+    if rise.is_some() {
+        moved[from] = true;
+        moved[to] = true;
+    }
+    old
 }
 
 /// A building's state swap in flight: the old model's render parts, moved onto a ghost so they
@@ -977,6 +1015,76 @@ mod tests {
         assert_eq!((r.effect, r.speed, r.from_display), (1, 25.0, Some(7541)));
         // A third of the speed per second: a 30-yard wall at 12 takes 7.5 s.
         assert_eq!(rise(0).duration(30.0), 7.5);
+    }
+
+    /// Damage moves no building; a rebuild moves the model it raises and the one it replaces, and
+    /// each state's model keeps that. One left standing is moved only when the rise has ended.
+    #[test]
+    fn a_rebuild_moves_the_buildings_it_raises_and_replaces() {
+        let mut moved = [false; DESTRUCTIBLE_STATES];
+        assert!(!raise(&mut moved, 0, 1, None));
+        assert!(!raise(&mut moved, 1, 2, None));
+        assert_eq!(moved, [false; 4], "damage");
+        assert!(raise(&mut moved, 2, 3, Some(&rise(0))), "the old one sinks");
+        assert_eq!(moved, [false, false, true, true]);
+        assert!(raise(&mut moved, 3, 0, Some(&rise(1))), "raised before");
+        assert_eq!(moved, [true, false, true, true]);
+        assert!(!raise(&mut [false; 4], 2, 0, Some(&rise(1))), "it stands");
+        assert!(raise(&mut moved, 0, 1, None), "raised before");
+        assert!(!moved[1], "damaged, on a model of its own");
+    }
+
+    /// The building and the ghost of its old model carry the mark of the state each shows: none
+    /// through damage, both through a rebuild, the ghost alone when the raised one is damaged.
+    #[test]
+    fn the_mark_goes_with_the_state_a_building_shows() {
+        use benilla_protocol::field::{FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_FLAGS};
+        use benilla_protocol::{EntityKind, ObjectFields};
+        use bevy::ecs::system::RunSystemOnce;
+        let mut templates = crate::go_templates::GameObjectTemplates::default();
+        let mut data = [0i32; 24];
+        data[18] = 31;
+        templates.insert(190219, 33, 7877, "Wintergrasp Fortress Wall".into(), &data);
+        let mut world = World::new();
+        world.insert_resource(templates);
+        world.insert_resource(Destructibles(DestructibleModels::from_rows(HashMap::from(
+            [(31, DestructibleModel::default())],
+        ))));
+        let wall = world
+            .spawn((
+                Guid((0xF110 << 48) | (190219 << 24) | 1),
+                NetEntity {
+                    kind: EntityKind::GameObject,
+                    display_id: Some(7877),
+                    scale: 1.0,
+                },
+                DestructibleBuilding,
+                GlobalTransform::default(),
+            ))
+            .id();
+        let mut show = |flags: u32| {
+            let part = world.spawn(Transform::default()).id();
+            let fields = [
+                (FIELD_GAMEOBJECT_BYTES_1, (33 << 8) | 1),
+                (FIELD_GAMEOBJECT_FLAGS, flags),
+            ];
+            world
+                .entity_mut(wall)
+                .insert((
+                    VisualAttached,
+                    ObjectStore(ObjectFields::from_pairs(&fields)),
+                ))
+                .add_child(part);
+            world.run_system_once(track_building_states).unwrap();
+            let mut ghosts = world.query_filtered::<Has<MovedObject>, With<BuildingGhostOf>>();
+            let ghost = ghosts.iter(&world).next();
+            (world.get::<MovedObject>(wall).is_some(), ghost)
+        };
+        assert_eq!(show(0), (false, None), "as it streams in");
+        assert_eq!(show(0x200), (false, Some(false)), "damaged");
+        assert_eq!(show(0x400), (false, Some(false)), "destroyed");
+        assert_eq!(show(0), (true, Some(true)), "rebuilt");
+        assert_eq!(show(0x200), (false, Some(true)), "damaged again");
     }
 
     #[test]

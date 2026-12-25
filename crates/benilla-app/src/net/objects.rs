@@ -1771,6 +1771,7 @@ fn object_create(
         fields.gameobject_dynamic_flags(),
     );
     crate::entities::destructible::tag(&mut entity, kind, fields.gameobject_type_id());
+    crate::facet_objects::tag_moved(&mut entity, kind, fields.gameobject_type_id());
     if let Some(s) = speeds {
         entity.insert(UnitSpeeds(s));
     }

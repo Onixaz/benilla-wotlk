@@ -88,9 +88,6 @@ pub(crate) struct Model {
     /// Whether a texture path resolves (patch chain or loose addon file), so the path form of
     /// `SetTexture` returns the reference's 1 or nil inline. `None` answers nil.
     pub(crate) texture_probe: Option<TextureProbe>,
-    /// `SetUIVisibility` (`0x517c20`, `[0xac80a8]`): whether the world draws its UI, the names
-    /// and plates over units, which `TOGGLEUI` turns off with `UIParent`.
-    pub(crate) world_ui_visible: bool,
     /// A path's texel size, which an axis authored as 0 takes, one texel per unit, as the client's
     /// `GetWidth` and `GetHeight` do; `None` leaves it as authored.
     pub(crate) texture_size_probe: Option<TextureSizeProbe>,
@@ -1334,7 +1331,6 @@ impl Model {
             addons_chain_reader: None,
             measurer: None,
             texture_probe: None,
-            world_ui_visible: true,
             texture_size_probe: None,
             font_probe: None,
             addons_saved_account: None,

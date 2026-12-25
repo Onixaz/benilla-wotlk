@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use benilla_formats::{Chain, LiquidTypes, WmoDoodad};
 use benilla_movement::doodad::{self, Doodad, Placement};
+use benilla_movement::floor::Floor;
 use benilla_movement::liquid::{self as liq, ChunkLiquid, GroupLiquid};
 use benilla_movement::map::{query_facets, MapData, Tile, TileData};
 use benilla_movement::math::{Bounds, Facet, Vec3};
@@ -65,7 +66,13 @@ impl AppModels<'_> {
                         .map(Arc::new),
                 );
             }
-            let movement = benilla_assets::movement::wmo_model(&bytes, root.group_infos(), groups);
+            let movement = benilla_assets::movement::wmo_model(
+                &bytes,
+                root.group_infos(),
+                root.material_ground_types(),
+                root.portals(),
+                groups,
+            );
             Some(WmoModel {
                 doodads: root.doodads().to_vec(),
                 doodad_sets: root.doodad_sets().to_vec(),
@@ -192,6 +199,7 @@ impl FileMap<'_> {
                     vertices: g.vertex_positions.iter().map(|&p| v(p)).collect(),
                     indices: g.vertex_indices.clone(),
                     face_flags: g.material_info.iter().map(|m| m.flags).collect(),
+                    face_materials: g.material_info.iter().map(|m| m.material_id).collect(),
                     nodes: g
                         .bsp_nodes
                         .iter()
@@ -205,6 +213,8 @@ impl FileMap<'_> {
                         })
                         .collect(),
                     refs: g.bsp_faces.clone(),
+                    portal_refs: benilla_formats::wmo_group_header(&gb)
+                        .map_or((0, 0), |h| (h.portal_ref_start, h.portal_ref_count)),
                     liquid: g.liquid.as_ref().and_then(|l| {
                         GroupLiquid::new(
                             u32::from(raw.flags),
@@ -234,6 +244,8 @@ impl FileMap<'_> {
                 })
                 .collect(),
             group_flags: root.group_infos().iter().map(|g| g.flags).collect(),
+            ground_types: root.material_ground_types(),
+            portals: benilla_assets::movement::portals(root.portals()),
             loaded: true,
             groups,
         });
@@ -1012,6 +1024,7 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
         model: model.into(),
         matrix: object_matrix(at, [0.0, 0.0, 0.0, 1.0], 1.0),
         id: GUID,
+        hidden: false,
     };
     let (here, there) = (
         Vec3::new(7400.0, 2100.0, 600.0),
@@ -1023,7 +1036,29 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
     assert_eq!(object_ids(&map, column(here), wmo::WMO), vec![GUID]);
     assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
 
-    map.move_wmo_object(GUID, placed(there).matrix, GUID);
+    // A deck of its answers a unit in the room over it with its own terrain type, until the ship is
+    // hidden.
+    let floors = |map: &FacetMap| {
+        let height = (b.max.z - b.min.z) as u32;
+        let over = |z: u32| Vec3::new(here.x + cx, here.y + cy, here.z + b.min.z + z as f32);
+        (0..height)
+            .map(|z| benilla_movement::floor::under(map.wmo_defs(), over(z), None))
+            .filter(|f| matches!(f, Floor::Wmo(Some(_))))
+            .count()
+    };
+    assert!(floors(&map) > 0);
+    let hidden = super::FacetWmoObject {
+        hidden: true,
+        ..placed(here)
+    };
+    map.set_wmo_objects(&[hidden], &app);
+    assert_eq!(floors(&map), 0);
+    // It still collides: that is another flag of the def.
+    assert_eq!(object_ids(&map, column(here), wmo::WMO), vec![GUID]);
+    map.set_wmo_objects(&[placed(here)], &app);
+    assert!(floors(&map) > 0, "shown again");
+
+    map.move_wmo_object(GUID, placed(there).matrix, GUID, false);
     assert_eq!(object_ids(&map, column(there), wmo::WMO), vec![GUID]);
     assert!(object_ids(&map, column(here), wmo::WMO).is_empty());
     // Moved in place, it is the def a ship placed there takes: every box and every doodad.

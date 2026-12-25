@@ -532,6 +532,7 @@ impl Plugin for UiScriptPlugin {
             // the world's update its render reaches (`0x49582c` -> `0x4fb031` -> `0x4faadf` ->
             // `0x7831bc`), so the frame's Lua reads the ring without it.
             .init_resource::<FrameTimeRing>()
+            .init_resource::<WorldUiShown>()
             .add_systems(
                 Update,
                 record_frame_time.in_set(crate::game_loop::StreamStep::FrameTime),
@@ -594,6 +595,17 @@ pub(crate) use lifecycle::{
 };
 #[cfg(test)]
 pub(crate) use lifecycle::{load_ingame_ui_on_world_entry, run_pending_entry_load};
+
+/// `SetUIVisibility`'s flag (`[0xac80a8]`), which `TOGGLEUI` clears as it hides `UIParent`: each
+/// mark the world draws for the player tests it for itself. The client's own, so it outlives a VM.
+#[derive(Resource)]
+pub(crate) struct WorldUiShown(pub(crate) bool);
+
+impl Default for WorldUiShown {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 /// The world update's frame-time ring (`0x7831a0`), which `GetFramerate` reads at the call.
 #[derive(Resource, Default)]

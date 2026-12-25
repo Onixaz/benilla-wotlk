@@ -390,7 +390,7 @@ fn update_bubbles(
     attach: AttachPoints,
     places: UnitPlaces,
     scene: benilla_world::scene_draw::SceneShown,
-    script: Option<NonSend<benilla_ui::script::UiScript>>,
+    world_ui: Res<crate::ui_script::WorldUiShown>,
     time: Res<Time>,
 ) {
     // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
@@ -418,7 +418,7 @@ fn update_bubbles(
     let step = time.delta_secs() / FADE_SECS;
     let me = self_q.single().ok().and_then(|e| places.position(e));
     // `[0xac80a8]`, on until a script turns it off.
-    let ui_shown = script.is_none_or(|s| s.world_ui_visible());
+    let ui_shown = world_ui.0;
     // The typed sender lookup, a linear scan of the small streamed set.
     let find = |guid: u64| units.iter().find(|u| u.1 .0 == guid);
     if bubbles.live.is_empty() {
@@ -1141,6 +1141,7 @@ mod tests {
             .init_resource::<Bubbles>()
             .init_resource::<BubblesActive>()
             .init_resource::<VPlates>()
+            .init_resource::<crate::ui_script::WorldUiShown>()
             .init_resource::<UiQuads>()
             .init_resource::<crate::net::GuidIndex>()
             .init_resource::<crate::vehicle::VehicleTables>()

@@ -167,6 +167,8 @@ pub(crate) struct ActiveChannel {
     /// each frame by [`pump_channels`] so the voice cap can rank channels without walking the
     /// world.
     amp: f32,
+    /// The channel's place among its kit's loops, which scales `amp` for the ear alone.
+    crowd: Crowd,
     /// Which per-unit latch this channel's liveness represents ([`Latch`]).
     latch: Latch,
     /// The software-HRTF lowpass's cutoff, on a 3D voice opened with it ([`super::hrtf`]).
@@ -246,9 +248,9 @@ pub(super) const INJURY_CHANCE_PLAYER: u32 = 30;
 /// allowed attempt before the column-is-zero bail, so a silent or culled `$FDX` burns it too.
 pub(super) const STAND_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// A voice bus, the reference's concurrency domain and index into its cap table. Not the volume
-/// category: the bus is `[chan+0x84]` (0..12), the category flag bits in `[chan+0x38]`. A play on a
-/// full bus is refused, with no steal or queue, and callers do not retry.
+/// A voice bus, the reference's sound type (the play options' first field) and index into its cap
+/// table. A play on a full bus is refused (`0x4c6ae2`), with no steal or queue, and callers do not
+/// retry.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) struct Bus(pub(super) u8);
 
@@ -257,54 +259,179 @@ impl Bus {
     /// armor foley, and every play not routed elsewhere.
     pub(super) const DEFAULT: Bus = Bus(0);
 
-    /// Bus 1, cap 1: your character's error speech, its only tenant. The reference tries the
-    /// annoyed line and then the ordinary one; this cap keeps the second from sounding over the
-    /// first.
-    pub(super) const ERROR_SPEECH: Bus = Bus(1);
+    /// Bus 7, cap 1 (`0x986d74`): your character's error speech, its only tenant. The reference
+    /// tries the annoyed line and then the ordinary one; this cap keeps the second from sounding
+    /// over the first.
+    pub(super) const ERROR_SPEECH: Bus = Bus(7);
 
-    /// Bus 5, cap 1: the attacker's exertion vocal (classes 0 and 1), one in the world at a time.
-    /// The reference routes some units to bus 11, also cap 1, so routing by column gives the same
-    /// answer.
-    pub(super) const EXERTION: Bus = Bus(5);
+    /// Bus 9, cap 1: the attacker's exertion vocal (classes 0 and 1), one in the world at a time.
+    /// The reference routes a creature with template flag `0x20` to bus 15, also cap 1
+    /// (`0x746b30`).
+    pub(super) const EXERTION: Bus = Bus(9);
 
-    /// Bus 6, cap 2: a connecting swing's whoosh (`WeaponSwingSounds2`); the reference plays it or
-    /// the miss whoosh on bus 0, never both.
-    pub(super) const WEAPON_SWING: Bus = Bus(6);
+    /// Bus 10, cap 2 (`0x4d0768`): a connecting swing's whoosh (`WeaponSwingSounds2`); the
+    /// reference plays it or the miss whoosh on bus 0, never both.
+    pub(super) const WEAPON_SWING: Bus = Bus(10);
 
-    /// Bus 7, cap 2: the victim's wound vocal (classes 2, 3 and 9; no shipped row populates 9).
-    /// Bus 12 is its classified twin, also cap 2.
-    pub(super) const INJURY: Bus = Bus(7);
+    /// Bus 11, cap 2: the victim's wound vocal (classes 2, 3 and 9; no shipped row populates 9).
+    /// Bus 16 is its twin for a creature with template flag `0x20`, also cap 2.
+    pub(super) const INJURY: Bus = Bus(11);
 
-    /// Bus 8, cap 1: the local player's own wound vocal, which the player twin substitutes for
-    /// classes 2, 3 and 9. Exertion stays on [`Self::EXERTION`].
-    pub(super) const SELF_INJURY: Bus = Bus(8);
+    /// Bus 12, cap 1 (`0x763234`): the local player's own wound vocal, which the player twin
+    /// substitutes for classes 2, 3 and 9. Exertion stays on [`Self::EXERTION`].
+    pub(super) const SELF_INJURY: Bus = Bus(12);
 
-    /// Bus 9, cap 6: the terrain footstep off `$FSD`. The same `$FSD` first plays the armor foley
-    /// on bus 0 (`[vt+0x8c]`).
-    pub(super) const FOOTSTEP: Bus = Bus(9);
+    /// Bus 13, cap 6 (`0x4cf2f2`): the terrain footstep off `$FSD`, every unit's but your own. The
+    /// same `$FSD` first plays the armor foley on bus 0 (`0x7472a7`).
+    pub(super) const FOOTSTEP: Bus = Bus(13);
 
-    /// Bus 10, cap 4: melee contact, the `WeaponImpactSounds` hit, the `CustomAttack[n]` column
-    /// that replaces it and the parry or block clang. The deflect clang is a fixed kit on bus 0.
-    pub(super) const MELEE_IMPACT: Bus = Bus(10);
+    /// Bus 17, cap 4 (`0x4cf2ae`): your own character's terrain footstep, which a crowd's steps
+    /// therefore never keep out.
+    pub(super) const OWN_FOOTSTEP: Bus = Bus(17);
+
+    /// Bus 14, cap 4 (`0x4d06db`): melee contact, the `WeaponImpactSounds` hit, the
+    /// `CustomAttack[n]` column that replaces it and the parry or block clang. The deflect clang is
+    /// a fixed kit on bus 0.
+    pub(super) const MELEE_IMPACT: Bus = Bus(14);
+
+    /// The bus of a terrain footstep: your own character's or another unit's (`0x4cee50`).
+    pub(super) const fn step(own: bool) -> Bus {
+        if own {
+            Self::OWN_FOOTSTEP
+        } else {
+            Self::FOOTSTEP
+        }
+    }
 }
 
-/// The reference's cap table, `.data`: 13 dwords with no writer, read only.
-const BUS_CAP: [u32; 13] = [0x7fff_ffff, 1, 2, 2, 1, 1, 2, 2, 1, 6, 4, 1, 2];
+/// "No cap", as the reference's table writes it.
+const UNCAPPED: u32 = 0x7fff_ffff;
 
-/// How many copies of one kit may sound at once, for kits without the `NO_DUPLICATES` flag.
-/// Deviation: the reference leaves those kits uncapped; sample-aligned copies of one file sum
-/// coherently (five are one sound +14 dB), so a mass buff distorts.
-const SAME_KIT_MAX: usize = 2;
+/// The reference's cap table, `0x9f2268`: 18 dwords with no writer, read only. The first six are
+/// effects, music, ambience, cinematic, script sound and script music.
+const BUS_CAP: [u32; 18] = [
+    UNCAPPED, UNCAPPED, UNCAPPED, UNCAPPED, UNCAPPED, UNCAPPED, 1, 1, 2, 1, 2, 2, 1, 6, 4, 1, 2, 4,
+];
+
+/// How many copies of one kit sound at once: the size of the sound group the reference makes for
+/// each kit (`0x4cbdd2`). Copies of one file that start together add up, so a mass buff would
+/// distort without it. A one-shot past it stops the quietest copy ([`quietest_copy`]), and a loop
+/// past it plays on in silence ([`Crowd`]); neither is refused.
+///
+/// Deviation: the reference has two such groups per kit and moves a file from the first to the
+/// second once it has played for 400 ms (`0x87a68b`). One-shots share one group here, and loops
+/// the other. In its second group the reference silences some one-shots instead of stopping them
+/// (play option `+0x30`, other units' steps at `0x4cf2fc`), and stops some spell loops.
+const SAME_KIT_MAX: usize = 3;
+
+/// The time a loop takes to fall silent past [`SAME_KIT_MAX`], or to come back (`0x4c59cb`,
+/// `0x4c6e19`).
+const CROWD_FADE_SECS: f32 = 0.5;
+
+/// A loop's place among the copies of its kit: past the [`SAME_KIT_MAX`] loudest it is silent, and
+/// it comes back when one of those ends or moves away (`0x8d330c`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Crowd {
+    level: f32,
+}
+
+impl Crowd {
+    /// A sound opens silent when its group is full (`0x8d62d4`, `0x8e0253`).
+    fn opening(looping: bool, live_copies: usize) -> Self {
+        let silent = looping && live_copies >= SAME_KIT_MAX;
+        Self {
+            level: if silent { 0.0 } else { 1.0 },
+        }
+    }
+
+    fn silent(self) -> bool {
+        self.level == 0.0
+    }
+
+    /// Advance by `dt` seconds towards silence or full; `true` when the level moved.
+    fn step(&mut self, silent: bool, dt: f32) -> bool {
+        let before = self.level;
+        let by = dt / CROWD_FADE_SECS;
+        self.level = if silent {
+            (before - by).max(0.0)
+        } else {
+            (before + by).min(1.0)
+        };
+        self.level != before
+    }
+}
+
+/// The copy a new one-shot replaces: the quietest, and of equals the oldest (`0x8d6276`, over a
+/// list the engine sorts by loudness at `0x8e067e`). `copies` runs oldest first.
+fn quietest_copy(copies: impl Iterator<Item = (usize, f32)>) -> Option<usize> {
+    copies
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+/// Whether a loop of loudness `amp` is past the [`SAME_KIT_MAX`] loudest of its kit, given the
+/// loudness of the others, `(amp, newer)`. Of equals the newer one comes first (`0x8dcd30`).
+fn crowded_out(amp: f32, others: impl Iterator<Item = (f32, bool)>) -> bool {
+    others
+        .filter(|&(other, newer)| other > amp || (other == amp && newer))
+        .nth(SAME_KIT_MAX - 1)
+        .is_some()
+}
+
+/// The live copies of `kit` in the group a play joins, `(index, loudness)`, oldest first.
+fn live_copies(
+    channels: &[ActiveChannel],
+    kit: u32,
+    looping: bool,
+) -> impl Iterator<Item = (usize, f32)> + '_ {
+    channels
+        .iter()
+        .enumerate()
+        .filter(move |(_, c)| {
+            c.kit == kit && c.looping == looping && c.handle.state() != PlaybackState::Stopped
+        })
+        .map(|(i, c)| (i, c.amp))
+}
+
+/// Make room for a new play of `kit`: a one-shot past [`SAME_KIT_MAX`] stops the quietest copy, a
+/// loop past it opens silent and takes no voice. `None` when no voice is to be had.
+fn make_room(out: &mut SoundOutput, kit: u32, looping: bool, amp: f32) -> Option<Crowd> {
+    let copies = live_copies(&out.channels, kit, looping).count();
+    if !looping && copies >= SAME_KIT_MAX {
+        if let Some(i) = quietest_copy(live_copies(&out.channels, kit, looping)) {
+            out.channels.remove(i).handle.stop(mixer::declick());
+            out.copies_dropped += 1;
+        }
+    }
+    let crowd = Crowd::opening(looping, copies);
+    (crowd.silent() || claim_voice(out, amp)).then_some(crowd)
+}
+
+/// Step every loop's [`Crowd`]. It compares each loop with the loops of its own kit only.
+fn silence_crowded_loops(channels: &mut [ActiveChannel], dt: f32) {
+    for i in 0..channels.len() {
+        let (kit, amp) = (channels[i].kit, channels[i].amp);
+        if !channels[i].looping {
+            continue;
+        }
+        let silent = crowded_out(
+            amp,
+            live_copies(channels, kit, true)
+                .filter(|&(j, _)| j != i)
+                .map(|(j, other)| (other, j > i)),
+        );
+        let ch = &mut channels[i];
+        if ch.crowd.step(silent, dt) {
+            ch.handle
+                .set_volume(mixer::amp_to_db(amp * ch.crowd.level), mixer::glide());
+        }
+    }
+}
 
 /// The reference's per-kit suppressor: kit flag 0x20 and a same-kit channel still live (lifts it
 /// into the flags word the pre-play gate reads).
 fn no_duplicates_blocks(dedupe_exempt: bool, flags: u32, live_same_kit: usize) -> bool {
     !dedupe_exempt && flags & sound_kit_flags::NO_DUPLICATES != 0 && live_same_kit > 0
-}
-
-/// The [`SAME_KIT_MAX`] cap, part of the one-shot lane ([`PlayExtras::dedupe_exempt`]).
-fn same_kit_cap_blocks(dedupe_exempt: bool, live_same_kit: usize) -> bool {
-    !dedupe_exempt && live_same_kit >= SAME_KIT_MAX
 }
 
 /// Whether a play loops: the caller's loop mode, else the kit's 0x200 flag (`0x4c6da7`).
@@ -338,7 +465,7 @@ fn claim_voice(out: &mut SoundOutput, candidate_amp: f32) -> bool {
         VoiceSlot::Steal(i) => {
             // Stopping a waveform mid-sample clicks; fade it.
             out.channels[i].handle.stop(mixer::declick());
-            out.channels.swap_remove(i);
+            out.channels.remove(i);
             out.voices_stolen += 1;
             true
         }
@@ -391,7 +518,7 @@ fn pick_voice_slot(
 fn bus_at_cap(live: impl Iterator<Item = Bus>, bus: Bus) -> bool {
     let cap = BUS_CAP[usize::from(bus.0)];
     // Bus 0 is effectively unlimited: skip the walk on the common path.
-    cap != BUS_CAP[0] && live.filter(|b| *b == bus).count() as u32 >= cap
+    cap != UNCAPPED && live.filter(|b| *b == bus).count() as u32 >= cap
 }
 
 /// The optional half of [`play_kit_ext`]'s play surface.
@@ -408,10 +535,9 @@ pub(super) struct PlayExtras {
     pub(super) force_loop: bool,
     /// Play once whatever the kit's 0x200 flag, the play options' loop mode 2 (`0x4c6da7`).
     pub(super) once: bool,
-    /// Skip `NO_DUPLICATES` and [`SAME_KIT_MAX`], the one-shot lane's gates. The ambient emitter
-    /// pool ([`super::emitter_pool`]) keeps one entry per kit and opens, which never reaches that
-    /// gate; gated, a 0x220 kit such as `NightElfStreetLampLoop` could not replace its own
-    /// fade-out.
+    /// Skip `NO_DUPLICATES`, the one-shot lane's gate. The ambient emitter pool
+    /// ([`super::emitter_pool`]) keeps one entry per kit and opens, which never reaches that gate;
+    /// gated, a 0x220 kit such as `NightElfStreetLampLoop` could not replace its own fade-out.
     pub(super) dedupe_exempt: bool,
     /// Which per-unit latch this play takes; a `source` alone takes none.
     pub(super) latch: Latch,
@@ -589,20 +715,14 @@ pub(super) fn play_kit_ext(
 
     // Duplicate suppression, the gate's other arm: kit flag 0x20 and a same-kit channel still live
     // drop the play (lifts `SoundEntries +0x7c` bit 0x20 into the flags word).
-    let live_same_kit = |out: &SoundOutput| out.channels.iter().filter(|c| c.kit == id).count();
-    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit(out)) {
+    let live_same_kit = out.channels.iter().filter(|c| c.kit == id).count();
+    if no_duplicates_blocks(dedupe_exempt, flags, live_same_kit) {
         return Ok(false);
     }
 
     // Past the gates, the handle's last sound stops for the new one (`0x4c6c96`).
     if let Some(handle) = handle_of {
         stop_handle(out, handle);
-    }
-
-    // The same-kit cap ([`SAME_KIT_MAX`]) for kits the flag leaves ungated.
-    if same_kit_cap_blocks(dedupe_exempt, live_same_kit(out)) {
-        out.copies_dropped += 1;
-        return Ok(false);
     }
 
     // An explicit index when the caller drives the cycle, else the depleting weighted pick.
@@ -625,7 +745,7 @@ pub(super) fn play_kit_ext(
         .clone();
 
     // Decode (cached).
-    let data = kits.sfx(assets, &path)?;
+    let mut data = kits.sfx(assets, &path)?;
 
     // Per-shot variation: 0x800 volume, 0x400 pitch. No 1.12 kit sets 0x800.
     let v = if flags & sound_kit_flags::VARY_VOLUME != 0 {
@@ -641,7 +761,6 @@ pub(super) fn play_kit_ext(
     let amp = config.category_amp(category) * v * atten;
     // A faded channel opens at its fade's level, but competes for a voice at its full one.
     let opening = amp * fade.map_or(1.0, |f| f.level());
-    let mut data = data.volume(mixer::amp_to_db(opening));
     let mut rate = 1.0;
     if flags & sound_kit_flags::VARY_PITCH != 0 {
         let draw = math::variation_draw(kits.rng.next());
@@ -654,11 +773,12 @@ pub(super) fn play_kit_ext(
         data = data.loop_region(..);
     }
 
-    // The global ceiling goes last: it alone can stop another sound, and must not for a play a
-    // cheaper gate drops.
-    if !claim_voice(out, amp) {
+    // The same-kit cap and the global ceiling go last: they alone can stop another sound, and must
+    // not for a play a cheaper gate drops.
+    let Some(crowd) = make_room(out, id, looping, amp) else {
         return Ok(false);
-    }
+    };
+    let data = data.volume(mixer::amp_to_db(opening * crowd.level));
 
     // No audio device (`WOW_NOSOUND=1`, CI, a lost device) is a no-op: `sound::plugin` warns once
     // at startup, and `false` already means dropped.
@@ -720,6 +840,7 @@ pub(super) fn play_kit_ext(
         category,
         looping,
         amp: opening,
+        crowd,
         bus,
         latch,
         hrtf,
@@ -835,6 +956,11 @@ impl ActiveChannel {
     /// The entity this channel belongs to, if any.
     pub(super) fn source(&self) -> Option<Entity> {
         self.source
+    }
+
+    /// Whether the channel is a loop its kit's louder copies silence ([`Crowd`]).
+    pub(super) fn crowded_silent(&self) -> bool {
+        self.crowd.silent()
     }
 
     /// Whether the channel loops.
@@ -1010,6 +1136,7 @@ pub(crate) fn play_file(
         category,
         looping: false,
         amp,
+        crowd: Crowd::opening(false, 0),
         bus: Bus::DEFAULT,
         latch: Latch::None,
         hrtf: None,
@@ -1054,6 +1181,7 @@ pub(super) fn silent_loop(
         category: SoundCategory::Sfx,
         looping: true,
         amp: 0.0,
+        crowd: Crowd::opening(true, 0),
         bus: Bus::DEFAULT,
         latch: Latch::None,
         hrtf: None,
@@ -1193,6 +1321,7 @@ pub(super) fn pump_channels(
     let dt = time.delta_secs();
     out.channels.retain_mut(|ch| {
         if ch.handle.state() == PlaybackState::Stopped {
+            debug!("sound: stopped kit {}", ch.kit);
             return false;
         }
         // An ended effect's loop fades out over 0.15 s (`0x6f8843`); a one-shot rings out.
@@ -1214,14 +1343,14 @@ pub(super) fn pump_channels(
             }
         }
         // Write only on change: `set_volume` queues an audio-thread command even when the value
-        // is unchanged. `ch.amp` mirrors the handle's volume from `play` on.
+        // is unchanged. `ch.amp` with its crowd level mirrors the handle's volume from `play` on.
         let Some(p) = ch.pos else {
             // 2D: only the category slider can move under a live channel.
             let amp = config.category_amp(ch.category) * ch.v * faded;
             if amp != ch.amp {
                 ch.amp = amp;
                 ch.handle
-                    .set_volume(mixer::amp_to_db(ch.amp), mixer::glide());
+                    .set_volume(mixer::amp_to_db(ch.amp * ch.crowd.level), mixer::glide());
             }
             return true;
         };
@@ -1243,10 +1372,11 @@ pub(super) fn pump_channels(
             ch.amp = amp;
             // Glide, not snap: a step is a click, and a hitch steps every live channel at once.
             ch.handle
-                .set_volume(mixer::amp_to_db(ch.amp), mixer::glide());
+                .set_volume(mixer::amp_to_db(ch.amp * ch.crowd.level), mixer::glide());
         }
         true
     });
+    silence_crowded_loops(&mut out.channels, dt);
 }
 
 /// Drain the debug panel's "play kit" request: an id, a name, or a path, which plays through
@@ -1493,11 +1623,30 @@ mod tests {
         assert_eq!(Follow::SourceLoop.attach(at, source, true, Some(3)), None);
     }
 
-    /// Pinned as the 13 dwords at `.data`.
+    /// Every bus in use has the cap of its dword at `0x9f2268`.
     #[test]
-    fn the_cap_table_is_the_bytes_at_0x87ce60() {
-        assert_eq!(BUS_CAP.len(), 13);
-        assert_eq!(BUS_CAP, [0x7fff_ffff, 1, 2, 2, 1, 1, 2, 2, 1, 6, 4, 1, 2]);
+    fn each_bus_has_the_cap_at_0x9f2268() {
+        let cap = |bus: Bus| BUS_CAP[usize::from(bus.0)];
+        assert_eq!(cap(Bus::DEFAULT), i32::MAX as u32);
+        assert_eq!(cap(Bus::ERROR_SPEECH), 1);
+        assert_eq!(cap(Bus::EXERTION), 1);
+        assert_eq!(cap(Bus::WEAPON_SWING), 2);
+        assert_eq!(cap(Bus::INJURY), 2);
+        assert_eq!(cap(Bus::SELF_INJURY), 1);
+        assert_eq!(cap(Bus::FOOTSTEP), 6);
+        assert_eq!(cap(Bus::MELEE_IMPACT), 4);
+        assert_eq!(cap(Bus::OWN_FOOTSTEP), 4);
+    }
+
+    /// Six steps of a crowd refuse a seventh, and never your own.
+    #[test]
+    fn a_crowds_steps_do_not_keep_yours_out() {
+        let crowd = || std::iter::repeat_n(Bus::step(false), 6);
+        assert!(bus_at_cap(crowd(), Bus::step(false)));
+        assert!(!bus_at_cap(crowd(), Bus::step(true)));
+        let own = |n| std::iter::repeat_n(Bus::step(true), n);
+        assert!(!bus_at_cap(own(3), Bus::step(true)));
+        assert!(bus_at_cap(own(4), Bus::step(true)));
     }
 
     /// Each bus refuses at its own cap and not before; bus 0 never refuses.
@@ -1508,22 +1657,22 @@ mod tests {
         // Bus 0 is uncapped: a thousand live channels still admit the next one.
         assert!(!bus_at_cap(live(0, 1000), Bus::DEFAULT));
 
-        // A cap-1 bus (5 = exertion) admits the first and refuses the second.
-        assert!(!bus_at_cap(std::iter::empty(), Bus(5)));
-        assert!(bus_at_cap(live(5, 1), Bus(5)));
+        // A cap-1 bus (9 = exertion) admits the first and refuses the second.
+        assert!(!bus_at_cap(std::iter::empty(), Bus(9)));
+        assert!(bus_at_cap(live(9, 1), Bus(9)));
 
-        // A cap-2 bus (7 = injury) admits two.
-        assert!(!bus_at_cap(live(7, 1), Bus(7)));
-        assert!(bus_at_cap(live(7, 2), Bus(7)));
+        // A cap-2 bus (11 = injury) admits two.
+        assert!(!bus_at_cap(live(11, 1), Bus(11)));
+        assert!(bus_at_cap(live(11, 2), Bus(11)));
 
         // The capped melee/footstep pair, at their own numbers.
-        assert!(!bus_at_cap(live(10, 3), Bus(10)));
-        assert!(bus_at_cap(live(10, 4), Bus(10)));
-        assert!(!bus_at_cap(live(9, 5), Bus(9)));
-        assert!(bus_at_cap(live(9, 6), Bus(9)));
+        assert!(!bus_at_cap(live(14, 3), Bus(14)));
+        assert!(bus_at_cap(live(14, 4), Bus(14)));
+        assert!(!bus_at_cap(live(13, 5), Bus(13)));
+        assert!(bus_at_cap(live(13, 6), Bus(13)));
 
-        // Buses are independent domains: a saturated bus 5 does not gate bus 7.
-        assert!(!bus_at_cap(live(5, 9), Bus(7)));
+        // Buses are independent domains: a saturated bus 9 does not gate bus 11.
+        assert!(!bus_at_cap(live(9, 9), Bus(11)));
     }
 
     /// With all-1 weights every variation plays once per cycle.
@@ -1739,30 +1888,155 @@ mod tests {
         );
     }
 
-    /// Prayer of Fortitude's five copies of `HolyProtection` in one frame collapse to
-    /// [`SAME_KIT_MAX`].
-    #[test]
-    fn a_mass_buff_collapses_to_the_same_kit_cap() {
-        // N live copies of kit 3116, asked for one more, through the real predicate.
-        let live_copies = |n: usize| same_kit_cap_blocks(false, n);
-        assert!(!live_copies(0), "the first copy always plays");
-        assert!(
-            !live_copies(1),
-            "so does the second — two still reads as 'several'"
-        );
-        for already in SAME_KIT_MAX..=8 {
-            assert!(
-                live_copies(already),
-                "copy {} of a five-target buff must be dropped, not stacked",
-                already + 1
-            );
+    /// A sound engine whose channels play on a mock device.
+    struct Rig {
+        device: kira::AudioManager<kira::backend::mock::MockBackend>,
+        out: SoundOutput,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let mut world = World::new();
+            super::super::glue::test_rig(&mut world);
+            Self {
+                device: mixer::tests::mock_manager(),
+                out: world
+                    .remove_non_send_resource::<SoundOutput>()
+                    .expect("the rig's engine"),
+            }
+        }
+
+        /// Open a 2D play of `kit` at loudness `v`, as [`play_kit_ext`] does past its gates.
+        fn play(&mut self, kit: u32, looping: bool, v: f32) {
+            let Some(crowd) = make_room(&mut self.out, kit, looping, v) else {
+                return;
+            };
+            let source = Entity::from_raw_u32(1).expect("valid entity id");
+            let fade = ChannelFade::from_silence(1.0, 1.0);
+            let mut c = silent_loop(&mut self.device, kit, source, 0, fade);
+            c.fade = None;
+            c.looping = looping;
+            (c.v, c.amp, c.crowd) = (v, v, crowd);
+            self.out.channels.push(c);
+        }
+
+        /// `(loudness, crowd level)` of every live play of `kit`, oldest first.
+        fn plays(&self, kit: u32) -> Vec<(f32, f32)> {
+            let of_kit = self.out.channels.iter().filter(|c| c.kit == kit);
+            of_kit.map(|c| (c.v, c.crowd.level)).collect()
+        }
+
+        /// One frame of the pump, `ms` long.
+        fn frame(self, ms: u64) -> Self {
+            let mut world = World::new();
+            let mut time = Time::<Real>::default();
+            time.advance_by(std::time::Duration::from_millis(ms));
+            world.insert_resource(time);
+            world.init_resource::<AudioListener>();
+            world.init_resource::<SoundConfig>();
+            world.insert_non_send_resource(self.out);
+            bevy::ecs::system::RunSystemOnce::run_system_once(&mut world, pump_channels)
+                .expect("the pump");
+            Self {
+                device: self.device,
+                out: world.remove_non_send_resource().expect("the engine"),
+            }
         }
     }
 
-    /// The emitter pool's lane skips the one-shot suppressors: a 0x220 lamp loop must replace its
+    /// A new copy always sounds. Up to three play together; the fourth takes the place of the
+    /// quietest, of equals the oldest, and leaves other kits alone.
+    #[test]
+    fn a_new_copy_takes_the_quietest_ones_place() {
+        const STEP: u32 = 650;
+        let mut rig = Rig::new();
+        rig.play(560, false, 0.01);
+        for v in [0.3, 0.5, 0.3] {
+            rig.play(STEP, false, v);
+        }
+        assert_eq!(rig.plays(STEP), [(0.3, 1.0), (0.5, 1.0), (0.3, 1.0)]);
+
+        rig.play(STEP, false, 0.2);
+        assert_eq!(rig.plays(STEP), [(0.5, 1.0), (0.3, 1.0), (0.2, 1.0)]);
+        rig.play(STEP, false, 0.4);
+        assert_eq!(rig.plays(STEP), [(0.5, 1.0), (0.3, 1.0), (0.4, 1.0)]);
+        assert_eq!(rig.plays(560).len(), 1);
+        assert_eq!(rig.out.copies_dropped, 2);
+    }
+
+    /// Prayer of Fortitude's five copies of `HolyProtection` in one frame leave three.
+    #[test]
+    fn a_mass_buff_leaves_three_copies() {
+        let mut rig = Rig::new();
+        for _ in 0..5 {
+            rig.play(3116, false, 0.7);
+        }
+        assert_eq!(rig.plays(3116).len(), 3);
+    }
+
+    /// A loop of the kit is no copy of its one-shots, nor they of it.
+    #[test]
+    fn loops_and_one_shots_count_apart() {
+        let mut rig = Rig::new();
+        for looping in [true, true, true, false, false, false] {
+            rig.play(7, looping, 0.5);
+        }
+        assert_eq!(rig.plays(7), [(0.5, 1.0); 6]);
+    }
+
+    /// No loop is refused or stopped. Past the three loudest of its kit it is silent, takes no
+    /// voice, and comes back over half a second once it is among them.
+    #[test]
+    fn the_quietest_loops_past_three_fall_silent_and_come_back() {
+        let mut rig = Rig::new();
+        rig.play(10, true, 0.9);
+        for v in [0.4, 0.3, 0.2, 0.1] {
+            rig.play(9, true, v);
+        }
+        let levels = |rig: &Rig| rig.plays(9).iter().map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(levels(&rig), [1.0, 1.0, 1.0, 0.0], "opens silent");
+        assert_eq!(rig.out.live_voices(), 4);
+        rig = rig.frame(250);
+        assert_eq!(levels(&rig), [1.0, 1.0, 1.0, 0.0], "stays so");
+
+        rig.out.channels[4].v = 0.8;
+        rig = rig.frame(250);
+        assert_eq!(levels(&rig), [1.0, 1.0, 0.5, 0.5], "half way over");
+        rig = rig.frame(250);
+        assert_eq!(levels(&rig), [1.0, 1.0, 0.0, 1.0], "swapped");
+        assert_eq!(rig.out.live_voices(), 4);
+    }
+
+    /// A silent loop opens on a full device, and no sound is stopped for it.
+    #[test]
+    fn a_silent_loop_claims_no_voice() {
+        let mut rig = Rig::new();
+        rig.out.engine.voices = 4;
+        rig.play(560, false, 0.1);
+        for _ in 0..4 {
+            rig.play(9, true, 0.5);
+        }
+        assert_eq!(rig.plays(9).len(), 4);
+        assert_eq!(rig.plays(560).len(), 1);
+        assert_eq!((rig.out.voices_stolen, rig.out.voices_denied), (0, 0));
+    }
+
+    /// Of equally loud loops the oldest is the silent one.
+    #[test]
+    fn of_equal_loops_the_newest_three_sound() {
+        let mut rig = Rig::new();
+        for _ in 0..4 {
+            rig.play(9, true, 0.5);
+        }
+        rig = rig.frame(500);
+        assert_eq!(rig.plays(9).iter().filter(|p| p.1 == 0.0).count(), 1);
+        assert_eq!(rig.plays(9)[0].1, 0.0);
+    }
+
+    /// The emitter pool's lane skips the one-shot suppressor: a 0x220 lamp loop must replace its
     /// own 3.0 s fade-out.
     #[test]
-    fn the_emitter_pool_lane_is_exempt_from_the_one_shot_suppressors() {
+    fn the_emitter_pool_lane_is_exempt_from_the_one_shot_suppressor() {
         const LAMP: u32 = 0x220;
         assert!(
             no_duplicates_blocks(false, LAMP, 1),
@@ -1771,14 +2045,6 @@ mod tests {
         assert!(
             !no_duplicates_blocks(true, LAMP, 1),
             "a pool entry must be able to replace its own fading channel"
-        );
-        assert!(
-            !same_kit_cap_blocks(true, 8),
-            "…and the coherent-copy fallback is the same lane's, so it is exempt too"
-        );
-        assert!(
-            same_kit_cap_blocks(false, SAME_KIT_MAX),
-            "the exemption is scoped to the caller that asks for it, not global"
         );
     }
 

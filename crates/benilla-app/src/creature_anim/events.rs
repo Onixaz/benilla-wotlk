@@ -64,7 +64,7 @@ pub(crate) fn is_footstep_sound(ident: &[u8; 4]) -> bool {
 }
 
 /// The footfall handler's radius, 2500 yd² (50 yd), measured from the active camera's eye. It gates
-/// all the handler spawns (decal, camera shake, spray), the local player's feet included: the
+/// all the handler spawns, the local player's feet included: the
 /// `GUID == local player` compare only picks the decal's ring pool.
 const FOOTFALL_RADIUS_SQ: f32 = 2500.0;
 

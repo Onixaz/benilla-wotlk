@@ -23,6 +23,7 @@ fn step_app() -> (App, Entity) {
         .init_resource::<Bubbles>()
         .init_resource::<BubblesActive>()
         .init_resource::<VPlates>()
+        .init_resource::<crate::ui_script::WorldUiShown>()
         .init_resource::<GuidIndex>()
         .init_resource::<VehicleTables>()
         .init_resource::<Time<Real>>()
@@ -197,14 +198,8 @@ fn a_loading_model_holds_the_bubble() {
 #[test]
 fn a_hidden_interface_hides_the_bubble_and_its_fade_runs_on() {
     let (mut app, speaker) = step_app();
-    let script = benilla_ui::script::UiScript::new().expect("a VM");
-    app.insert_non_send_resource(script);
     let visible = |app: &mut App, on: bool| {
-        let world = app.world_mut();
-        world
-            .non_send_resource_mut::<benilla_ui::script::UiScript>()
-            .run(&format!("SetUIVisibility({on})"))
-            .expect("the verb");
+        app.insert_resource(crate::ui_script::WorldUiShown(on));
     };
     let shown = |app: &App| app.world().resource::<Bubbles>().live[&SPEAKER].shown;
     say(&mut app);

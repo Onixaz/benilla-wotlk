@@ -337,6 +337,11 @@ impl Creatures {
         self.catalog.footprint(display_id)
     }
 
+    /// Whether a unit of this display leaves footprints at all.
+    pub(crate) fn may_leave_footprints(&self, display_id: u32) -> bool {
+        self.catalog.may_leave_footprints(display_id)
+    }
+
     /// Whether a mount of this display jumps standing still.
     pub(crate) fn mount_jumps_when_still(&self, display_id: u32) -> bool {
         self.catalog.mount_jumps_when_still(display_id)
@@ -521,6 +526,15 @@ pub(crate) struct GameObjects {
 }
 
 impl GameObjects {
+    /// A catalog alone, its models not loaded.
+    #[cfg(test)]
+    pub(crate) fn of(catalog: GameObjectCatalog) -> Self {
+        Self {
+            catalog,
+            models: HashMap::new(),
+        }
+    }
+
     /// A display's `GameObjectDisplayInfo` `ModelName`.
     pub(crate) fn model_path(&self, display_id: u32) -> Option<&str> {
         self.catalog.model_path(display_id)

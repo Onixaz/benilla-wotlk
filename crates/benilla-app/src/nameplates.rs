@@ -106,6 +106,12 @@ impl Default for NameConfig {
     }
 }
 
+/// Whether a plate or a chat bubble keeps the unit's name away (`0x729cea`): neither does while the
+/// UI is hidden (`[0xac80a8]`), as neither is drawn then.
+fn name_covered(world_ui: bool, plate: bool, bubble: bool) -> bool {
+    world_ui && (plate || bubble)
+}
+
 /// What the name gate (`0x729c70`) reads off a unit the viewer does not control.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct NameSubject {
@@ -874,6 +880,7 @@ pub(crate) fn drive_nameplates(
         benilla_world::scene_draw::SceneShown,
         // Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
         Option<Res<crate::go_templates::GameObjectTemplates>>,
+        Res<crate::ui_script::WorldUiShown>,
     ),
 ) {
     let (
@@ -958,8 +965,12 @@ pub(crate) fn drive_nameplates(
                 && !(s.0.unit_created_by() == self_guid
                     && own_store.and_then(|o| o.0.unit_pet_guid()) == Some(guid.0))
         });
-        // A V-key plate or chat bubble suppresses the name (`0x729cea`).
-        let show = if untargetable || vplates.0.contains(&entity) || bubbles.0.contains(&entity) {
+        let covered = name_covered(
+            anchor_q.8 .0,
+            vplates.0.contains(&entity),
+            bubbles.0.contains(&entity),
+        );
+        let show = if untargetable || covered {
             false
         } else if is_self || moved {
             // The own bit, before the target rescue; no name over a fully faded first-person
@@ -2288,5 +2299,15 @@ mod tests {
             &net,
         );
         assert_eq!(go_who.name, Some("Ritual Brazier"));
+    }
+
+    /// The name gate skips its plate and bubble tests while the UI is hidden (`0x729cea`).
+    #[test]
+    fn a_bubble_keeps_the_name_away_only_while_the_ui_shows() {
+        assert!(name_covered(true, false, true));
+        assert!(name_covered(true, true, false));
+        assert!(!name_covered(true, false, false));
+        assert!(!name_covered(false, false, true));
+        assert!(!name_covered(false, true, false));
     }
 }
