@@ -201,7 +201,12 @@ mod tests {
     fn a_liquid_gives_a_splash_or_nothing() {
         let at = |depth: f32, splashes| {
             let surface = 10.0 + depth;
-            footing(Some(UnitLiquid { surface, splashes }), 10.0, 2.0)
+            let liquid = UnitLiquid {
+                surface,
+                splashes,
+                foams: false,
+            };
+            footing(Some(liquid), 10.0, 2.0)
         };
         assert_eq!(footing(None, 10.0, 2.0), Footing::Dry);
         assert_eq!(at(0.0, true), Footing::Shallow(0.0));

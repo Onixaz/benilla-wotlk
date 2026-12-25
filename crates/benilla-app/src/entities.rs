@@ -623,7 +623,11 @@ pub(crate) struct Arrival(pub(crate) f32);
 #[derive(Component)]
 pub(crate) struct NoBlobShadow;
 
-pub(crate) use benilla_world::world_unit::NoLiquidFlags;
+/// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is given no
+/// liquid row's flags (`0x7a1c44`): its template's `type_flags` had `0x400000` as it was created
+/// (`0x743853`). It still finds the liquid itself, but no step of it splashes and it leaves no foam.
+#[derive(Component)]
+pub(crate) struct NoLiquidFlags;
 
 /// A body showing the stalker model, the map entity flag `0x4000`: while no other model hangs on it
 /// the sort table leaves it out (`0x792e6e`, `0x792e79`), and the sorted-models pass stops one left

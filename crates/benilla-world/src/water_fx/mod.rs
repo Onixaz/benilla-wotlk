@@ -28,7 +28,7 @@ use crate::liquid::{FoamPatch, WaterChunkInfo, WaterIndex};
 use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex};
 use crate::schedule::WorldStage;
 use crate::view::WorldCamera;
-use crate::world_unit::{NoLiquidFlags, ViewerUnit, WorldUnit};
+use crate::world_unit::{ViewerUnit, WorldUnit};
 use benilla_assets::{AssetSet, WorldAssets};
 
 use params::{foam_params, foam_uv, rand01, record_alpha, record_size, WadeState};
@@ -58,6 +58,24 @@ const MOVE_EPSILON: f32 = 0.5;
 /// Yaw rate (rad/s) past which a still streamed unit counts as turning: its `& 0x30` proxy.
 const TURN_EPSILON: f32 = 0.35;
 
+/// How far over and under its centre a record takes liquid from (`0x79d003`, `0x79d01a`), so a lake
+/// under a pool gives it none.
+const PATCH_REACH: f32 = 1.0;
+
+/// The liquid a unit stands in, by the record its map entity keeps.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FoamWater {
+    /// The height of its surface (WoW Z).
+    pub surface: f32,
+    /// The unit foams in it: the entity's flag `0x100`, which `0x77f220` answers.
+    pub foams: bool,
+}
+
+/// The liquid of every unit that stands in one, which the game states each frame before
+/// [`WaterFoamSet`]; a unit without an entry is dry.
+#[derive(Resource, Default)]
+pub struct FoamWaters(pub EntityHashMap<FoamWater>);
+
 /// A water-ripple pool record: static geometry, with size and alpha derived from `born`.
 struct FoamRecord {
     /// Feet position at emission, WoW XY.
@@ -84,8 +102,6 @@ struct FoamRecord {
 struct UnitFoam {
     last_pos: Option<Vec3>,
     last_yaw: Option<f32>,
-    /// Where the unit stood when no liquid was over it, until it moves or liquid streams.
-    dry_at: Option<Vec3>,
     /// Absolute time the next emission is allowed.
     ready: f32,
     /// Step-in latch: currently deeper than the one-shot threshold.
@@ -100,12 +116,19 @@ impl UnitFoam {
         UnitFoam {
             last_pos: None,
             last_yaw: None,
-            dry_at: None,
             ready: 0.0,
             wading: false,
             rng: seed | 1,
             active: false,
         }
+    }
+
+    /// A frame at `pos` with no liquid, where the reference leaves the unit (`0x71cbc6`).
+    fn dry(&mut self, pos: Vec3) {
+        self.last_pos = Some(pos);
+        self.last_yaw = None;
+        self.wading = false;
+        self.active = true;
     }
 }
 
@@ -199,21 +222,24 @@ fn foam_image(
 }
 
 /// A record's static patch: every wet cell overlapping the final box, cut into the liquid surface's
-/// own two triangles in Bevy space, and the chunk that contains the centre.
-fn build_patch(
-    center: [f32; 2],
+/// own two triangles in Bevy space, and the chunk whose surface the centre is on. A triangle wholly
+/// past [`PATCH_REACH`] is left out (`0x7ce960`, `0x7c97f4`).
+pub(crate) fn build_patch(
+    center: [f32; 3],
     final_size: f32,
     chunks: &[(Entity, &WaterChunkInfo, &FoamPatch)],
 ) -> Option<(Vec<Vec3>, Entity)> {
     let (lo_x, hi_x) = (center[0] - final_size, center[0] + final_size);
     let (lo_y, hi_y) = (center[1] - final_size, center[1] + final_size);
+    let (lo_z, hi_z) = (center[2] - PATCH_REACH, center[2] + PATCH_REACH);
     let mut verts = Vec::new();
     let mut host: Option<Entity> = None;
     for (entity, info, _foam) in chunks {
         if !info.overlaps(lo_x, hi_x, lo_y, hi_y) {
             continue;
         }
-        if host.is_none() && info.contains(center[0], center[1]) {
+        let under_center = info.surface_z_at(center[0], center[1]);
+        if host.is_none() && under_center.is_some_and(|z| (lo_z..=hi_z).contains(&z)) {
             host = Some(*entity);
         }
         info.for_each_wet_cell(|[tl, tr, bl, br]| {
@@ -231,8 +257,11 @@ fn build_patch(
                 return;
             }
             // The liquid mesh's own winding: [tl, bl, br] then [tl, br, tr].
-            for v in [tl, bl, br, tl, br, tr] {
-                verts.push(wow_to_bevy(v));
+            for tri in [[tl, bl, br], [tl, br, tr]] {
+                if tri.iter().all(|v| v[2] < lo_z) || tri.iter().all(|v| v[2] > hi_z) {
+                    continue;
+                }
+                verts.extend(tri.map(wow_to_bevy));
             }
         });
     }
@@ -249,6 +278,7 @@ fn drive_unit(
     foam_state: &mut UnitFoam,
     alloc: &mut dyn FnMut(FoamRecord),
     pos: Vec3,
+    liquid: FoamWater,
     state: WadeState,
     scale: f32,
     // The unit's collision height (yd), which both depth lines scale.
@@ -260,19 +290,7 @@ fn drive_unit(
     let gate = (GATE_DEPTH_FRAC * h).max(1.0);
     foam_state.active = true;
     let wow = bevy_to_wow(pos);
-    // The surface height from the wet cell underfoot: a chunk's box or top vertex puts a sloped
-    // river's wade depth 2 yd out. Through the index, so a dry unit costs one hash miss; a dead
-    // entry fails `water.get`, and overlapping surfaces take the first match.
-    let Some(surface) = index.over(wow[0], wow[1]).iter().find_map(|&e| {
-        let (_, info, _) = water.get(e).ok()?;
-        info.surface_z_at(wow[0], wow[1])
-    }) else {
-        foam_state.wading = false;
-        foam_state.dry_at = Some(pos);
-        return;
-    };
-    foam_state.dry_at = None;
-    let depth = surface - wow[2];
+    let depth = liquid.surface - wow[2];
 
     // The one-shot fires on crossing the wade depth either way (latch `[+0x269]`); the driver's
     // mode-0xC9 call also clears the cooldown.
@@ -280,6 +298,10 @@ fn drive_unit(
     let oneshot = wading_now != foam_state.wading;
     foam_state.wading = wading_now;
 
+    // The latch goes by the depth in any liquid; the driver itself wants the flag (`0x71cbe3`).
+    if !liquid.foams {
+        return;
+    }
     if !oneshot && now < foam_state.ready {
         return;
     }
@@ -291,7 +313,7 @@ fn drive_unit(
         _ => rand01(&mut foam_state.rng) * std::f32::consts::TAU,
     };
     let final_size = p.size0 + p.growth * p.lifetime;
-    let center = [wow[0], wow[1]];
+    let center = [wow[0], wow[1], liquid.surface];
     // Patch candidates resolve only here, past the gate and the cooldown, over the final box.
     let candidates: Vec<_> = index
         .over_box(
@@ -303,7 +325,7 @@ fn drive_unit(
         .collect();
     if let Some((verts, chunk)) = build_patch(center, final_size, &candidates) {
         alloc(FoamRecord {
-            center,
+            center: [center[0], center[1]],
             heading,
             size0: p.size0,
             growth: p.growth,
@@ -331,17 +353,15 @@ fn drive_unit(
     };
 }
 
-/// Every streamed unit that can leave foam: one given no liquid flags leaves none (`0x71cbbc`).
-type StreamedFoamer = (Without<ViewerUnit>, Without<NoLiquidFlags>);
-
 /// Runs the driver for the avatar on its movement flags, and for streamed units on the proxies.
 fn emit_water_foam(
     time: Res<Time>,
     materials: Option<Res<FoamAssets>>,
     mut foam: ResMut<WaterFoam>,
     viewer: Res<crate::view::Viewer>,
-    self_unit: Query<&WorldUnit, With<ViewerUnit>>,
-    units: Query<(Entity, &Transform, &WorldUnit), StreamedFoamer>,
+    waters: Res<FoamWaters>,
+    self_unit: Query<(Entity, &WorldUnit), With<ViewerUnit>>,
+    units: Query<(Entity, &Transform, &WorldUnit), Without<ViewerUnit>>,
     water: Query<(Entity, &WaterChunkInfo, &FoamPatch)>,
     index: Res<WaterIndex>,
 ) {
@@ -377,7 +397,9 @@ fn emit_water_foam(
             } else {
                 WadeState::Standing
             };
-            let scale = self_unit.single().map(|u| u.scale).unwrap_or(1.0);
+            let me = self_unit.single().ok();
+            let scale = me.map_or(1.0, |(_, u)| u.scale);
+            let liquid = me.and_then(|(e, _)| waters.0.get(&e)).copied();
             let h = viewer.height;
             let WaterFoam {
                 pool,
@@ -389,7 +411,12 @@ fn emit_water_foam(
             let mut alloc = |rec: FoamRecord| {
                 pool[alloc_slot(self_cursor, 0, SELF_SLOTS)] = Some(rec);
             };
-            drive_unit(uf, &mut alloc, body, state, scale, h, &water, &index, now);
+            match liquid {
+                Some(liquid) => drive_unit(
+                    uf, &mut alloc, body, liquid, state, scale, h, &water, &index, now,
+                ),
+                None => uf.dry(body),
+            }
         }
 
         // Streamed units; `Without<ViewerUnit>` excludes the avatar's own wire ghost.
@@ -403,14 +430,10 @@ fn emit_water_foam(
                 .units
                 .entry(entity)
                 .or_insert_with(|| UnitFoam::new(seed));
-            // The reference reads the liquid status the object's last move stored (`0x71cbbc`)
-            // and leaves a dry unit there (`0x71cbc6`).
-            if uf.dry_at == Some(pos) && !index.is_changed() {
-                uf.active = true;
-                uf.last_pos = Some(pos);
-                uf.last_yaw = None;
+            let Some(&liquid) = waters.0.get(&entity) else {
+                uf.dry(pos);
                 continue;
-            }
+            };
             let prev_pos = uf.last_pos.replace(pos);
             let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
             let prev_yaw = uf.last_yaw.replace(yaw);
@@ -449,7 +472,7 @@ fn emit_water_foam(
                 pool[alloc_slot(other_cursor, SELF_SLOTS, POOL_SIZE - SELF_SLOTS)] = Some(rec);
             };
             drive_unit(
-                uf, &mut alloc, pos, state, unit.scale, h, &water, &index, now,
+                uf, &mut alloc, pos, liquid, state, unit.scale, h, &water, &index, now,
             );
         }
     }
@@ -551,7 +574,8 @@ pub(crate) struct WaterFxPlugin;
 
 impl Plugin for WaterFxPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_water_fx.after(AssetSet::Open))
+        app.init_resource::<FoamWaters>()
+            .add_systems(Startup, setup_water_fx.after(AssetSet::Open))
             .add_systems(
                 PostUpdate,
                 emit_water_foam
@@ -572,13 +596,13 @@ impl Plugin for WaterFxPlugin {
 mod tests {
     use super::*;
 
-    /// An empty or stale index means no foam anywhere, which no helper-level test catches.
-    #[test]
-    fn the_emitter_finds_its_water_through_the_index() {
+    /// An app with the emitter alone over a 3×3-vertex all-wet grid on `[0,10]²`, surface z = 5.
+    fn pond() -> App {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<WaterIndex>()
             .init_resource::<WaterFoam>()
+            .init_resource::<FoamWaters>()
             .init_resource::<crate::view::Viewer>()
             .insert_resource(FoamAssets {
                 ring: Handle::default(),
@@ -589,7 +613,6 @@ mod tests {
                 (crate::liquid::maintain_water_index, emit_water_foam).chain(),
             );
 
-        // A 3×3-vertex all-wet grid over [0,10]², surface z = 5.
         let mut positions = Vec::new();
         for j in 0..3 {
             for i in 0..3 {
@@ -604,8 +627,12 @@ mod tests {
             vec![true; 4],
         );
         app.world_mut().spawn((info, FoamPatch));
+        app
+    }
 
-        let unit = || WorldUnit {
+    /// A 2 yd tall unit with its feet at `at`.
+    fn wader(app: &mut App, at: [f32; 3], liquid: Option<FoamWater>) -> Entity {
+        let unit = WorldUnit {
             wades: true,
             character_light: true,
             scale: 1.0,
@@ -614,40 +641,142 @@ mod tests {
             link: None,
             head_links: false,
         };
+        let placed = Transform::from_translation(wow_to_bevy(at));
+        let unit = app.world_mut().spawn((placed, unit)).id();
+        if let Some(liquid) = liquid {
+            state(app, unit, liquid);
+        }
+        unit
+    }
+
+    fn state(app: &mut App, unit: Entity, liquid: FoamWater) {
+        app.world_mut()
+            .resource_mut::<FoamWaters>()
+            .0
+            .insert(unit, liquid);
+    }
+
+    /// The live records' slots and peaks.
+    fn live(app: &App) -> Vec<(usize, f32)> {
+        let pool = &app.world().resource::<WaterFoam>().pool;
+        let slots = pool.iter().enumerate();
+        slots
+            .filter_map(|(i, r)| r.as_ref().map(|r| (i, r.peak)))
+            .collect()
+    }
+
+    /// An empty or stale index means no foam anywhere, which no helper-level test catches. Foam goes
+    /// by the liquid the game states for the unit alone, not by the water over its place.
+    #[test]
+    fn the_emitter_finds_its_water_through_the_index() {
+        let mut app = pond();
+        let water = |foams| {
+            Some(FoamWater {
+                surface: 5.0,
+                foams,
+            })
+        };
         // Feet 1.5 yd under, past the 0.4·h step-in line: the one-shot fires on the first frame.
-        app.world_mut().spawn((
-            Transform::from_translation(wow_to_bevy([2.0, 2.0, 3.5])),
-            unit(),
-        ));
-        // A unit given no liquid flags, in the same water.
-        app.world_mut().spawn((
-            Transform::from_translation(wow_to_bevy([4.0, 4.0, 3.5])),
-            unit(),
-            NoLiquidFlags,
-        ));
-        // The dry control, far outside every indexed cell.
-        app.world_mut().spawn((
-            Transform::from_translation(wow_to_bevy([500.0, 500.0, 3.5])),
-            unit(),
-        ));
+        wader(&mut app, [2.0, 2.0, 3.5], water(true));
+        // In the same water, one its record gives no foam and one with no record.
+        wader(&mut app, [4.0, 4.0, 3.5], water(false));
+        wader(&mut app, [6.0, 6.0, 3.5], None);
 
         app.update();
-        let foam = app.world().resource::<WaterFoam>();
-        let live: Vec<usize> = foam
-            .pool
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| r.as_ref().map(|_| i))
-            .collect();
-        assert_eq!(
-            live.len(),
-            1,
-            "one record: the wader's, not the unflagged nor the dry unit's"
-        );
+        let live = live(&app);
+        assert_eq!(live.len(), 1, "the first one's record alone");
         assert!(
-            live[0] >= SELF_SLOTS,
+            live[0].0 >= SELF_SLOTS,
             "a streamed unit allocates from the other partition"
         );
+    }
+
+    /// Our own body foams by the record of the unit it is.
+    #[test]
+    fn the_viewer_foams_by_its_own_record() {
+        for foams in [true, false] {
+            let mut app = pond();
+            let me = [2.0, 2.0, 3.5];
+            let liquid = FoamWater {
+                surface: 5.0,
+                foams,
+            };
+            let unit = wader(&mut app, me, Some(liquid));
+            app.world_mut().entity_mut(unit).insert(ViewerUnit);
+            let mut viewer = app.world_mut().resource_mut::<crate::view::Viewer>();
+            (viewer.at, viewer.height) = (Some(wow_to_bevy(me)), 2.0);
+            app.update();
+            let live = live(&app);
+            assert_eq!(live.len(), usize::from(foams));
+            assert!(live.iter().all(|(slot, _)| *slot < SELF_SLOTS));
+        }
+    }
+
+    /// A unit too deep for foam is past the step-in line all the same: it comes up to a standing
+    /// ring, not to another step-in.
+    #[test]
+    fn a_unit_that_does_not_foam_keeps_its_step_in() {
+        let mut app = pond();
+        let liquid = |foams| FoamWater {
+            surface: 5.0,
+            foams,
+        };
+        let unit = wader(&mut app, [2.0, 2.0, 3.5], Some(liquid(false)));
+        app.update();
+        assert!(live(&app).is_empty());
+        state(&mut app, unit, liquid(true));
+        app.update();
+        let live = live(&app);
+        assert_eq!(live.len(), 1);
+        assert!(
+            (live[0].1 - 0.8).abs() < 1e-3,
+            "a step-in's peak is 1: {live:?}"
+        );
+    }
+
+    /// A surface just under the feet foams, as the record gives water that leeway.
+    #[test]
+    fn water_at_the_very_feet_foams() {
+        let mut app = pond();
+        let liquid = FoamWater {
+            surface: 5.0,
+            foams: true,
+        };
+        wader(&mut app, [2.0, 2.0, 5.005], Some(liquid));
+        app.update();
+        assert_eq!(live(&app).len(), 1);
+    }
+
+    /// Of two surfaces over one another the patch is the one's at its centre, whichever comes first.
+    #[test]
+    fn a_patch_takes_no_other_surface_over_or_under_it() {
+        let flat = |z: f32| {
+            let corners = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]];
+            WaterChunkInfo::new(
+                crate::liquid::LiquidSource::AdtChunk,
+                benilla_formats::LiquidKind::Still,
+                [2, 2],
+                corners.map(|[x, y]| [x, y, z]).to_vec(),
+                vec![true],
+            )
+        };
+        let (pool, lake) = (flat(5.0), flat(-495.0));
+        let entity = |i| Entity::from_raw_u32(i).unwrap();
+        for swapped in [false, true] {
+            let mut chunks = vec![
+                (entity(1), &pool, &FoamPatch),
+                (entity(2), &lake, &FoamPatch),
+            ];
+            if swapped {
+                chunks.reverse();
+            }
+            for (z, want) in [(5.0, 1), (-495.0, 2)] {
+                let (verts, host) = build_patch([5.0, 5.0, z], 1.5, &chunks).unwrap();
+                assert_eq!(host, entity(want), "the surface at {z}");
+                assert_eq!(verts.len(), 6);
+                assert!(verts.iter().all(|&v| (bevy_to_wow(v)[2] - z).abs() < 1e-3));
+            }
+        }
     }
 
     #[test]
@@ -683,7 +812,7 @@ mod tests {
         );
         let patch = FoamPatch;
         let chunks = vec![(Entity::PLACEHOLDER, &info, &patch)];
-        let (verts, _) = build_patch([2.0, 2.0], 1.5, &chunks).unwrap();
+        let (verts, _) = build_patch([2.0, 2.0, 5.0], 1.5, &chunks).unwrap();
         assert_eq!(verts.len(), 6, "only the one wet cell overlaps");
         let wow = bevy_to_wow(verts[0]);
         // On the plane: a lift would overshoot onto dry ground at every shoreline.
@@ -692,7 +821,7 @@ mod tests {
             "the patch sits exactly on the liquid surface, unlifted"
         );
         assert!(
-            build_patch([50.0, 50.0], 1.5, &chunks).is_none(),
+            build_patch([50.0, 50.0, 5.0], 1.5, &chunks).is_none(),
             "dry ⇒ none"
         );
     }

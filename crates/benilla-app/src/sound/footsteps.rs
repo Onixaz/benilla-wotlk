@@ -431,6 +431,7 @@ pub(crate) mod tests {
             Some(UnitLiquid {
                 surface: 10.0,
                 splashes,
+                foams: false,
             })
         };
         assert!(wades(liquid(true), 9.5, false));

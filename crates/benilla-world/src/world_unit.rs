@@ -15,13 +15,6 @@ use bevy::prelude::*;
 #[component(storage = "SparseSet")]
 pub struct ObjectHidden;
 
-/// A unit whose map entity was made with the flag `0x2000` (`0x781ac6`), under which it is given no
-/// liquid row's flags (`0x7a1c44`): its template's `type_flags` had `0x400000` as it was created
-/// (`0x743853`). It still finds the liquid itself, but no step of it splashes and it leaves no foam
-/// (`0x71cbbc`). A marker, not a [`WorldUnit`] field: it is a unit to every other reader.
-#[derive(Component)]
-pub struct NoLiquidFlags;
-
 /// A unit body the world can act on: it wades, takes ground shade, claims a WMO room and holds a
 /// rig palette slot. Every field is an engine fact; `benilla-protocol` is not a dependency here.
 #[derive(Component, Clone, Copy, Debug)]

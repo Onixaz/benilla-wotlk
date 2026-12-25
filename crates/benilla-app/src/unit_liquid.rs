@@ -1,12 +1,16 @@
 //! The liquid a unit stands in as its map entity records it (`0x7a1bc0`), for the readers that
-//! ask more than its depth: the step's sound, spray and splash and the death thud. The depths that
+//! ask more than its depth: the step's sound, spray and splash, the death thud and the foam, whose
+//! emitter lives in the world crate and is handed it ([`state_foam_waters`]). The depths that
 //! start a swim and its splash are over the feet, past every rule here, so they read the world's
 //! liquid directly.
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::LiquidKind;
 use benilla_world::liquid::{LiquidClaim, LiquidHit};
+use benilla_world::schedule::WorldStage;
+use benilla_world::water_fx::{FoamWater, FoamWaters, WaterFoamSet};
 use benilla_world::world_point::{Subject, WorldPoint};
+use benilla_world::world_unit::WorldUnit;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -24,6 +28,8 @@ pub(crate) struct UnitLiquid {
     pub(crate) surface: f32,
     /// A step splashes in it: the entity's flag `0x200`, which `0x77f220` answers.
     pub(crate) splashes: bool,
+    /// A unit foams in it: the flag `0x100`, which the same call answers.
+    pub(crate) foams: bool,
 }
 
 /// Where a unit stands for its liquid.
@@ -39,24 +45,24 @@ struct Stance {
     no_flags: bool,
 }
 
-/// The record of the `liquid` over a unit; `None` where it does not count.
+/// The record of the liquid over a unit, found at `hit`; `None` where it does not count.
 ///
 /// - A room's pool counts from the **bottom of the unit's box** up (`0x7a1a75`), which most models
 ///   have half a yard or more under their feet; any other liquid from the feet (`0x7a1c07`).
 /// - A building's pool, a room's or one outdoors (`0x7aebf2`), gives only water the leeway
 ///   (`0x7c846c`); the terrain's liquid has it in every kind (`0x7a093d`).
-/// - The splash flag (`0x7a1c41`-`0x7a1ccc`) also wants the surface over the feet, slime's strictly,
-///   and not over the top of the box. Magma's `LiquidType` row lacks the flag (`0x2`), and a unit
-///   with [`NoLiquidFlags`] is given none.
+/// - The splash and foam flags (`0x7a1c41`-`0x7a1ccc`) also want the surface over the feet, slime's
+///   strictly, and not over the top of the box. Magma's `LiquidType` row lacks the splash's (`0x2`),
+///   magma's and slime's the foam's (`0x1`), and a unit with [`NoLiquidFlags`] is given none.
 /// - The flags go by kind, as every `LiquidType` row's do. 12340 takes them from the row an area names
 ///   in the liquid's place, if it names one (`0x9905c0`); no area names one with other flags
 ///   (`liquid_type`'s `an_areas_own_liquid_has_the_flags_of_the_one_it_replaces`).
-fn record(liquid: Option<LiquidHit>, at: Stance) -> Option<UnitLiquid> {
+fn record(hit: LiquidHit, at: Stance) -> Option<UnitLiquid> {
     let LiquidHit {
         surface_z: surface,
         kind,
         pool,
-    } = liquid?;
+    } = hit;
     let water = !matches!(kind, LiquidKind::Magma | LiquidKind::Slime);
     let [bottom, top] = at.bounds.unwrap_or([at.z, f32::INFINITY]);
     let leeway = if water || !pool { SURFACE_EPS } else { 0.0 };
@@ -67,9 +73,11 @@ fn record(liquid: Option<LiquidHit>, at: Stance) -> Option<UnitLiquid> {
     } else {
         surface > at.z
     };
+    let flagged = !at.no_flags && over_feet && surface <= top;
     found.then_some(UnitLiquid {
         surface,
-        splashes: kind != LiquidKind::Magma && !at.no_flags && over_feet && surface <= top,
+        splashes: flagged && kind != LiquidKind::Magma,
+        foams: flagged && water,
     })
 }
 
@@ -93,7 +101,7 @@ impl UnitLiquids<'_, '_> {
         let (net, at, store, no_flags) = self.units.get(unit).ok()?;
         let who = Subject::Unit(unit);
         let wow = bevy_to_wow(at.translation());
-        let liquid = world.liquid_at(who, wow);
+        let liquid = world.liquid_at(who, wow)?;
         let stance = Stance {
             z: wow[2],
             bounds: self
@@ -111,6 +119,39 @@ impl UnitLiquids<'_, '_> {
         let (_, at, ..) = self.units.get(unit).ok()?;
         Some(self.of(world, unit)?.surface - at.translation().y)
     }
+}
+
+/// States every unit's liquid for its foam, which goes by this record too (`0x71cbbc`): our own, other
+/// players', creatures' and riders'. A mount has none of its own.
+fn state_foam_waters(
+    units: Query<(Entity, &WorldUnit)>,
+    liquids: UnitLiquids,
+    world: WorldPoint,
+    mut waters: ResMut<FoamWaters>,
+) {
+    waters.0.clear();
+    waters.0.extend(
+        units
+            .iter()
+            .filter(|(_, body)| body.wades)
+            .filter_map(|(unit, _)| {
+                let UnitLiquid { surface, foams, .. } = liquids.of(&world, unit)?;
+                Some((unit, FoamWater { surface, foams }))
+            }),
+    );
+}
+
+pub(crate) fn plugin(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        state_foam_waters
+            .in_set(WorldStage::Present)
+            // The foam's driver runs in the units' update (`0x71cba0` at `0x73dd0d`, from `0x79ab2f`),
+            // ahead of the keys that start the models' sounds (`0x79ac08`), so ahead of the pump that
+            // moves them. No emitter is a unit, so neither reads what the other writes.
+            .before(crate::sound::EmitterPump)
+            .before(WaterFoamSet),
+    );
 }
 
 #[cfg(test)]
@@ -143,7 +184,17 @@ mod tests {
             kind,
             pool,
         };
-        record(Some(hit), at).map(|l| l.splashes)
+        record(hit, at).map(|l| l.splashes)
+    }
+
+    /// Whether a unit foams in the same surface.
+    fn foams(surface: f32, kind: LiquidKind, at: Stance) -> Option<bool> {
+        let hit = LiquidHit {
+            surface_z: surface,
+            kind,
+            pool: at.indoors,
+        };
+        record(hit, at).map(|l| l.foams)
     }
 
     /// A unit's depth in the world's liquid, of every kind.
@@ -193,8 +244,6 @@ mod tests {
     /// the very feet water splashes and slime does not.
     #[test]
     fn a_surface_under_the_feet_is_under_dry_ground() {
-        assert_eq!(record(None, OUTDOORS), None);
-        assert_eq!(record(None, INDOORS), None);
         let unflagged = Stance {
             no_flags: true,
             ..OUTDOORS
@@ -204,6 +253,84 @@ mod tests {
         }
         assert_eq!(splashes(10.0, Still, OUTDOORS), Some(true));
         assert_eq!(splashes(10.0, Slime, OUTDOORS), Some(false));
+    }
+
+    /// A unit foams in water and ocean alone, from the feet to the top of its box, and not at all
+    /// without the liquid's flags. A liquid without foam is still found.
+    #[test]
+    fn only_water_foams_and_only_within_the_box() {
+        for stance in [OUTDOORS, INDOORS] {
+            for kind in [Still, Rapids, Ocean] {
+                assert_eq!(foams(9.995, kind, stance), Some(true), "{kind:?}");
+                assert_eq!(foams(13.0, kind, stance), Some(true), "{kind:?}");
+                assert_eq!(foams(13.1, kind, stance), Some(false), "over its box");
+            }
+            for kind in [Slime, Magma] {
+                assert_eq!(foams(10.5, kind, stance), Some(false), "{kind:?}");
+            }
+            let unflagged = Stance {
+                no_flags: true,
+                ..stance
+            };
+            assert_eq!(foams(10.5, Still, unflagged), Some(false));
+        }
+        assert_eq!(foams(9.5, Still, INDOORS), Some(false), "under the feet");
+        assert_eq!(foams(9.5, Still, OUTDOORS), None);
+    }
+
+    /// The foam is handed the record of every unit in a liquid: a creature's and a player's, one that
+    /// may not foam too. A chest in the water and a unit over it have none.
+    #[test]
+    fn the_foam_is_handed_each_units_record() {
+        use benilla_protocol::EntityKind;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        benilla_world::world_point::init_world_point_resources(&mut world);
+        benilla_world::world_point::lay_liquid_for_tests(&mut world, Still, 1.5);
+        world.init_resource::<FoamWaters>();
+        let mut spawn = |kind: EntityKind, y: f32| {
+            let net = NetEntity {
+                kind,
+                display_id: None,
+                scale: 1.0,
+            };
+            let body = WorldUnit {
+                wades: matches!(kind, EntityKind::Unit | EntityKind::Player),
+                character_light: true,
+                scale: 1.0,
+                height: 2.0,
+                bound: None,
+                link: None,
+                head_links: false,
+            };
+            world
+                .spawn((net, body, GlobalTransform::from_xyz(0.0, y, 0.0)))
+                .id()
+        };
+        let creature = spawn(EntityKind::Unit, 0.0);
+        let player = spawn(EntityKind::Player, 1.0);
+        let marked = spawn(EntityKind::Unit, 0.0);
+        spawn(EntityKind::GameObject, 0.0);
+        spawn(EntityKind::Unit, 2.0);
+        world.entity_mut(marked).insert(NoLiquidFlags);
+        // What an earlier frame left is gone.
+        let gone = world.spawn_empty().id();
+        let stale = FoamWater {
+            surface: 9.0,
+            foams: true,
+        };
+        world.resource_mut::<FoamWaters>().0.insert(gone, stale);
+
+        world.run_system_once(state_foam_waters).unwrap();
+        let waters = &world.resource::<FoamWaters>().0;
+        let water = |foams| FoamWater {
+            surface: 1.5,
+            foams,
+        };
+        assert_eq!(waters.len(), 3);
+        assert_eq!(waters.get(&creature), Some(&water(true)));
+        assert_eq!(waters.get(&player), Some(&water(true)));
+        assert_eq!(waters.get(&marked), Some(&water(false)));
     }
 
     /// At the very feet and just under them a building's pool outdoors counts for water alone; the
