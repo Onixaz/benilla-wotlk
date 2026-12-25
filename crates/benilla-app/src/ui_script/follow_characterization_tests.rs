@@ -146,6 +146,41 @@ fn a_followee_gone_ends_the_follow_at_the_tick() {
     );
 }
 
+/// A follow a listener arms while one ends goes with it: the tracking clear (`0x7272c0`) raises
+/// `AUTOFOLLOW_END` with the follow still armed (`0x727306`), so the arm inside it ends that one too
+/// (`0x727439`), and the clear then idles the cell (`0x7273c7`-`0x7273e5`).
+#[test]
+fn a_follow_armed_while_one_ends_goes_with_it() {
+    let Some(mut rig) = followable() else {
+        return;
+    };
+    call(
+        &mut rig,
+        "FollowUnit('Galas') \
+         local f, again = CreateFrame('Frame'), true \
+         f:RegisterEvent('AUTOFOLLOW_END') \
+         f:SetScript('OnEvent', function() if again then again = false FollowUnit('Galas') end end)",
+    );
+    let world = rig.app.world_mut();
+    super::live::with_live_world(world, |s| s.run("LOG = {}"))
+        .expect("a VM")
+        .expect("the log clears");
+    crate::player::mover_sync::end_auto_move(world);
+    assert_eq!(
+        world.resource::<crate::player::FollowState>().guid,
+        None,
+        "nothing is followed after the clear"
+    );
+    let log =
+        super::live::with_live_world(world, |s| s.eval::<String>("return table.concat(LOG, ',')"))
+            .expect("a VM")
+            .expect("the log");
+    assert_eq!(
+        log,
+        "AUTOFOLLOW_END:nil,AUTOFOLLOW_END:nil,AUTOFOLLOW_BEGIN:Galas"
+    );
+}
+
 /// A port's teardown idles an armed follow with no event (`0x6e71bf` -> `0x734b50`, `0x734c06`): the leave runs, the followee despawns and the next body enters, and `AUTOFOLLOW_END` never fires; a follow still armed would end at the despawn's tick.
 #[test]
 fn a_port_idles_an_armed_follow_with_no_end() {

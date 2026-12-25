@@ -59,12 +59,36 @@ pub(crate) fn follow_from_chat(commands: &mut Commands, name: String) {
     });
 }
 
-/// An armed follow's stop: `AUTOFOLLOW_END`, no arguments, raised with the `World` lent as the
-/// stopping step's body returns.
+/// The cancel an auto-move's arm makes of an armed follow (`0x727400`): `AUTOFOLLOW_END`, no arguments
+/// (`0x727439`), raised with the `World` lent as the arming step's commands apply.
 pub(crate) fn announce_end(commands: &mut Commands) {
     commands.queue(|world: &mut World| {
         crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
     });
+}
+
+/// The tracking clear's end of an armed follow (`0x7272c0`): `AUTOFOLLOW_END`, no arguments, with the
+/// follow still armed (`0x727306`), then the one auto-move cell's clear (`0x7273c7`-`0x7273e5`), which
+/// takes with it a walk a listener armed. Whether a follow was armed.
+pub(crate) fn end_follow(world: &mut World) -> bool {
+    let armed = world
+        .get_resource::<crate::player::FollowState>()
+        .is_some_and(|f| f.guid.is_some());
+    if armed {
+        crate::ui_script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
+        clear_auto_move(world);
+    }
+    armed
+}
+
+/// The auto-move cell idle, whatever it held, with no event.
+fn clear_auto_move(world: &mut World) {
+    if let Some(mut follow) = world.get_resource_mut::<crate::player::FollowState>() {
+        follow.stop();
+    }
+    if let Some(mut approach) = world.get_resource_mut::<crate::player::Approach>() {
+        approach.stop();
+    }
 }
 
 /// The UI shutdown's tracking clear with its stop leg on the active player (`0x528f00` -> `0x7272c0(0, 1)` at `0x528fdf`), ahead of the world leave and `PLAYER_LOGOUT`; it acts only while that player is the mover (`0x7272ce`).
@@ -82,19 +106,15 @@ pub(crate) fn cancel_at_shutdown(world: &mut World) {
 
 /// The active mover's destructor (`0x734b50`): the auto-move state goes idle with no event (`0x734c06`), so a follow armed across a worldport's teardown ends silently.
 pub(crate) fn clear_at_destroy(world: &mut World) {
-    if let Some(mut follow) = world.get_resource_mut::<crate::player::FollowState>() {
-        follow.stop();
-    }
-    if let Some(mut approach) = world.get_resource_mut::<crate::player::Approach>() {
-        approach.stop();
-    }
+    clear_auto_move(world);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The shutdown's clear raises `END` once, with the `World` lent and the follow cleared.
+    /// The shutdown's clear raises `END` once, with the `World` lent and the follow still armed
+    /// (`0x727306` ahead of `0x7273c7`).
     #[test]
     fn a_stop_raises_end_once_with_the_world_lent() {
         let mut world = World::new();
@@ -131,6 +151,7 @@ mod tests {
             .non_send_resource::<benilla_ui::script::UiScript>()
             .eval("return table.concat(SEEN, '|')")
             .unwrap();
-        assert_eq!(seen, "AUTOFOLLOW_END:nil:nil", "once, after the clear");
+        assert_eq!(seen, "AUTOFOLLOW_END:nil:42", "once, ahead of the clear");
+        assert_eq!(world.resource::<crate::player::FollowState>().guid, None);
     }
 }
