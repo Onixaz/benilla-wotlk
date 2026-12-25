@@ -849,6 +849,20 @@ pub(super) fn is_precast_anim(behavior: u16) -> bool {
     matches!(behavior, 51 | 52)
 }
 
+/// Whether the key bone's `torso` goes down to bone 0 in place of the unsplit `request`: a melee or a
+/// Ready anim for a Ready idle or Stand (`0x739020`-`0x739038`), a cast or a precast for those and a
+/// precast (`0x73903a`-`0x739061`).
+pub(super) fn goes_down(
+    torso: u16,
+    request: u16,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+) -> bool {
+    let (on, asked) = (behavior_of(torso, catalog), behavior_of(request, catalog));
+    let idles = request == STAND || is_ready_anim(asked);
+    (is_combat_anim(on) || is_ready_anim(on)) && idles
+        || (is_cast_anim(on) || is_precast_anim(on)) && (idles || is_precast_anim(asked))
+}
+
 /// The state-emote resolver's verdict: the row's `AnimID` for the unit's `UNIT_NPC_EMOTESTATE`,
 /// `None` when it passes over. A state with no row passes over, a row whose `AnimID` is 0 claims
 /// the base for Stand (stores `row+8` as it is), and the current interact NPC passes over a row

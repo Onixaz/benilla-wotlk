@@ -19,7 +19,7 @@ use super::play::{
     kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
     play_clip, play_requested, roll_loop, HoldEnd,
 };
-use super::{set_sheath, transplant_up, unset_key_bone};
+use super::{set_sheath, transplant_down, transplant_up, unset_key_bone};
 
 /// The per-frame facts the mode machine reads, computed by [`super::drive_animations`] first.
 #[derive(Clone, Copy)]
@@ -53,6 +53,8 @@ pub(super) struct Frame<'a> {
     pub(super) engaged: bool,
     /// Whether the fall stage claims the pick (`0x7245a5`, `0x723350`).
     pub(super) falls: bool,
+    /// The split test's inputs (`0x723e30`).
+    pub(super) split: select::SplitState,
     /// Whether the cast hold is a precast's and not a channel's.
     pub(super) precast: bool,
     /// Another unit's raw loot flag; our own session re-picks by its stamps alone.
@@ -438,6 +440,7 @@ pub(super) fn run(
         looting,
         engaged,
         falls,
+        split,
         loot_flag: _,
         precast: _,
         kit_stands,
@@ -1079,6 +1082,44 @@ pub(super) fn run(
                 }
                 return;
             }
+            // The combat stage hands the parked swing back (`0x71e124`) over a live one on the torso:
+            // an event's play parks it again and returns, the base as it is (`0x7387d1`-`0x73880c`); the
+            // base's own end, its bit `0x20` clear (`0x7387af`), plays it on the base (`0x738c92`).
+            let torso_swing = drv
+                .overlay
+                .filter(|ov| select::is_combat_anim(ov.id))
+                .and_then(|ov| player.animation_mut(ov.node))
+                .filter(|a| !a.is_finished());
+            let parked_swing = drv
+                .deferred
+                .filter(|_| parked && !claimed && !mounted && seat_pose.is_none());
+            if let Some((swing, active)) = parked_swing.zip(torso_swing) {
+                if drv.gait.is_some() && asked {
+                    active.set_speed(2.0);
+                } else if !drv.arm.refuses(swing, catalog) {
+                    drv.deferred = None;
+                    play(
+                        &mut drv.arm,
+                        tr,
+                        player,
+                        anims,
+                        swing,
+                        base(swing),
+                        false,
+                        relaxed,
+                        1.0,
+                        catalog,
+                        rng,
+                        &mut drv.loop_window,
+                    );
+                    drv.mode = Mode::Swing {
+                        id: swing,
+                        under: None,
+                    };
+                    drv.gait = None;
+                }
+                return;
+            }
             // The hold's, the Ready idle's and the ranged idle's picks are ahead of a way down
             // (`0x7245e2`, `0x7245f7`, `0x72461b`, then `0x72462b`).
             let outranked = (prev_stand == 0 || drv.gait.is_some())
@@ -1302,6 +1343,30 @@ pub(super) fn run(
                     None => cands,
                 };
                 let target = cands[0];
+                // Where the pick is the base's (`0x723e30`), a torso's anim may go down in its place.
+                let unsplit = !mounted
+                    && !split.seated_lower
+                    && !drv.arm.whole_body()
+                    && !drv.arm.refuses(raw, catalog)
+                    && select::route_oneshot(target, select::behavior_of(target, catalog), &split)
+                        == select::OneShotRoute::FullBody;
+                if unsplit && transplant_down(drv, player, tr, anims, catalog, target, f.special) {
+                    drv.deferred = None; // `0x738817`
+                    return;
+                }
+                // So does the torso's own hold, a loop, for the same hold (`0x739049`).
+                let hold_down = drv
+                    .overlay
+                    .filter(|ov| {
+                        unsplit
+                            && ov.looping
+                            && ov.id == target
+                            && select::goes_down(ov.id, target, catalog)
+                    })
+                    .and_then(|ov| {
+                        let c = anims.clips.iter().find(|c| c.upper_node == Some(ov.node))?;
+                        Some((c, player.animation(ov.node)?.seek_time()))
+                    });
                 // Each candidate in priority order, through the model's baked fallback first.
                 let clip = cands.iter().find_map(|&id| {
                     let dir = resolved(anims, id, catalog);
@@ -1323,7 +1388,10 @@ pub(super) fn run(
                     // random stream; it picks on release.
                     if mount_attach && target == mount_anim || !drv.arm.refuses(raw, catalog) {
                         // Variation (when relaxed) and budget, the watchdog window.
-                        let (c, budget) = roll_loop(anims, c, relaxed, catalog, rng);
+                        let (c, budget) = match hold_down {
+                            Some((c, _)) => (c, rng.replay_count(c.replay)),
+                            None => roll_loop(anims, c, relaxed, catalog, rng),
+                        };
                         if traced && benilla_assets::trace::enabled() {
                             // Every fresh gait play, same-clip replays included.
                             benilla_assets::trace::line(
@@ -1360,6 +1428,12 @@ pub(super) fn run(
                         let rate = drv.gait_rate;
                         play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog);
                         apply_direction(player, c, dir, rate);
+                        if let Some((active, at)) = player
+                            .animation_mut(c.node)
+                            .zip(hold_down.map(|(_, at)| at))
+                        {
+                            active.seek_to(at);
+                        }
                         drv.gait = Some(target);
                     }
                 } else {

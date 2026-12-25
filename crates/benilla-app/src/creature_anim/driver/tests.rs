@@ -11930,7 +11930,8 @@ fn a_kits_stand_moves_a_torso_cast_down_to_the_base() {
     let player = e.get::<AnimationPlayer>().unwrap();
     let at = player.animation(node.unwrap()).unwrap().seek_time();
     assert!(id == 54 && at > 0.4, "the cast at {at}");
-    assert!(driver(&app, unit).overlay.is_none());
+    // The torso plays on beside it (`0x73908f`, `0x73804b`).
+    assert!(driver(&app, unit).overlay.is_some_and(|ov| ov.id == 54));
 }
 
 /// A passenger whose seat has a lower anim keeps it under a kit's Stand (`0x738ee2`).

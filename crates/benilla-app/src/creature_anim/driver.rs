@@ -310,9 +310,10 @@ fn transplant_up(
     true
 }
 
-/// Stand asked for over a live cast or combat clip on the key bone: that clip moves down to bone 0,
-/// at its id, rate and elapsed position, and the key bone is let go (`0x739067`-`0x739096`), so
-/// Stand itself is not played. `false` when the key bone holds no such clip.
+/// `request` asked of bone 0 over a live one-shot on the key bone that goes down for it
+/// ([`select::goes_down`]): bone 0 takes that one-shot at its id, rate and elapsed position
+/// (`0x739067`-`0x73909d`) and `request` is not played. The key bone plays on beside it, as the -1 put
+/// in its slot arms nothing (`0x73908f`, `0x73804b`). `false` when the key bone holds no such clip.
 #[allow(clippy::too_many_arguments)]
 fn transplant_down(
     drv: &mut AnimDriver,
@@ -320,11 +321,12 @@ fn transplant_down(
     tr: &mut AnimationTransitions,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
+    request: u16,
     under: Option<select::Special>,
 ) -> bool {
     let Some(ov) = drv
         .overlay
-        .filter(|ov| !ov.looping && (select::is_cast_anim(ov.id) || select::is_combat_anim(ov.id)))
+        .filter(|ov| !ov.looping && select::goes_down(ov.id, request, catalog))
     else {
         return false;
     };
@@ -338,12 +340,23 @@ fn transplant_down(
     let Some(c) = anims.clips.iter().find(|c| c.upper_node == Some(ov.node)) else {
         return false;
     };
-    let once = bevy::animation::RepeatAnimation::Never;
-    play_clip(&mut drv.arm, tr, player, c, ov.id, once, speed, catalog);
-    if let Some(active) = player.animation_mut(c.node) {
-        active.seek_to(seek);
+    // The anim already on bone 0 runs on and takes the rate alone (`0x738000`-`0x73803a`).
+    let running = tr.get_main_animation().filter(|&n| {
+        player.animation(n).is_some_and(|a| !a.is_finished())
+            && anims
+                .clips
+                .iter()
+                .any(|b| b.node == n && b.anim_id == c.anim_id)
+    });
+    if let Some(active) = running.and_then(|n| player.animation_mut(n)) {
+        active.set_speed(speed);
+    } else {
+        let once = bevy::animation::RepeatAnimation::Never;
+        play_clip(&mut drv.arm, tr, player, c, ov.id, once, speed, catalog);
+        if let Some(active) = player.animation_mut(c.node) {
+            active.seek_to(seek);
+        }
     }
-    unset_key_bone(drv, player);
     drv.mode = Mode::Swing { id: ov.id, under };
     drv.gait = None;
     true
@@ -1946,19 +1959,6 @@ fn drive_unit(
                 base_seq = None;
                 cut = true;
                 over_at_pick = drv.start_over;
-                // Standing, a torso's cast or melee anim went down to the base at the stop
-                // (`0x73902b`-`0x739096`), and this pick cuts it.
-                let stands = mv.stand_state == 0 && !mounted && !split.seated_lower;
-                if stands
-                    && !falls
-                    && !mv.flags.intersects(move_flags::SPLIT_MOVE)
-                    && drv.overlay.is_some_and(|ov| {
-                        !ov.looping
-                            && (select::is_cast_anim(ov.id) || select::is_combat_anim(ov.id))
-                    })
-                {
-                    retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
-                }
                 if let Mode::Swing { id, .. } = drv.mode {
                     // A gait over a melee or cast clip lifts it to the torso (`0x738c77`).
                     if !falls && moving && select::gait_is_locomotion(&mv, walk) {
@@ -2052,18 +2052,14 @@ fn drive_unit(
                         && route_oneshot(dir.id, behavior, &split) == OneShotRoute::Masked)
         };
         // Stand never takes the key bone: split, it goes to bone 0 under it (`0x738c1f`), where a
-        // seat's own anim replaces it (`0x738ee2`); else a live key-bone clip replaces it.
+        // seat's own anim replaces it (`0x738ee2`); else the key bone's clip goes down in its place, as in
+        // a Ready idle's and, over a cast, a precast's (`0x73902b`, `0x739049`).
         if id == STAND && split.seated_lower {
             continue;
         }
-        // So does a precast over a torso's cast (`0x739049`).
-        let lowers = id == STAND
-            || !mounted
-                && select::is_precast_anim(behavior)
-                && drv.overlay.is_some_and(|ov| select::is_cast_anim(ov.id));
-        if lowers
-            && !masked
-            && transplant_down(&mut drv, &mut player, &mut tr, anims, catalog, special)
+        if !masked
+            && !mounted
+            && transplant_down(&mut drv, &mut player, &mut tr, anims, catalog, id, special)
         {
             base_played = true;
             continue;
@@ -2569,6 +2565,7 @@ fn drive_unit(
         mount_body: mount_body.is_some(),
         engaged,
         falls: falls && !casting_over_movement,
+        split,
         touchdown: touchdown && !no_landing,
         arc_start,
         replayed,
@@ -2843,7 +2840,8 @@ fn drive_unit(
             .is_some_and(|ov| ov.looping && (!held(ov.id) || on_base(&drv, ov.id)))
             && !drv.arm.closed()
         {
-            // The hold ended (`0x7fecd8`) or the base took it (`0x739096`).
+            // The hold ended (`0x7fecd8`), or the base took it at its time (`0x739083`), the same pose
+            // the torso's own pass end leaves to the base (`0x737dbf`).
             retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
         }
         let splits = mv.flags.intersects(move_flags::SPLIT_CAST_MOVE)

@@ -306,6 +306,16 @@ impl Rig {
         self.app.update();
     }
 
+    /// Reads or writes the torso's clip, which stands still on this rig's clock.
+    fn torso_clip(&mut self, f: impl FnOnce(&mut bevy::animation::ActiveAnimation)) {
+        let node = self.drv().overlay.unwrap().node;
+        let mut e = self.app.world_mut().entity_mut(self.unit);
+        f(e.get_mut::<AnimationPlayer>()
+            .unwrap()
+            .animation_mut(node)
+            .unwrap());
+    }
+
     /// The torso's anim plays out.
     fn end_torso(&mut self) {
         let node = self.drv().overlay.unwrap().node;
@@ -2642,7 +2652,7 @@ fn a_precast_obeys_the_lock_and_the_arrival_order() {
 }
 
 /// A standing caster's hold goes to its torso as it runs off (`0x738c77`), and comes back to the base
-/// as it stops (`0x739067`).
+/// as it stops, at its time (`0x739067`-`0x739083`).
 #[test]
 fn a_hold_follows_its_caster_between_the_base_and_the_torso() {
     let mut rig = Rig::new();
@@ -2650,9 +2660,120 @@ fn a_hold_follows_its_caster_between_the_base_and_the_torso() {
     rig.moves(move_flags::FORWARD);
     rig.app.update();
     assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(HOLD)));
+    rig.torso_clip(|a| {
+        a.seek_to(0.6);
+    });
     rig.moves(MoveFlags::empty());
     rig.app.update();
     assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
+    assert!(base_time(&rig) >= 0.6, "from {}", base_time(&rig));
+}
+
+/// A runner's stop is a re-pick whose Stand or Ready idle takes the torso's cast or swing down to the
+/// base at its time (`0x73901d`-`0x73909d`); the torso plays on beside it, as -1 arms nothing there
+/// (`0x73804b`), so a later re-pick finds it again and cuts neither, and the end of both picks the
+/// idle. Any other anim stays on the torso over the idle (`0x738c92`).
+#[test]
+fn a_stop_takes_a_torsos_cast_or_swing_down_to_the_base() {
+    for (kit, engaged, down) in [
+        (CAST, false, true),
+        (RELEASE, false, true),
+        (MELEE, false, true),
+        (MELEE, true, true),
+        (CAST, true, true),
+        (WAVE, false, false),
+        (WAVE, true, false),
+    ] {
+        let told = format!("{kit}, engaged {engaged}");
+        let idle = if engaged { READY } else { STAND };
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        rig.moves(move_flags::FORWARD);
+        rig.play(kit);
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(kit)), "{told}");
+        if engaged {
+            rig.insert(Engaged(0));
+        }
+        rig.torso_clip(|a| {
+            a.seek_to(0.4);
+        });
+        rig.moves(MoveFlags::empty());
+        rig.app.update();
+        let want = if down { kit } else { idle };
+        assert_eq!((rig.base(), rig.torso()), (Some(want), Some(kit)), "{told}");
+        if !down {
+            continue;
+        }
+        let at = base_time(&rig);
+        assert!((0.4..0.6).contains(&at), "{told}: at {at}");
+        rig.run(200);
+        rig.packet(ALWAYS, ());
+        rig.app.update();
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(kit), Some(kit)), "{told}");
+        assert!(base_time(&rig) > at, "{told}: from its start");
+        // The run again leaves the torso's alone (`0x738c77`).
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(kit)), "{told}");
+        rig.moves(MoveFlags::empty());
+        rig.app.update();
+        assert_eq!(rig.base(), Some(kit), "{told}");
+        rig.stop_base();
+        rig.end_torso();
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(idle), None), "{told}");
+    }
+}
+
+/// A precast over a torso's cast takes that cast down (`0x739049`), and the hold follows its end; over
+/// a torso's swing it has the base itself (`0x738c92`).
+#[test]
+fn a_precast_after_a_stop_waits_for_the_torsos_cast() {
+    for (kit, want) in [(CAST, CAST), (MELEE, HOLD)] {
+        let mut rig = Rig::new();
+        rig.moves(move_flags::FORWARD);
+        rig.play(kit);
+        rig.moves(MoveFlags::empty());
+        rig.app.update();
+        rig.casts(hold(HOLD));
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(want), Some(kit)), "{kit}");
+        rig.stop_base();
+        rig.end_torso();
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None), "{kit}");
+    }
+}
+
+/// A stop over a torso's swing with another parked picks the parked one (`0x71e124`), which parks
+/// again at the double rate and leaves the base its run (`0x7387d1`-`0x73880c`); the run's own end
+/// plays it on the base (`0x7387af`, `0x738c92`).
+#[test]
+fn a_stop_under_a_parked_swing_leaves_the_run_to_its_end() {
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.moves(move_flags::FORWARD);
+    rig.insert(Engaged(0));
+    rig.play(MELEE);
+    rig.play(16);
+    assert_eq!(rig.drv().deferred, Some(16));
+    rig.torso_clip(|a| {
+        a.set_speed(1.0);
+    });
+    rig.moves(MoveFlags::empty());
+    rig.app.update();
+    assert_eq!((rig.base(), rig.torso()), (Some(RUN), Some(MELEE)));
+    assert_eq!(rig.drv().deferred, Some(16));
+    let mut speed = 0.0;
+    rig.torso_clip(|a| speed = a.speed());
+    assert_eq!(speed, 2.0);
+    for _ in 0..80 {
+        if rig.base() != Some(RUN) {
+            break;
+        }
+        advance(&mut rig.app, 50);
+    }
+    assert_eq!((rig.base(), rig.torso()), (Some(16), Some(MELEE)));
+    assert_eq!(rig.drv().deferred, None);
 }
 
 /// A channel's kit only re-picks (`0x73b34b`): the movement and the fall are ahead of its hold
