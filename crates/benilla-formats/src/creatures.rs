@@ -180,6 +180,32 @@ impl CreatureCatalog {
         catalog
     }
 
+    /// One display per `(display id, Flags, FootprintTextureID, shake id)`: a yard square of print,
+    /// and the shake for a step and for the death thud alike.
+    pub fn from_footfalls(rows: impl IntoIterator<Item = (u32, u32, i32, u32)>) -> Self {
+        let mut catalog = Self::default();
+        for (id, flags, footprint_texture, shake) in rows {
+            let model = ModelRow {
+                scale: 1.0,
+                flags,
+                footprint_texture,
+                footprint_length: 36.0,
+                footprint_width: 36.0,
+                footstep_shake: shake,
+                death_thud_shake: shake,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                scale: 1.0,
+                ..Default::default()
+            };
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
     /// A display's own `creatureModelScale`, the mount scale law: a mounted unit's true scale takes
     /// the mount display's column alone (`0x73d5d0`), without its `modelScale`.
     pub fn display_scale(&self, display_id: u32) -> Option<f32> {
@@ -382,6 +408,15 @@ impl CreatureCatalog {
             .get(&display_id)
             .and_then(|row| self.models.get(&row.model_id))
             .is_some_and(|m| m.flags & 0x10 != 0)
+    }
+
+    /// Whether a unit of this display leaves footprints at all: `CreatureModelData.Flags & 0x20`
+    /// forbids it, on a mount too (`0x723b14`).
+    pub fn may_leave_footprints(&self, display_id: u32) -> bool {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .is_none_or(|m| m.flags & 0x20 == 0)
     }
 
     /// A display's footprint decal, fields 6..=8, in yards (inches × 1/36); `None` for a `−1`

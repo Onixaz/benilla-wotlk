@@ -27,9 +27,7 @@ mod seed;
 
 use fog::select_wmo_fog;
 pub use fog::{CameraWmoFog, WmoFogTarget};
-pub(crate) use interior::{
-    column_in_collision_bounds, surface_terrain_sample, WmoAreas, POSITION_PROBE_LIFT,
-};
+pub(crate) use interior::{column_in_collision_bounds, WmoAreas, POSITION_PROBE_LIFT};
 pub use interior::{
     indoor_verdict_among, indoor_verdict_at, indoors_at, terrain_z_local, verdict_buildings,
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
@@ -43,14 +41,15 @@ pub use interior::{
 };
 use probe::TraceLog;
 pub use probe::WmoCullProbe;
-use seed::dominant_axes;
 pub(crate) use seed::down_ray_claim;
 pub use seed::{down_ray_seeds, floor_z_at, standing_group, DownRaySeeds};
+use seed::{viewer_hit, ViewerHit};
 
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::view::WorldCamera;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoGroupNav, WmoModel, WmoPortalInfo};
+use benilla_movement::portal::holds as outline_holds;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::Projection;
 use bevy::math::{Affine3A, Vec4};
@@ -79,12 +78,6 @@ const W_CLAMP_BAND: f32 = 0.001;
 const W_CLAMP_SUB: f32 = 1.0e-5;
 /// Minimum NDC extent of a narrowed rect (`0.001`); a collapse kills the branch.
 const RECT_EPS: f32 = 0.001;
-/// Near-parallel threshold on the ray-plane denominator (`0.0001`): below it the down-ray crosses a
-/// portal only through the snap.
-const PORTAL_NEAR_PARALLEL: f32 = 1.0e-4;
-/// The snap window (yd) for a near-parallel portal (the `0.1` pushed): a vertical doorway counts as
-/// crossed only while the eye is this close to its plane.
-const PORTAL_PLANE_SNAP: f32 = 0.1;
 /// Nearest-crossing accept eps for the portal leg, in yards: a portal crossing this close below
 /// the nearest face hit still wins, so a floor-hole portal flips the room. The room search
 /// (`0x7d59b0`) compares hit fractions of the 1760 yd ray (`portal - face < 0.0001`), so the
@@ -155,6 +148,14 @@ impl SortPortalView {
     pub fn cull_runs(&self) -> bool {
         !self.inside || self.view_depth >= 0.0
     }
+
+    /// The rect in NDC while it narrows the cull; `None` outdoors, with no portal view, or
+    /// collapsed to no area.
+    pub(crate) fn narrowed(&self) -> Option<Rect> {
+        let [x0, y0, x1, y1] = self.rect;
+        (self.inside && self.cull_runs() && x1 > x0 && y1 > y0)
+            .then(|| [x0, y0, x1, y1].map(|v| v * 2.0 - 1.0))
+    }
 }
 
 /// Tag on every portal-culled WMO piece (a group submesh, a group's MLIQ surface, a MODD prop): its
@@ -210,10 +211,22 @@ pub struct WmoPortalInstance {
     /// group is under liquid, at every z. Baked at spawn; empty on a placement spawned before its
     /// model resolved.
     pub flooded: Vec<Option<benilla_formats::LiquidKind>>,
-    /// Each view the portal walk carried into a group this frame, by absolute group index: the
+    /// Each view the portal walk carried into a group this frame, in visit order: the
     /// portal-clipped frustum chain the room walk tests a group's objects against (`0x793270`,
     /// followed through `[edi+0xf8]` at `0x7932fb`). Empty until a flood narrows the building.
-    pub views: Vec<(u16, Frustum)>,
+    pub views: Vec<RoomView>,
+}
+
+/// One view the portal walk carried into a group.
+#[derive(Clone, Copy, Debug)]
+pub struct RoomView {
+    /// The absolute index of the group visited.
+    pub group: u16,
+    /// The exterior group whose walk came here (`0x79a160` -> `0x7b3a10` -> `0x7ad350`), a visit
+    /// only when that group is culled in; `None` for the walk from the viewer's own groups.
+    pub root: Option<u16>,
+    /// The view, clipped to the portals behind it.
+    pub frustum: Frustum,
 }
 
 impl WmoPortalInstance {
@@ -235,6 +248,14 @@ pub struct WmoPlacementId(pub u32);
 /// A WMO placement's place in the map object defs' prepare order (`0x7bf120` tail-links defs at `0x7bf1a5`, `0x7b6110` walks them at `0x7b6135`; `0x792ad0` at `0x7b6412` tail-links exterior groups into buckets).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WmoPlacementOrder(pub u32);
+
+/// A WMO placement a transform update has placed (def flag `0x400`, set by `0x7b64f0` from
+/// `0x7b66e0` and `0x7b67b0`): a lift, a ship or a trapdoor, never a map placement. The viewer's
+/// locate keeps it a slot of its own (`0x7d59b0`), and its exterior groups wait on a list of their
+/// own for the render to bucket or cull (`0x792ad0`, `0x792bd0`, `0x799f80`). Touched when the
+/// placement moves.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WmoMovedPlacement;
 
 /// One WMO room: a placement's instance entity and an absolute group index in it, the client's
 /// containing placed map object for the camera, with the group its containing-group set carries. It
@@ -263,6 +284,9 @@ pub struct InteriorClaim {
     /// A group with any of `0x148` is in the placement's PVS: the weather flag, so rain shows
     /// through a doorway the camera can see.
     pub(crate) exterior_visible: bool,
+    /// The moved placement ([`WmoMovedPlacement`]) the eye is in as well (`0xcd87a0`), whose rooms
+    /// the render walks ahead of this one's (`0x79a99e`).
+    pub moved: Option<Entity>,
 }
 
 /// Ordering handle so the `Visibility` authority runs after this frame's PVS.
@@ -338,13 +362,88 @@ pub fn floods(model: &WmoModel) -> bool {
             .any(|g| g.flags & (EXTERIOR | CALLBACK_PASS) == 0)
 }
 
+/// The placements the eye stands in, by the viewer's locate (`0x7d59b0`): each with its portal
+/// walk's seeds.
+#[derive(Clone, Copy, Default)]
+struct ViewerPlacements {
+    /// The viewer's placement (`0xcd87a4`), a moved one when no map placement holds the eye.
+    viewer: Option<(Entity, DownRaySeeds)>,
+    /// The moved placement beside it (`0xcd87a0`).
+    moved: Option<(Entity, DownRaySeeds)>,
+}
+
+impl ViewerPlacements {
+    /// Picks each slot's nearest crossing, an exterior group's leaving its slot empty. `hits` are
+    /// each placement's own nearest and whether it is a moved one, in the defs' prepare order.
+    fn of(hits: &[(Entity, bool, ViewerHit)]) -> Self {
+        let slot = |moved: bool| {
+            let mut nearest: Option<&(Entity, bool, ViewerHit)> = None;
+            for hit in hits.iter().filter(|h| h.1 == moved) {
+                if hit.2.takes(nearest.map(|n| n.2.depth)) {
+                    nearest = Some(hit);
+                }
+            }
+            nearest.filter(|n| !n.2.exterior).map(|n| (n.0, n.2.seeds))
+        };
+        match (slot(false), slot(true)) {
+            (None, moved) => Self {
+                viewer: moved,
+                moved: None,
+            },
+            (viewer, moved) => Self { viewer, moved },
+        }
+    }
+
+    /// The placement's own walk's seeds, none for one the eye is outside of.
+    fn seeds(&self, placement: Entity) -> DownRaySeeds {
+        [self.viewer, self.moved]
+            .into_iter()
+            .flatten()
+            .find(|(e, _)| *e == placement)
+            .map_or_else(DownRaySeeds::default, |(_, seeds)| seeds)
+    }
+}
+
+/// The viewer's locate's inputs and hits, kept across frames for their storage.
+#[derive(Default)]
+pub(crate) struct Locate {
+    placements: Vec<Located>,
+    hits: Vec<(Entity, bool, ViewerHit)>,
+}
+
+/// One placement as the locate reads it.
+struct Located {
+    entity: Entity,
+    order: u32,
+    moved: bool,
+    /// The eye in model space (WoW axes): the down-ray origin and the front-side test point.
+    eye: [f32; 3],
+    /// The terrain height under the eye, in model space.
+    terrain: Option<f32>,
+}
+
+/// What a placement's exterior groups' walks carry in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ExteriorRoots {
+    /// The exterior windows of the placement's own walk, the viewer's.
+    Windows,
+    /// One rect: the sort-table cull's, or the full screen a moved placement's take
+    /// (`0x799f80`).
+    Rect(Rect),
+}
+
 /// Recompute each resident WMO's per-group visible set from the camera; a model the
 /// flood cannot narrow ([`floods`]) stays all-visible.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn compute_wmo_pvs(
     wmos: Res<Assets<WmoModel>>,
     cam: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    mut instances: Query<(Entity, &mut WmoPortalInstance)>,
+    mut instances: Query<(
+        Entity,
+        &mut WmoPortalInstance,
+        Option<&WmoPlacementOrder>,
+        Option<Ref<WmoMovedPlacement>>,
+    )>,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     mut probe: ResMut<WmoCullProbe>,
@@ -353,7 +452,8 @@ pub(crate) fn compute_wmo_pvs(
     mut camera_windows: ResMut<ExteriorWindows>,
     mut sort_portal: ResMut<SortPortalView>,
     mut wmo_events: MessageReader<AssetEvent<WmoModel>>,
-    mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize)>>,
+    mut last_pvs: Local<Option<(bevy::math::Affine3A, Mat4, usize, usize)>>,
+    mut locate: Local<Locate>,
 ) {
     // No world camera yet: keep last frame's sets, all visible.
     let Some((cam_t, proj)) = cam.iter().next() else {
@@ -363,11 +463,17 @@ pub(crate) fn compute_wmo_pvs(
     let wmo_changed = wmo_events
         .read()
         .any(|e| matches!(e, AssetEvent::Added { .. } | AssetEvent::Modified { .. }));
-    let any_added = instances.iter_mut().any(|(_, inst)| inst.is_added());
+    let mut any_added = false;
+    let mut moved_placements = 0;
+    for (_, inst, _, moved) in &mut instances {
+        any_added |= inst.is_added() || moved.as_ref().is_some_and(|m| m.is_changed());
+        moved_placements += usize::from(moved.is_some());
+    }
     let pvs_key = (
         cam_t.affine(),
         proj.get_clip_from_view(),
         instances.iter().len(),
+        moved_placements,
     );
     if dump_to.is_none()
         && !wmo_changed
@@ -398,8 +504,37 @@ pub(crate) fn compute_wmo_pvs(
         format!("eye world: {eye_world:?}\nforward: {fwd:?} fovy {fovy:.4} aspect {aspect:.4}\n")
     });
 
-    // The fog target and the claim come from the flood's own seed; the first placement whose seed
-    // claims a non-exterior group wins both.
+    // The viewer's locate, over every placement in the defs' order (`0x7d59b0`).
+    let Locate { placements, hits } = &mut *locate;
+    placements.clear();
+    hits.clear();
+    placements.extend(instances.iter().map(|(entity, inst, order, moved)| {
+        let local_from_world = inst.world_from_local.inverse();
+        Located {
+            entity,
+            order: order.map_or(0, |o| o.0),
+            moved: moved.is_some(),
+            eye: bevy_to_wow(local_from_world.transform_point3(eye_world)),
+            terrain: terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z)),
+        }
+    }));
+    placements.sort_by_key(|at| at.order);
+    for at in placements.iter() {
+        let model = instances
+            .get(at.entity)
+            .ok()
+            .and_then(|(_, inst, ..)| wmos.get(&inst.handle));
+        if let Some(hit) = model.and_then(|model| viewer_hit(model, at.eye, at.terrain)) {
+            hits.push((at.entity, at.moved, hit));
+        }
+    }
+    let within = ViewerPlacements::of(hits);
+    let viewer = within.viewer.map(|(entity, _)| entity);
+    // The viewer's walk runs first: its portal view is the rect the others' exterior groups are
+    // culled in (`0x79aa56`).
+    placements.sort_by_key(|at| Some(at.entity) != viewer);
+
+    // The fog target and the claim are the viewer's placement's.
     let mut fog_target: Option<WmoFogTarget> = None;
     let mut claim: Option<InteriorClaim> = None;
     // `None` is the driver's outside leg: no containing map object, one full-screen walk.
@@ -407,7 +542,11 @@ pub(crate) fn compute_wmo_pvs(
     // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
     // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
-    for (entity, mut inst) in &mut instances {
+    for at in placements.iter() {
+        let entity = at.entity;
+        let Ok((_, mut inst, ..)) = instances.get_mut(entity) else {
+            continue;
+        };
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
@@ -433,23 +572,31 @@ pub(crate) fn compute_wmo_pvs(
             continue;
         }
         let world_from_local = inst.world_from_local;
-        // The eye in model space (WoW axes): the down-ray origin and the front-side test point.
-        let local_from_world = world_from_local.inverse();
-        let eye_local = bevy_to_wow(local_from_world.transform_point3(eye_world));
-        let terrain_local = terrain.map(|z| terrain_z_local(&local_from_world, eye_world, z));
-        // One flood with every recorder attached: the dump must never change the answer it records.
-        let mut tap = SeedTap::default();
+        let (eye_local, terrain_local) = (at.eye, at.terrain);
+        let seeds = within.seeds(entity);
+        let roots = if at.moved {
+            ExteriorRoots::Rect(FULL_SCREEN)
+        } else if Some(entity) == viewer {
+            ExteriorRoots::Windows
+        } else {
+            ExteriorRoots::Rect(
+                sort_view
+                    .and_then(|view| view.narrowed())
+                    .unwrap_or(FULL_SCREEN),
+            )
+        };
         let mut log = dump_text
             .is_some()
             .then(|| TraceLog::new(model, eye_local, terrain_local));
         // Compare, then write: a blind write would mark every instance changed.
-        let mut fresh = compute_pvs_traced(
+        let mut fresh = flood_from(
             model,
             eye_local,
-            terrain_local,
+            seeds,
+            roots,
             &clip_from_world,
             &world_from_local,
-            &mut (&mut tap, &mut log),
+            &mut log,
         );
         if inst.bypass_change_detection().visible != fresh.visible {
             inst.bypass_change_detection().visible = fresh.visible;
@@ -462,12 +609,17 @@ pub(crate) fn compute_wmo_pvs(
         // The room walk's views, read per object, never through change detection.
         let held = inst.bypass_change_detection();
         held.views.clear();
-        held.views.extend(fresh.views.iter().map(|&(g, rect)| {
-            (
-                g,
-                crate::exterior_cull::window_frustum(rect, &clip_from_world),
-            )
-        }));
+        held.views.extend(
+            fresh
+                .views
+                .iter()
+                .zip(&fresh.roots)
+                .map(|(&(group, rect), &root)| RoomView {
+                    group,
+                    root,
+                    frustum: crate::exterior_cull::window_frustum(rect, &clip_from_world),
+                }),
+        );
         if let (Some(text), Some(log)) = (&mut dump_text, &log) {
             // The origin tells apart two placements of one model in the dump.
             let o = world_from_local.translation;
@@ -484,8 +636,8 @@ pub(crate) fn compute_wmo_pvs(
             text.push_str(&format!("visible: {:?}\n\n", inst.visible));
         }
         // The claim rejects on `0x8` alone: a `0x40`-only porch still claims the camera.
-        if claim.is_none() {
-            if let Some(gi) = tap.in_group {
+        if Some(entity) == viewer {
+            if let Some(gi) = seeds.in_group {
                 if model
                     .group_nav
                     .get(gi)
@@ -494,7 +646,7 @@ pub(crate) fn compute_wmo_pvs(
                     // The MFOG target exists only when one of the camera's containing groups (the
                     // in-group and across-group) is a true interior, with no `0x48`. Its candidates
                     // come from the first such group's fog indices.
-                    fog_target = [Some(gi), tap.across]
+                    fog_target = [Some(gi), seeds.across]
                         .into_iter()
                         .flatten()
                         .find_map(|g| {
@@ -514,6 +666,7 @@ pub(crate) fn compute_wmo_pvs(
                             .iter()
                             .zip(&inst.visible)
                             .any(|(n, v)| *v && n.flags & 0x148 != 0),
+                        moved: within.moved.map(|(entity, _)| entity),
                     });
                     // The exterior windows are the claiming placement's alone: the reference floods
                     // the containing map object and defers that flood's windows, the list Pass 2
@@ -608,22 +761,6 @@ pub(crate) fn compute_wmo_pvs(
     }
 }
 
-/// The per-frame [`FloodTrace`] tap: the down-ray's seeds, for the claim and the fog without a
-/// second down-ray.
-#[derive(Default)]
-struct SeedTap {
-    in_group: Option<usize>,
-    /// The across-portal seed; with [`Self::in_group`], the client's containing-group set, the
-    /// camera's containing groups (not the flood's visible set).
-    across: Option<usize>,
-}
-impl FloodTrace for SeedTap {
-    fn seed(&mut self, seeds: DownRaySeeds) {
-        self.in_group = seeds.in_group;
-        self.across = seeds.across;
-    }
-}
-
 /// The deferred-window push test: merges into the exterior rect on `0x10008` (`0x7a9069`-`0x7a9072`) after stamping any `0x50148` destination (`0x7a8f3b`).
 fn opens_a_window(nav: &[WmoGroupNav], to: usize) -> bool {
     nav.get(to).is_some_and(|n| n.flags & NO_RECURSE != 0)
@@ -646,42 +783,6 @@ pub(crate) trait FloodTrace {
     fn worklist_over_cap(&mut self, _windows: usize) {}
 }
 impl FloodTrace for () {}
-
-/// Two recorders on one flood: the per-frame [`SeedTap`] and the dump's [`TraceLog`].
-impl<A: FloodTrace, B: FloodTrace> FloodTrace for (&mut A, &mut B) {
-    fn seed(&mut self, seeds: DownRaySeeds) {
-        self.0.seed(seeds);
-        self.1.seed(seeds);
-    }
-    fn side_fail(&mut self, from: usize, portal: u16, to: usize, d: f32) {
-        self.0.side_fail(from, portal, to, d);
-        self.1.side_fail(from, portal, to, d);
-    }
-    fn rect_none(&mut self, from: usize, portal: u16, to: usize) {
-        self.0.rect_none(from, portal, to);
-        self.1.rect_none(from, portal, to);
-    }
-    fn rect_collapse(&mut self, from: usize, portal: u16, to: usize) {
-        self.0.rect_collapse(from, portal, to);
-        self.1.rect_collapse(from, portal, to);
-    }
-    fn entered(&mut self, from: usize, portal: u16, to: usize, rect: Rect, on_plane: bool) {
-        self.0.entered(from, portal, to, rect, on_plane);
-        self.1.entered(from, portal, to, rect, on_plane);
-    }
-    fn pass2(&mut self, group: usize, flags: u32, window: usize, admitted: bool) {
-        self.0.pass2(group, flags, window, admitted);
-        self.1.pass2(group, flags, window, admitted);
-    }
-    fn pass3(&mut self, group: usize, flags: u32, admitted: bool) {
-        self.0.pass3(group, flags, admitted);
-        self.1.pass3(group, flags, admitted);
-    }
-    fn worklist_over_cap(&mut self, windows: usize) {
-        self.0.worklist_over_cap(windows);
-        self.1.worklist_over_cap(windows);
-    }
-}
 
 /// An absent recorder records nothing, so the dump costs no second flood.
 impl<T: FloodTrace> FloodTrace for Option<T> {
@@ -767,6 +868,8 @@ pub(crate) struct GroupPvs {
     pub(crate) sort_views: Vec<(u16, Rect)>,
     /// Each visit's group and the screen rect it carried in, in visit order.
     pub(crate) views: Vec<(u16, Rect)>,
+    /// Per visit, the exterior group whose walk it is ([`RoomView::root`]).
+    pub(crate) roots: Vec<Option<u16>>,
     /// Stack steps across every run of the walk this frame, Pass 1 and each Pass-2 replay; the dump
     /// prints it.
     pub(crate) iters: u32,
@@ -801,6 +904,10 @@ struct Flood<'a> {
     portal_pushed: Vec<bool>,
     /// Each visit's group and the rect it carried in.
     views: Vec<(u16, Rect)>,
+    /// Per visit, the exterior group whose walk it is.
+    roots: Vec<Option<u16>>,
+    /// The exterior group the walk under way starts from.
+    root: Option<u16>,
     /// Runaway backstop, counted across every entry of the walk this frame ([`MAX_ITERS`]).
     iters: u32,
 }
@@ -831,6 +938,7 @@ impl Flood<'_> {
         let eye_local = self.eye_local;
         self.visible[g] = true;
         self.views.push((g as u16, rect));
+        self.roots.push(self.root);
         // The interior fog, ORed over paths: an unbroken interior chain, and a true interior
         // group, since the drawer router (`flags & 0x48`) sends any other, which pushes no fog,
         // the seed's own group included.
@@ -927,11 +1035,40 @@ impl Flood<'_> {
     }
 }
 
-/// The portal flood with a [`FloodTrace`] tap on every decision, the flood the frame runs.
+/// [`flood_from`] a lone placement's own down-ray, for the audits and tests.
+#[cfg(test)]
 fn compute_pvs_traced<T: FloodTrace>(
     model: &WmoModel,
     eye_local: [f32; 3],
     terrain_z: Option<f32>,
+    clip_from_world: &Mat4,
+    world_from_local: &Affine3A,
+    trace: &mut T,
+) -> GroupPvs {
+    let seeds = down_ray_seeds(model, eye_local, terrain_z);
+    let roots = if seeds.in_group.is_some() {
+        ExteriorRoots::Windows
+    } else {
+        ExteriorRoots::Rect(FULL_SCREEN)
+    };
+    flood_from(
+        model,
+        eye_local,
+        seeds,
+        roots,
+        clip_from_world,
+        world_from_local,
+        trace,
+    )
+}
+
+/// The portal flood with a [`FloodTrace`] tap on every decision: the walk from `seeds`, the
+/// viewer's own groups, then the walks from the exterior groups `exterior` lets in.
+fn flood_from<T: FloodTrace>(
+    model: &WmoModel,
+    eye_local: [f32; 3],
+    seeds: DownRaySeeds,
+    exterior: ExteriorRoots,
     clip_from_world: &Mat4,
     world_from_local: &Affine3A,
     trace: &mut T,
@@ -948,13 +1085,13 @@ fn compute_pvs_traced<T: FloodTrace>(
         sort_views: Vec::new(),
         portal_pushed: vec![false; model.portal_infos.len()],
         views: Vec::new(),
+        roots: Vec::new(),
+        root: None,
         iters: 0,
     };
 
     // Seed: the down-ray's set, each an independent full-screen root (the client appends both to
-    // the containing-group set and visits each). Over no surface or an exterior one, the outside
-    // leg seeds every EXTERIOR group full-screen.
-    let seeds = down_ray_seeds(model, eye_local, terrain_z);
+    // the containing-group set and visits each).
     trace.seed(seeds);
     // The inside-leg flag: Pass 1 of the flood alone records windows, and the flood runs only with
     // a containing map object, whose writer rejects an `0x8` group. An eye over a building's own
@@ -963,13 +1100,13 @@ fn compute_pvs_traced<T: FloodTrace>(
         .in_group
         .and_then(|gi| nav.get(gi))
         .is_some_and(|n| n.flags & EXTERIOR == 0);
-    match seeds.in_group {
-        Some(c) => {
-            // The containing-group set, the seed group then the across group, is the set
-            // `0x795d40` builds, walked in order at `0x7ad261`-`0x7ad2b5`.
+    // The containing-group set, the seed group then the across group, is the set `0x795d40`
+    // builds, walked in order at `0x7ad261`-`0x7ad2b5`.
+    if let Some(c) = seeds.in_group {
+        for group in std::iter::once(c).chain(seeds.across) {
             flood.enter(
                 Step {
-                    group: c,
+                    group,
                     came: usize::MAX,
                     rect: FULL_SCREEN,
                     depth: 0,
@@ -978,37 +1115,25 @@ fn compute_pvs_traced<T: FloodTrace>(
                 inside_leg,
                 trace,
             );
-            if let Some(a) = seeds.across {
+        }
+    }
+    // The outside leg: every EXTERIOR group, no interior fog; its roots flood in ascending group
+    // order, and the frame's walk takes those its exterior-group cull keeps ([`RoomView::root`]).
+    if let ExteriorRoots::Rect(rect) = exterior {
+        for (gi, g) in nav.iter().enumerate() {
+            if g.flags & EXTERIOR != 0 {
+                flood.root = Some(gi as u16);
                 flood.enter(
                     Step {
-                        group: a,
+                        group: gi,
                         came: usize::MAX,
-                        rect: FULL_SCREEN,
+                        rect,
                         depth: 0,
-                        chain: true,
+                        chain: false,
                     },
-                    inside_leg,
+                    false,
                     trace,
                 );
-            }
-        }
-        None => {
-            // The outside leg: no containing map object, so no interior fog; its roots flood in
-            // ascending group order.
-            for (gi, g) in nav.iter().enumerate() {
-                if g.flags & EXTERIOR != 0 {
-                    flood.enter(
-                        Step {
-                            group: gi,
-                            came: usize::MAX,
-                            rect: FULL_SCREEN,
-                            depth: 0,
-                            chain: false,
-                        },
-                        inside_leg,
-                        trace,
-                    );
-                }
             }
         }
     }
@@ -1022,7 +1147,12 @@ fn compute_pvs_traced<T: FloodTrace>(
     }
     // The worklist is fixed once Pass 1 ends, so it is replayed by value.
     let worklist = std::mem::take(&mut flood.windows);
-    for (wi, rect) in worklist.iter().enumerate() {
+    let replayed = if exterior == ExteriorRoots::Windows {
+        &worklist[..]
+    } else {
+        &[]
+    };
+    for (wi, rect) in replayed.iter().enumerate() {
         let frustum = crate::exterior_cull::window_frustum(*rect, clip_from_world);
         // Every group is a candidate against every window: the reference has no already-drawn
         // skip, and skipping a visible group would also skip the walk through it.
@@ -1034,6 +1164,7 @@ fn compute_pvs_traced<T: FloodTrace>(
             let admitted = frustum.intersects_obb(&group_aabb(g), world_from_local, true, true);
             trace.pass2(gi, g.flags, wi, admitted);
             if admitted {
+                flood.root = Some(gi as u16);
                 flood.enter(
                     Step {
                         group: gi,
@@ -1065,6 +1196,7 @@ fn compute_pvs_traced<T: FloodTrace>(
         flood.visible[gi] |= admitted;
         if admitted {
             flood.views.push((gi as u16, FULL_SCREEN));
+            flood.roots.push(Some(gi as u16));
         }
     }
     GroupPvs {
@@ -1073,6 +1205,7 @@ fn compute_pvs_traced<T: FloodTrace>(
         windows: flood.windows,
         sort_views: flood.sort_views,
         views: flood.views,
+        roots: flood.roots,
         iters: flood.iters,
     }
 }
@@ -1106,26 +1239,7 @@ fn eye_on_portal(portal_vertices: &[[f32; 3]], info: &WmoPortalInfo, eye: [f32; 
     let Some(verts) = portal_poly(portal_vertices, info) else {
         return false;
     };
-    // The eye is on the plane, so projecting out the dominant axis keeps it in place.
-    let (u, v) = dominant_axes(info.plane);
-    point_in_poly_2d(verts.iter().map(|p| (p[u], p[v])), (eye[u], eye[v]))
-}
-
-/// Even-odd point-in-polygon on 2-D projected vertices.
-fn point_in_poly_2d(pts: impl Iterator<Item = (f32, f32)> + Clone, p: (f32, f32)) -> bool {
-    let mut inside = false;
-    let mut prev = pts.clone().last();
-    for cur in pts {
-        if let Some(pr) = prev {
-            if (cur.1 > p.1) != (pr.1 > p.1)
-                && p.0 < (pr.0 - cur.0) * (p.1 - cur.1) / (pr.1 - cur.1) + cur.0
-            {
-                inside = !inside;
-            }
-        }
-        prev = Some(cur);
-    }
-    inside
+    outline_holds(verts, info.plane, eye)
 }
 
 /// A portal polygon's NDC bounding rect, as the client builds it: to clip space, clipped against
@@ -1407,15 +1521,6 @@ mod tests {
         assert!(!eye_on_portal(&verts, &info, [0.0, 0.0, 5.0]));
         // Within the door's span but off the plane.
         assert!(!eye_on_portal(&verts, &info, [0.5, 0.0, 2.0]));
-    }
-
-    #[test]
-    fn point_in_poly_2d_hits_inside_and_misses_outside() {
-        let sq = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-        assert!(point_in_poly_2d(sq.iter().copied(), (0.0, 0.0)));
-        assert!(point_in_poly_2d(sq.iter().copied(), (-0.9, 0.9)));
-        assert!(!point_in_poly_2d(sq.iter().copied(), (1.5, 0.0)));
-        assert!(!point_in_poly_2d(sq.iter().copied(), (0.0, -1.5)));
     }
 
     #[test]
@@ -2433,7 +2538,6 @@ mod tests {
             doodad_sets: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
-            material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
@@ -2536,7 +2640,7 @@ mod tests {
             .expect("the placement")
             .views
             .iter()
-            .map(|(g, _)| *g)
+            .map(|v| v.group)
             .collect();
         assert_eq!(
             visits.first(),
@@ -2637,6 +2741,7 @@ mod tests {
                     false,
                     &rooms,
                     &crate::occlusion::OcclusionQueries::default(),
+                    &mut crate::scene_list::GroupCulls::default(),
                 )
             })
             .expect("the step system runs");
@@ -2695,6 +2800,55 @@ mod tests {
             .run_system_once(compute_wmo_pvs)
             .expect("the flood runs");
         *world.resource::<SortPortalView>()
+    }
+
+    /// The viewer's locate over several placements (`0x7d59b0`): the nearest crossing takes the
+    /// slot, an exterior group's leaves it empty, a portal wins a tie, and a moved placement fills
+    /// a slot of its own, or the viewer's when no map placement holds the eye.
+    #[test]
+    fn the_viewers_placement_is_the_nearest_crossings() {
+        let entity = |i| Entity::from_raw_u32(i).expect("valid entity id");
+        let hit = |i: u32, moved: bool, depth: f32| {
+            let seeds = DownRaySeeds {
+                in_group: Some(i as usize),
+                across: None,
+            };
+            let hit = ViewerHit {
+                seeds,
+                depth,
+                portal: false,
+                exterior: false,
+            };
+            (entity(i), moved, hit)
+        };
+        let located = |hits: &[(Entity, bool, ViewerHit)]| {
+            let at = ViewerPlacements::of(hits);
+            (at.viewer.map(|v| v.0), at.moved.map(|m| m.0))
+        };
+        let (cellar, cave, ship) = (hit(1, false, 2.0), hit(2, false, 9.0), hit(3, true, 4.0));
+        assert_eq!(located(&[]), (None, None));
+        assert_eq!(located(&[cave, cellar]), (Some(entity(1)), None));
+        assert_eq!(
+            located(&[cave, ship, cellar]),
+            (Some(entity(1)), Some(entity(3)))
+        );
+        assert_eq!(
+            located(&[ship]),
+            (Some(entity(3)), None),
+            "alone it is the viewer's"
+        );
+        let mut bridge = hit(4, false, 1.0);
+        bridge.2.exterior = true;
+        assert_eq!(
+            located(&[cave, bridge]),
+            (None, None),
+            "an exterior floor over the cave's is outdoors"
+        );
+        assert_eq!(located(&[bridge, ship]), (Some(entity(3)), None));
+        let mut doorway = hit(5, false, 2.0 + NEAREST_TIE_EPS * 0.5);
+        assert_eq!(located(&[cellar, doorway]), (Some(entity(1)), None));
+        doorway.2.portal = true;
+        assert_eq!(located(&[cellar, doorway]), (Some(entity(5)), None));
     }
 
     /// The sort-table cull's portal view (`0xadf58c`): indoors the farthest exterior-destination

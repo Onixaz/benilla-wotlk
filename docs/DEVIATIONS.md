@@ -659,6 +659,14 @@ means and records the difference here.
 - **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
   written. The clear and a held action's drop run as in 12340.
 
+### Scene cull: a moved building past the last bucket
+
+- **12340:** Outdoors the render puts each moved building's exterior groups into the distance buckets
+  from a list of their own (`0x792bd0`). A group at or past bucket 64 (`0x792d07`) leaves the whole
+  loop (`0x792d0c`) where it means to skip that group, so every moved group after it on the list
+  joins no bucket that frame and goes undrawn, however near.
+- **benilla:** leaves out that one group and buckets the rest.
+
 ### Vehicle seats: a status relayed while a unit's move waits for its vehicle
 
 - **12340:** While a unit off a path waits with its monster move for its vehicle's seat animation

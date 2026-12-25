@@ -7,6 +7,7 @@
 //! of each list, a doodad to the tail (`0x7c1ff0`, `0x7c2176`).
 
 use crate::doodad::overlaps;
+use crate::floor::DEF_UNDRAWN;
 use crate::math::{Bounds, Matrix, Vec3};
 use crate::matrix;
 use crate::terrain::MAP_ORIGIN;
@@ -17,8 +18,6 @@ use crate::x87::{fistp, store};
 const CHUNKS_PER_UNIT: f32 = f32::from_bits(0x3cf5_c28f);
 /// The half cell the chunk index rounds from, `0.5` (`0xaeedec`).
 const HALF: f32 = 0.5;
-/// A def flag: the def takes no link (`def+0xc`, tested at `0x7c2c25`).
-const DEF_DISABLED: u32 = 0x20;
 /// The MOGI flags of a group no object links into (`0x7c2cad`).
 const GROUP_UNLINKED: u32 = 0x41_0080;
 /// The MOGI flag of an outdoor group (`0x7c2cb4`).
@@ -72,7 +71,7 @@ fn far(def: &PlacedWmo, b: &Bounds) -> bool {
 /// outdoor group (MOGI flag `0x8`, none of `0x410080`) whose MOGI box reaches it (`0x7ae8d0`).
 pub fn outdoor_groups(def: &PlacedWmo, b: &Bounds) -> Vec<usize> {
     let mut out = Vec::new();
-    if def.flags & DEF_DISABLED != 0 {
+    if def.flags & DEF_UNDRAWN != 0 {
         return out;
     }
     let Some(model) = &def.model else { return out };
@@ -188,6 +187,8 @@ mod tests {
             bounds: Bounds::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(60.0, 60.0, 10.0)),
             group_bounds: vec![b, b, b, far],
             group_flags: vec![flags, 0, flags | 0x80, flags],
+            ground_types: Vec::new(),
+            portals: Default::default(),
             loaded: true,
             groups: vec![Some(Arc::default()); 4],
         }));
@@ -205,7 +206,7 @@ mod tests {
         assert_eq!(outdoor_groups(&d, &at), vec![0]);
         assert!(outdoor_groups(&def(0), &at).is_empty());
         let mut off = def(0x8);
-        off.flags |= DEF_DISABLED;
+        off.flags |= DEF_UNDRAWN;
         assert!(outdoor_groups(&off, &at).is_empty());
     }
 

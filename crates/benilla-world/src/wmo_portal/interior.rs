@@ -1053,23 +1053,7 @@ pub(super) fn footprint_sample(
     model: &WmoModel,
     probe_local: [f32; 3],
 ) -> Option<(usize, [u8; 3], u8)> {
-    footprint_scan(model, probe_local, false, None).map(|(g, c, m, _)| (g, c, m))
-}
-
-/// The footstep material ray, the second of the client's two: re-cast over `group`'s render faces,
-/// the winning face's `MOPY` material → `MOMT` ground type. `None` is the client's `-1`, silent:
-/// never a reason to fall back to terrain, since the building won the column.
-pub(crate) fn surface_terrain_sample(
-    model: &WmoModel,
-    group: usize,
-    probe_local: [f32; 3],
-) -> Option<u32> {
-    let (_, _, _, material) = footprint_scan(model, probe_local, false, Some(group))?;
-    // The client indexes MOMT unchecked, safe because every `0xFF` face was dropped at parse.
-    model
-        .material_ground_type
-        .get(usize::from(material))
-        .copied()
+    footprint_scan(model, probe_local, false)
 }
 
 /// The containment attach's upward retry (re-cast to `anchor.z + 1000`): the nearest render face
@@ -1078,25 +1062,20 @@ pub(super) fn footprint_sample_above(
     model: &WmoModel,
     probe_local: [f32; 3],
 ) -> Option<(usize, [u8; 3], u8)> {
-    footprint_scan(model, probe_local, true, None).map(|(g, c, m, _)| (g, c, m))
+    footprint_scan(model, probe_local, true)
 }
 
-/// The footprint and material rays: `up` flips which side of the probe a face must lie on (the
-/// nearest in the cast's direction wins); `only_group` holds the material ray to the group the
-/// arbitration chose, since the nearest render face overall can belong to another.
+/// The footprint ray: `up` flips which side of the probe a face must lie on (the nearest in the
+/// cast's direction wins).
 fn footprint_scan(
     model: &WmoModel,
     probe_local: [f32; 3],
     up: bool,
-    only_group: Option<usize>,
-) -> Option<(usize, [u8; 3], u8, u8)> {
+) -> Option<(usize, [u8; 3], u8)> {
     let (px, py, pz) = (probe_local[0], probe_local[1], probe_local[2]);
-    let mut best: Option<(f32, usize, [f32; 4], bool, u8)> = None;
+    let mut best: Option<(f32, usize, [f32; 4], bool)> = None;
     for (gi, fp) in model.group_footprints.iter().enumerate() {
         let Some(fp) = fp else { continue };
-        if only_group.is_some_and(|g| g != gi) {
-            continue;
-        }
         // Broad phase on the face-derived bounds, never an authored box, so the cull is exact: skip
         // a group whose XY bounds exclude the column or whose faces all lie past the probe.
         if let Some(Some((min, max))) = model.group_footprint_bounds.get(gi) {
@@ -1148,15 +1127,14 @@ fn footprint_scan(
                 wa * f32::from(ca[i]) + wb * f32::from(cb[i]) + wc * f32::from(cc[i])
             });
             let mopy = fp.mopy_flags.get(ti).is_some_and(|f| f & 0x1 != 0);
-            let material = fp.mopy_material.get(ti).copied().unwrap_or(0xFF);
-            best = Some((z, gi, mocv, mopy, material));
+            best = Some((z, gi, mocv, mopy));
         };
         match model.group_footprint_grids.get(gi).and_then(Option::as_ref) {
             Some(grid) => grid.candidates(px, py).for_each(&mut consider),
             None => (0..fp.indices.len() / 3).for_each(&mut consider),
         }
     }
-    best.map(|(_, gi, mocv, mopy, material)| {
+    best.map(|(_, gi, mocv, mopy)| {
         let [r, g, b, alpha] = mocv.map(|v| v.round().clamp(0.0, 255.0) as u8);
         let bytes = [r, g, b];
         let light = model
@@ -1164,7 +1142,7 @@ fn footprint_scan(
             .get(gi)
             .and_then(Option::as_ref)
             .map_or(bytes, |fp| fp.sample_light(bytes));
-        (gi, light, if mopy { alpha } else { 0 }, material)
+        (gi, light, if mopy { alpha } else { 0 })
     })
 }
 
@@ -1232,7 +1210,6 @@ mod tests {
             doodad_sets: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
-            material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
             group_footprint_grids: Vec::new(),
@@ -1249,7 +1226,7 @@ mod tests {
     /// Two single-face footprint groups: group 0 owns the floor under the probe (z = 0), group 1
     /// sits far off in XY with a higher face (z = 5) that would shadow it through a broken cull.
     fn two_group_footprints() -> Vec<Option<FootprintTris>> {
-        let face = |offset: [f32; 3], material: u8| FootprintTris {
+        let face = |offset: [f32; 3]| FootprintTris {
             positions: vec![
                 [offset[0], offset[1], offset[2]],
                 [offset[0] + 10.0, offset[1], offset[2]],
@@ -1258,12 +1235,11 @@ mod tests {
             indices: vec![0, 1, 2],
             mocv: vec![[5, 10, 15, 0]; 3],
             mopy_flags: vec![0],
-            mopy_material: vec![material],
             sample_ambient: [0; 3],
         };
         vec![
-            Some(face([-5.0, -5.0, 0.0], 1)),
-            Some(face([100.0, 100.0, 5.0], 2)),
+            Some(face([-5.0, -5.0, 0.0])),
+            Some(face([100.0, 100.0, 5.0])),
         ]
     }
 
@@ -1272,7 +1248,6 @@ mod tests {
     fn slab_field(n: usize) -> FootprintTris {
         let (mut positions, mut indices, mut mocv, mut mopy_flags) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut mopy_material = Vec::new();
         for iy in 0..n {
             for ix in 0..n {
                 let (x, y) = (ix as f32 * 4.0, iy as f32 * 4.0);
@@ -1289,7 +1264,6 @@ mod tests {
                 mocv.extend_from_slice(&[[shade, shade / 2, shade / 3, 0]; 4]);
                 indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
                 mopy_flags.extend_from_slice(&[0, 0]);
-                mopy_material.extend_from_slice(&[0, 0]);
             }
         }
         FootprintTris {
@@ -1297,30 +1271,8 @@ mod tests {
             indices,
             mocv,
             mopy_flags,
-            mopy_material,
             sample_ambient: [0; 3],
         }
-    }
-
-    /// The material ray reads the hit face's material inside the group the arbitration chose; a
-    /// group with no face under the column is silent, the client's `-1`.
-    #[test]
-    fn material_ray_resolves_per_group_and_bounds_checks() {
-        let mut model = bare_model();
-        model.group_footprints = two_group_footprints();
-        model.group_footprint_bounds = footprint_tri_bounds(&model.group_footprints);
-        // A root MOMT: material 0 unauthored ("None"), 1 = Wood (TerrainType 4), 2 = Snow (3).
-        model.material_ground_type = vec![10, 4, 3];
-        assert_eq!(surface_terrain_sample(&model, 0, [0.0, 0.0, 2.0]), Some(4));
-        // Group 1's only face is 100 yd away: silent, never group 0's face.
-        assert_eq!(surface_terrain_sample(&model, 1, [0.0, 0.0, 2.0]), None);
-        assert_eq!(
-            surface_terrain_sample(&model, 1, [103.0, 103.0, 7.0]),
-            Some(3)
-        );
-        // A material id past the root's MOMT is silent.
-        model.material_ground_type = vec![10];
-        assert_eq!(surface_terrain_sample(&model, 0, [0.0, 0.0, 2.0]), None);
     }
 
     /// The column index never changes a verdict, the sawtooth's exact-z ties included.
