@@ -413,8 +413,8 @@ pub(super) fn spawn_loaded_placements(
                     // The placement's one draw-set gate; a map doodad has no instance or rooms.
                     let mut fade = emitter_fade(p.transform, (radius, size, center), None, None);
                     // MDDF flag `0x1` sets the def's flag `0x800` (`0x7beda0`/`0x7beda6`), which
-                    // skips the scene add's feather at alpha 1.0 up to the level's far edge
-                    // (`0x791d65`/`0x791d6a`, `0x791d5a`), where the cull (`0x7999bc`) cuts it.
+                    // skips the scene add's feather at alpha 1.0 (`0x791d65`/`0x791d6a`,
+                    // `0x791d5a`): only its chunk's class cuts it (`0x7999bc`).
                     fade.no_fade = p.mddf_flags & 0x1 != 0;
                     // The pick identity, carried by whichever lane takes a batch.
                     let object = Arc::new(WorldObject {

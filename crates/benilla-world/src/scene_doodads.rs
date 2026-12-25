@@ -109,6 +109,15 @@ impl SceneDoodads {
         }
     }
 
+    /// Forgets a host no cull judges from here on, one the last cull held included, so the next does
+    /// not stop it ([`Self::end`]).
+    pub(crate) fn release(&mut self, entity: Entity) {
+        self.unlist(entity);
+        for list in [&mut self.landed, &mut self.born, &mut self.held] {
+            list.retain(|&e| e != entity);
+        }
+    }
+
     /// Lists a map doodad under each chunk naming it.
     fn list_by_chunk(&mut self, entity: Entity, uid: Option<u32>, rooms: &SceneRooms) {
         let mut chunks = Vec::new();
@@ -298,5 +307,61 @@ impl SceneDoodads {
         );
         std::mem::swap(held, holds);
         &self.left
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doodad_anim::{MoverGate, ObjectProp};
+    use crate::scene_list::SceneKept;
+
+    /// The hosts one frame's cull stops when it visits none.
+    fn stopped(world: &mut World) -> Vec<Entity> {
+        let mut doodads = world.resource_mut::<SceneDoodads>();
+        doodads.marks.begin();
+        doodads.end().to_vec()
+    }
+
+    /// The props of a building's old model, which stays up beside the new one, are no cull's to
+    /// judge: the last cull kept them, and the next does not take them out.
+    #[test]
+    fn a_prop_that_leaves_its_rooms_is_not_stopped_by_the_next_cull() {
+        let run = |leaves: bool| {
+            let mut world = World::new();
+            world.init_resource::<SceneDoodads>();
+            let batch = world.spawn(SceneKept(false)).id();
+            let host = DoodadAnimHost {
+                meshes: vec![batch],
+                fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
+                clip: None,
+                armed_at: 0.0,
+                window_hi: f32::NEG_INFINITY,
+                anim_id: None,
+                linked: false,
+                kept: false,
+                active: false,
+                drawn: false,
+                parked_at: 0.0,
+                fade_out: None,
+            };
+            let prop = ObjectProp {
+                center: Vec3::ZERO,
+                radius: 1.0,
+            };
+            let entity = world.spawn((host, prop)).id();
+            let mut doodads = world.resource_mut::<SceneDoodads>();
+            doodads.landed.clear();
+            doodads.hold(entity);
+            assert!(stopped(&mut world).is_empty(), "the cull that kept it");
+            if leaves {
+                ObjectProp::leave_rooms(world.entity_mut(entity));
+                assert!(world.get::<MoverGate>(entity).is_some());
+                assert!(world.get::<SceneKept>(batch).unwrap().0);
+            }
+            stopped(&mut world) == [entity]
+        };
+        assert!(run(false), "a listed one it does not visit");
+        assert!(!run(true));
     }
 }

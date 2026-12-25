@@ -16,16 +16,13 @@ use super::{
 };
 use crate::liquid::{spawn_wmo_liquids, LiquidAssets, WaterChunkInfo, WmoPool};
 use crate::terrain_stream::{FacetMap, Placements};
-use crate::world_unit::ObjectHidden;
+use crate::world_unit::{MovedObject, ObjectHidden};
 
 /// The WMO a GameObject shows, on its entity, which becomes the placement.
 #[derive(Component, Clone, PartialEq, Debug)]
 pub struct WmoObject {
     pub model: Handle<WmoModel>,
     pub guid: u64,
-    /// A transform update places it (`0x7b67b0`, for types 11, 15 and 35), which sets its def's
-    /// flag `0x400` (`0x7b64f0`).
-    pub moves: bool,
 }
 
 /// The place [`WmoObject`]'s def took in the defs' order, by its model: kept while the object is
@@ -85,15 +82,16 @@ type PlacedObject = (
     &'static WmoObject,
     Ref<'static, Transform>,
     Option<&'static Visibility>,
-    Has<ObjectHidden>,
+    (Has<ObjectHidden>, Has<MovedObject>),
     Option<&'static mut WmoPortalInstance>,
+    Option<&'static mut WmoMovedPlacement>,
     Option<&'static WmoObjectDef>,
     Option<&'static WmoPlacementId>,
 );
 
 /// Keeps each WMO GameObject's placement: made when its model stands, moved with the object
 /// (`0x7b67b0`), and taken down while the object is hidden, as every walk of the defs skips flag
-/// `0x20` (`0x7d59b0`, `0x7b6110`).
+/// `0x20` (`0x7d59b0`, `0x7b6110`). A [`MovedObject`]'s carries the flag `0x400` (`0x7b64f0`).
 pub(crate) fn place_wmo_objects(
     mut commands: Commands,
     wmos: Res<Assets<WmoModel>>,
@@ -102,7 +100,8 @@ pub(crate) fn place_wmo_objects(
     mut objects: Query<PlacedObject>,
     mut gone: RemovedComponents<WmoObject>,
 ) {
-    for (entity, object, at, visibility, hidden, instance, def, id) in &mut objects {
+    for (entity, object, at, visibility, (hidden, moves), instance, marked, def, id) in &mut objects
+    {
         let hidden = hidden || visibility == Some(&Visibility::Hidden);
         let model = wmos.get(&object.model).filter(|_| !hidden);
         let Some(model) = model else {
@@ -121,8 +120,20 @@ pub(crate) fn place_wmo_objects(
         }
         let world_from_local = at.compute_affine();
         if let Some(mut standing) = instance.filter(|i| i.handle == object.model) {
+            if moves != marked.is_some() {
+                mark(&mut commands.entity(entity), moves);
+                placements.note_object_change();
+            }
             if standing.world_from_local != world_from_local {
-                standing.world_from_local = world_from_local;
+                // A move is told by the mark: the instance's own change re-judges every batch that
+                // stands still.
+                match marked {
+                    Some(mut marked) => {
+                        marked.set_changed();
+                        standing.bypass_change_detection().world_from_local = world_from_local;
+                    }
+                    None => standing.world_from_local = world_from_local,
+                }
                 commands
                     .entity(entity)
                     .try_insert(WmoFootprint::of(&standing, model));
@@ -139,11 +150,7 @@ pub(crate) fn place_wmo_objects(
         let instance = WmoPortalInstance::placed(object.model.clone(), model, world_from_local, 0);
         let mut entity = commands.entity(entity);
         entity.try_insert((WmoFootprint::of(&instance, model), instance, def, def.order));
-        if object.moves {
-            entity.try_insert(WmoMovedPlacement);
-        } else {
-            entity.try_remove::<WmoMovedPlacement>();
-        }
+        mark(&mut entity, moves);
         placements.note_object_change();
     }
     for entity in gone.read() {
@@ -151,6 +158,15 @@ pub(crate) fn place_wmo_objects(
             left.queue_silenced(lift).try_remove::<WmoObjectDef>();
         }
         placements.note_object_change();
+    }
+}
+
+/// Sets or clears a def's flag `0x400`.
+fn mark(entity: &mut EntityCommands, moved: bool) {
+    if moved {
+        entity.try_insert(WmoMovedPlacement);
+    } else {
+        entity.try_remove::<WmoMovedPlacement>();
     }
 }
 
@@ -280,7 +296,8 @@ mod tests {
 
     use super::*;
 
-    fn world_with(object: impl Fn(Handle<WmoModel>) -> WmoObject) -> (World, Entity) {
+    /// A ship, whose transform updates place it, at a point.
+    fn ship_world() -> (World, Entity) {
         let mut world = World::new();
         world.init_resource::<Assets<WmoModel>>();
         world.init_resource::<Placements>();
@@ -289,20 +306,13 @@ mod tests {
             .add(WmoModel::default());
         let entity = world
             .spawn((
-                object(model),
+                WmoObject { model, guid: 7 },
+                MovedObject,
                 Transform::from_xyz(1.0, 2.0, 3.0),
                 Visibility::default(),
             ))
             .id();
         (world, entity)
-    }
-
-    fn ship(model: Handle<WmoModel>) -> WmoObject {
-        WmoObject {
-            model,
-            guid: 7,
-            moves: true,
-        }
     }
 
     fn step(world: &mut World) {
@@ -313,7 +323,7 @@ mod tests {
     /// a transport's carries the moved flag (`0x7b64f0`).
     #[test]
     fn a_wmo_object_is_a_placement_that_moves_with_it() {
-        let (mut world, entity) = world_with(ship);
+        let (mut world, entity) = ship_world();
         step(&mut world);
         let at = |world: &World| {
             let inst = world.get::<WmoPortalInstance>(entity).expect("placed");
@@ -327,10 +337,35 @@ mod tests {
         assert_eq!(at(&world), Vec3::new(9.0, 2.0, 3.0));
     }
 
+    /// The flag `0x400` comes with the first transform update after a building was made, a rebuilt
+    /// one's (`0x70e50e` -> `0x7b64f0`), and a move under it leaves the instance's change mark be.
+    #[test]
+    fn a_moves_mark_is_the_flags_and_not_the_instances() {
+        let (mut world, entity) = ship_world();
+        world.entity_mut(entity).remove::<MovedObject>();
+        step(&mut world);
+        assert!(world.get::<WmoMovedPlacement>(entity).is_none());
+        world.entity_mut(entity).insert(MovedObject);
+        step(&mut world);
+        assert!(world.get::<WmoMovedPlacement>(entity).is_some());
+
+        world.clear_trackers();
+        world.get_mut::<Transform>(entity).unwrap().translation.x = 9.0;
+        step(&mut world);
+        let changed = |world: &World| {
+            let entity = world.entity(entity);
+            (
+                entity.get_ref::<WmoPortalInstance>().unwrap().is_changed(),
+                entity.get_ref::<WmoMovedPlacement>().unwrap().is_changed(),
+            )
+        };
+        assert_eq!(changed(&world), (false, true));
+    }
+
     /// Hidden, its def is skipped by every walk (flag `0x20`) and keeps its place in the list.
     #[test]
     fn a_hidden_wmo_object_is_no_placement_and_comes_back_to_its_place() {
-        let (mut world, entity) = world_with(ship);
+        let (mut world, entity) = ship_world();
         step(&mut world);
         let order = *world.get::<WmoPlacementOrder>(entity).unwrap();
         world.resource_mut::<Placements>().take_placement_order();
@@ -350,7 +385,7 @@ mod tests {
 
     /// A model with one flat 10-yd pool in its one group, and the assets that draw it.
     fn pooled_world() -> (World, Entity) {
-        let (mut world, entity) = world_with(ship);
+        let (mut world, entity) = ship_world();
         world.init_resource::<Assets<Mesh>>();
         world.insert_resource(crate::liquid::LiquidAssets::drawing_still());
         let positions = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]];

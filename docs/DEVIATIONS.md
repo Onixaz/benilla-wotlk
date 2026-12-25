@@ -687,3 +687,14 @@ means and records the difference here.
   transport's local place as if that were a world one, near the map's origin.
 - **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
   a monster move.
+
+### Scene cull: the invisible stalker in a building
+
+- **12340:** The object prepare resets each model's draw byte every frame (`0x792ecc`), but the
+  invisible stalker with no model hung on it leaves for the left-out list before that
+  (`0x792e7d`). In a building the room walk still reads the byte (`0x7932c4`), finds the 2 it was
+  made with (`0x7a0bfc`), draws the stalker once and sets the byte to 0 (`0x793362`). It then stays 0:
+  the walk passes the stalker over, and the query that asks whether an object was drawn this frame
+  (`0x77f0b0`), which the tab target, the nameplates and the chat bubbles ask, says yes for as long
+  as it lives.
+- **benilla:** neither draws it nor counts it as drawn, indoors as outdoors.

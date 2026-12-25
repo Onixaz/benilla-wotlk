@@ -197,9 +197,9 @@ impl Placements {
             .collect()
     }
 
-    /// The placement spawn/handoff/release epoch: moves wherever a placement spawns or leaves.
-    pub fn spawn_epoch(&self) -> u64 {
-        self.spawn_epoch
+    /// Moves wherever a placement spawns or leaves, a tile's or a GameObject's WMO.
+    pub fn change_epoch(&self) -> u64 {
+        self.spawn_epoch.wrapping_add(self.object_epoch)
     }
 
     /// The next place in the map object defs' order, for a def that joins their tail now.

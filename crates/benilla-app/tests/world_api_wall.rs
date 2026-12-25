@@ -158,7 +158,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("occlusion::OcclusionFrame", "wall"),
     ("occlusion::OcclusionQueries", "wall"),
     ("occlusion::WorldCulling", "wall"),
-    ("occlusion::WorldDoodads", "wall"),
     ("occlusion::WorldLowDetail", "wall"),
     ("particles::ParticleTuning", "record"),
     ("particles::render::EFFECT_DRAW_STATS", "record"),

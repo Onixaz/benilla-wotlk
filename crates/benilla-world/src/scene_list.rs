@@ -19,8 +19,8 @@
 //! its view test for every doodad, so an interior doodad past 10 yd that a view keeps is stopped
 //! and then set again (`0x799c2f` with 0, `0x799ca8` -> `0x791e33` with 1) while its fade is above
 //! zero, relinking at the head; an object left out is set by the sorted-models pass within 33.3 yd
-//! and stopped beyond (`0x793510` -> `0x793551` with 1/0), the stalker model with nothing hung on it
-//! never set (`0x792e6e`, `0x792e79`). The chunk box `[chunk+0x4c]` (`0x7c5220`,
+//! and stopped beyond (`0x793510` -> `0x793551` with 1/0), the stalker model always stopped there
+//! (`0x7934d8` -> `0x79354d`). The chunk box `[chunk+0x4c]` (`0x7c5220`,
 //! top raised to each listed doodad read so far at `0x7b4fb5`) and exterior-group box `[group+0x24]` (grown by each placed doodad's box at
 //! `0x7b4fa0`/`0x7b4feb`) come from the facet map; a map doodad is reached only through the chunks
 //! whose MCRF lists name it (`0x799d40` -> `0x799980`), each 4×4 chunk block overlapping the
@@ -922,8 +922,6 @@ pub struct SceneCull {
     farclip: f32,
     eye: Vec3,
     forward: Vec3,
-    /// Whether the scene add takes doodads ([`Self::with_doodads`]).
-    doodads: bool,
 }
 
 impl SceneCull {
@@ -938,15 +936,7 @@ impl SceneCull {
             farclip,
             eye,
             forward,
-            doodads: true,
         }
-    }
-
-    /// This view with the scene add taking doodads or not: it returns before setting one animating
-    /// for a def with flag `0x20` (`0x791d12`), and for every def while the world's enable word has
-    /// bit `0x1` clear (`0x791d1f`).
-    pub fn with_doodads(self, doodads: bool) -> Self {
-        Self { doodads, ..self }
     }
 
     /// The view of the world camera at `camera` through `projection`: its frustum built from the
@@ -1003,12 +993,14 @@ impl SceneCull {
         self.eye.distance_squared(centre) < DOODAD_NEAR_SQ
     }
 
-    /// The scene add's answer for a doodad a cull kept (`0x791cb0`): it takes doodads and this one's
-    /// distance fade is above zero (`0x791e8b`/`0x791e98`/`0x791e9c`). The objectFade bit
+    /// The scene add's answer for a doodad a cull kept (`0x791cb0`): its distance fade is above zero
+    /// (`0x791e8b`/`0x791e98`/`0x791e9c`). Its two earlier returns take none: only an object's def is
+    /// ever hidden (flag `0x20`, `0x791d12`, from `0x783a60`), and the enable word's bit `0x1`
+    /// (`0x791d1f`), set at boot (`0x780f5b`), is never cleared. The objectFade bit
     /// (`0xcd774c` bit `0x4000`, on at boot, tested at `0x791d50`; the CVar row is #585) gates the
     /// fade, and def flag `0x800` skips it (`0x791d65`/`0x791d6a`).
     fn adds(&self, fade: &crate::particles::EmitterFade) -> bool {
-        self.doodads && fade.distance_alpha(self.eye) > 0.0
+        fade.distance_alpha(self.eye) > 0.0
     }
 
     /// The fade class of the nearest corner of a WoW-axis box along the camera's facing: a group's
@@ -1093,11 +1085,29 @@ const MOVED_PLACE: u32 = 1 << 31;
 #[derive(Resource, Default)]
 pub struct GroupCulls {
     frame: u32,
-    /// Per placement, by group: the frame its verdict is of.
-    verdicts: bevy::ecs::entity::EntityHashMap<Vec<(u32, GroupCull)>>,
+    /// Per placement, by group.
+    verdicts: bevy::ecs::entity::EntityHashMap<Vec<Judged>>,
     /// Per placement: the groups its walks listed.
     rooms: bevy::ecs::entity::EntityHashMap<ListedRooms>,
     computed: usize,
+}
+
+/// What a frame's cull found of a group.
+#[derive(Clone, Copy)]
+struct Judged {
+    /// The frame it is of; zero for none.
+    frame: u32,
+    cull: GroupCull,
+    /// The class it gives its doodads, once one asked.
+    level: Option<usize>,
+}
+
+impl Judged {
+    const NEVER: Self = Self {
+        frame: 0,
+        cull: GroupCull::Unread,
+        level: None,
+    };
 }
 
 /// The groups a placement's walks listed in one frame: `0x799310` links a group on its first visit
@@ -1173,13 +1183,32 @@ impl GroupCulls {
         let groups = self.verdicts.entry(instance).or_default();
         let at = usize::from(group);
         if groups.len() <= at {
-            groups.resize(at + 1, (0, GroupCull::Unread));
+            groups.resize(at + 1, Judged::NEVER);
         }
-        if groups[at].0 != frame {
-            groups[at] = (frame, judge());
+        if groups[at].frame != frame {
+            groups[at] = Judged {
+                frame,
+                cull: judge(),
+                level: None,
+            };
             self.computed += 1;
         }
-        groups[at].1
+        groups[at].cull
+    }
+
+    /// The class a judged group gives its doodads this frame, from `measure` on the first ask: the
+    /// cull computes it once for a listed group (`0x79a2c3`).
+    fn level(&mut self, instance: Entity, group: u16, measure: impl FnOnce() -> usize) -> usize {
+        let frame = self.frame;
+        let judged = self
+            .verdicts
+            .get_mut(&instance)
+            .and_then(|groups| groups.get_mut(usize::from(group)))
+            .filter(|judged| judged.frame == frame);
+        match judged {
+            Some(judged) => *judged.level.get_or_insert_with(measure),
+            None => measure(),
+        }
     }
 }
 
@@ -1556,9 +1585,17 @@ impl SceneRooms<'_, '_> {
     }
 
     /// The class the group's cull gives its doodads (`0x79a2c3`).
-    fn group_level(&self, instance: Entity, group: u16, cull: &SceneCull) -> usize {
-        self.group(instance, group)
-            .map_or(0, |(_, lo, hi)| cull.box_level(lo, hi))
+    fn group_level(
+        &self,
+        instance: Entity,
+        group: u16,
+        cull: &SceneCull,
+        culls: &mut GroupCulls,
+    ) -> usize {
+        culls.level(instance, group, || {
+            self.group(instance, group)
+                .map_or(0, |(_, lo, hi)| cull.box_level(lo, hi))
+        })
     }
 
     /// Whether the sort table takes the group from outdoors; a group not yet loaded reads as one.
@@ -1598,8 +1635,9 @@ pub(crate) struct RoomVisit {
 /// within 33.3 yd (`0x793510`), stopped beyond, and past the last bucket not reached. A cleared
 /// sort table (`0x79aa67` -> `0x794250` splices each bucket's list into the left-out list) gives
 /// the same left-out set within 33.3 yd and stop beyond from the sorted-models pass (`0x793450`).
-/// An object the table left out on a moved placement's exterior group indoors is set by that
-/// group's own cull (`0x799f80` -> `0x793270`).
+/// A body on a moved placement's exterior groups is no room's, whatever room is under them: one the
+/// table left out indoors is set by the first of those groups their own cull keeps (`0x799f80` ->
+/// `0x793270`).
 #[allow(clippy::too_many_arguments)] // the culls' inputs
 pub fn object_step(
     view: &SortView,
@@ -1622,40 +1660,36 @@ pub fn object_step(
         cull,
         occlusion,
     };
-    let Some(r) = room.and_then(UnitWmoRoom::room) else {
-        return table_step(at, link, near, frame);
+    let tie = RoomTie::Object(room.map_or(GroupLinkOrder::default(), UnitWmoRoom::link_order));
+    let decks = room.map_or(&[][..], UnitWmoRoom::decks);
+    let inside = room
+        .and_then(UnitWmoRoom::room)
+        .filter(|r| decks.is_empty() && !rooms.sorted(r.instance, r.group));
+    let Some(r) = inside else {
+        let step = table_step(at, link, near, frame);
+        if step.kept() || decks.is_empty() || !cull.keeps(&cull.frustum, at.centre, at.radius) {
+            return step;
+        }
+        return decks
+            .iter()
+            .filter(|d| {
+                rooms.waits(d.instance)
+                    && rooms.verdict(d.instance, d.group, frame, groups_culled) == GroupCull::Late
+            })
+            .map(|d| (rooms.place_order(d.instance), d.group))
+            .min()
+            .map_or(step, |(place, group)| {
+                ModelStep::Set(SetStep::Room(
+                    RoomPlace::Late(place),
+                    group,
+                    group,
+                    RoomLane::Object,
+                    tie,
+                ))
+            });
     };
     let claim = room.map_or(&[][..], UnitWmoRoom::also_linked);
     let linked = std::iter::once(r.group).chain(claim.iter().copied());
-    let tie = RoomTie::Object(room.map_or(GroupLinkOrder::default(), UnitWmoRoom::link_order));
-    // Set by the first of its groups that pass kept, whichever it is linked into first; the pass
-    // asks no interior flag (force 1 at `0x79a13c`, past the test at `0x7932be`).
-    let late = |groups_culled: &mut GroupCulls| {
-        if !rooms.waits(r.instance) || !cull.keeps(&cull.frustum, at.centre, at.radius) {
-            return None;
-        }
-        let group = linked
-            .clone()
-            .filter(|&g| rooms.verdict(r.instance, g, frame, groups_culled) == GroupCull::Late)
-            .min()?;
-        Some(ModelStep::Set(SetStep::Room(
-            RoomPlace::Late(rooms.place_order(r.instance)),
-            group,
-            group,
-            RoomLane::Object,
-            tie,
-        )))
-    };
-    if rooms.sorted(r.instance, r.group) {
-        let step = table_step(at, link, near, frame);
-        if step.kept() {
-            return step;
-        }
-        return late(groups_culled).unwrap_or(step);
-    }
-    if let Some(step) = late(groups_culled) {
-        return step;
-    }
     let sphere = Some((at.centre, at.radius));
     let kept = linked
         .filter_map(|g| {
@@ -1863,7 +1897,7 @@ pub fn doodad_step(
             GroupCull::Interior => {}
             GroupCull::Late => {
                 any_sorted = true;
-                if level < rooms.group_level(instance, g, cull) {
+                if level < rooms.group_level(instance, g, cull, groups_culled) {
                     continue;
                 }
                 late = Some(late.map_or((g, modr), |l| l.min((g, modr))));
@@ -1893,7 +1927,7 @@ pub fn doodad_step(
             let Some(visit) = rooms.room_visit(instance, g, sphere, frame, groups_culled) else {
                 continue;
             };
-            if level < rooms.group_level(instance, g, cull) {
+            if level < rooms.group_level(instance, g, cull, groups_culled) {
                 continue;
             }
             let modr = order.and_then(|o| o.place(i)).unwrap_or(0);
@@ -4757,7 +4791,8 @@ pub(crate) mod tests {
 
     /// An object on a moved placement's exterior groups that the table left out is set by that
     /// pass (`0x793270` at `0x79a13c`), under the first of its groups the pass keeps, whichever
-    /// group it is linked into first; a kept bucket sets it before.
+    /// group it is linked into first; a kept bucket sets it before, and the room under the deck that
+    /// lights it never does (its first link is exterior, `0x7c2a48`).
     #[test]
     fn an_object_on_a_moved_placement_is_set_past_the_table_by_its_kept_group() {
         use bevy::ecs::system::RunSystemOnce;
@@ -4773,7 +4808,6 @@ pub(crate) mod tests {
             vec![
                 nav(0x8, [-40.0, -5.0, 0.0], [-30.0, 5.0, 10.0]),
                 nav(0x8, [12.0, -5.0, 0.0], [17.0, 5.0, 10.0]),
-                nav(0, [12.0, -5.0, 0.0], [17.0, 5.0, 10.0]),
             ],
             Vec::new(),
         );
@@ -4785,19 +4819,17 @@ pub(crate) mod tests {
             vec![view_of(0, None, frustum)],
         );
         claim_viewer(&mut world, inn, None);
-        let mut step = |cull: SceneCull, group: u16, also: &'static [u16]| {
+        let mut step = |cull: SceneCull, decks: &'static [u16]| {
             world
                 .run_system_once(move |rooms: SceneRooms| {
-                    let room = crate::wmo_portal::WmoRoom {
-                        instance: ship,
-                        group,
-                    };
+                    let place = |instance, group| crate::wmo_portal::WmoRoom { instance, group };
+                    let decks = decks.iter().map(|&g| place(ship, g)).collect();
                     object_step(
                         &view,
                         &cull,
                         &chest([13.0, 0.0, 0.0], 0.5),
                         MapLinkOrder(1),
-                        Some(&UnitWmoRoom::claimed_with(room, also)),
+                        Some(&UnitWmoRoom::on_decks(decks, Some(place(inn, 0)))),
                         false,
                         &rooms,
                         &crate::occlusion::OcclusionQueries::default(),
@@ -4823,17 +4855,13 @@ pub(crate) mod tests {
             ..cull
         };
         for cull in [narrowed, sealed] {
-            assert_eq!(step(cull, 1, &[]), late);
-            assert_eq!(
-                step(cull, 0, &[1]),
-                late,
-                "its first group is behind the eye"
-            );
-            assert_eq!(step(cull, 2, &[1]), late, "the pass asks no interior flag");
-            assert_ne!(step(cull, 0, &[]), late);
+            assert_eq!(step(cull, &[1]), late);
+            assert_eq!(step(cull, &[0, 1]), late, "its first is behind the eye");
+            let left = step(cull, &[0]);
+            assert!(!left.kept(), "nor does the room set it: {left:?}");
         }
         assert!(matches!(
-            step(cull, 1, &[]),
+            step(cull, &[1]),
             ModelStep::Set(SetStep::SortTable(..))
         ));
     }

@@ -749,8 +749,8 @@ mod tests {
     }
 
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the scene add's feather: alpha stays 1.0
-    /// (`0x791d5a`) inside the band, and the cull's fade-level skip (`0x7999bc`) cuts the doodad
-    /// past its fade level's far edge.
+    /// (`0x791d5a`) at any distance, and only the class its chunk is walked at cuts the doodad
+    /// (`0x7999bc`).
     #[test]
     fn a_no_fade_doodad_is_its_culls_to_cut_and_a_fading_one_hides_past_its_band() {
         let mut app = App::new();

@@ -587,8 +587,8 @@ pub(crate) struct Arrival(pub(crate) f32);
 pub(crate) struct NoBlobShadow;
 
 /// A body showing the stalker model, the map entity flag `0x4000`: while no other model hangs on it
-/// the sort table leaves it out (`0x792e6e`, `0x792e79`) and the sorted-models pass never sets it
-/// animating (`0x793450`).
+/// the sort table leaves it out (`0x792e6e`, `0x792e79`), and the sorted-models pass stops one left
+/// out, bare or not (`0x7934d8` -> `0x79354d`).
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub(crate) struct StalkerModel;

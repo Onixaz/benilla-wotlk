@@ -1149,7 +1149,6 @@ fn union_aabb(
     ))
 }
 
-/// A display model's asset path as an inspector label, empty without one.
 /// Whether `path`'s file is the model 12340 flags at the entity's create, the name matched without
 /// case (`0x781c41`).
 fn is_stalker(path: &str) -> bool {
@@ -1158,6 +1157,7 @@ fn is_stalker(path: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("InvisibleStalker.m2"))
 }
 
+/// A display model's asset path as an inspector label, empty without one.
 fn display_label(handle: &ModelHandle) -> String {
     let path = match handle {
         ModelHandle::M2(h) => h.path(),

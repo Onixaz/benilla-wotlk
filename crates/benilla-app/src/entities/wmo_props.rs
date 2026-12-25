@@ -131,9 +131,6 @@ pub(super) fn resolve_wmo_gameobject_props(
             commands.entity(entity).insert(WmoObject {
                 model,
                 guid: guid.map_or(0, |g| g.0),
-                moves: store.is_some_and(|s| {
-                    crate::facet_objects::moves_world_object(s.0.gameobject_type_id() as u32)
-                }),
             });
         }
         let mut props = set_props(wmo, 0, None, &asset_server);

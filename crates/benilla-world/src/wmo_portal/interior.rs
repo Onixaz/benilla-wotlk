@@ -34,9 +34,10 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AdtTile, WmoModel};
 
 use super::seed::{
-    down_ray_claim, down_ray_seeds, link_legs, up_ray_claim, DownRayClaim, LinkHit, LinkPortals,
+    down_ray_claim, down_ray_seeds, link_legs, up_ray_claim, DownRayClaim, LinkHit, LinkPoint,
+    LinkPortals,
 };
-use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
+use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT, LINK_GROUP_SKIP};
 use crate::scene_list::{GroupLinkOrder, Placed, SceneBounds};
 use crate::terrain_stream::{terrain_height_under, TerrainStreamer};
 use crate::world_unit::ObjectLink;
@@ -60,6 +61,9 @@ pub struct UnitWmoRoom {
     /// The other groups of [`Self::room`]'s placement a GameObject is linked into, those its box
     /// overlaps (`0x7c2d30`); empty for a unit, which links into one room.
     also: Vec<u16>,
+    /// The exterior groups of moved placements the body is linked into, ahead of [`Self::room`]: a
+    /// ship's open deck, or every one a GameObject's box overlaps (`0x7c2bf0`).
+    decks: Vec<WmoRoom>,
     /// Where the claim was last sampled, and the WMO-residency generation then: the re-test gate.
     at: Vec3,
     generation: u32,
@@ -105,6 +109,13 @@ impl UnitWmoRoom {
         &self.also
     }
 
+    /// The moved placements' exterior groups the body is linked into. On one its links' first is
+    /// exterior, so the body is no room's to draw (map entity flag `0x1`, from `0x7c2a48`), whatever
+    /// interior it is lit by under the deck ([`Self::room`]).
+    pub(crate) fn decks(&self) -> &[WmoRoom] {
+        &self.decks
+    }
+
     /// The claim's place in its room group's entity link list, for the room walk's object lane.
     pub(crate) fn link_order(&self) -> GroupLinkOrder {
         self.order
@@ -125,6 +136,16 @@ impl UnitWmoRoom {
         Self {
             room: Some(room),
             also: also.to_vec(),
+            ..Self::default()
+        }
+    }
+
+    /// A synthetic claim of a body on moved exterior groups, for tests of their own cull.
+    #[cfg(test)]
+    pub(crate) fn on_decks(decks: Vec<WmoRoom>, room: Option<WmoRoom>) -> Self {
+        Self {
+            room,
+            decks,
             ..Self::default()
         }
     }
@@ -166,7 +187,7 @@ pub struct CurrentWmoGroup(pub u32);
 
 /// The keys of the nearest WMO group under the player, interior or exterior, `None` when terrain
 /// is nearer: the group whose `WMOAreaTable.AreaTableID` the area lookup takes
-/// (`0x77fa00`, which skips no group class). Dalaran's streets
+/// (`0x77fa00`, which skips no group class but every moved placement). Dalaran's streets
 /// are exterior groups whose rows name Dalaran (4395) and Dalaran City (4613).
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CurrentAreaWmo(pub Option<WmoInteriorKeys>);
@@ -196,6 +217,7 @@ pub(super) fn track_area_interior(
     let terrain = terrain_height_under(&streamer, &adt_tiles, eye_world);
     let mut found = None;
     let mut nearest: Option<(f32, WmoInteriorKeys)> = None;
+    let mut area: Option<(f32, WmoInteriorKeys)> = None;
     for (inst, moved) in &instances {
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
@@ -228,12 +250,19 @@ pub(super) fn track_area_interior(
             name_set: u32::from(inst.name_set),
             group_area_id,
         };
-        // An exterior group of a moved (`0x400`) placement names no area (`0x7a1640`).
+        // An exterior group of a moved (`0x400`) placement is stepped over (`0x7a16ac`).
         if moved && claim.outdoor {
             continue;
         }
-        if nearest.is_none_or(|(depth, _)| claim.depth < depth) {
+        let nearer = |than: Option<(f32, WmoInteriorKeys)>| {
+            than.is_none_or(|(depth, _)| claim.depth < depth)
+        };
+        if nearer(nearest) {
             nearest = Some((claim.depth, keys));
+        }
+        // The area query casts past every group of a moved one (`0x7a3167`).
+        if !moved && nearer(area) {
+            area = Some((claim.depth, keys));
         }
         if !claim.outdoor && found.is_none() {
             found = Some(keys);
@@ -243,7 +272,7 @@ pub(super) fn track_area_interior(
         current.0 = found;
     }
     standing.set_if_neq(CurrentWmoGroup(nearest.map_or(0, |(_, k)| k.group_area_id)));
-    area_wmo.set_if_neq(CurrentAreaWmo(nearest.map(|(_, k)| k)));
+    area_wmo.set_if_neq(CurrentAreaWmo(area.map(|(_, k)| k)));
 }
 
 /// Track [`CurrentWmoInterior`] and [`PlayerWmoRoom`] from the character, where the client's audio
@@ -323,7 +352,7 @@ fn moved_past_threshold(seen: Vec3, before: Placed, pos: Vec3, after: Placed) ->
 pub(super) fn track_unit_interiors(
     mut commands: Commands,
     wmos: Res<Assets<WmoModel>>,
-    instances: Query<(Entity, &WmoPortalInstance)>,
+    instances: LinkPlacements,
     streamer: Res<TerrainStreamer>,
     adt_tiles: Res<Assets<AdtTile>>,
     residency: Res<crate::interior::WmoResidency>,
@@ -374,52 +403,40 @@ pub(super) fn track_unit_interiors(
             }
             continue;
         }
-        let (room, also) = if !resample {
+        let (room, also, decks) = if !resample {
             let c = claim.as_ref().expect("an existing claim");
-            (c.room, c.also.clone())
+            (c.room, c.also.clone(), c.decks.clone())
         } else {
+            let cast =
+                |pose| link_cast(&wmos, &instances, &footprints, &streamer, &adt_tiles, pose);
             match body.link {
-                // A GameObject (`0x7c2e70`): one cast from its collision-box centre, not its feet, and
-                // every other interior group of the hit placement its box overlaps.
+                // A GameObject (`0x7c2e70`): one cast from its collision-box centre, not its feet, then
+                // every other interior group of the hit placement its box overlaps, or with no
+                // interior hit every exterior group of any (`0x7c2f10`).
                 Some(link) => {
-                    let cast = object_link_cast(&transform, &link);
-                    let room = room_cast(
-                        &wmos,
-                        &instances,
-                        &footprints,
-                        &streamer,
-                        &adt_tiles,
-                        LinkPose::object(cast.probe, cast.mid, cast.at),
-                    );
-                    let also = room.map_or_else(Vec::new, |room| {
-                        room_overlaps(&wmos, &instances, &footprints, room, cast.bbox)
-                    });
-                    (room, also)
+                    let at = object_link_cast(&transform, &link);
+                    match cast(LinkPose::object(at.probe, at.mid, at.at)).room() {
+                        Some(room) => {
+                            let also = room_overlaps(&wmos, &instances, &footprints, room, at.bbox);
+                            (Some(room), also, Vec::new())
+                        }
+                        None => {
+                            let decks = deck_overlaps(&wmos, &instances, &footprints, at.bbox);
+                            (None, Vec::new(), decks)
+                        }
+                    }
                 }
                 None => {
                     // `0x7370d0`: a unit links from half its collision height through its model
                     // matrix, the cast 0.1 above that (`0x7c2a70`).
                     let mid = transform.transform_point(Vec3::Y * (body.height * 0.5));
-                    let room = room_cast(
-                        &wmos,
-                        &instances,
-                        &footprints,
-                        &streamer,
-                        &adt_tiles,
-                        LinkPose::unit(mid),
-                    );
+                    let claims = cast(LinkPose::unit(mid));
+                    let room = claims.room();
                     // Trace `room`: a unit's link when it changes, beside the feet's for comparison.
                     if benilla_assets::trace::enabled_for("room")
                         && claim.as_ref().is_none_or(|c| c.room != room)
                     {
-                        let feet = room_cast(
-                            &wmos,
-                            &instances,
-                            &footprints,
-                            &streamer,
-                            &adt_tiles,
-                            LinkPose::unit(pos),
-                        );
+                        let feet = cast(LinkPose::unit(pos)).room();
                         let w = benilla_assets::coords::bevy_to_wow(pos);
                         benilla_assets::trace::line(
                             "room",
@@ -433,7 +450,7 @@ pub(super) fn track_unit_interiors(
                         ),
                         );
                     }
-                    (room, Vec::new())
+                    (room, Vec::new(), claims.deck().into_iter().collect())
                 }
             }
         };
@@ -445,6 +462,7 @@ pub(super) fn track_unit_interiors(
         let next = UnitWmoRoom {
             room,
             also,
+            decks,
             at: if resample {
                 pos
             } else {
@@ -462,6 +480,7 @@ pub(super) fn track_unit_interiors(
                 // the link order and the object update's snapshot move.
                 let same_claim = claim.room == next.room
                     && claim.also == next.also
+                    && claim.decks == next.decks
                     && claim.at == next.at
                     && claim.generation == next.generation
                     && claim.link == next.link;
@@ -536,12 +555,12 @@ const OVERLAP_SKIP: u32 = 0x0041_0088;
 /// exterior cull decides it alone and none are kept.
 fn room_overlaps(
     wmos: &Assets<WmoModel>,
-    instances: &Query<(Entity, &WmoPortalInstance)>,
+    instances: &LinkPlacements,
     footprints: &Query<&WmoFootprint>,
     room: WmoRoom,
     bbox: (Vec3, Vec3),
 ) -> Vec<u16> {
-    let Ok((_, inst)) = instances.get(room.instance) else {
+    let Ok((_, inst, _)) = instances.get(room.instance) else {
         return Vec::new();
     };
     let Some(model) = wmos.get(&inst.handle) else {
@@ -553,14 +572,52 @@ fn room_overlaps(
     overlapping_groups(model, &local_from_world, bbox, room.group)
 }
 
+/// The exterior groups of the moved placements a GameObject's box overlaps (`0x7c2bf0`, which links
+/// the fixed ones' too: only a moved one's cull reads its links, `0x79a13c`).
+fn deck_overlaps(
+    wmos: &Assets<WmoModel>,
+    instances: &LinkPlacements,
+    footprints: &Query<&WmoFootprint>,
+    bbox: (Vec3, Vec3),
+) -> Vec<WmoRoom> {
+    let mut decks = Vec::new();
+    for (instance, inst, _) in instances.iter().filter(|&(.., moved)| moved) {
+        let Some(model) = wmos.get(&inst.handle) else {
+            continue;
+        };
+        let local_from_world = footprints
+            .get(instance)
+            .map_or_else(|_| inst.world_from_local.inverse(), |f| f.local_from_world);
+        let groups = groups_meeting(model, &local_from_world, bbox, |_, flags| {
+            flags & EXTERIOR != 0 && flags & LINK_GROUP_SKIP == 0
+        });
+        decks.extend(groups.map(|group| WmoRoom { instance, group }));
+    }
+    decks
+}
+
 /// [`room_overlaps`] on one placement: every group but `hit` free of [`OVERLAP_SKIP`] whose box
-/// meets the object's, in group order. Box tests are inclusive (`0x78f370`).
+/// meets the object's, in group order.
 pub(crate) fn overlapping_groups(
     model: &WmoModel,
     local_from_world: &Affine3A,
-    (lo, hi): (Vec3, Vec3),
+    bbox: (Vec3, Vec3),
     hit: u16,
 ) -> Vec<u16> {
+    groups_meeting(model, local_from_world, bbox, |g, flags| {
+        g != hit && flags & OVERLAP_SKIP == 0
+    })
+    .collect()
+}
+
+/// The groups `takes` admits by index and flags whose box meets a world box, in group order. Box
+/// tests are inclusive (`0x78f370`).
+fn groups_meeting<'a>(
+    model: &'a WmoModel,
+    local_from_world: &Affine3A,
+    (lo, hi): (Vec3, Vec3),
+    takes: impl Fn(u16, u32) -> bool + 'a,
+) -> impl Iterator<Item = u16> + 'a {
     let (min, max) = (0..8).fold(
         ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
         |(mut min, mut max), i| {
@@ -577,23 +634,18 @@ pub(crate) fn overlapping_groups(
             (min, max)
         },
     );
-    let meets =
-        |bmin: [f32; 3], bmax: [f32; 3]| (0..3).all(|k| bmax[k] >= min[k] && bmin[k] <= max[k]);
-    if model
-        .root_bbox
-        .is_some_and(|(bmin, bmax)| !meets(bmin, bmax))
-    {
-        return Vec::new();
-    }
-    model
-        .group_nav
+    let meets = move |bmin: [f32; 3], bmax: [f32; 3]| {
+        (0..3).all(|k| bmax[k] >= min[k] && bmin[k] <= max[k])
+    };
+    let groups: &[benilla_assets::WmoGroupNav] = match model.root_bbox {
+        Some((bmin, bmax)) if !meets(bmin, bmax) => &[],
+        _ => &model.group_nav,
+    };
+    groups
         .iter()
-        .enumerate()
-        .filter(|&(g, nav)| {
-            g != hit as usize && nav.flags & OVERLAP_SKIP == 0 && meets(nav.bbox_min, nav.bbox_max)
-        })
-        .map(|(g, _)| g as u16)
-        .collect()
+        .zip(0u16..)
+        .filter(move |&(nav, g)| takes(g, nav.flags) && meets(nav.bbox_min, nav.bbox_max))
+        .map(|(_, g)| g)
 }
 
 /// A body's link cast pose (`0x7c2a70`, `0x7c2e70`): each cast leg's start and the point its
@@ -611,6 +663,9 @@ pub(crate) struct LinkPose {
     /// The point the upward retry's box test reads: the unit's overwritten buffer (its origin), a
     /// GameObject's own anchor + 0.15 buffer, never overwritten.
     pub(crate) origin_box: Vec3,
+    /// Both links are kept, a moved placement's and a fixed one's; a GameObject keeps the first
+    /// there is alone (`0x7c2867`-`0x7c2898`, `0x7c29ec`-`0x7c29fb`).
+    pub(crate) both: bool,
 }
 
 impl LinkPose {
@@ -624,6 +679,7 @@ impl LinkPose {
             probe_box: probe,
             origin: mid,
             origin_box: mid,
+            both: true,
         }
     }
 
@@ -635,13 +691,61 @@ impl LinkPose {
             probe_box: mid,
             origin: at,
             origin_box: mid,
+            both: false,
         }
     }
 }
 
-/// What a body's link cast found (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`): the group the entity's
-/// link list holds, the first group link the map-object walks read (`0x7a18d0`, `0x7a1480`,
-/// `0x7a1640`, `0x7a13e0`). Stationary placements carry no def `0x400`, so no link is skipped.
+/// The placements a link cast runs over, each with whether it moved ([`WmoMovedPlacement`]).
+///
+/// [`WmoMovedPlacement`]: super::WmoMovedPlacement
+pub(crate) type LinkPlacements<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static WmoPortalInstance,
+        Has<super::WmoMovedPlacement>,
+    ),
+>;
+
+/// What a body's link cast found (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`): the entity's link list,
+/// a moved placement's (`0x400`) group ahead of a fixed one's (`0x7c2b39`-`0x7c2b5c`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LinkClaims {
+    pub(crate) moved: Option<LinkClaim>,
+    /// The one the name walks take, past every moved placement (`0x7a1430`, from `0x7a1500` and
+    /// `0x7a15b0`).
+    pub(crate) fixed: Option<LinkClaim>,
+}
+
+impl LinkClaims {
+    /// The list's first link (`0x77fbf0` through `0x7a13e0`, which skips none there).
+    pub(crate) fn first(self) -> Option<LinkClaim> {
+        self.moved.or(self.fixed)
+    }
+
+    /// The link the map-object walks stop at, past an exterior group of a moved placement
+    /// (`0x7a14d4`, `0x7a16ac`, `0x7a183f`, `0x7a1923`): on a ship's open deck the ground's own.
+    pub(crate) fn standing(self) -> Option<LinkClaim> {
+        self.moved.filter(|c| !c.exterior).or(self.fixed)
+    }
+
+    /// The room the body is in: [`Self::standing`]'s group when it is interior (`0x7a14ce`). On the
+    /// Ulduar tram it is the tunnel's.
+    fn room(self) -> Option<WmoRoom> {
+        self.standing()
+            .filter(|c| !c.exterior)
+            .map(LinkClaim::place)
+    }
+
+    /// The moved placement's exterior group the body stands on, its first link.
+    fn deck(self) -> Option<WmoRoom> {
+        self.moved.filter(|c| c.exterior).map(LinkClaim::place)
+    }
+}
+
+/// One group link of a body ([`LinkClaims`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinkClaim {
     /// The placement entity holding the hit.
@@ -652,22 +756,34 @@ pub struct LinkClaim {
     pub exterior: bool,
 }
 
-/// One cast direction across every placed building: the nearest face-interior hit over all
-/// placements, else the nearest ground-only hit (`0x7c2700`), with its placement and world depth
-/// (the placement's vertical scale times the local depth); and whether any group link was found
-/// at all (the upward retry's test, `0x7c28f0`). No `wmoID` skip.
+impl LinkClaim {
+    fn place(self) -> WmoRoom {
+        WmoRoom {
+            instance: self.instance,
+            group: self.group as u16,
+        }
+    }
+}
+
+/// A cast's hits by slot: the moved placements' nearest, then the fixed ones' (`0x7c26aa`-`0x7c26c6`).
+type LinkHits = [Option<(Entity, LinkHit, f32)>; 2];
+
+/// One cast direction across every placed building: for the moved placements and for the fixed ones
+/// the nearest face-interior hit, else the nearest ground-only hit (`0x7c2700`), with its placement
+/// and world depth (the placement's vertical scale times the local depth); and whether any group
+/// link was found at all (the upward retry's test, `0x7c28f0`). No `wmoID` skip.
 fn link_cast_dir(
     wmos: &Assets<WmoModel>,
-    instances: &Query<(Entity, &WmoPortalInstance)>,
+    instances: &LinkPlacements,
     footprints: &Query<&WmoFootprint>,
     probe_world: Vec3,
     box_world: Vec3,
     up: bool,
-) -> (Option<(Entity, LinkHit, f32)>, bool) {
-    let mut face: Option<(Entity, LinkHit, f32)> = None;
-    let mut ground: Option<(Entity, LinkHit, f32)> = None;
+) -> (LinkHits, bool) {
+    let mut face: LinkHits = [None; 2];
+    let mut ground: LinkHits = [None; 2];
     let mut hit = false;
-    for (entity, inst) in instances {
+    for (entity, inst, moved) in instances {
         let footprint = footprints.get(entity).ok();
         if footprint.is_some_and(|f| !f.holds(probe_world)) {
             continue; // the bounds test below would reject it
@@ -687,7 +803,10 @@ fn link_cast_dir(
             &model.group_nav,
             LinkPortals::of(model),
             probe_local,
-            box_local,
+            LinkPoint {
+                mid: box_local,
+                moved,
+            },
             up,
         );
         let scale = inst.world_from_local.transform_vector3(Vec3::Y).length();
@@ -698,93 +817,67 @@ fn link_cast_dir(
                 *slot = Some((entity, h, depth));
             }
         };
+        let slot = usize::from(!moved);
         if let Some(h) = legs.face {
-            take(&mut face, h);
+            take(&mut face[slot], h);
         }
         if let Some(h) = legs.ground {
-            take(&mut ground, h);
+            take(&mut ground[slot], h);
         }
     }
-    (face.or(ground), hit)
+    ([0, 1].map(|slot| face[slot].or(ground[slot])), hit)
 }
 
-/// The link step's order (`0x7c28f0`): the down cast races terrain straight under its top
-/// (`0x7c2a03`-`0x7c2a1e` clears a hit with `terrainT` strictly nearer); only when it hit no face
+/// The link step's order (`0x7c28f0`): each hit of the down cast races terrain straight under its
+/// top (`0x7c2a03`-`0x7c2a1e` clears a hit with `terrainT` strictly nearer); only when it hit no face
 /// (`0x7c2997`) and there is no terrain under it does the upward cast run, with no race.
 fn link_step<T>(
     terrain_depth: Option<f32>,
-    down: (Option<T>, bool),
+    (hits, hit): ([Option<T>; 2], bool),
     depth_of: impl Fn(&T) -> f32,
-    up: impl FnOnce() -> Option<T>,
-) -> Option<T> {
-    let chosen = down
-        .0
-        .filter(|t| terrain_depth.is_none_or(|td| td >= depth_of(t)));
-    if chosen.is_some() || down.1 || terrain_depth.is_some() {
-        return chosen;
+    up: impl FnOnce() -> [Option<T>; 2],
+) -> [Option<T>; 2] {
+    if !hit && terrain_depth.is_none() {
+        return up();
     }
-    up()
+    hits.map(|h| h.filter(|t| terrain_depth.is_none_or(|td| td >= depth_of(t))))
 }
 
-/// A body's link cast (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`) at `pose`: the claimed group, any
+/// A body's link cast (`0x7c2a70` -> `0x7c28f0` -> `0x7c2700`) at `pose`: the claimed groups, any
 /// class, the way 12340 builds the entity's link list and the map-object walks read it.
 pub(crate) fn link_cast(
     wmos: &Assets<WmoModel>,
-    instances: &Query<(Entity, &WmoPortalInstance)>,
+    instances: &LinkPlacements,
     footprints: &Query<&WmoFootprint>,
     streamer: &TerrainStreamer,
     adt_tiles: &Assets<AdtTile>,
     pose: LinkPose,
-) -> Option<LinkClaim> {
+) -> LinkClaims {
     // The terrain counts only at or under the cast's top; none on a WMO-only map.
     let terrain =
         terrain_height_under(streamer, adt_tiles, pose.probe).filter(|&z| z <= pose.probe.y);
     let terrain_depth = terrain.map(|z| pose.probe.y - z);
-    let down = link_cast_dir(
-        wmos,
-        instances,
-        footprints,
-        pose.probe,
-        pose.probe_box,
-        false,
-    );
-    let chosen = link_step(
+    let cast = |from, within, up| {
+        let (mut hits, hit) = link_cast_dir(wmos, instances, footprints, from, within, up);
+        if !pose.both && hits[0].is_some() {
+            hits[1] = None;
+        }
+        (hits, hit)
+    };
+    let hits = link_step(
         terrain_depth,
-        down,
+        cast(pose.probe, pose.probe_box, false),
         |(_, _, depth)| *depth,
-        || {
-            link_cast_dir(
-                wmos,
-                instances,
-                footprints,
-                pose.origin,
-                pose.origin_box,
-                true,
-            )
-            .0
-        },
-    )?;
-    Some(LinkClaim {
-        instance: chosen.0,
-        group: chosen.1.group,
-        exterior: !chosen.1.interior,
-    })
-}
-
-/// The link cast's room: the claimed group when it is interior-class (no `MOGP` `0x8`).
-fn room_cast(
-    wmos: &Assets<WmoModel>,
-    instances: &Query<(Entity, &WmoPortalInstance)>,
-    footprints: &Query<&WmoFootprint>,
-    streamer: &TerrainStreamer,
-    adt_tiles: &Assets<AdtTile>,
-    pose: LinkPose,
-) -> Option<WmoRoom> {
-    let claim = link_cast(wmos, instances, footprints, streamer, adt_tiles, pose)?;
-    (!claim.exterior).then_some(WmoRoom {
-        instance: claim.instance,
-        group: claim.group as u16,
-    })
+        || cast(pose.origin, pose.origin_box, true).0,
+    );
+    let [moved, fixed] = hits.map(|hit| {
+        hit.map(|(instance, hit, _)| LinkClaim {
+            instance,
+            group: hit.group,
+            exterior: !hit.interior,
+        })
+    });
+    LinkClaims { moved, fixed }
 }
 
 /// Whether a world position is indoors for the unit light law: the nearest surface under it is a
@@ -1447,7 +1540,8 @@ mod tests {
             "open ground"
         );
 
-        // A moved placement's exterior group names no area (`0x7a1640`); its room still does.
+        // A moved placement's exterior group is stepped over (`0x7a16ac`), its room is not, and
+        // the area query casts past both (`0x7a3167`).
         world
             .entity_mut(building)
             .insert(super::super::WmoMovedPlacement);
@@ -1458,7 +1552,7 @@ mod tests {
         );
         assert_eq!(
             stand(&mut world, [-5.0, 0.0, 0.0]),
-            (Some(room), 501, Some(room)),
+            (Some(room), 501, None),
             "its cabin"
         );
     }
@@ -1834,6 +1928,51 @@ mod tests {
         );
     }
 
+    /// A unit on a tram in a tunnel is linked to the tram's exterior group first and to the tunnel's
+    /// room second (`0x7c2b39`-`0x7c2b5c`), the room that lights it; a GameObject on it keeps the
+    /// first link alone (`0x7c29ec`), no interior one, and links to every exterior group its box
+    /// overlaps instead (`0x7c2f10`).
+    #[test]
+    fn a_body_on_a_moved_deck_is_linked_to_it_ahead_of_the_room_below() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut world, tunnel) = world_with(floors(&[(-10.0, 0.0, 0)]), vec![true]);
+        let decks = [
+            (-10.0, 3.0, EXTERIOR),
+            (0.0, 3.0, EXTERIOR),
+            (-10.0, 3.0, 0x88),
+        ];
+        let handle = world.resource_mut::<Assets<WmoModel>>().add(floors(&decks));
+        let tram = world.get::<WmoPortalInstance>(tunnel).unwrap();
+        let tram = WmoPortalInstance {
+            handle,
+            world_from_local: tram.world_from_local,
+            name_set: 0,
+            visible: vec![true; 3],
+            interior_fog: vec![false; 3],
+            liquid_visited: vec![false; 3],
+            views: Vec::new(),
+            flooded: vec![None; 3],
+        };
+        let tram = world.spawn((tram, super::super::WmoMovedPlacement)).id();
+        let at = GlobalTransform::from_translation(wow_to_bevy([-1.0, 5.0, 3.0]));
+        let link = ObjectLink {
+            anchor: Vec3::new(0.0, 1.0, 0.0),
+            bbox: [Vec3::new(-2.0, 0.0, -2.0), Vec3::new(2.0, 2.0, 2.0)],
+        };
+        let object = world.spawn((at, unit(Some(link)))).id();
+        let body = world.spawn((at, unit(None))).id();
+        world.run_system_once(track_unit_interiors).unwrap();
+
+        let place = |instance, group| WmoRoom { instance, group };
+        let claim = world.get::<UnitWmoRoom>(body).unwrap();
+        assert_eq!(claim.room(), Some(place(tunnel, 0)));
+        assert_eq!(claim.decks(), [place(tram, 0)]);
+        let claim = world.get::<UnitWmoRoom>(object).unwrap();
+        assert_eq!(claim.room(), None);
+        assert_eq!(claim.decks(), [place(tram, 0), place(tram, 1)]);
+    }
+
     /// `0x7c2d30` tests the object's box against the building's MOHD box first, and its world box
     /// re-boxed in the placement's frame (`0x7c2d30` boxes the world box again).
     #[test]
@@ -1869,18 +2008,19 @@ mod tests {
     #[test]
     fn the_link_retries_upward_only_with_no_hit_and_no_terrain() {
         let room = Some((7u32, 3.0f32));
-        let step = |terrain, down: (Option<(u32, f32)>, bool)| {
+        let step = |terrain, (hit, any): (Option<(u32, f32)>, bool)| {
             let mut calls = 0;
             let found = link_step(
                 terrain,
-                down,
+                ([None, hit], any),
                 |(_, depth)| *depth,
                 || {
                     calls += 1;
-                    room
+                    [None, room]
                 },
             );
-            (found, calls)
+            assert_eq!(found[0], None);
+            (found[1], calls)
         };
         assert_eq!(
             step(None, (None, false)),
@@ -1907,6 +2047,12 @@ mod tests {
             (None, 0),
             "an exterior face below suppresses it"
         );
+        // Each of the two hits races the terrain on its own (`0x7c2a03`, `0x7c2a11`).
+        let hits = [Some((5, 2.0)), Some((6, 4.0))];
+        let race = |terrain| link_step(terrain, (hits, true), |(_, depth)| *depth, || [None; 2]);
+        assert_eq!(race(None), hits);
+        assert_eq!(race(Some(3.0)), [hits[0], None]);
+        assert_eq!(race(Some(1.0)), [None; 2]);
     }
 
     /// `0x7370d0`: a unit links from half its collision height through its model matrix, so a box

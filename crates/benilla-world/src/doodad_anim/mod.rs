@@ -423,7 +423,7 @@ impl ObjectProp {
             if let Some(mut doodads) =
                 world.get_resource_mut::<crate::scene_doodads::SceneDoodads>()
             {
-                doodads.unlist(id);
+                doodads.release(id);
             }
         });
     }
@@ -489,8 +489,8 @@ impl DoodadAnimHost {
     }
 
     /// Sets the map doodad flag `0x800` (MDDF flag `0x1`, `0x7beda0`/`0x7beda6`), which skips
-    /// the scene add's feather at alpha 1.0 up to its fade level's far edge (`0x791d65`/`0x791d6a`,
-    /// `0x791d5a`), for dependent-crate tests.
+    /// the scene add's feather at alpha 1.0 (`0x791d65`/`0x791d6a`, `0x791d5a`) and leaves it to the
+    /// culls' classes, for dependent-crate tests.
     #[cfg(feature = "test-support")]
     pub fn with_no_fade(mut self) -> Self {
         self.fade.no_fade = true;

@@ -1919,17 +1919,6 @@ impl Default for WorldCulling {
     }
 }
 
-/// Whether the scene takes the placed doodads: the world's enable word (`0x00cd774c`) bit `0x1`,
-/// clear of which the scene add returns before it sets one animating (`0x791d1f`).
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorldDoodads(pub bool);
-
-impl Default for WorldDoodads {
-    fn default() -> Self {
-        Self(true)
-    }
-}
-
 /// Whether the far horizon's low-detail areas are drawn: the world's enable word (`0x00cd774c`)
 /// bit `0x4000000`, set at boot (`0x00780f5b`) and toggled by the `showLowDetail` console
 /// command (`0x0077f820`); clear, the horizon cull returns early (`0x00791989`).

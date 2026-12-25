@@ -573,7 +573,7 @@ pub struct EmitterFade {
     /// component would enlist the emitter in `apply_model_visibility`.
     pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
     /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
-    /// skips the scene add's feather (`0x791d65`/`0x791d6a`) up to its fade level's far edge.
+    /// skips the scene add's feather (`0x791d65`/`0x791d6a`): its chunk's class alone cuts it.
     pub(crate) no_fade: bool,
 }
 

@@ -34,7 +34,7 @@ pub use interior::{
     verdict_buildings_stamped, IndoorVerdict, LightAttach, VerdictBuilding, WmoFootprint,
     INTERIOR_PROBE_HEIGHT,
 };
-pub(crate) use interior::{link_cast, LinkPose};
+pub(crate) use interior::{link_cast, LinkClaim, LinkClaims, LinkPlacements, LinkPose};
 use interior::{track_area_interior, track_current_interior, track_unit_interiors};
 pub use interior::{
     CurrentAreaInterior, CurrentAreaWmo, CurrentWmoGroup, CurrentWmoInterior, PlayerWmoRoom,
@@ -558,7 +558,6 @@ pub(crate) fn compute_wmo_pvs(
     // The claiming placement's portal view: `None` is outdoors, where the render sets the depth 0
     // (`0x79aaf3`) and the full-screen rect (`0x79aae3`-`0x79ab17`).
     let mut sort_view: Option<SortPortalView> = None;
-    let mut walks = 0;
     for at in placements.iter() {
         let entity = at.entity;
         // The viewer's walk came first and published what the others are run under.
@@ -575,7 +574,6 @@ pub(crate) fn compute_wmo_pvs(
         let Some(model) = wmos.get(&inst.handle) else {
             continue;
         };
-        walks += 1;
         let groups = model.group_nav.len();
         // A WMO the flood could not narrow (no portal graph, every group drawn from outside) is
         // never culled, and never on the interior-fog lane. Written through the change gate:
@@ -756,7 +754,6 @@ pub(crate) fn compute_wmo_pvs(
         }
     }
     *last_within = (within, sort_view);
-    probe.walks = walks;
     if camera_fog.0 != fog_target {
         camera_fog.0 = fog_target;
     }
@@ -2652,17 +2649,41 @@ mod tests {
         let (stands, ship) = (place(200.0), place(400.0));
         world.entity_mut(ship).insert(WmoMovedPlacement);
         let pass = world.register_system(compute_wmo_pvs);
+        // Runs the pass over marked views, and says which placements it walked: a walk clears them.
+        const MARKED: usize = 1000;
+        let walked = |world: &mut World| {
+            let viewers = world.get::<WmoPortalInstance>(building).unwrap();
+            let mark = *viewers.views.first().expect("the viewer's room");
+            let held = [building, stands, ship].map(|e| {
+                let mut inst = world.get_mut::<WmoPortalInstance>(e).unwrap();
+                let views = &mut inst.bypass_change_detection().views;
+                (e, std::mem::replace(views, vec![mark; MARKED]))
+            });
+            world.run_system(pass).unwrap();
+            held.map(|(e, held)| {
+                let mut inst = world.get_mut::<WmoPortalInstance>(e).unwrap();
+                let views = &mut inst.bypass_change_detection().views;
+                let walked = views.len() != MARKED;
+                if !walked {
+                    *views = held;
+                }
+                walked
+            })
+        };
         world.run_system(pass).unwrap();
-        assert_eq!(world.resource::<WmoCullProbe>().walks, 3);
 
-        world
-            .get_mut::<WmoPortalInstance>(ship)
-            .unwrap()
+        let mut moved = world.get_mut::<WmoPortalInstance>(ship).unwrap();
+        moved
+            .bypass_change_detection()
             .world_from_local
             .translation
             .y += 5.0;
-        world.run_system(pass).unwrap();
-        assert_eq!(world.resource::<WmoCullProbe>().walks, 2);
+        world
+            .get_mut::<WmoMovedPlacement>(ship)
+            .unwrap()
+            .set_changed();
+        assert_eq!(walked(&mut world), [true, false, true]);
+        assert_eq!(walked(&mut world), [false; 3], "nothing moved");
 
         let sets = |world: &World| {
             [building, stands, ship].map(|e| {
@@ -2674,16 +2695,19 @@ mod tests {
                 )
             })
         };
+        world
+            .get_mut::<WmoMovedPlacement>(ship)
+            .unwrap()
+            .set_changed();
+        world.run_system(pass).unwrap();
         let skipped = sets(&world);
         world.run_system_once(compute_wmo_pvs).unwrap();
-        assert_eq!(world.resource::<WmoCullProbe>().walks, 3);
         assert_eq!(skipped, sets(&world));
 
         // A moved camera walks them all.
         let mut camera = world.query_filtered::<&mut GlobalTransform, With<WorldCamera>>();
         *camera.single_mut(&mut world).unwrap() = GlobalTransform::from_xyz(0.0, 12.0, -0.5);
-        world.run_system(pass).unwrap();
-        assert_eq!(world.resource::<WmoCullProbe>().walks, 3);
+        assert_eq!(walked(&mut world), [true; 3]);
     }
 
     /// An interior doodad host of `group` at a WoW point.

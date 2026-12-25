@@ -20,8 +20,6 @@ pub struct WmoCullProbe {
     /// The eye the PVS, the interior claim and the exterior windows were computed from, for
     /// comparison with the pose the frame draws from; a snap is where the two differ.
     pub eye: Vec3,
-    /// How many placements the last compute walked; the rest stood as their last walk left them.
-    pub walks: usize,
 }
 
 /// The dump's recorder: the seed's evidence (floor faces and portal crossings under the eye's
