@@ -156,6 +156,34 @@ pub(super) struct Precip {
     rng: u32,
 }
 
+impl Precip {
+    /// Destroys every effect at once (`0x78d0b0`): the rain (`0x78d0c3`) and the snow (`0x78d0e8`)
+    /// with their packets, splashes and mist.
+    pub(super) fn clear(&mut self) {
+        self.rain = Pool::default();
+        self.snow = Pool::default();
+        self.mist = Mist::default();
+    }
+
+    /// Both pools with every layer live, and one mist node.
+    #[cfg(test)]
+    pub(super) fn falling_for_test() -> Self {
+        Self {
+            rain: Pool::falling_for_test(),
+            snow: Pool::falling_for_test(),
+            mist: Mist::falling_for_test(),
+            rng: 1,
+        }
+    }
+
+    /// What the rain, the snow and the mist still hold.
+    #[cfg(test)]
+    pub(super) fn in_the_air(&self) -> [usize; 3] {
+        let held = |p: &Pool| p.drops.len() + p.pending_len() + p.patters.len();
+        [held(&self.rain), held(&self.snow), self.mist.len_for_test()]
+    }
+}
+
 /// Is weather hidden by the camera's room: the reference's weather-visible flag inverted, cleared
 /// per frame, set with the camera outdoors or an exterior group seen through a portal. The
 /// reference's dispatchers update the drops first and gate only the draw and the mist on it.

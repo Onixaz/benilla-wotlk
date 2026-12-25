@@ -62,6 +62,38 @@ pub(super) struct Pool {
 }
 
 impl Pool {
+    /// One falling drop, one splash, one recording packet and one replaying packet.
+    #[cfg(test)]
+    pub(super) fn falling_for_test() -> Self {
+        let drop = || Drop {
+            pos: Vec3::ZERO,
+            vel: Vec3::NEG_Y,
+            land_y: -100.0,
+            cell: (0, 0),
+            age: 0.0,
+        };
+        let packet = |visible_at: f32| Packet {
+            anchor: Vec3::ZERO,
+            opened: 0.0,
+            visible_at,
+            records: vec![Pending {
+                at: visible_at + 4.0,
+                drop: drop(),
+            }],
+            count: 1,
+        };
+        Self {
+            drops: vec![drop()],
+            open: Some(packet(100.0)),
+            sealed: vec![packet(-1.0)],
+            patters: vec![Patter {
+                pos: Vec3::ZERO,
+                age: 0.0,
+                variant: 0,
+            }],
+        }
+    }
+
     /// Records still in the pipeline, open and sealed: the state log's pipe count.
     pub(super) fn pending_len(&self) -> usize {
         self.open.as_ref().map_or(0, |p| p.records.len())
