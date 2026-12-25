@@ -922,6 +922,57 @@ impl TintAnimEntry {
     }
 }
 
+/// A spell effect batch's tint on its own instance's clock, [`UvLoop::Instance`]'s twin for a lane
+/// that owns its material or its decal: the reference reads the colour in the sequence the model
+/// plays (`0x82b0a6`-`0x82b0c4`), so an effect's Hold and Decay take their own.
+#[derive(Component, Clone)]
+pub struct FxTint {
+    seqs: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+    single: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    host: Entity,
+    /// The file sequence slot it opens in, sampled on its age while the host has no player.
+    opening: Option<usize>,
+    attached_at: f32,
+}
+
+impl FxTint {
+    /// `None` for a batch whose colour never changes: the vertex colours carry it.
+    pub fn new(
+        single: Option<&std::sync::Arc<benilla_formats::RgbAnim>>,
+        seqs: Option<&std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+        host: Entity,
+        opening: Option<usize>,
+        attached_at: f32,
+    ) -> Option<Self> {
+        (single.is_some() || seqs.is_some()).then(|| Self {
+            seqs: seqs.cloned(),
+            single: single.cloned(),
+            host,
+            opening,
+            attached_at,
+        })
+    }
+
+    /// The colour it opens with.
+    pub fn opening(&self) -> [f32; 3] {
+        self.at(self.attached_at, None)
+    }
+
+    pub fn sample(&self, now: f32, hosts: &SeqHosts) -> [f32; 3] {
+        self.at(now, host_seq(hosts, Some(self.host)))
+    }
+
+    fn at(&self, now: f32, playing: Option<(usize, f32)>) -> [f32; 3] {
+        let age = now - self.attached_at;
+        let (seq, band_t) = playing.map_or((self.opening, age), |(seq, t)| (Some(seq), t));
+        self.seqs
+            .as_ref()
+            .and_then(|s| s.seq(seq))
+            .or(self.single.as_deref())
+            .map_or([1.0; 3], |l| l.sample(l.clock(band_t, f64::from(age))))
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct TintAnimMaterials(
     pub  std::collections::HashMap<
