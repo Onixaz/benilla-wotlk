@@ -5108,6 +5108,7 @@ fn the_pet_number_handler_signals_its_tokens_and_updates_the_pet_ui() {
     let pet_name = |pet_number: u32, name: &str| SessionEvent::PetName {
         pet_number,
         name: name.into(),
+        name_timestamp: 0,
         declensions: None,
     };
     rig.packets(
@@ -16584,6 +16585,7 @@ fn a_pet_name_answer_sends_the_held_entry() {
         SessionEvent::PetName {
             pet_number: 1,
             name: "Rex".into(),
+            name_timestamp: 0,
             declensions: None,
         },
         &[
