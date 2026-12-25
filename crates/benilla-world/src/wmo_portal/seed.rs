@@ -35,6 +35,26 @@ pub struct DownRaySeeds {
     pub(crate) across: Option<usize>,
 }
 
+/// One placement's nearest crossing under the viewer (`0x7d59b0`), whatever its group's flags.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ViewerHit {
+    pub(crate) seeds: DownRaySeeds,
+    /// The drop from the eye to the crossing.
+    pub(crate) depth: f32,
+    /// The crossing is a portal's, which wins within [`NEAREST_TIE_EPS`] of the nearest hit.
+    pub(crate) portal: bool,
+    /// The group is an exterior (`0x8`) one, which leaves the viewer in no building.
+    pub(crate) exterior: bool,
+}
+
+impl ViewerHit {
+    /// Whether this placement's crossing takes the slot from the nearest one so far, the earlier
+    /// placement keeping a tie of faces and a portal taking one.
+    pub(crate) fn takes(&self, nearest: Option<f32>) -> bool {
+        nearest.is_none_or(|n| self.depth < n || (self.portal && self.depth - n < NEAREST_TIE_EPS))
+    }
+}
+
 /// One face set Leg A casts on: per-group triangles and their per-group column index (`None`, or a
 /// short slice, scans the group's triangles).
 #[derive(Clone, Copy)]
@@ -45,7 +65,22 @@ pub(crate) struct FaceSet<'a> {
 
 /// [`down_ray_pick`] over the asset's stored pieces; `terrain_z` is in this model's local space.
 pub fn down_ray_seeds(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -> DownRaySeeds {
-    down_ray_pick(
+    inside(viewer_hit(model, eye, terrain_z))
+}
+
+/// The seeds of a hit on a room, none for one on an exterior group.
+fn inside(hit: Option<ViewerHit>) -> DownRaySeeds {
+    hit.filter(|h| !h.exterior)
+        .map_or_else(DownRaySeeds::default, |h| h.seeds)
+}
+
+/// [`down_ray_hit`] over the asset's stored pieces; `terrain_z` is in this model's local space.
+pub(crate) fn viewer_hit(
+    model: &WmoModel,
+    eye: [f32; 3],
+    terrain_z: Option<f32>,
+) -> Option<ViewerHit> {
+    down_ray_hit(
         [
             FaceSet {
                 tris: &model.group_collision_tris,
@@ -65,9 +100,8 @@ pub fn down_ray_seeds(model: &WmoModel, eye: [f32; 3], terrain_z: Option<f32>) -
     )
 }
 
-/// The eye's current group, by the module doc's mechanism. `terrain_z` is the terrain height under
-/// the eye in WMO model space, or `None` where there is none to hit: off the streamed tiles, or a
-/// hole cut through the ground into this interior.
+/// [`down_ray_hit`]'s seeds, none over an exterior group.
+#[cfg(test)]
 pub(crate) fn down_ray_pick(
     faces: [FaceSet<'_>; 2],
     nav: &[WmoGroupNav],
@@ -77,6 +111,29 @@ pub(crate) fn down_ray_pick(
     eye: [f32; 3],
     terrain_z: Option<f32>,
 ) -> DownRaySeeds {
+    inside(down_ray_hit(
+        faces,
+        nav,
+        portal_vertices,
+        portal_infos,
+        portal_refs,
+        eye,
+        terrain_z,
+    ))
+}
+
+/// The group under the eye, by the module doc's mechanism. `terrain_z` is the terrain height under
+/// the eye in WMO model space, or `None` where there is none to hit: off the streamed tiles, or a
+/// hole cut through the ground into this interior.
+fn down_ray_hit(
+    faces: [FaceSet<'_>; 2],
+    nav: &[WmoGroupNav],
+    portal_vertices: &[[f32; 3]],
+    portal_infos: &[WmoPortalInfo],
+    portal_refs: &[WmoPortalRef],
+    eye: [f32; 3],
+    terrain_z: Option<f32>,
+) -> Option<ViewerHit> {
     // Broad phase: the column inside the group's XY bounds, its bottom at or below the eye.
     let in_column = |g: &WmoGroupNav| {
         eye[0] >= g.bbox_min[0]
@@ -90,7 +147,8 @@ pub(crate) fn down_ray_pick(
     let mut best_z = f32::NEG_INFINITY;
     let mut best: Option<usize> = None;
     for (gi, g) in nav.iter().enumerate() {
-        if !in_column(g) {
+        // The locate casts on no `0x410080` group's faces (`0x7d59b0`).
+        if g.flags & LINK_GROUP_SKIP != 0 || !in_column(g) {
             continue;
         }
         // The column index, where the group has one, yields the same faces in the same order.
@@ -119,6 +177,7 @@ pub(crate) fn down_ray_pick(
 
     // Leg B, portal crossings, racing the face hit; a coincident portal wins the tie.
     let mut across: Option<usize> = None;
+    let mut portal = false;
     for (gi, g) in nav.iter().enumerate() {
         if !in_column(g) {
             continue;
@@ -156,27 +215,33 @@ pub(crate) fn down_ray_pick(
             let other = if chosen == gi { r.group as usize } else { gi };
             best_z = z;
             best = Some(chosen);
-            across = (nav.get(other).is_some() && other != chosen).then_some(other);
+            portal = true;
+            // An exterior far side is no second containing group (`0x7d5c36`-`0x7d5c3e`).
+            across = (other != chosen && nav.get(other).is_some_and(|g| g.flags & EXTERIOR == 0))
+                .then_some(other);
         }
     }
 
-    // Outside: nothing within the ray, or an exterior winner; the client appends no seeds.
-    let Some(in_group) = best else {
-        return DownRaySeeds::default();
-    };
-    if eye[2] - best_z > MAX_FLOOR_DROP || nav.get(in_group).is_none_or(|g| g.flags & EXTERIOR != 0)
-    {
-        return DownRaySeeds::default();
+    // Nothing within the ray; the client appends no seeds.
+    let in_group = best?;
+    let depth = eye[2] - best_z;
+    if depth > MAX_FLOOR_DROP {
+        return None;
     }
     // The terrain race: terrain above the eye is off the segment; terrain strictly nearer than the
     // WMO hit is open ground, outside; a tie keeps the WMO (the client's strict `<`).
     if terrain_z.is_some_and(|tz| tz <= eye[2] && tz > best_z) {
-        return DownRaySeeds::default();
+        return None;
     }
-    DownRaySeeds {
-        in_group: Some(in_group),
-        across,
-    }
+    Some(ViewerHit {
+        seeds: DownRaySeeds {
+            in_group: Some(in_group),
+            across,
+        },
+        depth,
+        portal,
+        exterior: nav.get(in_group).is_none_or(|g| g.flags & EXTERIOR != 0),
+    })
 }
 
 /// The zone-text ray length, the client's 1000.0; the render probe's is 1760.
@@ -718,6 +783,26 @@ mod tests {
         let stair = nav(0, [-5.0, -5.0, 0.0], [5.0, 5.0, 11.0], 0, 1);
         let taproom = nav(0, [-20.0, -20.0, 10.0], [20.0, 20.0, 20.0], 1, 1);
         ([stair, taproom], [quad(0.0, 5.0), Vec::new()])
+    }
+
+    /// An exterior group across the crossed portal is no second containing group
+    /// (`0x7d5c36`-`0x7d5c3e` store `0xffff` for it).
+    #[test]
+    fn an_exterior_group_across_the_portal_seeds_nothing() {
+        let ([mut porch, taproom], tris) = stairwell();
+        let (pverts, pinfo) = horizontal_portal(10.0, 5.0);
+        let refs = [(1, -1), (0, 1)].map(|(group, side)| WmoPortalRef {
+            portal: 0,
+            group,
+            side,
+        });
+        let mut across = |flags: u32| {
+            porch.flags = flags;
+            let groups = [porch, taproom];
+            no_terrain(&tris, &groups, &pverts, &[pinfo], &refs, [0.0, 0.0, 12.0])
+        };
+        assert_eq!((across(0).in_group, across(0).across), (Some(1), Some(0)));
+        assert_eq!((across(0x8).in_group, across(0x8).across), (Some(1), None));
     }
 
     #[test]
