@@ -203,17 +203,6 @@ impl ZoneIds {
     }
 }
 
-// The sound step the zone update runs: with a WMO at the position (`0x78f0ec` nonzero, or
-// changed from `0xcd85ec`, `0x78f107`/`0x78f10d`) `0x78ec70` at `0x78f15b` -> `0x78e9a0`, with
-// the inside verdict of `0x77f090` at `0x78ed43` and the exact group and whole-WMO `WMOAreaTable`
-// rows of `0x7a1640` at `0x78ed58`; without one `0x78eeb0` at `0x78f11b`/`0x78f12d` forces
-// inside 0. Each effective id is the group row's nonzero value, else the whole-WMO (`-1`) row's,
-// outdoors falling to the leaf `AreaTable` row's nonzero value then the zone's
-// (`0x78e9b7`-`0x78ebe2`, `0x78ef31`-`0x78efb3`). Written at the zone step from the same position
-// sample as `ZoneIds` into the zone sound slots (`crate::sound::zone_slots`), which the zone
-// sounds and reverb read, never a per-frame lookup. The chunk-location override `0x4c68e0`
-// (`0x78f168`) is not ported (#244: the 3.3.5a chunk table has no rows).
-
 /// The zone-text cache: the compare targets, the minimap line's cache and the indoor dedup keys.
 /// It survives a `/reload` and clears at the game shutdown (`0x529160`).
 #[derive(Resource, Default)]
@@ -519,21 +508,20 @@ fn resolve_zone(
         .then(|| catalog.and_then(|c| c.area(leaf)))
         .flatten();
     let zone_entry = catalog.and_then(|c| c.area(zone));
-    // The step's sound writes (`0x78f016`, `0x78ed77`), inside the step, so they land only on a
-    // passed step: `0x78e9a0` with the WMO step's rows (`0x78ed58`), else `0x78eeb0`. The
-    // world-state override `0x4cbe70` runs inside both (`0x78ec1c`, `0x78efd1`); the chunk-location
-    // override `0x4c68e0` (`0x78f168`, before the gate) is the empty table (#244).
+    // The sound writes of a passed step (`0x78f016`, `0x78ed77`), from the step's position sample.
     let cx = crate::sound::zone_slots::music_context(
         time.as_deref().map_or(0.0, Time::elapsed_secs_f64),
         sound.config.as_deref(),
         sound.movie.as_deref(),
     );
+    // The chunk-location override (`0x4c68e0`, `0x78f168`) is not ported: it has no rows (#244).
     let overrides = sound
         .overrides
         .as_deref()
         .map_or(&[][..], |o| o.0.as_slice());
     let world_states = sound.world_states.as_deref();
     if wmo_step {
+        // `0x78ec70`: with a WMO at the position, `0x78e9a0` runs on its area rows (`0x78ed58`).
         crate::sound::zone_slots::apply_area_sounds_with_wmo(
             &mut sound.slots,
             catalog,
@@ -547,6 +535,7 @@ fn resolve_zone(
             cx,
         );
     } else {
+        // `0x78eeb0`: without one the area's own rows play, forced outdoors.
         crate::sound::zone_slots::apply_area_sounds_without_wmo(
             &mut sound.slots,
             catalog,
@@ -926,8 +915,7 @@ fn refresh_player_place(
     }
 }
 
-/// The zone-step sound state resources, one system parameter so the zone update stays within
-/// Bevy's parameter limit.
+/// The zone step's sound resources, one parameter to stay within Bevy's system parameter limit.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ZoneSoundParams<'w> {
     slots: ResMut<'w, crate::sound::zone_slots::ZoneSoundSlots>,
@@ -937,12 +925,7 @@ pub(crate) struct ZoneSoundParams<'w> {
     movie: Option<Res<'w, crate::ui_movie::MoviePlaying>>,
 }
 
-/// `0x4c6710`: the zone sound refresh `SMSG_UPDATE_WORLD_STATE` runs after writing its value. The
-/// active mover, else the active player, gives the leaf area (`0x782560` -> the leaf `AreaTable`
-/// row), its parent zone (the leaf itself when it has none), the inside verdict (`0x77f090`) and
-/// the exact group and whole-WMO `WMOAreaTable` rows (`0x7a1640`), then `0x78e9a0` writes the
-/// slots. `SMSG_INIT_WORLD_STATES` does not call it; neither does it touch `ZoneIds` or send a zone
-/// update.
+/// `0x4c6710`: the zone sound refresh `SMSG_UPDATE_WORLD_STATE` runs; it sends no zone update.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ForceZoneSounds<'w, 's> {
     area: benilla_world::terrain_stream::AreaAtPosition<'w, 's>,
@@ -974,8 +957,7 @@ pub(crate) struct ForceZoneSounds<'w, 's> {
     >,
 }
 
-/// `0x4c6710` as a cached system: the `SMSG_UPDATE_WORLD_STATE` arm runs it in its own step after
-/// raising `UPDATE_WORLD_STATES` (`0x526a17` then `0x526a1f`).
+/// `0x4c6710` as a cached system, run after `UPDATE_WORLD_STATES` is raised (`0x526a1f`).
 pub(crate) fn refresh_zone_sounds(mut force: ForceZoneSounds) {
     force.run();
 }
@@ -986,6 +968,7 @@ impl ForceZoneSounds<'_, '_> {
         let Some(slots) = self.slots.as_deref_mut() else {
             return;
         };
+        // The active mover, else the active player, gives the leaf area (`0x782560`).
         let pose = self
             .movers
             .iter()
@@ -1011,6 +994,7 @@ impl ForceZoneSounds<'_, '_> {
             return;
         };
         let catalog = self.sounds.as_deref().map(|s| &s.0);
+        // The leaf's parent zone, or the leaf itself when it has none.
         let (leaf_entry, zone_entry) = if leaf_row.zone_id != 0 {
             (
                 catalog.and_then(|c| c.area(leaf)),
@@ -1019,6 +1003,7 @@ impl ForceZoneSounds<'_, '_> {
         } else {
             (None, catalog.and_then(|c| c.area(leaf)))
         };
+        // The exact group and whole-WMO `WMOAreaTable` rows (`0x7a1640`).
         let (group, default) = match &sample.wmo_rows {
             Some((_, group, default)) => (group.as_ref(), default.as_ref()),
             None => (None, None),
@@ -1032,6 +1017,7 @@ impl ForceZoneSounds<'_, '_> {
             .overrides
             .as_deref()
             .map_or(&[][..], |o| o.0.as_slice());
+        // `0x78e9a0` writes the slots, with the inside verdict of `0x77f090`.
         crate::sound::zone_slots::apply_area_sounds_with_wmo(
             slots,
             catalog,

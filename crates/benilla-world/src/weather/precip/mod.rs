@@ -157,8 +157,7 @@ pub(super) struct Precip {
 }
 
 impl Precip {
-    /// Destroys every effect at once (`0x78d0b0`): the rain (`0x78d0c3`) and the snow (`0x78d0e8`)
-    /// with their packets, splashes and mist.
+    /// Destroys the rain and the snow at once (`0x78d0b0`), their packets, splashes and mist too.
     pub(super) fn clear(&mut self) {
         self.rain = Pool::default();
         self.snow = Pool::default();

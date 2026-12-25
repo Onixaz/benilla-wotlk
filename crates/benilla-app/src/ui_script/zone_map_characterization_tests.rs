@@ -1961,9 +1961,7 @@ fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
     assert!(slots.next_track_at.is_some(), "its first start is due");
 }
 
-/// The weather handler writes slot 8 itself (`0x526ade`), and a new world's load clears it with the
-/// screen effect's slot 10 (`0x403be9`, `0x403bb7`), weather that came behind the port in its batch
-/// included: the load runs after the poll's packets (`0x403dcb`).
+/// A new world's load clears slots 8 and 10 (`0x403be9`, `0x403bb7`), its batch's weather included.
 #[test]
 fn a_new_world_load_clears_the_weather_and_screen_effect_sounds() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_AREA, SLOT_SCREEN_EFFECT, SLOT_WEATHER};
@@ -2161,9 +2159,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
         .ambience_row(elwynn.ambience)
         .expect("Elwynn ambience row");
     assert!(amb.kits.contains(&mix_outdoor.1));
-    // The chapel's building over the player: up to the tenth client idle call, both the slots
-    // and what the scheduler keyed on stay on the step's outdoor state, though the per-frame
-    // world trackers now hold the interior.
+    // Under the chapel the slots and the scheduler stay outdoors until the tenth client idle call.
     let here_bevy = benilla_assets::coords::wow_to_bevy(here);
     spawn_building(&mut rig, here_bevy, 656, 0, 478);
     rig.run(9);
@@ -2288,10 +2284,7 @@ fn the_zone_sounds_key_on_the_steps_interior_rows_and_inside_verdict() {
     );
 }
 
-/// `SMSG_UPDATE_WORLD_STATE` (`0x5269e5` -> `0x526a1f`) re-runs the zone sound refresh
-/// (`0x4c6710`) after writing its value, so standing in Wintergrasp (area 4197) it switches the
-/// zone music (`ZoneMusic` 445) and ambience (`SoundAmbience` 463) without an area change, and
-/// back when the state clears; `SMSG_INIT_WORLD_STATES` writes the table but does not re-pick.
+/// An update re-picks Wintergrasp's zone sounds (`0x526a1f` -> `0x4c6710`) and an init does not.
 #[test]
 fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
@@ -2367,8 +2360,7 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
         "the scheduler stays on the area's own sound"
     );
 
-    // The update arm re-runs 0x4c6710 -> 0x78e9a0 -> 0x4cbe70 at the player without an area
-    // change: slot 1 carries the row's music, ambience and reverb.
+    // The update arm re-runs the refresh (`0x4c6710`): slot 1 carries the override row's sounds.
     rig.send(SessionEvent::WorldStates {
         scope: None,
         states: vec![(3710, 1)],
@@ -2391,8 +2383,7 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
     assert_eq!(mix_on.0, wg_music.sounds[phase]);
     assert_eq!(mix_on.1, wg_amb.kits[phase]);
 
-    // 3710 = 0 clears the override: slot 1 goes back to unset and the reverb selector falls to
-    // the area's 0, with no area change.
+    // 3710 = 0 clears slot 1, and the reverb selector falls to the area's 0.
     rig.send(SessionEvent::WorldStates {
         scope: None,
         states: vec![(3710, 0)],
@@ -2408,9 +2399,7 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
         Some(area_mix)
     );
 
-    // Ulduar (area 4273): its own row is ZoneMusic 522; world state 4096 = 1 picks the override
-    // row's ZoneMusic 527, and 4096 = 0 returns to 522 without an area change. The area has no
-    // intro slot to outrank slot 1.
+    // Ulduar (area 4273) plays ZoneMusic 522, and 527 while world state 4096 = 1 overrides it.
     let uld_area = sounds.area(4273).expect("Ulduar row");
     assert_eq!(uld_area.intro_sound, 0, "no intro slot");
     let uld_row = overrides
@@ -2478,12 +2467,7 @@ fn a_world_state_update_repicks_the_zone_sounds_and_an_init_does_not() {
     );
 }
 
-/// Two `SMSG_UPDATE_WORLD_STATE` packets in one frame each run the refresh (`0x526a1f`) in their
-/// handler's step. In Ulduar (area 4273) the area's ZoneMusic 522 differs from the 4096 = 1 row's
-/// ZoneMusic 527: the first packet's slot-1 write moves the desired kit off the playing 522 and
-/// resets the elapsed music delay (`0x4c8f87`), while the second packet's slot-0 write of 522
-/// sees the same kit playing (`0x4c8f77`) and leaves the delay alone; one coalesced refresh
-/// after both would only see 4096 = 0 and leave the past clock.
+/// Two updates in one frame refresh twice (`0x526a1f`): the first resets the delay (`0x4c8f87`).
 #[test]
 fn two_world_state_updates_in_one_frame_refresh_twice() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
@@ -3427,8 +3411,7 @@ fn a_passed_zone_step_refreshes_the_usable_caches_without_an_event() {
     );
 }
 
-/// The install's `ZoneMusic` row's `[day, night]` kits and the row of `WorldStateZoneSounds.dbc`
-/// on `(state, value)` keyed on `area_id` / `wmo_area_id`.
+/// The `[day, night]` kits of the `WorldStateZoneSounds.dbc` row on `(state, value)` and its areas.
 fn world_state_music(
     sounds: &benilla_formats::AreaSoundCatalog,
     rows: &benilla_formats::WorldStateZoneSoundsCatalog,
@@ -3453,10 +3436,7 @@ fn world_state_music(
     music.sounds.map(|k| k as i32)
 }
 
-/// Isle of Quel'Danas (zone 4080) keys its music on world state 3426. The zone step's own
-/// override (`0x78efd1` -> `0x4cbe70`) reads an unset state as 0 (`0x548d31`), so the 0 row plays;
-/// an update re-picks at once (`0x526a1f` -> `0x4c6710`); an init writes the table without a pick,
-/// and the next update of any state picks from what the init wrote.
+/// An unset state reads 0 (`0x548d31`), an update re-picks (`0x526a1f`) and an init does not.
 #[test]
 fn quel_danas_music_follows_world_state_3426_on_updates_and_not_on_an_init() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};
@@ -3542,9 +3522,7 @@ fn quel_danas_music_follows_world_state_3426_on_updates_and_not_on_an_init() {
     assert_eq!(mix(&rig), m1[phase]);
 }
 
-/// Indoors in a Quel'Danas building whose group is `WMOAreaTable` 40329 (WMO 4468, name set 0,
-/// group 22066), the WMO step's override matches the group's row (`0x4cbeb2`-`0x4cbf43`) and the
-/// refresh an update runs re-picks it at the same claim (`0x4c67e9` -> `0x78e9a0`).
+/// An indoor group's row picks the override (`0x4cbeb2`) at the step and on an update (`0x4c67e9`).
 #[test]
 fn an_indoor_group_row_picks_the_music_at_the_wmo_step_and_on_an_update() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_WORLD_STATE};

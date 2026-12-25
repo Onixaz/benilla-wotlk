@@ -1803,9 +1803,7 @@ pub(super) mod tests {
         (manager, last)
     }
 
-    /// The reference steps one linear level by `elapsed / fade time` (`0x87a43c` down, `0x87a4d4` up)
-    /// and a new fade writes only its direction (`0x879400`, `0x879410`): a fade turned around midway
-    /// takes the time it ran, and one asked for again keeps its course.
+    /// Fades step one level at a constant rate (`0x87a43c`, `0x87a4d4`); a new one only turns it.
     #[test]
     fn a_fade_steps_one_linear_level_at_its_own_rate() {
         use kira::sound::PlaybackState::{Paused, Playing};

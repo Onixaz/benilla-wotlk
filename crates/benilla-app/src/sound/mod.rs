@@ -203,9 +203,7 @@ impl Default for SoundConfig {
 }
 
 /// Copy the loading cover into [`SoundConfig::world_hold`] in `PreUpdate`, before every trigger.
-/// The one-frame lag behind the raise is what keeps the enter-world click audible. The falling edge
-/// is the screen's drop (`0x409550`), which runs stop-all-music (`0x409605`) and stops the zone
-/// ambience (`0x40960a`) ahead of the frame's own plays.
+/// The one-frame lag behind the raise is what keeps the enter-world click audible.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
     screen: Res<crate::loading_screen::LoadingScreen>,
@@ -218,6 +216,7 @@ fn feed_world_hold(
     if config.world_hold != hold {
         config.world_hold = hold;
         if !hold {
+            // The screen's drop (`0x409550`) stops the old sounds ahead of the frame's own plays.
             if let (Some(mut zone), Some(mut slots)) = (zone, slots) {
                 let cx = crate::sound::zone_slots::music_context(
                     time.elapsed_secs_f64(),

@@ -70,9 +70,7 @@ fn on_world_states(
         states: pairs,
     } = ev
     {
-        // `0x5269e5` writes the state, refreshes the map, fires `UPDATE_WORLD_STATES`, then calls
-        // the zone sound refresh (`0x526a1f` -> `0x4c6710`) in the handler's own step; the init
-        // arm does none of the last (`0x5269bd`-`0x5269e4`).
+        // An update then runs the zone sound refresh (`0x526a1f` -> `0x4c6710`); an init does not.
         let update = scope.is_none();
         world_states(scope, pairs, &mut states, &mut ui);
         if update {
@@ -119,16 +117,16 @@ fn weather(
     });
 }
 
-/// `SMSG_INIT_WORLD_STATES` and `SMSG_UPDATE_WORLD_STATE` share one setter, as in the reference.
-/// An init first records `(map, zone, area)` as the UI's display filter, then writes its pairs
-/// (`0x526530`). The setter fires `ARENA_SEASON_WORLD_STATE` as the season moves (`0x5494db`); then an update refreshes the map, fires `UPDATE_WORLD_STATES` whatever it wrote (`0x526a17`) and re-runs the zone sound refresh (`0x526a1f` -> `0x4c6710`), an init only when its filter or any pair moved (`0x5269bd`, `0x5269d1`) and never the sound refresh.
+/// The one setter `SMSG_INIT_WORLD_STATES` and `SMSG_UPDATE_WORLD_STATE` share (`0x526530`).
 fn world_states(
     scope: Option<(u32, u32, u32)>,
     states: Vec<(u32, u32)>,
     world_states: &mut WorldStates,
     ui: &mut UiEvents,
 ) {
+    // An update always fires (`0x526a17`), an init when its filter moved (`0x5269bd`).
     let mut moved = scope.is_none();
+    // An init first records `(map, zone, area)` as the UI's display filter.
     if let Some((map, zone, area)) = scope {
         debug!(
             "world states: map {map} zone {zone} area {area}, {} entries",
@@ -137,9 +135,11 @@ fn world_states(
         moved |= world_states.init_scope(map, zone, area);
     }
     let written = world_states.write(&states);
+    // The setter fires the season's event as it moves (`0x5494db`).
     for _ in 0..written.seasons {
         ui.fire("ARENA_SEASON_WORLD_STATE", Vec::new());
     }
+    // An init fires on a moved pair too (`0x5269d1`).
     if moved || written.moved {
         // The map refresh rebuilds its landmarks and signals first (`0x5269c5`, `0x526a0b`).
         ui.write(|script| script.refresh_world_map());

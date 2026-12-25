@@ -1,6 +1,5 @@
-//! `WorldStateZoneSounds.dbc` (8 columns, 32-byte rows, generated id): rows that override the
-//! zone soundscape while a world state holds a value. `0x4cc1b0` copies them in file order into
-//! the override list and `0x4cbe70` picks from it.
+//! `WorldStateZoneSounds.dbc`: rows that override the zone sounds while a world state holds a
+//! value, in file order as `0x4cc1b0` copies them for `0x4cbe70` to pick from.
 
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};

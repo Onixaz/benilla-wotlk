@@ -153,18 +153,16 @@ impl WeatherState {
         }
     }
 
-    /// `0x78d130`, from the new world's load (`0x403be2`) and the game init (`0x405574`): no type,
-    /// both ramps at 0 and the effects destroyed (`0x78d0b0`): nothing is left in the air, where a
-    /// type change lets the falling drops finish. A command sent ahead of it goes too, as
-    /// its handler had applied it by then; an armed override skips the reset, as `0x78d130` does for
-    /// its own (`0xcd8528`).
+    /// `0x78d130`: nothing is left in the air, where a smooth type change lets the drops finish.
     pub fn reset_in_world(world: &mut World) {
+        // An armed override keeps its weather, as `0x78d130` does for its own (`0xcd8528`).
         if world
             .get_resource::<DebugState>()
             .is_some_and(|d| d.weather.force)
         {
             return;
         }
+        // A command sent ahead of the reset goes too: its handler had applied it by then.
         if let Some(mut pending) = world.get_resource_mut::<Messages<WeatherMessage>>() {
             pending.clear();
         }
@@ -316,8 +314,7 @@ fn weather_tick(
 /// lighting's, read after [`WeatherTick`].
 pub(crate) struct WeatherPlugin;
 
-/// The zone's weather command: type, grade and `instant` drive the state machine. Owned here, so
-/// the world runs without a network stack.
+/// The zone's weather command, owned here so the world runs without a network stack.
 #[derive(Message, Clone, Copy)]
 pub struct WeatherMessage {
     pub weather_type: u32,
@@ -339,9 +336,7 @@ impl Plugin for WeatherPlugin {
 mod tests {
     use super::*;
 
-    /// The load's reset (`0x78d130`) ends the old map's weather at once, a command still queued
-    /// behind it and all that still falls (`0x78d0b0`) included, and keeps the density setting; an
-    /// armed override keeps its weather.
+    /// The reset (`0x78d130`) clears queued commands and falling drops, but not an armed override.
     #[test]
     fn a_new_world_load_resets_the_weather() {
         use bevy::ecs::system::RunSystemOnce;

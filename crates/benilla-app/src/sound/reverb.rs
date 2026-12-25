@@ -1,9 +1,7 @@
 //! Zone reverb: the area's EAX preset on the mixer's reverb send.
 //!
-//! The zone sound slots' reverb ids (`0x4c86b0` writes slot 0 and `0x4c86d0` slot 9; `0x4cbe70`
-//! writes slot 1) → the selector `0x4c8590` walks slots 10 down to 0, slot 9 only while underwater
-//! and slot 8 only outdoors → `SoundProviderPreferences.dbc`, whose EAX listener properties are
-//! used raw → `Mixer::set_reverb`, applied instantly on change.
+//! The slots' selected reverb id (`0x4c8590`) → its `SoundProviderPreferences.dbc` row, used raw →
+//! `Mixer::set_reverb`, applied instantly on change.
 //!
 //! Only 3D-open channels (flag bit 27) whose kit has a nonzero `SoundEntries.EAXDef` reach the send
 //! (the gate is `Mixer::play_3d`); 2D, UI, music and ambience stay dry. The chain is gated on the
@@ -121,9 +119,7 @@ mod tests {
     use super::selected_provider;
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_AREA, SLOT_WEATHER, SLOT_WORLD_STATE};
 
-    /// `0x78e9a0` writes the dry provider into slot 0 at `0x4c86b0` and the underwater one into
-    /// slot 9 at `0x4c86d0`; the selector `0x4c8590` takes the highest set slot, slot 9 only
-    /// underwater and slot 8 only outdoors.
+    /// The selector `0x4c8590` takes the highest set slot, 9 only underwater and 8 only outdoors.
     #[test]
     fn the_reverb_preset_is_the_highest_selected_slot() {
         let mut slots = ZoneSoundSlots::default();
