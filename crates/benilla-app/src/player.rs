@@ -119,7 +119,7 @@ pub(crate) use state::{
 };
 /// The swim boundary `0.75·h`, also the wade ceiling, for the creature swim marker and the
 /// footstep splash, which have no `Player`.
-pub(crate) use swim::{may_swim, swim_enter_depth};
+pub(crate) use swim::{may_swim, swim_enter_depth, SKIPS_SWIM_DECISION};
 /// The camera's followed unit when not our body; [`crate::camera_shake`] takes its body frame and
 /// two suspend gates from it, as the reference does from `[cam+0x88]`.
 #[cfg(test)]
