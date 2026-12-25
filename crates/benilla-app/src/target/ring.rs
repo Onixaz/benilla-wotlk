@@ -1,5 +1,5 @@
 //! The ground selection ring under the current target: the reference's `UnitSelectTexture.blp`
-//! projected onto the terrain and WMO faces in its box, never doodads or GameObjects (flags
+//! projected onto the terrain and WMO faces in its box, a GameObject's WMO too, never doodads (flags
 //! `0x200122`), additive, steady and at full brightness from the instant of selection, its bright
 //! arc toward the camera. The vertical fade on wall and ledge pieces is matched to captures: the
 //! reference's edge-fade ramp is untraced.
@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use crate::net::{Guid, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use crate::ui_party::GroupState;
 use benilla_assets::{LockRecover, WorldAssets};
-use benilla_world::decal::{DecalFrame, WorldDecal};
+use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 
 use super::click::{clear, deselect};
@@ -35,7 +35,8 @@ struct RingKey {
     feet: Vec3,
     radius: f32,
     fade_angle: f32,
-    surfaces: usize,
+    /// A deck can pass under a target that stands still.
+    receivers: ReceiverStamp,
 }
 
 /// The destination ring of a ground or melee walk: its projection, rebuilt each frame it pulses.
@@ -266,7 +267,11 @@ fn ring_step(
                     feet: unit.translation,
                     radius,
                     fade_angle: *fade_angle,
-                    surfaces: decals.receiver_count(),
+                    receivers: decals.receivers().stamp(&ring_frame(
+                        unit.translation,
+                        radius,
+                        *fade_angle,
+                    )),
                 };
                 let projected = if state.shown && key == state.key {
                     !state.verts.is_empty()
@@ -400,19 +405,11 @@ fn ring_fade_angle(camera: &Query<&GlobalTransform, With<WorldCamera>>) -> Optio
     Some(-std::f32::consts::FRAC_PI_2 - flat.z.atan2(flat.x))
 }
 
-/// Project the ring through the reference's decal projector: the box is the texture square, yawed
-/// by the fade angle, reaching two radii up and down. Vertex alpha is full within half a radius of
-/// the feet and falls to 0 at the box's top and bottom. False when nothing is gathered.
-fn project_ring(
-    out: &mut Vec<EffectVertex>,
-    decals: &WorldDecal<'_, '_>,
-    feet: Vec3,
-    radius: f32,
-    fade_angle: f32,
-) -> bool {
+/// The ring's box: the texture square, yawed by the fade angle, reaching two radii up and down.
+fn ring_frame(feet: Vec3, radius: f32, fade_angle: f32) -> DecalFrame {
     let (sin, cos) = fade_angle.sin_cos();
     let vert = 2.0 * radius;
-    let frame = DecalFrame {
+    DecalFrame {
         center: feet,
         sin,
         cos,
@@ -424,7 +421,21 @@ fn project_ring(
         max_y: vert,
         // Mode 1 for the selection and the click-to-move ring (`0x725a6d`, `0x727716`).
         down_faces: false,
-    };
+    }
+}
+
+/// Project the ring's box ([`ring_frame`]) through the reference's decal projector. Vertex alpha is
+/// full within half a radius of the feet and falls to 0 at the box's top and bottom. False when
+/// nothing is gathered.
+fn project_ring(
+    out: &mut Vec<EffectVertex>,
+    decals: &WorldDecal<'_, '_>,
+    feet: Vec3,
+    radius: f32,
+    fade_angle: f32,
+) -> bool {
+    let frame = ring_frame(feet, radius, fade_angle);
+    let vert = frame.max_y;
     decals.project(
         out,
         &frame,
@@ -1134,6 +1145,93 @@ mod tests {
         assert!(!landed([0, 1, 2]), "a ceiling");
     }
 
+    /// Both rings land on a GameObject's world model (`0x7a6997`), not on a hidden one
+    /// (`0x7a6a11`), and are gathered again at every draw (`0x7e35f0`): under a target that stands
+    /// still the selection ring follows a deck that arrives, moves, hides, shows and leaves, and a
+    /// ship that sails elsewhere leaves its projection as it is.
+    #[test]
+    fn the_rings_follow_a_deck_under_a_still_target() {
+        use avian3d::prelude::Collider;
+        use benilla_world::decal::PosedDecalSurface;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::prelude::*;
+
+        let (mut app, mob, _rx) = teardown::client_with_selected_mob();
+        let world = app.world_mut();
+        let feet = world.get::<Transform>(mob).unwrap().translation;
+        world.init_resource::<crate::player::Player>();
+        world.resource_mut::<crate::player::Approach>().enabled = true;
+        assert!(world
+            .run_system_once(
+                move |mut auto: crate::player::AutoMove| auto.walk_to_ground(feet + Vec3::X)
+            )
+            .unwrap());
+        // The heights above the feet that the selection and the destination ring lie at.
+        let heights = |world: &mut World| {
+            super::update_ring(world);
+            let at = |verts: &[super::EffectVertex]| {
+                let mut at: Vec<i32> = verts
+                    .iter()
+                    .map(|v| ((v.pos[1] - feet.y) * 100.0).round() as i32)
+                    .collect();
+                at.dedup();
+                at
+            };
+            let (ring, walk) = (
+                world.resource::<super::RingState>(),
+                world.resource::<super::MoveRingState>(),
+            );
+            assert_eq!(ring.shown, !ring.verts.is_empty());
+            [at(&ring.verts), at(&walk.verts)]
+        };
+        let none: [Vec<i32>; 2] = Default::default();
+        let both = |y: i32| [vec![y], vec![y]];
+        assert_eq!(heights(world), none, "no ground");
+        let faces = Collider::trimesh(
+            vec![
+                Vec3::new(-20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, 20.0),
+                Vec3::new(-20.0, 0.0, 20.0),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        );
+        let pose = |x: f32, y: f32| Transform::from_translation(feet + Vec3::new(x, y, 0.0));
+        let ship = world
+            .spawn((
+                PosedDecalSurface(faces.clone()),
+                pose(0.0, 0.5),
+                Visibility::Inherited,
+            ))
+            .id();
+        assert_eq!(heights(world), both(50), "arrived");
+        *world.get_mut::<Transform>(ship).unwrap() = pose(0.0, 0.25);
+        assert_eq!(heights(world), both(25), "moved");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        assert_eq!(heights(world), none, "hidden");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        assert_eq!(heights(world), both(25), "shown again");
+
+        // A mark in the cached triangles, which a new projection takes away.
+        let other = world
+            .spawn((PosedDecalSurface(faces), pose(300.0, 0.0)))
+            .id();
+        world.resource_mut::<super::RingState>().verts[0].uv = [9.0; 2];
+        let marked = |world: &mut World| {
+            super::update_ring(world);
+            world.resource::<super::RingState>().verts[0].uv == [9.0; 2]
+        };
+        for x in [280.0, 100.0] {
+            *world.get_mut::<Transform>(other).unwrap() = pose(x, 0.0);
+            assert!(marked(world), "a ship {x} yards off");
+        }
+        *world.get_mut::<Transform>(other).unwrap() = pose(15.0, 0.0);
+        assert!(!marked(world), "the ship under the target");
+        world.despawn(other);
+        world.despawn(ship);
+        assert_eq!(heights(world), none, "left");
+    }
+
     #[test]
     fn a_forced_reaction_answers_ahead_of_the_comparator() {
         use crate::net::{ObjectStore, Reputations};
@@ -1641,7 +1739,7 @@ mod tests {
         }
 
         /// The built client with our avatar and one selected live mob, the write channel captured.
-        fn client_with_selected_mob() -> (App, Entity, Receiver<ClientCommand>) {
+        pub(super) fn client_with_selected_mob() -> (App, Entity, Receiver<ClientCommand>) {
             let mut app = crate::game_plugins::schedule_tests::headless_client();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(NetCommands(tx));
