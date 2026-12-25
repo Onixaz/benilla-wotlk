@@ -100,3 +100,34 @@ fn twist_gap_override() -> Option<f32> {
             .and_then(|v| v.trim().parse::<f32>().ok())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player's pivot stops under the ceiling of its own body, whatever model it shows
+    /// (`0x605287`).
+    #[test]
+    fn a_player_s_pivot_goes_by_its_own_collision_height() {
+        let human = CameraPivot {
+            height_local: 1.900_269_2,
+            swim_drop_local: 0.388_257_2,
+        };
+        let net = crate::net::NetEntity {
+            kind: benilla_protocol::EntityKind::Player,
+            display_id: None,
+            scale: 1.0,
+        };
+        // The human's own height, then a gnome's in a human's shape; on foot and swimming.
+        for (height, swimming, want) in [
+            (2.031, false, 2.031 - 1.0 / 6.0),
+            (2.031, true, 1.512_012),
+            (1.2144, false, 1.2144 - 1.0 / 6.0),
+            (1.2144, true, 1.2144 - 1.0 / 6.0),
+        ] {
+            let height = crate::entities::CollisionHeight(height);
+            let got = pivot_target(Some(&human), Some(&net), Some(&height), swimming).unwrap();
+            assert!((got - want).abs() < 1e-5, "{height:?}, {swimming}: {got}");
+        }
+    }
+}

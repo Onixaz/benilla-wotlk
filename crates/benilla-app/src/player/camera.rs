@@ -515,21 +515,16 @@ pub(super) fn model_pivot_height(pivot: &CameraPivot, scale: f32, swimming: bool
     (local * scale).clamp(CAM_PIVOT_FLOOR, CAM_PIVOT_CEIL)
 }
 
-/// The ceiling on a camera target's pivot height (`0x718080`, read by `0x604e00`): a non-player
-/// unit's collision height less 1/6 yd, capped at `2.0278 − 1/6` yd, so a tall vehicle such as the
-/// Demolisher frames like a man-sized unit. A ceiling at or under 0 is the 15 yd default.
-///
-/// Deviation: the reference caps a player at its collision height less 1/6 too; that half is not
-/// applied, as a capture measured a human's pivot at 1.9003 yd and benilla's player collision
-/// heights are not yet checked against it.
+/// The ceiling on a camera target's pivot height (`0x718080`, read at `0x605287`): the unit's
+/// collision height less 1/6 yd, for any but a player at most `2.0278 − 1/6` yd, so a tall vehicle
+/// such as the Demolisher frames like a man-sized unit. A ceiling at or under 0 is the 15 yd
+/// default. The collision height is the native display's, so a morphed player keeps the ceiling of
+/// its own body, and a mounted one's rides the mount.
 pub(crate) fn pivot_ceiling(collision_height: Option<f32>, player: bool) -> f32 {
     const UNIT_CAP: f32 = 2.027_777_7;
     const MARGIN: f32 = 1.0 / 6.0;
-    if player {
-        return CAM_PIVOT_CEIL;
-    }
     let h = collision_height.unwrap_or(crate::player::DEFAULT_COLLISION_HEIGHT);
-    let ceiling = if h <= UNIT_CAP {
+    let ceiling = if player || h <= UNIT_CAP {
         h - MARGIN
     } else {
         UNIT_CAP - MARGIN
@@ -2641,11 +2636,16 @@ mod tests {
         assert_eq!(clamp_pivot(1.59, unit), 1.59, "the Catapult's is under it");
         let short = pivot_ceiling(Some(1.5), false);
         assert!((short - (1.5 - 1.0 / 6.0)).abs() < 1e-6);
-        assert_eq!(
-            pivot_ceiling(Some(2.5), true),
-            CAM_PIVOT_CEIL,
-            "a player is not capped"
-        );
+        // A player has no man-sized cap, only its own body's: a mounted one, a human male on foot,
+        // and a gnome (1.056 at a model scale of 1.15) in a human's shape.
+        for (h, pivot, want) in [
+            (3.4, 1.9, 1.9),
+            (2.031, 1.900_269_2, 2.031 - 1.0 / 6.0),
+            (1.2144, 1.900_269_2, 1.2144 - 1.0 / 6.0),
+        ] {
+            let got = clamp_pivot(pivot, pivot_ceiling(Some(h), true));
+            assert!((got - want).abs() < 1e-6, "{h}: {got}");
+        }
         assert_eq!(pivot_ceiling(Some(0.1), false), CAM_PIVOT_CEIL);
         assert_eq!(clamp_pivot(0.2, 0.5), CAM_PIVOT_FLOOR);
     }
