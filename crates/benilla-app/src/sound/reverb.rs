@@ -108,8 +108,7 @@ pub(super) fn plugin(app: &mut App) {
             PostUpdate,
             zone_reverb
                 .run_if(super::world_audio_live)
-                .in_set(WorldStage::Present)
-                .after(super::weather::track_weather_kit),
+                .in_set(WorldStage::Present),
         )
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),

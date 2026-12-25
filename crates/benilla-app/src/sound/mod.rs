@@ -44,7 +44,6 @@ mod spell;
 pub(crate) mod ui;
 mod vocal;
 mod water;
-mod weather;
 pub(crate) mod zone;
 pub(crate) mod zone_slots;
 pub(crate) use emote::EmoteSounds;
@@ -63,6 +62,7 @@ pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use zone::clear_for_new_world;
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 
@@ -559,7 +559,6 @@ impl Plugin for SoundPlugin {
         death_thud::plugin(app);
         mount::plugin(app);
         water::plugin(app);
-        weather::plugin(app);
         emote::plugin(app);
         greeting::plugin(app);
         ui::plugin(app);

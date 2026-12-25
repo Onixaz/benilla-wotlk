@@ -1961,6 +1961,68 @@ fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
     assert!(slots.next_track_at.is_some(), "its first start is due");
 }
 
+/// The weather handler writes slot 8 itself (`0x526ade`), and a new world's load clears it with the
+/// screen effect's slot 10 (`0x403be9`, `0x403bb7`), weather that came behind the port in its batch
+/// included: the load runs after the poll's packets (`0x403dcb`).
+#[test]
+fn a_new_world_load_clears_the_weather_and_screen_effect_sounds() {
+    use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_AREA, SLOT_SCREEN_EFFECT, SLOT_WEATHER};
+    use benilla_world::weather::{WeatherKind, WeatherState};
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("chain");
+    let table = benilla_formats::load_weather_catalog(&mut chain).expect("Weather.dbc");
+    let (id, kit) = (0..1000)
+        .find_map(|id| {
+            let row = table.get(id)?;
+            (row.ambience_kit > 0 && row.effect_type > 0).then_some((id, row.ambience_kit as i32))
+        })
+        .expect("a falling weather with a kit");
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(2);
+    let weather = || SessionEvent::Weather {
+        weather_id: id,
+        grade: 0.9,
+        instant: true,
+    };
+    let port = || SessionEvent::Worldport {
+        map_id: 1,
+        position: [0.0; 3],
+        orientation: 0.0,
+        needs_ack: true,
+    };
+    let bed =
+        |rig: &Rig, slot: usize| rig.app.world().resource::<ZoneSoundSlots>().slots[slot].ambience;
+    rig.packets(vec![weather()], 1);
+    assert_eq!(bed(&rig, SLOT_WEATHER), [kit, kit]);
+    let falling = |rig: &Rig| {
+        let state = rig.app.world().get_resource::<WeatherState>();
+        state.expect("the weather").effect_kind != WeatherKind::Fine
+    };
+    assert!(falling(&rig));
+    {
+        let mut slots = rig.app.world_mut().resource_mut::<ZoneSoundSlots>();
+        slots.slots[SLOT_SCREEN_EFFECT].ambience = [5, 5];
+        slots.slots[SLOT_AREA].ambience = [6, 6];
+    }
+    rig.packets(vec![port(), weather()], 1);
+    assert_eq!(
+        bed(&rig, SLOT_WEATHER),
+        [-1, -1],
+        "the weather stays behind"
+    );
+    assert!(!falling(&rig), "drawn or heard (`0x403be2`)");
+    assert_eq!(bed(&rig, SLOT_SCREEN_EFFECT), [-1, -1], "and the effect");
+    assert_eq!(
+        bed(&rig, SLOT_AREA),
+        [6, 6],
+        "the area's own waits for a step"
+    );
+    rig.packets(vec![weather()], 1);
+    assert_eq!(bed(&rig, SLOT_WEATHER), [kit, kit], "the new map's own");
+}
+
 /// On a single-WMO map the resolved area and so the music and ambience use the `Map.dbc` row's
 /// area id (`0x77fa06`, `0x77fa35`), the same id `ZoneIds` keys on, not the group area.
 #[test]

@@ -227,7 +227,9 @@ impl ZoneSoundSlots {
         self.indoors = inside;
     }
 
-    /// `0x4c8610`: write the weather ambience kit into slot 8 (both phases).
+    /// `0x4c8610`: write the weather ambience kit into slot 8 (both phases), `-1` for none. The
+    /// ambience pick returns it outdoors and the lower slots' indoors, each swap a 5.0 s crossfade:
+    /// rain is replaced indoors, not ducked.
     pub(crate) fn set_weather_kit(&mut self, kit: i32) {
         self.slots[SLOT_WEATHER].ambience = [kit, kit];
     }

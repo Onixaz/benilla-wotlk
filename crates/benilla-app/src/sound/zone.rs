@@ -157,9 +157,9 @@ impl ScreenEffectInput<'_, '_> {
 
 fn phase(clock: &GameClock) -> usize {
     if (330..1260).contains(&clock.minute) {
-        0
+        zone_slots::DAY
     } else {
-        1
+        zone_slots::NIGHT
     }
 }
 
@@ -1846,9 +1846,24 @@ fn leave_world(
     stop_world_soundscape(&mut zone, &mut slots, "left world", cx);
     // The Lua slot only here: a loading cover stops it at its end (`0x409605` -> `0x4c93b0`).
     drop_lua_music(&mut zone);
-    // `0x403bb7` and `0x403be9` (world load): the screen effect and the weather kit clear.
-    slots.set_screen_effect_sounds(None, 0, 0, zone_slots::music_context(0.0, None, None));
+    // The game's destroy clears the screen effect (`0x406616`); the weather kit goes at the next
+    // game's init (`0x40557d`), with no zone update between.
+    slots.set_screen_effect_sounds(None, 0, 0, cx);
     slots.set_weather_kit(-1);
+}
+
+/// The new world's load (`0x403b70`, a port and a changed-map login verify alike) clears the screen
+/// effect's sounds (`0x403bb7` -> `0x4f7020` -> `0x4c8fa0`) and the weather kit (`0x403be9` ->
+/// `0x4c8610`): neither follows us to the new map.
+pub(crate) fn clear_for_new_world(world: &mut World) {
+    if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
+        // The next update writes the destination's own.
+        zone.screen_effect = None;
+    }
+    if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
+        slots.set_screen_effect_sounds(None, 0, 0, zone_slots::music_context(0.0, None, None));
+        slots.set_weather_kit(-1);
+    }
 }
 
 /// Stop the beds and reset the scheduler to cold, on leaving the world. The music pair stops at once as `0x4c6450` from `0x4c9bf0` -> `0x4c93b0` (`0x4c9c11`),
@@ -5038,6 +5053,19 @@ mod tests {
         super::reap_ended_music(&mut zone, &mut slots, true, 31.0, false);
         assert_eq!(slots.next_music_time, 0.0, "no callback is left to arm it");
         assert_eq!(slots.intro_next_valid.get(&9).copied(), stamped);
+    }
+
+    /// A new world's load zeroes slot 10 behind the zone update (`0x403bb7`), so the update forgets
+    /// the effect it wrote: a ghost that ports has its effect's row written again.
+    #[test]
+    fn a_new_world_load_forgets_the_written_screen_effect() {
+        let mut world = bevy::prelude::World::new();
+        world.insert_non_send_resource(ZoneAudio {
+            screen_effect: Some(1),
+            ..Default::default()
+        });
+        super::clear_for_new_world(&mut world);
+        assert_eq!(world.non_send_resource::<ZoneAudio>().screen_effect, None);
     }
 
     /// The sound output with no device, whose starts all fail.

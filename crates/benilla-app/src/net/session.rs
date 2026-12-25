@@ -432,6 +432,9 @@ fn load_new_world(world: &mut World, ev: SessionEvent) {
     // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
     crate::ui_script::live::fire_handler_events(world);
     crate::ui_unit::destroy_active_player(world);
+    // The screen effect, the weather and its kit clear (`0x403bb7`, `0x403be2`, `0x403be9`) ahead of the rebuild.
+    crate::sound::clear_for_new_world(world);
+    benilla_world::weather::WeatherState::reset_in_world(world);
     if let SessionEvent::Worldport { map_id, .. } = ev {
         // The rebuild (`0x403bf9` -> `0x4d7750`): the UI's map latched and written, then the object manager's (`0x4d77d2`).
         crate::ui_instance::load_map(world, map_id);

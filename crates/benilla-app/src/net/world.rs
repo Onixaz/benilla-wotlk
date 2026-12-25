@@ -2,12 +2,13 @@
 //! to the [`WorldStates`] table the UI's `$<n>w` tokens read.
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_formats::WeatherCatalog;
+use benilla_formats::{WeatherCatalog, WeatherRow};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_world::weather::WeatherMessage;
 use bevy::prelude::*;
 
 use super::NetHandlerApp;
+use crate::sound::zone_slots::ZoneSoundSlots;
 use crate::ui_script::live::UiEvents;
 use crate::world_state::WorldStates;
 
@@ -40,6 +41,7 @@ fn load_weather_table(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
 fn on_weather(
     In(ev): In<SessionEvent>,
     table: Option<Res<WeatherTable>>,
+    slots: Option<ResMut<ZoneSoundSlots>>,
     mut out: MessageWriter<WeatherMessage>,
 ) {
     if let SessionEvent::Weather {
@@ -48,13 +50,13 @@ fn on_weather(
         instant,
     } = ev
     {
-        weather(
-            table.as_deref().map(|t| &t.0),
-            weather_id,
-            grade,
-            instant,
-            &mut out,
-        );
+        let row = table.as_deref().and_then(|t| t.0.get(weather_id));
+        weather(row, weather_id, grade, instant, &mut out);
+        if let Some(mut slots) = slots {
+            // `0x526ad6`-`0x526ade`: the handler itself stores the kit, a non-positive one as `-1`.
+            let kit = row.map_or(0, |r| r.ambience_kit as i32);
+            slots.set_weather_kit(if kit > 0 { kit } else { -1 });
+        }
     }
 }
 
@@ -103,18 +105,16 @@ fn reset_phase_mask(mut states: ResMut<WorldStates>) {
 /// is a `Weather.dbc` row whose effect type and ambience kit the reference applies (`0x526a77`);
 /// an id the table lacks is type 0 with no kit.
 fn weather(
-    table: Option<&WeatherCatalog>,
+    row: Option<WeatherRow>,
     weather_id: u32,
     grade: f32,
     instant: bool,
     out: &mut MessageWriter<WeatherMessage>,
 ) {
-    let row = table.and_then(|t| t.get(weather_id));
     debug!("weather id {weather_id} grade {grade:.2} instant {instant}: {row:?}");
     out.write(WeatherMessage {
         weather_type: row.map_or(0, |r| r.effect_type),
         grade,
-        sound_id: row.map_or(0, |r| r.ambience_kit),
         instant,
     });
 }
