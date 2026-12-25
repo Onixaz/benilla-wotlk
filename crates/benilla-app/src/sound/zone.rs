@@ -1136,9 +1136,16 @@ fn open_lua_music(
     }
 }
 
-/// Drop the Lua stream on a teardown: a short declick and no schedule rearm. Idempotent.
+/// Drop the Lua streams on leaving the world, a stopped one still fading included: the game's destroy
+/// stops the channel of every sound but type 3 (`0x406650` -> `0x4c5b80` -> `0x87ded0`, `0x87def9`).
+/// A short declick and no schedule rearm. Idempotent.
 fn drop_lua_music(zone: &mut ZoneAudio) {
-    if let Some(mut h) = zone.lua_music.take() {
+    for mut h in zone
+        .lua_music
+        .take()
+        .into_iter()
+        .chain(zone.lua_music_ending.drain(..))
+    {
         h.stop(mixer::fade(250));
     }
     zone.lua_music_path = None;
@@ -5199,6 +5206,38 @@ mod tests {
         pump(&mut manager, 50);
         super::feed_lua_streams(&mut zone, &config);
         assert!(zone.lua_music_ending.is_empty());
+    }
+
+    /// Leaving the world stops a Lua track that is already fading (`0x406650` -> `0x87ded0`), on the
+    /// teardown's own 250 ms and not the 0.5 s of its stop.
+    #[test]
+    fn leaving_the_world_stops_a_fading_lua_track() {
+        use std::sync::atomic::Ordering;
+        let (mut manager, last) = mixer::tests::metered_manager();
+        let wav = mixer::tests::pcm16_wav(22_050, 1, 2, 22_050, |_| 8_000);
+        let data = mixer::stream_from_bytes(wav)
+            .expect("opens")
+            .loop_region(..);
+        let mut zone = ZoneAudio {
+            lua_music: Some(manager.play(data).expect("plays")),
+            ..Default::default()
+        };
+        let mut level = |chunks: usize| {
+            for _ in 0..chunks {
+                pump(&mut manager, 1);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            f32::from_bits(last.load(Ordering::Relaxed)) / (8_000.0 / 32_768.0)
+        };
+        assert!((0..200).any(|_| level(1) > 0.9), "the track is heard");
+        // 344.5 chunks a second: 10 are 29 ms, 100 are 290 ms.
+        stop_lua_music(&mut zone);
+        let fading = level(10);
+        assert!(fading > 0.5, "still fading: {fading}");
+        super::drop_lua_music(&mut zone);
+        assert!(zone.lua_music_ending.is_empty());
+        let after = level(100);
+        assert!(after.abs() < 1e-3, "{after} after the teardown's fade");
     }
 
     /// The sound output with no device, whose starts all fail.
