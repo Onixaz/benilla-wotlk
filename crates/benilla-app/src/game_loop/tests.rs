@@ -752,6 +752,10 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
     ("::transport::tick_transports", IdleHandler::Movement),
     ("::transport::stamp_ride_frames", IdleHandler::Movement),
     (
+        "::entities::destructible::defs::tend_building_defs",
+        IdleHandler::Movement,
+    ),
+    (
         "::net::motion::remote::move_remote_units",
         IdleHandler::Movement,
     ),

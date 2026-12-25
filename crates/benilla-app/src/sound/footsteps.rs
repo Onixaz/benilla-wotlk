@@ -258,7 +258,12 @@ pub(crate) mod tests {
     /// A model that is one level floor at its origin, 18 yards wide, whose faces are of `terrain`
     /// type.
     pub(crate) fn hull(terrain: u32) -> Hull {
-        let corner = |x: f32, y: f32| MVec3::new(x, y, 0.0);
+        hull_at(terrain, 0.0)
+    }
+
+    /// [`hull`] with the floor `z` up, in the same box, 9 yards high.
+    pub(crate) fn hull_at(terrain: u32, z: f32) -> Hull {
+        let corner = |x: f32, y: f32| MVec3::new(x, y, z);
         let bounds = Bounds::new(MVec3::new(-9.0, -9.0, 0.0), MVec3::new(9.0, 9.0, 9.0));
         let group = wmo::Group {
             vertices: vec![
@@ -306,10 +311,13 @@ pub(crate) mod tests {
             }
             let object = FacetWmoObject {
                 guid: 1,
+                part: 0,
                 model: "deck.wmo".into(),
                 matrix,
                 id,
                 hidden: !shown,
+                solid: true,
+                moved: id != 0,
             };
             let mut map = world.resource_mut::<FacetMap>();
             map.set_wmo_objects(&[object], &hull);
@@ -319,6 +327,90 @@ pub(crate) mod tests {
         show(&mut world, true);
         let unit = world.spawn(GlobalTransform::default()).id();
         (world, unit, show)
+    }
+
+    /// The floors of a building's defs, by the terrain type their models are named after.
+    struct Floors(std::collections::HashMap<String, Hull>);
+    impl FacetModels for Floors {
+        fn m2(&self, _: &str) -> Option<Arc<doodad::Model>> {
+            None
+        }
+        fn wmo(&self, name: &str) -> Option<&WmoModel> {
+            self.0.get(name)?.wmo(name)
+        }
+    }
+
+    /// A part of a building: the terrain type of its floor, whether it is shown and whether solid.
+    pub(crate) type Part = (u32, bool, bool);
+
+    /// A world without ground, where a unit stands on a building of `parts` (a destructible one's
+    /// state and the intact model of its rise), and the unit. Each part is a level floor a little
+    /// over the one before, all under the start of the floor ray, which meets the last part first.
+    pub(crate) fn on_parts(parts: &[Part]) -> (World, Entity) {
+        let mut matrix = Matrix::default();
+        for i in 0..4 {
+            matrix.rows[i][i] = 1.0;
+        }
+        let mut floors = Floors(Default::default());
+        let mut defs = Vec::new();
+        for (part, &(terrain, shown, solid)) in (0u8..).zip(parts) {
+            let model = format!("{terrain}.wmo");
+            let z = f32::from(part) * 0.05;
+            floors.0.insert(model.clone(), hull_at(terrain, z));
+            defs.push(FacetWmoObject {
+                guid: 1,
+                part,
+                model,
+                matrix,
+                id: 1,
+                hidden: !shown,
+                solid,
+                moved: false,
+            });
+        }
+        let mut world = World::new();
+        benilla_world::world_point::init_world_point_resources(&mut world);
+        world
+            .resource_mut::<FacetMap>()
+            .set_wmo_objects(&defs, &floors);
+        let unit = world.spawn(GlobalTransform::default()).id();
+        (world, unit)
+    }
+
+    /// The parts of a building a floor is asked of, for a floor of `floor`'s terrain type and
+    /// another of `other`'s, and whether `floor` answers: a shown part's, solid or not, and never a
+    /// hidden one's, though it is solid as the intact model of a rise is (`0x70e5af`).
+    pub(crate) fn building_floors(floor: u32, other: u32) -> [(Vec<Part>, bool); 5] {
+        [
+            (vec![(floor, true, true)], true),
+            (vec![(floor, true, false)], true),
+            (vec![(floor, true, true), (other, false, true)], true),
+            (vec![(floor, false, true)], false),
+            (vec![(floor, false, false)], false),
+        ]
+    }
+
+    /// A step on a destructible building sounds of the state shown.
+    #[test]
+    fn a_step_on_a_building_sounds_of_the_state_shown() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
+        let steps = Arc::new(steps);
+        // Wood under snow.
+        let wood = steps.resolve_terrain(7, 4).map(|(dry, _)| dry);
+        assert!(wood.is_some());
+        for (parts, answers) in building_floors(4, 3) {
+            let (mut world, unit) = on_parts(&parts);
+            let steps = steps.clone();
+            let step = move |point: WorldPoint| {
+                let who = Subject::Unit(unit);
+                step_kit(&point, &steps, 7, who, &GlobalTransform::default(), None)
+            };
+            let kit = world.run_system_once(step).unwrap();
+            assert_eq!(kit, wood.filter(|_| answers), "{parts:?}");
+        }
     }
 
     /// The deck gives the step its material's sound, and a hidden ship none.

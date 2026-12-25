@@ -1143,6 +1143,47 @@ mod tests {
         assert!((super::move_ring_radius(500) - 0.625).abs() < 1e-5);
     }
 
+    /// Under a target that stands still on a destructible building the selection ring lies on the
+    /// state drawn: the old model's faces until the new one is built, then the new one's, and on
+    /// nothing in a state whose model takes no decal.
+    #[test]
+    fn the_ring_follows_a_change_of_a_buildings_state() {
+        use crate::entities::destructible::tests::{
+            building_with_floors, draw_building, flagged, read_destroyed, DAMAGED, DESTROYED,
+        };
+        use bevy::prelude::*;
+
+        let (mut app, mob, _rx) = teardown::client_with_selected_mob();
+        let world = app.world_mut();
+        let feet = world.get::<Transform>(mob).unwrap().translation;
+        let building = building_with_floors(world, feet);
+        let ring = |world: &mut World| {
+            draw_building(world, building);
+            super::update_ring(world);
+            let verts = &world.resource::<super::RingState>().verts;
+            let mut at: Vec<i32> = verts
+                .iter()
+                .map(|v| ((v.pos[1] - feet.y) * 100.0).round() as i32)
+                .collect();
+            at.dedup();
+            at
+        };
+        let none: [i32; 0] = [];
+        assert_eq!(ring(world), [50], "intact");
+        world.entity_mut(building).insert(flagged(DESTROYED));
+        for _ in 0..2 {
+            assert_eq!(ring(world), [50], "destroyed, its model not read yet");
+        }
+        read_destroyed(world);
+        assert_eq!(ring(world), [25], "destroyed");
+        world.entity_mut(building).insert(flagged(DAMAGED));
+        assert_eq!(ring(world), [25], "damaged, its model not built yet");
+        assert_eq!(ring(world), none, "damaged");
+        world.entity_mut(building).insert(flagged(0));
+        assert_eq!(ring(world), none, "intact, its model not built yet");
+        assert_eq!(ring(world), [50], "intact again");
+    }
+
     /// The rings pass mode 1 (`0x725a6d`, `0x727716`), without the bit that keeps the faces that
     /// point down: a ceiling in the box takes none.
     #[test]
