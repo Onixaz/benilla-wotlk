@@ -15,9 +15,9 @@ use super::super::{
     MovementState, Repick, Wielded,
 };
 use super::play::{
-    apply_direction, base_play_id, enter_special, kit_on_base, kit_override_id, kit_override_raw,
-    leave_special, oneshot_finished, override_applies, override_loops, play, play_clip,
-    play_requested, roll_loop, seek_base, HoldEnd, KitBase,
+    apply_direction, base_asked, base_play_id, enter_special, kit_on_base, kit_override_id,
+    kit_override_raw, leave_special, oneshot_finished, override_applies, override_loops, play,
+    play_clip, play_requested, roll_loop, seek_base, torso_asked, HoldEnd, KitBase,
 };
 use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
 
@@ -793,6 +793,25 @@ pub(super) fn run(
                     override_raw,
                     past_landing,
                 );
+            } else if event
+                && matches!(sp, select::Special::Pose(_))
+                && base_asked(drv, tr, player, anims).is_none()
+            {
+                // A re-pick past the loop's first pass finds no anim there, so it starts again (`0x738000`).
+                play_requested(
+                    drv,
+                    tr,
+                    player,
+                    anims,
+                    sp.loop_id(),
+                    true,
+                    relaxed,
+                    1.0,
+                    catalog,
+                    rng,
+                    override_id,
+                    override_raw,
+                );
             }
         }
         Mode::Land { id, flags } => {
@@ -1357,6 +1376,7 @@ pub(super) fn run(
                 // So does the torso's own hold, a loop, for the same hold (`0x739049`).
                 let hold_down = drv
                     .overlay
+                    .filter(|_| torso_asked(drv, player).is_some())
                     .filter(|ov| {
                         unsplit
                             && ov.looping
@@ -1374,10 +1394,15 @@ pub(super) fn run(
                 });
                 // An override anim already on the base runs on (`0x738000`), so re-entering Gait over
                 // it does not re-arm it.
-                let kit_base =
-                    kit_pick.then(|| kit_on_base(drv, tr, player, anims, target, override_raw));
+                let kit_base = kit_pick
+                    .then(|| kit_on_base(drv, tr, player, anims, target, override_raw, catalog));
                 let kit_kept = kit_base == Some(KitBase::Runs);
-                if drv.gait == Some(target) || kit_kept {
+                // So does the pick's own loop, but past its first pass it reads as none (`0x7174b0`).
+                let loops = drv.loop_window.map(|(n, _)| n);
+                let again = loops.is_some()
+                    && loops == tr.get_main_animation()
+                    && base_asked(drv, tr, player, anims).is_none();
+                if drv.gait == Some(target) && !again || kit_kept {
                     // Already armed; the per-frame rate write keeps its rate.
                     if kit_kept {
                         drv.gait = Some(target);
@@ -1424,8 +1449,11 @@ pub(super) fn run(
                             drv.loop_window = Some((c.node, budget));
                             bevy::animation::RepeatAnimation::Forever
                         };
-                        drv.gait_rate = playback_rate(c, mv.rated_speed(), model_scale);
-                        let rate = drv.gait_rate;
+                        let rate = match kit_base {
+                            Some(KitBase::From { rate, .. }) => rate,
+                            _ => playback_rate(c, mv.rated_speed(), model_scale),
+                        };
+                        drv.gait_rate = rate;
                         play_clip(&mut drv.arm, tr, player, c, target, repeat, rate, catalog);
                         apply_direction(player, c, dir, rate);
                         if let Some((active, at)) = player
@@ -1434,8 +1462,8 @@ pub(super) fn run(
                         {
                             active.seek_to(at);
                         }
-                        if let Some(KitBase::From(at)) = kit_base {
-                            seek_base(tr, player, at);
+                        if let Some(KitBase::From { at, .. }) = kit_base {
+                            seek_base(tr, player, anims, at);
                         }
                         drv.gait = Some(target);
                     }
@@ -1504,10 +1532,10 @@ pub(super) fn play_direct_base(
     // sequence's own loop flag.
     let overridden = override_applies(requested, override_id, catalog);
     let on_base = match overridden {
-        true => kit_on_base(drv, tr, player, anims, target, override_raw),
-        false => KitBase::From(0.0),
+        true => kit_on_base(drv, tr, player, anims, target, override_raw, catalog),
+        false => KitBase::FRESH,
     };
-    if let KitBase::From(at) = on_base {
+    if let KitBase::From { at, rate } = on_base {
         let looping = overridden && override_loops(anims, target, catalog, false);
         play(
             &mut drv.arm,
@@ -1518,12 +1546,12 @@ pub(super) fn play_direct_base(
             target,
             looping,
             false,
-            1.0,
+            rate,
             catalog,
             rng,
             &mut drv.loop_window,
         );
-        seek_base(tr, player, at);
+        seek_base(tr, player, anims, at);
     }
     drv.mode = Mode::Gait;
     drv.gait = Some(target);

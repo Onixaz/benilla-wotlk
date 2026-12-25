@@ -74,6 +74,8 @@ pub(crate) struct BaseArm {
     bits: u32,
     /// The anim each [`Bone`] holds until its end, as requested, with the bit it set.
     held: [Option<(u16, u32)>; 2],
+    /// The passes the base's loop had run when the model last armed it again by itself (`0x831fc0`).
+    rearmed: u32,
     /// A type-0 kit's anim, set after its play (`0x73b397`).
     latch: Option<u16>,
     /// The display the [`WHOLE_BODY`] bit was read for.
@@ -97,6 +99,7 @@ impl Default for BaseArm {
         Self {
             bits: STAND_EDGE,
             held: [None; 2],
+            rearmed: 0,
             latch: None,
             display: None,
             mount: false,
@@ -199,7 +202,15 @@ impl BaseArm {
         let bit = self.bit(id, catalog);
         self.held[bone as usize] = Some((id, bit));
         self.bits |= bit;
-        self.armed |= bone == Bone::Base;
+        if bone == Bone::Base {
+            self.armed = true;
+            self.rearmed = 0;
+        }
+    }
+
+    /// The model armed the base's loop again by itself (`0x832182`), `passes` run on its node.
+    pub(super) fn rearm_loop(&mut self, passes: u32) {
+        self.rearmed = passes;
     }
 
     /// `id` played on the key bone at its last anim's end, past the helper (`0x737ece`): no bit.
@@ -757,31 +768,122 @@ pub(super) fn override_applies(
     override_id.is_some() && !select::is_dead_or_dying(requested, catalog)
 }
 
-/// The base's running anim by the id asked for (`0x82673c`), not the clip it fell back to; none once
-/// it or its rolled passes are over (`0x7174a2`-`0x7174b0`).
+/// A bone's anim as a base play reads it (`0x7173f0`): by the id asked for (`0x82673c`), not the clip
+/// it fell back to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Playing {
+    pub(super) id: u16,
+    pub(super) node: bevy::animation::graph::AnimationNodeIndex,
+    /// Its time (`0x82677e`) and its rate (`0x826781`).
+    pub(super) at: f32,
+    pub(super) rate: f32,
+}
+
+/// Whether a base play reads no anim there: its time, never wrapped, is out of its one length
+/// (`0x8267b0`-`0x8267bc`, `0x717495`-`0x7174b0`), however many passes were rolled (`0x826b56`). So one
+/// of several passes is over after its first, `rearmed` passes in, and a reversed one, which starts at
+/// all `passes`' end (`0x826b7a`), until its last. One held on a frame ends as it is armed (`0x826c26`).
+pub(super) fn past_one_pass(
+    active: &bevy::animation::ActiveAnimation,
+    rearmed: u32,
+    passes: u32,
+) -> bool {
+    let passes = match active.repeat_mode() {
+        RepeatAnimation::Count(n) => n,
+        RepeatAnimation::Never => 1,
+        RepeatAnimation::Forever => passes,
+    };
+    let run = active.completions().saturating_sub(rearmed);
+    active.is_finished()
+        || if active.speed() > 0.0 {
+            run >= 1
+        } else {
+            active.speed() == 0.0 || run + 1 < passes
+        }
+}
+
+/// The base's anim as a base play reads it, `None` past its first pass ([`past_one_pass`]).
 pub(super) fn base_asked(
     drv: &AnimDriver,
     tr: &AnimationTransitions,
     player: &AnimationPlayer,
     anims: &ModelAnimations,
-) -> Option<(u16, bevy::animation::graph::AnimationNodeIndex)> {
+) -> Option<Playing> {
     let node = tr.get_main_animation()?;
-    if player.animation(node)?.is_finished() || loop_ran_out(drv, tr, player) {
+    let active = player.animation(node)?;
+    let passes = drv.loop_window.filter(|&(n, _)| n == node);
+    let rearmed = drv.arm.rearmed;
+    let passes = passes.map_or(1, |(_, to)| to.saturating_sub(rearmed));
+    // An arc's clip a landing stilled still counts as running, at its own rate.
+    let stilled = drv.frozen == Some(node);
+    if !stilled && past_one_pass(active, rearmed, passes) {
         return None;
     }
     let clip = || anims.clips.iter().find(|c| c.node == node);
     let id = drv.arm.asked_base().or_else(|| Some(clip()?.anim_id))?;
-    Some((id, node))
+    Some(Playing {
+        id,
+        node,
+        at: active.seek_time(),
+        rate: if stilled { 1.0 } else { active.speed() },
+    })
 }
 
-/// What an anim-kit effect's `id` finds on the base.
+/// The torso's anim as a base play reads it, `None` past its first pass (`0x717504`-`0x717525`).
+pub(super) fn torso_asked(drv: &AnimDriver, player: &AnimationPlayer) -> Option<Playing> {
+    let ov = drv.overlay?;
+    let active = player.animation(ov.node)?;
+    (!past_one_pass(active, 0, ov.passes)).then(|| Playing {
+        id: ov.id,
+        node: ov.node,
+        at: active.seek_time(),
+        rate: active.speed(),
+    })
+}
+
+/// What an anim-kit effect's `id` finds in a bone's slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum KitBase {
     /// Itself, which runs on (`0x738000`).
     Runs,
-    /// Another anim: it starts at this time, the kit's `raw` anim's own when that plays
-    /// (`0x71e4d0`-`0x71e4da`).
-    From(f32),
+    /// Another anim, or none: it starts at the time `at`, the kit's raw anim's own when that plays
+    /// (`0x71e4d0`-`0x71e4da`), and at the `rate` of the anim it replaces (`0x71e4ce`, `0x738065`).
+    From { at: f32, rate: f32 },
+}
+
+impl KitBase {
+    /// The start and the authored rate, over no anim (`0x7174ae`-`0x7174c0`).
+    pub(super) const FRESH: Self = Self::From { at: 0.0, rate: 1.0 };
+}
+
+/// See [`KitBase`]: `playing` is the slot's anim.
+pub(super) fn kit_over(
+    playing: Option<Playing>,
+    id: u16,
+    raw: Option<u16>,
+    catalog: Option<&AnimDataCatalog>,
+) -> KitBase {
+    if playing.is_some_and(|p| p.id == id) {
+        return KitBase::Runs;
+    }
+    let (at, rate) = kit_start(playing, id, raw, catalog);
+    KitBase::From { at, rate }
+}
+
+/// The time and the rate an anim-kit effect's `id` takes from its slot's anim (`0x71e4ce`-`0x71e4da`),
+/// a dead or dying one the authored rate (`0x737f97`).
+pub(super) fn kit_start(
+    playing: Option<Playing>,
+    id: u16,
+    raw: Option<u16>,
+    catalog: Option<&AnimDataCatalog>,
+) -> (f32, f32) {
+    let Some(p) = playing else {
+        return (0.0, 1.0);
+    };
+    let at = if Some(p.id) == raw { p.at } else { 0.0 };
+    let dead = select::is_dead_or_dying(id, catalog);
+    (at, if dead { 1.0 } else { p.rate })
 }
 
 /// See [`KitBase`].
@@ -792,24 +894,33 @@ pub(super) fn kit_on_base(
     anims: &ModelAnimations,
     id: u16,
     raw: Option<u16>,
+    catalog: Option<&AnimDataCatalog>,
 ) -> KitBase {
-    match base_asked(drv, tr, player, anims) {
-        Some((cur, _)) if cur == id => KitBase::Runs,
-        Some((cur, node)) if Some(cur) == raw => {
-            KitBase::From(player.animation(node).map_or(0.0, |a| a.seek_time()))
-        }
-        _ => KitBase::From(0.0),
+    kit_over(base_asked(drv, tr, player, anims), id, raw, catalog)
+}
+
+/// Moves an anim just armed, `duration` seconds long, to the time `at` it takes over: a reversed one's
+/// counts from its end (`0x826b7a`, `0x826bd5`), one held on a frame stays there.
+pub(super) fn take_over_at(active: &mut bevy::animation::ActiveAnimation, duration: f32, at: f32) {
+    let speed = active.speed();
+    if speed < 0.0 {
+        active.seek_to((duration - at).max(0.0));
+    } else if speed > 0.0 && active.seek_time() != at {
+        active.seek_to(at);
     }
 }
 
-/// Moves the anim just armed on the base to the time it takes over.
-pub(super) fn seek_base(tr: &AnimationTransitions, player: &mut AnimationPlayer, at: f32) {
-    if let Some(active) = tr
-        .get_main_animation()
-        .filter(|_| at > 0.0)
-        .and_then(|n| player.animation_mut(n))
-    {
-        active.seek_to(at);
+/// [`take_over_at`] for the anim just armed on the base.
+pub(super) fn seek_base(
+    tr: &AnimationTransitions,
+    player: &mut AnimationPlayer,
+    anims: &ModelAnimations,
+    at: f32,
+) {
+    let node = tr.get_main_animation();
+    let clip = node.and_then(|n| anims.clips.iter().find(|c| c.node == n));
+    if let Some((c, active)) = clip.and_then(|c| Some((c, player.animation_mut(c.node)?))) {
+        take_over_at(active, c.duration, at);
     }
 }
 
@@ -845,13 +956,14 @@ pub(super) fn play_requested(
     override_raw: Option<u16>,
 ) {
     let id = base_play_id(requested, override_id, catalog);
-    let (looping, at) = if override_applies(requested, override_id, catalog) {
-        let KitBase::From(at) = kit_on_base(drv, tr, player, anims, id, override_raw) else {
+    let (looping, at, rate) = if override_applies(requested, override_id, catalog) {
+        let on_base = kit_on_base(drv, tr, player, anims, id, override_raw, catalog);
+        let KitBase::From { at, rate } = on_base else {
             return;
         };
-        (override_loops(anims, id, catalog, looping), at)
+        (override_loops(anims, id, catalog, looping), at, rate)
     } else {
-        (looping, 0.0)
+        (looping, 0.0, rate)
     };
     if drv.arm.refuses(requested, catalog) {
         return;
@@ -870,7 +982,7 @@ pub(super) fn play_requested(
         rng,
         &mut drv.loop_window,
     );
-    seek_base(tr, player, at);
+    seek_base(tr, player, anims, at);
 }
 
 /// Enters Special `sp`, returning the mode to adopt. Fall has no enter: the client loops Fall(40)

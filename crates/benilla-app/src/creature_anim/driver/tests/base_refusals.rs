@@ -181,6 +181,23 @@ impl Rig {
         rig
     }
 
+    /// Authors `id` with `passes` replays.
+    fn replays(&mut self, id: u16, passes: u32) {
+        let mut e = self.app.world_mut().entity_mut(self.unit);
+        for c in &mut e.get_mut::<ModelAnimations>().unwrap().clips {
+            if c.anim_id == id {
+                c.replay = (passes, passes);
+            }
+        }
+    }
+
+    /// The rate of the base's anim.
+    fn base_rate(&self) -> f32 {
+        let node = main_node(&self.app, self.unit).unwrap();
+        let player = self.app.world().get::<AnimationPlayer>(self.unit).unwrap();
+        player.animation(node).unwrap().speed()
+    }
+
     /// The anim bone 0 holds.
     fn base(&self) -> Option<u16> {
         let node = main_node(&self.app, self.unit)?;
@@ -3146,6 +3163,265 @@ fn a_state_kits_tier_row_takes_over_its_raw_anims_time() {
         assert_eq!(rig.base(), Some(TIER_ROW));
         assert_eq!(base_time(&rig) > 0.4, keeps, "over {playing}");
     }
+}
+
+/// A base play finds no anim past the first pass of a kit's, however many were rolled
+/// (`0x8267b0`-`0x8267bc`, `0x7174b0`): within it the anim runs on (`0x738000`), past it it starts again
+/// (`0x71e4da`), its fallback on a model that lacks it too.
+#[test]
+fn a_base_play_past_a_kit_anims_first_pass_starts_it_again() {
+    const LACKED: u16 = 126;
+    for (kit, plays) in [(14, 14), (LACKED, STAND)] {
+        let length = if plays == STAND { 4000 } else { 1000 };
+        let mut rig = Rig::with_clips(&KITS);
+        rig.replays(plays, 3);
+        rig.insert(state_kit(kit, 0));
+        assert_eq!(rig.base(), Some(plays));
+        advance(&mut rig.app, length / 2);
+        let before = base_time(&rig);
+        rig.play(WAVE);
+        assert!(base_time(&rig) >= before, "{kit}: the first pass runs on");
+        advance(&mut rig.app, length / 2 + 300);
+        assert!(base_time(&rig) > 0.2, "{kit}: the second pass");
+        rig.play(WAVE);
+        assert_eq!(rig.base(), Some(plays));
+        assert!(base_time(&rig) < 0.1, "{kit}: from {}", base_time(&rig));
+    }
+}
+
+/// A re-pick of the gait or the pose that plays keeps it in its first pass (`0x738000`) and starts it
+/// again past it (`0x7174b0`).
+#[test]
+fn a_re_pick_past_a_loops_first_pass_starts_it_again() {
+    for (stand_state, loops, length) in [(0, STAND, 4000), (1, SIT, 1000)] {
+        let mut rig = Rig::new();
+        rig.replays(loops, 3);
+        rig.stands(2);
+        rig.stands(stand_state);
+        rig.run(1500);
+        rig.packet(ALWAYS, ());
+        rig.app.update();
+        assert_eq!(rig.base(), Some(loops));
+        for (wait, again) in [(length / 2, false), (length / 2 + 300, true)] {
+            if !again {
+                // The loop from its start.
+                rig.drv_mut().loop_window = None;
+                let node = main_node(&rig.app, rig.unit).unwrap();
+                let mut e = rig.app.world_mut().entity_mut(rig.unit);
+                let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+                player.animation_mut(node).unwrap().replay();
+                rig.drv_mut().loop_window = Some((node, 3));
+                rig.drv_mut().arm.rearm_loop(0);
+            }
+            advance(&mut rig.app, wait);
+            let before = base_time(&rig);
+            assert!(before > 0.2, "{loops}: {before}");
+            rig.packet(ALWAYS, ());
+            rig.app.update();
+            assert_eq!(rig.base(), Some(loops));
+            assert_eq!(base_time(&rig) < before, again, "{loops} after {wait}");
+        }
+    }
+}
+
+/// The torso's anim is none past its first pass too (`0x717504`-`0x717525`): the free torso takes the
+/// request and not the state kit's anim (`0x71e52c`), and the same anim asked for again starts again.
+#[test]
+fn a_torso_past_its_anims_first_pass_is_free() {
+    for (past, want) in [(false, 14), (true, WAVE)] {
+        let mut rig = Rig::with_clips(&KITS);
+        rig.replays(EAT, 3);
+        rig.moves(move_flags::FORWARD);
+        rig.insert(state_kit(14, 0));
+        rig.play(EAT);
+        advance(&mut rig.app, if past { 1300 } else { 500 });
+        assert_eq!((rig.base(), rig.torso()), (Some(14), Some(EAT)));
+        rig.play(WAVE);
+        assert_eq!((rig.base(), rig.torso()), (Some(14), Some(want)), "{past}");
+    }
+    let mut rig = Rig::new();
+    rig.replays(EAT, 3);
+    rig.play(EAT);
+    for (ms, again) in [(500, false), (800, true)] {
+        advance(&mut rig.app, ms);
+        rig.play(EAT);
+        let mut at = 0.0;
+        rig.torso_clip(|a| at = a.seek_time());
+        assert_eq!(at < 0.2, again, "{at}");
+    }
+    // It plays on past the fade its restart could have cut it with.
+    advance(&mut rig.app, 600);
+    rig.app.update();
+    let mut weight = 0.0;
+    rig.torso_clip(|a| weight = a.weight());
+    assert_eq!(weight, super::super::ONESHOT_OVERLAY_WEIGHT);
+}
+
+/// A swing of several passes parks the next in its first alone (`0x738795`-`0x7387d1`): past it the
+/// next is armed.
+#[test]
+fn a_swing_past_its_first_pass_parks_nothing() {
+    for (ms, parks) in [(500, true), (1300, false)] {
+        let mut rig = Rig::new();
+        rig.replays(MELEE, 3);
+        rig.play(MELEE);
+        advance(&mut rig.app, ms);
+        assert_eq!(rig.base(), Some(MELEE));
+        rig.play(16);
+        let want = if parks { MELEE } else { 16 };
+        assert_eq!(rig.base(), Some(want), "after {ms}");
+        assert_eq!(rig.drv().deferred, parks.then_some(16));
+    }
+}
+
+/// A swing goes up to a runner's torso in its first pass alone, past which the run finds none on the
+/// base (`0x73900e`-`0x739017`).
+#[test]
+fn a_cast_past_its_first_pass_stays_off_the_torso() {
+    for (ms, torso) in [(500, Some(CAST)), (1300, None)] {
+        let mut rig = Rig::new();
+        rig.replays(CAST, 3);
+        rig.play(CAST);
+        advance(&mut rig.app, ms);
+        rig.moves(move_flags::FORWARD);
+        rig.app.update();
+        assert_eq!((rig.base(), rig.torso()), (Some(RUN), torso), "after {ms}");
+    }
+}
+
+/// A state kit's anim takes the rate of the anim it replaces, on the base and on the torso
+/// (`0x71e4ce`, `0x71e543`, `0x738065`), a reversed one from its end (`0x826b7a`), and is back at its own
+/// where a base play finds none there (`0x7174ae`).
+#[test]
+fn a_state_kits_anim_takes_the_rate_it_finds() {
+    // A parked swing's double rate.
+    let mut rig = Rig::with_clips(&KITS);
+    rig.replays(14, 3);
+    rig.play(MELEE);
+    rig.play(16);
+    assert_eq!(rig.base_rate(), 2.0);
+    rig.packet(ALWAYS, state_kit(14, 0));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.base_rate()), (Some(14), 2.0));
+    advance(&mut rig.app, 700);
+    assert_eq!((rig.base(), rig.base_rate()), (Some(14), 2.0));
+    rig.play(WAVE);
+    assert_eq!((rig.base(), rig.base_rate()), (Some(14), 1.0));
+
+    // Over an anim that ended, the authored rate.
+    let mut rig = Rig::with_clips(&KITS);
+    rig.play(MELEE);
+    rig.play(16);
+    rig.drv_mut().deferred = None;
+    advance(&mut rig.app, 700);
+    rig.packet(ALWAYS, state_kit(14, 0));
+    rig.app.update();
+    assert_eq!((rig.base(), rig.base_rate()), (Some(14), 1.0));
+
+    // A one-shot under the effect, and a reversed anim.
+    for rate in [1.4, -1.0] {
+        let mut rig = Rig::with_clips(&KITS);
+        rig.play(WAVE);
+        advance(&mut rig.app, 100);
+        let node = main_node(&rig.app, rig.unit).unwrap();
+        let mut e = rig.app.world_mut().entity_mut(rig.unit);
+        let mut player = e.get_mut::<AnimationPlayer>().unwrap();
+        player.animation_mut(node).unwrap().set_speed(rate);
+        rig.packet(ALWAYS, state_kit(14, 0));
+        rig.app.update();
+        assert_eq!((rig.base(), rig.base_rate()), (Some(14), rate));
+        let node = main_node(&rig.app, rig.unit).unwrap();
+        let player = rig.app.world().get::<AnimationPlayer>(rig.unit).unwrap();
+        let at = player.animation(node).unwrap().seek_time();
+        assert_eq!(at > 0.9, rate < 0.0, "{at}");
+    }
+
+    // The torso's.
+    let mut rig = Rig::with_clips(&KITS);
+    rig.moves(move_flags::FORWARD);
+    rig.insert(state_kit(14, 0));
+    rig.play(CAST);
+    rig.torso_clip(|a| {
+        a.set_speed(1.4);
+    });
+    rig.packet(ALWAYS, ());
+    rig.app.update();
+    assert_eq!(rig.torso(), Some(14));
+    let mut rate = 0.0;
+    rig.torso_clip(|a| rate = a.speed());
+    assert_eq!(rate, 1.4);
+}
+
+/// A state kit's anim that replaces a seated torso's, or its seat's on the base, takes that rate as well
+/// (`0x71e543`, `0x738ec5`-`0x738ed0`).
+#[test]
+fn a_seated_state_kits_anim_takes_the_rate_it_finds() {
+    let rate = |rig: &mut Rig| {
+        let mut rate = 0.0;
+        rig.torso_clip(|a| rate = a.speed());
+        rate
+    };
+    for by_play in [true, false] {
+        let mut rig = Rig::with_clips(&KITS);
+        rig.insert(seated(None));
+        rig.app.update();
+        rig.play(WAVE);
+        assert_eq!((rig.base(), rig.torso()), (Some(SIT), Some(WAVE)));
+        rig.torso_clip(|a| {
+            a.set_speed(1.4);
+        });
+        if by_play {
+            rig.app
+                .world_mut()
+                .entity_mut(rig.unit)
+                .insert(state_kit(14, 0));
+            rig.play(CHEER);
+        } else {
+            rig.insert(state_kit(14, 0));
+        }
+        assert_eq!(rig.torso(), Some(14), "by a play: {by_play}");
+        assert_eq!(rate(&mut rig), 1.4, "by a play: {by_play}");
+    }
+}
+
+/// A cast hold on the torso ends at its passes like any other (`0x73be95`): the pick there has the
+/// movement ahead of it (`0x7245b9`) and leaves a mover's torso free (`0x737dbf`), and gives it again to
+/// a swimmer at rest (`0x7243f2`).
+#[test]
+fn a_torsos_hold_ends_at_its_passes() {
+    for (flags, after) in [
+        (move_flags::FORWARD, None),
+        (move_flags::SWIMMING, Some(EAT)),
+    ] {
+        let mut rig = Rig::new();
+        rig.moves(flags);
+        rig.casts(hold(EAT));
+        assert_eq!(rig.torso(), Some(EAT));
+        advance(&mut rig.app, 800);
+        assert_eq!(rig.torso(), Some(EAT));
+        rig.run(2300);
+        assert_eq!(rig.torso(), after, "{flags:?}");
+        if after.is_some() {
+            let mut state = (0.0, 0);
+            rig.torso_clip(|a| state = (a.weight(), a.completions()));
+            let full = super::super::ONESHOT_OVERLAY_WEIGHT;
+            assert_eq!(state, (full, 0), "each pass is a play of its own");
+        }
+    }
+}
+
+/// A looping anim a kit's request left on the base under a state kit gives way at its end once the
+/// effect is gone (`0x73ba72`).
+#[test]
+fn a_gone_state_kits_loop_ends_at_its_passes() {
+    let mut rig = Rig::with_clips(&KITS);
+    rig.play(WAVE);
+    rig.insert(state_kit(14, 0));
+    rig.play(CHEER);
+    assert_eq!(rig.base(), Some(14));
+    rig.remove::<AnimKitEffects>();
+    rig.run(1500);
+    assert_eq!(rig.base(), Some(STAND));
 }
 
 /// Every base play ends in the hand items' update by the torso's anim (`0x739585`, `0x7381a4`): the

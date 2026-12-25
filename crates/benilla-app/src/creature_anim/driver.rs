@@ -34,10 +34,10 @@ use super::select::{
 };
 use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
-    find_resolved, move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
-    AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, CastHold, DefenseAnim, EmoteAnim, Engaged,
-    MovementState, NockLatch, Overlay, OverlayFade, PrecastAnim, PrecastKind, SheathRequest,
-    SheathSwapMessage, SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
+    move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver, AnimPlayFlags,
+    AutoRepeatArmed, BaseAnimRecompute, CastHold, DefenseAnim, EmoteAnim, Engaged, MovementState,
+    NockLatch, Overlay, OverlayFade, PrecastAnim, PrecastKind, SheathRequest, SheathSwapMessage,
+    SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -49,8 +49,8 @@ mod wound;
 
 pub(super) use grip::drive_hand_grip;
 use play::{
-    apply_direction, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished, play_clip,
-    roll_loop, roll_oneshot, Bone, KitBase,
+    apply_direction, base_asked, holds_own_clip, loop_ran_out, model_loop_end, oneshot_finished,
+    play_clip, roll_loop, roll_oneshot, torso_asked, Bone, KitBase, Playing,
 };
 use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge, WoundTurn};
 
@@ -127,31 +127,20 @@ fn armed_id(
     tr: &AnimationTransitions,
     anims: &ModelAnimations,
 ) -> Option<u16> {
-    armed_anim(drv, player, tr, anims).map(|(id, _)| id)
-}
-
-/// [`armed_id`] with the node that plays it.
-fn armed_anim(
-    drv: &AnimDriver,
-    player: &AnimationPlayer,
-    tr: &AnimationTransitions,
-    anims: &ModelAnimations,
-) -> Option<(u16, AnimationNodeIndex)> {
     let running = |n| player.animation(n).is_some_and(|a| !a.is_finished());
     if let Some(ov) = drv.overlay.filter(|ov| running(ov.node)) {
-        return Some((ov.id, ov.node));
+        return Some(ov.id);
     }
     let node = tr.get_main_animation().filter(|&n| running(n))?;
     // The clip's own id only when nothing says what was asked for.
-    let id = drv.arm.asked_base().or_else(|| {
+    drv.arm.asked_base().or_else(|| {
         let clip = anims.clips.iter().find(|c| c.node == node);
         drv.active_anim().or(clip.map(|c| c.anim_id))
-    })?;
-    Some((id, node))
+    })
 }
 
-/// The melee anim a swing parks behind (`0x7387be`-`0x7387d1`), an anim-kit effect's too: the
-/// torso's while anything plays there, else the base's (`0x738795`-`0x7387b6`).
+/// The melee anim a swing parks behind (`0x7387be`-`0x7387d1`), an anim-kit effect's too: the torso's
+/// in its first pass there, else the base's in its own (`0x738795`-`0x7387b6`).
 fn combat_anim(
     drv: &AnimDriver,
     player: &AnimationPlayer,
@@ -159,8 +148,10 @@ fn combat_anim(
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
 ) -> Option<(u16, AnimationNodeIndex)> {
-    armed_anim(drv, player, tr, anims)
-        .filter(|&(id, _)| select::is_combat_anim(select::behavior_of(id, catalog)))
+    torso_asked(drv, player)
+        .or_else(|| base_asked(drv, tr, player, anims))
+        .filter(|p| select::is_combat_anim(select::behavior_of(p.id, catalog)))
+        .map(|p| (p.id, p.node))
 }
 
 /// Whether the base anim at `node` is one a re-pick of this pass `cut`, which an anim-kit effect's own
@@ -209,6 +200,27 @@ fn retire_overlay(drv: &mut AnimDriver, player: &mut AnimationPlayer, total: f32
     });
 }
 
+/// The key bone's weight for `node`, about to be armed: what plays there fades out over `total` seconds
+/// and it fades in, but a node that starts again, still fading out too, has no cross-fade with itself.
+fn weight_over(
+    drv: &mut AnimDriver,
+    player: &mut AnimationPlayer,
+    node: AnimationNodeIndex,
+    total: f32,
+) -> f32 {
+    if drv.overlay_fade.and_then(|f| f.out) == Some(node) {
+        drv.overlay_fade = None;
+        if drv.overlay.is_none() {
+            return ONESHOT_OVERLAY_WEIGHT;
+        }
+    }
+    if drv.overlay.is_some_and(|ov| ov.node == node) {
+        return ONESHOT_OVERLAY_WEIGHT;
+    }
+    retire_overlay(drv, player, total);
+    0.0 // the fade upkeep raises it this same frame
+}
+
 /// Drops the key bone's primary and secondary at once, with no fade: the live overlay and the
 /// release fade's outgoing node.
 fn unset_key_bone(drv: &mut AnimDriver, player: &mut AnimationPlayer) {
@@ -228,15 +240,16 @@ fn evict_torso_wound(drv: &mut AnimDriver, player: &mut AnimationPlayer) {
     }
 }
 
-/// The base's sequence and its time (`0x7173f0`).
+/// The base's clip, and its anim as a base play reads it (`0x7173f0`).
 fn base_sequence<'a>(
+    drv: &AnimDriver,
     tr: &AnimationTransitions,
     player: &AnimationPlayer,
     anims: &'a ModelAnimations,
-) -> Option<(&'a AnimClip, f32)> {
+) -> Option<(&'a AnimClip, Option<Playing>)> {
     let node = tr.get_main_animation()?;
     let clip = anims.clips.iter().find(|c| c.node == node)?;
-    Some((clip, player.animation(node).map_or(0.0, |a| a.seek_time())))
+    Some((clip, base_asked(drv, tr, player, anims)))
 }
 
 /// Spends the seat's starts whose bone's anim ended or was cut (`0x7484e0`): the bone's own under a
@@ -308,9 +321,8 @@ fn transplant_up(
     request: u16,
     split: &select::SplitState,
 ) -> bool {
-    let live = drv
-        .overlay
-        .filter(|ov| player.animation(ov.node).is_some_and(|a| !a.is_finished()));
+    // Each bone's anim in its first pass alone (`0x7174b0`, `0x71751f`).
+    let live = drv.overlay.filter(|_| torso_asked(drv, player).is_some());
     // By BehaviorID (`0x71d5b1`, `0x71d3a1`).
     let behavior = select::behavior_of(id, catalog);
     let playing = |ov: Overlay| select::behavior_of(ov.id, catalog);
@@ -321,14 +333,13 @@ fn transplant_up(
     {
         return false;
     }
-    let Some(node) = tr.get_main_animation() else {
-        return false;
-    };
     // Read off the armed variation node, which also names the masked twin to resume on.
-    let Some((seek, speed)) = player
-        .animation(node)
-        .filter(|a| !a.is_finished())
-        .map(|a| (a.seek_time(), a.speed()))
+    let Some(Playing {
+        node,
+        at: seek,
+        rate: speed,
+        ..
+    }) = base_asked(drv, tr, player, anims)
     else {
         return false;
     };
@@ -351,7 +362,7 @@ fn transplant_up(
     if fades {
         retire_overlay(drv, player, blend);
         evict_torso_wound(drv, player);
-    } else if drv.overlay.is_some() {
+    } else if drv.overlay.is_some() || drv.overlay_fade.and_then(|f| f.out) == Some(upper) {
         unset_key_bone(drv, player);
     }
     let active = player.play(upper);
@@ -382,8 +393,8 @@ fn transplant_up(
 
 /// The anim-kit effect's anim `id` on a torso whose anim is live, at a base play (`0x71e528`-`0x71e58c`),
 /// or ended (`0x737ead`), for its rolled passes: one already there runs on (`0x738000`), and a live
-/// torso that plays the kit's `raw` anim hands on its time (`0x71e54a`). `None` on a free torso, else
-/// whether the anim was armed.
+/// torso hands on its rate (`0x71e543`) and, where it plays the kit's `raw` anim, its time (`0x71e54a`).
+/// `None` on a free torso, one past its first pass too, else whether the anim was armed.
 #[allow(clippy::too_many_arguments)]
 fn lay_kit_on_torso(
     drv: &mut AnimDriver,
@@ -395,38 +406,28 @@ fn lay_kit_on_torso(
     raw: Option<u16>,
     ended: bool,
 ) -> Option<bool> {
-    let ov = drv.overlay?;
-    let live = player
-        .animation(ov.node)
-        .filter(|a| !ended && !a.is_finished());
+    drv.overlay?;
+    let live = torso_asked(drv, player).filter(|_| !ended);
     if live.is_none() && !ended {
         return None;
     }
-    if !ended && ov.id == id {
+    let KitBase::From { at, rate } = play::kit_over(live, id, raw, catalog) else {
         return Some(false);
-    }
-    let at = live.map(|a| a.seek_time()).filter(|_| Some(ov.id) == raw);
+    };
     let dir = resolved(anims, id, catalog);
     let (c, repeat) = anims.find(dir.id).map(|h| roll_oneshot(anims, h, rng))?;
     let node = c.upper_node?;
     evict_torso_wound(drv, player);
-    let again = ov.node == node;
-    if !again {
-        retire_overlay(drv, player, c.blend_time.max(0.0));
-    }
+    let weight = weight_over(drv, player, node, c.blend_time.max(0.0));
     let active = player.play(node);
     active.replay();
     active.set_repeat(repeat);
-    active.set_speed(1.0);
-    if !again {
-        active.set_weight(0.0); // the fade upkeep raises it this same frame
-    }
-    if let Some(at) = at {
-        active.seek_to(at);
-    }
+    active.set_speed(rate);
+    active.set_weight(weight);
     if dir.dir_flags != 0 {
-        dir.apply(active, 1.0, c.duration);
+        dir.apply(active, rate, c.duration);
     }
+    play::take_over_at(active, c.duration, at);
     drv.overlay = Some(Overlay {
         node,
         id,
@@ -464,10 +465,11 @@ fn transplant_down(
     else {
         return false;
     };
-    let Some((seek, speed)) = player
-        .animation(ov.node)
-        .filter(|a| !a.is_finished())
-        .map(|a| (a.seek_time(), a.speed()))
+    let Some(Playing {
+        at: seek,
+        rate: speed,
+        ..
+    }) = torso_asked(drv, player)
     else {
         return false;
     };
@@ -475,14 +477,8 @@ fn transplant_down(
         return false;
     };
     // The anim already on bone 0 runs on and takes the rate alone (`0x738000`-`0x73803a`).
-    let running = tr.get_main_animation().filter(|&n| {
-        player.animation(n).is_some_and(|a| !a.is_finished())
-            && anims
-                .clips
-                .iter()
-                .any(|b| b.node == n && b.anim_id == c.anim_id)
-    });
-    if let Some(active) = running.and_then(|n| player.animation_mut(n)) {
+    let running = base_asked(drv, tr, player, anims).filter(|p| p.id == ov.id);
+    if let Some(active) = running.and_then(|p| player.animation_mut(p.node)) {
         active.set_speed(speed);
     } else {
         let once = bevy::animation::RepeatAnimation::Never;
@@ -1854,9 +1850,9 @@ fn drive_unit(
         .flags
         .intersects(move_flags::SWIMMING | move_flags::FLYING);
     let seated_play =
-        |drv: &AnimDriver, base: Option<u16>, own_end: bool, kit: bool| mode::SeatedPlay {
+        |drv: &AnimDriver, torso, base: Option<u16>, own_end: bool, kit: bool| mode::SeatedPlay {
             catalog,
-            torso: drv.overlay.map(|ov| ov.id),
+            torso,
             base,
             precast: precast && channel_spell == 0,
             ranged: drv.sheath_cur == Some(2),
@@ -2150,9 +2146,21 @@ fn drive_unit(
         let overridden = play::override_applies(requested, override_id, catalog);
         // Over a seat's lower anim the current anims say where it goes (`0x738bc5`-`0x738ee9`).
         let seated = (split.seated_lower && !mounted).then(|| {
-            let base = base_sequence(&tr, &player, anims).map(|(c, _)| c.anim_id);
-            seated_play(&drv, base, false, overridden).torso(requested)
+            let torso = torso_asked(&drv, &player);
+            let base = base_sequence(&drv, &tr, &player, anims).and_then(|(c, p)| Some((c, p?)));
+            let play = seated_play(
+                &drv,
+                torso.map(|p| p.id),
+                base.map(|(c, _)| c.anim_id),
+                false,
+                overridden,
+            );
+            let slot = torso.or(base.map(|(_, p)| p));
+            (play.torso(requested), slot)
         });
+        // The slot whose rate and time an effect's anim takes there (`0x71e4ce`, `0x71e543`).
+        let seated_slot = seated.and_then(|(_, slot)| slot);
+        let seated = seated.map(|(play, _)| play);
         if seated == Some(mode::TorsoPlay::Base) && drv.overlay.is_some() {
             retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
         }
@@ -2210,7 +2218,8 @@ fn drive_unit(
         // runs on (`0x738000`) but over what a pick left there, as a held Birth or a fall.
         if unseated_kit
             && masked
-            && play::kit_on_base(&drv, &tr, &player, anims, id, override_raw) != KitBase::Runs
+            && play::kit_on_base(&drv, &tr, &player, anims, id, override_raw, catalog)
+                != KitBase::Runs
         {
             mode::play_direct_base(
                 &mut drv,
@@ -2262,21 +2271,23 @@ fn drive_unit(
                 .get_main_animation()
                 .and_then(|n| anims.clips.iter().find(|c| c.node == n));
             let asked = drv.gait.or(armed.map(|c| c.anim_id));
-            if asked == Some(id) && armed.is_some_and(|c| c.anim_id == dir.id) {
+            if asked == Some(id)
+                && armed.is_some_and(|c| c.anim_id == dir.id)
+                && base_asked(&drv, &tr, &player, anims).is_some()
+            {
                 continue;
             }
         }
         // Same-id dedup: an id still playing in its own slot (`0x73954e`, `0x739572`) is not re-armed
-        // (`0x738000`), so an eat/drink loop free-runs across the server's ~5 s kit resends; a re-pick
+        // (`0x738000`) in its first pass, past which it reads as none (`0x7174b0`, `0x71751f`); a re-pick
         // between re-arms.
-        let overlay_live = drv.overlay.filter(|_| masked).is_some_and(|ov| {
-            ov.id == id && player.animation(ov.node).is_some_and(|a| !a.is_finished())
-        });
-        let base_live = matches!(drv.mode, Mode::Swing { id: m, .. } if m == id)
-            && !oneshot_finished(&player, anims, id, catalog);
+        let overlay_live = masked && torso_asked(&drv, &player).is_some_and(|p| p.id == id);
+        let on_base = base_asked(&drv, &tr, &player, anims);
+        let base_live =
+            matches!(drv.mode, Mode::Swing { id: m, .. } if m == id) && on_base.is_some();
         // An override already on the base runs on (`0x738000`), on a model that lacks its anim too.
-        let kit_base = (overridden && !masked)
-            .then(|| play::kit_on_base(&drv, &tr, &player, anims, id, override_raw));
+        let kit_base =
+            (overridden && !masked).then(|| play::kit_over(on_base, id, override_raw, catalog));
         let kept_override = kit_base == Some(KitBase::Runs);
         // A precast hold is the base's gait, or its start (`0x738000`).
         let hold_live = precast_kind.is_some()
@@ -2284,7 +2295,7 @@ fn drive_unit(
             && !cut
             && drv.mode == Mode::Gait
             && drv.gait == Some(id)
-            && !oneshot_finished(&player, anims, id, catalog);
+            && on_base.is_some();
         if overlay_live || base_live || kept_override || hold_live {
             if kept_override
                 && !base_live
@@ -2354,18 +2365,25 @@ fn drive_unit(
             // Masked: a blended key-bone re-arm (op4 `blendFlag = 1`) over the incoming clip's own
             // blendTime (`M2Sequence+0x20`). The full-body route below leaves the key bone as it
             // is.
-            retire_overlay(
+            let weight = weight_over(
                 &mut drv,
                 &mut player,
+                node,
                 picked.map_or(0.0, |(c, _, _)| c.blend_time.max(0.0)),
             );
             let active = player.play(node);
             active.replay();
             active.set_repeat(repeat); // a reused node keeps no stale count
-            active.set_speed(1.0); // nor a stale whiff slow-down
-            active.set_weight(0.0); // the fade upkeep raises it this same frame
-            if let Some((c, _, _)) = picked.filter(|_| dir.dir_flags != 0) {
-                dir.apply(active, 1.0, c.duration);
+                                       // Nor a stale whiff slow-down; an effect's anim over a seat takes its slot's rate and time.
+            let slot = seated_slot.filter(|_| seated == Some(mode::TorsoPlay::Kit));
+            let (at, rate) = play::kit_start(slot, id, override_raw, catalog);
+            active.set_speed(rate);
+            active.set_weight(weight);
+            if let Some((c, _, _)) = picked {
+                if dir.dir_flags != 0 {
+                    dir.apply(active, rate, c.duration);
+                }
+                play::take_over_at(active, c.duration, at);
             }
             drv.overlay = Some(Overlay {
                 node,
@@ -2399,9 +2417,11 @@ fn drive_unit(
                 }
             }
             if let Some((c, repeat, window)) = picked {
-                if window.is_some() {
-                    drv.loop_window = window;
-                }
+                drv.loop_window = window;
+                let (at, rate) = match kit_base {
+                    Some(KitBase::From { at, rate }) => (at, rate),
+                    _ => (0.0, 1.0),
+                };
                 play_clip(
                     &mut drv.arm,
                     &mut tr,
@@ -2409,18 +2429,15 @@ fn drive_unit(
                     c,
                     id,
                     repeat,
-                    1.0,
+                    rate,
                     catalog,
                 );
-                apply_direction(&mut player, c, dir, 1.0);
-                if let Some(KitBase::From(at)) = kit_base {
-                    play::seek_base(&tr, &mut player, at);
+                apply_direction(&mut player, c, dir, rate);
+                if kit_base.is_some() {
+                    play::seek_base(&tr, &mut player, anims, at);
                 }
             }
             if gaits {
-                if !held {
-                    drv.loop_window = None;
-                }
                 drv.mode = Mode::Gait;
                 drv.gait = Some(id);
                 drv.gait_rate = 1.0;
@@ -2515,6 +2532,7 @@ fn drive_unit(
     }
     // What the base plays of the hold ahead of this pass's re-pick.
     let base_hold = drv.gait.filter(|_| drv.mode == Mode::Gait);
+    let base_hold = base_hold.filter(|_| base_asked(&drv, &tr, &player, anims).is_some());
 
     // The whiff slow-down: a miss, dodge or evade plays the rest of the swing at 0.5. Deviation:
     // the reference writes bone 0's rate blindly; we scope it to the swing's own node, because a
@@ -2577,6 +2595,7 @@ fn drive_unit(
                     let (c, fresh) = model_loop_end(anims, armed, relaxed, catalog, rng);
                     if c.node == node {
                         drv.loop_window = Some((node, done + fresh));
+                        drv.arm.rearm_loop(done);
                     } else {
                         // The model's own re-roll (`0x831fc0`) sets no bit.
                         play::arm(
@@ -2588,31 +2607,40 @@ fn drive_unit(
                             Duration::from_secs_f32(c.blend_time.max(0.0)),
                         );
                         drv.loop_window = Some((c.node, fresh));
+                        drv.arm.rearm_loop(0);
                     }
                 }
-            } else if drv.mode == Mode::Gait {
+            } else if drv.mode == Mode::Gait
+                || override_id.is_none()
+                    && matches!(drv.mode, Mode::Swing { under, .. }
+                        if under.is_none_or(|sp| !sp.is_arc()))
+            {
+                // An effect's anim whose effect is gone gives way at its end too (`0x73ba72`).
+                drv.mode = Mode::Gait;
                 drv.gait = None;
                 drv.base_ended = true;
                 drv.interact_hold = false; // the window's end is a re-pick
             } else {
-                let head = anims
-                    .clips
-                    .iter()
-                    .find(|c| c.node == node)
-                    .and_then(|armed| find_resolved(anims, armed.anim_id, catalog));
-                if let Some(head) = head.filter(|h| !drv.arm.refuses(h.anim_id, catalog)) {
-                    let rate = player.animation(node).map_or(1.0, |a| a.speed());
+                // By the id asked for, at the authored rate, as the ended one reads as none (`0x7174ae`).
+                let armed = anims.clips.iter().find(|c| c.node == node);
+                let id = drv.arm.asked_base().or(armed.map(|c| c.anim_id));
+                let dir = id.map(|id| (id, resolved(anims, id, catalog)));
+                let head = dir.and_then(|(id, dir)| Some((id, dir, anims.find(dir.id)?)));
+                if let Some((id, dir, head)) =
+                    head.filter(|&(id, ..)| !drv.arm.refuses(id, catalog))
+                {
                     let (c, fresh) = roll_loop(anims, head, relaxed, catalog, rng);
                     play_clip(
                         &mut drv.arm,
                         &mut tr,
                         &mut player,
                         c,
-                        head.anim_id,
+                        id,
                         bevy::animation::RepeatAnimation::Forever,
-                        rate,
+                        1.0,
                         catalog,
                     );
+                    apply_direction(&mut player, c, dir, 1.0);
                     drv.loop_window = Some((c.node, fresh));
                 }
             }
@@ -2750,7 +2778,7 @@ fn drive_unit(
     let held = kit_hold.filter(|_| !precast).map(|h| h.seq);
     let held = held.filter(|_| drv.pick_key.and_then(|k| k.cast_seq()) != held);
     drv.repicked = None;
-    let base_before = base_sequence(&tr, &player, anims);
+    let base_before = base_sequence(&drv, &tr, &player, anims);
     drv.arm.armed = false;
     let frame = mode::Frame {
         entity,
@@ -2898,14 +2926,10 @@ fn drive_unit(
                 drv.arm.end(Bone::Key);
             }
         } else {
-            let done = if ov.looping {
-                // A cast-hold loop: the hold block below owns its release, but for a kit's anim, which
-                // its own pass end gives way to.
-                override_id.is_some() && state.is_none_or(|a| a.completions() >= ov.passes)
-            } else {
-                // A looping anim's end too, at its rolled passes (`0x832076`, `0x73be95`).
-                state.is_none_or(|a| a.is_finished())
-            };
+            // A looping anim's end too, a cast hold's among them, at its rolled passes (`0x832076`,
+            // `0x73be95`): the pick there has the movement ahead of the hold (`0x7245b9`).
+            let done =
+                state.is_none_or(|a| a.is_finished() || ov.looping && a.completions() >= ov.passes);
             let ends = done && !drv.arm.frozen;
             // The end of any torso anim plays the effect's (`0x737d62`-`0x737ead`).
             if let Some(id) = override_id.filter(|_| ends) {
@@ -2938,7 +2962,7 @@ fn drive_unit(
     let own_end = repick.is_some_and(|r| drv.base_ended && !r.event);
     // An event behind the base's end finds what that end put there (`0x73b574`).
     let base_before = if drv.base_ended && !own_end {
-        base_sequence(&tr, &player, anims)
+        base_sequence(&drv, &tr, &player, anims)
     } else {
         base_before
     };
@@ -2969,6 +2993,9 @@ fn drive_unit(
         let repick =
             repick.filter(|_| kit_seq.is_none_or(|kit| told.max(held).is_some_and(|s| s > kit)));
         let base_id = base_before.map(|(c, _)| c.anim_id);
+        // What a base play reads of the two (`0x7173f0`).
+        let torso_now = torso_asked(&drv, &player);
+        let base_now = base_before.and_then(|(c, p)| Some((c, p?)));
         let play = if torso_ended {
             // 12340 bug, not kept: on a seat with an upper anim (`0x737d0c`-`0x737d16`) a way down's
             // end still reads as that way down and is picked again for ever (`0x71e233`, `0x8267e0`).
@@ -2990,7 +3017,7 @@ fn drive_unit(
                             && drv.playing().0 != Some(id)
                 }),
             };
-            let clip = played.and_then(|(id, once)| clip_of(id).map(|p| (p, once, 0.0)));
+            let clip = played.and_then(|(id, once)| clip_of(id).map(|p| (p, once, 0.0, 1.0)));
             if clip.is_none() && pick != mode::TorsoPick::Held {
                 // The key bone is unset (`0x737dbf`).
                 retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
@@ -3012,69 +3039,66 @@ fn drive_unit(
             // it, and a passenger's plays 0 for none (`0x73ac92`), which cuts it.
             let kneels = pick == mode::TorsoPick::Held && looting && torso == Some(select::LOOT);
             let kit = play::override_applies(id, override_id, catalog);
-            match seated_play(&drv, base_id, own_end, kit).torso(id) {
+            let base_play_id = base_now.map(|(c, _)| c.anim_id);
+            let torso_play_id = torso_now.map(|p| p.id);
+            match seated_play(&drv, torso_play_id, base_play_id, own_end, kit).torso(id) {
                 _ if kneels || before.refuses(raw, catalog) => None,
                 mode::TorsoPlay::Keep => None,
-                mode::TorsoPlay::Request => clip_of(id).map(|p| (p, once, 0.0)),
-                mode::TorsoPlay::Kit => override_id
-                    .and_then(clip_of)
-                    .map(|p| (p, !p.2.looping, 0.0)),
+                mode::TorsoPlay::Request => clip_of(id).map(|p| (p, once, 0.0, 1.0)),
+                // At the rate, and over its raw anim the time, of the slot it takes (`0x71e4ce`).
+                mode::TorsoPlay::Kit => override_id.and_then(clip_of).map(|p| {
+                    let slot = torso_now.or(base_now.map(|(_, p)| p));
+                    let (at, rate) = play::kit_start(slot, p.0, override_raw, catalog);
+                    (p, !p.2.looping, at, rate)
+                }),
                 mode::TorsoPlay::Base => {
                     // The seat's own anim shows through a torso that holds none.
-                    let now = base_sequence(&tr, &player, anims).map(|(c, _)| c.anim_id);
-                    let left = base_before
+                    let now = base_sequence(&drv, &tr, &player, anims).map(|(c, _)| c.anim_id);
+                    let left = base_now
                         .filter(|&(c, _)| now != Some(c.anim_id))
-                        .and_then(|(c, at)| Some((c, c.upper_node?, at)));
+                        .and_then(|(c, p)| Some((c, c.upper_node?, p)));
                     if left.is_none() && drv.overlay.is_some() {
                         retire_overlay(&mut drv, &mut player, ONESHOT_RELEASE_FADE);
                     }
-                    left.map(|(c, node, at)| {
+                    left.map(|(c, node, p)| {
                         let dir = resolved(anims, c.anim_id, catalog);
-                        ((c.anim_id, node, c, dir), !c.looping, at)
+                        ((c.anim_id, node, c, dir), !c.looping, p.at, p.rate)
                     })
                 }
             }
-            // The torso's own anim again plays on (`0x738000`).
-            .filter(|&((id, ..), _, _)| torso != Some(id))
+            // The torso's own anim again plays on (`0x738000`), in its first pass.
+            .filter(|&((id, ..), ..)| torso_play_id != Some(id))
         } else {
             None
         };
-        if let Some(((id, node, c, dir), once, at)) = play {
+        if let Some(((id, node, c, dir), once, at, rate)) = play {
             let passes = rng.replay_count(c.replay);
-            let same = drv.overlay.filter(|ov| ov.id == id && ov.looping && !once);
-            let live = same.and_then(|ov| player.animation(ov.node));
-            if let Some(run) = live.map(|a| a.completions()) {
-                // The same loop runs on into its next passes.
-                drv.overlay = same.map(|ov| Overlay {
-                    passes: run + passes,
-                    ..ov
-                });
+            let runs_on = torso_ended && drv.overlay.is_some_and(|ov| ov.id == id);
+            let weight = weight_over(&mut drv, &mut player, node, c.blend_time.max(0.0));
+            let active = player.play(node);
+            active.replay();
+            if once {
+                active.set_repeat(bevy::animation::RepeatAnimation::Never);
             } else {
-                retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
-                let active = player.play(node);
-                active.replay();
-                if once {
-                    active.set_repeat(bevy::animation::RepeatAnimation::Never);
-                } else {
-                    active.repeat();
-                }
-                active.set_speed(1.0);
-                active.set_weight(0.0); // the fade upkeep raises it this same frame
-                if at > 0.0 {
-                    active.seek_to(at);
-                }
-                if dir.dir_flags != 0 {
-                    dir.apply(active, 1.0, c.duration);
-                }
-                drv.overlay = Some(Overlay {
-                    node,
-                    id,
-                    looping: !once,
-                    passes,
-                    picked: true,
-                    kit: false,
-                    lifted: false,
-                });
+                active.repeat();
+            }
+            active.set_speed(rate);
+            active.set_weight(weight);
+            if dir.dir_flags != 0 {
+                dir.apply(active, rate, c.duration);
+            }
+            play::take_over_at(active, c.duration, at);
+            drv.overlay = Some(Overlay {
+                node,
+                id,
+                looping: !once,
+                passes,
+                picked: true,
+                kit: false,
+                lifted: false,
+            });
+            // The torso's own end is no base play, whose end updates the hand items (`0x739585`).
+            if !runs_on {
                 hold_played = Some(id);
             }
             if torso_ended {
@@ -3110,8 +3134,8 @@ fn drive_unit(
         let lifted = base_hold
             .filter(|&id| splits && moving && !falls && !on_base(&drv, id))
             .filter(|&id| {
-                drv.overlay
-                    .is_none_or(|ov| !lift_splits && override_id.is_none() && ov.id != id)
+                torso_asked(&drv, &player)
+                    .is_none_or(|p| !lift_splits && override_id.is_none() && p.id != id)
             })
             .map(turn)
             .filter(|&(id, holds)| {
@@ -3135,8 +3159,7 @@ fn drive_unit(
             .map(|h| turn(hold_armed(h.anim_id)))
             // A live torso under an anim-kit effect has that one's (`0x71e52c`).
             .filter(|&(id, _)| {
-                drv.overlay
-                    .is_none_or(|ov| override_id.is_none() && ov.id != id)
+                torso_asked(&drv, &player).is_none_or(|p| override_id.is_none() && p.id != id)
             });
         let raw = hold.map_or(STAND, |h| h.anim_id);
         if let Some((id, looping)) = lifted.or(offered).filter(|_| !before.refuses(raw, catalog)) {
@@ -3145,7 +3168,7 @@ fn drive_unit(
                 .find(dir.id)
                 .and_then(|c| c.upper_node.map(|node| (c, node)))
             {
-                retire_overlay(&mut drv, &mut player, c.blend_time.max(0.0));
+                let weight = weight_over(&mut drv, &mut player, node, c.blend_time.max(0.0));
                 let active = player.play(node);
                 active.replay();
                 if looping {
@@ -3154,11 +3177,11 @@ fn drive_unit(
                     active.set_repeat(bevy::animation::RepeatAnimation::Never);
                 }
                 active.set_speed(1.0);
-                active.set_weight(0.0); // the fade upkeep raises it this same frame
-                if let Some((_, at)) =
+                active.set_weight(weight);
+                if let Some((_, Some(p))) =
                     base_before.filter(|(b, _)| lifted.is_some() && b.anim_id == c.anim_id)
                 {
-                    active.seek_to(at);
+                    active.seek_to(p.at);
                 }
                 if dir.dir_flags != 0 {
                     dir.apply(active, 1.0, c.duration);
