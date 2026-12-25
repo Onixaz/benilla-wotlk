@@ -17,6 +17,8 @@ use super::Log;
 use crate::combat_text::{CombatTextSpawn, DamageTextGates};
 use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
 
+mod predicted_health;
+
 const ME: u64 = 0x3ee;
 const MOB: u64 = 0xF130_0000_4500_002A;
 /// A cast-time fire spell.
