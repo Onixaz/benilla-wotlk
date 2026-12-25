@@ -452,7 +452,7 @@ pub(super) fn attach_ground_fx_models(
                 now,
                 // A dest-anchored model's flat quads are ground decals; a marker's draw as geometry.
                 inst.ground_anchor,
-                // Chained to nothing: its trail stays world-frozen and its pool finishes in place.
+                // Chained to nothing: its trail goes with it and its pool finishes in place.
                 super::spell_fx::EffectHost::default(),
                 // Not a kit effect on a unit: its own span clock, the plain single-clip arm.
                 None,

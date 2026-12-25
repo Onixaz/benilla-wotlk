@@ -2510,3 +2510,39 @@ fn a_clamped_replayed_sequence_ends_at_the_repeated_duration() {
         fires[0]
     );
 }
+
+/// An ended effect's trail goes with its model, on a unit as at a point: the end takes the model out
+/// of the mesh pass (`0x6f8905`, `0x6f890e`, read at `0x828eda`). A missile's runs out in place
+/// (`0x7038bc` -> `0x8241d0`). The particles drain by their own rule.
+#[test]
+fn an_ended_effects_trail_goes_and_a_missiles_runs_out() {
+    for (attached, missile) in [(true, false), (false, false), (false, true)] {
+        let mut app = fx_app();
+        let place = (
+            Transform::default(),
+            GlobalTransform::default(),
+            Visibility::default(),
+        );
+        let unit = app.world_mut().spawn(place).id();
+        let root = app.world_mut().spawn(place).id();
+        let host = EffectHost {
+            parent: attached.then_some(unit),
+            missile,
+            ..Default::default()
+        };
+        attach_fx(&mut app, root, host);
+        let trail = only_component::<benilla_world::ribbons::RibbonTrail>(&mut app);
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(edges(&app, trail) > 0, "the trail commits");
+        app.world_mut().entity_mut(root).despawn();
+        app.update();
+        let left = app.world().get_entity(trail).is_ok();
+        assert_eq!(left, missile, "attached {attached}, missile {missile}");
+        for _ in 0..7 {
+            app.update();
+        }
+        assert!(app.world().get_entity(trail).is_err(), "it has run out");
+    }
+}

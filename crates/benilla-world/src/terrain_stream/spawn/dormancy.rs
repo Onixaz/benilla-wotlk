@@ -232,6 +232,7 @@ pub(super) fn entity_tail(
         sort_group,
         host,
         ents.first().copied(),
+        fade,
     );
     for &e in ents.iter() {
         commands.entity(e).insert((**object).clone());

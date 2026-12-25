@@ -340,8 +340,9 @@ impl ChildEmitter {
     }
 }
 
-/// What a live pool does when its owner entity goes away, which only the spawn site knows.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+/// What a live pool does when its owner entity goes away, which only the spawn site knows. On a
+/// ribbon trail it is a component, and a trail without one is freed.
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum OwnerLoss {
     /// The owner model was destroyed (an item replaced, a unit streamed out): free the pool with
     /// it, as the reference frees a model's emitters at its dtor.

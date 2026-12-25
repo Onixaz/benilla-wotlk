@@ -162,6 +162,8 @@ pub(crate) struct EffectHost {
     /// The attachment id is -1 (kit column 14's world plant): `0x6f8c59` detaches it from any
     /// parent (`0x6f8c6b` -> `0x8274f0`) so the list walk treats it as its own (`0x821bf5`).
     pub detached: bool,
+    /// A missile's own model, whose trails drain at its end.
+    pub missile: bool,
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer. Part meshes go unculled,
@@ -466,7 +468,7 @@ pub(crate) fn attach_effect_visuals(
             .as_mut()
             .and_then(|p| p.anchor_for(commands, root, rb.def.bone))
             .map_or((root, false), |j| (j, true));
-        benilla_world::ribbons::spawn_ribbon_linked(
+        let trail = benilla_world::ribbons::spawn_ribbon_linked(
             commands,
             rb,
             owner,
@@ -485,6 +487,11 @@ pub(crate) fn attach_effect_visuals(
                 benilla_world::model_render::SortOrigin::Entity(root),
             )),
         );
+        if let Some(trail) = trail.filter(|_| host.missile) {
+            commands
+                .entity(trail)
+                .insert(benilla_world::particles::OwnerLoss::Drain);
+        }
     }
     // Insert `RigPose` last so every `anchor_for` above is already registered in it.
     if let Some(pose) = pose {
@@ -1360,6 +1367,7 @@ pub(super) fn attach_spell_fx(
                     parent: Some(unit),
                     slot,
                     detached: planted,
+                    missile: false,
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),
