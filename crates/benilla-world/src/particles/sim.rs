@@ -543,6 +543,7 @@ pub(super) fn simulate_particles(
                     on_owner_loss,
                     draining,
                     alpha_src,
+                    kept_alpha,
                     alpha,
                     pane_alpha,
                     anchor,
@@ -766,7 +767,7 @@ pub(super) fn simulate_particles(
                 // into model `+0x198` at `0x82f26e`, clamped into `emitter+0x130` at `0x830c05`),
                 // the distance fade, or the model frame's pane alpha on a UI pane.
                 *alpha = super::emitter_alpha(
-                    alpha_src.map_or(1.0, |e| owner_mul.alpha(e)),
+                    alpha_src.map_or(1.0, |e| kept_alpha.read(&owner_mul.alphas, e)),
                     fade.map_or(1.0, |f| f.distance_alpha(cam_pos)),
                     *pane_alpha,
                 );
@@ -1815,11 +1816,6 @@ pub(crate) struct OwnerMultipliers<'w, 's> {
 }
 
 impl OwnerMultipliers<'_, '_> {
-    /// `instance`'s composed render alpha.
-    fn alpha(&self, instance: Entity) -> f32 {
-        self.alphas.get(instance)
-    }
-
     /// The committed light of the node this emitter registered under, if it has one.
     fn committed_light(&self, lit_by: Option<&crate::interior::EmitterLitBy>) -> Option<[f32; 3]> {
         self.lights.get(lit_by?.0).ok().map(|l| l.0)
