@@ -1698,7 +1698,18 @@ pub(crate) fn interact_now(world: &mut World, entity: Entity) {
 /// `InteractUnit`'s right-click (`0x5277b0`): selects the object first (`0x524bf0`, units/players)
 /// and then runs its right-click dispatcher (`Select::First`), inside the caller's setter step.
 pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
+    // The setter offers a GameObject or corpse to a targeting cursor first (`0x524ce9`, `0x52780c`).
+    let takes = world.run_system_cached(setter_takes_step);
+    if crate::script_calls::step_ran(takes).unwrap_or(false) {
+        crate::spell::targeting::click_object_in_world(world, entity);
+    }
     crate::script_calls::step_ran(world.run_system_cached_with(right_click_entity_step, entity));
+}
+
+/// A targeting cursor up, past the setter's reload and charm returns (`0x524c62`, `0x524cbb`).
+fn setter_takes_step(setter: scan::SetterInputs) -> bool {
+    let head = setter.head(None);
+    head.targeting && !head.reloading && !head.charming
 }
 
 fn right_click_entity_step(
@@ -5189,5 +5200,130 @@ mod tests {
         .unwrap();
         assert_eq!(tainted_count, 0);
         assert!(rx.try_iter().next().is_none());
+    }
+
+    /// The setter hands a GameObject or corpse to a targeting cursor (`0x524cdd` -> `0x80bc80`)
+    /// ahead of the object's right click (`0x52780c`); a word that cannot take it stays up and the
+    /// right click still runs.
+    #[test]
+    fn an_interact_unit_hands_a_gameobject_or_corpse_to_the_targeting_cursor() {
+        use crate::net::NetEntity;
+        use crate::spell::targeting::corpse_fixture as fx;
+        use benilla_protocol::field::{
+            FIELD_CORPSE_BYTES_1, FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_GAMEOBJECT_BYTES_1,
+            FIELD_OBJECT_TYPE,
+        };
+        use benilla_protocol::EntityKind;
+
+        const CHEST: u64 = 0xF110_0000_0003_0001;
+        const OPENING: u32 = 3365;
+
+        // (the standing word and spell, whether a corpse is the object, whether it takes it)
+        for (word, spell, on_corpse, takes) in [
+            (0x4800, OPENING, false, true),
+            (0x8000, fx::RESURRECTION, true, true),
+            (0x0002, OPENING, false, false),
+            (0x4800, OPENING, true, false),
+        ] {
+            let (mut world, _) = right_click_world();
+            let me = world
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(&world)
+                .unwrap();
+            let mut caster = fx::caster(1.5);
+            caster.0.merge(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+            ]));
+            world.entity_mut(me).insert((Transform::default(), caster));
+            let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
+            world.insert_resource(NetCommands(tx));
+            world.insert_resource(fx::factions());
+            world.insert_resource(fx::spells());
+            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.init_resource::<crate::spell::PendingCast>();
+            world.init_resource::<crate::spell::Cooldowns>();
+            world.init_resource::<crate::spell::SpellModifiers>();
+            world.init_resource::<crate::spell::HeldForPick>();
+            world.init_resource::<crate::spell::SpellTargeting>();
+            world.init_resource::<crate::ui_action::RefusalsSeen>();
+            world.init_resource::<crate::ui_cast::PressEdges>();
+
+            let (kind, guid, fields) = if on_corpse {
+                (
+                    EntityKind::Corpse,
+                    fx::CORPSE,
+                    store(&[
+                        (FIELD_OBJECT_TYPE, 0x81),
+                        (FIELD_CORPSE_BYTES_1, u32::from(fx::HUMAN) << 8),
+                        (FIELD_CORPSE_DYNAMIC_FLAGS, 0x1),
+                    ]),
+                )
+            } else {
+                (
+                    EntityKind::GameObject,
+                    CHEST,
+                    store(&[
+                        (FIELD_OBJECT_TYPE, 0x21),
+                        (FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                    ]),
+                )
+            };
+            let object = world
+                .spawn((
+                    NetEntity {
+                        kind,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                    Guid(guid),
+                    Transform::from_xyz(2.0, 0.0, 0.0),
+                    fields,
+                ))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(guid, object);
+            world.resource_mut::<crate::spell::SpellTargeting>().enter(
+                spell,
+                crate::spell::CastCommit::Spell,
+                word,
+            );
+
+            right_click_entity_in_call(&mut world, object);
+
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let case = format!("word {word:#x}, corpse {on_corpse}: {sent:?}");
+            let used = |c: &ClientCommand| match c {
+                ClientCommand::GameObjUse { guid: g } | ClientCommand::Loot { guid: g } => {
+                    *g == guid
+                }
+                _ => false,
+            };
+            if takes {
+                let [cast, then] = sent.as_slice() else {
+                    panic!("the cast, then the right click: {case}");
+                };
+                assert!(
+                    match cast {
+                        ClientCommand::CastSpellGameObject { go_guid, .. } => *go_guid == guid,
+                        ClientCommand::CastSpellCorpse { corpse_guid, .. } => *corpse_guid == guid,
+                        _ => false,
+                    },
+                    "{case}"
+                );
+                assert!(used(then), "{case}");
+            } else {
+                assert!(matches!(sent.as_slice(), [only] if used(only)), "{case}");
+            }
+            assert_eq!(
+                world.resource::<crate::spell::SpellTargeting>().active(),
+                !takes,
+                "{case}"
+            );
+            assert_eq!(world.resource::<Selection>().guid, None, "{case}");
+        }
     }
 }

@@ -609,6 +609,31 @@ fn click_unit_step(
     ladder.press.defer(&mut ui);
 }
 
+/// [`click_unit_in_world`] for a GameObject or corpse (`0x80bc80`); other kinds are left alone.
+pub(crate) fn click_object_in_world(world: &mut World, entity: Entity) {
+    crate::script_calls::press_step(world, click_object_step, entity);
+}
+
+fn click_object_step(
+    In(entity): In<Entity>,
+    kinds: Query<(&crate::net::Guid, &crate::net::NetEntity)>,
+    checks: BindChecks,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ladder: crate::spell::CastLadder,
+) {
+    let Ok((guid, net)) = kinds.get(entity) else {
+        return;
+    };
+    match net.kind {
+        benilla_protocol::EntityKind::GameObject => world::bind_target_object(&mut ladder, guid.0),
+        benilla_protocol::EntityKind::Corpse => {
+            corpse::bind_target_corpse(&mut ladder, &checks, entity, guid.0);
+        }
+        _ => return,
+    }
+    ladder.press.defer(&mut ui);
+}
+
 /// The target bind's unit arm, for the world click and `SpellTargetUnit`: a unit the gates or the
 /// relation checks refuse binds nothing and the cursor stays up; otherwise the merge. The player's
 /// selection never moves.
