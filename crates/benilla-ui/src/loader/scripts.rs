@@ -1,6 +1,7 @@
 use mlua::{Function, ObjectLike, Table};
 
 use crate::framexml::Element;
+use crate::widget::KeyboardChannel;
 
 use super::{children_named, Loader};
 
@@ -100,12 +101,19 @@ impl Loader<'_> {
                         Err(e) => self.report_error(format!("{dbg}: EnableMouseWheel: {e}"), &e),
                     }
                 }
-                // The key handlers, the same rule (`OnChar` kind 0, `OnKeyDown`/`OnKeyUp` kind 1);
-                // here any of them sets the one flag both key walks read.
-                const KEY_KIND: [&str; 3] = ["OnChar", "OnKeyDown", "OnKeyUp"];
-                if KEY_KIND.iter().any(|k| name.eq_ignore_ascii_case(k)) {
+                // XML enables only the handler's event (`0x4900d7`, `0x490130`).
+                let channel = if name.eq_ignore_ascii_case("OnChar") {
+                    Some(KeyboardChannel::Char)
+                } else if name.eq_ignore_ascii_case("OnKeyDown")
+                    || name.eq_ignore_ascii_case("OnKeyUp")
+                {
+                    Some(KeyboardChannel::KeyDown)
+                } else {
+                    None
+                };
+                if let Some(channel) = channel {
                     match crate::script::taint::gate(self.lua(), wrapper) {
-                        Ok(true) => self.model().arena.set_keyboard_enabled(h, true),
+                        Ok(true) => self.model().arena.set_keyboard_channel(h, channel, true),
                         Ok(false) => {}
                         Err(e) => self.report_error(format!("{dbg}: EnableKeyboard: {e}"), &e),
                     }

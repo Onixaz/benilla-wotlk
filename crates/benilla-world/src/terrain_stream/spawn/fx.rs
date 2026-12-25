@@ -2,7 +2,6 @@
 
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{ModelEmitter, ModelLight};
-use benilla_formats::WmoLight;
 use bevy::prelude::*;
 
 use crate::lighting::WorldPointLight;
@@ -11,12 +10,14 @@ use crate::particles;
 /// Unit intensity in the `PointLight` convention, which the packer's `/(4π)` undoes to exactly
 /// `diffuse_color × diffuse_intensity`; `wow_model.wgsl` applies the falloff `1/(0.7d + 0.03d²)`.
 const POINT_LIGHT_INTENSITY: f32 = 4.0 * std::f32::consts::PI;
-/// The ≤3-nearest selection radius (yd) around the lit unit's anchor, not a cutoff (a GL light has
-/// none; att(48 yd) ≈ 0.01), wide enough to reach a hall's fixtures ~20 yd from its centre.
+/// The radius (yd) around its chunk's centre in which clutter takes a lamp, not a cutoff (a GL light
+/// has none; att(48 yd) ≈ 0.01). A model goes by 12340's cells instead (`lamp_in_cells`) and terrain
+/// by its own reach, both in the shaders.
 const POINT_LIGHT_RANGE: f32 = 48.0;
 
-/// The [`WorldPointLight`] for an authored M2 or WMO MOLT light, `color` its linear RGB. As in the
-/// reference it lights terrain, M2s and WMO walls, each taking its unit's ≤3 nearest, diffuse only.
+/// The [`WorldPointLight`] for an authored M2 light, `color` its linear RGB. As in the reference it
+/// lights terrain, M2s and WMO walls, diffuse only: a model takes its four nearest, a terrain chunk
+/// its three.
 pub fn point_light(color: [f32; 3], intensity_scale: f32) -> WorldPointLight {
     WorldPointLight {
         color,
@@ -30,18 +31,12 @@ fn spawn_point_light(
     world: Vec3,
     color: [f32; 3],
     intensity_scale: f32,
-    // A MOLT fixture's rooms inside a building, `None` for any other light: a culled room's
-    // fixture lights nothing ([`crate::lighting::LightRooms`]).
-    room: Option<crate::wmo_portal::WmoGroupVis>,
     out: &mut Vec<Entity>,
 ) {
-    let mut e = commands.spawn((
+    let e = commands.spawn((
         point_light(color, intensity_scale),
         Transform::from_translation(world),
     ));
-    if let Some(room) = room {
-        e.insert(crate::lighting::LightRooms(room));
-    }
     out.push(e.id());
 }
 
@@ -65,14 +60,7 @@ pub(super) fn spawn_lights_for(
         }
         let l = &light.def;
         let world = transform.transform_point(wow_to_bevy(l.position));
-        spawn_point_light(
-            commands,
-            world,
-            l.diffuse_color,
-            l.diffuse_intensity,
-            None,
-            out,
-        );
+        spawn_point_light(commands, world, l.diffuse_color, l.diffuse_intensity, out);
         let Some(&e) = out.last() else {
             continue;
         };
@@ -84,42 +72,6 @@ pub(super) fn spawn_lights_for(
                 .entity(e)
                 .insert(crate::doodad_anim::LightAnimClock::new(anim.clone(), None));
         }
-    }
-}
-
-/// Spawns a light for each omni MOLT light (`type == 0`) under the M2 falloff, which the disk
-/// `attenStart`/`attenEnd` do not shape. A light belongs to the rooms whose MOLR names it; one that
-/// no group names is ungated.
-pub(super) fn spawn_wmo_lights_for(
-    commands: &mut Commands,
-    lights: &[WmoLight],
-    group_light_refs: &[Vec<u16>],
-    instance: Option<Entity>,
-    transform: Transform,
-    out: &mut Vec<Entity>,
-) {
-    for (i, l) in lights.iter().enumerate() {
-        if !l.is_omni() {
-            continue; // spot/directional/ambient MOLT types are not point sources
-        }
-        let i = i as u16;
-        let groups: std::sync::Arc<[u16]> = group_light_refs
-            .iter()
-            .enumerate()
-            .filter(|(_, refs)| refs.contains(&i))
-            .map(|(g, _)| g as u16)
-            .collect();
-        let world = transform.transform_point(wow_to_bevy(l.position));
-        spawn_point_light(
-            commands,
-            world,
-            l.color,
-            l.intensity,
-            instance
-                .filter(|_| !groups.is_empty())
-                .map(|instance| crate::wmo_portal::WmoGroupVis { instance, groups }),
-            out,
-        );
     }
 }
 

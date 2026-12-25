@@ -86,6 +86,7 @@ pub(super) fn update_model_particles(
                         sub.no_depth_test,
                         sub.fog_policy,
                         sub.env_map, // texture_unit_lookup > 2 ⇒ the runtime generates this batch's UVs
+                        sub.geometry.shadow,
                         // Lit like every entity M2.
                         ShadeSel::Lit,
                         0,
@@ -99,6 +100,7 @@ pub(super) fn update_model_particles(
                         &light.0,
                         None, // no animated loop, so no placement key
                         None,
+                        1.0,
                     );
                     // Realized now: the over-life ramp writes it every frame.
                     crate::model_render::lazy::realize(&mut materials, material.id());

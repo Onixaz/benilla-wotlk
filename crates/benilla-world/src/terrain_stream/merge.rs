@@ -58,7 +58,7 @@ struct MergeAcc {
     /// Each part's placement identity, which the pick names.
     objects: Vec<Arc<crate::interact::WorldObject>>,
     spheres: Vec<Vec4>,
-    /// Each part's SH-probe slot, interior props only.
+    /// Each part's probe slot, interior props only.
     slots: Vec<u32>,
     verts: usize,
     blend: ModelBlend,
@@ -105,7 +105,7 @@ pub enum MergeSite<'a> {
         portal_gated: bool,
     },
     /// A WMO doodad prop: owned by its placement, keyed by the set of rooms that name it
-    /// (`groups`, the blob's `WmoGroupVis`) and, indoors, carrying its SH-probe slot.
+    /// (`groups`, the blob's `WmoGroupVis`) and, indoors, carrying its probe slot.
     Prop {
         uid: u32,
         groups: &'a Arc<[u16]>,

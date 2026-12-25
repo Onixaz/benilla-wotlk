@@ -53,7 +53,7 @@ pub use cinematics::{
     CinematicSequence, CinematicView, SEQUENCE_CAMERAS,
 };
 pub use creatures::{
-    compose_unit_model_scale, load_creature_catalog, CreatureCatalog, CreatureModel,
+    compose_unit_model_scale, load_creature_catalog, ring_radius, CreatureCatalog, CreatureModel,
     FootprintParams, MissileCollision, NpcAppearance,
 };
 pub use macro_icons::{load_macro_icons, load_macro_item_icons};
@@ -348,6 +348,7 @@ mod value_track;
 pub use value_track::{TrackValue, ValueTrack};
 mod models;
 pub use models::{parse_m2_light_anims, LightAnim, LightSample};
+pub use models::{ShadowCast, ShadowRule};
 
 pub use models::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
@@ -367,20 +368,21 @@ pub use models::{
     read_m2, rotation_2x2, shipped_glue_art_extent, skin_path, skin_point, sky_band_time,
     sync_sky_anim, uv_transform, wmo_group_antiportal_segments, wmo_group_doodad_refs,
     wmo_group_fixed_colors, wmo_group_footprint_tris, wmo_group_has_liquid_grid, wmo_group_header,
-    wmo_group_light_refs, wmo_group_liquid_mesh, wmo_group_raw_colors, wmo_group_submeshes,
-    wmo_root_bbox, wmo_root_convex_volume, wmo_root_id, AlphaAnim, AlphaMap, AlphaSeq, AnimEvent,
-    AnimFiles, ArtExtent, AttachmentVisibility, BatchFootprint, BatchSort, Billboard,
-    BillboardKind, BoneKeys, BoneMatrix, BoneScaleAnim, CharSkinSlot, CollisionMesh, Combiner,
-    CombinerOp, CombinerShader, Coverage, CoverageReader, EmitterBoneLink, EventMarker, FogPolicy,
-    FootprintTris, GlobalSeqBone, GlobalSeqChannel, GroundQuad, KeyAnim, M2AnimSummary,
-    M2Attachment, M2Bounds, M2CameraPick, M2CameraTracks, M2Light, M2Model, M2PaneCamera,
-    M2PortraitCamera, ModelAnimation, ModelBlend, ParentArm, ParentBasis, PlayableAnim,
-    RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops, ShippedGlueScene, Skeleton, SkeletonBone, SkyRig,
-    SkySync, StageUv, StringAnchors, UvAnim, UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet,
-    WmoEffect, WmoFog, WmoGroupHeader, WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule,
-    WmoPortalInfo, WmoPortalRef, WmoPortals, WmoRoot, ALPHA_KEY_REF, DEGENERATE_RING_FOOTPRINT,
-    GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS, SHIPPED_GLUE_SCENES, VERSION_264,
+    wmo_group_liquid_mesh, wmo_group_raw_colors, wmo_group_submeshes, wmo_root_bbox,
+    wmo_root_convex_volume, wmo_root_id, AlphaAnim, AlphaMap, AlphaSeq, AnimEvent, AnimFiles,
+    ArtExtent, AttachmentVisibility, BatchFootprint, BatchSort, Billboard, BillboardKind, BoneKeys,
+    BoneMatrix, BoneScaleAnim, CharSkinSlot, CollisionMesh, Combiner, CombinerOp, CombinerShader,
+    Coverage, CoverageReader, EmitterBoneLink, EventMarker, FogPolicy, FootprintTris,
+    GlobalSeqBone, GlobalSeqChannel, GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds,
+    M2CameraPick, M2CameraTracks, M2Light, M2Model, M2PaneCamera, M2PortraitCamera, ModelAnimation,
+    ModelBlend, ParentArm, ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops,
+    ShippedGlueScene, Skeleton, SkeletonBone, SkyRig, SkySync, StageUv, StringAnchors, UvAnim,
+    UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoEffect, WmoFog, WmoGroupHeader,
+    WmoGroupInfo, WmoLight, WmoLightLaw, WmoLiquidRule, WmoPortalInfo, WmoPortalRef, WmoPortals,
+    WmoRoot, ALPHA_KEY_REF, GLUE_AUTHORED_ASPECT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
+    SHIPPED_GLUE_SCENES, VERSION_264,
 };
+pub use models::{batch_draws, MIN_BATCH_ALPHA};
 mod terrain;
 pub use terrain::{
     adt_to_tile_mesh, area_id_at, chunk_tile_of, find_tile_near, ground_effect_at,

@@ -2,22 +2,22 @@
 //! reference's shadow pass and rebuilt here on the shared surface-decal projector.
 //!
 //! - Draw path: the per-frame model-node pass gates and draws through the selection ring's decal
-//!   chain. Its collector flags `0x220122` (`0x7e49a1`) add liquid receivers to the ring's
-//!   `0x200122`; `GroundDecalSurface` has none yet, so the shadow lands on terrain and WMO faces
-//!   only.
+//!   chain. Its collector flags `0x220122` (`0x7e49a1`) add the liquid surfaces to the ring's
+//!   `0x200122`, terrain and WMO faces: a wading unit's shadow lies on the water and on the bed.
 //! - Frame slot: phase 1, among the opaque drains. Per unit the ring ticks first and the shadow
 //!   draws second, so the multiply darkens the ring. It lands after terrain and WMO and before
 //!   footprints, M2 opaque, water and both M2 transparent passes, so every transparent paints over
 //!   it: `Rung::SHADOW_SORT`.
-//! - Texture: `Textures\ShadowBlob.blp`, a 32×32 grayscale radial blob under a binary alpha disc.
-//!   The reference adds a 64×8 trapezoid ramp on a second stage whose combine is untraced; here the
-//!   ramp is a vertical vertex-alpha fade.
+//! - Texture: `Textures\ShadowBlob.blp`, a 32×32 grayscale radial blob, white at the edge, its
+//!   first mip alone. A second stage adds a 64×8 trapezoid ramp over the height in the box
+//!   ([`EffectBlend::Shadow`](benilla_world::particles::buffer::EffectBlend::Shadow)).
 //! - Box: a unit's is its `CreatureModelData` geometry box, joined with its mount's (`0x793aac`,
 //!   `0x71ed80`); a corpse's, or a fading body's whose unit is gone, is the drawn model's sequence 0
-//!   box (`0x793aeb`). The draw centres it on the model's origin, scales it, holds each corner
-//!   within 5 yd (`0x7e4480`), then yaw-rotates and axis-aligned-bounds it. Vertically `+(h/2)` up
-//!   and `-(5/3)(h/2)` down about the origin.
-//! - Appearance: multiply (`GL_DST_COLOR/GL_ZERO`, `EffectBlend::Multiply`), white vertices with
+//!   box (`0x793aeb`). The draw centres it on the model's origin, scales it and holds each corner
+//!   within 5 yd (`0x7e4480`). The disc spans that box turned with the model
+//!   (`0x7e4792`-`0x7e488d`); the turned box's axis-aligned bounds only gather the ground.
+//!   Vertically `+(h/2)` up and `-(5/3)(h/2)` down about the origin.
+//! - Appearance: multiply (`(DESTCOLOR, ZERO)`, `EffectBlend::Shadow`), white vertices with
 //!   alpha = the model's base alpha (`+0x178`, `0x7e4936`). That carries the appear and despawn
 //!   fades, the first-person fade and the stealth or ghost aura fade, but not the M2 colour and
 //!   texture-weight tracks, exactly like `UnitRenderAlpha`. Unlit, no fog, no depth write; the texture is
@@ -43,7 +43,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::AnimData;
 use crate::net::{Embodied, NetEntity};
-use benilla_world::decal::{DecalFrame, WorldDecal};
+use benilla_world::decal::{DecalFrame, LiquidDecal, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
 
@@ -63,8 +63,8 @@ struct BlobShadow {
     owner: Entity,
 }
 
-/// The rebuild inputs as the world update left them. `surfaces` counts the decal receivers, so a
-/// tile streaming in under a standing unit still re-arms the rebuild.
+/// The rebuild inputs as the world update left them. `receivers` and `liquids` tell the ground, so a
+/// tile streaming in or a deck passing under a standing unit still re-arms the rebuild.
 #[derive(Component, Default, Clone, Copy)]
 struct ShadowKey {
     feet: Vec3,
@@ -72,7 +72,8 @@ struct ShadowKey {
     box_min: Vec3,
     box_max: Vec3,
     alpha: f32,
-    surfaces: usize,
+    receivers: ReceiverStamp,
+    liquids: usize,
     /// Placed by the mount's box and scale, which a dismount takes back.
     mounted: bool,
     /// There is a box to draw.
@@ -83,7 +84,20 @@ struct ShadowKey {
 }
 
 impl ShadowKey {
-    /// The projection box about the feet.
+    /// The disc's texture coordinate at a world point: `u` from the box's right side to its left,
+    /// `v` from its front to its back. The reference scales by the axis-aligned bounds, turns a
+    /// quarter about the vertical (`0x7e2eb0`), takes the bounds' scale back and only then turns
+    /// into the model's axes and divides by the box (`0x7e4804`-`0x7e488d`), so a tilted model's
+    /// height enters turned too.
+    fn disc_uv(&self, at: Vec3) -> [f32; 2] {
+        let frame = self.frame();
+        let d = at - self.feet - Vec3::Y * ((frame.min_y + frame.max_y) * 0.5);
+        let turned = self.rotation.inverse() * Vec3::new(-d.z, d.y, d.x);
+        let size = self.box_max - self.box_min;
+        [0.5 - turned.z / size.x, 0.5 - turned.x / size.z]
+    }
+
+    /// The box the ground is gathered in, about the feet.
     fn frame(&self) -> DecalFrame {
         // The four horizontal corners through the rotation with the vertical term zeroed, as
         // the reference's build does, then axis-aligned-bounded.
@@ -112,6 +126,8 @@ impl ShadowKey {
             max_z,
             min_y: -half_v * (5.0 / 3.0),
             max_y: half_v,
+            // Mode 0 (`0x7e499f`).
+            down_faces: false,
         }
     }
 }
@@ -165,9 +181,14 @@ fn blob_mode(quality: Option<Res<benilla_world::ext_shadow::ExtShadowQuality>>) 
     quality.is_none_or(|q| q.0 == 0)
 }
 
-/// Load the shadow disc once.
+/// Load the shadow disc once: clamped, bilinear, its first mip at any distance. The reference makes
+/// it with filter 1 (`0x7e4a63`), linear with no mip filter (`0xad8f4c`); the disc's smaller mips
+/// darken from 160 to 125.
 fn setup_shadow_assets(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let texture = asset_server.load::<Image>(SHADOW_TEXTURE);
+    let texture = asset_server
+        .load_with_settings::<Image, benilla_assets::BlpLoaderSettings>(SHADOW_TEXTURE, |s| {
+            s.variant = benilla_assets::BlpVariant::Effect
+        });
     commands.insert_resource(ShadowAssets { texture });
 }
 
@@ -261,6 +282,7 @@ fn update_shadows(
     shadow_assets: Option<Res<ShadowAssets>>,
     images: Res<Assets<Image>>,
     decals: WorldDecal,
+    liquids: LiquidDecal,
     unit_alpha: benilla_world::model_fade::UnitRenderAlpha,
     index: Res<crate::net::GuidIndex>,
     owners: Query<
@@ -290,6 +312,8 @@ fn update_shadows(
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
     mut census_at: Local<f32>,
+    // The last pass's stamp of every receiver.
+    mut last_receivers: Local<ReceiverStamp>,
 ) {
     let now = time.elapsed_secs();
     let census = now >= *census_at;
@@ -298,7 +322,12 @@ fn update_shadows(
     }
     let (mut n_total, mut n_placed, mut n_no_owner, mut n_flagged, mut n_no_box) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
-    let surface_count = decals.receiver_count();
+    let receivers = decals.receivers();
+    let liquid_count = liquids.receiver_count();
+    // Each pass leaves every placed shadow stamped as its receivers stand, so while none of them
+    // changed, a settled one's stamp holds unasked.
+    let all_receivers = receivers.stamp_all();
+    let same_receivers = std::mem::replace(&mut *last_receivers, all_receivers) == all_receivers;
     for (shadow, mut key) in &mut shadows {
         n_total += 1;
         let Ok((unit, anims, net, mount_child, store, no_blob, fading)) = owners.get(shadow.owner)
@@ -372,7 +401,8 @@ fn update_shadows(
             && !anims.is_changed()
             && !net.is_changed()
             && (key.alpha - alpha).abs() <= 1.0 / 255.0
-            && key.surfaces == surface_count
+            && key.liquids == liquid_count
+            && (same_receivers || key.receivers == receivers.stamp(&key.frame()))
         {
             n_placed += 1;
             continue;
@@ -403,17 +433,19 @@ fn update_shadows(
             hide(&mut key);
             continue;
         }
-        let next = ShadowKey {
+        let mut next = ShadowKey {
             feet: unit.translation,
             rotation: unit.rotation,
             box_min,
             box_max,
             alpha,
-            surfaces: surface_count,
+            receivers: ReceiverStamp::default(),
+            liquids: liquid_count,
             mounted: mount.is_some(),
             placed: true,
             projected: false,
         };
+        next.receivers = receivers.stamp(&next.frame());
         n_placed += 1;
         if !key.placed || key_changed(&key, &next) {
             *key = next;
@@ -449,8 +481,8 @@ fn update_shadows(
         });
         debug!(
             "blob shadows: {n_total} ({n_placed} placed, {n_no_owner} ownerless, {n_flagged} \
-             flagged, {n_no_box} without a box; {surface_count} surfaces; \
-             texture {tex})"
+             flagged, {n_no_box} without a box; {} surfaces; texture {tex})",
+            receivers.count() + liquid_count
         );
     }
 }
@@ -530,7 +562,7 @@ fn push_shadows(
     time: Res<Time>,
     assets: Option<Res<ShadowAssets>>,
     cam: Query<Entity, With<WorldCamera>>,
-    decals: WorldDecal,
+    (decals, liquids): (WorldDecal, LiquidDecal),
     scene: benilla_world::scene_draw::SceneShown,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
     mut shadows: Query<(Entity, &BlobShadow, &mut ShadowKey, &mut ShadowVerts)>,
@@ -557,10 +589,10 @@ fn push_shadows(
     // run here, as a pool dispatch costs more than they do.
     let mut moved: Vec<&mut DrawnShadow> = drawn.iter_mut().filter(|d| !d.key.projected).collect();
     if moved.len() <= INLINE_PROJECTIONS {
-        moved.iter_mut().for_each(|d| d.project(&decals));
+        moved.iter_mut().for_each(|d| d.project(&decals, &liquids));
     } else {
         benilla_world::fanout::for_each_chunk_mut(&mut moved, 1, |chunk| {
-            chunk.iter_mut().for_each(|d| d.project(&decals));
+            chunk.iter_mut().for_each(|d| d.project(&decals, &liquids));
         });
     }
     let now = time.elapsed_secs();
@@ -580,7 +612,7 @@ fn push_shadows(
         // Unlit: the scene light is already in the ground it multiplies.
         let mut batch = draw
             .batch(cam, assets.texture.id())
-            .multiply()
+            .shadow()
             .anchored(shadow.key.feet)
             .rung(
                 benilla_world::sky_order::Rung::SHADOW_SORT,
@@ -605,24 +637,22 @@ struct DrawnShadow<'a> {
 
 impl DrawnShadow<'_> {
     /// Projects the placed box onto the ground.
-    fn project(&mut self, decals: &WorldDecal) {
+    fn project(&mut self, decals: &WorldDecal, liquids: &LiquidDecal) {
         let frame = self.key.frame();
         let span_v = frame.max_y - frame.min_y;
-        let alpha = self.key.alpha;
         self.verts.0.clear();
-        let hit = span_v > 0.0
-            && decals.project(
-                &mut self.verts.0,
-                &frame,
-                |p| {
-                    // The reference's second-stage ramp, run vertically: inferred from the
-                    // asymmetric vertical reach, its combine being untraced.
-                    alpha * shadow_ramp((p.y - frame.min_y) / span_v)
-                },
-                |x, z| frame.rect_uv(x, z),
-            );
-        if !hit {
-            self.verts.0.clear();
+        if span_v > 0.0 {
+            // Each adds what it hits; nothing hit is the reference's no-ground gate.
+            decals.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
+            liquids.project(&mut self.verts.0, &frame, |_| 1.0, |_, _| [0.0; 2]);
+        }
+        for v in &mut self.verts.0 {
+            let at = Vec3::from(v.pos);
+            v.uv = self.key.disc_uv(at);
+            // The ramp's coordinate (`0x7e2f85`-`0x7e2fa8`): it bends within a tall face, so the
+            // pixels take it, not the vertices.
+            let height = (at.y - self.key.feet.y - frame.min_y) / span_v;
+            v.color = [height, 0.0, 0.0, self.key.alpha];
         }
         self.key.projected = true;
     }
@@ -644,41 +674,14 @@ fn key_changed(a: &ShadowKey, b: &ShadowKey) -> bool {
         || (a.box_min - b.box_min).abs().max_element() > POS_EPS
         || (a.box_max - b.box_max).abs().max_element() > POS_EPS
         || (a.alpha - b.alpha).abs() > 1.0 / 255.0
-        || a.surfaces != b.surfaces
+        || a.receivers != b.receivers
+        || a.liquids != b.liquids
         || a.mounted != b.mounted
-}
-
-/// The reference's trapezoid alpha ramp: over `x = 12u`, `x/2` below 2, 1 through 10, `(12-x)/2`
-/// after.
-fn shadow_ramp(u: f32) -> f32 {
-    let x = 12.0 * u.clamp(0.0, 1.0);
-    if x < 2.0 {
-        0.5 * x
-    } else if x < 10.0 {
-        1.0
-    } else {
-        (0.5 * (12.0 - x)).max(0.0)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Rise to 1 at u=1/6, flat through u=5/6, fall to 0 at u=1.
-    #[test]
-    fn ramp_matches_reference_trapezoid() {
-        assert_eq!(shadow_ramp(0.0), 0.0);
-        assert!((shadow_ramp(1.0 / 12.0) - 0.5).abs() < 1e-6); // x=1 → 0.5
-        assert!((shadow_ramp(1.0 / 6.0) - 1.0).abs() < 1e-6); // x=2 → 1.0
-        assert_eq!(shadow_ramp(0.5), 1.0);
-        assert!((shadow_ramp(5.0 / 6.0) - 1.0).abs() < 1e-6); // x=10 → 1.0
-        assert!((shadow_ramp(11.0 / 12.0) - 0.5).abs() < 1e-6); // x=11 → 0.5
-        assert_eq!(shadow_ramp(1.0), 0.0);
-        // Out-of-range clamps, never negative.
-        assert_eq!(shadow_ramp(-1.0), 0.0);
-        assert_eq!(shadow_ramp(2.0), 0.0);
-    }
 
     fn bare_model() -> ModelAnimations {
         ModelAnimations {
@@ -758,7 +761,7 @@ mod tests {
                     Vec3::new(q, 0.0, q),
                     Vec3::new(-q, 0.0, q),
                 ],
-                vec![[0, 1, 2], [0, 2, 3]],
+                vec![[0, 2, 1], [0, 3, 2]],
             ),
         ));
         // The display's row holds the Stand clip's box.
@@ -1145,6 +1148,228 @@ mod tests {
                 .all(|v| Vec3::from(v.pos).distance(at) < 2.0),
             "under the unit"
         );
+    }
+
+    /// The vertices the frame drew the unit's blob with.
+    fn blob_verts(app: &mut App) -> Vec<EffectVertex> {
+        assert!(blob_drawn(app, true), "drawn");
+        app.world()
+            .resource::<benilla_world::particles::buffer::EffectQuads>()
+            .verts
+            .clone()
+    }
+
+    /// The disc spans the unit's own box turned with it (`0x7e4792`-`0x7e488d`), not the
+    /// axis-aligned bounds of the turned box: a long body at 45 degrees keeps a narrow shadow.
+    #[test]
+    fn the_disc_lies_along_its_unit() {
+        // 4 yd long, 1 yd wide.
+        let long = [[-2.0, -0.5, 0.0], [2.0, 0.5, 2.0]];
+        for yaw in [0.0_f32, 0.5, std::f32::consts::FRAC_PI_4, 2.0] {
+            let (mut app, unit) = blob_scene();
+            app.insert_resource(rows([(BODY, 0.0, long)]));
+            let turn = Quat::from_rotation_y(yaw);
+            app.world_mut().get_mut::<Transform>(unit).unwrap().rotation = turn;
+            let (front, left) = (turn * Vec3::NEG_Z, turn * Vec3::NEG_X);
+            for v in blob_verts(&mut app) {
+                let at = Vec3::from(v.pos);
+                let want = [0.5 + at.dot(left), 0.5 - at.dot(front) / 4.0];
+                assert!(
+                    (v.uv[0] - want[0]).abs() < 1e-4 && (v.uv[1] - want[1]).abs() < 1e-4,
+                    "yaw {yaw}: {:?} at {at}, not {want:?}",
+                    v.uv
+                );
+            }
+        }
+    }
+
+    /// The ramp goes by the height in the box (`0x7e2f85`-`0x7e2fa8`): feet on flat ground stand at
+    /// five eighths, where it is full, and a wall that spans the box carries the whole ramp, at the
+    /// unit's alpha at every corner.
+    #[test]
+    fn the_ramp_goes_by_the_height_in_the_box() {
+        let (mut app, _) = blob_scene();
+        for v in blob_verts(&mut app) {
+            assert!((v.color[0] - 0.625).abs() < 1e-5, "{:?}", v.color);
+            assert_eq!(v.color[1..], [0.0, 0.0, 1.0]);
+        }
+        let (mut app, _) = blob_scene();
+        app.world_mut().spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, -9.0, 0.25),
+                    Vec3::new(9.0, -9.0, 0.25),
+                    Vec3::new(0.0, 90.0, 0.25),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        let wall: Vec<EffectVertex> = blob_verts(&mut app)
+            .into_iter()
+            .filter(|v| v.pos[1].abs() > 1e-3)
+            .collect();
+        let at = |end: f32| wall.iter().any(|v| (v.color[0] - end).abs() < 1e-4);
+        assert!(at(0.0) && at(1.0), "both ends of the box");
+        assert!(wall.iter().all(|v| v.color[3] == 1.0), "the unit's alpha");
+    }
+
+    /// A ceiling within the blob's box takes no shadow: the blob passes mode 0 (`0x7e499f`), without
+    /// the bit that keeps the faces that point down.
+    #[test]
+    fn the_blob_leaves_out_a_face_that_points_down() {
+        let (mut app, _) = blob_scene();
+        app.world_mut().spawn((
+            benilla_world::collision::GroundDecalSurface,
+            avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-9.0, 0.5, -9.0),
+                    Vec3::new(9.0, 0.5, -9.0),
+                    Vec3::new(0.0, 0.5, 9.0),
+                ],
+                vec![[0, 1, 2]],
+            ),
+        ));
+        let verts = blob_verts(&mut app);
+        assert!(verts.iter().all(|v| v.pos[1].abs() < 1e-3), "the ground");
+    }
+
+    /// A wading unit's shadow lies on the water's surface too, not on the bed alone (`0x7e49a1`).
+    #[test]
+    fn the_blob_lies_on_the_water_a_unit_wades_in() {
+        let (mut app, _) = blob_scene();
+        benilla_world::liquid::spawn_test_liquid_face(
+            app.world_mut(),
+            [
+                Vec3::new(-9.0, 0.5, -9.0),
+                Vec3::new(-9.0, 0.5, 27.0),
+                Vec3::new(27.0, 0.5, -9.0),
+            ],
+        );
+        let verts = blob_verts(&mut app);
+        let at = |y: f32| verts.iter().filter(|v| (v.pos[1] - y).abs() < 1e-4).count();
+        assert!(at(0.0) > 0 && at(0.5) > 0, "the bed and the water");
+        assert_eq!(at(0.0) + at(0.5), verts.len());
+    }
+
+    /// A GameObject's deck, `half` a side and facing up.
+    fn deck(half: f32, at: Vec3) -> impl Bundle {
+        (
+            benilla_world::decal::PosedDecalSurface(avian3d::prelude::Collider::trimesh(
+                vec![
+                    Vec3::new(-half, 0.0, -half),
+                    Vec3::new(half, 0.0, -half),
+                    Vec3::new(half, 0.0, half),
+                    Vec3::new(-half, 0.0, half),
+                ],
+                vec![[0, 2, 1], [0, 3, 2]],
+            )),
+            Transform::from_translation(at),
+            Visibility::Inherited,
+        )
+    }
+
+    /// The blob lands on a GameObject's world model (`0x7a6997`), not on a hidden one (`0x7a6a11`),
+    /// and is gathered again at every draw (`0x7e35f0`): under a unit that stands still it follows a
+    /// deck that arrives, moves, hides, shows and leaves.
+    #[test]
+    fn the_blob_follows_a_deck_under_a_still_unit() {
+        let (mut app, _) = blob_scene();
+        // The heights beside the ground's that the blob lies at.
+        let heights = |app: &mut App| {
+            let mut at: Vec<i32> = blob_verts(app)
+                .iter()
+                .map(|v| (v.pos[1] * 100.0).round() as i32)
+                .filter(|&y| y != 0)
+                .collect();
+            at.dedup();
+            at
+        };
+        assert!(heights(&mut app).is_empty(), "the ground alone");
+        let ship = app
+            .world_mut()
+            .spawn(deck(20.0, Vec3::new(0.0, 0.5, 0.0)))
+            .id();
+        assert_eq!(heights(&mut app), [50], "arrived");
+        app.world_mut()
+            .get_mut::<Transform>(ship)
+            .unwrap()
+            .translation
+            .y = 0.25;
+        assert_eq!(heights(&mut app), [25], "moved");
+        app.world_mut().entity_mut(ship).insert(Visibility::Hidden);
+        assert!(heights(&mut app).is_empty(), "hidden");
+        app.world_mut()
+            .entity_mut(ship)
+            .insert(Visibility::Inherited);
+        assert_eq!(heights(&mut app), [25], "shown again");
+        app.world_mut().despawn(ship);
+        assert!(heights(&mut app).is_empty(), "left");
+    }
+
+    /// Under a unit that stands still on a destructible building the blob lies on the state drawn: the
+    /// old model's faces until the new one is built, then the new one's, and on the ground alone in a
+    /// state whose model takes no decal.
+    #[test]
+    fn the_blob_follows_a_change_of_a_buildings_state() {
+        use crate::entities::destructible::tests::{
+            building_with_floors, draw_building, flagged, read_destroyed, DAMAGED, DESTROYED,
+        };
+        let (mut app, _) = blob_scene();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default()));
+        let building = building_with_floors(app.world_mut(), Vec3::ZERO);
+        // The heights beside the ground's that the blob lies at.
+        let heights = |app: &mut App| {
+            draw_building(app.world_mut(), building);
+            let mut at: Vec<i32> = blob_verts(app)
+                .iter()
+                .map(|v| (v.pos[1] * 100.0).round() as i32)
+                .filter(|&y| y != 0)
+                .collect();
+            at.dedup();
+            at
+        };
+        let turn = |app: &mut App, flags: u32| {
+            app.world_mut().entity_mut(building).insert(flagged(flags));
+        };
+        assert_eq!(heights(&mut app), [50], "intact");
+        turn(&mut app, DESTROYED);
+        for _ in 0..2 {
+            assert_eq!(heights(&mut app), [50], "destroyed, its model not read yet");
+        }
+        read_destroyed(app.world_mut());
+        assert_eq!(heights(&mut app), [25], "destroyed");
+        turn(&mut app, DAMAGED);
+        assert_eq!(heights(&mut app), [25], "damaged, its model not built yet");
+        assert!(heights(&mut app).is_empty(), "damaged");
+        turn(&mut app, 0);
+        heights(&mut app);
+        assert_eq!(heights(&mut app), [50], "intact again");
+    }
+
+    /// A ship that sails elsewhere leaves a settled unit's projection as it is; once it is under the
+    /// unit, the blob is projected again.
+    #[test]
+    fn a_ship_elsewhere_projects_no_blob_again() {
+        let (mut app, _) = blob_scene();
+        let ship = app
+            .world_mut()
+            .spawn(deck(20.0, Vec3::new(300.0, 0.5, 0.0)))
+            .id();
+        assert!(blob_drawn(&mut app, true));
+        // A mark in the cached triangles, which a new projection takes away.
+        let world = app.world_mut();
+        let mut cached = world.query::<&mut ShadowVerts>();
+        cached.single_mut(world).unwrap().0[0].uv = [9.0; 2];
+        let marked = |app: &mut App| blob_verts(app).iter().any(|v| v.uv == [9.0; 2]);
+        for x in [280.0, 200.0, 100.0] {
+            let mut pose = app.world_mut().get_mut::<Transform>(ship).unwrap();
+            pose.translation.x = x;
+            assert!(marked(&mut app), "the ship at {x}");
+        }
+        let mut pose = app.world_mut().get_mut::<Transform>(ship).unwrap();
+        pose.translation.x = 15.0;
+        assert!(!marked(&mut app), "under the unit");
     }
 
     /// A hidden unit casts none, and one shown again casts on that frame.

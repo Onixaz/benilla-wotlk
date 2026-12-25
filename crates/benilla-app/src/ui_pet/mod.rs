@@ -30,7 +30,7 @@ pub(crate) use drain::{
 };
 #[cfg(test)]
 pub(crate) use menu::PET_FLAG_ABANDON;
-pub(crate) use menu::{menu_predicates, run_menu_verb, summon_bars_dismiss, MenuCx};
+pub(crate) use menu::{dismiss_step, menu_predicates, run_menu_verb, summon_bars_dismiss, MenuCx};
 pub(crate) use net::{set_pet_tail, tame_failure_line};
 pub(crate) use temp_bar::{temp_slot_icon, update_pet_temp_bar_step};
 pub(crate) use unit::{pet_combat_flag, pet_renamed};

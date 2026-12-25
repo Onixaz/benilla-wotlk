@@ -658,3 +658,32 @@ means and records the difference here.
   on the cursor.
 - **benilla:** leaves the slot when the setter refuses: nothing is picked up and nothing is
   written. The clear and a held action's drop run as in 12340.
+
+### Scene cull: a moved building past the last bucket
+
+- **12340:** Outdoors the render puts each moved building's exterior groups into the distance buckets
+  from a list of their own (`0x792bd0`). A group at or past bucket 64 (`0x792d07`) leaves the whole
+  loop (`0x792d0c`) where it means to skip that group, so every moved group after it on the list
+  joins no bucket that frame and goes undrawn, however near.
+- **benilla:** leaves out that one group and buckets the rest.
+
+### Vehicle seats: a status relayed while a unit's move waits for its vehicle
+
+- **12340:** While a unit off a path waits with its monster move for its vehicle's seat animation
+  (`0x748073`), a movement status relayed for that unit is not taken. The status update returns at once
+  (`0x6eb75f`-`0x6eb768`), before it writes the skew its callers pass it a slot for, and they queue
+  the status for the receipt time plus that slot (`0x6ed9a8`, `0x6eda3d`-`0x6eda4f`; the same at
+  `0x6ed95a`-`0x6ed97c` and `0x6edb11`-`0x6edb1c`). The slot still holds the pointer to the status,
+  so the status waits for a stack address read as milliseconds. Until then nothing runs it but a
+  flush of the queue, by the unit's next monster move, which first stands the unit where the status
+  has it.
+- **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.
+
+### A flushed status naming a transport not held: a place on the old one read as the world's
+
+- **12340:** A status, any but a teleport, that names a transport with no object takes its unit off
+  the one it has (`0x6ea378`), fails there (`0x6ea415`) and is not written (`0x6ea9d0`). Nothing
+  turns the unit's place back into the world, so until its next status it stands at its old
+  transport's local place as if that were a world one, near the map's origin.
+- **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
+  a monster move.

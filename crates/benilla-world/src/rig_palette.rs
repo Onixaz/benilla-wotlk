@@ -42,7 +42,8 @@ pub const BODY_RESERVE: usize = 128;
 
 /// Byte offset of the rig slot table (a base bone index a slot), after the prop-probe region.
 pub(crate) fn rig_table_region_offset() -> u64 {
-    crate::lighting::prop_probe_region_offset() + (7 * crate::lighting::MAX_PROP_PROBES * 16) as u64
+    crate::lighting::prop_probe_region_offset()
+        + (crate::lighting::PROBE_ROWS * crate::lighting::MAX_PROP_PROBES * 16) as u64
 }
 
 /// Byte offset of the rig origin table (a `vec4` a slot), after the tint table, as in the shader.

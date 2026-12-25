@@ -200,15 +200,11 @@ fn brief_tooltips(lua: &Lua) -> bool {
         .is_some_and(|c| crate::script::cvars::sstr_to_int(&c.value) == 0)
 }
 
-/// The remaining cooldown the action setter hands the spell builder (`0x631328`-`0x631361`), 0
-/// for one that is not running or on hold.
+/// The remaining cooldown the action setter hands the builders (`0x63122b`-`0x631256`,
+/// `0x631328`-`0x631361`), 0 for one that is not running or on hold.
 fn action_cooldown_ms(lua: &Lua, slot: u32) -> u32 {
     let (start, duration, enabled) = super::action::cooldown(lua, slot);
-    if enabled == 0 || duration <= 0.0 {
-        return 0;
-    }
-    let left = start + duration - crate::script::clock::now(lua);
-    (left * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+    super::action::cooldown_left_ms(lua, Some((start, duration, enabled != 0)))
 }
 
 /// A spell or spell macro slot's tooltip (`0x631368`, `0x630f90`): the rank shown, brief by
@@ -222,6 +218,25 @@ fn set_action_spell(lua: &Lua, this: &Table, slot: u32, spell_id: u32) -> mlua::
     };
     set_spell_by_id(lua, this, spell_id, None, opts, None)?;
     Ok(opts.cooldown_ms > 0)
+}
+
+/// An item or item macro slot's tooltip (`0x6312b0`, `0x630eb8`), with the cooldown line only for
+/// an item the player holds (`held`); else the template's (`0x6312e0`, `0x630ef6`). Answers whether
+/// the cooldown line shows, as the builder does.
+fn set_action_item(
+    lua: &Lua,
+    this: &Table,
+    slot: u32,
+    item_id: u32,
+    held: bool,
+) -> mlua::Result<bool> {
+    let cooldown_ms = if held {
+        action_cooldown_ms(lua, slot)
+    } else {
+        0
+    };
+    super::tooltip_item::render_action_item(lua, this, item_id, cooldown_ms)?;
+    Ok(cooldown_ms > 0)
 }
 
 fn render_spell(
@@ -512,9 +527,12 @@ fn set_action_macro(lua: &Lua, this: &Table, slot: u32, index: u32) -> mlua::Res
         .filter(|m| m.show_tooltip)
         .unwrap_or_default();
     if shown.item != 0 {
-        let sell = super::tooltip_item::carried_sell(lua, shown.item);
-        super::tooltip_item::render_by_id(lua, this, shown.item, sell)?;
-        return Ok(shown.dynamic);
+        // A broken item is not found (`0x630df3`).
+        let held = {
+            let model = crate::script::model_mut_of(lua);
+            super::item_search::holds(&model, shown.item, false)
+        };
+        return Ok(set_action_item(lua, this, slot, shown.item, held)? || shown.dynamic);
     }
     if let Ok(spell_id @ 1..) = u32::try_from(shown.spell) {
         return Ok(set_action_spell(lua, this, slot, spell_id)? || shown.dynamic);
@@ -863,9 +881,8 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     // GameTooltip:SetAction(slot) (`0x631000`): the action-bar hover by payload kind: a spell
     // (0x00) to the spell builder, an item (0x80) to the item builder, a macro (0x40) to what its
-    // record shows. It answers 1 for a spell's running cooldown or a dynamic macro, which the
-    // stock button refreshes the tooltip on, else nil. Not built: an item's and a pet slot's
-    // cooldown line and its 1.
+    // record shows. It answers 1 for a running cooldown or a dynamic macro, which the stock
+    // button refreshes the tooltip on, else nil. Not built: a pet slot's cooldown line and its 1.
     m.set(
         "SetAction",
         lua.create_function(|lua, (this, slot): (Table, u32)| {
@@ -879,9 +896,14 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let refresh = match a.kind {
                 0x00 => set_action_spell(lua, &this, slot, a.action)?,
                 0x80 => {
-                    let sell = super::tooltip_item::carried_sell(lua, a.action);
-                    super::tooltip_item::render_by_id(lua, &this, a.action, sell)?;
-                    false
+                    // An equippable item is found broken too (`0x631206`), any other is not.
+                    let held = {
+                        let model = crate::script::model_mut_of(lua);
+                        let equippable = super::item_stats::item_record(&model, a.action)
+                            .is_some_and(|t| t.inventory_type != 0);
+                        super::item_search::holds(&model, a.action, equippable)
+                    };
+                    set_action_item(lua, &this, slot, a.action, held)?
                 }
                 0x40 => set_action_macro(lua, &this, slot, a.action)?,
                 // A pet-action slot (`0x631000`'s pet leg): the pet bar's spell at the slot's

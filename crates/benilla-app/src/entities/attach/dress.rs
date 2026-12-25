@@ -244,9 +244,6 @@ pub(super) struct PartDress<'a> {
     /// Bone to anchor entity for billboard cards, resolved by the caller, since
     /// `RigPose::anchor_for` needs `&mut` on the pose.
     pub(super) anchors: std::collections::HashMap<u16, Entity>,
-    /// The model-local interior fold point: one verdict per unit, so a body never splits across
-    /// the two light laws.
-    pub(super) bake_center: Vec3,
     /// The armed idle's authored CAaBox, the picker's volume for a skinned part.
     pub(super) idle_aabb: Option<Aabb>,
     /// `Time::elapsed_secs`, for a part joining a ramp already in progress.
@@ -376,13 +373,7 @@ pub(super) fn spawn_part(
     }
     // Indoor lighting, anchored at the unit root so every part shares its verdict: the footprint
     // MOCV bake, with the matte ×1.0 as the bake's miss fallback.
-    if let Some(lit) = part_interior_lit(
-        mats.steady,
-        mats.interior,
-        mats.bake,
-        dress.bake_center,
-        dress.unit,
-    ) {
+    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit) {
         child.insert(lit);
     }
     // Animated material alpha, authored per sequence: it samples the unit's own `AnimationPlayer`,
@@ -489,13 +480,7 @@ fn spawn_billboard_part(
     if let Some(aabb) = part.aabb {
         card.insert(aabb);
     }
-    if let Some(lit) = part_interior_lit(
-        mats.steady,
-        mats.interior,
-        mats.bake,
-        dress.bake_center,
-        dress.unit,
-    ) {
+    if let Some(lit) = part_interior_lit(mats.steady, mats.interior, mats.bake, dress.unit) {
         card.insert(lit);
     }
     // The batch's per-sequence alpha, off the same unit clock as the mesh parts.
@@ -645,7 +630,6 @@ mod tests {
             inst_slot: 0,
             rigged: false,
             anchors,
-            bake_center: Vec3::ZERO,
             idle_aabb: None,
             now: 0.0,
             fade: JoinedFade::Steady,
@@ -705,7 +689,6 @@ mod tests {
             inst_slot: 0,
             rigged: false,
             anchors,
-            bake_center: Vec3::ZERO,
             idle_aabb: None,
             now: 0.0,
             fade: JoinedFade::Pending {
@@ -782,7 +765,6 @@ mod tests {
                 inst_slot: 0,
                 rigged: false,
                 anchors: std::collections::HashMap::new(),
-                bake_center: Vec3::ZERO,
                 idle_aabb: None,
                 now: 0.0,
                 fade: JoinedFade::Steady,
@@ -860,7 +842,6 @@ mod tests {
                 inst_slot: 0,
                 rigged: false,
                 anchors: std::collections::HashMap::new(),
-                bake_center: Vec3::ZERO,
                 idle_aabb: None,
                 now: 0.0,
                 fade: JoinedFade::Steady,

@@ -72,6 +72,7 @@ mod entities;
 mod facet_objects;
 mod far_sight;
 mod fishing_line;
+mod footfall;
 mod footprints;
 mod fps_limit;
 mod game_loop;

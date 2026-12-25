@@ -55,11 +55,12 @@ pub(crate) struct GxItemDraw {
     pub sidn: [u8; 3],
     /// The MOHD ambient of a WMO item under the unified law (MOHD `0x2`).
     pub unified: Option<[u8; 3]>,
-    /// The interior prop's SH-probe slot, record column w bits 1..=13; 0 elsewhere.
+    /// The interior prop's probe slot, record column w bits 1..=13; 0 elsewhere.
     pub slot: u16,
-    /// Whether the item enters the shadow maps: a WMO group's only when the group is exterior
-    /// (`MOGP & 0x48`, `0x7bc890`), every cell and prop item.
-    pub casts: bool,
+    /// The class the item enters the shadow maps as: a WMO group's only when the group is exterior
+    /// (`MOGP & 0x48`, `0x7bc890`), a cell or prop item unless its batch never casts
+    /// ([`benilla_formats::ShadowCast`]).
+    pub casts: Option<Scenery>,
 }
 
 /// One baked cell or region, published by the main-world flush.
@@ -131,6 +132,7 @@ pub(crate) struct GxWorld {
 }
 
 use super::pool::GxTexturePool;
+use crate::ext_shadow::Scenery;
 
 /// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`. Bit 0 is the
 /// kill bit and bits 1..=13 the probe slot.
@@ -147,7 +149,7 @@ struct GxRun {
     /// The run's selection key; `None` for a cell run, which always draws.
     group: Option<u16>,
     /// The items enter the shadow maps ([`GxItemDraw::casts`]).
-    casts: bool,
+    casts: Option<Scenery>,
 }
 
 /// A region's assembled GPU state, cached until its bake (mesh handle) changes.
@@ -1159,8 +1161,8 @@ impl ViewNode for StaticGxShadowNode {
         (lights, _marker): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
-        // Statics cast only past mode 2, whose light carries the bands beside the unit map
-        // (`ext_shadow`, `0x7bb9d0`); modes 1 and 2 are one cascade of units.
+        // Statics cast only past mode 2, whose outdoor light carries the bands beside the dynamic map
+        // (`ext_shadow`, `0x7bb9d0`); modes 1 and 2 are two maps of units.
         if lights.lights.len() < 4 {
             return Ok(());
         }
@@ -1224,6 +1226,14 @@ impl ViewNode for StaticGxShadowNode {
                 continue;
             };
             let cascade = match world.get::<bevy::pbr::LightEntity>(light_view) {
+                // The indoor map takes units alone.
+                Some(bevy::pbr::LightEntity::Directional { light_entity, .. })
+                    if world
+                        .get::<crate::ext_shadow::IndoorMap>(*light_entity)
+                        .is_some() =>
+                {
+                    continue
+                }
                 Some(bevy::pbr::LightEntity::Directional { cascade_index, .. }) => *cascade_index,
                 _ => continue,
             };
@@ -1278,7 +1288,7 @@ impl ViewNode for StaticGxShadowNode {
                     keys[k] = wanted(aabb);
                 }
                 let drawn = |run: &GxRun| {
-                    run.casts
+                    run.casts.is_some_and(|s| plan.takes_scenery(cascade, s))
                         && run
                             .group
                             .is_none_or(|g| keys.get(usize::from(g)).copied().unwrap_or(true))
@@ -1461,7 +1471,7 @@ mod tests {
             sidn: [0; 3],
             unified: None,
             slot: 0,
-            casts: true,
+            casts: Some(Scenery::Still),
         }
     }
 
@@ -1495,10 +1505,15 @@ mod tests {
     #[test]
     fn interior_items_run_apart_and_cast_nothing() {
         let mut inner = item(3..6, false);
-        inner.casts = false;
+        inner.casts = None;
         let draws = vec![item(0..3, false), inner, item(6..9, false)];
         let runs = build_runs(&draws, &[0, 0, 0], &[]);
-        let casts: Vec<bool> = runs.iter().map(|r| r.casts).collect();
+        let casts: Vec<bool> = runs.iter().map(|r| r.casts.is_some()).collect();
         assert_eq!(casts, [true, false, true]);
+        // So does scenery that moves, which modes 3 and 4 put in another map.
+        let mut moving = item(3..6, false);
+        moving.casts = Some(Scenery::Moving);
+        let draws = vec![item(0..3, false), moving, item(6..9, false)];
+        assert_eq!(build_runs(&draws, &[0, 0, 0], &[]).len(), 3);
     }
 }

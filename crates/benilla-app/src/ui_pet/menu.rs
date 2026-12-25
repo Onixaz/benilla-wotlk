@@ -99,6 +99,28 @@ fn dismiss(cx: &MenuCx) -> PetMenuOutcome {
     PetMenuOutcome::DismissStart
 }
 
+/// The pet dismiss as the exit of the vehicle we drive runs it (`0x74c849`).
+pub(crate) fn dismiss_step(
+    bar: Res<PetBar>,
+    pet: PetUnit,
+    (spells, summons): (
+        Option<Res<crate::ui_action::Spells>>,
+        Option<Res<crate::spell::SummonSlots>>,
+    ),
+    commands: Res<NetCommands>,
+    mover: Res<crate::vehicle::MoverGlobal>,
+) -> PetMenuOutcome {
+    dismiss(&MenuCx {
+        bar: &bar,
+        pet: &pet,
+        spells: spells.as_deref(),
+        summons: summons.as_deref(),
+        commands: &commands,
+        stable_master: None,
+        mover: Some(mover.0).filter(|&m| m != 0),
+    })
+}
+
 /// `PetRename` (`0x5d5670`): the head held (`0x5d56c3`), summoned by us (`0x5d56f4`) and renameable (`0x5d5710`), then the name's own check (`0x5d5752`, `0x5d5808`), each refusal its message; else `CMSG_PET_RENAME` (`0x5d57f7`).
 fn rename(cx: &MenuCx, name: &str) -> PetMenuOutcome {
     let pet_guid = cx.bar.spells.pet_guid;

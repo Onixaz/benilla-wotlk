@@ -1,8 +1,9 @@
 // The model lane's shadow-map caster pass (`ShadowMapSL.bls`), depth only: Bevy's shadow passes
 // run it as `WowModelExt`'s prepass. What the reference gathers (`0x834660`): a batch of an
-// opaque or alpha-key material whose alpha is at least 0.55, the alpha-key one alpha-tested.
-// Anything else (blended, additive, Mod, Mod2x, ground clutter, the sky, the depth-prime and
-// far-side twins) leaves the clip volume in the vertex stage.
+// opaque or alpha-key material, or of one with render flag 0x80 whatever its blend, whose alpha is at
+// least 0.55, all but the opaque ones alpha-tested. Anything else (blended, additive, Mod, Mod2x,
+// render flag 0x40, a layer above 0, ground clutter, the sky, the depth-prime and far-side twins)
+// leaves the clip volume in the vertex stage.
 //
 // The struct blocks below are wow_model.wgsl's, verbatim (a test holds them equal): the skin
 // palette is read from the shared light buffer.
@@ -31,7 +32,8 @@ struct ModelParams {
     // w = 1. Zero elsewhere.
     wmo_unified: vec4<f32>,
     // An M2 batch's pixel combiner (`wow_combine`): x = its shader code + 1, 0 for the one-stage
-    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set.
+    // modulate; y = bit 0 stage 1 on the sphere map, bit 1 stage 0 on the second UV set; z = 1 less
+    // the batch's constant alpha.
     combiner: vec4<f32>,
     // The combiner's stage-1 texture transform: xy = its offset at t = 0, z/w = its UV-scroll and
     // affine rows of `wow_light.matanim`, 0 = identity.
@@ -54,19 +56,10 @@ struct WowLight {
     light_spec: vec4<f32>,    // terrain's specular (w = its shininess); unread here
     fog_color: vec4<f32>,     // rgb row-7 fog (gamma); w = enable (>0.5)
     fog_params: vec4<f32>,    // x = start, y = end, z = shadow cutoff, w = farclip wall
-    // Rows 6-12: the reference's `Model2.bls` order-2 SH probe of the scene light at intensity 1:
-    // ambient DC in the c10 `.w` lanes, the sun's bands in c10.xyz, c13 and c16.xyz. Every sun band
-    // is linear in the committed colour, so all scale by the intensity (never I²).
-    sh_c10_r: vec4<f32>,
-    sh_c10_g: vec4<f32>,
-    sh_c10_b: vec4<f32>,
-    sh_c13_r: vec4<f32>,
-    sh_c13_g: vec4<f32>,
-    sh_c13_b: vec4<f32>,
-    // xyz = the c16 quadratic band (x²−y²) per channel; w = mode 5.
-    sh_c16: vec4<f32>,
+    _unused: array<vec4<f32>, 6>, // rows 6-11
+    shadow_mode: vec4<f32>,       // row 12: w = shadow mode 5
     _water: array<vec4<f32>, 4>, // rows 13-16: the liquid swatches, unread here
-    // x = the SIDN night fraction (1 overnight, 0 by day); yzw = the sun's SH DC at intensity 1.
+    // x = the SIDN night fraction (1 overnight, 0 by day).
     grade: vec4<f32>,
     // Rows 18-19: the interior fog, the 4 s camera-in-WMO MFOG crossfade (the scene fog outdoors).
     wmo_fog_color: vec4<f32>,    // rgb interior fog (gamma); w = enable (mirrors fog_color.w)
@@ -75,9 +68,10 @@ struct WowLight {
     // in Bevy's clusterables, which the view layout gives the fragment stage only.
     point_count: vec4<f32>,
     points: array<vec4<f32>, 512>,
-    // The interior-prop SH probes, 7 rows per slot (`MAX_PROP_PROBES` = 8192 slots). Only this
-    // shader declares this tail; the other shaders bind the same buffer by its prefix.
-    prop_probes: array<vec4<f32>, 57344>,
+    // The light probes, 3 rows per slot (`MAX_PROP_PROBES` = 8192 slots): the ambient, the direct
+    // colour and the unit vector toward the light. Only this shader declares this tail; the other
+    // shaders bind the same buffer by its prefix.
+    prop_probes: array<vec4<f32>, 24576>,
     // Per rig slot (sizes mirrored in rig_palette.rs): the base bone index into `palettes` and the
     // body's bone count (`wow_rig_row`); 3 rows a bone, `rig_from_joint × inverse_bindpose` from
     // the rig's own origin.
@@ -97,8 +91,13 @@ struct WowLight {
 };
 @group(#{MATERIAL_BIND_GROUP}) @binding(5) var<storage, read> wow_light: WowLight;
 
-// The M2 alpha-key reference, 224/255, the caster's alpha test as the main pass's.
-const VANILLA_ALPHA_KEY: f32 = 0.8784314;
+// The casters' alpha-key reference, 128/255 (`0x82da8f`): lower than the main pass's 224/255, so a
+// leaf casts wider than it draws.
+const CASTER_ALPHA_KEY: f32 = 0.5019608;
+
+// `clutter_fade.z` marker bits 17 and 18 (benilla_world::model_render): render flags 0x40 and 0x80.
+const NEVER_CASTS: u32 = 131072u;
+const ALWAYS_CASTS: u32 = 262144u;
 
 // The gather's alpha floor (`0x834660`).
 const CASTER_ALPHA_MIN: f32 = 0.55;
@@ -171,17 +170,25 @@ fn wow_skin_model(instance_index: u32, indices: vec4<u32>, weights: vec4<f32>) -
 // (`clutter_fade.z`, materials.rs) and the instance's fade.
 fn casts(instance_index: u32) -> bool {
     let markers = u32(m.clutter_fade.z);
-    // Clutter; additive, Mod, Mod2x; the depth-prime and far-side twins; the sky.
-    if (m.clutter_fade.w > 0.5 || (markers & (4u | 128u | 256u | 512u | 2048u | 8192u)) != 0u) {
+    // Clutter; the depth-prime twin; the sky; a batch that never casts.
+    if (m.clutter_fade.w > 0.5 || (markers & (512u | 8192u | NEVER_CASTS)) != 0u) {
         return false;
     }
-    // Opaque intent (bit 3) is an opaque or alpha-key source; a fade twin is one mid-fade.
-    if ((markers & 8u) == 0u && m.model_flags.y < 0.5) {
-        return false;
+    if ((markers & ALWAYS_CASTS) == 0u) {
+        // Additive, Mod, Mod2x; the far-side twin.
+        if ((markers & (4u | 128u | 256u | 2048u)) != 0u) {
+            return false;
+        }
+        // Opaque intent (bit 3) is an opaque or alpha-key source; a fade twin is one mid-fade.
+        if ((markers & 8u) == 0u && m.model_flags.y < 0.5) {
+            return false;
+        }
     }
-    // The tag's fade payload, bits 0-5 (0 untagged, opaque).
+    // The tag's fade payload, bits 0-5 (0 untagged, opaque), times the constant alpha the material
+    // holds.
     let fade_tag = mesh_functions::get_tag(instance_index) & 0x3fu;
-    return fade_tag == 0u || f32(fade_tag) / 63.0 >= CASTER_ALPHA_MIN;
+    let fade = select(f32(fade_tag) / 63.0, 1.0, fade_tag == 0u);
+    return fade * (1.0 - m.combiner.z) >= CASTER_ALPHA_MIN;
 }
 
 @vertex
@@ -216,22 +223,23 @@ fn vertex(vertex: ShadowVertex) -> ShadowVsOut {
     return out;
 }
 
-// The alpha-key test, on an alpha-key batch or a fade twin of one (marker bit 10).
+// The alpha-key test: an alpha-key batch or a fade twin of one (marker bit 10), and a blended batch
+// that casts by its flag, which the reference draws with the alpha-key ones (`0x8347bb`). Bits 3
+// and 15 are an opaque one and its fade twin.
 fn alpha_test(in: ShadowVsOut) {
 #ifdef VERTEX_UVS_A
-    let cutout = (u32(m.clutter_fade.z) & 1024u) != 0u || m.alpha_params.x >= 0.0;
+    let markers = u32(m.clutter_fade.z);
+    let cutout = (markers & 1024u) != 0u
+        || m.alpha_params.x >= 0.0
+        || ((markers & ALWAYS_CASTS) != 0u && (markers & (8u | 32768u)) == 0u);
     if (cutout) {
+        // Mipped by the map's own texel, as the reference binds the batch's texture.
         let a = select(
             1.0,
-            textureSampleLevel(
-                wow_base_texture,
-                wow_base_sampler,
-                in.uv,
-                0.0,
-            ).a,
+            textureSample(wow_base_texture, wow_base_sampler, in.uv).a,
             m.alpha_params.y > 0.5,
         );
-        if (a < VANILLA_ALPHA_KEY) {
+        if (a < CASTER_ALPHA_KEY) {
             discard;
         }
     }

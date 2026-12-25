@@ -5,16 +5,17 @@
 //! Death and Decay's rune circle. Deviation: it draws a flat quad without the flag (Death and
 //! Decay's shards) as ordinary depth-tested geometry, which an up-slope cuts off in a straight edge;
 //! here that quad drapes too, because an effect meant for ground level should sit on it.
+//!
+//! The box's triangles include a GameObject's world model's (`0x7a6997`), so an effect lies on a
+//! ship's deck and follows it.
 
-use avian3d::prelude::Collider;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::GroundQuad;
 use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 
-use crate::collision::GroundDecalSurface;
-use crate::decal::{DecalFrame, GroundPatch};
+use crate::decal::{DecalFrame, GroundPatch, ReceiverStamp, Receivers, WorldDecal};
 use crate::particles::buffer::{
     EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex, GroundMapDraw, MapVertex,
     MAP_TEXELS,
@@ -45,10 +46,11 @@ pub(crate) struct GroundFxDecal {
     cache: Vec<EffectVertex>,
     /// The ground around it, kept while the pose changes.
     patch: GroundPatch,
-    /// The posed corners (NaN-seeded, so the first pass projects) and the receiving-surface count
-    /// the cache was built from; a streamed tile changes the count and re-projects a static pose.
+    /// The posed corners (NaN-seeded, so the first pass projects) and the stamp of the receivers the
+    /// cache was built from; a streamed tile or a deck that moves in its box changes the stamp and
+    /// re-projects a static pose.
     cached_corners: [Vec3; 4],
-    cached_surfaces: usize,
+    cached_receivers: ReceiverStamp,
     center: Vec3,
 }
 
@@ -93,14 +95,11 @@ pub fn spawn_ground_fx_decal(
             cache: Vec::new(),
             patch: GroundPatch::default(),
             cached_corners: [Vec3::splat(f32::NAN); 4],
-            cached_surfaces: 0,
+            cached_receivers: ReceiverStamp::default(),
             center: Vec3::ZERO,
         })
         .id()
 }
-
-/// The least alpha a batch draws at (`0x9e8cd0`, tested at `0x821ef0`).
-const MIN_ALPHA: f32 = 1e-4;
 
 /// A sphere around everything the posed quad can project onto: its rect by [`fit_frame`]'s slab.
 fn reach(corners: &[Vec3; 4]) -> Sphere {
@@ -140,6 +139,8 @@ fn fit_frame(corners: &[Vec3; 4]) -> Option<DecalFrame> {
         max_z: half_z,
         min_y: -vert,
         max_y: vert,
+        // Mode 0 or 2 (`0x77f52c`).
+        down_faces: false,
     })
 }
 
@@ -155,7 +156,7 @@ pub(crate) fn update_ground_fx_decals(
     mut commands: Commands,
     time: Res<Time>,
     cam: Query<(Entity, &Frustum), With<WorldCamera>>,
-    surfaces: Query<&Collider, With<GroundDecalSurface>>,
+    ground: WorldDecal,
     // The anchors, never an emitter, a draw or a strip the effect sims beside it write.
     joints: Query<&GlobalTransform, (Without<GroundFxDecal>, crate::particles::NoEffect)>,
     mut quads: ResMut<EffectQuads>,
@@ -171,18 +172,16 @@ pub(crate) fn update_ground_fx_decals(
         return;
     };
     let now = time.elapsed_secs();
-    let mut surface_count = usize::MAX;
+    let mut receivers = None;
     posed.clear();
     for (entity, decal, mat_anim) in &decals {
         let Ok(joint) = joints.get(decal.joint) else {
             commands.entity(entity).despawn();
             continue;
         };
-        if surface_count == usize::MAX {
-            surface_count = surfaces.iter().count();
-        }
+        receivers.get_or_insert_with(|| ground.receivers());
         let alpha = mat_anim.map_or(1.0, |m| m.current);
-        if alpha < MIN_ALPHA {
+        if !benilla_formats::batch_draws(alpha) {
             continue;
         }
         let pose = joint.affine() * Affine3A::from_mat4(decal.ibp);
@@ -201,16 +200,16 @@ pub(crate) fn update_ground_fx_decals(
             mapped: false,
         });
     }
-    if posed.is_empty() {
+    let Some(receivers) = receivers.filter(|_| !posed.is_empty()) else {
         clusters.clear();
         return;
-    }
+    };
     map_clusters(
         &mut quads,
         &mut clusters,
         &mut posed,
-        &surfaces,
-        surface_count,
+        &ground,
+        &receivers,
         frustum,
         cam,
     );
@@ -229,18 +228,22 @@ pub(crate) fn update_ground_fx_decals(
             continue;
         }
         // The posed corners capture the whole pose, so a static aura costs only this compare.
-        if corners != decal.cached_corners || surface_count != decal.cached_surfaces {
+        let frame = fit_frame(&corners);
+        let stamp = frame
+            .as_ref()
+            .map_or_else(ReceiverStamp::default, |f| receivers.stamp(f));
+        if corners != decal.cached_corners || stamp != decal.cached_receivers {
             let decal = &mut *decal;
             decal.cached_corners = corners;
-            decal.cached_surfaces = surface_count;
+            decal.cached_receivers = stamp;
             decal.cache.clear();
-            if let Some(frame) = fit_frame(&corners) {
+            if let Some(frame) = frame {
                 let vert = frame.max_y;
                 decal.center = frame.center;
                 decal.patch.project(
                     &mut decal.cache,
-                    &surfaces,
-                    surface_count,
+                    &ground,
+                    &receivers,
                     &frame,
                     // Full alpha for `|y|` up to a quarter of the slab's half-height, fading to 0
                     // at its edge, so a ledge smear dims with height instead of clipping.
@@ -444,8 +447,8 @@ fn map_clusters(
     quads: &mut EffectQuads,
     clusters: &mut Vec<Cluster>,
     posed: &mut [Posed],
-    surfaces: &Query<&Collider, With<GroundDecalSurface>>,
-    surface_count: usize,
+    ground: &WorldDecal,
+    receivers: &Receivers,
     frustum: &Frustum,
     cam: Entity,
 ) {
@@ -530,7 +533,7 @@ fn map_clusters(
         if !frustum.intersects_sphere(&sphere, false) {
             continue;
         }
-        if cluster.patch.cover(surfaces, surface_count, need) || cluster.moved {
+        if cluster.patch.cover(ground, receivers, need) || cluster.moved {
             cluster.rebuild();
         }
         let first = quads.map_verts.len() as u32;
@@ -608,6 +611,8 @@ pub fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collision::GroundDecalSurface;
+    use avian3d::prelude::Collider;
 
     #[test]
     fn fitted_frame_matches_posed_rect() {
@@ -679,6 +684,161 @@ mod tests {
         assert_eq!(span(2, 4), 0b11100);
     }
 
+    /// A 12 yd sheet about a point, which a map can hold when it is additive.
+    fn sheet_at(x: f32, y: f32, z: f32, additive: bool) -> Posed {
+        let corners = [(-6.0, -6.0), (6.0, -6.0), (-6.0, 6.0), (6.0, 6.0)]
+            .map(|(dx, dz)| Vec3::new(x + dx, y, z + dz));
+        Posed {
+            entity: Entity::PLACEHOLDER,
+            corners,
+            color: [1.0, 0.5, 0.25, 0.8],
+            sheet: additive.then(|| Sheet {
+                frame: fit_frame(&corners).expect("a rect"),
+                uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+                texture: AssetId::default(),
+                fog: EffectFog::Black,
+                detail: 2.7,
+            }),
+            mapped: false,
+        }
+    }
+
+    /// A GameObject's deck, 40 yd square and facing up.
+    fn deck(x: f32, y: f32) -> impl Bundle {
+        let faces = Collider::trimesh(
+            vec![
+                Vec3::new(-20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, -20.0),
+                Vec3::new(20.0, 0.0, 20.0),
+                Vec3::new(-20.0, 0.0, 20.0),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        );
+        (
+            crate::decal::PosedDecalSurface(faces),
+            Transform::from_xyz(x, y, 0.0),
+            Visibility::Inherited,
+        )
+    }
+
+    /// A ground effect lies on a GameObject's world model (`0x7a6997`), not on a hidden one
+    /// (`0x7a6a11`): in a still pose it follows a deck that arrives, moves, hides, shows and leaves,
+    /// and a ship that sails elsewhere leaves its projection as it is.
+    #[test]
+    fn a_ground_effect_follows_a_deck_under_a_still_pose() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<EffectQuads>();
+        world.init_resource::<Assets<Image>>();
+        world.spawn((WorldCamera, Frustum::default()));
+        let joint = world.spawn(GlobalTransform::IDENTITY).id();
+        let quad = GroundQuad {
+            bone: 0,
+            corners: [
+                [-1.0, -1.0, 0.0],
+                [1.0, -1.0, 0.0],
+                [-1.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            tint: [1.0; 3],
+        };
+        let effect = spawn_ground_fx_decal(
+            &mut world.commands(),
+            Handle::default(),
+            benilla_formats::ModelBlend::Blend,
+            false,
+            0,
+            None,
+            &quad,
+            joint,
+            Mat4::IDENTITY,
+        );
+        world.flush();
+        let begin = world.register_system(crate::particles::buffer::begin_effect_frame);
+        let update = world.register_system(update_ground_fx_decals);
+        let draw = |world: &mut World| {
+            world.run_system(begin).unwrap();
+            world.run_system(update).unwrap();
+        };
+        let heights = |world: &mut World| {
+            draw(world);
+            let drawn = &world.resource::<EffectQuads>().verts;
+            let mut at: Vec<f32> = drawn.iter().map(|v| v.pos[1]).collect();
+            at.dedup();
+            at
+        };
+        assert!(heights(&mut world).is_empty(), "no ground");
+        let ship = world.spawn(deck(0.0, 0.5)).id();
+        assert_eq!(heights(&mut world), [0.5], "arrived");
+        world.get_mut::<Transform>(ship).unwrap().translation.y = 0.25;
+        assert_eq!(heights(&mut world), [0.25], "moved");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        assert!(heights(&mut world).is_empty(), "hidden");
+        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        assert_eq!(heights(&mut world), [0.25], "shown again");
+
+        // A mark in the cached triangles, which a new projection takes away.
+        world.get_mut::<GroundFxDecal>(effect).unwrap().cache[0].uv = [9.0; 2];
+        let marked = |world: &mut World| {
+            draw(world);
+            world.get::<GroundFxDecal>(effect).unwrap().cache[0].uv == [9.0; 2]
+        };
+        let other = world.spawn(deck(300.0, 0.0)).id();
+        for x in [280.0, 100.0] {
+            world.get_mut::<Transform>(other).unwrap().translation.x = x;
+            assert!(marked(&mut world), "a ship {x} yards off");
+        }
+        world.get_mut::<Transform>(other).unwrap().translation.x = 15.0;
+        assert!(!marked(&mut world), "the ship under the effect");
+        world.despawn(other);
+        world.despawn(ship);
+        assert!(heights(&mut world).is_empty(), "left");
+    }
+
+    /// Sheets that share a map lie on a deck under them and follow it, and a ship that sails
+    /// elsewhere leaves the map's ground as it is.
+    #[test]
+    fn a_shared_map_follows_a_deck_under_its_sheets() {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        let near = world.spawn(deck(0.0, 0.5)).id();
+        let ship = world.spawn(deck(300.0, 0.0)).id();
+        let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
+        let mut clusters = Vec::new();
+        let mut draw = |world: &World, clusters: &mut Vec<Cluster>| {
+            let ground = state.get(world);
+            let mut posed: Vec<Posed> = (0..8)
+                .map(|i| sheet_at(i as f32 * 0.5, 0.5, 0.0, true))
+                .collect();
+            let mut quads = EffectQuads::default();
+            quads.begin();
+            map_clusters(
+                &mut quads,
+                clusters,
+                &mut posed,
+                &ground,
+                &ground.receivers(),
+                &Frustum::default(),
+                Entity::PLACEHOLDER,
+            );
+            assert!(posed.iter().all(|p| p.mapped));
+            let mut at: Vec<f32> = quads.verts.iter().map(|v| v.pos[1]).collect();
+            at.dedup();
+            at
+        };
+        assert_eq!(draw(&world, &mut clusters), [0.5]);
+        world.get_mut::<Transform>(near).unwrap().translation.y = 0.25;
+        assert_eq!(draw(&world, &mut clusters), [0.25], "moved");
+        // A mark in the kept ground, which a new gather takes away.
+        clusters[0].tris[0].0[0].color[1] = 9.0;
+        world.get_mut::<Transform>(ship).unwrap().translation.x = 200.0;
+        assert_eq!(draw(&world, &mut clusters), [0.25]);
+        assert_eq!(clusters[0].tris[0].0[0].color[1], 9.0, "the ship elsewhere");
+        world.entity_mut(near).insert(Visibility::Hidden);
+        assert!(draw(&world, &mut clusters).is_empty(), "hidden");
+    }
+
     /// Sheets that overlap share one map and one draw over the ground they reach; a lone one, one a
     /// map cannot hold and ones on another floor keep their own draws.
     #[test]
@@ -695,30 +855,14 @@ mod tests {
         }
         let mut world = World::new();
         world.spawn((Collider::trimesh(verts, faces), GroundDecalSurface));
-        let mut state: SystemState<Query<&Collider, With<GroundDecalSurface>>> =
-            SystemState::new(&mut world);
-        let surfaces = state.get(&world);
-        let at = |x: f32, y: f32, z: f32, additive: bool| {
-            let corners = [(-6.0, -6.0), (6.0, -6.0), (-6.0, 6.0), (6.0, 6.0)]
-                .map(|(dx, dz)| Vec3::new(x + dx, y, z + dz));
-            Posed {
-                entity: Entity::PLACEHOLDER,
-                corners,
-                color: [1.0, 0.5, 0.25, 0.8],
-                sheet: additive.then(|| Sheet {
-                    frame: fit_frame(&corners).expect("a rect"),
-                    uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
-                    texture: AssetId::default(),
-                    fog: EffectFog::Black,
-                    detail: 2.7,
-                }),
-                mapped: false,
-            }
-        };
-        let mut posed: Vec<Posed> = (0..8).map(|i| at(i as f32 * 0.5, 0.5, 0.0, true)).collect();
-        posed.push(at(150.0, 0.5, 150.0, true));
-        posed.push(at(0.0, 0.5, 0.0, false));
-        posed.extend((0..3).map(|_| at(0.0, 15.0, 0.0, true)));
+        let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
+        let ground = state.get(&world);
+        let mut posed: Vec<Posed> = (0..8)
+            .map(|i| sheet_at(i as f32 * 0.5, 0.5, 0.0, true))
+            .collect();
+        posed.push(sheet_at(150.0, 0.5, 150.0, true));
+        posed.push(sheet_at(0.0, 0.5, 0.0, false));
+        posed.extend((0..3).map(|_| sheet_at(0.0, 15.0, 0.0, true)));
         let mut quads = EffectQuads::default();
         let mut clusters = Vec::new();
         // No planes: nothing is out of view.
@@ -728,8 +872,8 @@ mod tests {
             &mut quads,
             &mut clusters,
             &mut posed,
-            &surfaces,
-            1,
+            &ground,
+            &ground.receivers(),
             &frustum,
             Entity::PLACEHOLDER,
         );

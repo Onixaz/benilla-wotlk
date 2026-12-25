@@ -326,6 +326,9 @@ pub enum SessionEvent {
         transport: Option<u64>,
         /// The vehicle seat it rides, else `-1`.
         seat: i8,
+        /// Whether a vehicle exit is the unit's own (extra movement flag `0x40`), sent with every
+        /// move (`0x73f590`).
+        exit_voluntary: bool,
         start: [f32; 3],
         /// Echoed in `CMSG_MOVE_SPLINE_DONE` when the spline drives our own player.
         spline_id: u32,

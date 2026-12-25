@@ -224,9 +224,6 @@ impl Audit {
             } => self.pose_packet(*guid, *flags, *pos),
             ClientCommand::Vehicle(VehicleCommand::Pitch {
                 mover, flags, pos, ..
-            })
-            | ClientCommand::Vehicle(VehicleCommand::Controlled {
-                mover, flags, pos, ..
             }) => self.pose_packet(*mover, *flags, *pos),
             ClientCommand::MoveModeAck {
                 guid,

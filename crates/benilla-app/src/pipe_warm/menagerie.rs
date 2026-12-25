@@ -187,6 +187,7 @@ fn model_cross_material(
         v.no_depth_test,
         FogPolicy::Scene,
         false,
+        benilla_formats::ShadowRule::default(),
         shade,
         0,
         None,
@@ -199,6 +200,7 @@ fn model_cross_material(
         light,
         None,
         None,
+        1.0,
     )
 }
 
@@ -294,6 +296,7 @@ pub(super) fn spawn_menagerie(
                             false, // depth-test on
                             FogPolicy::Off,
                             false,
+                            benilla_formats::ShadowRule::default(),
                             ShadeSel::Lit,
                             skybox_order(rung, 0),
                             None,
@@ -306,6 +309,7 @@ pub(super) fn spawn_menagerie(
                             light,
                             None, // the shared lane
                             None,
+                            1.0,
                         ));
                     }
                 }
@@ -333,6 +337,7 @@ pub(super) fn spawn_menagerie(
                 FogPolicy::Scene,
                 // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                 false,
+                benilla_formats::ShadowRule::default(),
                 ShadeSel::Lit,
                 0,
                 None,
@@ -345,6 +350,7 @@ pub(super) fn spawn_menagerie(
                 light,
                 None, // the shared lane
                 None,
+                1.0,
             );
             // `model_render::lazy` parks a built material until something binds it.
             benilla_world::model_render::lazy::realize_all(materials);
@@ -382,6 +388,7 @@ pub(super) fn spawn_menagerie(
                         FogPolicy::Scene,
                         // Not a `WowModelKey` axis: it swaps a sampled UV, not pipeline state.
                         false,
+                        benilla_formats::ShadowRule::default(),
                         ShadeSel::Lit,
                         0,
                         None,
@@ -394,6 +401,7 @@ pub(super) fn spawn_menagerie(
                         light,
                         None, // the shared lane
                         None,
+                        1.0,
                     );
                     benilla_world::model_render::lazy::realize_all(materials);
                     if let Some(m) = materials.get(&h) {
@@ -1024,6 +1032,7 @@ fn warm_quad(colors: bool, skinned: bool, uv2: bool) -> RenderSubmesh {
         hit_test: false,
         hit_skip: false,
         always_transparent: false,
+        shadow: benilla_formats::ShadowRule::default(),
     }
 }
 

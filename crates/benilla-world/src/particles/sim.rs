@@ -11,9 +11,9 @@ use super::buffer::{
 };
 use super::quads::{expand_quads, CamBasis, DrawFrame};
 use super::{
-    accumulate_emission, emit_local, life_of, next_u32, rand01, rand_s11, BirthRolls, ChildDraw,
-    ChildEmitter, EmitterFade, ModelTumble, OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
-    MAX_PARTICLES,
+    accumulate_emission, drawn_count, emit_local, farthest_first, life_of, next_u32, pool_slots,
+    rand01, rand_s11, take_births, BirthRolls, ChildDraw, ChildEmitter, EmitterFade, ModelTumble,
+    OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
 };
 
 /// The emitter-constant inputs of one integrator step ([`integrate_particle`]).
@@ -109,15 +109,23 @@ fn integrate_particle(p: &mut Particle, env: &StepEnv) -> bool {
     true
 }
 
-/// Integrate every particle in `particles` and drop dead ones inline (`simulate_particles` already
-/// fans emitters out across `ComputeTaskPool`, so a nested `pool.scope` only adds mutex/park
-/// overhead).
+/// Integrate every particle in `particles`. A dead one's place in the list goes to the last
+/// (`0x97de13`-`0x97de52`), so the first of a long list are of every age: only those are drawn
+/// ([`drawn_count`]). (`simulate_particles` already fans emitters out across `ComputeTaskPool`, so a
+/// nested `pool.scope` only adds mutex/park overhead.)
 fn integrate_pool(particles: &mut Vec<Particle>, env: &StepEnv) {
-    particles.retain_mut(|p| integrate_particle(p, env));
+    let mut i = 0;
+    while i < particles.len() {
+        if integrate_particle(&mut particles[i], env) {
+            i += 1;
+        } else {
+            particles.swap_remove(i);
+        }
+    }
 }
 
-/// Integrate `particles` and, for geometry emitters, advance and compact their parallel `tumble`
-/// array in lockstep. Quad emitters leave `tumble` empty and take [`integrate_pool`] directly.
+/// Integrate `particles` and, for geometry emitters, advance their parallel `tumble` array in
+/// lockstep. Quad emitters leave `tumble` empty and take [`integrate_pool`] directly.
 fn integrate_pool_with_tumble(
     particles: &mut Vec<Particle>,
     tumble: &mut Vec<ModelTumble>,
@@ -128,27 +136,24 @@ fn integrate_pool_with_tumble(
         return;
     }
     let dt = env.dt;
-    let mut write = 0usize;
     let len = particles.len().min(tumble.len());
-    for read in 0..len {
-        let alive = integrate_particle(&mut particles[read], env);
-        if !alive {
+    particles.truncate(len);
+    tumble.truncate(len);
+    let mut i = 0;
+    while i < particles.len() {
+        if !integrate_particle(&mut particles[i], env) {
+            particles.swap_remove(i);
+            tumble.swap_remove(i);
             continue;
         }
-        let mut tb = tumble[read];
+        let tb = &mut tumble[i];
         // Model-particle tumble: a body-frame Rodrigues step, skipped under 1e-4.
         let theta = tb.angvel.length();
         if theta > 1e-4 {
             tb.quat = (tb.quat * Quat::from_axis_angle(tb.angvel / theta, theta * dt)).normalize();
         }
-        if write != read {
-            particles.swap(write, read);
-        }
-        tumble[write] = tb;
-        write += 1;
+        i += 1;
     }
-    particles.truncate(write);
-    tumble.truncate(write);
 }
 
 /// The follow-delta fraction (file flag `0x4000`, rt `0x40000`): the share of the emitter's
@@ -205,8 +210,8 @@ fn drive_child(
             &mut child.accumulator,
             &mut child.gate_prev,
         );
-        while child.accumulator >= 1.0 && child.particles.len() < MAX_PARTICLES {
-            child.accumulator -= 1.0;
+        let free = child.pool.saturating_sub(child.particles.len());
+        for _ in 0..take_births(child.def.burst(), &mut child.accumulator, free) {
             let (base, dir) = emit_local(&child.def, now, &mut child.rng);
             let local = base - origin;
             let speed = now.emission_speed * (1.0 + now.speed_variation * rand_s11(&mut child.rng));
@@ -546,6 +551,7 @@ pub(super) fn simulate_particles(
                     tumble,
                     water_cache,
                     accumulator,
+                    pool,
                     emitter_prev,
                     inherit_accum,
                     inherit_vel,
@@ -948,8 +954,18 @@ pub(super) fn simulate_particles(
                         &format!("burst n={burst} t={elapsed_s:.2}s"),
                     );
                 }
-                while *accumulator >= 1.0 && particles.len() < MAX_PARTICLES {
-                    *accumulator -= 1.0;
+                // The pool grows on the steps that can bear (`0x97dd3b`-`0x97dd5b`): a pour's
+                // enabled ones, a burst's own.
+                if emitting && (burst > 0.0 || !def.burst()) {
+                    let slots =
+                        pool_slots(now.lifespan, def.lifespan_vary, base_rate, def.rate_vary);
+                    *pool = (*pool).max(slots);
+                    for child in children.iter_mut() {
+                        child.grow_pool(slots);
+                    }
+                }
+                let free = pool.saturating_sub(particles.len());
+                for _ in 0..take_births(def.burst(), accumulator, free) {
                     let rolls = BirthRolls::roll(def, rng);
                     let (base, dir) = emit_local(def, &now, rng);
                     let speed = now.emission_speed
@@ -1084,6 +1100,20 @@ pub(super) fn simulate_particles(
                 // A geometry emitter draws instances ([`super::model`]), never quads.
                 let textured = images.contains(&*texture);
                 let want_quads = def.geometry_model.is_none() && textured;
+                let forward = e_up.cross(e_right);
+                let depth = |p: Vec3| {
+                    forward.dot(if anchored {
+                        ride.to_world(p)
+                    } else {
+                        placement.transform_point(wow_to_bevy(p.to_array()))
+                    })
+                };
+                if want_quads {
+                    farthest_first(def, particles, depth);
+                }
+                for child in children.iter_mut() {
+                    farthest_first(&child.def, &mut child.particles, depth);
+                }
                 // One rung for every effect of a model, plus the water interleave: a cloud on the eye's
                 // far side sorts under the water pass, classified once per model. Static doodads never
                 // move, so cache their verdict until water surfaces change or the eye crosses water.
@@ -1249,7 +1279,11 @@ pub(super) fn simulate_particles(
                         let gpu = (quads && gpu_ok)
                             .then(|| record(gpu_template, def))
                             .flatten();
-                        let mut gpu_count = if gpu.is_some() { particles.len() } else { 0 };
+                        let mut gpu_count = if gpu.is_some() {
+                            drawn_count(def, particles.len())
+                        } else {
+                            0
+                        };
                         let kid_gpu: Vec<_> = kids
                             .iter()
                             .map(|&i| {
@@ -1258,7 +1292,7 @@ pub(super) fn simulate_particles(
                                     .then(|| record(&mut child.gpu_template, &child.def))
                                     .flatten();
                                 if rec.is_some() {
-                                    gpu_count += child.particles.len();
+                                    gpu_count += drawn_count(&child.def, child.particles.len());
                                 }
                                 rec
                             })
@@ -1333,7 +1367,7 @@ pub(super) fn simulate_particles(
         let Ok((_, em, ..)) = ro.get(job.entity) else {
             continue;
         };
-        let parent_len = em.particles.len();
+        let parent_len = drawn_count(&em.def, em.particles.len());
         if let Some(pool) = job.gpu.take() {
             if parent_len > 0 {
                 let lighting = effect_lighting(em.def.lit, job.committed);
@@ -1353,7 +1387,7 @@ pub(super) fn simulate_particles(
                     );
                 } else {
                     quads.particles.extend(
-                        em.particles
+                        em.particles[..parent_len]
                             .iter()
                             .map(|p| super::quads::gpu_particle(p, pool_idx)),
                     );
@@ -1401,7 +1435,7 @@ pub(super) fn simulate_particles(
             .zip(commit.kid_specs.drain(..))
         {
             let child = &em.children[child_idx];
-            let child_len = child.particles.len();
+            let child_len = drawn_count(&child.def, child.particles.len());
             if child_len == 0 {
                 continue;
             }
@@ -1424,8 +1458,7 @@ pub(super) fn simulate_particles(
                     );
                 } else {
                     quads.particles.extend(
-                        child
-                            .particles
+                        child.particles[..child_len]
                             .iter()
                             .map(|p| super::quads::gpu_particle(p, pool_idx)),
                     );
@@ -1565,7 +1598,7 @@ pub(super) fn simulate_particles(
                     super::depthdump::dump_emitter(
                         fidx,
                         &em.def,
-                        &em.particles,
+                        &em.particles[..drawn_count(&em.def, em.particles.len())],
                         &draw.frame,
                         &draw.placement,
                         world,
@@ -1821,7 +1854,7 @@ mod tests {
     use super::{
         batches_by_len, birth_age, booth_frozen, fold_committed_light, follow_fraction,
         inherit_trigger, integrate_particle, is_above, scene_frozen, ChildEmitter, EffectLighting,
-        EffectVertex, Particle, StepEnv, Vec3,
+        EffectVertex, ModelTumble, Particle, StepEnv, Vec3,
     };
     use bevy::prelude::{Quat, Transform};
 
@@ -2006,60 +2039,38 @@ mod tests {
         assert_eq!(batches_by_len(&[0usize; 0], 128, |l| *l).count(), 0);
     }
 
-    /// Large-pool integration splits across `ComputeTaskPool` and must match serial `retain_mut`.
+    /// Particles 0 to 5, of which 1, 4 and 5 die: the last moves up, is judged in its new place, and
+    /// a geometry emitter's tumbles move with them.
     #[test]
-    fn integrate_pool_matches_serial() {
-        use super::integrate_pool;
-        let origin = Vec3::new(0.0, 0.0, 0.0);
-        let step_env = StepEnv::new(
-            0.05,
-            9.8,
-            0.25,
-            true,
-            Some(origin),
-            Vec3::new(0.1, 0.0, -0.2),
-            1.0,
-            0.2,
-        );
-        let mut serial: Vec<Particle> = (0..512)
-            .map(|i| {
-                let mut p = particle(
-                    Vec3::new((i as f32) * 0.01 - 2.0, 1.0, 0.0),
-                    Vec3::new(if i % 3 == 0 { 1.0 } else { -1.0 }, 0.5, 0.0),
-                );
-                p.age = if i % 5 == 0 { 0.99 } else { 0.2 };
-                p.life_seed = ((i % 7) as f32 - 3.0) * 0.2;
-                p.fresh = i % 4 == 0;
-                p
+    fn a_dead_particles_place_goes_to_the_last() {
+        let pool = || -> Vec<Particle> {
+            (0..6)
+                .map(|i| {
+                    let mut p = particle(Vec3::X * i as f32, Vec3::ZERO);
+                    p.phase = i;
+                    p.age = if [1, 4, 5].contains(&i) { 10.0 } else { 0.0 };
+                    p
+                })
+                .collect()
+        };
+        let step = StepEnv::new(0.05, 0.0, 0.0, true, None, Vec3::ZERO, 1.0, 0.0);
+        let phases = |p: &[Particle]| p.iter().map(|p| p.phase).collect::<Vec<_>>();
+        let mut quads = pool();
+        super::integrate_pool(&mut quads, &step);
+        assert_eq!(phases(&quads), [0, 3, 2]);
+        assert!(quads.iter().all(|p| p.age == 0.05), "each stepped once");
+
+        let mut models = pool();
+        let mut tumble: Vec<ModelTumble> = (0..6)
+            .map(|i| ModelTumble {
+                quat: Quat::IDENTITY,
+                angvel: Vec3::X * i as f32,
             })
             .collect();
-        let mut parallel: Vec<Particle> = serial
-            .iter()
-            .map(|p| Particle {
-                pos: p.pos,
-                vel: p.vel,
-                age: p.age,
-                life: p.life,
-                life_seed: p.life_seed,
-                size_mul: p.size_mul,
-                base_spin: p.base_spin,
-                spin: p.spin,
-                cell: p.cell,
-                phase: p.phase,
-                fresh: p.fresh,
-            })
-            .collect();
-        serial.retain_mut(|p| integrate_particle(p, &step_env));
-        integrate_pool(&mut parallel, &step_env);
-        assert_eq!(parallel.len(), serial.len());
-        assert!(!parallel.is_empty());
-        for (a, b) in parallel.iter().zip(&serial) {
-            assert_eq!(a.pos, b.pos);
-            assert_eq!(a.vel, b.vel);
-            assert_eq!(a.age, b.age);
-            assert_eq!(a.life, b.life);
-            assert_eq!(a.fresh, b.fresh);
-        }
+        super::integrate_pool_with_tumble(&mut models, &mut tumble, &step);
+        assert_eq!(phases(&models), [0, 3, 2]);
+        let spins: Vec<f32> = tumble.iter().map(|t| t.angvel.x).collect();
+        assert_eq!(spins, [0.0, 3.0, 2.0]);
     }
 
     /// Splitting a giant emitter's particle range produces contiguous slices bounded by the chunk.

@@ -24,7 +24,7 @@ pub struct BatchVariants {
     pub steady: Handle<WowModelMaterial>,
     /// Interior matte: day/night at sun ×1.0, the reference's null-node fallback.
     pub interior: Handle<WowModelMaterial>,
-    /// Interior bake: the model's SH probe by its `MeshTag` slot, every entity M2's indoor look.
+    /// Interior bake: the model's probe by its `MeshTag` slot, every entity M2's indoor look.
     pub interior_bake: Handle<WowModelMaterial>,
     /// The bake's blend twin, so a fade indoors stays probe-lit.
     pub interior_bake_blend: Handle<WowModelMaterial>,
@@ -187,6 +187,7 @@ impl M2BatchMaterials<'_> {
                 false, // …and never skips the test
                 sub.fog_policy,
                 sub.env_map,
+                sub.shadow,
                 ShadeSel::Lit, // unread: every shipped sky batch is UNLIT (0x01)
                 order,
                 None, // the lane writes stage 0's transform via MatAnimTable
@@ -199,6 +200,7 @@ impl M2BatchMaterials<'_> {
                 &light,
                 None, // one material per batch and rung, no per-sequence channel to key on
                 stage2.map(|(combiner, texture)| super::Stage2 { combiner, texture }),
+                1.0, // the lane's tag holds the whole alpha
             );
             if !has_anim {
                 return handle;
@@ -315,9 +317,9 @@ impl M2BatchMaterials<'_> {
             true,
             &light,
         );
-        // A multiply batch fades by the shader's identity lerp (the reference's preset-5 shape)
-        // and a Blend batch already blends: both are their own twin. The rest twin from the
-        // source blend, so the 224/255 cutout matches the colour pass.
+        // A multiply batch keeps its strength whatever its alpha and a Blend batch already blends:
+        // both are their own twin. The rest twin from the source blend, so the 224/255 cutout
+        // matches the colour pass.
         let own_twin = matches!(
             sub.blend,
             ModelBlend::Blend | ModelBlend::Mod | ModelBlend::Mod2x
@@ -397,7 +399,7 @@ impl M2BatchMaterials<'_> {
                 blend,
                 two_sided,
                 false, // a composite sheet is never a WMO batch
-                probe, // interior-PROP mode: the shader reads the MeshTag as an SH-probe slot
+                probe, // interior-PROP mode: the shader reads the MeshTag as a probe slot
                 false, // …never UNLIT
                 false, // …nor additive
                 fade,
@@ -407,6 +409,7 @@ impl M2BatchMaterials<'_> {
                 benilla_formats::FogPolicy::Scene,
                 // No env map: ArmorReflect reaches a character through its held items' batches.
                 false,
+                benilla_formats::ShadowRule::default(), // body and hair carry no shadow flag
                 shade,
                 0,     // a composite is one sheet, not a batch in an authored order
                 None,  // …with no texture transform
@@ -419,6 +422,7 @@ impl M2BatchMaterials<'_> {
                 &light,
                 None, // a composite sheet carries no animated UV/tint channel at all
                 None, // a composite sheet is one stage
+                1.0,  // …shared by batches of any alpha
             )
         };
         Some(BatchVariants {
@@ -492,7 +496,7 @@ impl M2BatchMaterials<'_> {
             // A billboard card culls by the material's `0x04` flag, like any other batch.
             sub.two_sided,
             sub.wmo_batch.is_some(),
-            // SH-probe mode when a variant asks; otherwise the authored interior bit (WMO only).
+            // Probe mode when a variant asks; otherwise the authored interior bit (WMO only).
             probe || sub.interior,
             sub.emissive,
             sub.additive,
@@ -501,6 +505,7 @@ impl M2BatchMaterials<'_> {
             sub.no_depth_test,
             sub.fog_policy,
             sub.env_map,
+            sub.geometry.shadow,
             shade,
             order,
             play_uv.then_some(sub.uv_anim.as_ref()).flatten(),
@@ -516,6 +521,7 @@ impl M2BatchMaterials<'_> {
             // through `MatAnim::host`, so only the world streamer keys one per placement.
             None,
             super::Stage2::of(sub),
+            super::batch_alpha(sub.alpha_anim.as_ref()),
         )
     }
 }
