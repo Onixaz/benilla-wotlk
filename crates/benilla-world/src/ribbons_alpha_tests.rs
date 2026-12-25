@@ -1,6 +1,6 @@
 //! A trail's edges keep the colour and the alpha, the model's included, of the frame that commits
 //! them (`0x828d6d`-`0x828d7a`, `0x9801f5`, `0x980219`), and a trail ends with its owner unless it is
-//! a missile's.
+//! a missile's. Its enable track stops the emission alone (`0x97f570`).
 
 use super::link_tests::{ribbon_def, sim_app, spawn_placed_trail};
 use super::*;
@@ -176,6 +176,115 @@ fn a_doodads_trail_takes_its_distance_fade() {
     assert!((alpha - 0.5).abs() < 1e-3, "halfway through it ({alpha})");
 }
 
+/// The track off, a living owner's trail makes no edge more, and those it has age and draw on with the
+/// strip's end where the head last was, whatever the owner does; on again, the strip goes on from the
+/// owner's new place.
+#[test]
+fn a_trail_switched_off_runs_out_and_ends_where_it_was() {
+    let mut app = sim_app();
+    let source = app.world_mut().spawn(ModelAlpha(0.5)).id();
+    let (model, trail) = trail_with(&mut app, Some(source), |def| {
+        let keys = vec![(0.0, true), (0.35, false), (1.15, true)];
+        let keys = std::collections::HashMap::from([(0, keys)]);
+        def.visible = Some(benilla_formats::RibbonVisibility::new(keys));
+        def.gravity = 1.0;
+    });
+    // On to 0.35 s.
+    for _ in 0..4 {
+        app.update();
+    }
+    let state = |app: &App| {
+        let trail = app.world().get::<RibbonTrail>(trail).unwrap();
+        let end = trail.last_head.as_ref().unwrap();
+        (trail.edges.len(), end.top, end.rgba[3])
+    };
+    let head = |app: &App| {
+        let quads = app.world().resource::<EffectQuads>();
+        Vec3::from(quads.verts[3].pos)
+    };
+    let (made, end, _) = state(&app);
+    assert!(made >= 2, "{made}");
+    // Its owner moves on and turns opaque, and the end stays as it was.
+    let away = GlobalTransform::from_translation(wow_to_bevy([10.0, 5.0, 0.0]));
+    app.world_mut().entity_mut(model).insert(away);
+    app.world_mut().entity_mut(source).insert(ModelAlpha(1.0));
+    let drawn = frame(&mut app);
+    assert_eq!(drawn.len(), made, "each edge and the last head");
+    assert!(drawn.iter().all(|q| *q == (0.5, 0.5)));
+    assert_eq!(state(&app), (made, end, 0.5));
+    assert_eq!(head(&app), end);
+    // They run out one after the other, and the end goes with the last one.
+    let mut left = made;
+    for _ in 0..6 {
+        let drawn = frame(&mut app).len();
+        assert!(drawn <= left && drawn == state(&app).0);
+        left = drawn;
+    }
+    assert_eq!(left, 0);
+    assert!(app.world().get_entity(trail).is_ok(), "its owner lives");
+    for _ in 0..3 {
+        app.update();
+    }
+    let drawn = frame(&mut app);
+    assert!(drawn.len() >= 2 && drawn.iter().all(|q| *q == (1.0, 1.0)));
+    let moved = away.translation() - wow_to_bevy([10.0, 0.0, 0.0]);
+    assert_eq!(head(&app), end + moved, "from the new place");
+}
+
+/// The track on again while older edges live, the strip runs from the new place back to them: the
+/// gap is bridged, not cut.
+#[test]
+fn a_trail_switched_on_again_joins_its_older_edges() {
+    let mut app = sim_app();
+    let (model, trail) = trail_with(&mut app, None, |def| {
+        let keys = vec![(0.0, true), (0.35, false), (0.55, true)];
+        let keys = std::collections::HashMap::from([(0, keys)]);
+        def.visible = Some(benilla_formats::RibbonVisibility::new(keys));
+        def.edge_lifetime = 2.0;
+    });
+    // On to 0.35 s, then off at 0.4 s and 0.5 s.
+    for _ in 0..6 {
+        app.update();
+    }
+    let ring = |app: &App| {
+        let trail = app.world().get::<RibbonTrail>(trail).unwrap();
+        trail.edges.iter().map(|e| e.top).collect::<Vec<_>>()
+    };
+    let old = ring(&app);
+    let away = GlobalTransform::from_translation(wow_to_bevy([10.0, 5.0, 0.0]));
+    app.world_mut().entity_mut(model).insert(away);
+    let drawn = frame(&mut app);
+    let all = ring(&app);
+    assert_eq!((all.len(), drawn.len()), (old.len() + 1, old.len() + 1));
+    let quads = app.world().resource::<EffectQuads>();
+    // The second quad, behind the live head's: its near and its far upper corner.
+    let (near, far) = (quads.verts[7].pos, quads.verts[6].pos);
+    assert_eq!(Vec3::from(near), *all.last().unwrap());
+    assert_eq!(Vec3::from(far), *old.last().unwrap());
+    assert_ne!(near, far);
+}
+
+/// While the track is off the emission's phase is cleared, so the first edge after it comes a whole
+/// interval later (`0x97f594`, `0x97fa38`).
+#[test]
+fn a_trail_switched_on_again_starts_a_whole_interval() {
+    let mut app = sim_app();
+    let (_, trail) = trail_with(&mut app, None, |def| {
+        let keys = vec![(0.0, true), (0.35, false), (0.55, true)];
+        let keys = std::collections::HashMap::from([(0, keys)]);
+        def.visible = Some(benilla_formats::RibbonVisibility::new(keys));
+        // 0.45 of an interval a frame: one edge and a rest of 0.35 by the time the track goes off.
+        def.edges_per_second = 4.5;
+        def.edge_lifetime = 2.0;
+    });
+    let mut made = Vec::new();
+    for _ in 0..9 {
+        app.update();
+        made.push(colours(&app, trail).len());
+    }
+    assert_eq!(made, [0, 0, 0, 1, 1, 1, 1, 1, 2]);
+}
+
 /// A trail is gone with its owner (`0x6f8905`, `0x6f890e`, read at `0x828eda`); one told to drain, a
 /// missile's, runs out where it is, at the alpha of its edges (`0x7038bc` -> `0x8241d0`), whatever
 /// its enable track says by then.
@@ -194,6 +303,7 @@ fn a_trail_goes_with_its_owner_unless_it_drains() {
         for _ in 0..4 {
             app.update();
         }
+        let made = colours(&app, trail).len();
         app.world_mut().despawn(model);
         app.world_mut().despawn(source);
         let drawn = frame(&mut app);
@@ -202,7 +312,8 @@ fn a_trail_goes_with_its_owner_unless_it_drains() {
             assert!(app.world().get_entity(trail).is_err(), "{loss:?}");
             continue;
         }
-        assert!(!drawn.is_empty() && drawn.iter().all(|q| *q == (0.5, 0.5)));
+        assert_eq!(drawn.len(), made, "each edge and the last head");
+        assert!(drawn.iter().all(|q| *q == (0.5, 0.5)));
         for _ in 0..7 {
             app.update();
         }

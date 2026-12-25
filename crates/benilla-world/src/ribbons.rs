@@ -2,7 +2,8 @@
 //! keeps a ribbon as a ring of edges, vertex pairs across the node the live bone matrix places
 //! each frame, committed at `edgesPerSecond`, aged out at `edgeLifetime` and drawn as a strip whose
 //! `u` slides with age, so the texture's transparent tail is the fade. An edge keeps the colour and
-//! alpha it is committed with.
+//! alpha it is committed with. The enable track only stops the emission: the edges draw on until they
+//! run out, and the strip ends where its head last was (`0x97f570`, `0x98013c`-`0x98015e`).
 //!
 //! A trail goes with its owner: a freed model's ribbons go with it, and an ended effect's leave the
 //! mesh pass at once (`0x6f8905`, `0x6f890e`, read at `0x828eda`). A missile's, marked with
@@ -49,8 +50,9 @@ struct Edge {
     rgba: [f32; 4],
 }
 
-/// The alpha under which a vertex's byte is 0 (`0x97fba0` rounds it), which the draw's alpha test of
-/// 1/255 drops (`0x81ff74`-`0x81ffa4`).
+/// The alpha under which a vertex's byte is 0 (`0x97fba0` rounds it). The strip's draw tests its alpha
+/// against 1/255 in blend modes 2, 4, 5 and 6 (`0x980e20` -> `0x873ee0`, table `0xad8b7c`), and the
+/// stock ribbons have no others.
 const UNSEEN_ALPHA: f32 = 0.5 / 255.0;
 
 /// One frame's gravity rise for an edge, world +Z yards: the reference's
@@ -90,6 +92,10 @@ pub struct RibbonTrail {
     ride: crate::ride_frame::StoredFrame,
     /// Committed edges, newest last; the live head is added only at draw.
     edges: VecDeque<Edge>,
+    /// The head of the last frame that emitted, in the edges' frame: the end of the strip while none
+    /// is live. 12340 keeps it in the ring's write slot, which its walk over the edges doesn't reach
+    /// (`0x9804ea`), so it takes no gravity and no age, and draws it with them (`0x980c5d`-`0x980c6c`).
+    last_head: Option<Edge>,
     accumulator: f32,
     /// Seconds since spawn: the clip clock a fixed-slot trail's keyed tracks sample, as an
     /// effect's ribbons spawn at its clip start.
@@ -247,6 +253,7 @@ pub fn spawn_ribbon_linked(
                     link_root,
                     ride: crate::ride_frame::StoredFrame::default(),
                     edges: VecDeque::new(),
+                    last_head: None,
                     accumulator: 0.0,
                     age: 0.0,
                     texture,
@@ -336,6 +343,7 @@ pub(crate) fn simulate_ribbons(
             link_root,
             ride,
             edges,
+            last_head,
             accumulator,
             age,
             texture,
@@ -375,7 +383,7 @@ pub(crate) fn simulate_ribbons(
         // Boarding and leaving re-express the stored edges; a moving deck folds nothing, since the
         // draw's live `A` carries the strip.
         if let Some(fold) = ride.retarget(deck) {
-            for e in edges.iter_mut() {
+            for e in edges.iter_mut().chain(last_head.as_mut()) {
                 e.top = fold.transform_point3(e.top);
                 e.bottom = fold.transform_point3(e.bottom);
             }
@@ -468,17 +476,20 @@ pub(crate) fn simulate_ribbons(
 
         // The `+0xc0` enable gate, sampled live against the host's sequence. The per-ribbon byte
         // `block+0xbc` is the sampled `visibilityTrack`: 0 from the ctor, 1 from the loader, then
-        // each frame `values[k0]`; nothing else writes it and the reference only reads it. A clear
-        // byte skips the ribbon's whole draw, not just commits. A draining trail has no sequence left
-        // to ask, and 12340 draws its edges on.
-        let lit = head.is_none()
-            || def.visible.as_ref().is_none_or(|vis| match *seq {
-                RibbonSeq::Fixed(slot) => vis.at_slot(Some(slot as usize), *age, gseq_now),
-                // No clock yet: the host is still being built. The reference arms a sequence as the
-                // M2 goes live, so this holds dark rather than invent a lit frame.
-                RibbonSeq::Host(_) => !host_missing && vis.at_slot(clock.seq, clock.time, gseq_now),
-            });
-        let head = lit.then_some(head).flatten();
+        // each frame `values[k0]`; nothing else writes it. A clear byte stops the emission alone
+        // (`0x828e46` -> `0x97f570`): the edges age and draw on until they run out, and on again the
+        // strip goes on from the new place.
+        let emits = def.visible.as_ref().is_none_or(|vis| match *seq {
+            RibbonSeq::Fixed(slot) => vis.at_slot(Some(slot as usize), *age, gseq_now),
+            // No clock yet: the host is still being built. The reference arms a sequence as the
+            // M2 goes live, so this makes no edge rather than invent a lit frame.
+            RibbonSeq::Host(_) => !host_missing && vis.at_slot(clock.seq, clock.time, gseq_now),
+        });
+        let head = head.filter(|_| emits);
+        // On again, it starts at phase 0 (`0x97f594`, `0x97f9c7`, `0x97fa38`).
+        if !emits {
+            *accumulator = 0.0;
+        }
 
         while edges
             .front()
@@ -518,6 +529,13 @@ pub(crate) fn simulate_ribbons(
                     rgba,
                 });
             }
+            *last_head = Some(Edge {
+                top: node + axis * h_above,
+                bottom: node - axis * h_below,
+                born: now,
+                age: 0.0,
+                rgba,
+            });
         }
 
         // Outside the draw set the trail ticked this frame but draws nothing. A booth draws its whole
@@ -530,15 +548,10 @@ pub(crate) fn simulate_ribbons(
         if !images.contains(&*texture) {
             continue;
         }
-        // The gate on the draw: a gated-off ribbon shows nothing, while its edges still age as the
-        // reference ages them, so it resumes mid-strip.
-        if !lit {
+        // An empty ring draws nothing, its head included (`0x980b8b`-`0x980b91`).
+        let Some(end) = last_head.as_ref().filter(|_| !edges.is_empty()) else {
             continue;
-        }
-        let n = edges.len() + usize::from(head.is_some());
-        if n < 2 {
-            continue;
-        }
+        };
         let (rows, cols) = (def.tile_rows.max(1), def.tile_cols.max(1));
         let cell = (def.tex_slot.sample_at(clock, gseq_now) as u16).min(rows * cols - 1);
         let (u0, u1) = (
@@ -549,22 +562,20 @@ pub(crate) fn simulate_ribbons(
             f32::from(cell / cols) / f32::from(rows),
             f32::from(cell / cols + 1) / f32::from(rows),
         );
-        // The sort anchor: the live head, or a draining trail's newest edge. The draw fold maps
-        // stored to world (`= A · T · S`); the head is already world.
+        // The sort anchor: the live head, or the middle of the last one. The draw fold maps stored to
+        // world (`= A · T · S`); the live head is already world.
         let out = |p: Vec3| to_world.map_or(p, |a| a.transform_point3(p));
-        let anchor = head.map(|(node, _)| node).unwrap_or_else(|| {
-            let e = edges.back().expect("n >= 2 ⇒ edges exist while draining");
-            out((e.top + e.bottom) * 0.5)
-        });
+        let anchor = head.map_or_else(|| out((end.top + end.bottom) * 0.5), |(node, _)| node);
         entity_tf.translation = anchor;
         // After propagation, so publish directly; trail entities sit at the world root.
         *entity_global = GlobalTransform::from(*entity_tf);
         // Each consecutive pair is one quad `[b₀, b₁, t₁, t₀]`, which the lane's `[0,1,2, 0,2,3]`
         // splits into the strip's triangles `(t₀, b₀, t₁)` and `(b₀, b₁, t₁)`.
-        let mut pairs: Vec<(Vec3, Vec3, f32, [f32; 4])> = Vec::with_capacity(n);
-        if let Some((node, axis)) = head {
-            pairs.push((node + axis * h_above, node - axis * h_below, 0.0, rgba));
-        }
+        let mut pairs: Vec<(Vec3, Vec3, f32, [f32; 4])> = Vec::with_capacity(edges.len() + 1);
+        pairs.push(match head {
+            Some((node, axis)) => (node + axis * h_above, node - axis * h_below, 0.0, rgba),
+            None => (out(end.top), out(end.bottom), 0.0, end.rgba),
+        });
         for e in edges.iter().rev() {
             pairs.push((
                 out(e.top),
@@ -606,10 +617,11 @@ pub(crate) fn simulate_ribbons(
                 texture: texture.id(),
                 blend: def.blend.into(),
                 // The M2 batch state's per-blend fog colour: additive trails fog toward black, the
-                // rest toward the scene colour. No ribbon has the unfogged flag.
+                // rest toward the scene colour. Deviation: 12340 gives a ribbon its material's flags
+                // (`0x833933`-`0x8339bd`), and most stock ones are unfogged (`0x980d11`).
                 fog: EffectFog::for_blend(0, def.blend),
-                // Unlit: the ribbon record has no flag word for the particles' unlit bit, and the
-                // reference's ribbon batch lighting is untraced.
+                // Deviation: always unlit. A stock ribbon whose material lacks flag `0x1` is lit in
+                // 12340 (`0x980cd5`-`0x980d03`).
                 lighting: crate::particles::buffer::EffectLighting::None,
                 anchor,
                 // The owner rung, dropped under the water pass when the model's bound, radius slack
