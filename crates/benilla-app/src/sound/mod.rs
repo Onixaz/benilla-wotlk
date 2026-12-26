@@ -791,6 +791,39 @@ fn report_level(level: meter::LevelReading, voices: usize, rate: Option<u32>) {
     );
 }
 
+/// Units a sound is asked for: the kind, whether it is our character, whether it is the active mover
+/// and `Sound_ListenerAtCharacter`; then whether a sound of the active mover is our own there, and
+/// whether a class vocal is ([`creature::own_vocal`]).
+#[cfg(test)]
+const OWN_CASES: [(benilla_protocol::EntityKind, [bool; 3], bool, bool); 7] = {
+    use benilla_protocol::EntityKind::{Player, Unit};
+    [
+        (Player, [true, true, true], true, true),
+        // Our character while we move something else, and what we may move meanwhile.
+        (Player, [true, false, true], false, true),
+        (Unit, [false, true, true], true, true),
+        (Player, [false, true, true], true, false),
+        (Unit, [false, false, true], false, false),
+        // The listener at the camera.
+        (Player, [true, true, false], false, false),
+        (Unit, [false, true, false], false, false),
+    ]
+};
+
+/// Makes `unit` one of [`OWN_CASES`] and puts the listener out of every sound's range, where only a
+/// play without a position opens.
+#[cfg(test)]
+fn stand_off(world: &mut World, unit: Entity, [you, moved, at_character]: [bool; 3]) {
+    if you {
+        world.entity_mut(unit).insert(crate::net::SelfPlayer);
+    }
+    if moved {
+        world.entity_mut(unit).insert(crate::net::ActiveMover);
+    }
+    world.resource_mut::<SoundConfig>().listener_at_character = at_character;
+    world.resource_mut::<AudioListener>().pos = Vec3::X * 1.0e6;
+}
+
 /// Seats the resources a sound system asks for over the install's files, with no device: a play
 /// ends at its decode, which [`SoundKits::opened`] tells.
 #[cfg(test)]

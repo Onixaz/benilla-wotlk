@@ -30,8 +30,7 @@ use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
-use super::emote::voice_placement;
-use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits, Volume};
+use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The splash's SoundEntries id by race (`ChrRaces.dbc` `SplashSoundID`); absent when the client data
@@ -136,23 +135,6 @@ fn splashes_full(out: &SoundOutput, splashes: &RaceSplashes) -> bool {
     out.channels.iter().filter(|c| is_splash(c.kit)).count() >= SPLASHES_AT_ONCE
 }
 
-/// Where a unit's splash plays, and how: the active mover's own is flat at 0.65 with the listener on
-/// the character (`0x74675a`-`0x7467a5`, `0x7467b7`-`0x7467c6`).
-fn splash_play(
-    unit: Entity,
-    at: Vec3,
-    own: bool,
-    config: &SoundConfig,
-) -> (Option<Vec3>, PlayExtras) {
-    let (pos, scale) = voice_placement(own, config.listener_at_character, at);
-    let extras = PlayExtras {
-        source: Some(unit),
-        volume_mult: Volume(scale),
-        ..default()
-    };
-    (pos, extras)
-}
-
 /// Finds the units that cross their `0.4·h` depth line, in either direction, while they do not swim:
 /// states them for the foam and plays their splash.
 fn water_splashes(
@@ -247,7 +229,6 @@ fn water_splashes(
         // The unit's own last splash holds nothing back (`0x746720` asks for no handle), so a jump's
         // quick double crossing splashes twice.
         if !splashes_full(&out, splashes) {
-            let (pos, extras) = splash_play(entity, transform.translation, own, &config);
             if let Err(e) = play_kit_ext(
                 kits,
                 assets,
@@ -255,9 +236,13 @@ fn water_splashes(
                 &config,
                 listener,
                 KitRef::Id(kit),
-                pos,
+                Some(transform.translation),
                 SoundCategory::Sfx,
-                extras,
+                PlayExtras {
+                    source: Some(entity),
+                    own,
+                    ..default()
+                },
             ) {
                 warn!("water splash: {e:#}");
             }
@@ -295,26 +280,6 @@ mod tests {
             benilla_protocol::field::FIELD_UNIT_BYTES_0,
             0x100 | u32::from(race),
         )]))
-    }
-
-    /// Our own splash is flat at 0.65 while the listener is at the character; without that, or for
-    /// another unit, it plays in full where the unit is.
-    #[test]
-    fn our_own_splash_is_flat_and_quieter_with_the_listener_at_the_character() {
-        let (unit, at) = (Entity::PLACEHOLDER, Vec3::X);
-        for (own, listener_at_character, pos, scale) in [
-            (true, true, None, 0.65),
-            (true, false, Some(at), 1.0),
-            (false, true, Some(at), 1.0),
-        ] {
-            let config = SoundConfig {
-                listener_at_character,
-                ..default()
-            };
-            let (got, extras) = splash_play(unit, at, own, &config);
-            assert_eq!((got, extras.volume_mult.0), (pos, scale));
-            assert_eq!(extras.source, Some(unit));
-        }
     }
 
     /// A dry unit; the tests' are 2 yd tall, with the splash line at 0.8 yd.
@@ -679,6 +644,24 @@ mod tests {
             let got = sinks(&mut world, unit, splashes);
             let want = Vec::from_iter(want.then_some(MEDIUM));
             assert_eq!(got, want, "own {own:?}, others {others:?}");
+        }
+    }
+
+    /// The active mover's splash is our own unit's, which has no position with the listener on the
+    /// character (`0x746763`).
+    #[test]
+    fn the_active_movers_splash_has_no_position() {
+        for (kind, case, own, _) in super::super::OWN_CASES {
+            let Some((mut world, unit, splashes)) = liquids(Still, kind, HUMAN, 3.0) else {
+                return;
+            };
+            super::super::stand_off(&mut world, unit, case);
+            let got = sinks(&mut world, unit, splashes);
+            assert_eq!(
+                got,
+                Vec::from_iter(own.then_some(MEDIUM)),
+                "{kind:?} {case:?}"
+            );
         }
     }
 }
