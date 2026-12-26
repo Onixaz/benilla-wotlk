@@ -5,6 +5,7 @@
 //! two per-cell 8×8 grids in the MCNK header: `predominantTexture` (`0x40`) names the layer, and
 //! `noEffectDoodad` (`0x50`) disables the cell.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -364,15 +365,16 @@ const SCALE_SPREAD: f32 = 0.33;
 /// the layer [`ChunkMesh::pred_tex`] names, never MCAL alpha. `density_scale` multiplies
 /// [`FRILL_DENSITY`].
 ///
-/// `size` gives a model's size, asked for each tuft, and `None` for a model that doesn't load. A
-/// tuft without a place in the chunk's four batches is left out.
-pub fn scatter_ground_doodads<'c>(
+/// `size` gives a model's size, asked for each tuft, and `None` for a model that doesn't load; a
+/// reference spares each tuft a clone. A tuft without a place in the chunk's four batches is left
+/// out.
+pub fn scatter_ground_doodads<'c, S: Borrow<DetailModelSize>>(
     chunk: &ChunkMesh,
     catalog: &'c GroundEffectCatalog,
     tile_x: u32,
     tile_y: u32,
     density_scale: f32,
-    mut size: impl FnMut(&'c str) -> Option<DetailModelSize>,
+    mut size: impl FnMut(&'c str) -> Option<S>,
 ) -> Vec<GroundDoodadPlacement<'c>> {
     if chunk.positions.len() < 145 || density_scale <= 0.0 {
         return Vec::new();
@@ -442,7 +444,7 @@ pub fn scatter_ground_doodads<'c>(
             }
             let mut yaw = (rng.signed_unit() + 1.0) * std::f32::consts::PI;
             let scale = rng.signed_unit() * SCALE_SPREAD + 1.0;
-            let Some(batch) = size(&doodad.model).and_then(|s| batches.add(&s)) else {
+            let Some(batch) = size(&doodad.model).and_then(|s| batches.add(s.borrow())) else {
                 continue;
             };
             if doodad.leans {
